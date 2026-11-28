@@ -574,18 +574,20 @@ else:
         item = review_watch.Item("branch:" + repo + ":codex/company-ready", "codex", repo, "1" * 40,
                                  "0" * 40, "ended", branch="codex/company-ready", source="codex")
         item.channel = {"locator": pair, "message_id": first_id}
-        watch = object.__new__(review_watch.Watcher)
+        engine = str(Path(c.__file__).resolve().parents[2])
+        terminal_watch = review_watch.Watcher(engine, "")
+        app_watch = review_watch.Watcher(engine, "", review_watch.AppWorld(engine, self.a["state_root"]))
         terminal = {"REVIEW_WATCH_STATE_DIR": str(self.root / "terminal-review")}
         app = {"REVIEW_WATCH_STATE_DIR": str(self.root / "app-review")}
 
         with mock.patch.dict(os.environ, terminal):
-            lock, _ = watch.take_lock(item, "handover", 10, 1)
+            lock, _ = terminal_watch.take_lock(item, "handover", 10, 1)
             Path(lock).unlink()  # The terminal ends its first attempt and later starts again.
         self.move_pair(pair, self.b["entity_id"])
         with mock.patch.dict(os.environ, app):
-            self.assertIsNone(watch.take_lock(item, "handover", 20, 1))
+            self.assertIsNone(app_watch.take_lock(item, "handover", 20, 1))
         with mock.patch.dict(os.environ, terminal):
-            self.assertIsNotNone(watch.take_lock(item, "handover", 30, 2))
+            self.assertIsNotNone(terminal_watch.take_lock(item, "handover", 30, 2))
 
         c.send(pair, "previously-reviewed", "READY TO LAND: codex/company-ready")
         review_watch.channel_reply(pair, "previously-reviewed", "previous-verdict",
@@ -593,7 +595,7 @@ else:
         item.tip = "2" * 40
         item.channel["message_id"] = "previously-reviewed"
         with mock.patch.dict(os.environ, app):
-            self.assertIsNone(watch.take_lock(item, "handover", 40, 1))
+            self.assertIsNone(app_watch.take_lock(item, "handover", 40, 1))
 
     def test_terminal_records_delivery_if_a_company_pair_moves_during_output(self):
         pair = self.connect(self.a)
