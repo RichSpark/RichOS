@@ -9,28 +9,51 @@ enum SaveFramingSheet {
         let includeShelf: Bool
     }
 
-    static func choose(workspace: Workspace, selected: [UUID]?, existing: SavedView?) -> Choice? {
+    private final class Scope: NSPopUpButton {
+        var onChange: ((Bool) -> Void)?
+
+        @objc func changed() { onChange?(numberOfItems == 1 || indexOfSelectedItem == 1) }
+    }
+
+    static func choose(workspace: Workspace, selected: [WindowPlacement]?, all: [WindowPlacement], existing: SavedView?) -> Choice? {
         let alert = NSAlert()
         alert.messageText = existing == nil ? "Save This View" : "Update Saved View"
         let name = NSTextField(string: existing?.name ?? workspace.name)
         name.setAccessibilityLabel("Saved View Name")
         name.widthAnchor.constraint(greaterThanOrEqualToConstant: 320).isActive = true
-        let scope = NSPopUpButton()
+        let scope = Scope()
         if selected != nil { scope.addItem(withTitle: "Selected Windows") }
         scope.addItem(withTitle: "All Workspace Windows")
         scope.setAccessibilityLabel("Windows to Save")
-        let rows = workspace.windows.filter { selected == nil || selected?.contains($0.id) == true }.prefix(8).map { member in
-            let statement: String
-            switch member.source.kind {
-            case .richFiles, .richOS: statement = "Reopens"
-            case .document, .web: statement = "Opens Source"
-            case .application: statement = "Needs You"
-            }
-            return NSTextField(labelWithString: "\(member.label) · \(statement)")
-        }
+        scope.target = scope
+        scope.action = #selector(Scope.changed)
+        let preview = SchematicView(frames: [])
+        preview.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        preview.heightAnchor.constraint(equalToConstant: 98).isActive = true
+        let rows = NSStackView()
+        rows.orientation = .vertical
+        rows.alignment = .leading
         let shelf = NSButton(checkboxWithTitle: "Include RichFiles File Shelf", target: nil, action: nil)
         let hasRichFiles = workspace.windows.contains { $0.source.bundleIdentifier == "app.richos.richfiles" }
-        let stack = NSStackView(views: [name, scope] + (hasRichFiles ? [shelf] : []) + rows)
+        scope.onChange = { allWindows in
+            let placements = allWindows ? all : selected ?? all
+            preview.frames = placements.map(\.frame)
+            let IDs = Set(placements.map(\.windowID))
+            let members = workspace.windows.filter { IDs.contains($0.id) }
+            shelf.isEnabled = members.contains { $0.source.bundleIdentifier == "app.richos.richfiles" }
+            for row in rows.arrangedSubviews { rows.removeArrangedSubview(row); row.removeFromSuperview() }
+            for member in members.prefix(8) {
+                let statement: String
+                switch member.source.kind {
+                case .richFiles, .richOS: statement = "Reopens"
+                case .document, .web: statement = "Opens Source"
+                case .application: statement = "Needs You"
+                }
+                rows.addArrangedSubview(NSTextField(labelWithString: "\(member.label) · \(statement)"))
+            }
+        }
+        scope.changed()
+        let stack = NSStackView(views: [name, scope, preview] + (hasRichFiles ? [shelf, rows] : [rows]))
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
@@ -45,6 +68,6 @@ enum SaveFramingSheet {
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? nil : Choice(name: title, allWindows: selected == nil || scope.indexOfSelectedItem == 1,
-                                           includeShelf: hasRichFiles && shelf.state == .on)
+                                           includeShelf: shelf.isEnabled && shelf.state == .on)
     }
 }

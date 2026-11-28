@@ -129,7 +129,7 @@ final class SavedViewsPanel: NSWindowController, NSTableViewDataSource, NSTableV
 
 final class SchematicView: NSView {
     override var isFlipped: Bool { true }
-    private let frames: [CGRect]
+    var frames: [CGRect] { didSet { needsDisplay = true } }
 
     init(frames: [CGRect]) {
         self.frames = frames

@@ -87,6 +87,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var liveFrames: [UUID: CGRect] = [:]
     private var observedNativeFrames: [UUID: CGRect] = [:]
     private var savedViewChanged = false
+    private var savingFraming = false
     private var absentMembers: [UUID: NativeWindow] = [:]
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "workspace")
 
@@ -465,32 +466,41 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func saveFraming(at index: Int, replacing saved: SavedView?) {
-        guard let coordinates else { return }
+        guard !savingFraming, let coordinates else { return }
+        savingFraming = true
         let workspace = currentWorkspace ?? library.workspaces[index]
-        let selected = focusedMembers(in: current)
+        let selected = focusedMembers(in: current).map(Set.init)
         let token = generation
         let safe = coordinates.nativeSafeFrame
         let scene = sweep
         Task { [weak self] in
+            guard let self else { return }
+            defer { self.savingFraming = false }
+            await self.focus.finishPendingPlacement()
+            guard self.generation == token else { return }
             let current = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
-            guard let self, self.generation == token else { return }
+            guard self.generation == token else { return }
             let candidates = Self.link(workspace, to: current)
+
+            func placements(_ members: [CanvasGeometry.Member]) -> [WindowPlacement] {
+                members.map { member in
+                    let before = saved?.placements.first { $0.windowID == member.id }
+                    let actual = candidates[member.id]?.frame.offsetBy(dx: -safe.minX, dy: -safe.minY)
+                    return WindowPlacement(windowID: member.id, frame: actual ?? before?.frame ?? member.frame, source: before?.source)
+                }
+            }
+            let all = placements(CanvasGeometry.members(in: workspace.items))
+            let subset = selected.map { ids in placements(scene.filter { ids.contains($0.id) }) }
             self.trace.info("show save view sheet")
-            guard let choice = SaveFramingSheet.choose(workspace: workspace, selected: selected, existing: saved),
+            guard let choice = SaveFramingSheet.choose(workspace: workspace, selected: subset, all: all, existing: saved),
                   self.generation == token, self.library.workspaces.indices.contains(index) else { return }
-            let canvas = choice.allWindows ? CanvasGeometry.members(in: workspace.items) : scene
-            let IDs = Set(choice.allWindows ? workspace.items.flatMap(\.windowIDs) : selected ?? canvas.map(\.id))
-            var positions: [WindowPlacement] = []
-            for member in canvas where IDs.contains(member.id) {
-                let window = candidates[member.id]
-                let before = saved?.placements.first { $0.windowID == member.id }
-                let frame = window?.frame.offsetBy(dx: -safe.minX, dy: -safe.minY) ?? before?.frame ?? member.frame
-                var source = before?.source
-                if let window, let fresh = await SuiteSources.capture(window, includingShelf: choice.includeShelf) {
-                    source = fresh
+            var positions = (choice.allWindows ? nil : subset) ?? all
+            for slot in positions.indices {
+                if let window = candidates[positions[slot].windowID],
+                   let fresh = await SuiteSources.capture(window, includingShelf: choice.includeShelf) {
+                    positions[slot].source = fresh
                 }
                 guard self.generation == token else { return }
-                positions.append(WindowPlacement(windowID: member.id, frame: frame, source: source))
             }
             guard !positions.isEmpty else { return }
             var updated = self.library
