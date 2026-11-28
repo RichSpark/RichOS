@@ -17,5 +17,6 @@ if [ -z "$cargo_path" ]; then
 fi
 node --check "$root/richos/app/ui/main.js"
 node --check "$root/richos/app/ui/output-panel.js"
-python3 "$root/richos/engine/scripts/lib/native-work.py" -- "$cargo_path" check --locked +  --manifest-path "$root/richos/app/src-tauri/Cargo.toml"
+check_args=(check --locked --manifest-path "$root/richos/app/src-tauri/Cargo.toml")
+python3 "$root/richos/engine/scripts/lib/native-work.py" -- "$cargo_path" "${check_args[@]}"
 printf '  ok  richdesktop-suite: native bridge and both webview handlers checked\n'
