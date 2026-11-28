@@ -625,6 +625,31 @@ class SettingsButtonToggles(unittest.TestCase):
         self.assertFalse(walk.settings_open(f'QR {heading}'))
         self.assertFalse(walk.settings_open('Q how it looks to me, working with Rich'))
 
+    def test_nightly_124_open_frames_confirm_settings_after_one_press(self):
+        # The heading from update-before.txt in each attempt. Both captures showed the
+        # 1070x764 panel, but OCR picked up an extra punctuation mark beside the icon.
+        for heading in (
+                'Q = HOW IT LOOKS WORKING WITH RICH YOUR COMPANY ANP Teana',
+                'Q ; HOW IT LOOKS WORKING WITH RICH YOUR COMPANY ANP Teana'):
+            with self.subTest(heading=heading):
+                stub, state = self.app()
+                stub.frame = mock.Mock(return_value=heading)
+                self.assertEqual(self.walked(stub, True), heading)
+                self.assertEqual(state['presses'], 1)
+                stub.frame.assert_called_once_with('frame')
+
+    def test_nightly_124_closed_frame_cannot_confirm_settings_open(self):
+        # From accounts-closed.txt. Even with an apparent panel node, a frame that only
+        # tells the user to open Settings does not confirm that Settings opened.
+        frame = ("RichOS couldn't send this to Rich because no Claude account is signed in on\n"
+                 'this Mac or the sign-in has expired. Open Settings, choose Claude accounts\n'
+                 'and sign in, then send your message again.\n')
+        stub, state = self.app()
+        stub.frame = mock.Mock(return_value=frame)
+        with self.assertRaisesRegex(walk.StepFailed, r'did not open.*panel node:'):
+            self.walked(stub, True, ticks=[0, 0, walk.SETTINGS_WITHIN])
+        self.assertEqual(state['presses'], 1)
+
 
 class UpdateVerdict(unittest.TestCase):
     FAILED = 'RichOS could not prepare this update.'

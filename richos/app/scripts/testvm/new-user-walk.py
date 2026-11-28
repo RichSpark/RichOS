@@ -238,9 +238,10 @@ def settings_open(text):
     The heading stands alone on its line, or starts the line with the next column's heading after
     it (ui/settings-button.js `addColumn`): the rerun of that walk read all three as one line,
     "HOW IT LOOKS WORKING WITH RICH YOUR COMPANY AND TEAM". An icon can contribute one stray
-    character before that grouped line. A chat line that merely says "how it looks" never counts,
+    character before that grouped line, followed by punctuation as in nightly 124's "Q =" and
+    "Q ;". A chat line that merely says "how it looks" never counts,
     because closing Settings is judged by the frame alone once its node is gone."""
-    return bool(re.search(r'^[ \t]*(?:HOW IT LOOKS|(?:\S[ \t]+)?HOW IT LOOKS[ \t]+'
+    return bool(re.search(r'^[ \t]*(?:HOW IT LOOKS|(?:\S[ \t]+(?:[^\w\s][ \t]+)?)?HOW IT LOOKS[ \t]+'
                           r'(?:WORKING WITH RICH|YOUR COMPANY AND TEAM)\b.*)[ \t]*$',
                           text or '', re.M | re.I))
 
