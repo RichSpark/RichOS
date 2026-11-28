@@ -9694,7 +9694,7 @@ function setSearchActive(i, scroll) {
   if (old) {
     old.node.classList.remove("is-active");
     old.node.setAttribute("aria-selected", "false");
-    if (old.kind !== "nav") {
+    if (old.passage !== undefined) {
       old.node.querySelector(".srch-open-btn").tabIndex = -1;
       const p = old.node.querySelector(".srch-passage");
       p.textContent = "";
@@ -9710,7 +9710,7 @@ function setSearchActive(i, scroll) {
   it.node.classList.add("is-active");
   it.node.setAttribute("aria-selected", "true");
   searchInputEl.setAttribute("aria-activedescendant", it.node.id);
-  if (it.kind !== "nav") {
+  if (it.passage !== undefined) {
     const p = it.node.querySelector(".srch-passage");
     p.textContent = "";
     p.appendChild(searchMarked(it.passage, it.resp, 0));
