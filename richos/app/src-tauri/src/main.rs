@@ -4414,6 +4414,9 @@ fn main() {
                 app.manage(richdesktop::DeskBridge::default());
                 let chat_handoff = app.clone();
                 first_frame::after_page(app, move || glance_chat::start(chat_handoff));
+                first_frame::after_page(app, || {
+                    tauri::async_runtime::spawn_blocking(richdesktop::start_for_suite);
+                });
                 // The Output panel's file commands and preview scheme (PRD §5), over the SAME store
                 // the spine and the work host write, and the published spine for the active thread.
                 // QuickLook renditions go in the app's cache directory (§4.8).

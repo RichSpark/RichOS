@@ -104,6 +104,15 @@ pub fn available() -> bool {
     bundle().is_some()
 }
 
+pub(super) fn start_for_suite() {
+    let Some(bundle) = bundle() else { return };
+    let launched = std::process::Command::new(bundle.join("Contents/MacOS/RichDesktop"))
+        .arg("--start-for-suite")
+        .status()
+        .is_ok_and(|status| status.success());
+    if !launched { eprintln!("[richos] RichDesktop background launch unavailable"); }
+}
+
 pub fn open() -> Result<(), String> {
     open_destination("richdesktop-workspace://overview")
 }
@@ -147,6 +156,8 @@ pub enum WheelSensitivity {
 #[derive(Deserialize)]
 #[serde(tag = "option", content = "value", rename_all = "camelCase")]
 pub enum PreferenceChange {
+    AlwaysOn(bool),
+    StartAtLogin(bool),
     WindowPreviews(bool),
     WheelSensitivity(WheelSensitivity),
     ReverseWheel(bool),
@@ -158,6 +169,8 @@ impl PreferenceChange {
     fn arguments(&self) -> [&'static str; 2] {
         let toggle = |enabled| if enabled { "true" } else { "false" };
         match self {
+            Self::AlwaysOn(enabled) => ["AlwaysOn", toggle(*enabled)],
+            Self::StartAtLogin(enabled) => ["StartAtLogin", toggle(*enabled)],
             Self::WindowPreviews(enabled) => ["WindowPreviews", toggle(*enabled)],
             Self::WheelSensitivity(level) => ["WheelSensitivity", match level {
                 WheelSensitivity::Less => "less",
@@ -173,7 +186,18 @@ impl PreferenceChange {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+enum LoginStatus {
+    Enabled,
+    RequiresApproval,
+    Off,
+    Unavailable,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Preferences {
+    always_on: bool,
+    login_status: LoginStatus,
     window_previews: bool,
     wheel_sensitivity: WheelSensitivity,
     reverse_wheel: bool,

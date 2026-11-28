@@ -150,6 +150,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(foregroundChanged),
                                                             name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        if DesktopLogin.suite != nil {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(suiteQuit(_:)),
+                                                                name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
                                                 name: NSApplication.didChangeScreenParametersNotification, object: nil)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveOpenView(_:)),
@@ -205,6 +209,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    @objc private func suiteQuit(_ event: Notification) {
+        guard let suite = DesktopLogin.suite,
+              let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleURL?.standardizedFileURL == suite,
+              let identifier = app.bundleIdentifier else { return }
+        DesktopPreferences.synchronize()
+        if !DesktopPreferences.enabled(.alwaysOn), !DesktopLogin.isRunning(suite, identifier: identifier) {
+            NSApp.terminate(nil)
+        }
     }
 
     @objc private func suiteUpdated(_ event: Notification) {
@@ -1790,6 +1805,9 @@ enum Main {
         if arguments.count == 4, arguments[1] == "--reopen-updated", let previous = pid_t(arguments[2]),
            previous > 1, getppid() == previous || getppid() == 1 {
             exit(DesktopUpdate.reopen(bundle: bundle, waitingFor: previous, version: arguments[3]) ? 0 : 1)
+        }
+        if arguments.count == 2, arguments[1] == "--start-for-suite" {
+            exit(DesktopLogin.launchQuietly(bundle) ? 0 : 1)
         }
         if arguments.dropFirst().first == "--settings" {
             exit(DesktopPreferences.answer(arguments.dropFirst(2), bundle: bundle) ? 0 : 1)

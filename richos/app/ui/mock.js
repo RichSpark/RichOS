@@ -649,6 +649,8 @@
   // Empty unless a suite asks for the `{ richFiles: "round-36" }` preset.
   const richFilesByThread = {};
   const richDesktopPreferences = {
+    alwaysOn: false,
+    loginStatus: "off",
     windowPreviews: false,
     wheelSensitivity: "standard",
     reverseWheel: false,
@@ -4570,9 +4572,18 @@
           return window.__RICHOS_MOCK_PRESET__?.gitView === true;
         case "richdesktop_available":
           return window.__RICHOS_MOCK_PRESET__?.richDesktop === true;
-        case "richdesktop_settings":
-          if (args.change) richDesktopPreferences[args.change.option] = args.change.value;
+        case "richdesktop_settings": {
+          if (args.change) {
+            const { option, value } = args.change;
+            if (option === "alwaysOn" || option === "startAtLogin") {
+              richDesktopPreferences.loginStatus = value ? "enabled" : "off";
+              if (option === "alwaysOn" || value) richDesktopPreferences.alwaysOn = value;
+            } else {
+              richDesktopPreferences[option] = value;
+            }
+          }
           return { ...richDesktopPreferences };
+        }
         case "richdesktop_open":
           return null;
         case "richfiles_available":

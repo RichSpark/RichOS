@@ -6,6 +6,7 @@ enum DesktopPreferences {
     private static let pendingPreviewPermission = "WindowPreviewsPermissionPending" as CFString
 
     enum Key: String {
+        case alwaysOn = "AlwaysOn"
         case windowPreviews = "WindowPreviews"
         case wheelSensitivity = "WheelSensitivity"
         case reverseWheel = "InvertWheel"
@@ -30,6 +31,8 @@ enum DesktopPreferences {
     }
 
     struct Snapshot: Encodable {
+        let alwaysOn = enabled(.alwaysOn)
+        let loginStatus = DesktopLogin.status
         let windowPreviews = enabled(.windowPreviews)
         let wheelSensitivity = Sensitivity(threshold: threshold)
         let reverseWheel = enabled(.reverseWheel)
@@ -64,6 +67,48 @@ enum DesktopPreferences {
         return enabled(.windowPreviews)
     }
 
+    private static func setBackground(_ name: String, _ value: String, bundle: URL) -> Bool {
+        guard let on = Bool(value) else { return false }
+        if on, !DesktopLogin.launchQuietly(bundle) { return false }
+        let previous = DesktopLogin.status
+        guard DesktopLogin.set(on) else { return false }
+        if name == Key.alwaysOn.rawValue || on {
+            set(.alwaysOn, NSNumber(value: on))
+            if !synchronize() {
+                _ = DesktopLogin.set(previous == .enabled || previous == .requiresApproval)
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func update(_ arguments: ArraySlice<String>, bundle: URL) -> Bool {
+        let fields = Array(arguments)
+        guard fields.count == 2 else { return false }
+        let (name, raw) = (fields[0], fields[1])
+        if name == Key.alwaysOn.rawValue || name == "StartAtLogin" {
+            return setBackground(name, raw, bundle: bundle)
+        }
+        guard let key = Key(rawValue: name) else { return false }
+        let value: NSNumber
+        if key == .wheelSensitivity {
+            guard let level = Sensitivity(rawValue: raw) else { return false }
+            value = NSNumber(value: level.threshold)
+        } else {
+            guard let enabled = Bool(raw) else { return false }
+            value = NSNumber(value: enabled)
+        }
+        if key == .windowPreviews {
+            if value.boolValue && !enabled(key) {
+                CFPreferencesSetAppValue(pendingPreviewPermission, kCFBooleanTrue, kCFPreferencesCurrentApplication)
+            } else if !value.boolValue {
+                CFPreferencesSetAppValue(pendingPreviewPermission, nil, kCFPreferencesCurrentApplication)
+            }
+        }
+        set(key, value)
+        return synchronize()
+    }
+
     /// The suite calls the bundled binary without starting a second menu bar app.
     static func answer(_ arguments: ArraySlice<String>, bundle: URL) -> Bool {
         let span = DesktopTiming.Span()
@@ -72,25 +117,7 @@ enum DesktopPreferences {
         defer { DesktopTiming.record(operation, span: span, outcome: outcome, flush: true) }
         guard synchronize() else { return false }
         if !arguments.isEmpty {
-            let fields = Array(arguments)
-            guard fields.count == 2, let key = Key(rawValue: fields[0]) else { return false }
-            let value: NSNumber
-            if key == .wheelSensitivity {
-                guard let level = Sensitivity(rawValue: fields[1]) else { return false }
-                value = NSNumber(value: level.threshold)
-            } else {
-                guard let enabled = Bool(fields[1]) else { return false }
-                value = NSNumber(value: enabled)
-            }
-            if key == .windowPreviews {
-                if value.boolValue && !enabled(key) {
-                    CFPreferencesSetAppValue(pendingPreviewPermission, kCFBooleanTrue, kCFPreferencesCurrentApplication)
-                } else if !value.boolValue {
-                    CFPreferencesSetAppValue(pendingPreviewPermission, nil, kCFPreferencesCurrentApplication)
-                }
-            }
-            set(key, value)
-            guard synchronize() else { return false }
+            guard update(arguments, bundle: bundle) else { return false }
             DistributedNotificationCenter.default().postNotificationName(changed, object: bundle.path,
                 userInfo: nil, deliverImmediately: true)
         }

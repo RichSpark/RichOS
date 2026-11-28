@@ -193,6 +193,28 @@ async function main() {
         const shot = await captureSettled(page, { animations: "disabled" });
         publishShot(shot, path.join(SHOT_DIR, theme + "-richdesktop.png"));
 
+        const lifecycle = surface.locator(".dp-keep [role=switch]");
+        assertEqual(await lifecycle.evaluateAll(nodes => nodes.map(node => node.id)), ["sw-always", "sw-login"]);
+        assertEqual(await surface.locator("#always-sum").innerText(), "Off. Runs only while RichOS is open.");
+        const lifecycleState = async (always, login) => {
+          await surface.locator(`#sw-always[aria-checked=${always}][aria-disabled=false]`).waitFor();
+          await surface.locator(`#sw-login[aria-checked=${login}][aria-disabled=false]`).waitFor();
+          assertEqual(await surface.locator("#dp-saved").innerText(), "Saved.");
+        };
+        await surface.locator("#sw-always").click();
+        await lifecycleState(true, true);
+        assertEqual(await surface.locator("#always-sum").innerText(), "On. Keeps running when RichOS is quit.");
+        assertEqual(await surface.locator("#login-sum").innerText(), "On. Starts when you log in to your Mac.");
+        await surface.locator("#sw-login").click();
+        await lifecycleState(true, false);
+        assertEqual(await surface.locator("#login-sum").innerText(), "Off. After a restart, starts with RichOS.");
+        await surface.locator("#sw-always").click();
+        await lifecycleState(false, false);
+        await surface.locator("#sw-login").click();
+        await lifecycleState(true, true);
+        await surface.locator("#sw-always").click();
+        await lifecycleState(false, false);
+
         for (const [button, attribute, state] of [
           ["#sw-prev", "aria-checked", true],
           ['[data-sens="less"]', "aria-pressed", true],
@@ -215,6 +237,11 @@ async function main() {
         const calls = await page.evaluate(() => window.glanceCalls);
         assertEqual(calls.filter(call => call.command === "richdesktop_open").map(call => call.args.settings), [false, true]);
         assertEqual(calls.filter(call => call.command === "richdesktop_settings" && call.args.change).map(call => call.args.change), [
+          { option: "alwaysOn", value: true },
+          { option: "startAtLogin", value: false },
+          { option: "alwaysOn", value: false },
+          { option: "startAtLogin", value: true },
+          { option: "alwaysOn", value: false },
           { option: "windowPreviews", value: true },
           { option: "wheelSensitivity", value: "less" },
           { option: "wheelSensitivity", value: "more" },
