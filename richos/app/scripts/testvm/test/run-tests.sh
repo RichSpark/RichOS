@@ -2091,6 +2091,10 @@ t "richfiles-sort-menu: the sort menu's six fields with Date created under Date 
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/richfiles-sort-menu.test.py" >"$TMP/richfiles-sort-menu.log" 2>&1; ok $? "$(cat "$TMP/richfiles-sort-menu.log")"
 t_done
 
+t "richdesktop-walk: windows land on the canvas where RichDesktop draws them, a computed sweep touches exactly the two members it names, a wholly covered member is refused"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/richdesktop-walk.test.py" >"$TMP/richdesktop-walk.log" 2>&1; ok $? "$(cat "$TMP/richdesktop-walk.log")"
+t_done
+
 t "hid-key: a key as a hardware keyboard sends it (flags, character), each refusal, and nothing posted outside a virtual machine"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/hid-key.test.py" >"$TMP/hid-key.log" 2>&1; ok $? "$(cat "$TMP/hid-key.log")"
 t_done
