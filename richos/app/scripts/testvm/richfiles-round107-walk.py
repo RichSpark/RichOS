@@ -42,7 +42,8 @@ from the other RichFiles pane. It checks receipt, selection, viewport, destinati
 activation and refresh.
 
 --sort-menu opens the toolbar's sort button with ONE real click right after a click on a file, on
-a folder and on empty space, reads the menu's fields in order (Name, Extension, Type, Size, Date
+a folder and on empty space (each click's input result and the selection around the blank click
+recorded), reads the menu's fields in order (Name, Extension, Type, Size, Date
 modified, Date created, then the unchanged lower section), pictures the dot beside the active
 field before and after choosing Date created, and times three toolbar tooltips from the moment the
 pointer settles (hover-delay.swift, compiled on the host and run in the guest; judged by
@@ -144,16 +145,18 @@ SORT_FIELDS = ["Name", "Extension", "Type", "Size", "Date modified", "Date creat
 SORT_LOWER = ["Ascending", "Folders First", "Group by Type", "Show Hidden Files", "Remember View for This Folder"]
 
 
-def sort_menu_verdict(titles):
+def sort_menu_verdict(titles, active="Name", view="list"):
     """Is RichFiles' sort menu as the CEO asked (2026-11-28)? titles: the menu's item titles in screen
-    order, the heading and separators already left out. The six fields come first in File Explorer's
-    order, Date created right under Date modified, then the lower section unchanged (Group by Type
-    is absent while sorting by Type). Returns (ok, facts)."""
-    fields = titles[:len(SORT_FIELDS)]
-    lower = titles[len(SORT_FIELDS):]
-    expected_lower = [t for t in SORT_LOWER if t in lower or t != "Group by Type"]
-    facts = {"fields": fields, "lower": lower}
-    return fields == SORT_FIELDS and lower[:len(expected_lower)] == expected_lower, facts
+    order, the heading and separators already left out; active: the sort field in use; view: the view
+    mode. The six fields come first in File Explorer's order, Date created right under Date modified,
+    then exactly the lower section BrowserView.swift builds: Group by Type only while another field is
+    active, the thumbnail sizes only in Icons view. Returns (ok, facts)."""
+    lower = [t for t in SORT_LOWER if t != "Group by Type" or active != "Type"]
+    if view == "icons":
+        lower += ["Larger Thumbnails", "Smaller Thumbnails"]
+    expected = SORT_FIELDS + lower
+    facts = {"fields": titles[:len(SORT_FIELDS)], "lower": titles[len(SORT_FIELDS):], "expected": expected}
+    return titles == expected, facts
 
 
 def run(argv, timeout=60):
@@ -1022,15 +1025,21 @@ class Walk:
                      if n["y"] > by and abs(n["x"] - bx) < 400]
             return [n["title"] for n in sorted(items, key=lambda n: n["y"]) if n["title"]]
 
-        def open_once(label, said):
-            self.click(bx, by)
+        def selected():
+            return [n.get("desc") or n.get("title") for n in self.nodes("--role", "AXButton") if n.get("selected") is True]
+
+        def open_once(label, said, before=None):
+            code, detail = self.click(bx, by)
             deadline, titles = time.monotonic() + 2, []
             while time.monotonic() < deadline and not titles:
                 titles = menu_titles()
                 time.sleep(0.15)
             self.shot(f"{theme}-sort-{label}")
-            self.record(f"{theme}: one click on the sort button after {said} opens its menu", bool(titles),
-                        json.dumps(titles))
+            facts = {"menu": titles, "sort click": {"exit": code, "input": detail[-200:]}}
+            if before:
+                facts["before"] = before
+            self.record(f"{theme}: one click on the sort button after {said} opens its menu", bool(titles) and code == 0,
+                        json.dumps(facts))
             return titles
 
         targets = [("a click on a file", self.node("yet another test file.txt", "--role", "AXButton")),
@@ -1044,11 +1053,25 @@ class Walk:
             titles = open_once(label.replace("a click on ", "after-").replace(" ", "-"), label)
             self.key(53)
             time.sleep(0.5)
-        window = self.nodes("--role", "AXWindow")[0]
-        empty = (window["x"] + window["w"] - 120, window["y"] + window["h"] - 80)
-        self.click(*empty)
+        # Empty space INSIDE the item list: the List viewport's lower right, below the last column's
+        # items. (The window's own corner is not it: the first runs clicked the search scope control
+        # there, whose open menu then swallowed the sort click as macOS dismisses a menu.)
+        pane = self.node("List view, filenames and extensions")
+        if not pane:
+            self.record(f"{theme}: the List viewport is found for the empty-space click", False)
+            return
+        empty = (round(pane["x"] + pane["w"] - 60), round(pane["y"] + pane["h"] - 40))
+        under = [n for n in self.nodes("--role", "AXButton") + self.nodes("--role", "AXPopUpButton")
+                 + self.nodes("--role", "AXMenuButton") + self.nodes("--role", "AXTextField")
+                 if n["x"] <= empty[0] <= n["x"] + n["w"] and n["y"] <= empty[1] <= n["y"] + n["h"]]
+        was = selected()
+        code, detail = self.click(*empty)
         time.sleep(0.6)
-        titles = open_once("after-empty-space", "a click on empty space")
+        self.shot(f"{theme}-sort-blank-clicked")
+        blank = {"point": empty, "items under it": [n.get("desc") or n.get("title") for n in under],
+                 "click": {"exit": code, "input": detail[-200:]}, "selected before": was, "selected after": selected()}
+        self.record(f"{theme}: the click on empty space lands on no item", code == 0 and not under, json.dumps(blank))
+        titles = open_once("after-empty-space", "a click on empty space", blank)
         ok, facts = sort_menu_verdict(titles)
         self.record(f"{theme}: sort menu lists the fields in order with Date created under Date modified", ok, json.dumps(facts))
         self.shot(f"{theme}-sort-dot-name")
@@ -1075,7 +1098,10 @@ class Walk:
         if not hover_tool:
             return
         delays = []
-        for title in ("New", "Sort and view options", "Refresh"):
+        # Three command-bar controls drawn with the changed 350 ms tooltip (Refresh in the navigation row keeps
+        # SwiftUI's own .help and is not one of them).
+        controls = ("New", "Copy", "Sort and view options")
+        for title in controls:
             node = self.node(title)
             if not node:
                 self.record(f"{theme}: toolbar control {title} found for its tooltip", False)
@@ -1093,9 +1119,9 @@ class Walk:
             if row:
                 delays.append(row["settled_to_shown_ms"])
             self.record(f"{theme}: {title} tooltip shows after the pointer settles", row is not None, output.strip()[-300:])
-        if delays:
-            self.record(f"{theme}: toolbar tooltips appear about 350 ms after the pointer settles",
-                        all(300 <= d <= 600 for d in delays), f"{delays} ms")
+        self.record(f"{theme}: toolbar tooltips appear about 350 ms after the pointer settles",
+                    len(delays) == len(controls) and all(300 <= d <= 600 for d in delays),
+                    f"{delays} ms of {len(controls)} controls")
 
     def selected_copy(self):
         """Ctrl+C, Ctrl+V duplicates whatever is selected: the new copy's name says which item that is."""

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """richfiles-round107-walk.py --sort-menu: sort_menu_verdict passes the menu the CEO asked for (the
-six fields with Date created under Date modified, then the lower section unchanged) and fails one
-with Date created missing, out of order, or with the lower section changed. hover-delay.swift
+six fields with Date created under Date modified, then exactly the lower section for the active field
+and view) and fails one with Date created missing, out of order, Group by Type missing while it
+belongs, an unexpected extra item, or the lower section reordered. hover-delay.swift
 refuses bad arguments and a pointer that never arrives (compiled and run on this Mac when swiftc is
 present; it posts no input)."""
 import importlib.util
@@ -29,8 +30,14 @@ FIELDS = ['Name', 'Extension', 'Type', 'Size', 'Date modified', 'Date created']
 LOWER = ['Ascending', 'Folders First', 'Group by Type', 'Show Hidden Files', 'Remember View for This Folder']
 ok, facts = verdict(FIELDS + LOWER)
 check('the six fields then the unchanged lower section pass', ok, facts)
-ok, facts = verdict(FIELDS + LOWER + ['Larger Thumbnails', 'Smaller Thumbnails'])
+ok, facts = verdict(FIELDS + LOWER + ['Larger Thumbnails', 'Smaller Thumbnails'], view='icons')
 check('Icons view adds its thumbnail sizes after the lower section and still passes', ok, facts)
+ok, facts = verdict(FIELDS + [t for t in LOWER if t != 'Group by Type'], active='Type')
+check('sorting by Type drops Group by Type and passes', ok, facts)
+ok, facts = verdict(FIELDS + [t for t in LOWER if t != 'Group by Type'])
+check('Group by Type missing while Name is active fails', not ok, facts)
+ok, facts = verdict(FIELDS + LOWER + ['Something new'])
+check('an unexpected extra lower item fails', not ok, facts)
 ok, facts = verdict(FIELDS[:5] + LOWER)
 check('a menu without Date created fails', not ok, facts)
 ok, facts = verdict(['Name', 'Extension', 'Type', 'Size', 'Date created', 'Date modified'] + LOWER)
