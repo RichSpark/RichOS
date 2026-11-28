@@ -28,7 +28,10 @@ enum WindowPicker {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.widthAnchor.constraint(equalToConstant: 370).isActive = true
         scroll.heightAnchor.constraint(equalToConstant: min(228, max(44, rows.frame.height))).isActive = true
-        let stack = NSStackView(views: (forNewWorkspace ? [name] : []) + [scroll])
+        let schematic = SchematicView(frames: options.map(\.item.frame))
+        schematic.widthAnchor.constraint(equalToConstant: 370).isActive = true
+        schematic.heightAnchor.constraint(equalToConstant: 85).isActive = true
+        let stack = NSStackView(views: (forNewWorkspace ? [name, schematic] : []) + [scroll])
         stack.orientation = .vertical
         stack.alignment = .width
         stack.spacing = 8

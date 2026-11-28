@@ -66,6 +66,13 @@ enum WindowAccessibility {
         return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position) == .success
     }
 
+    static func resize(_ window: AXUIElement, to size: CGSize) -> Bool {
+        var value = size
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+              let extent = AXValueCreate(.cgSize, &value) else { return false }
+        return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, extent) == .success
+    }
+
     static func eligible(_ window: AXUIElement) -> Bool {
         guard value(window, kAXRoleAttribute) as? String == kAXWindowRole,
               value(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
@@ -101,6 +108,30 @@ enum WindowAccessibility {
         return WindowIdentity(process: app.processIdentifier, launched: launched, number: match.number)
     }
 
+    static func restoreMinimized(_ item: WorkspaceWindow) -> Bool {
+        guard let owner = NSRunningApplication.runningApplications(withBundleIdentifier: item.source.bundleIdentifier).first else { return false }
+        let root = AXUIElementCreateApplication(owner.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.10)
+        let windows = value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let exact = windows.filter { window in
+            guard value(window, kAXMinimizedAttribute) as? Bool == true else { return false }
+            if let original = item.source.url {
+                return (value(window, kAXDocumentAttribute) as? String).flatMap(URL.init(string:)) == original
+            }
+            guard let attach = item.attachment, attach.process == owner.processIdentifier, attach.launched == owner.launchDate,
+                  let bounds = frame(window) else { return false }
+            let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            let sameGeometry = rows.filter { row in
+                guard row[kCGWindowOwnerPID as String] as? pid_t == attach.process,
+                      let dictionary = row[kCGWindowBounds as String] as? [String: Any] else { return false }
+                return CGRect(dictionaryRepresentation: dictionary as CFDictionary) == bounds
+            }
+            return sameGeometry.count == 1 && sameGeometry.first?[kCGWindowNumber as String] as? CGWindowID == attach.number
+        }
+        guard exact.count == 1, let window = exact.first else { return false }
+        return AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
+    }
+
     static func snapshot(on display: CGRect) -> [NativeWindow] {
         guard AXIsProcessTrusted() else { return [] }
         let screenStack = order().filter { $0.frame.intersects(display) && $0.process != ProcessInfo.processInfo.processIdentifier }
@@ -125,7 +156,8 @@ enum WindowAccessibility {
                 guard candidates.count == 1, let (element, frame) = candidates.first,
                       windowRows.filter({ $0.frame == frame }).count == 1 else { continue }
                 let label = value(element, kAXTitleAttribute) as? String ?? ""
-                let document = (value(element, kAXDocumentAttribute) as? String).flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
+                let document = (value(element, kAXDocumentAttribute) as? String).flatMap(URL.init(string:))
+                    .flatMap { $0.isFileURL || ["https", "http"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
                 let identity = WindowIdentity(process: app.processIdentifier, launched: launched, number: row.number)
                 matches[row.number] = NativeWindow(identity: identity, application: app, element: element,
                                                    title: label.isEmpty ? (app.localizedName ?? "Window") : label,

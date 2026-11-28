@@ -27,6 +27,7 @@ private enum DesktopView: Equatable {
 
 @MainActor
 final class RichDesktop: NSObject, NSApplicationDelegate {
+    fileprivate static let openViewNotice = Notification.Name("app.richos.richdesktop.open-saved-view")
     private let desktopTile = UUID()
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/RichDesktop/Workspaces.json"))
@@ -58,9 +59,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var existingWindows: Set<WindowIdentity> = []
     private var loadingFocus = false
     private var pendingFocus: DesktopView?
+    private var wheelPreview = false
+    private var wheelWaiting = false
+    private var preferredMember: UUID?
+    private var placeStatuses: [UUID: CanvasPlace] = [:]
+    private var pendingPlaceActions: Set<UUID> = []
     private var paused: DesktopView?
     private var sweep: [CanvasGeometry.Member] = []
     private var labels: [UUID: CGRect] = [:]
+    private var sweepTargets = CanvasGeometry.SweepTargets(members: [])
     private var groupMembers: [UUID: [UUID]] = [:]
     private var edit: CanvasArrangement?
     private var editSelection: Set<UUID> = []
@@ -68,6 +75,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var importLoading = false
     private var askedForAccessibility = false
     private var previewTask: Task<Void, Never>?
+    private var sourceTask: Task<Void, Never>?
+    private var reopening: DesktopView?
+    private var restoredSources: [UUID: SourceRestore.Outcome] = [:]
+    private var newReferences: [WindowIdentity: NativeWindow] = [:]
+    private var referenceOffered: WindowIdentity?
+    private var dismissedReferences: Set<WindowIdentity> = []
+    private var addedMembers: [WindowImport] = []
+    private var sweepSpan: DesktopTiming.Span?
+    private var pendingUpdate: Task<Void, Never>?
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "workspace")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -92,6 +108,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         surface.onScroll = { [weak self] in self?.scroll($0, at: $1) }
         surface.onEscape = { [weak self] in self?.escapeCanvas() }
         surface.onUndo = { [weak self] in self?.undoArrange() }
+        surface.onKeyboardSelection = { [weak self] selection in self?.openViaKeyboard(selection) }
+        surface.onPrimaryKey = { [weak self] in self?.acknowledgeWheel(at: nil) ?? false }
+        surface.onPlaceAction = { [weak self] id, action in self?.performPlace(id, action: action) }
         surface.onEditDrag = { [weak self] tile, start, end in self?.dragArrangement(tile, from: start, to: end) }
         controls = DesktopPanels(onAction: { [weak self] action in self?.perform(action) }, onScroll: { [weak self] event in
             self?.scroll(event, at: CGPoint(x: -1, y: -1))
@@ -115,6 +134,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                                                             name: NSWorkspace.didActivateApplicationNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
                                                 name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveOpenView(_:)),
+            name: Self.openViewNotice, object: Bundle.main.bundleURL.standardizedFileURL.path, suspensionBehavior: .deliverImmediately)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(suiteUpdated(_:)),
+            name: DesktopUpdate.notice, object: nil, suspensionBehavior: .deliverImmediately)
         let arguments = CommandLine.arguments
         if let index = arguments.firstIndex(of: "--import-current-windows"), arguments.indices.contains(index + 1) {
             importWindows(nameForFixture: arguments[index + 1])
@@ -135,12 +158,30 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         placement?.cancel()
         ordering?.cancel()
         previewTask?.cancel()
+        sourceTask?.cancel()
         focus.selectionChanged()
         Task {
             await focus.exit()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    @objc private func suiteUpdated(_ event: Notification) {
+        let bundle = Bundle.main.bundleURL.standardizedFileURL
+        let running = Bundle.main.object(forInfoDictionaryKey: "RichOSSuiteVersion") as? String
+        guard let version = DesktopUpdate.target(for: event, app: bundle, running: running) else { return }
+        pendingUpdate?.cancel()
+        pendingUpdate = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                guard DesktopUpdate.version(in: bundle) == version else { return }
+                if self.edit == nil, NSApp.modalWindow == nil, self.reopening == nil {
+                    if DesktopUpdate.launchHelper(bundle: bundle, version: version) { NSApp.terminate(nil) }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     private func rebuildMenu() {
@@ -154,21 +195,28 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         add("Forward", #selector(forward), to: menu)
         add("Resume View", #selector(resume), to: menu).isEnabled = paused != nil
         if let members = focusedMembers(in: current), let workspace = currentWorkspace {
-            let list = NSMenu(title: "In This View")
-            for id in members {
-                guard let member = workspace.windows.first(where: { $0.id == id }) else { continue }
-                let row = add(member.label, #selector(focusNamedWindow(_:)), to: list)
-                row.representedObject = id.uuidString
-                row.toolTip = "Focus Window"
+            add("In This View", nil, to: menu).submenu = membersMenu(members, in: workspace)
+            if !newReferences.isEmpty {
+                let extras = NSMenu(title: "Open Here, Not in This View")
+                for window in newReferences.values.sorted(by: { $0.title.localizedStandardCompare($1.title) == .orderedAscending }) {
+                    let row = add("\(window.title) · Include in This View", #selector(includeReference(_:)), to: extras)
+                    row.representedObject = NSNumber(value: window.identity.number)
+                }
+                add("Open Here, Not in This View", nil, to: menu).submenu = extras
             }
-            add("In This View", nil, to: menu).submenu = list
-            status.button?.toolTip = paused == nil ? "RichDesktop · \(members.count) windows in focus" : "RichDesktop · Paused"
+            let state = paused != nil ? "Paused" : !newReferences.isEmpty ? "\(newReferences.count) new window" :
+                wheelPreview ? "Previews" : "\(members.count) windows in focus"
+            status.button?.toolTip = "RichDesktop · " + state
         } else {
             status.button?.toolTip = "RichDesktop"
         }
         menu.addItem(.separator())
         add("Saved Views", #selector(savedCatalogue), to: menu)
         add("Save This View…", #selector(saveView), to: menu).isEnabled = current.workspaceID != nil && !storageProblem
+        if selectedSavedView(in: current) != nil {
+            add("Update", #selector(updateSavedView), to: menu).isEnabled = !storageProblem && paused == nil
+            add("Put Back", #selector(putBack), to: menu).isEnabled = paused == nil
+        }
         add("Settings…", #selector(settings), to: menu)
         if storageProblem { add("Workspace File Unavailable", nil, to: menu).isEnabled = false }
         menu.addItem(.separator())
@@ -176,6 +224,44 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         menu.autoenablesItems = false
         status.menu = menu
         updateControls()
+    }
+
+    private func membersMenu(_ members: [UUID], in workspace: Workspace) -> NSMenu {
+        let menu = NSMenu(title: "In This View")
+        for id in members {
+            guard let member = workspace.windows.first(where: { $0.id == id }) else { continue }
+            let place = placeStatuses[id]
+            let actions = place?.actions ?? ["Focus Window"]
+            if actions.count <= 1 {
+                let action = actions.first
+                let text = [member.label, place?.label, action].compactMap { $0 }.joined(separator: " · ")
+                let row = add(text, action == nil ? nil : #selector(memberAction(_:)), to: menu)
+                row.representedObject = action.map { [id.uuidString, $0] }
+            } else {
+                let submenu = NSMenu(title: member.label)
+                for action in actions {
+                    add(action, #selector(memberAction(_:)), to: submenu).representedObject = [id.uuidString, action]
+                }
+                add([member.label, place?.label].compactMap { $0 }.joined(separator: " · "), nil, to: menu).submenu = submenu
+            }
+        }
+        return menu
+    }
+
+    @objc private func memberAction(_ item: NSMenuItem) {
+        guard let payload = item.representedObject as? [String], payload.count == 2, let id = UUID(uuidString: payload[0]) else { return }
+        if payload[1] == "Focus Window", !wheelPreview {
+            let sender = NSMenuItem()
+            sender.representedObject = id.uuidString
+            focusNamedWindow(sender)
+        } else {
+            performPlace(id, action: payload[1])
+        }
+    }
+
+    @objc private func showMembers(_ sender: NSButton) {
+        guard let workspace = currentWorkspace, let members = focusedMembers(in: current) else { return }
+        membersMenu(members, in: workspace).popUp(positioning: nil, at: CGPoint(x: 0, y: sender.bounds.maxY), in: sender)
     }
 
     @discardableResult
@@ -186,7 +272,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         return item
     }
 
-    @objc private func overview() { show(.overview) }
+    @objc private func overview() {
+        show(.overview)
+        panel.permitsKeyboardFocus = true
+        panel.makeKey()
+        panel.makeFirstResponder(surface)
+    }
     @objc private func desktop() { show(.desktop) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func newWorkspace() { importWindows() }
@@ -194,9 +285,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     @objc private func focusNamedWindow(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) else { return }
+        if let action = placeStatuses[id]?.actions.first {
+            performPlace(id, action: action)
+            return
+        }
         if let window = nativeWindows[id], focus.members.contains(where: { $0.identity == window.identity }), let coordinates {
-            Task {
+            let token = generation
+            ordering?.cancel()
+            ordering = Task {
+                defer { if self.generation == token { self.ordering = nil } }
                 _ = await focus.activate(window)
+                guard !Task.isCancelled, self.generation == token else { return }
                 _ = await focus.reassert(on: panel, display: coordinates.nativeFrame, keeping: window)
             }
         } else if let workspace = current.workspaceID {
@@ -205,7 +304,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private var currentWorkspace: Workspace? {
-        library.workspaces.first { $0.id == current.workspaceID }
+        guard var workspace = library.workspaces.first(where: { $0.id == current.workspaceID }) else { return nil }
+        workspace.windows.append(contentsOf: addedMembers.map(\.model))
+        workspace.items.append(contentsOf: addedMembers.map(\.item))
+        return workspace
     }
     @objc private func stepInFromPointer() {
         let pointer = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
@@ -252,6 +354,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         controls.set(coordinates: coordinates, enabled: enabled,
                      selected: current == .overview ? .overview : current == .desktop ? .desktop : nil,
                      depth: depth, yielded: yieldsControls && paused == nil)
+        canvasActions.isHidden = yieldsControls && paused == nil
+        surface.showsChrome = !canvasActions.isHidden
     }
 
     @objc private func savedCatalogue() { catalogue.show(library) }
@@ -331,35 +435,75 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private func openSaved(_ id: UUID) {
         guard let workspace = library.workspaces.first(where: { $0.savedViews.contains(where: { $0.id == id }) }),
               let saved = workspace.savedViews.first(where: { $0.id == id }) else { return }
-        show(.saved(workspace.id, saved.id))
+        let view = DesktopView.saved(workspace.id, saved.id)
+        guard reopening != view else { return }
+        show(view, reopenSources: true)
+    }
+
+    @objc private func receiveOpenView(_ event: Notification) {
+        guard let raw = event.userInfo?["view"] as? String, let id = UUID(uuidString: raw) else { return }
+        openSaved(id)
     }
 
     @objc private func saveView() {
         guard !storageProblem, let id = current.workspaceID,
               let index = library.workspaces.firstIndex(where: { $0.id == id }) else { return }
-        let selected: Set<UUID>
-        if let ids = focusedMembers(in: current) { selected = Set(ids) }
-        else { selected = Set(library.workspaces[index].windows.map(\.id)) }
-        guard let safe = coordinates?.nativeSafeFrame else { return }
-        let placements = sweep.filter { selected.contains($0.id) }.map { member in
-            let local = nativeWindows[member.id]?.currentFrame()?.offsetBy(dx: -safe.minX, dy: -safe.minY)
-            return WindowPlacement(windowID: member.id, frame: local ?? member.frame)
+        saveFraming(at: index, replacing: nil)
+    }
+
+    @objc private func updateSavedView() {
+        guard let saved = selectedSavedView(in: current),
+              let index = library.workspaces.firstIndex(where: { $0.id == current.workspaceID }) else { return }
+        saveFraming(at: index, replacing: saved)
+    }
+
+    @objc private func putBack() {
+        guard let saved = selectedSavedView(in: current) else { return }
+        show(current, record: false, resize: Set(saved.placements.map(\.windowID)))
+    }
+
+    private func saveFraming(at index: Int, replacing saved: SavedView?) {
+        guard let coordinates else { return }
+        let workspace = currentWorkspace ?? library.workspaces[index]
+        let selected = focusedMembers(in: current)
+        let token = generation
+        let safe = coordinates.nativeSafeFrame
+        let scene = sweep
+        Task { [weak self] in
+            let current = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
+            guard let self, self.generation == token else { return }
+            let candidates = Self.link(workspace, to: current)
+            guard let choice = SaveFramingSheet.choose(workspace: workspace, selected: selected, existing: saved),
+                  self.generation == token, self.library.workspaces.indices.contains(index) else { return }
+            let canvas = choice.allWindows ? CanvasGeometry.members(in: workspace.items) : scene
+            let IDs = Set(choice.allWindows ? workspace.items.flatMap(\.windowIDs) : selected ?? canvas.map(\.id))
+            var positions: [WindowPlacement] = []
+            for member in canvas where IDs.contains(member.id) {
+                let window = candidates[member.id]
+                let before = saved?.placements.first { $0.windowID == member.id }
+                let frame = window?.frame.offsetBy(dx: -safe.minX, dy: -safe.minY) ?? before?.frame ?? member.frame
+                var source = before?.source
+                if let window, let fresh = await SuiteSources.capture(window, includingShelf: choice.includeShelf) {
+                    source = fresh
+                }
+                guard self.generation == token else { return }
+                positions.append(WindowPlacement(windowID: member.id, frame: frame, source: source))
+            }
+            guard !positions.isEmpty else { return }
+            var updated = self.library
+            updated.workspaces[index].windows = workspace.windows
+            updated.workspaces[index].items = workspace.items
+            let view = SavedView(id: saved?.id ?? UUID(), name: choice.name, placements: positions)
+            if let old = updated.workspaces[index].savedViews.firstIndex(where: { $0.id == view.id }) {
+                updated.workspaces[index].savedViews[old] = view
+            } else {
+                updated.workspaces[index].savedViews.append(view)
+            }
+            if self.persist(updated) {
+                self.addedMembers = []
+                self.show(.saved(workspace.id, view.id))
+            }
         }
-        guard !placements.isEmpty else { return }
-        let field = NSTextField(string: library.workspaces[index].name)
-        field.frame.size.width = 280
-        let alert = NSAlert()
-        alert.messageText = "Save This View"
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Save View")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        var updated = library
-        updated.workspaces[index].savedViews.append(SavedView(name: name, placements: placements))
-        persist(updated)
     }
 
     @discardableResult
@@ -375,7 +519,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func show(_ view: DesktopView, record: Bool = true) {
+    private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false, deferFocus: Bool = false,
+                      resize: Set<UUID> = []) {
         if edit != nil, view != current {
             doneArrange()
             guard edit == nil else { return }
@@ -386,6 +531,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         handoff?.cancel()
         placement?.cancel()
         ordering?.cancel()
+        sourceTask?.cancel()
+        reopening = nil
+        restoredSources = [:]
+        newReferences = [:]
+        dismissedReferences = []
+        referenceOffered = nil
+        if view != current { addedMembers = [] }
         ordering = nil
         previewTask?.cancel()
         if view.workspaceID != current.workspaceID || !CGPreflightScreenCaptureAccess() { surface.previews = [:] }
@@ -396,6 +548,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         paused = nil
         focus.selectionChanged()
         pendingFocus = nil
+        preferredMember = nil
+        wheelPreview = false
+        wheelWaiting = false
+        placeStatuses = [:]
+        pendingPlaceActions = []
+        surface.places = [:]
+        surface.pointerNotice = nil
         if record, view != current {
             history.removeSubrange((historyIndex + 1)..<history.count)
             history.append(view)
@@ -416,7 +575,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 let next = visibleWindowTiles()
                 let from = previousFrames.filter { next[$0.key] != nil }
                 surface.transition(from: from, to: next, duration: 0.15)
-                beginFocus(view)
+                if deferFocus {
+                    restoreDesktopPlacements()
+                } else {
+                    beginFocus(view, reopening: reopenSources, resize: resize)
+                }
             }
             else { restoreDesktopPlacements() }
             refreshPreviews()
@@ -426,19 +589,29 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     private func refreshPreviews() {
         previewTask?.cancel()
-        guard controls.previewsEnabled, CGPreflightScreenCaptureAccess(), let workspace = currentWorkspace, let coordinates else {
+        guard let workspace = currentWorkspace, let coordinates else {
             surface.previews = [:]
             return
         }
+        let capture = controls.previewsEnabled && CGPreflightScreenCaptureAccess()
+        if !capture { surface.previews = [:] }
+        if focusedMembers(in: current) != nil { return }
         let token = generation
         let requested = Set(surface.tiles.filter { $0.kind == .window && $0.frame.width >= 160 && $0.frame.height >= 100 }.map(\.id))
         previewTask = Task { [weak self] in
             let available = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
             guard let self, !Task.isCancelled, self.generation == token else { return }
-            let linked = Self.link(workspace, to: available).filter { requested.contains($0.key) }
-            let images = await WindowPreviews.read(linked)
+            let linked = Self.link(workspace, to: available)
+            if !self.wheelPreview, self.pendingFocus == nil {
+                self.updatePlaces(workspace, with: linked)
+            }
+            guard capture else { return }
+            let span = DesktopTiming.Span()
+            let images = await WindowPreviews.read(linked.filter { requested.contains($0.key) })
             guard !Task.isCancelled, self.generation == token, CGPreflightScreenCaptureAccess() else { return }
             self.surface.previews = images.mapValues { NSImage(cgImage: $0, size: .zero) }
+            DesktopTiming.record(.desktopPreview, span: span, outcome: images.isEmpty ? .unavailable : .complete,
+                                 total: requested.count, confirmed: images.count)
         }
     }
 
@@ -523,6 +696,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func render() {
+        surface.resetKeyboardSelection()
         surface.highlighted = []
         surface.hovered = nil
         surface.editing = edit != nil
@@ -559,8 +733,22 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             button("Done", #selector(doneArrange))
         } else if current == .overview {
             button("New Workspace", #selector(newWorkspace), enabled: !storageProblem)
+        } else if let referenceOffered, let window = newReferences[referenceOffered], !yieldsControls {
+            let title = NSTextField(labelWithString: "New window: \(window.title)")
+            title.maximumNumberOfLines = 1
+            title.lineBreakMode = .byTruncatingTail
+            title.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
+            canvasActions.addArrangedSubview(title)
+            button("Include in This View", #selector(includeOfferedReference), enabled: !storageProblem)
+            button("Not Now", #selector(dismissOfferedReference))
+        } else if !addedMembers.isEmpty, selectedSavedView(in: current) != nil, !yieldsControls {
+            canvasActions.addArrangedSubview(NSTextField(labelWithString: "Changes since saved"))
+            button("Update Saved View", #selector(updateSavedView), enabled: !storageProblem)
+            button("In This View", #selector(showMembers(_:)))
         } else if case .canvas = current {
             button("Arrange", #selector(beginArrange), enabled: !storageProblem)
+        } else if focusedMembers(in: current) != nil, !yieldsControls {
+            button("In This View", #selector(showMembers(_:)))
         }
     }
 
@@ -653,20 +841,24 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func renderMap() {
-        let entries = [(desktopTile, "Desktop")] + library.workspaces.map { ($0.id, $0.name) }
-        let width = max(120, (surface.bounds.width - 76) / 3)
-        let height = min(225, surface.bounds.height / 3)
+        let entries: [(UUID, String, [CGRect])] = [(desktopTile, "Desktop", [])] + library.workspaces.map {
+            ($0.id, $0.name, CanvasGeometry.members(in: $0.items).map(\.frame))
+        }
+        let columns = max(3, min(entries.count, Int(sqrt(Double(entries.count) * 1.55))))
+        let rows = (entries.count + columns - 1) / columns
+        let width = max(24, (surface.bounds.width - 40 - CGFloat(columns - 1) * 18) / CGFloat(columns))
+        let height = max(25, min(225, (surface.bounds.height - 114 - CGFloat(rows - 1) * 16) / CGFloat(rows)))
         surface.tiles = entries.enumerated().map { index, entry in
             CanvasTile(id: entry.0, title: entry.1,
-                       frame: CGRect(x: 20 + CGFloat(index % 3) * (width + 18), y: 82 + CGFloat(index / 3) * (height + 16),
-                                     width: width, height: height), kind: .workspace, icon: nil)
+                       frame: CGRect(x: 20 + CGFloat(index % columns) * (width + 18), y: 82 + CGFloat(index / columns) * (height + 16),
+                                     width: width, height: height), kind: .workspace, icon: nil, schematic: entry.2)
         }
     }
 
     private func render(_ workspace: Workspace) {
         let presented: [CanvasItem]
         if let saved = selectedSavedView(in: current) {
-            presented = saved.placements.map { .window(id: $0.windowID, frame: $0.frame) }
+            presented = saved.placements.map { .window(id: $0.windowID, frame: $0.frame) } + addedMembers.map(\.item)
         } else if let ids = focusedMembers(in: current) {
             presented = CanvasGeometry.framing(Set(ids), in: workspace.items)
         } else {
@@ -677,11 +869,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         let fit = CanvasGeometry.fitted(bounds, within: content, maximumScale: focusedMembers(in: current) == nil ? 0.72 : 1)
         labels = [:]
         groupMembers = [:]
-        guard !fit.isNull else { surface.tiles = []; sweep = []; return }
+        guard !fit.isNull else {
+            surface.tiles = []
+            sweep = []
+            sweepTargets = CanvasGeometry.SweepTargets(members: [])
+            return
+        }
         canvasScale = fit.width / bounds.width
         let outer = CanvasItem.group(id: workspace.id, name: workspace.name, frame: fit, items: presented)
         sweep = CanvasGeometry.members(in: [outer])
         labels = CanvasGeometry.coveredLabels(for: sweep, within: content)
+        sweepTargets = CanvasGeometry.SweepTargets(members: sweep, labels: labels)
         let names = Dictionary(workspace.windows.map { ($0.id, $0) }, uniquingKeysWith: { value, _ in value })
         let windows: [CanvasTile] = sweep.compactMap { member in
             guard let entry = names[member.id] else { return nil }
@@ -714,10 +912,48 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     private func focusedMembers(in view: DesktopView) -> [UUID]? {
         if case .focus(_, let ids, _) = view { return ids }
-        return selectedSavedView(in: view)?.placements.map(\.windowID)
+        return selectedSavedView(in: view).map { $0.placements.map(\.windowID) + addedMembers.map(\.model.id) }
+    }
+
+    @objc private func dismissOfferedReference() {
+        if let referenceOffered { dismissedReferences.insert(referenceOffered) }
+        referenceOffered = nil
+        renderCanvasActions()
+    }
+
+    @objc private func includeOfferedReference() {
+        if let referenceOffered { include(referenceOffered) }
+    }
+
+    @objc private func includeReference(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? NSNumber,
+              let identity = newReferences.keys.first(where: { $0.number == raw.uint32Value }) else { return }
+        include(identity)
+    }
+
+    private func include(_ identity: WindowIdentity) {
+        guard let window = newReferences[identity], let workspace = currentWorkspace, let coordinates,
+              let origin = window.currentFrame(), let bundle = window.application.bundleIdentifier else { return }
+        let source = WindowSource(kind: window.document?.isFileURL == true ? .document : window.document == nil ? .application : .web,
+                                  bundleIdentifier: bundle, url: window.document)
+        let attachment = WorkspaceWindow.Attachment(process: identity.process, launched: identity.launched, number: identity.number)
+        let member = WorkspaceWindow(label: window.title, source: source, nativeSize: origin.size, attachment: attachment)
+        let safe = coordinates.nativeSafeFrame
+        let item = CanvasItem.window(id: member.id, frame: origin.offsetBy(dx: -safe.minX, dy: -safe.minY))
+        if case .saved = current {
+            addedMembers.append(WindowImport(model: member, item: item))
+            show(current, record: false)
+        } else {
+            var updated = library
+            guard let index = updated.workspaces.firstIndex(where: { $0.id == workspace.id }) else { return }
+            updated.workspaces[index].windows.append(member)
+            updated.workspaces[index].items.append(item)
+            if persist(updated) { show(.focus(workspace.id, (focusedMembers(in: current) ?? []) + [member.id], single: false)) }
+        }
     }
 
     private func beginInput() {
+        sweepSpan = nil
         panel.permitsKeyboardFocus = true
         panel.makeKey()
         panel.makeFirstResponder(surface)
@@ -732,7 +968,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func click(_ point: CGPoint) {
-        guard pendingFocus == nil else { return }
+        if acknowledgeWheel(at: point) { return }
         if edit != nil {
             if let tile = surface.tile(at: point) {
                 if !editSelection.insert(tile.id).inserted { editSelection.remove(tile.id) }
@@ -750,15 +986,34 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func openViaKeyboard(_ selection: [UUID]) {
+        guard pendingFocus == nil, let first = selection.first else { return }
+        if current == .overview { show(first == desktopTile ? .desktop : .canvas(first)) }
+        else if let id = current.workspaceID {
+            var seen: Set<UUID> = []
+            let members = selection.flatMap { groupMembers[$0] ?? [$0] }.filter { seen.insert($0).inserted }
+            openFraming(id, members: members)
+        }
+    }
+
     private func frame(_ rectangle: CGRect, commit: Bool) {
+        guard pendingFocus == nil, !wheelPreview else { return }
         let unavailable = Set(currentWorkspace?.windows.filter { $0.visibility == .fullscreen || $0.visibility == .offSpace }.map(\.id) ?? [])
-        let ids = CanvasGeometry.sweep(rectangle, members: sweep, labels: labels).filter { !unavailable.contains($0) }
+        let ids = sweepTargets.touched(by: rectangle).filter { !unavailable.contains($0) }
         if !commit {
+            if sweepSpan == nil {
+                let span = DesktopTiming.Span()
+                sweepSpan = span
+                surface.afterPaint = { DesktopTiming.record(.sweepFeedback, span: span, outcome: .complete) }
+            }
             surface.highlighted = Set(ids)
             surface.hint = ids.isEmpty ? "No windows in this frame" : "Release to focus \(ids.count) \(ids.count == 1 ? "window" : "windows")"
         } else if let id = current.workspaceID, !ids.isEmpty {
+            let operation = DesktopTiming.Span(id: sweepSpan?.id ?? UUID())
+            sweepSpan = operation
             trace.info("sweep commit \(ids.count, privacy: .public) members")
             openFraming(id, members: ids)
+            surface.afterPaint = { DesktopTiming.record(.sweepTransition, span: operation, outcome: .complete) }
         } else {
             surface.hint = "Drag across windows to focus"
         }
@@ -782,6 +1037,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func stepIn(at point: CGPoint, wheelDriven: Bool) {
+        guard pendingFocus == nil, edit == nil else { return }
         func commit(_ view: DesktopView) {
             if wheelDriven { scheduleWheelFocus(view) }
             else { show(view) }
@@ -807,38 +1063,258 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func scheduleWheelFocus(_ view: DesktopView) {
+        show(view, deferFocus: true)
         pendingFocus = view
+        wheelWaiting = true
         handoff?.cancel()
-        surface.hint = "Finishing Scroll"
+        let span = DesktopTiming.Span()
         handoff = Task { [weak self] in
             while !Task.isCancelled, let self, let pending = self.pendingFocus {
                 switch self.wheel.handoff(at: ProcessInfo.processInfo.systemUptime) {
-                case .ready: self.show(pending); return
-                case .showPreview: self.surface.hint = "Select a window to focus it"; self.pendingFocus = nil; return
+                case .ready:
+                    self.pendingFocus = nil
+                    self.wheelWaiting = false
+                    self.surface.pointerNotice = nil
+                    DesktopTiming.record(.wheelSettle, span: span, outcome: self.wheelPreview ? .interrupted : .complete)
+                    if self.wheelPreview { self.renderWheelPreviews() }
+                    else { self.beginFocus(pending) }
+                    return
+                case .showPreview:
+                    if !self.wheelPreview {
+                        self.wheelPreview = true
+                        self.renderWheelPreviews()
+                    }
+                    try? await Task.sleep(for: .milliseconds(25))
                 case .waitingForQuiet: try? await Task.sleep(for: .milliseconds(25))
                 }
             }
         }
     }
 
-    private func beginFocus(_ view: DesktopView) {
-        guard let id = view.workspaceID, let ids = focusedMembers(in: view), let coordinates,
-              let workspace = library.workspaces.first(where: { $0.id == id }) else { return }
+    private func acknowledgeWheel(at point: CGPoint?) -> Bool {
+        guard pendingFocus != nil || wheelPreview else { return false }
+        let target = point.flatMap { surface.tile(at: $0)?.id }
+            ?? preferredMember ?? focusedMembers(in: current)?.first
+        if let target {
+            preferredMember = target
+            surface.highlighted = [target]
+        }
+        if pendingFocus != nil {
+            surface.pointerNotice = (point ?? CGPoint(x: surface.bounds.midX, y: 74), "Finishing Scroll")
+        } else if let target {
+            performPlace(target, action: "Focus Window")
+        }
+        return true
+    }
+
+    private func renderWheelPreviews() {
+        let caption = CanvasPlace(label: "Preview",
+            detail: wheelWaiting ? "Waiting for the wheel to stop" : "Choose a window to focus it",
+            actions: wheelWaiting ? [] : ["Focus Window"])
+        placeStatuses = Dictionary(uniqueKeysWithValues: (focusedMembers(in: current) ?? []).map { ($0, caption) })
+        surface.places = placeStatuses
+        surface.hint = wheelWaiting ? "Waiting for the wheel to stop" : "Choose a window to focus it"
+        rebuildMenu()
+    }
+
+    private func performPlace(_ id: UUID, action: String) {
+        if action == "Focus Window", wheelPreview {
+            guard !wheelWaiting else { return }
+            wheelPreview = false
+            preferredMember = id
+            placeStatuses = [:]
+            surface.places = [:]
+            placement?.cancel()
+            beginFocus(current)
+            return
+        }
+        guard !pendingPlaceActions.contains(id), let workspace = currentWorkspace, let coordinates,
+              let member = workspace.windows.first(where: { $0.id == id }) else { return }
+        let saved = selectedSavedView(in: current)
+        let source = saved?.placements.first(where: { $0.windowID == id })?.source ?? member.source
+        let token = generation
+        pendingPlaceActions.insert(id)
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.generation == token { self.pendingPlaceActions.remove(id) }
+            }
+            let result: SourceRestore.Outcome
+            switch action {
+            case "Reconnect Window":
+                let available = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
+                guard self.generation == token else { return }
+                let choices = available.filter { $0.application.bundleIdentifier == source.bundleIdentifier }
+                guard let chosen = self.chooseWindow(from: choices) else { return }
+                result = .linked(chosen)
+            case "Show App":
+                guard let owner = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first,
+                      owner.unhide() else { return }
+                await self.refreshAfterExplicitOpen(in: workspace)
+                return
+            case "Restore Window":
+                let restored = await Task.detached { WindowAccessibility.restoreMinimized(member) }.value
+                guard self.generation == token else { return }
+                if restored {
+                    await self.refreshAfterExplicitOpen(in: workspace)
+                } else {
+                    self.restoredSources[id] = .needsWindow
+                    self.updatePlaces(workspace, with: self.nativeWindows)
+                }
+                return
+            case "Open App":
+                guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: source.bundleIdentifier) else { return }
+                NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+                result = .openedInApp
+            case "Open Chat", "Open Window":
+                if source.kind == .richFiles || source.kind == .richOS {
+                    result = await SuiteSources.restore(id, source: source, display: coordinates.nativeFrame,
+                                                        explicitChat: action == "Open Chat")
+                } else {
+                    result = await SourceRestore.open(source, on: coordinates.nativeFrame)
+                }
+            case "Locate":
+                guard let replacement = self.locateOriginal(source) else { return }
+                guard self.updateSource(replacement, for: member, in: workspace, saved: saved) else { return }
+                result = await SourceRestore.open(replacement, on: coordinates.nativeFrame)
+            default:
+                return
+            }
+            guard self.generation == token else { return }
+            self.restoredSources[id] = result
+            if case .linked(let linked, let opened) = result, self.attach(linked, member: id, workspaceID: workspace.id) {
+                let old = self.current
+                self.show(old, record: false, resize: opened ? [id] : [])
+            } else {
+                self.updatePlaces(workspace, with: self.nativeWindows)
+            }
+        }
+    }
+
+    private func chooseWindow(from choices: [NativeWindow]) -> NativeWindow? {
+        let alert = NSAlert()
+        alert.messageText = "Reconnect Window"
+        alert.informativeText = choices.isEmpty ? "No matching windows are open on this display." : "Choose the window for this place."
+        let list = NSPopUpButton()
+        list.addItems(withTitles: choices.enumerated().map { index, window in
+            "\(index + 1). \(window.title) · \(Int(window.frame.width)) × \(Int(window.frame.height))"
+        })
+        if !choices.isEmpty {
+            list.frame = CGRect(x: 0, y: 0, width: 335, height: 30)
+            alert.accessoryView = list
+        }
+        alert.addButton(withTitle: "Use This Window").isEnabled = !choices.isEmpty
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn, choices.indices.contains(list.indexOfSelectedItem) else { return nil }
+        return choices[list.indexOfSelectedItem]
+    }
+
+    private func locateOriginal(_ source: WindowSource) -> WindowSource? {
+        let chooser = NSOpenPanel()
+        chooser.title = "Locate Original"
+        chooser.allowsMultipleSelection = false
+        guard chooser.runModal() == .OK, let url = chooser.url, url.isFileURL else { return nil }
+        var updated = source
+        updated.url = url
+        updated.bookmark = try? url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: [.fileResourceIdentifierKey])
+        return updated
+    }
+
+    private func updateSource(_ source: WindowSource, for member: WorkspaceWindow, in workspace: Workspace, saved: SavedView?) -> Bool {
+        var updated = library
+        guard let index = updated.workspaces.firstIndex(where: { $0.id == workspace.id }),
+              let position = updated.workspaces[index].windows.firstIndex(where: { $0.id == member.id }) else { return false }
+        updated.workspaces[index].windows[position].source = source
+        if let saved, let view = updated.workspaces[index].savedViews.firstIndex(where: { $0.id == saved.id }),
+           let item = updated.workspaces[index].savedViews[view].placements.firstIndex(where: { $0.windowID == member.id }) {
+            updated.workspaces[index].savedViews[view].placements[item].source = source
+        }
+        return persist(updated)
+    }
+
+    private func attach(_ window: NativeWindow, member id: UUID, workspaceID: UUID) -> Bool {
+        var updated = library
+        guard let index = updated.workspaces.firstIndex(where: { $0.id == workspaceID }),
+              let position = updated.workspaces[index].windows.firstIndex(where: { $0.id == id }) else { return false }
+        updated.workspaces[index].windows[position].attachment = WorkspaceWindow.Attachment(process: window.identity.process,
+            launched: window.identity.launched, number: window.identity.number)
+        updated.workspaces[index].windows[position].visibility = nil
+        return persist(updated)
+    }
+
+    private func refreshAfterExplicitOpen(in workspace: Workspace) async {
+        if current.workspaceID == workspace.id { show(current, record: false) }
+    }
+
+    private func updatePlaces(_ workspace: Workspace, with linked: [UUID: NativeWindow]) {
+        guard current.workspaceID == workspace.id, !wheelPreview, pendingFocus == nil else { return }
+        placeStatuses = [:]
+        let saved = selectedSavedView(in: current)
+        for item in workspace.windows where linked[item.id] == nil {
+            let source = saved?.placements.first(where: { $0.windowID == item.id })?.source ?? item.source
+            let app = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first
+            let status: CanvasPlace
+            switch restoredSources[item.id] {
+            case .openedInApp:
+                status = CanvasPlace(label: "Opened in App", detail: "The app’s windows stayed where they were.", actions: ["Reconnect Window"])
+            case .needsChat:
+                status = CanvasPlace(label: "Needs you", detail: "RichOS is in another conversation.", actions: ["Open Chat"])
+            case .needsWindow:
+                status = CanvasPlace(label: "Needs you", detail: "Choose an existing window.", actions: ["Reconnect Window"])
+            case .missing:
+                status = CanvasPlace(label: "Original unavailable", detail: "The saved place will stay here.", actions: ["Locate", "Keep Its Place"])
+            default:
+                if app?.isHidden == true {
+                    status = CanvasPlace(label: "Hidden", detail: "Show this app to use its windows.", actions: ["Show App"])
+                } else if app != nil, item.visibility == .minimized {
+                    status = CanvasPlace(label: "Minimized", detail: "Its place is still in this view.", actions: ["Restore Window"])
+                } else if app != nil, item.visibility == .fullscreen || item.visibility == .offSpace {
+                    status = CanvasPlace(label: item.visibility?.label ?? "Unavailable", detail: "Open its Space to use it.", actions: [])
+                } else if app != nil {
+                    status = CanvasPlace(label: "Needs you", detail: "Choose an existing window or open the original.",
+                        actions: source.kind == .application ? ["Reconnect Window", "Open App"] : ["Reconnect Window", "Open Window"])
+                } else {
+                    status = CanvasPlace(label: "Closed", detail: "Its place is still in this view.",
+                        actions: [source.kind == .application ? "Open App" : "Open Window"])
+                }
+            }
+            placeStatuses[item.id] = status
+        }
+        surface.places = placeStatuses
+        rebuildMenu()
+    }
+
+    private func beginFocus(_ view: DesktopView, reopening: Bool = false, resize: Set<UUID> = []) {
+        guard let id = view.workspaceID, let selected = focusedMembers(in: view), let coordinates,
+              let workspace = currentWorkspace, workspace.id == id else { return }
+        let ids: [UUID]
+        if let preferredMember, selected.contains(preferredMember) {
+            ids = [preferredMember] + selected.filter { $0 != preferredMember }
+        } else { ids = selected }
         let token = generation
         let canvas = sweep
         let saved = selectedSavedView(in: view)
+        let span = sweepSpan ?? DesktopTiming.Span()
+        sweepSpan = nil
         loadingFocus = true
         placement = Task { [weak self] in
             let available = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
             guard let self, !Task.isCancelled, self.generation == token else { return }
             self.existingWindows = Set(available.map(\.identity))
             self.nativeWindows = Self.link(workspace, to: available)
+            if reopening, let saved {
+                for item in saved.placements where item.source?.kind == .richFiles || item.source?.kind == .richOS {
+                    self.nativeWindows.removeValue(forKey: item.windowID)
+                }
+            }
+            self.updatePlaces(workspace, with: self.nativeWindows)
             let candidates = ids.compactMap { id -> WindowPlacement? in
                 guard let window = self.nativeWindows[id], let tile = canvas.first(where: { $0.id == id }),
                       saved != nil || tile.groups.count == 1 else { return nil }
-                let size = window.frame.size
+                let savedFrame = saved?.placements.first(where: { $0.windowID == id })?.frame
+                let size = resize.contains(id) ? savedFrame?.size ?? window.frame.size : window.frame.size
                 let safe = coordinates.nativeSafeFrame
-                if let origin = saved?.placements.first(where: { $0.windowID == id })?.frame.origin {
+                if let origin = savedFrame?.origin {
                     return WindowPlacement(windowID: id, frame: CGRect(x: safe.minX + origin.x, y: safe.minY + origin.y,
                                                                        width: size.width, height: size.height))
                 }
@@ -853,7 +1329,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             self.yieldsControls = !primaryFits
             self.updateControls()
             let layout = FocusLayout.place(candidates, in: primaryFits ? reserved : safe)
-            let live = await self.focus.apply(layout.live, windows: self.nativeWindows)
+            let live = await self.focus.apply(layout.live, windows: self.nativeWindows, resize: resize)
             guard !Task.isCancelled, self.generation == token else { return }
             self.trace.info("placed \(live.count, privacy: .public) of \(ids.count, privacy: .public) selected windows")
             let original = self.visibleWindowTiles()
@@ -878,10 +1354,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame, keeping: window)
                 guard !Task.isCancelled, self.generation == token else { return }
                 self.trace.info("handoff activation \(activated, privacy: .public), verified order \(ordered, privacy: .public)")
+                DesktopTiming.record(.desktopHandoff, span: span, outcome: activated && ordered ? .complete : .issues,
+                                     total: ids.count, confirmed: activated && ordered ? live.count : 0)
                 if !activated || !ordered {
                     self.pauseFocus()
                     return
                 }
+            } else {
+                DesktopTiming.record(.desktopHandoff, span: span, outcome: .unavailable, total: ids.count)
             }
             self.loadingFocus = false
             self.surface.hint = live.isEmpty ? "Preview. The selected windows could not be placed here." : "In This View"
@@ -889,6 +1369,56 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 self.focusMonitor = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
                     Task { @MainActor in self?.reassertOrPause() }
                 }
+            }
+            if reopening {
+                self.restoreSources(view: view, workspace: workspace, saved: saved,
+                                    missing: Set(ids).subtracting(self.nativeWindows.keys))
+            }
+        }
+    }
+
+    private func restoreSources(view: DesktopView, workspace: Workspace, saved: SavedView?, missing: Set<UUID>) {
+        guard !missing.isEmpty, let coordinates else { return }
+        let token = generation
+        let span = DesktopTiming.Span()
+        reopening = view
+        sourceTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.generation == token { self.reopening = nil } }
+            var updated = self.library
+            guard let workspaceIndex = updated.workspaces.firstIndex(where: { $0.id == workspace.id }) else { return }
+            var linked = false
+            var newWindows: Set<UUID> = []
+            var confirmed = 0
+            for item in workspace.windows where missing.contains(item.id) {
+                guard self.generation == token, !Task.isCancelled else { return }
+                let source = saved?.placements.first(where: { $0.windowID == item.id })?.source ?? item.source
+                let result: SourceRestore.Outcome
+                if source.kind == .richFiles || source.kind == .richOS {
+                    result = await SuiteSources.restore(item.id, source: source, display: coordinates.nativeFrame)
+                } else {
+                    result = await SourceRestore.open(source, on: coordinates.nativeFrame)
+                }
+                guard self.generation == token, !Task.isCancelled else { return }
+                self.restoredSources[item.id] = result
+                if case .linked(let window, let opened) = result,
+                   let index = updated.workspaces[workspaceIndex].windows.firstIndex(where: { $0.id == item.id }) {
+                    linked = true
+                    confirmed += 1
+                    if opened { newWindows.insert(item.id) }
+                    updated.workspaces[workspaceIndex].windows[index].attachment = WorkspaceWindow.Attachment(
+                        process: window.identity.process, launched: window.identity.launched, number: window.identity.number
+                    )
+                }
+            }
+            DesktopTiming.record(.desktopReopen, span: span, outcome: confirmed == missing.count ? .complete : .issues,
+                                 total: missing.count, confirmed: confirmed)
+            if linked, self.persist(updated) {
+                let outcomes = self.restoredSources
+                self.show(view, record: false, resize: newWindows)
+                self.restoredSources = outcomes
+            } else {
+                self.updatePlaces(workspace, with: self.nativeWindows)
             }
         }
     }
@@ -931,7 +1461,36 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                     return
                 }
             }
-            let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame, keeping: selected)
+            let windows = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
+            guard !Task.isCancelled, self.generation == token else { return }
+            let knownNumbers = Set(WindowAccessibility.order().map(\.number))
+            let activeMembers = self.focus.members
+            if activeMembers.contains(where: { !knownNumbers.contains($0.identity.number) }),
+               self.panel.isVisible, AXIsProcessTrusted() {
+                self.show(self.current, record: false)
+                return
+            }
+            let newDocument = windows.first { window in
+                !self.existingWindows.contains(window.identity) && window.document != nil
+                    && !activeMembers.contains { $0.identity == window.identity }
+            }
+            if let newDocument {
+                let fresh = self.newReferences.updateValue(newDocument, forKey: newDocument.identity) == nil
+                self.focus.ungroupedFrontWindows.insert(newDocument.identity)
+                if fresh {
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(850))
+                        guard let self, self.generation == token, self.paused == nil,
+                              newDocument.isCurrent(in: WindowAccessibility.order()),
+                              !self.dismissedReferences.contains(newDocument.identity) else { return }
+                        self.referenceOffered = newDocument.identity
+                        self.rebuildMenu()
+                        self.renderCanvasActions()
+                    }
+                }
+            }
+            let appearedInFront = newDocument?.identity.process == front?.processIdentifier ? newDocument : nil
+            let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame, keeping: appearedInFront ?? selected)
             guard !Task.isCancelled, self.generation == token else { return }
             if !ordered { self.pauseFocus() }
         }
@@ -974,6 +1533,27 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 @main
 enum Main {
     @MainActor static func main() {
+        let arguments = CommandLine.arguments
+        let bundle = Bundle.main.bundleURL.standardizedFileURL
+        if arguments.count == 4, arguments[1] == "--reopen-updated", let previous = pid_t(arguments[2]),
+           previous > 1, getppid() == previous || getppid() == 1 {
+            exit(DesktopUpdate.reopen(bundle: bundle, waitingFor: previous, version: arguments[3]) ? 0 : 1)
+        }
+        if arguments.count == 3, arguments[1] == "--activate-saved-view" {
+            guard let id = UUID(uuidString: arguments[2]), let bundleID = Bundle.main.bundleIdentifier else { exit(2) }
+            let deadline = Date().addingTimeInterval(2.5)
+            var active = false
+            repeat {
+                active = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains {
+                    $0.processIdentifier != getpid() && $0.bundleURL?.standardizedFileURL == bundle && $0.isFinishedLaunching
+                }
+                if !active { RunLoop.current.run(until: Date().addingTimeInterval(0.04)) }
+            } while !active && Date() < deadline
+            guard active else { exit(1) }
+            DistributedNotificationCenter.default().postNotificationName(RichDesktop.openViewNotice, object: bundle.path,
+                userInfo: ["view": id.uuidString], deliverImmediately: true)
+            return
+        }
         let app = NSApplication.shared
         _ = app.setActivationPolicy(.accessory)
         let delegate = RichDesktop()

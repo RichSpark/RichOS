@@ -100,7 +100,12 @@ final class SavedViewsPanel: NSWindowController, NSTableViewDataSource, NSTableV
         text.orientation = .vertical
         text.alignment = .leading
         text.spacing = 2
-        return text
+        let thumbnail = SchematicView(frames: entry.view.placements.map(\.frame))
+        thumbnail.widthAnchor.constraint(equalToConstant: 68).isActive = true
+        thumbnail.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let cell = NSStackView(views: [thumbnail, text])
+        cell.spacing = 12
+        return cell
     }
 
     func controlTextDidChange(_ notification: Notification) { updateFilter() }
@@ -116,5 +121,24 @@ final class SavedViewsPanel: NSWindowController, NSTableViewDataSource, NSTableV
         guard filtered.indices.contains(row) else { return }
         close()
         open(filtered[row].view.id)
+    }
+}
+
+final class SchematicView: NSView {
+    override var isFlipped: Bool { true }
+    private let frames: [CGRect]
+
+    init(frames: [CGRect]) {
+        self.frames = frames
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.controlBackgroundColor.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        paintSchematic(frames, in: bounds.insetBy(dx: 6, dy: 5))
     }
 }

@@ -1,0 +1,207 @@
+use std::path::PathBuf;
+use std::collections::HashMap;
+use std::sync::{mpsc, Mutex};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+
+pub const MENU_OPEN: &str = "open-richdesktop";
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatState {
+    thread: String,
+    output: Option<String>,
+    start_ms: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatReply {
+    accepted: bool,
+    needs_confirmation: bool,
+    state: Option<ChatState>,
+    #[serde(default)]
+    window_number: Option<u32>,
+}
+
+#[derive(Default)]
+pub struct DeskBridge(Mutex<HashMap<String, mpsc::SyncSender<ChatReply>>>);
+
+#[richos_command::command]
+pub fn richdesktop_chat_reply(bridge: State<'_, DeskBridge>, id: String, result: ChatReply) {
+    if let Some(reply) = bridge.0.lock().unwrap().remove(&id) {
+        let _sent = reply.send(result);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn chat(app: &AppHandle, target: Option<ChatState>, explicit: bool) -> serde_json::Value {
+    use crate::AppState;
+    use richos_core::read_view::SpineView;
+    use ring::rand::{SecureRandom, SystemRandom};
+    use serde_json::json;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use tauri::Emitter;
+
+    let fail = json!({"accepted": false});
+    let Some(window) = crate::conversation_window(app) else { return fail };
+    let state = app.state::<AppState>();
+    let accessible = |thread: &str| state.reader.snapshot().threads().iter().any(|row|
+        row.id == thread && row.entity_id.is_some());
+    if target.as_ref().is_some_and(|target| !accessible(&target.thread)
+        || target.output.as_ref().is_some_and(|id| id.len() > 512)
+        || target.start_ms.is_some_and(|time| time > 86_400_000)) {
+        return fail;
+    }
+    let mut entropy = [0u8; 16];
+    if SystemRandom::new().fill(&mut entropy).is_err() { return fail; }
+    let id: String = entropy.iter().map(|byte| format!("{byte:02x}")).collect();
+    let (reply, result) = mpsc::sync_channel(1);
+    let host = app.state::<DeskBridge>();
+    host.0.lock().unwrap().insert(id.clone(), reply);
+    let deadline = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() + 2_500);
+    let notified = window.emit("rich://richdesktop-chat", json!({
+        "id": id, "target": target, "explicit": explicit, "expiresAt": deadline
+    }));
+    let result = notified.ok().and_then(|_| result.recv_timeout(Duration::from_millis(2_650)).ok());
+    host.0.lock().unwrap().remove(&id);
+    let Some(mut result) = result else { return fail };
+    if result.state.as_ref().is_some_and(|snapshot| !accessible(&snapshot.thread)) { return fail; }
+    if result.accepted {
+        let (send, receive) = mpsc::sync_channel(1);
+        let native = window.clone();
+        let reveal = target.is_some();
+        let _queued = window.run_on_main_thread(move || {
+            if reveal {
+                let _shown = native.show();
+                let _unminimized = native.unminimize();
+            }
+            let number = native.ns_window().ok().and_then(|ptr| {
+                // Tauri supplied this NSWindow on AppKit's main thread.
+                let number: isize = unsafe { objc2::msg_send![ptr.cast::<objc2::runtime::AnyObject>(), windowNumber] };
+                u32::try_from(number).ok().filter(|number| *number > 0)
+            });
+            let _sent = send.send(number);
+        });
+        result.window_number = receive.recv_timeout(Duration::from_millis(450)).ok().flatten();
+    }
+    serde_json::to_value(result).unwrap_or(fail)
+}
+
+fn bundle() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let executable = std::env::current_exe().ok()?;
+        let contents = executable.parent()?.parent()?;
+        let desktop = contents.join("Applications/RichDesktop.app");
+        (contents.file_name()? == "Contents" && desktop.is_dir()).then_some(desktop)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+pub fn available() -> bool {
+    bundle().is_some()
+}
+
+pub fn open() -> Result<(), String> {
+    let desktop = bundle().ok_or("This build does not contain RichDesktop.")?;
+    std::process::Command::new("/usr/bin/open")
+        .arg("-a")
+        .arg(desktop)
+        .status()
+        .ok()
+        .filter(std::process::ExitStatus::success)
+        .map(|_| ())
+        .ok_or_else(|| "RichDesktop could not open.".to_string())
+}
+
+#[derive(serde::Deserialize)]
+struct Library {
+    version: u32,
+    workspaces: Vec<SavedWorkspace>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedWorkspace {
+    name: String,
+    saved_views: Vec<NamedView>,
+}
+
+#[derive(serde::Deserialize)]
+struct NamedView {
+    id: String,
+    name: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct SearchHit {
+    id: String,
+    name: String,
+    workspace: String,
+}
+
+fn list() -> Option<Library> {
+    use std::io::Read;
+    const MAX: u64 = 8 * 1024 * 1024;
+    let home = std::env::home_dir()?;
+    let path = home.join("Library/Application Support/RichDesktop/Workspaces.json");
+    let mut reader = std::fs::File::open(path).ok()?.take(MAX + 1);
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).ok()?;
+    if data.len() as u64 > MAX {
+        return None;
+    }
+    let library: Library = serde_json::from_slice(&data).ok()?;
+    (library.version == 1).then_some(library)
+}
+
+fn view_id(id: &str) -> bool {
+    id.len() == 36 && id.bytes().enumerate().all(|(index, byte)| match index {
+        8 | 13 | 18 | 23 => byte == b'-',
+        _ => byte.is_ascii_hexdigit(),
+    })
+}
+
+#[richos_command::command]
+pub async fn richdesktop_search(query: String) -> Vec<SearchHit> {
+    if !available() || query.trim().is_empty() {
+        return Vec::new();
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let needle = query.trim().to_lowercase();
+        let Some(library) = list() else { return Vec::new() };
+        library.workspaces.into_iter().flat_map(|workspace| {
+            workspace.saved_views.into_iter().map(move |view| SearchHit {
+                id: view.id,
+                name: view.name,
+                workspace: workspace.name.clone(),
+            })
+        }).filter(|view| view_id(&view.id) && (view.name.to_lowercase().contains(&needle)
+            || view.workspace.to_lowercase().contains(&needle)))
+            .take(20).collect()
+    }).await.unwrap_or_default()
+}
+
+#[richos_command::command]
+pub async fn richdesktop_open_view(id: String) -> Result<(), String> {
+    if !view_id(&id) { return Err("Saved view is unavailable.".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let desktop = bundle().ok_or("This build does not contain RichDesktop.")?;
+        let exists = list().is_some_and(|library| library.workspaces.iter().any(|workspace|
+            workspace.saved_views.iter().any(|view| view.id.eq_ignore_ascii_case(&id))));
+        if !exists {
+            return Err("Saved view is unavailable.".into());
+        }
+        open()?;
+        std::process::Command::new(desktop.join("Contents/MacOS/RichDesktop"))
+            .arg("--activate-saved-view")
+            .arg(id)
+            .status()
+            .ok()
+            .filter(std::process::ExitStatus::success)
+            .map(|_| ())
+            .ok_or_else(|| "RichDesktop could not open the saved view.".into())
+    }).await.map_err(|_| "RichDesktop could not open.".to_string())?
+}

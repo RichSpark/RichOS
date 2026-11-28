@@ -224,9 +224,10 @@ pub fn collect(category: Category, scope: &Scope, ctx: &Context, used: u64) -> V
         Category::Configuration => vec![
             configuration(scope, ctx, &mut budget),
             richpass(scope, ctx, &mut budget),
-            richfiles_timing(scope, ctx, &mut budget, false),
+            companion_timing(scope, ctx, &mut budget, CompanionTiming::Files),
             update_timing(scope, ctx, &mut budget),
-            richfiles_timing(scope, ctx, &mut budget, true),
+            companion_timing(scope, ctx, &mut budget, CompanionTiming::Gestures),
+            companion_timing(scope, ctx, &mut budget, CompanionTiming::Desktop),
             suite_memory_health(scope, ctx),
             codex_channel_health(scope, ctx, &mut budget),
         ],
@@ -875,12 +876,14 @@ fn richfinder_timing(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     finish(item, &text, ctx, reads.iter().any(|read| read.truncated))
 }
 
-fn richfiles_timing(scope: &Scope, ctx: &Context, budget: &mut u64, gestures: bool) -> Item {
+enum CompanionTiming { Files, Gestures, Desktop }
+
+fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: CompanionTiming) -> Item {
     let category = Category::Configuration;
-    let (source, filename) = if gestures {
-        ("RichFiles Window Gestures log", "richfiles-window-gestures.jsonl")
-    } else {
-        ("RichFiles timing log", "richfiles-timing.jsonl")
+    let (source, filename) = match lane {
+        CompanionTiming::Files => ("RichFiles timing log", "richfiles-timing.jsonl"),
+        CompanionTiming::Gestures => ("RichFiles Window Gestures log", "richfiles-window-gestures.jsonl"),
+        CompanionTiming::Desktop => ("RichDesktop timing log", "richdesktop-timing.jsonl"),
     };
     let root = scope.logs_root();
     let read = match read_source(&root, &root.join(filename), scope, budget, true) {
@@ -897,19 +900,20 @@ fn richfiles_timing(scope: &Scope, ctx: &Context, budget: &mut u64, gestures: bo
         let duration = record["workerMS"].as_u64()?;
         let total = record["total"].as_u64()?;
         let confirmed = record["confirmed"].as_u64()?;
-        let known_operation = if gestures {
-            matches!(operation, "windowGestureAvailability" | "windowGestureMaximize" | "windowGestureRestore"
+        let known_operation = match lane {
+            CompanionTiming::Gestures => matches!(operation, "windowGestureAvailability" | "windowGestureMaximize" | "windowGestureRestore"
                 | "windowGestureDockMinimize" | "windowGestureDockRestore" | "desktopDeleteShortcut" | "desktopFolderOpen"
-                | "windowGestureTile" | "windowGestureTileRestore" | "windowSwitcherList" | "windowSwitcherActivate")
-        } else {
-            matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
+                | "windowGestureTile" | "windowGestureTileRestore" | "windowSwitcherList" | "windowSwitcherActivate"),
+            CompanionTiming::Desktop => matches!(operation, "desktopPreview" | "sweepFeedback" | "sweepTransition"
+                | "desktopHandoff" | "wheelSettle" | "desktopReopen"),
+            CompanionTiming::Files => matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
                 | "suiteRestartRunning" | "richFilesSuiteRestart" | "richGlanceSuiteRestart" | "captureHelperSuiteRestart" | "gesturesSuiteRestart"
                 | "windowPlacement" | "transferStall" | "transferSelection" | "cleanupScan" | "cleanupDuplicates" | "cleanupTrash" | "cleanupDelete"
                 | "openWithDiscovery" | "toolbarTooltip"
                 | "glanceDisplay" | "glanceDecode" | "glanceFolder" | "glancePreview" | "glanceDefaults" | "glanceMetadata" | "glanceViewerEdit"
                 | "glanceCaptureFrame" | "glanceCaptureOutput" | "glanceCaptureSession" | "glanceScrollCapture" | "glanceCompare" | "glanceOCR" | "glanceSearch" | "glancePin" | "glanceRedactedCopy" | "glanceShare"
                 | "glanceAnnotationDefaults"
-                | "glanceCaptureHelperStart" | "glanceCaptureHelperLogin" | "glanceCaptureHelperMenu" | "glanceCaptureShortcutLaunch" | "glanceCaptureMenuLaunch")
+                | "glanceCaptureHelperStart" | "glanceCaptureHelperLogin" | "glanceCaptureHelperMenu" | "glanceCaptureShortcutLaunch" | "glanceCaptureMenuLaunch"),
         };
         if id.len() != 36 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
             || build.len() > 40 || !build.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
@@ -950,7 +954,8 @@ fn richfiles_timing(scope: &Scope, ctx: &Context, budget: &mut u64, gestures: bo
     item.input_bytes = read.bytes;
     item.coverage = coverage;
     item.observed_at = selected.last().map(|row| row.0);
-    item.summary = format!("{} RichFiles timing record(s).", selected.len());
+    let suite = if matches!(lane, CompanionTiming::Desktop) { "RichDesktop" } else { "RichFiles" };
+    item.summary = format!("{} {suite} timing record(s).", selected.len());
     let text = selected.into_iter().map(|row| row.1).collect::<Vec<_>>().join("\n");
     finish(item, &text, ctx, read.truncated)
 }
@@ -1388,7 +1393,16 @@ mod tests {
             }).join("\n");
         write(&scope.logs_root().join("richfiles-window-gestures.jsonl"),
               &format!("{gestures}\n{desktop_delete}\n{extra_gestures}\n{record}"));
+        let mut desktop = record.clone();
+        desktop["operation"] = serde_json::json!("desktopHandoff");
+        desktop["title"] = serde_json::json!("Private workspace window title");
+        write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{record}"));
         let items = collect(Category::Configuration, &scope, &Context::default(), 0);
+        let desktop = items.iter().find(|item| item.source == "RichDesktop timing log").unwrap();
+        assert_eq!(desktop.status, Status::Collected);
+        assert!(desktop.text.contains("operation=desktopHandoff"));
+        assert!(!desktop.text.contains("Private workspace window title"));
+        assert!(!desktop.text.contains("operation=copy"));
         let timing = items.iter().find(|item| item.source == "RichFiles timing log").unwrap();
         assert_eq!(timing.status, Status::Collected);
         assert_eq!(timing.coverage, Coverage::InWindow);

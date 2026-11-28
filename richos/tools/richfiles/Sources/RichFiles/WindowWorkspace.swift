@@ -1,4 +1,6 @@
 import AppKit
+import RichDesktopCore
+import RichFilesCore
 import Combine
 import SwiftUI
 
@@ -75,7 +77,9 @@ final class WindowWorkspace: ObservableObject {
         guard secondary == nil || second != nil else { return nil }
         let snapshot = Session(primary: first, secondary: second, split: isSplit, active: active,
                                git: nil)
-        guard let data = try? JSONEncoder().encode(snapshot), data.count <= Self.maximumSessionBytes else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(snapshot), data.count <= Self.maximumSessionBytes else { return nil }
         return data
     }
 
@@ -155,10 +159,13 @@ struct WindowBrowserView: View {
     private let handoffID: String?
     private let launchHandoffID: String?
     private let suiteWindowIndex: Int?
+    private let desktopRequestID: String?
+    @State private var restoredForDesktop = false
 
     init(start: URL, actions: BrowserActions, openRequests: FolderOpenDelegate,
          supportsSessionRestore: Bool = false, placementFamily: BrowserWindowPlacement.Family? = nil,
-         handoffID: String? = nil, launchHandoffID: String? = nil, suiteWindowIndex: Int? = nil) {
+         handoffID: String? = nil, launchHandoffID: String? = nil, suiteWindowIndex: Int? = nil,
+         desktopRequestID: String? = nil) {
         _workspace = StateObject(wrappedValue: WindowWorkspace(start: start))
         self.start = start
         self.actions = actions
@@ -168,6 +175,7 @@ struct WindowBrowserView: View {
         self.handoffID = handoffID
         self.launchHandoffID = launchHandoffID
         self.suiteWindowIndex = suiteWindowIndex
+        self.desktopRequestID = desktopRequestID
     }
 
     var body: some View {
@@ -262,7 +270,7 @@ struct WindowBrowserView: View {
     private func appear() {
         if !appeared {
             appeared = true
-            openRequests.actions = actions
+            if desktopRequestID == nil { openRequests.actions = actions }
             if let windows = openRequests.updateWindows, let index = suiteWindowIndex
                 ?? (supportsSessionRestore && openRequests.claimInitialBrowser() ? 0 : nil) {
                 if windows.indices.contains(index) {
@@ -353,6 +361,12 @@ struct WindowBrowserView: View {
                 return SuiteBrowserWindow(session: session, frame: window.frame,
                                           layout: paneLayout, minimized: window.isMiniaturized)
             }
+            openRequests.desktopSnapshots[window.windowNumber] = { [weak window] includeShelf in
+                guard let window, appeared, workspace.cleanupFolder == nil, window.attachedSheet == nil,
+                      !window.styleMask.contains(.fullScreen), let session = workspace.sessionData() else { return nil }
+                return DesktopBrowserSession(session: session, shelf: includeShelf ? actions.shelf : [])
+            }
+            restoreDesktopSession(in: window)
             restoreUpdateFrame(window)
             if closeForWindowlessUpdate {
                 window.close()
@@ -369,8 +383,27 @@ struct WindowBrowserView: View {
         }
         if notice.name == NSWindow.willCloseNotification {
             openRequests.suiteWindows.removeValue(forKey: window.windowNumber)
+            openRequests.removeDesktopSnapshot(window.windowNumber)
             releasePlacement()
         }
+    }
+
+    private func restoreDesktopSession(in window: NSWindow) {
+        guard !restoredForDesktop, let raw = desktopRequestID, let id = UUID(uuidString: raw),
+              let request = openRequests.takeDesktopRequest(id) else { return }
+        restoredForDesktop = true
+        guard request.until > Date(), let member = request.member, let session = request.session,
+              let snapshot = try? JSONDecoder().decode(DesktopBrowserSession.self, from: session),
+              workspace.restoreSession(snapshot.session) else {
+            try? SuiteWindowRequest.respond(.init(accepted: false), to: request)
+            return
+        }
+        let shelf = snapshot.shelf.filter { original in
+            (try? FileReference(url: original.url)) == original
+        }
+        if !shelf.isEmpty { actions.addToShelf(shelf) }
+        openRequests.desktopOwned[member, default: [:]][window.windowNumber] = session
+        try? SuiteWindowRequest.respond(.init(accepted: true, windowNumber: window.windowNumber), to: request)
     }
 
     private func releasePlacement() {
@@ -392,6 +425,7 @@ struct WindowBrowserView: View {
     }
 
     private func receiveFolderOpen() {
+        for id in openRequests.takeDesktopWindowsToOpen() { openWindow(id: "richfiles-richdesktop", value: id.uuidString) }
         if let cleanLaunchDeadline, ProcessInfo.processInfo.systemUptime < cleanLaunchDeadline,
            workspace.primary.folder == start, workspace.primary.tabs.count == 1,
            workspace.primary.selected.isEmpty, !workspace.isSplit,

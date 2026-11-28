@@ -21,19 +21,29 @@ public enum CanvasGeometry {
     }
 
     public static func sweep(_ rectangle: CGRect, members: [Member], labels: [UUID: CGRect] = [:]) -> [UUID] {
-        let selection = rectangle.standardized
-        guard usable(selection) else { return [] }
-        var covered: [CGRect] = labels.values.filter(usable)
-        var result: [UUID] = []
-        for member in members where usable(member.frame) {
-            let exposed = uncovered(member.frame, by: covered)
-            let touchedLabel = labels[member.id].map { usable($0.intersection(selection)) } ?? false
-            if touchedLabel || exposed.contains(where: { usable($0.intersection(selection)) }) {
-                result.append(member.id)
+        return SweepTargets(members: members, labels: labels).touched(by: rectangle)
+    }
+
+    public struct SweepTargets {
+        private let regions: [(id: UUID, areas: [CGRect])]
+
+        public init(members: [Member], labels: [UUID: CGRect] = [:]) {
+            var covered = labels.values.filter(CanvasGeometry.usable)
+            regions = members.filter { CanvasGeometry.usable($0.frame) }.map { member in
+                let exposed = CanvasGeometry.uncovered(member.frame, by: covered)
+                covered.append(member.frame)
+                let label = labels[member.id].flatMap { CanvasGeometry.usable($0) ? $0 : nil }
+                return (member.id, exposed + [label].compactMap { $0 })
             }
-            covered.append(member.frame)
         }
-        return result
+
+        public func touched(by rectangle: CGRect) -> [UUID] {
+            let selection = rectangle.standardized
+            guard CanvasGeometry.usable(selection) else { return [] }
+            return regions.compactMap { region in
+                region.areas.contains { CanvasGeometry.usable($0.intersection(selection)) } ? region.id : nil
+            }
+        }
     }
 
     /// Fully obscured members still have a visible label on the canvas. Put labels in free title rows

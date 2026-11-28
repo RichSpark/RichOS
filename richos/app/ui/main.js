@@ -6771,6 +6771,36 @@ async function openNotificationChat() {
 }
 Bridge.listen("rich://open-chat-notification", openNotificationChat);
 
+Bridge.listen("rich://richdesktop-chat", async ({ payload }) => {
+  if (typeof payload?.id !== "string" || Date.now() >= payload.expiresAt) return;
+  const answer = (accepted, needsConfirmation = false, state = null) => Bridge.invoke("richdesktop_chat_reply", {
+    id: payload.id, result: { accepted, needsConfirmation, state },
+  }).catch(() => {});
+  const target = payload.target;
+  if (!target) {
+    if (!activeThreadId || !threadRow(activeThreadId) || mainView !== "conversation") return answer(false);
+    return answer(true, false, { thread: activeThreadId, ...window.RichOutput?.desktopState() });
+  }
+  if (!threadRow(target.thread)) return answer(false);
+  const changing = activeThreadId !== target.thread || mainView !== "conversation";
+  if (changing && activeThreadId && !payload.explicit) return answer(false, true);
+  // Let the chat retain ownership while the composer or an app operation is in use.
+  if ((changing || target.output != null) && (anyLiveTurn() || voiceMode || inputEl.value.trim())) {
+    return answer(false, changing);
+  }
+  if (changing) {
+    if (homeIsUp()) window.RichHome.hide("switch");
+    await openThread(target.thread);
+  }
+  if (activeThreadId !== target.thread || Date.now() >= payload.expiresAt) return answer(false);
+  if (target.output != null) {
+    const restored = await window.RichOutput?.restoreDesktop(target.thread, target.output, target.startMs,
+      () => activeThreadId === target.thread && Date.now() < payload.expiresAt);
+    if (!restored) return answer(false);
+  }
+  return answer(true);
+});
+
 // ---------------------------------------------------------------------------------------
 // Thread context menu — rename, pin, archive (§3.1)
 //
@@ -8906,6 +8936,7 @@ const searchState = {
   gen: Math.floor(performance.timeOrigin * 1024),
   open: false,
   navHits: [],
+  savedViews: [],
   conversations: null,
   conversationTimer: null,
   companyMemory: null,
@@ -9071,6 +9102,7 @@ function openSearch() {
   searchState.recordNodes = [];
   searchState.active = -1;
   searchState.navHits = [];
+  searchState.savedViews = [];
   searchState.conversations = null;
   searchState.companyMemory = null;
   searchState.memoryDetail = null;
@@ -9414,6 +9446,20 @@ function searchNavRow(hit) {
   return b;
 }
 
+function searchSavedViewRow(hit) {
+  const index = searchState.items.length;
+  const row = searchNode("button", "result-item srch-hit srch-nav");
+  row.type = "button";
+  row.id = "search-result-" + index;
+  row.setAttribute("role", "option");
+  row.dataset.index = String(index);
+  row.dataset.key = "saved-view:" + hit.id;
+  row.append(searchNode("span", "result-title", hit.name), searchNode("span", "result-meta", hit.workspace));
+  row.addEventListener("click", () => activateSearchHit(index));
+  searchState.items.push({ key: row.dataset.key, node: row, kind: "saved-view", hit, generation: searchState.gen });
+  return row;
+}
+
 function searchWhy(hit) {
   if (hit.why === "exact") return "exact " + hit.exact.map((s) => "“" + s + "”").join(" ");
   if (hit.why === "both") return "meaning · words";
@@ -9546,6 +9592,10 @@ function renderSearchResults(before) {
     const label = hits[0].entity_label;
     frag.appendChild(searchNode("div", "result-group" + (label === "No entity" ? "" : " result-group--entity"), label));
     for (const hit of hits) frag.appendChild(searchNavRow(hit));
+  }
+  if (searchState.savedViews.length) {
+    frag.appendChild(searchNode("div", "result-group", "Saved Views"));
+    for (const hit of searchState.savedViews) frag.appendChild(searchSavedViewRow(hit));
   }
   const group = searchNode("div", "result-group srch-group");
   group.appendChild(searchNode("span", null, "Documents"));
@@ -9704,9 +9754,10 @@ async function runSearch(animate) {
   const started = performance.now();
   const request = { query, super_finder: searchSuperEl.checked, strict: searchStrictEl.checked, offset: 0, limit: SEARCH_PAGE };
   const sourceIds = searchState.sourceSelection === null ? null : [...searchState.sourceSelection];
-  const [nav, docs] = await Promise.all([
+  const [nav, docs, savedViews] = await Promise.all([
     Bridge.invoke("search_nav", { query, limit: 40 }).catch(() => []),
     Bridge.invoke("search_documents", { request, generation: gen, sourceIds }).catch(() => null),
+    Bridge.invoke("richdesktop_search", { query }).catch(() => []),
   ]);
   if (gen !== searchState.gen || !searchState.open) return;
   const firstResponse = !searchPanelEl.classList.contains("is-results");
@@ -9718,6 +9769,7 @@ async function runSearch(animate) {
   }
   const before = animate ? searchSnapshot() : null;
   searchState.navHits = nav || [];
+  searchState.savedViews = savedViews || [];
   searchState.conversations = null;
   searchState.companyMemory = null;
   searchState.memoryDetail = null;
@@ -9759,7 +9811,7 @@ async function loadSearchRecords(section, request, generation, firstResultsMs) {
   const scroll = searchResultsEl.scrollTop;
   renderSearchRecords();
   searchResultsEl.scrollTop = scroll;
-  const results = searchState.total + searchState.navHits.length + searchState.items.length - searchState.primaryCount;
+  const results = searchState.total + searchState.navHits.length + searchState.savedViews.length + searchState.items.length - searchState.primaryCount;
   searchCountEl.textContent = (results ? results + (results === 1 ? " result" : " results") + " · " : "") + firstResultsMs + " ms";
   const meaning = response?.status?.meaning.state;
   if (response?.status?.folder.state === "loading" || (request.super_finder && ["starting", "indexing"].includes(meaning))) {
@@ -9860,6 +9912,20 @@ async function openSearchDocument(index) {
 async function activateSearchHit(index) {
   const it = searchState.items[index];
   if (!it) return;
+  if (it.kind === "saved-view") {
+    const generation = searchState.gen;
+    if (it.generation !== generation) return;
+    try {
+      await Bridge.invoke("richdesktop_open_view", { id: it.hit.id });
+      if (generation === searchState.gen && searchState.open) closeSearch();
+    } catch {
+      if (generation === searchState.gen && searchState.open) {
+        const note = it.node.querySelector(".result-meta");
+        if (note) note.textContent = "This saved view could not open.";
+      }
+    }
+    return;
+  }
   if (it.kind === "doc") {
     openSearchDocument(index);
     return;

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 struct CanvasTile {
     enum Kind { case workspace, group, window, coveredLabel }
@@ -8,6 +9,13 @@ struct CanvasTile {
     var frame: CGRect
     let kind: Kind
     let icon: NSImage?
+    var schematic: [CGRect] = []
+}
+
+struct CanvasPlace {
+    let label: String
+    let detail: String
+    let actions: [String]
 }
 
 final class CanvasPanel: NSPanel {
@@ -22,12 +30,15 @@ final class CanvasSurface: NSView {
 
     var tiles: [CanvasTile] = [] { didSet { needsDisplay = true } }
     var previews: [UUID: NSImage] = [:] { didSet { needsDisplay = true } }
+    var places: [UUID: CanvasPlace] = [:] { didSet { needsDisplay = true } }
+    var pointerNotice: (CGPoint, String)? { didSet { needsDisplay = true } }
     var hovered: UUID? { didSet { needsDisplay = true } }
     var highlighted: Set<UUID> = [] { didSet { needsDisplay = true } }
     var title = "" { didSet { needsDisplay = true } }
     var hint = "" { didSet { needsDisplay = true } }
     var allowsSweep = false
     var editing = false
+    var showsChrome = true { didSet { needsDisplay = true } }
     var onPress: (() -> Void)?
     var onHover: ((CGPoint?) -> Void)?
     var onScroll: ((NSEvent, CGPoint) -> Void)?
@@ -35,6 +46,10 @@ final class CanvasSurface: NSView {
     var onFrame: ((CGRect, Bool) -> Void)?
     var onEscape: (() -> Void)?
     var onUndo: (() -> Void)?
+    var onKeyboardSelection: (([UUID]) -> Void)?
+    var onPrimaryKey: (() -> Bool)?
+    var onPlaceAction: ((UUID, String) -> Void)?
+    var afterPaint: (() -> Void)?
     var onEditDrag: ((CanvasTile, CGPoint, CGPoint) -> Void)?
 
     private var hoverArea: NSTrackingArea?
@@ -49,6 +64,15 @@ final class CanvasSurface: NSView {
     private var transitionDuration: TimeInterval = 0
     private var retainOutlineUntil: TimeInterval = 0
     private var landed: Set<UUID> = []
+    private var keyboardIndex = -1
+    private var keyboardSelected: Set<UUID> = []
+    private var keyboardTarget: UUID?
+
+    func resetKeyboardSelection() {
+        keyboardSelected = []
+        keyboardIndex = -1
+        keyboardTarget = nil
+    }
 
     func transition(from: [UUID: CGRect], to: [UUID: CGRect], duration: TimeInterval) {
         stopTransition()
@@ -146,6 +170,7 @@ final class CanvasSurface: NSView {
         resetDrag()
         if let edit, didDrag { onEditDrag?(edit, anchor, end) }
         else if let area { onFrame?(area, true) }
+        else if let (id, action) = placeAction(at: end) { onPlaceAction?(id, action) }
         else { onClick?(end) }
     }
 
@@ -168,6 +193,50 @@ final class CanvasSurface: NSView {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if Int(event.keyCode) == kVK_Return, onPrimaryKey?() == true { return }
+        var seen: Set<UUID> = []
+        let candidates = tiles.filter { $0.kind != .coveredLabel && seen.insert($0.id).inserted }
+        guard !candidates.isEmpty, !editing else { super.keyDown(with: event); return }
+        switch Int(event.keyCode) {
+        case kVK_Tab, kVK_LeftArrow, kVK_RightArrow:
+            let backwards = event.modifierFlags.contains(.shift) || Int(event.keyCode) == kVK_LeftArrow
+            keyboardIndex = (keyboardIndex + candidates.count + (backwards ? -1 : 1)) % candidates.count
+            keyboardTarget = candidates[keyboardIndex].id
+            needsDisplay = true
+        case kVK_Space where keyboardIndex >= 0:
+            let id = candidates[keyboardIndex].id
+            if !keyboardSelected.insert(id).inserted { keyboardSelected.remove(id) }
+            needsDisplay = true
+        case kVK_Return where keyboardIndex >= 0:
+            let chosen = candidates.filter { keyboardSelected.contains($0.id) }.map(\.id)
+            onKeyboardSelection?(chosen.isEmpty ? [candidates[keyboardIndex].id] : chosen)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    private func placeAction(at point: CGPoint) -> (UUID, String)? {
+        guard let tile = tile(at: point), let place = places[tile.id] else { return nil }
+        for (action, frame) in placeButtons(in: tile.frame, actions: place.actions) where frame.contains(point) {
+            return (tile.id, action)
+        }
+        return nil
+    }
+
+    private func placeButtons(in frame: CGRect, actions: [String]) -> [(String, CGRect)] {
+        guard frame.width >= 152, frame.height >= 124 else { return [] }
+        var x = frame.minX + 10
+        return actions.compactMap { action in
+            let available = frame.maxX - 8 - x
+            let width = min(CGFloat(action.count) * 8 + 18, available)
+            guard width >= 90 else { return nil }
+            let button = CGRect(x: x, y: frame.maxY - 36, width: width, height: 25)
+            x += width + 5
+            return (action, button)
+        }
     }
 
     private func resetDrag() {
@@ -200,9 +269,14 @@ final class CanvasSurface: NSView {
             }
             let outline = NSBezierPath(roundedRect: tile.frame, xRadius: 8, yRadius: 8)
             let active = tile.id == hovered || highlighted.contains(tile.id) || landed.contains(tile.id)
+                || keyboardTarget == tile.id || keyboardSelected.contains(tile.id)
             if tile.kind != .group {
                 tileFill.setFill()
                 outline.fill()
+                if places[tile.id] != nil {
+                    let dash: [CGFloat] = [5, 4]
+                    outline.setLineDash(dash, count: dash.count, phase: 0)
+                }
             } else {
                 let dash: [CGFloat] = [5, 4]
                 outline.setLineDash(dash, count: dash.count, phase: 0)
@@ -210,7 +284,10 @@ final class CanvasSurface: NSView {
             (active ? gold : NSColor.separatorColor).setStroke()
             outline.lineWidth = active ? 2 : 1
             outline.stroke()
-            if let preview = previews[tile.id], tile.kind == .window, tile.frame.width >= 160, tile.frame.height >= 100 {
+            if !tile.schematic.isEmpty {
+                paintSchematic(tile.schematic, in: tile.frame.insetBy(dx: 16, dy: 29))
+            }
+            if let preview = previews[tile.id], places[tile.id] == nil, tile.kind == .window, tile.frame.width >= 160, tile.frame.height >= 100 {
                 let available = tile.frame.insetBy(dx: 7, dy: 7)
                 let scale = min(available.width / preview.size.width, (available.height - 23) / preview.size.height)
                 let size = CGSize(width: preview.size.width * scale, height: preview.size.height * scale)
@@ -226,8 +303,18 @@ final class CanvasSurface: NSView {
                           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
             if tile.frame.width >= 60, tile.frame.height >= 22 {
-                drawLabel(tile.title, in: CGRect(x: tile.frame.minX + 8, y: tile.frame.minY + 3,
+                let label = places[tile.id].map { tile.title + " · " + $0.label } ?? tile.title
+                drawLabel(label, in: CGRect(x: tile.frame.minX + 8, y: tile.frame.minY + 3,
                                                   width: tile.frame.width - 16, height: 19), size: 14, color: .labelColor)
+            }
+            if let place = places[tile.id], tile.kind == .window, tile.frame.width >= 152, tile.frame.height >= 124 {
+                drawLabel(place.detail, in: CGRect(x: tile.frame.minX + 10, y: tile.frame.maxY - 61,
+                                                   width: tile.frame.width - 20, height: 20), size: 14, color: .secondaryLabelColor)
+                for (action, frame) in placeButtons(in: tile.frame, actions: place.actions) {
+                    gold.withAlphaComponent(0.18).setFill()
+                    NSBezierPath(roundedRect: frame, xRadius: 5, yRadius: 5).fill()
+                    drawLabel(action, in: frame.insetBy(dx: 5, dy: 3), size: 14, color: .labelColor)
+                }
             }
             if editing, active, tile.kind != .coveredLabel {
                 gold.setFill()
@@ -252,8 +339,20 @@ final class CanvasSurface: NSView {
             outline.lineWidth = 2
             outline.stroke()
         }
-        drawLabel(title, in: CGRect(x: 20, y: 14, width: max(0, bounds.width - 40), height: 26), size: 19, color: .labelColor)
-        drawLabel(hint, in: CGRect(x: 20, y: 42, width: max(0, bounds.width - 40), height: 22), size: 14, color: .secondaryLabelColor)
+        if let (point, notice) = pointerNotice {
+            let frame = CGRect(x: min(max(8, point.x + 10), bounds.width - 166),
+                               y: min(max(8, point.y - 34), bounds.height - 30), width: 154, height: 28)
+            tileFill.setFill()
+            NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
+            drawLabel(notice, in: frame.insetBy(dx: 7, dy: 4), size: 14, color: .labelColor)
+        }
+        if showsChrome {
+            drawLabel(title, in: CGRect(x: 20, y: 14, width: max(0, bounds.width - 40), height: 26), size: 19, color: .labelColor)
+            drawLabel(hint, in: CGRect(x: 20, y: 42, width: max(0, bounds.width - 40), height: 22), size: 14, color: .secondaryLabelColor)
+        }
+        let finish = afterPaint
+        afterPaint = nil
+        finish?()
     }
 
     private func drawLabel(_ label: String, in frame: CGRect, size: CGFloat, color: NSColor) {
@@ -265,4 +364,22 @@ final class CanvasSurface: NSView {
     }
 
     private func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+}
+
+func paintSchematic(_ frames: [CGRect], in area: CGRect) {
+    guard area.width > 2, area.height > 2 else { return }
+    let bounds = frames.reduce(CGRect.null) { $0.union($1) }
+    guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return }
+    let scale = min(area.width / bounds.width, area.height / bounds.height)
+    let origin = CGPoint(x: area.midX - bounds.width * scale / 2, y: area.midY - bounds.height * scale / 2)
+    for frame in frames.reversed() {
+        let rect = CGRect(x: origin.x + (frame.minX - bounds.minX) * scale, y: origin.y + (frame.minY - bounds.minY) * scale,
+                          width: frame.width * scale, height: frame.height * scale)
+        let shape = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
+        NSColor.windowBackgroundColor.setFill()
+        shape.fill()
+        NSColor.secondaryLabelColor.withAlphaComponent(0.72).setStroke()
+        shape.lineWidth = 0.8
+        shape.stroke()
+    }
 }

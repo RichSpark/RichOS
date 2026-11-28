@@ -99,10 +99,12 @@ public indirect enum CanvasItem: Codable, Identifiable, Equatable, Sendable {
 public struct WindowPlacement: Codable, Equatable, Sendable {
     public let windowID: UUID
     public var frame: CGRect
+    public var source: WindowSource?
 
-    public init(windowID: UUID, frame: CGRect) {
+    public init(windowID: UUID, frame: CGRect, source: WindowSource? = nil) {
         self.windowID = windowID
         self.frame = frame
+        self.source = source
     }
 }
 
@@ -174,7 +176,8 @@ public struct WorkspaceStore: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(library)
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
         try data.write(to: file, options: .atomic)
     }
 }

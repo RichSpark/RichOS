@@ -9,15 +9,18 @@ final class NativeFocus {
     private let placements = NativePlacementQueue()
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     private(set) var members: [NativeWindow] = []
+    var ungroupedFrontWindows: Set<WindowIdentity> = []
 
     func selectionChanged() {
         placements.invalidate()
         members.removeAll()
+        ungroupedFrontWindows = []
     }
 
-    func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow]) async -> Set<UUID> {
+    func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = []) async -> Set<UUID> {
         let generation = placements.currentGeneration
-        let accepted = await placements.apply(desired, windows: windows, safeAreas: safeAreas(), generation: generation)
+        let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
+                                              generation: generation)
         guard !Task.isCancelled, placements.currentGeneration == generation else { return [] }
         members = accepted.compactMap { windows[$0] }
         return Set(accepted)
@@ -27,11 +30,12 @@ final class NativeFocus {
         let generation = placements.currentGeneration
         let before = WindowAccessibility.order()
         let ids = Set(members.map { $0.identity.number })
+        let allowed = Set(ungroupedFrontWindows.map(\.number))
         guard !ids.isEmpty else { return true }
         let foreign = before.filter { $0.process != owner && $0.frame.intersects(display) }
         guard members.allSatisfy({ $0.isCurrent(in: foreign) }) else { return false }
 
-        if let firstUnselected = foreign.first(where: { !ids.contains($0.number) }) {
+        if let firstUnselected = foreign.first(where: { !ids.contains($0.number) && !allowed.contains($0.number) }) {
             panel.order(.above, relativeTo: Int(firstUnselected.number))
         } else if let lastSelected = foreign.last(where: { ids.contains($0.number) }) {
             panel.order(.below, relativeTo: Int(lastSelected.number))
@@ -56,10 +60,11 @@ final class NativeFocus {
 
     func isOrdered(on panel: NSPanel, display: CGRect) -> Bool {
         let ids = Set(members.map { $0.identity.number })
+        let allowed = Set(ungroupedFrontWindows.map(\.number))
         let ordered = WindowAccessibility.order()
         guard let backdrop = ordered.firstIndex(where: { $0.process == owner && Int($0.number) == panel.windowNumber }) else { return false }
         let above = ordered[..<backdrop].filter { $0.process != owner && $0.frame.intersects(display) }
-        return Set(above.map(\.number)) == ids
+        return Set(above.map(\.number)).subtracting(allowed) == ids
     }
 
     func activate(_ window: NativeWindow) async -> Bool {
@@ -101,8 +106,8 @@ final class NativeFocus {
 private final class NativePlacementQueue: @unchecked Sendable {
     private struct Move {
         let window: NativeWindow
-        let original: CGPoint
-        let applied: CGPoint
+        let original: CGRect
+        let applied: CGRect
     }
 
     private let queue = DispatchQueue(label: "app.richos.richdesktop.placement", qos: .userInitiated)
@@ -114,7 +119,8 @@ private final class NativePlacementQueue: @unchecked Sendable {
 
     func invalidate() { gate.withLock { generation += 1 } }
 
-    func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], safeAreas: [CGRect], generation: Int) async -> [UUID] {
+    func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID>,
+               safeAreas: [CGRect], generation: Int) async -> [UUID] {
         await run {
             guard self.currentGeneration == generation else { return [] }
             let selected = Set(desired.compactMap { windows[$0.windowID]?.identity })
@@ -122,7 +128,8 @@ private final class NativePlacementQueue: @unchecked Sendable {
             var accepted: [UUID] = []
             for placement in desired {
                 guard self.currentGeneration == generation else { break }
-                guard let window = windows[placement.windowID], self.place(window, at: placement.frame, safeAreas: safeAreas)
+                guard let window = windows[placement.windowID], self.place(window, at: placement.frame,
+                    resize: resize.contains(placement.windowID), safeAreas: safeAreas, generation: generation)
                 else { continue }
                 accepted.append(placement.windowID)
             }
@@ -147,16 +154,21 @@ private final class NativePlacementQueue: @unchecked Sendable {
         }
     }
 
-    private func place(_ window: NativeWindow, at frame: CGRect, safeAreas: [CGRect]) -> Bool {
-        guard window.isCurrent(in: WindowAccessibility.order()), let original = window.currentFrame(),
-              original.size == frame.size else { return false }
-        guard original.origin != frame.origin else { return true }
-        guard WindowAccessibility.move(window.element, to: frame.origin), let actual = window.currentFrame()
-        else { return false }
-        if actual.origin != original.origin {
+    private func place(_ window: NativeWindow, at frame: CGRect, resize: Bool, safeAreas: [CGRect], generation: Int) -> Bool {
+        guard window.isCurrent(in: WindowAccessibility.order()), let original = window.currentFrame() else { return false }
+        if original.size != frame.size {
+            guard resize, safeAreas.contains(where: { $0.contains(frame) }) else { return false }
+            _ = WindowAccessibility.resize(window.element, to: frame.size)
+        }
+        if original.origin != frame.origin || original.size != frame.size, currentGeneration == generation {
+            _ = WindowAccessibility.move(window.element, to: frame.origin)
+        }
+        guard let actual = window.currentFrame() else { return false }
+        if actual != original {
             let prior = moves[window.identity]
-            let oldOrigin = prior?.applied == original.origin ? prior?.original ?? original.origin : original.origin
-            moves[window.identity] = Move(window: window, original: oldOrigin, applied: actual.origin)
+            let oldOrigin = prior?.applied.origin == original.origin ? prior?.original.origin ?? original.origin : original.origin
+            let oldSize = prior?.applied.size == original.size ? prior?.original.size ?? original.size : original.size
+            moves[window.identity] = Move(window: window, original: CGRect(origin: oldOrigin, size: oldSize), applied: actual)
         }
         if actual != frame { restore(window: window.identity, safeAreas: safeAreas) }
         return actual == frame
@@ -171,14 +183,21 @@ private final class NativePlacementQueue: @unchecked Sendable {
     private func restore(window identity: WindowIdentity, safeAreas: [CGRect]) {
         guard let move = moves.removeValue(forKey: identity),
               move.window.isCurrent(in: WindowAccessibility.order()),
-              let liveFrame = move.window.currentFrame(), liveFrame.origin == move.applied else { return }
-        let before = CGRect(origin: move.original, size: liveFrame.size)
+              let liveFrame = move.window.currentFrame() else { return }
+        let restoreSize = move.original.size != move.applied.size && liveFrame.size == move.applied.size
+        let restoreOrigin = move.original.origin != move.applied.origin && liveFrame.origin == move.applied.origin
+        let before = CGRect(origin: restoreOrigin ? move.original.origin : liveFrame.origin,
+                            size: restoreSize ? move.original.size : liveFrame.size)
         let titleStrip = CGRect(x: before.minX, y: before.minY, width: before.width, height: min(22, before.height))
         let canReach = safeAreas.contains { area in
             let visible = area.intersection(titleStrip)
             return visible.width >= min(80, titleStrip.width) && visible.height == titleStrip.height
         }
-        if canReach { _ = WindowAccessibility.move(move.window.element, to: move.original) }
+        guard canReach else { return }
+        if restoreSize { _ = WindowAccessibility.resize(move.window.element, to: before.size) }
+        if restoreOrigin, move.window.currentFrame()?.origin == liveFrame.origin {
+            _ = WindowAccessibility.move(move.window.element, to: before.origin)
+        }
     }
 
     private func run<T>(_ action: @escaping () -> T) async -> T {

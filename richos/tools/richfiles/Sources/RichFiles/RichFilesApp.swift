@@ -1,5 +1,6 @@
 import AppKit
 import CoreServices
+import RichDesktopCore
 import RichFilesCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -47,6 +48,11 @@ struct SuiteBrowserWindow: Codable {
     let frame: CGRect
     let layout: BrowserWindowPlacement.Layout
     let minimized: Bool
+}
+
+struct DesktopBrowserSession: Codable {
+    let session: Data
+    let shelf: [FileReference]
 }
 
 @MainActor
@@ -104,6 +110,12 @@ public struct RichFilesScenes: Scene {
         }
         .defaultSize(width: 1120, height: 700)
 
+        WindowGroup("RichFiles", id: "richfiles-richdesktop", for: String.self) { $requestID in
+            DesktopBrowserWindow(openRequests: delegate, requestID: requestID)
+                .frame(minWidth: 720, minHeight: 420)
+                .defaultAppStorage(RichFilesInstallation.preferences)
+        }
+        .defaultSize(width: 1120, height: 700)
     }
 
     private static var requestedHandoff: String? {
@@ -124,6 +136,17 @@ public struct RichFilesScenes: Scene {
     }
 }
 
+private struct DesktopBrowserWindow: View {
+    @StateObject private var actions = BrowserActions()
+    @ObservedObject var openRequests: FolderOpenDelegate
+    let requestID: String?
+
+    var body: some View {
+        WindowBrowserView(start: FileManager.default.homeDirectoryForCurrentUser, actions: actions, openRequests: openRequests,
+                          placementFamily: .handoff, desktopRequestID: requestID)
+    }
+}
+
 @MainActor
 public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published private(set) var requestID = UUID()
@@ -132,6 +155,10 @@ public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, Observab
     private var handoffs: [UUID] = []
     private var openedHandoffs: Set<UUID> = []
     private var openedInitialBrowser = false
+    private var desktopRequests: [UUID: SuiteWindowRequest.Request] = [:]
+    private var desktopWindowsToOpen: [UUID] = []
+    var desktopSnapshots: [Int: (Bool) -> DesktopBrowserSession?] = [:]
+    var desktopOwned: [UUID: [Int: Data]] = [:]
     let windowPlacement = BrowserWindowPlacement(defaults: RichFilesInstallation.preferences)
     private var windowRecording: WindowRecording?
     private var suiteRestart: SuiteRestart?
@@ -148,6 +175,9 @@ public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, Observab
     weak var actions: BrowserActions?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveDesktopRequest(_:)),
+            name: SuiteWindowRequest.notice, object: Bundle.main.bundleURL.standardizedFileURL.path,
+            suspensionBehavior: .deliverImmediately)
         suiteRestart = SuiteRestart(operation: .richFilesSuiteRestart) { [weak self] in
             self?.snapshotForUpdate()
         }
@@ -160,6 +190,59 @@ public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, Observab
         }
         Task {
             _ = await WindowGestureService.request("register-if-desktop-enabled", in: Bundle.main.bundleURL)
+        }
+    }
+
+    @objc private func receiveDesktopRequest(_ notice: Notification) {
+        let ownBundle = Bundle.main.bundleURL.standardizedFileURL
+        let companion = ownBundle.deletingLastPathComponent().appendingPathComponent("RichDesktop.app")
+        guard let pid = notice.userInfo?["sender"] as? NSNumber,
+              let sender = NSRunningApplication(processIdentifier: pid.int32Value),
+              sender.bundleIdentifier == "app.richos.richdesktop", sender.bundleURL?.standardizedFileURL == companion,
+              let raw = notice.userInfo?["request"] as? String, let id = UUID(uuidString: raw),
+              let request = try? SuiteWindowRequest.take(id) else { return }
+        switch request.operation {
+        case .capture:
+            guard let number = request.windowNumber, let snapshot = desktopSnapshots[number]?(request.includeShelf),
+                  let blob = try? JSONEncoder().encode(snapshot) else {
+                try? SuiteWindowRequest.respond(.init(accepted: false), to: request)
+                return
+            }
+            try? SuiteWindowRequest.respond(.init(accepted: true, windowNumber: number, session: blob), to: request)
+        case .restore:
+            guard let member = request.member, let session = request.session else {
+                try? SuiteWindowRequest.respond(.init(accepted: false), to: request)
+                return
+            }
+            if let windows = desktopOwned[member],
+               let existing = windows.first(where: { number, bytes in
+                   guard bytes == session, let snapshot = desktopSnapshots[number]?(true),
+                         let stored = try? JSONDecoder().decode(DesktopBrowserSession.self, from: bytes) else { return false }
+                   return snapshot.session == stored.session && snapshot.shelf == stored.shelf
+               }) {
+                try? SuiteWindowRequest.respond(.init(accepted: true, windowNumber: existing.key), to: request)
+                return
+            }
+            desktopRequests[id] = request
+            desktopWindowsToOpen.append(id)
+            requestID = UUID()
+        }
+    }
+
+    func takeDesktopWindowsToOpen() -> [UUID] {
+        defer { desktopWindowsToOpen.removeAll() }
+        return desktopWindowsToOpen
+    }
+
+    func takeDesktopRequest(_ id: UUID) -> SuiteWindowRequest.Request? {
+        desktopRequests.removeValue(forKey: id)
+    }
+
+    func removeDesktopSnapshot(_ number: Int) {
+        desktopSnapshots.removeValue(forKey: number)
+        for member in Array(desktopOwned.keys) {
+            desktopOwned[member]?.removeValue(forKey: number)
+            if desktopOwned[member]?.isEmpty == true { desktopOwned.removeValue(forKey: member) }
         }
     }
 

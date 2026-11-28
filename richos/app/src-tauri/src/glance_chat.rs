@@ -116,6 +116,12 @@ mod native {
     #[serde(tag = "action", rename_all = "snake_case")]
     enum Command {
         List,
+        DesktopSnapshot,
+        DesktopRestore {
+            state: crate::richdesktop::ChatState,
+            #[serde(default)]
+            explicit: bool,
+        },
         Attach {
             length: usize,
             #[serde(default)]
@@ -226,6 +232,8 @@ mod native {
         let mut threads = state.reader.snapshot().threads();
         threads.retain(|thread| thread.entity_id.is_some());
         match command {
+            Command::DesktopSnapshot => Ok(crate::richdesktop::chat(app, None, false)),
+            Command::DesktopRestore { state, explicit } => Ok(crate::richdesktop::chat(app, Some(state), explicit)),
             Command::List => {
                 threads.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
                 let choices: Vec<_> = threads.iter().take(40).map(|thread| {
