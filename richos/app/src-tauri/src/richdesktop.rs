@@ -142,11 +142,36 @@ pub struct SearchHit {
     workspace: String,
 }
 
+#[cfg(target_os = "macos")]
+fn library_path() -> Option<PathBuf> {
+    use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+
+    // RichDesktop uses FileManager.homeDirectoryForCurrentUser. A shell or test HOME
+    // override must still resolve to the same native workspaces inside RichFinder.
+    let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut found = std::ptr::null_mut();
+    let mut buffer = [0u8; 16384];
+    // getpwuid_r fills caller-owned storage. The C string is used while that storage lives.
+    let status = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(), record.as_mut_ptr(), buffer.as_mut_ptr().cast(), buffer.len(), &mut found,
+        )
+    };
+    if status != 0 || found.is_null() { return None; }
+    let directory = unsafe { (*found).pw_dir };
+    if directory.is_null() { return None; }
+    let bytes = unsafe { CStr::from_ptr(directory) }.to_bytes();
+    let home = std::path::Path::new(std::ffi::OsStr::from_bytes(bytes));
+    home.is_absolute().then(|| home.join("Library/Application Support/RichDesktop/Workspaces.json"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn library_path() -> Option<PathBuf> { None }
+
 fn list() -> Option<Library> {
     use std::io::Read;
     const MAX: u64 = 8 * 1024 * 1024;
-    let home = std::env::home_dir()?;
-    let path = home.join("Library/Application Support/RichDesktop/Workspaces.json");
+    let path = library_path()?;
     let mut reader = std::fs::File::open(path).ok()?.take(MAX + 1);
     let mut data = Vec::new();
     reader.read_to_end(&mut data).ok()?;
