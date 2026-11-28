@@ -272,6 +272,7 @@ struct WindowBrowserView: View {
         if !appeared {
             appeared = true
             openRequests.actions = actions
+            openRequests.rememberDesktopWindowOpener(openWindow)
             if let windows = openRequests.updateWindows, let index = suiteWindowIndex
                 ?? (supportsSessionRestore && openRequests.claimInitialBrowser() ? 0 : nil) {
                 if windows.indices.contains(index) {
@@ -391,13 +392,14 @@ struct WindowBrowserView: View {
     }
 
     private func restoreDesktopSession(in window: NSWindow) {
-        guard !restoredForDesktop, let raw = desktopRequestID, let id = UUID(uuidString: raw),
-              let request = openRequests.takeDesktopRequest(id) else { return }
+        guard !restoredForDesktop, let id = shelfID else { return }
         restoredForDesktop = true
-        guard request.until > Date(), let member = request.member, let session = request.session,
+        let request = openRequests.takeDesktopRequest(id)
+        guard let request, request.until > Date(), let member = request.member, let session = request.session,
               let snapshot = try? JSONDecoder().decode(DesktopBrowserSession.self, from: session),
               workspace.restoreSession(snapshot.session) else {
-            try? SuiteWindowRequest.respond(.init(accepted: false), to: request)
+            if let request { try? SuiteWindowRequest.respond(.init(accepted: false), to: request) }
+            DispatchQueue.main.async { [weak window] in window?.close() }
             return
         }
         let shelf = snapshot.shelf.filter { original in
@@ -427,7 +429,6 @@ struct WindowBrowserView: View {
     }
 
     private func receiveFolderOpen() {
-        for id in openRequests.takeDesktopWindowsToOpen() { openWindow(id: "richfiles-richdesktop", value: id.uuidString) }
         if let cleanLaunchDeadline, ProcessInfo.processInfo.systemUptime < cleanLaunchDeadline,
            workspace.primary.folder == start, workspace.primary.tabs.count == 1,
            workspace.primary.selected.isEmpty, !workspace.isSplit,

@@ -147,6 +147,7 @@ public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, Observab
     private var openedInitialBrowser = false
     private var desktopRequests: [UUID: SuiteWindowRequest.Request] = [:]
     private var desktopWindowsToOpen: [UUID] = []
+    private var desktopWindowOpener: OpenWindowAction?
     var desktopSnapshots: [Int: (Bool) -> DesktopBrowserSession?] = [:]
     var desktopOwned: [UUID: [Int: Data]] = [:]
     let windowPlacement = BrowserWindowPlacement(defaults: RichFilesInstallation.preferences)
@@ -214,14 +215,25 @@ public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, Observab
                 return
             }
             desktopRequests[id] = request
-            desktopWindowsToOpen.append(id)
-            requestID = UUID()
+            if let opener = desktopWindowOpener { opener(id: "richfiles-richdesktop", value: id.uuidString) }
+            else { desktopWindowsToOpen.append(id) }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(0, request.until.timeIntervalSinceNow)))
+                self?.desktopRequests.removeValue(forKey: id)
+                self?.desktopWindowsToOpen.removeAll { $0 == id }
+            }
         }
     }
 
-    func takeDesktopWindowsToOpen() -> [UUID] {
-        defer { desktopWindowsToOpen.removeAll() }
-        return desktopWindowsToOpen
+    func rememberDesktopWindowOpener(_ opener: OpenWindowAction) {
+        desktopWindowOpener = opener
+        let pending = desktopWindowsToOpen
+        desktopWindowsToOpen.removeAll()
+        let now = Date()
+        for id in pending {
+            guard let request = desktopRequests[id], request.until > now else { continue }
+            opener(id: "richfiles-richdesktop", value: id.uuidString)
+        }
     }
 
     func takeDesktopRequest(_ id: UUID) -> SuiteWindowRequest.Request? {
@@ -238,7 +250,7 @@ public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, Observab
 
     private func snapshotForUpdate() -> Data? {
         guard actions?.canRestartAfterUpdate == true,
-              pending.isEmpty, handoffs.isEmpty, !imageViewerSettingsRequested else { return nil }
+              pending.isEmpty, handoffs.isEmpty, desktopRequests.isEmpty, !imageViewerSettingsRequested else { return nil }
         let windows = NSApp.windows.filter { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized || NSApp.isHidden) }
         guard windows.allSatisfy({ suiteWindows[$0.windowNumber] != nil }) else { return nil }
         let ordered = NSApp.orderedWindows.filter { suiteWindows[$0.windowNumber] != nil }
