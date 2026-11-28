@@ -40,6 +40,13 @@ test/richfiles-menu-corners.test.py).
 --transfers copies and pastes a file into a wide List pane, then drags an item
 from the other RichFiles pane. It checks receipt, selection, viewport, destination
 activation and refresh.
+
+--sort-menu opens the toolbar's sort button with ONE real click right after a click on a file, on
+a folder and on empty space, reads the menu's fields in order (Name, Extension, Type, Size, Date
+modified, Date created, then the unchanged lower section), pictures the dot beside the active
+field before and after choosing Date created, and times three toolbar tooltips from the moment the
+pointer settles (hover-delay.swift, compiled on the host and run in the guest; judged by
+sort_menu_verdict, tested in test/richfiles-sort-menu.test.py).
 """
 import argparse
 import json
@@ -131,6 +138,22 @@ def menu_target(items):
     if items[:1] == ["New Folder"]:
         return "empty"
     return None
+
+
+SORT_FIELDS = ["Name", "Extension", "Type", "Size", "Date modified", "Date created"]
+SORT_LOWER = ["Ascending", "Folders First", "Group by Type", "Show Hidden Files", "Remember View for This Folder"]
+
+
+def sort_menu_verdict(titles):
+    """Is RichFiles' sort menu as the CEO asked (2026-11-28)? titles: the menu's item titles in screen
+    order, the heading and separators already left out. The six fields come first in File Explorer's
+    order, Date created right under Date modified, then the lower section unchanged (Group by Type
+    is absent while sorting by Type). Returns (ok, facts)."""
+    fields = titles[:len(SORT_FIELDS)]
+    lower = titles[len(SORT_FIELDS):]
+    expected_lower = [t for t in SORT_LOWER if t in lower or t != "Group by Type"]
+    facts = {"fields": fields, "lower": lower}
+    return fields == SORT_FIELDS and lower[:len(expected_lower)] == expected_lower, facts
 
 
 def run(argv, timeout=60):
@@ -981,6 +1004,99 @@ class Walk:
         self.record(f"{theme}: transfer diagnostics correlate both selections with their worker receipts",
                     {"copy", "move"} <= completed, json.dumps(selections[-2:]))
 
+    def sort_menu(self, theme, hover_tool):
+        """The sort button: one click opens it after a click on a file, a folder and empty space; the
+        fields in order with a dot on the active one; the toolbar tooltips' delay after the pointer settles."""
+        pid = self.launch(theme)
+        if hover_tool:
+            run([HERE / "guest.sh", self.vm, "--push", hover_tool, REMOTE + "/hover-delay"], 60)
+            self.guest(f"chmod +x {REMOTE}/hover-delay")
+        button = self.node("Sort and view options")
+        if not button:
+            self.record(f"{theme}: the sort button is on the toolbar", False)
+            return
+        bx, by = self.center(button)
+
+        def menu_titles():
+            items = [n for n in self.nodes("--role", "AXMenuItem")
+                     if n["y"] > by and abs(n["x"] - bx) < 400]
+            return [n["title"] for n in sorted(items, key=lambda n: n["y"]) if n["title"]]
+
+        def open_once(label, said):
+            self.click(bx, by)
+            deadline, titles = time.monotonic() + 2, []
+            while time.monotonic() < deadline and not titles:
+                titles = menu_titles()
+                time.sleep(0.15)
+            self.shot(f"{theme}-sort-{label}")
+            self.record(f"{theme}: one click on the sort button after {said} opens its menu", bool(titles),
+                        json.dumps(titles))
+            return titles
+
+        targets = [("a click on a file", self.node("yet another test file.txt", "--role", "AXButton")),
+                   ("a click on a folder", self.node("Projects", "--role", "AXButton"))]
+        for label, node in targets:
+            if not node:
+                self.record(f"{theme}: {label} target is listed", False)
+                continue
+            self.click(*self.center(node))
+            time.sleep(0.6)
+            titles = open_once(label.replace("a click on ", "after-").replace(" ", "-"), label)
+            self.key(53)
+            time.sleep(0.5)
+        window = self.nodes("--role", "AXWindow")[0]
+        empty = (window["x"] + window["w"] - 120, window["y"] + window["h"] - 80)
+        self.click(*empty)
+        time.sleep(0.6)
+        titles = open_once("after-empty-space", "a click on empty space")
+        ok, facts = sort_menu_verdict(titles)
+        self.record(f"{theme}: sort menu lists the fields in order with Date created under Date modified", ok, json.dumps(facts))
+        self.shot(f"{theme}-sort-dot-name")
+        created = self.node("Date created", "--role", "AXMenuItem")
+        if created:
+            self.click(*self.center(created))
+            time.sleep(0.8)
+            titles = open_once("reopened-after-date-created", "choosing Date created")
+            self.shot(f"{theme}-sort-dot-date-created")
+            self.key(53)
+            time.sleep(0.4)
+            # Back to Name, as a user leaves it.
+            self.click(bx, by)
+            time.sleep(0.8)
+            name = self.node("Name", "--role", "AXMenuItem")
+            if name:
+                self.click(*self.center(name))
+            else:
+                self.key(53)
+        else:
+            self.record(f"{theme}: Date created is in the sort menu", False)
+            self.key(53)
+        time.sleep(0.6)
+        if not hover_tool:
+            return
+        delays = []
+        for title in ("New", "Sort and view options", "Refresh"):
+            node = self.node(title)
+            if not node:
+                self.record(f"{theme}: toolbar control {title} found for its tooltip", False)
+                continue
+            x, y = self.center(node)
+            self.pointer(f"{x - 40},{y + 60}", "--hover")
+            time.sleep(1.2)
+            watcher = subprocess.Popen([str(HERE / "guest.sh"), self.vm, f"{REMOTE}/hover-delay {pid} {x},{y} 6"],
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            time.sleep(1.0)
+            self.hover(x, y)
+            output = watcher.communicate(timeout=30)[0]
+            row = next((json.loads(line) for line in output.splitlines() if line.startswith("{")), None)
+            self.shot(f"{theme}-tooltip-{title.split()[0].lower()}")
+            if row:
+                delays.append(row["settled_to_shown_ms"])
+            self.record(f"{theme}: {title} tooltip shows after the pointer settles", row is not None, output.strip()[-300:])
+        if delays:
+            self.record(f"{theme}: toolbar tooltips appear about 350 ms after the pointer settles",
+                        all(300 <= d <= 600 for d in delays), f"{delays} ms")
+
     def selected_copy(self):
         """Ctrl+C, Ctrl+V duplicates whatever is selected: the new copy's name says which item that is."""
         before = {n for n in self.ls() if " - Copy" in n}
@@ -1352,6 +1468,9 @@ def main():
     mode.add_argument("--transfers", action="store_true", help="walk real paste and drag selection between two panes")
     mode.add_argument("--sheets", action="store_true", help="open every sheet with a default button and measure it")
     mode.add_argument("--menu-position", action="store_true", help="check context menu placement")
+    mode.add_argument("--sort-menu", action="store_true",
+                      help="open the sort button with one click after a file, a folder and empty space; time the tooltips")
+    parser.add_argument("--hover-tool", type=Path, help="hover-delay compiled on the host (swiftc), for --sort-menu's tooltip timing")
     mode.add_argument("--menu-corners", action="store_true",
                       help="right-click at the four corners of the window and of the display on a file, a folder and empty space")
     args = parser.parse_args()
@@ -1363,6 +1482,9 @@ def main():
             try:
                 if args.transfers:
                     walk.transfers(theme)
+                    walk.quit()
+                elif args.sort_menu:
+                    walk.sort_menu(theme, args.hover_tool)
                     walk.quit()
                 elif args.menu_position:
                     walk.menu_position(theme)
