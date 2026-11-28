@@ -22,16 +22,46 @@ public struct WindowSource: Codable, Equatable, Sendable {
 }
 
 public struct WorkspaceWindow: Codable, Identifiable, Equatable, Sendable {
+    public enum Visibility: String, Codable, Sendable {
+        case minimized, fullscreen, hidden, offSpace
+
+        public var label: String {
+            switch self {
+            case .minimized: return "Minimized"
+            case .fullscreen: return "Full screen"
+            case .hidden: return "Hidden"
+            case .offSpace: return "Another Space"
+            }
+        }
+    }
+
+    public struct Attachment: Codable, Equatable, Sendable {
+        public let process: Int32
+        public let launched: Date
+        public let number: UInt32
+
+        public init(process: Int32, launched: Date, number: UInt32) {
+            self.process = process
+            self.launched = launched
+            self.number = number
+        }
+    }
+
     public let id: UUID
     public var label: String
     public var source: WindowSource
     public var nativeSize: CGSize
+    public var attachment: Attachment?
+    public var visibility: Visibility?
 
-    public init(id: UUID = UUID(), label: String, source: WindowSource, nativeSize: CGSize) {
+    public init(id: UUID = UUID(), label: String, source: WindowSource, nativeSize: CGSize, attachment: Attachment? = nil,
+                visibility: Visibility? = nil) {
         self.id = id
         self.label = label
         self.source = source
         self.nativeSize = nativeSize
+        self.attachment = attachment
+        self.visibility = visibility
     }
 }
 

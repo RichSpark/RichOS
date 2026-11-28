@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# run-tests: no-host-screen: model, geometry, persistence and wheel input unit tests
-# run-tests: inputs richos/app/scripts/richdesktop.test.sh richos/tools/richdesktop richos/engine/scripts/lib/native-work.py richos/engine/scripts/lib/machine-settings.sh richos/engine/scripts/lib/machine_settings.py
-# run-tests: covers richos/tools/richdesktop/Package.swift richos/tools/richdesktop/Sources/RichDesktopCore/CanvasArrangement.swift richos/tools/richdesktop/Sources/RichDesktopCore/CanvasGeometry.swift richos/tools/richdesktop/Sources/RichDesktopCore/WheelNavigation.swift richos/tools/richdesktop/Sources/RichDesktopCore/Workspace.swift richos/tools/richdesktop/Tests/RichDesktopCoreTests/WorkspaceTests.swift
+# run-tests: no-host-screen: model tests, native application build and signature verification
+# run-tests: inputs richos/app/scripts/richdesktop.test.sh richos/app/scripts/package-richdesktop.sh richos/app/scripts/lib/suite_version.py richos/app/src-tauri/Cargo.toml richos/tools/richdesktop richos/engine/scripts/lib/native-work.py richos/engine/scripts/lib/machine-settings.sh richos/engine/scripts/lib/machine_settings.py
+# run-tests: covers richos/app/scripts/package-richdesktop.sh richos/tools/richdesktop/Info.plist richos/tools/richdesktop/Package.swift richos/tools/richdesktop/Sources/RichDesktopCore/CanvasArrangement.swift richos/tools/richdesktop/Sources/RichDesktopCore/CanvasGeometry.swift richos/tools/richdesktop/Sources/RichDesktopCore/WheelNavigation.swift richos/tools/richdesktop/Sources/RichDesktopCore/Workspace.swift richos/tools/richdesktop/Tests/RichDesktopCoreTests/WorkspaceTests.swift richos/tools/richdesktop/Sources/RichDesktopApp/CanvasSurface.swift richos/tools/richdesktop/Sources/RichDesktopApp/DesktopPanels.swift richos/tools/richdesktop/Sources/RichDesktopApp/DesktopShortcuts.swift richos/tools/richdesktop/Sources/RichDesktopApp/NativeFocus.swift richos/tools/richdesktop/Sources/RichDesktopApp/NativeWindows.swift richos/tools/richdesktop/Sources/RichDesktopApp/RichDesktop.swift richos/tools/richdesktop/Sources/RichDesktopApp/SavedViewsPanel.swift richos/tools/richdesktop/Sources/RichDesktopApp/WindowPicker.swift richos/tools/richdesktop/Sources/RichDesktopApp/WindowPreviews.swift
 set -euo pipefail
 
 if [ "$(uname -s)" != Darwin ] || ! command -v swift >/dev/null 2>&1; then
@@ -32,3 +32,12 @@ if [ "$count" -eq 0 ]; then
   exit 1
 fi
 printf '  ok  richdesktop: %s XCTest cases passed\n' "$count"
+
+TMPDIR="$scratch" bash "$root/richos/app/scripts/package-richdesktop.sh" "$scratch/bundle"
+desktop="$scratch/bundle/RichDesktop.app"
+identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$desktop/Contents/Info.plist")"
+if [ "$identifier" != app.richos.richdesktop ] || [ ! -x "$desktop/Contents/MacOS/RichDesktop" ]; then
+  echo '  FAIL  richdesktop: missing app executable or incorrect bundle identity' >&2
+  exit 1
+fi
+printf '  ok  richdesktop: signed application built and identified\n'
