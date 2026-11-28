@@ -428,8 +428,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     @objc private func resume() {
         guard let paused else { return }
-        self.paused = nil
-        show(paused, record: false)
+        show(paused, record: false, resuming: liveFrames)
     }
 
     private func openSaved(_ id: UUID) {
@@ -522,7 +521,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false, deferFocus: Bool = false,
-                      resize: Set<UUID> = []) {
+                      resize: Set<UUID> = [], resuming: [UUID: CGRect] = [:]) {
         if edit != nil, view != current {
             doneArrange()
             guard edit == nil else { return }
@@ -584,7 +583,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 if deferFocus {
                     restoreDesktopPlacements()
                 } else {
-                    beginFocus(view, reopening: reopenSources, resize: resize)
+                    beginFocus(view, reopening: reopenSources, resize: resize, resuming: resuming)
                 }
             }
             else if let workspace = currentWorkspace, workspace.arranged == true, edit == nil {
@@ -1351,7 +1350,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         rebuildMenu()
     }
 
-    private func beginFocus(_ view: DesktopView, reopening: Bool = false, resize: Set<UUID> = [], canvasLeaves: [UUID]? = nil) {
+    private func beginFocus(_ view: DesktopView, reopening: Bool = false, resize: Set<UUID> = [],
+                            canvasLeaves: [UUID]? = nil, resuming: [UUID: CGRect] = [:]) {
         guard let id = view.workspaceID, let selected = canvasLeaves ?? focusedMembers(in: view), let coordinates,
               let workspace = currentWorkspace, workspace.id == id else { return }
         let ids: [UUID]
@@ -1365,10 +1365,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         sweepSpan = nil
         loadingFocus = true
         placement = Task { [weak self] in
-            let available = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
+            let available = await Task.detached {
+                WindowAccessibility.snapshot(on: coordinates.nativeFrame)
+            }.value
             guard let self, !Task.isCancelled, self.generation == token else { return }
             self.existingWindows = Set(available.map(\.identity))
-            self.nativeWindows = Self.link(workspace, to: available)
+            var linked = Self.link(workspace, to: available)
+            if resuming.keys.contains(where: { linked[$0] == nil }), AXIsProcessTrusted() {
+                // Immediately after dismissing a sheet or switching apps, AX can briefly miss a window.
+                try? await Task.sleep(for: .milliseconds(120))
+                let retried = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
+                guard !Task.isCancelled, self.generation == token else { return }
+                linked = Self.link(workspace, to: retried)
+                self.existingWindows.formUnion(retried.map(\.identity))
+            }
+            self.nativeWindows = linked
             if reopening, let saved {
                 for item in saved.placements where item.source?.kind == .richFiles || item.source?.kind == .richOS {
                     self.nativeWindows.removeValue(forKey: item.windowID)
@@ -1381,6 +1392,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 let savedFrame = saved?.placements.first(where: { $0.windowID == id })?.frame
                 let size = resize.contains(id) ? savedFrame?.size ?? window.frame.size : window.frame.size
                 let safe = coordinates.nativeSafeFrame
+                if let verified = resuming[id], verified.size == size, window.frame == verified {
+                    return WindowPlacement(windowID: id, frame: verified)
+                }
                 if let origin = savedFrame?.origin {
                     return WindowPlacement(windowID: id, frame: CGRect(x: safe.minX + origin.x, y: safe.minY + origin.y,
                                                                        width: size.width, height: size.height))
