@@ -570,15 +570,17 @@ fn codex_sink(app: AppHandle, state_root: &Path, gate: Arc<richos_core::turn_gat
             let mut spine = state.spine.try_lock().map_err(|_| "the conversation ledger is busy")?;
             let (binding, created) = spine.codex_conversation(&company).map_err(|e| e.to_string())?;
             drop(spine);
-            match request {
+            let bound = match request {
                 Some(request) => request.bind(&binding),
-                None => ownership::publish_legacy_target(&coordination, &binding),
+                None => ownership::publish_legacy_target(&coordination, &binding).map(|()| true),
             }.map_err(|e| e.to_string())?;
             if created {
                 drop(app.emit("rich://chat-list-changed", ()));
                 tell_the_phone_the_threads(&app);
             }
-            eprintln!("[richos] Codex watch: project destination ready");
+            if bound {
+                eprintln!("[richos] Codex watch: project destination ready");
+            }
             return Ok(());
         }
         let thread=event["connection"]["thread_id"].as_str().ok_or("no channel conversation")?;

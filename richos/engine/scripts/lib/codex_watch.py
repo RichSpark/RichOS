@@ -458,6 +458,12 @@ def run_host_loop():
                 except (OSError, ValueError):
                     pass
                 try:
+                    handover = codex_channels.load(codex_channels.root() / codex_channels.TERMINAL_HANDOVER_HEALTH)
+                    if handover.get("outcome") in ("transferred", "already_owned", "refused") and type(handover.get("at_ms")) is int:
+                        health["terminal_handover"] = dict(at_ms=handover["at_ms"], outcome=handover["outcome"])
+                except (OSError, ValueError):
+                    pass
+                try:
                     health["dispatch"] = codex_channels.load(codex_channels.root() / "quota/dispatch-health.json")
                 except (OSError, ValueError):
                     pass
