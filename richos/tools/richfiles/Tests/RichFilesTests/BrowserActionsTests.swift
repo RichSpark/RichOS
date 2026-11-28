@@ -487,6 +487,30 @@ final class BrowserActionsTests: XCTestCase {
     }
 
     @MainActor
+    func testRestoredShelfStaysSeparateWhenSharedClipboardMovesAFile() async throws {
+        try await withFixture { root, destination, board in
+            let regular = try write("regular", named: "Regular.txt", in: root)
+            let restored = try write("restore", named: "Restored.txt", in: root)
+            let window = UUID()
+            let actions = BrowserActions(pasteboard: board)
+            actions.addToShelf([regular])
+            actions.addToShelf([restored], in: window)
+            XCTAssertEqual(actions.shelf, [regular])
+            XCTAssertEqual(actions.shelf(for: window), [restored])
+
+            actions.copy([restored], cut: true)
+            let target = try BrowserTransferDestination(folder: destination)
+            try await perform(actions) { actions.paste(into: destination, destination: target) }
+            let moved = destination.appendingPathComponent("Restored.txt")
+            XCTAssertEqual(try FileReference(url: moved).identity, restored.identity)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: restored.url.path))
+            XCTAssertEqual(actions.shelf, [regular])
+            XCTAssertTrue(actions.shelf(for: window).isEmpty)
+            XCTAssertNotNil(actions.undoName)
+        }
+    }
+
+    @MainActor
     func testInternalDragPinsTheWholeSelectionAndConsumesItsTokenOnce() async throws {
         try await withFixture { root, destination, board in
             let first = try write("first", named: "First.PNG", in: root)

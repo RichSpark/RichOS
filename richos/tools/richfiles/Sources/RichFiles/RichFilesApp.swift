@@ -111,7 +111,8 @@ public struct RichFilesScenes: Scene {
         .defaultSize(width: 1120, height: 700)
 
         WindowGroup("RichFiles", id: "richfiles-richdesktop", for: String.self) { $requestID in
-            DesktopBrowserWindow(openRequests: delegate, requestID: requestID)
+            WindowBrowserView(start: FileManager.default.homeDirectoryForCurrentUser, actions: actions,
+                              openRequests: delegate, placementFamily: .handoff, desktopRequestID: requestID)
                 .frame(minWidth: 720, minHeight: 420)
                 .defaultAppStorage(RichFilesInstallation.preferences)
         }
@@ -133,17 +134,6 @@ public struct RichFilesScenes: Scene {
             return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
         }
         return nil
-    }
-}
-
-private struct DesktopBrowserWindow: View {
-    @StateObject private var actions = BrowserActions()
-    @ObservedObject var openRequests: FolderOpenDelegate
-    let requestID: String?
-
-    var body: some View {
-        WindowBrowserView(start: FileManager.default.homeDirectoryForCurrentUser, actions: actions, openRequests: openRequests,
-                          placementFamily: .handoff, desktopRequestID: requestID)
     }
 }
 

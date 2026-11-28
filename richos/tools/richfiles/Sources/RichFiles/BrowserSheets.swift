@@ -126,6 +126,7 @@ struct ActionPaletteSheet: View {
 @MainActor
 struct FileShelfSheet: View {
     @ObservedObject var actions: BrowserActions
+    let shelfID: UUID?
     let destination: BrowserTransferDestination
     let readOnly: Bool
     @Environment(\.dismiss) private var dismiss
@@ -133,11 +134,11 @@ struct FileShelfSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("File Shelf").font(.headline)
-            if actions.shelf.isEmpty {
+            if actions.shelf(for: shelfID).isEmpty {
                 Text("Use Add to File Shelf on files you want to collect.").foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(actions.shelf, id: \.url) { item in
+                List(actions.shelf(for: shelfID), id: \.url) { item in
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.url.lastPathComponent)
@@ -146,7 +147,7 @@ struct FileShelfSheet: View {
                                 .lineLimit(1).truncationMode(.head).textSelection(.enabled)
                         }
                         Spacer()
-                        Button("Remove") { actions.removeFromShelf(item) }
+                        Button("Remove") { actions.removeFromShelf(item, in: shelfID) }
                             .accessibilityLabel("Remove \(item.url.lastPathComponent) from File Shelf")
                     }
                 }.accessibilityLabel("Collected files")
@@ -154,7 +155,7 @@ struct FileShelfSheet: View {
             LabeledContent("Destination", value: destination.url.path)
                 .lineLimit(1).truncationMode(.head)
             HStack {
-                Button("Clear Shelf") { actions.clearShelf() }.disabled(actions.shelf.isEmpty)
+                Button("Clear Shelf") { actions.clearShelf(in: shelfID) }.disabled(actions.shelf(for: shelfID).isEmpty)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Copy Here") { transfer(move: false) }.disabled(transferDisabled)
@@ -163,10 +164,10 @@ struct FileShelfSheet: View {
         }.padding(16).frame(width: 560, height: 365)
     }
 
-    private var transferDisabled: Bool { actions.shelf.isEmpty || !actions.canScheduleTransfer || readOnly }
+    private var transferDisabled: Bool { actions.shelf(for: shelfID).isEmpty || !actions.canScheduleTransfer || readOnly }
 
     private func transfer(move: Bool) {
-        actions.transferShelf(to: destination, move: move)
+        actions.transferShelf(to: destination, move: move, in: shelfID)
         dismiss()
     }
 }

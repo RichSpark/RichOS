@@ -160,6 +160,7 @@ struct WindowBrowserView: View {
     private let launchHandoffID: String?
     private let suiteWindowIndex: Int?
     private let desktopRequestID: String?
+    private var shelfID: UUID? { desktopRequestID.flatMap(UUID.init(uuidString:)) }
     @State private var restoredForDesktop = false
 
     init(start: URL, actions: BrowserActions, openRequests: FolderOpenDelegate,
@@ -270,7 +271,7 @@ struct WindowBrowserView: View {
     private func appear() {
         if !appeared {
             appeared = true
-            if desktopRequestID == nil { openRequests.actions = actions }
+            openRequests.actions = actions
             if let windows = openRequests.updateWindows, let index = suiteWindowIndex
                 ?? (supportsSessionRestore && openRequests.claimInitialBrowser() ? 0 : nil) {
                 if windows.indices.contains(index) {
@@ -313,7 +314,7 @@ struct WindowBrowserView: View {
     }
 
     private func pane(_ model: BrowserModel, side: BrowserPaneSide, size: CGSize) -> some View {
-        BrowserView(model: model, workspace: workspace, side: side, windowSize: size, actions: actions,
+        BrowserView(model: model, workspace: workspace, side: side, windowSize: size, actions: actions, shelfID: shelfID,
                     acceptsKeyboard: { workspace.active == side && workspace.cleanupFolder == nil },
                     sessionChanged: { saveSession(rememberWindow: true) })
     }
@@ -364,7 +365,7 @@ struct WindowBrowserView: View {
             openRequests.desktopSnapshots[window.windowNumber] = { [weak window] includeShelf in
                 guard let window, appeared, workspace.cleanupFolder == nil, window.attachedSheet == nil,
                       !window.styleMask.contains(.fullScreen), let session = workspace.sessionData() else { return nil }
-                return DesktopBrowserSession(session: session, shelf: includeShelf ? actions.shelf : [])
+                return DesktopBrowserSession(session: session, shelf: includeShelf ? actions.shelf(for: shelfID) : [])
             }
             restoreDesktopSession(in: window)
             restoreUpdateFrame(window)
@@ -384,6 +385,7 @@ struct WindowBrowserView: View {
         if notice.name == NSWindow.willCloseNotification {
             openRequests.suiteWindows.removeValue(forKey: window.windowNumber)
             openRequests.removeDesktopSnapshot(window.windowNumber)
+            if let shelfID { actions.clearShelf(in: shelfID) }
             releasePlacement()
         }
     }
@@ -401,7 +403,7 @@ struct WindowBrowserView: View {
         let shelf = snapshot.shelf.filter { original in
             (try? FileReference(url: original.url)) == original
         }
-        if !shelf.isEmpty { actions.addToShelf(shelf) }
+        if !shelf.isEmpty { actions.addToShelf(shelf, in: shelfID) }
         openRequests.desktopOwned[member, default: [:]][window.windowNumber] = session
         try? SuiteWindowRequest.respond(.init(accepted: true, windowNumber: window.windowNumber), to: request)
     }

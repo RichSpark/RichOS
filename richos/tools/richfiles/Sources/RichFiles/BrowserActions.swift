@@ -33,7 +33,8 @@ final class BrowserActions: ObservableObject {
     @Published private(set) var canRetryTransfer = false
     @Published private(set) var queuedTransfers: [BrowserQueuedTransfer] = []
     @Published private(set) var queuePaused = false
-    @Published private(set) var shelf: [FileReference] = []
+    @Published private var shelves: [UUID?: [FileReference]] = [:]
+    var shelf: [FileReference] { shelf(for: nil) }
     @Published private(set) var cutURLs: Set<URL> = []
     @Published private(set) var trashItems: [BrowserTrashItem] = []
     @Published private(set) var untrashed: [FileReference] = []
@@ -50,7 +51,7 @@ final class BrowserActions: ObservableObject {
     var canRestartAfterUpdate: Bool {
         !busy && transfer?.running != true && transferTask == nil && preparingQueue.isEmpty
             && queuedTransfers.isEmpty && !replacingFile && currentDrag == nil && cutURLs.isEmpty
-            && !canRetryTransfer && shelf.isEmpty
+            && !canRetryTransfer && shelves.isEmpty
             && (undoRedoPersisted || (undoHistory.isEmpty && redoHistory.isEmpty))
     }
 
@@ -263,22 +264,38 @@ final class BrowserActions: ObservableObject {
         return drag
     }
 
-    func addToShelf(_ sources: [FileReference]) {
-        shelf = unique(sources + shelf)
-        status = "\(itemCount(shelf.count)) on the file shelf."
+    func shelf(for window: UUID?) -> [FileReference] { shelves[window] ?? [] }
+
+    func addToShelf(_ sources: [FileReference], in window: UUID? = nil) {
+        let items = unique(sources + shelf(for: window))
+        setShelf(items, in: window)
+        status = "\(itemCount(items.count)) on the file shelf."
     }
 
-    func removeFromShelf(_ source: FileReference) {
-        shelf.removeAll { $0 == source }
+    func removeFromShelf(_ source: FileReference, in window: UUID? = nil) {
+        setShelf(shelf(for: window).filter { $0 != source }, in: window)
     }
 
-    func clearShelf() {
-        shelf.removeAll()
+    func clearShelf(in window: UUID? = nil) {
+        shelves.removeValue(forKey: window)
     }
 
-    func transferShelf(to destination: BrowserTransferDestination, move: Bool) {
+    private func setShelf(_ items: [FileReference], in window: UUID?) {
+        if items.isEmpty { clearShelf(in: window) }
+        else { shelves[window] = items }
+    }
+
+    private func removeMovedShelfItems(_ moved: [FileReference]) {
+        guard !moved.isEmpty, !shelves.isEmpty else { return }
+        let originals = Dictionary(moved.map { ($0.url.path, $0) }, uniquingKeysWith: { first, _ in first })
+        for window in Array(shelves.keys) {
+            setShelf(shelf(for: window).filter { originals[$0.url.path] != $0 }, in: window)
+        }
+    }
+
+    func transferShelf(to destination: BrowserTransferDestination, move: Bool, in window: UUID? = nil) {
         submitTransfer(BrowserTransferRequest(
-            sources: shelf.map(BrowserTransferSource.captured), folder: destination.url,
+            sources: shelf(for: window).map(BrowserTransferSource.captured), folder: destination.url,
             move: move, conflict: .skip, clipboardGeneration: nil, destination: destination
         ))
     }
@@ -427,7 +444,7 @@ final class BrowserActions: ObservableObject {
             current.succeeded += 1
         }
         transfer = current
-        if let moved { shelf.removeAll { $0 == moved } }
+        if let moved { removeMovedShelfItems([moved]) }
         if let request = retryRequest {
             let generation: Int?
             if let moved { generation = consumeCut(request.clipboardGeneration, originals: [moved]) }
@@ -505,10 +522,7 @@ final class BrowserActions: ObservableObject {
         transfer = result.progress
         busy = false
         let changed = result.moves.filter { $0.original.url.absoluteString != $0.moved.url.absoluteString }
-        if !changed.isEmpty, !shelf.isEmpty {
-            let originals = Dictionary(uniqueKeysWithValues: changed.map { ($0.original.url.path, $0.original) })
-            shelf.removeAll { originals[$0.url.path] == $0 }
-        }
+        removeMovedShelfItems(changed.map(\.original))
         let generation = consumeCut(request.clipboardGeneration, originals: result.moves.map(\.original))
         if !result.retry.isEmpty, let destination = result.destination {
             retryRequest = BrowserTransferRequest(
