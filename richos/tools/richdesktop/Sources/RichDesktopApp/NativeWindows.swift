@@ -187,19 +187,19 @@ enum WindowAccessibility {
         }
     }
 
-    static func snapshot(on display: CGRect) -> [NativeWindow] {
-        guard AXIsProcessTrusted() else { return [] }
-        let screenStack = order().filter { $0.frame.intersects(display) && $0.process != ProcessInfo.processInfo.processIdentifier }
-        let applications = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && !$0.isHidden && !$0.isTerminated && $0.bundleIdentifier != nil
-        }
-        var matches: [CGWindowID: NativeWindow] = [:]
+    private static func visibleStack(on display: CGRect) -> [WindowOrderEntry] {
+        let owner = ProcessInfo.processInfo.processIdentifier
+        return order().filter { $0.frame.intersects(display) && $0.process != owner }
+    }
 
+    private static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
+                                       timeout: Float) -> [CGWindowID: NativeWindow] {
+        let rowsByProcess = Dictionary(grouping: stack, by: \.process)
+        var matches: [CGWindowID: NativeWindow] = [:]
         for app in applications {
-            let windowRows = screenStack.filter { $0.process == app.processIdentifier }
-            guard !windowRows.isEmpty, let launched = app.launchDate else { continue }
+            guard let windowRows = rowsByProcess[app.processIdentifier], let launched = app.launchDate else { continue }
             let root = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(root, 0.12)
+            AXUIElementSetMessagingTimeout(root, timeout)
             let elements = (value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { element -> (AXUIElement, CGRect)? in
                 guard eligible(element), let frame = frame(element) else { return nil }
                 return (element, frame)
@@ -219,11 +219,62 @@ enum WindowAccessibility {
                                                    document: document, frame: frame)
             }
         }
-        return screenStack.compactMap { matches[$0.number] }
+        return matches
+    }
+
+    private static func visibleApplications() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && !$0.isHidden && !$0.isTerminated && $0.bundleIdentifier != nil
+        }
+    }
+
+    static func snapshot(on display: CGRect) -> [NativeWindow] {
+        guard AXIsProcessTrusted() else { return [] }
+        let stack = visibleStack(on: display)
+        let matches = visibleMatches(in: stack, applications: visibleApplications(), timeout: 0.12)
+        return stack.compactMap { matches[$0.number] }
+    }
+
+    private static func discoverVisibleWindows(on display: CGRect) -> [NativeWindow] {
+        let span = DesktopTiming.Span()
+        let apps = visibleApplications()
+        let processes = Set(apps.map(\.processIdentifier))
+        let stack = visibleStack(on: display).filter { processes.contains($0.process) }
+        var matches = visibleMatches(in: stack, applications: apps, timeout: 0.12)
+        DesktopTiming.record(.windowImport, span: span, outcome: matches.count == stack.count ? .complete : .issues,
+                             total: stack.count, confirmed: matches.count)
+
+        // An initial AX read can be incomplete even though WindowServer has the windows.
+        // Recheck only their owners once, with current geometry and time for an app that is still launching.
+        let currentApps = visibleApplications()
+        let currentProcesses = Set(currentApps.map(\.processIdentifier))
+        let current = visibleStack(on: display).filter { currentProcesses.contains($0.process) }
+        let currentRows = Dictionary(grouping: current, by: \.process)
+        func currentMatch(for row: WindowOrderEntry) -> NativeWindow? {
+            guard let match = matches[row.number], match.identity.process == row.process,
+                  !match.application.isTerminated, match.application.launchDate == match.identity.launched,
+                  sameGeometry(match.frame, row.frame),
+                  currentRows[row.process]?.filter({ sameGeometry(match.frame, $0.frame) }).count == 1 else { return nil }
+            return match
+        }
+        let unresolved = current.filter { currentMatch(for: $0) == nil }
+        if !unresolved.isEmpty {
+            let retry = DesktopTiming.Span()
+            let owners = Set(unresolved.map(\.process))
+            let retryRows = current.filter { owners.contains($0.process) }
+            let retried = visibleMatches(in: retryRows, applications: currentApps.filter { owners.contains($0.processIdentifier) },
+                                         timeout: 0.75)
+            matches.merge(retried) { _, latest in latest }
+            let recovered = unresolved.filter { retried[$0.number] != nil }.count
+            DesktopTiming.record(.windowImportRetry, span: retry, outcome: recovered == unresolved.count ? .complete : .issues,
+                                 total: unresolved.count, confirmed: recovered)
+        }
+        return current.compactMap { currentMatch(for: $0) }
     }
 
     static func importable(on display: CGRect) -> [WindowImport] {
-        let available = snapshot(on: display)
+        guard AXIsProcessTrusted() else { return [] }
+        let available = discoverVisibleWindows(on: display)
         var candidates = available.compactMap { window -> WindowImport? in
             guard let bundle = window.application.bundleIdentifier else { return nil }
             let source = source(for: bundle, document: window.document)
@@ -233,7 +284,6 @@ enum WindowAccessibility {
             let frame = window.frame.offsetBy(dx: -display.minX, dy: -display.minY)
             return WindowImport(model: model, item: .window(id: model.id, frame: frame))
         }
-        guard AXIsProcessTrusted() else { return candidates }
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
         for app in apps {
             guard let bundle = app.bundleIdentifier else { continue }

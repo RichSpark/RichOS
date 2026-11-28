@@ -921,7 +921,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
             CompanionTiming::Gestures => matches!(operation, "windowGestureAvailability" | "windowGestureMaximize" | "windowGestureRestore"
                 | "windowGestureDockMinimize" | "windowGestureDockRestore" | "desktopDeleteShortcut" | "desktopFolderOpen"
                 | "windowGestureTile" | "windowGestureTileRestore" | "windowSwitcherList" | "windowSwitcherActivate"),
-            CompanionTiming::Desktop => matches!(operation, "canvasLink" | "desktopPreview" | "sweepFeedback" | "sweepTransition"
+            CompanionTiming::Desktop => matches!(operation, "canvasLink" | "windowImport" | "windowImportRetry" | "desktopPreview" | "sweepFeedback" | "sweepTransition"
                 | "desktopHandoff" | "wheelSettle" | "desktopReopen"),
             CompanionTiming::Files => matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
                 | "suiteRestartRunning" | "richFilesSuiteRestart" | "richGlanceSuiteRestart" | "captureHelperSuiteRestart" | "gesturesSuiteRestart"
@@ -1415,11 +1415,23 @@ mod tests {
         let mut desktop = record.clone();
         desktop["operation"] = serde_json::json!("canvasLink");
         desktop["title"] = serde_json::json!("Private workspace window title");
-        write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{record}"));
+        let mut inventory = desktop.clone();
+        inventory["operation"] = serde_json::json!("windowImport");
+        inventory["outcome"] = serde_json::json!("issues");
+        inventory["total"] = serde_json::json!(5);
+        inventory["confirmed"] = serde_json::json!(3);
+        let mut retry = inventory.clone();
+        retry["operation"] = serde_json::json!("windowImportRetry");
+        retry["outcome"] = serde_json::json!("complete");
+        retry["total"] = serde_json::json!(2);
+        retry["confirmed"] = serde_json::json!(2);
+        write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{inventory}\n{retry}\n{record}"));
         let items = collect(Category::Configuration, &scope, &Context::default(), 0);
         let desktop = items.iter().find(|item| item.source == "RichDesktop timing log").unwrap();
         assert_eq!(desktop.status, Status::Collected);
         assert!(desktop.text.contains("operation=canvasLink outcome=canceled worker=145ms first_rows=32ms confirmed=290/300"));
+        assert!(desktop.text.contains("operation=windowImport outcome=issues worker=145ms first_rows=32ms confirmed=3/5"));
+        assert!(desktop.text.contains("operation=windowImportRetry outcome=complete worker=145ms first_rows=32ms confirmed=2/2"));
         assert!(!desktop.text.contains("Private workspace window title"));
         assert!(!desktop.text.contains("operation=copy"));
         let timing = items.iter().find(|item| item.source == "RichFiles timing log").unwrap();

@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 enum DesktopTiming {
-    enum Operation: String, Codable { case canvasLink, desktopPreview, sweepFeedback, sweepTransition, desktopHandoff, wheelSettle, desktopReopen }
+    enum Operation: String, Codable { case canvasLink, windowImport, windowImportRetry, desktopPreview, sweepFeedback, sweepTransition, desktopHandoff, wheelSettle, desktopReopen }
     enum Outcome: String, Codable { case complete, issues, unavailable, interrupted, canceled }
 
     struct Span {
