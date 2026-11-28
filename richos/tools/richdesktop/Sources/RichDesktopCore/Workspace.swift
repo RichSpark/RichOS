@@ -127,13 +127,16 @@ public struct Workspace: Codable, Identifiable, Equatable, Sendable {
     /// Front-to-back order. Group children use their own coordinates and stacking order.
     public var items: [CanvasItem]
     public var savedViews: [SavedView]
+    public var arranged: Bool?
 
-    public init(id: UUID = UUID(), name: String, windows: [WorkspaceWindow], items: [CanvasItem], savedViews: [SavedView] = []) {
+    public init(id: UUID = UUID(), name: String, windows: [WorkspaceWindow], items: [CanvasItem], savedViews: [SavedView] = [],
+                arranged: Bool? = nil) {
         self.id = id
         self.name = name
         self.windows = windows
         self.items = items
         self.savedViews = savedViews
+        self.arranged = arranged
     }
 
     public func savedMatches(selection: Set<UUID>) -> [SavedView] {

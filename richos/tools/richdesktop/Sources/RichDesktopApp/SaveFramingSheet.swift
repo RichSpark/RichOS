@@ -39,6 +39,9 @@ enum SaveFramingSheet {
         alert.addButton(withTitle: existing == nil ? "Save View" : "Update")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = name
+        if #available(macOS 14, *) { NSApp.activate() }
+        else { NSApp.activate(ignoringOtherApps: true) }
+        alert.window.makeKeyAndOrderFront(nil)
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? nil : Choice(name: title, allWindows: selected == nil || scope.indexOfSelectedItem == 1,

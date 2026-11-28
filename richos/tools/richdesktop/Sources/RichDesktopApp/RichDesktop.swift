@@ -84,6 +84,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var addedMembers: [WindowImport] = []
     private var sweepSpan: DesktopTiming.Span?
     private var pendingUpdate: Task<Void, Never>?
+    private var liveFrames: [UUID: CGRect] = [:]
+    private var observedNativeFrames: [UUID: CGRect] = [:]
+    private var savedViewChanged = false
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "workspace")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -448,6 +451,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     @objc private func saveView() {
         guard !storageProblem, let id = current.workspaceID,
               let index = library.workspaces.firstIndex(where: { $0.id == id }) else { return }
+        trace.info("save view requested")
         saveFraming(at: index, replacing: nil)
     }
 
@@ -473,6 +477,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             let current = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
             guard let self, self.generation == token else { return }
             let candidates = Self.link(workspace, to: current)
+            self.trace.info("show save view sheet")
             guard let choice = SaveFramingSheet.choose(workspace: workspace, selected: selected, existing: saved),
                   self.generation == token, self.library.workspaces.indices.contains(index) else { return }
             let canvas = choice.allWindows ? CanvasGeometry.members(in: workspace.items) : scene
@@ -534,6 +539,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         sourceTask?.cancel()
         reopening = nil
         restoredSources = [:]
+        liveFrames = [:]
+        observedNativeFrames = [:]
+        savedViewChanged = false
         newReferences = [:]
         dismissedReferences = []
         referenceOffered = nil
@@ -581,7 +589,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                     beginFocus(view, reopening: reopenSources, resize: resize)
                 }
             }
-            else { restoreDesktopPlacements() }
+            else if let workspace = currentWorkspace, workspace.arranged == true, edit == nil {
+                let openLeaves = actualSizeLeaves(in: workspace)
+                if openLeaves.isEmpty { restoreDesktopPlacements() }
+                else { beginFocus(view, canvasLeaves: openLeaves) }
+            } else { restoreDesktopPlacements() }
             refreshPreviews()
         }
         rebuildMenu()
@@ -741,9 +753,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             canvasActions.addArrangedSubview(title)
             button("Include in This View", #selector(includeOfferedReference), enabled: !storageProblem)
             button("Not Now", #selector(dismissOfferedReference))
-        } else if !addedMembers.isEmpty, selectedSavedView(in: current) != nil, !yieldsControls {
+        } else if (savedViewChanged || !addedMembers.isEmpty), selectedSavedView(in: current) != nil, !yieldsControls {
             canvasActions.addArrangedSubview(NSTextField(labelWithString: "Changes since saved"))
             button("Update Saved View", #selector(updateSavedView), enabled: !storageProblem)
+            button("Put Back", #selector(putBack))
             button("In This View", #selector(showMembers(_:)))
         } else if case .canvas = current {
             button("Arrange", #selector(beginArrange), enabled: !storageProblem)
@@ -756,19 +769,20 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         guard let workspace = currentWorkspace else { return }
         edit = CanvasArrangement(workspace)
         editSelection = []
-        render()
+        show(current, record: false)
     }
 
     @objc private func cancelArrange() {
         edit = nil
         editSelection = []
-        render()
+        show(current, record: false)
     }
 
     @objc private func doneArrange() {
         guard let edit, let index = library.workspaces.firstIndex(where: { $0.id == edit.workspace.id }) else { return }
         var updated = library
         updated.workspaces[index] = edit.workspace
+        updated.workspaces[index].arranged = true
         if persist(updated) { cancelArrange() }
     }
 
@@ -866,7 +880,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
         let content = CGRect(x: 22, y: 82, width: max(1, surface.bounds.width - 44), height: max(1, surface.bounds.height - 106))
         let bounds = CanvasGeometry.enclosingFrame(presented.map(\.frame))
-        let fit = CanvasGeometry.fitted(bounds, within: content, maximumScale: focusedMembers(in: current) == nil ? 0.72 : 1)
+        let miniature = focusedMembers(in: current) == nil && workspace.arranged != true && edit == nil
+        let fit = CanvasGeometry.fitted(bounds, within: content, maximumScale: miniature ? 0.72 : 1)
         labels = [:]
         groupMembers = [:]
         guard !fit.isNull else {
@@ -893,6 +908,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             return CanvasTile(id: window.id, title: window.title, frame: frame, kind: .coveredLabel, icon: nil)
         }
         surface.tiles = covered + windows + groupTiles(for: presented)
+    }
+
+    private func actualSizeLeaves(in workspace: Workspace) -> [UUID] {
+        let staged = Dictionary(uniqueKeysWithValues: workspace.windows.map { ($0.id, $0.nativeSize) })
+        return sweep.compactMap { tile in
+            guard tile.groups.count == 1, let size = staged[tile.id],
+                  abs(tile.frame.width - size.width) <= 1, abs(tile.frame.height - size.height) <= 1 else { return nil }
+            return tile.id
+        }
     }
 
     private func groupTiles(for items: [CanvasItem]) -> [CanvasTile] {
@@ -1284,8 +1308,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         rebuildMenu()
     }
 
-    private func beginFocus(_ view: DesktopView, reopening: Bool = false, resize: Set<UUID> = []) {
-        guard let id = view.workspaceID, let selected = focusedMembers(in: view), let coordinates,
+    private func beginFocus(_ view: DesktopView, reopening: Bool = false, resize: Set<UUID> = [], canvasLeaves: [UUID]? = nil) {
+        guard let id = view.workspaceID, let selected = canvasLeaves ?? focusedMembers(in: view), let coordinates,
               let workspace = currentWorkspace, workspace.id == id else { return }
         let ids: [UUID]
         if let preferredMember, selected.contains(preferredMember) {
@@ -1331,6 +1355,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             let layout = FocusLayout.place(candidates, in: primaryFits ? reserved : safe)
             let live = await self.focus.apply(layout.live, windows: self.nativeWindows, resize: resize)
             guard !Task.isCancelled, self.generation == token else { return }
+            self.liveFrames = Dictionary(uniqueKeysWithValues: layout.live.filter { live.contains($0.windowID) }.map { ($0.windowID, $0.frame) })
             self.trace.info("placed \(live.count, privacy: .public) of \(ids.count, privacy: .public) selected windows")
             let original = self.visibleWindowTiles()
             let destinations = Dictionary(uniqueKeysWithValues: layout.live.filter { live.contains($0.windowID) }.map {
@@ -1364,10 +1389,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 DesktopTiming.record(.desktopHandoff, span: span, outcome: .unavailable, total: ids.count)
             }
             self.loadingFocus = false
-            self.surface.hint = live.isEmpty ? "Preview. The selected windows could not be placed here." : "In This View"
+            if canvasLeaves == nil {
+                self.surface.hint = live.isEmpty ? "Preview. The selected windows could not be placed here." : "In This View"
+            }
             if !live.isEmpty {
                 self.focusMonitor = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
-                    Task { @MainActor in self?.reassertOrPause() }
+                    Task { @MainActor in
+                        self?.observeNativeMoves()
+                        self?.reassertOrPause()
+                    }
                 }
             }
             if reopening {
@@ -1375,6 +1405,34 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                                     missing: Set(ids).subtracting(self.nativeWindows.keys))
             }
         }
+    }
+
+    private func observeNativeMoves() {
+        guard !loadingFocus, paused == nil, !liveFrames.isEmpty else { return }
+        let visible = Dictionary(uniqueKeysWithValues: WindowAccessibility.order().map { ($0.number, $0.frame) })
+        let observed = liveFrames.keys.reduce(into: [UUID: CGRect]()) { result, id in
+            if let number = nativeWindows[id]?.identity.number { result[id] = visible[number] }
+        }
+        for (id, frame) in observed {
+            guard let old = liveFrames[id], frame != old, observedNativeFrames[id] == frame else { continue }
+            if case .canvas(let workspaceID) = self.current {
+                var updated = library
+                guard let index = updated.workspaces.firstIndex(where: { $0.id == workspaceID }),
+                      let item = updated.workspaces[index].items.firstIndex(where: { $0.id == id }),
+                      let member = updated.workspaces[index].windows.firstIndex(where: { $0.id == id }) else { continue }
+                let original = updated.workspaces[index].items[item].frame
+                let footprint = CGRect(x: original.minX + frame.minX - old.minX,
+                                       y: original.minY + frame.minY - old.minY, width: frame.width, height: frame.height)
+                updated.workspaces[index].items[item] = .window(id: id, frame: footprint)
+                updated.workspaces[index].windows[member].nativeSize = frame.size
+                if persist(updated) { liveFrames[id] = frame }
+            } else if selectedSavedView(in: self.current) != nil {
+                savedViewChanged = true
+                liveFrames[id] = frame
+                renderCanvasActions()
+            }
+        }
+        observedNativeFrames = observed
     }
 
     private func restoreSources(view: DesktopView, workspace: Workspace, saved: SavedView?, missing: Set<UUID>) {
