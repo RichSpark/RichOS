@@ -27,9 +27,12 @@ Exit codes: 0 no findings, 1 findings, 2 broken (see the .sh wrapper).
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 from collections import Counter
+from contextlib import contextmanager
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "lib"))
 from machine_paths import matches as machine_matches, in_scope as machine_scope
@@ -39,7 +42,6 @@ from machine_paths import matches as machine_matches, in_scope as machine_scope
 # that silently truncates its own scope is the defect it exists to find.
 # ---------------------------------------------------------------------------
 MAX_TRACKED_FILES = 100000
-MAX_PRIVATE_FILES = 50000
 MAX_FILE_BYTES = 4 * 1024 * 1024
 # Source files are read to derive declarations and a generated data file can be
 # legitimately large (richos/app/ui/home/field-data.js is 4.9 MB of tracked
@@ -755,16 +757,6 @@ INSTANCE_MARKER_RE = re.compile(r"instance-mechanism:\s*[A-Za-z0-9]")
 INSTANCE_MARKER_BARE_RE = re.compile(r"instance-mechanism:")
 
 
-def _is_mechanism(path):
-    if path.endswith(EXEC_SUFFIXES):
-        return True
-    try:
-        with open(path, "rb") as fh:
-            return fh.read(2) == b"#!"
-    except OSError:
-        return False
-
-
 def _judge_private(key, path, body, decl_names):
     """The MISPLACED / STALE-EXEMPTION verdict on one private file's text."""
     if not (path.endswith(EXEC_SUFFIXES) or body[:2] == "#!"):
@@ -826,104 +818,182 @@ def _judge_private(key, path, body, decl_names):
 # disk as before. The caller's GIT_* environment (the commit guard's scratch
 # index) never reaches the private repository.
 
-def _private_git(root, *args):
+def _private_git_command(root, args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    p = subprocess.run(["git", "-C", root] + list(args), capture_output=True, env=env)
+    return ["git", "-C", root, *args], env
+
+
+def _private_git(root, *args):
+    command, env = _private_git_command(root, args)
+    p = subprocess.run(command, capture_output=True, env=env)
     return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace")
 
 
+@contextmanager
+def _private_git_stream(root, *args, accepted=(0,), batch=False):
+    command, env = _private_git_command(root, args)
+    # Git grep can emit an object-read error and still return a search verdict.
+    # Keep stderr separately so neither pipe can block while we consume stdout.
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=errors,
+                              stdin=subprocess.PIPE if batch else subprocess.DEVNULL) as proc:
+            try:
+                yield proc
+            except BaseException:
+                proc.kill()
+                raise
+            rc = proc.wait()
+        errors.seek(0)
+        err = errors.read(4096).decode("utf-8", "replace").strip()
+        if rc not in accepted or err:
+            raise Broken("`git %s` failed in the private tree %s (exit %d): %s"
+                         % (args[0], root, rc, err))
+
+
+def _private_git_records(root, proc):
+    tail = b""
+    while chunk := proc.stdout.read1(64 * 1024):
+        *records, tail = (tail + chunk).split(b"\0")
+        yield from records
+    if tail:
+        raise Broken("unterminated Git output while reading the private tree %s" % root)
+
+
 def _committed_repository(root):
-    rc, out, _ = _private_git(root, "rev-parse", "--show-toplevel")
-    return rc == 0 and os.path.realpath(out.decode("utf-8", "replace").strip()) == os.path.realpath(root)
+    rc, out, err = _private_git(root, "rev-parse", "--show-toplevel")
+    if rc == 0:
+        return os.path.realpath(os.fsdecode(out.removesuffix(b"\n"))) == os.path.realpath(root)
+    if os.path.lexists(os.path.join(root, ".git")):
+        raise Broken("could not open the private repository %s: %s" % (root, err.strip()))
+    return False
 
 
-def _committed_private_files(root, decl_names):
-    """(tracked count, [(path, text)]) for HEAD's files that mention a
-    declaration name or the instance-mechanism marker, under MAX_FILE_BYTES."""
-    rc, _, _ = _private_git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    if rc != 0:
-        return 0, []          # nothing committed yet: nothing to judge
-    rc, out, err = _private_git(root, "ls-tree", "-r", "-z", "--long", "--full-tree", "HEAD")
-    if rc != 0:
-        raise Broken("`git ls-tree HEAD` failed in the private tree %s: %s" % (root, err.strip()))
-    blobs, n = {}, 0
-    for item in out.decode("utf-8", "surrogateescape").split("\0"):
-        meta, _, path = item.partition("\t")
-        parts = meta.split()
-        if not path or len(parts) < 4 or parts[1] != "blob":
-            continue
-        if any(seg in SKIP_DIRS for seg in path.split("/")[:-1]):
-            continue
-        n += 1
-        if n > MAX_PRIVATE_FILES:
-            raise Broken("the declared private tree %s tracks more than the %d-file bound at HEAD. "
-                         "Refusing to report a clean misplacement check over a truncated read."
-                         % (root, MAX_PRIVATE_FILES))
-        if parts[0] != "120000" and parts[3].isdigit() and int(parts[3]) <= MAX_FILE_BYTES:
-            blobs[path] = parts[2]
+def _private_head(root):
+    rc, out, err = _private_git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    if rc == 0:
+        return out.strip().decode("ascii")
+    # An unborn branch has no object to scan. An existing but unreadable HEAD
+    # must not get the same verdict.
+    sym_rc, ref, _ = _private_git(root, "symbolic-ref", "--quiet", "HEAD")
+    if rc == 1 and not err and sym_rc == 0:
+        ref = ref.removesuffix(b"\n")
+        ref_rc, refs, ref_err = _private_git(root, "for-each-ref", "--format=%(refname)",
+                                            os.fsdecode(ref))
+        if ref_rc == 0 and ref not in refs.splitlines() and not ref_err:
+            return None
+    raise Broken("could not resolve a committed HEAD in the private tree %s: %s"
+                 % (root, err.strip() or "HEAD is not a readable commit"))
+
+
+def _read_private_blob(batch, object_name, root, rel):
+    batch.stdin.write(b"info " + object_name + b"\0")
+    batch.stdin.flush()
+    header = batch.stdout.readline(256)
+    fields = header.split()
+    if not header.endswith(b"\n") or len(fields) != 3 or fields[1] != b"blob" or not fields[2].isdigit():
+        raise Broken("invalid Git blob metadata for %r in the private tree %s" % (rel, root))
+    size = int(fields[2])
+    if size > MAX_FILE_BYTES:
+        return None
+    batch.stdin.write(b"contents " + fields[0] + b"\0")
+    batch.stdin.flush()
+    if batch.stdout.readline(256) != header:
+        raise Broken("Git blob metadata changed for %r in the private tree %s" % (rel, root))
+    data = batch.stdout.read(size)
+    if len(data) != size or batch.stdout.read(1) != b"\n":
+        raise Broken("incomplete Git blob for %r in the private tree %s" % (rel, root))
+    return data.decode("utf-8", "replace")
+
+
+def _check_committed_private(root, label, decl_names):
+    head = _private_head(root)
+    if head is None:
+        return 0, 0
+
+    # Pin one snapshot for the count, the search and the blob reads. Consume
+    # each Git stream to EOF so neither inventory size nor hit count sets a cap.
+    n = 0
+    with _private_git_stream(root, "ls-tree", "-r", "-z", "--full-tree", head) as listing:
+        for item in _private_git_records(root, listing):
+            meta, _, path = item.partition(b"\t")
+            parts = meta.split()
+            if not path or len(parts) != 3:
+                raise Broken("invalid Git tree entry in the private tree %s" % root)
+            if parts[1] == b"blob" and SKIP_DIRS.isdisjoint(os.fsdecode(path).split("/")[:-1]):
+                n += 1
+
     patterns = []
     for name in ["instance-mechanism:"] + sorted(decl_names):
         patterns += ["-e", name]
-    rc, out, err = _private_git(root, "grep", "-l", "-z", "-F", "--no-color", *patterns, "HEAD", "--")
-    if rc not in (0, 1):
-        raise Broken("`git grep` over HEAD failed in the private tree %s: %s" % (root, err.strip()))
-    hits = []
-    for item in out.decode("utf-8", "surrogateescape").split("\0"):
-        path = item[len("HEAD:"):] if item.startswith("HEAD:") else ""
-        if path in blobs:
-            hits.append(path)
-    if not hits:
-        return n, []
-    batch = subprocess.run(["git", "-C", root, "cat-file", "--batch"], capture_output=True,
-                           input="".join(blobs[p] + "\n" for p in hits).encode(),
-                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
-    if batch.returncode != 0:
-        raise Broken("`git cat-file --batch` failed in the private tree %s" % root)
-    data, at, files = batch.stdout, 0, []
-    for path in hits:
-        nl = data.index(b"\n", at)
-        size = int(data[at:nl].split()[2])
-        files.append((path, data[nl + 1:nl + 1 + size].decode("utf-8", "replace")))
-        at = nl + 1 + size + 1
-    return n, files
+    read = 0
+    prefix = head.encode("ascii") + b":"
+    # Git grep searches regular blobs, including extensionless scripts, and
+    # excludes symlinks. Ask for a hit's size before requesting its body.
+    with _private_git_stream(root, "cat-file", "--batch-command", "-z", batch=True) as batch:
+        with _private_git_stream(root, "grep", "-l", "-z", "-F", "--no-color",
+                                 "--no-recurse-submodules", *patterns, head, "--",
+                                 accepted=(0, 1)) as search:
+            for item in _private_git_records(root, search):
+                if not item.startswith(prefix) or item == prefix:
+                    raise Broken("invalid Git search result in the private tree %s" % root)
+                rel = os.fsdecode(item[len(prefix):])
+                if not SKIP_DIRS.isdisjoint(rel.split("/")[:-1]):
+                    continue
+                body = _read_private_blob(batch, item, root, rel)
+                if body is not None:
+                    _judge_private("%s/%s" % (label, rel), rel, body, decl_names)
+                    read += 1
+        batch.stdin.close()
+        if batch.stdout.read(1):
+            raise Broken("unexpected trailing Git blob output in the private tree %s" % root)
+    return n, read
+
+
+def _raise_walk_error(error):
+    raise error
+
+
+def _read_private_directory(root, label, decl_names):
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_raise_walk_error):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for fn in sorted(filenames):
+            n += 1
+            full = os.path.join(dirpath, fn)
+            try:
+                metadata = os.stat(full)
+            except FileNotFoundError:
+                if os.path.islink(full):
+                    continue
+                raise
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_FILE_BYTES:
+                continue
+            with open(full, "rb") as fh:
+                if not fn.endswith(EXEC_SUFFIXES) and fh.read(2) != b"#!":
+                    continue
+                fh.seek(0)
+                data = fh.read(MAX_FILE_BYTES + 1)
+            if len(data) > MAX_FILE_BYTES:
+                raise Broken("file grew past the read bound while checking %s" % full)
+            rel = os.path.relpath(full, root)
+            _judge_private("%s/%s" % (label, rel), rel, data.decode("utf-8", "replace"), decl_names)
+    return n
 
 
 def check_misplacement(tree, private_roots, decl_names, explain):
-    if not private_roots:
-        return
     for label, root in private_roots:
-        if _committed_repository(root):
-            n, files = _committed_private_files(root, decl_names)
-            for rel, body in files:
-                _judge_private("%s/%s" % (label, rel), rel, body, decl_names)
-            if explain:
-                sys.stderr.write("private tree %s (%s): its committed HEAD, %d tracked files, %d read "
-                                 "(uncommitted work there is not judged)\n" % (label, root, n, len(files)))
-            continue
-        n = 0
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-            for fn in sorted(filenames):
-                n += 1
-                if n > MAX_PRIVATE_FILES:
-                    raise Broken("walking the declared private tree %s exceeded the "
-                                 "%d-file bound. Refusing to report a clean "
-                                 "misplacement check over a truncated walk."
-                                 % (root, MAX_PRIVATE_FILES))
-                full = os.path.join(dirpath, fn)
-                if not _is_mechanism(full):
-                    continue
-                rel = os.path.relpath(full, root)
-                try:
-                    if os.path.getsize(full) > MAX_FILE_BYTES:
-                        continue
-                    with open(full, encoding="utf-8", errors="replace") as fh:
-                        body = fh.read()
-                except OSError:
-                    continue
-                _judge_private("%s/%s" % (label, rel), rel, body, decl_names)
-        if explain:
-            sys.stderr.write("private tree %s (%s): %d files walked\n" % (label, root, n))
+        try:
+            if _committed_repository(root):
+                n, read = _check_committed_private(root, label, decl_names)
+                if explain:
+                    sys.stderr.write("private tree %s (%s): its committed HEAD, %d tracked files, %d read "
+                                     "(uncommitted work there is not judged)\n" % (label, root, n, read))
+            else:
+                n = _read_private_directory(root, label, decl_names)
+                if explain:
+                    sys.stderr.write("private tree %s (%s): %d files walked\n" % (label, root, n))
+        except OSError as exc:
+            raise Broken("could not finish reading the private tree %s: %s" % (root, exc)) from exc
 
 
 def _match_prefix(path, prefixes):
