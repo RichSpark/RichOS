@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run-tests: no-host-screen: model, geometry, persistence and wheel input unit tests
 # run-tests: inputs richos/app/scripts/richdesktop.test.sh richos/tools/richdesktop richos/engine/scripts/lib/native-work.py richos/engine/scripts/lib/machine-settings.sh richos/engine/scripts/lib/machine_settings.py
-# run-tests: covers richos/tools/richdesktop/Package.swift richos/tools/richdesktop/Sources/RichDesktopCore/CanvasGeometry.swift richos/tools/richdesktop/Sources/RichDesktopCore/WheelNavigation.swift richos/tools/richdesktop/Sources/RichDesktopCore/Workspace.swift richos/tools/richdesktop/Tests/RichDesktopCoreTests/WorkspaceTests.swift
+# run-tests: covers richos/tools/richdesktop/Package.swift richos/tools/richdesktop/Sources/RichDesktopCore/CanvasArrangement.swift richos/tools/richdesktop/Sources/RichDesktopCore/CanvasGeometry.swift richos/tools/richdesktop/Sources/RichDesktopCore/WheelNavigation.swift richos/tools/richdesktop/Sources/RichDesktopCore/Workspace.swift richos/tools/richdesktop/Tests/RichDesktopCoreTests/WorkspaceTests.swift
 set -euo pipefail
 
 if [ "$(uname -s)" != Darwin ] || ! command -v swift >/dev/null 2>&1; then

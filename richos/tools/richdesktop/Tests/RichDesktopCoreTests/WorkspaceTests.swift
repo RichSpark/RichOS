@@ -71,6 +71,26 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(wheel.scroll(24, units: .points, phase: .direct, at: 4), .up)
     }
 
+    func testArrangeCanUndoAndUngroupWithoutChangingTheOriginal() throws {
+        let first = UUID(), second = UUID()
+        let frame = CGRect(x: 30, y: 30, width: 200, height: 120)
+        let children: [CanvasItem] = [.window(id: first, frame: frame), .window(id: second, frame: frame.offsetBy(dx: 260, dy: 0))]
+        let original = Workspace(name: "Desk", windows: [], items: children)
+        var edit = CanvasArrangement(original)
+        let id = try XCTUnwrap(edit.group([first, second], named: "Both"))
+        XCTAssertEqual(edit.workspace.items.first?.frame.width, 230)
+        let grouped = edit.workspace
+        edit.rename(id, to: "Moved")
+        edit.undo()
+        XCTAssertEqual(edit.workspace, grouped)
+        edit.ungroup(id)
+        XCTAssertEqual(edit.workspace, original)
+        edit.undo()
+        edit.moveWindow(second, into: nil)
+        XCTAssertTrue(edit.workspace.items.contains { $0.id == second })
+        XCTAssertEqual(edit.workspace.items.first?.frame.size, children[1].frame.size)
+    }
+
     func testLongCoastKeepsPreviewUntilQuietAndTrackpadMomentumCannotStep() {
         var wheel = WheelNavigation()
         XCTAssertEqual(wheel.scroll(26, units: .points, phase: .direct, at: 1), .up)
