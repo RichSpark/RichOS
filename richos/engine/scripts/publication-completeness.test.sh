@@ -506,11 +506,12 @@ echo "--- (c2) a private tree that is a REPOSITORY is judged by what it COMMITTE
 T="$(mktree private_repo)"
 P6="$(mkprivate hq_repo)"
 git -C "$P6" init -q 2>/dev/null || git init -q "$P6"
+printf 'PRIVATE_RECORD="hq"\n# machine-path-exempt: isolated publication fixture, not an operational default\nPRIVATE_SOURCES="%s"\n' "$P6" > "$T/.publication-boundary"
+commit_all "$T"
+assert_clean "an unborn private repository has no committed mechanisms" "$T"
 printf '# HQ\n' > "$P6/README.md"
 git -C "$P6" add -A >/dev/null 2>&1
 git -C "$P6" commit -qm "hq" >/dev/null 2>&1
-printf 'PRIVATE_RECORD="hq"\n# machine-path-exempt: isolated publication fixture, not an operational default\nPRIVATE_SOURCES="%s"\n' "$P6" > "$T/.publication-boundary"
-commit_all "$T"
 cat > "$P6/scripts/probes-v2.py" <<'EOF'
 #!/usr/bin/env python3
 # An audit probe that reads .widget, work in progress in the private checkout.
@@ -538,6 +539,56 @@ if [ "$SKIP_RC" -eq 0 ] && grep -q 'not checked here: --skip-private-trees' <<<"
 else
     bad "--skip-private-trees should pass and say so (rc=$SKIP_RC)"; printf '%s\n' "$SKIP_OUT" | sed 's/^/        /'
 fi
+
+# Create the large committed tree through the index so the fixture does not
+# have to create or check out fifty thousand copies of the same record.
+echo "--- (c3) the committed private scan finishes beyond 50,000 files"
+T="$(mktree large_private_repo)"
+LARGE="$SCRATCH/hq_large"
+if git init -q "$LARGE" &&
+   filler="$(printf 'private record\n' | git -C "$LARGE" hash-object -w --stdin)" &&
+   removable="$(printf 'one private record\n' | git -C "$LARGE" hash-object -w --stdin)" &&
+   marked="$(printf '#!/bin/sh\n# instance-mechanism: local audit\necho .widget\n' |
+       git -C "$LARGE" hash-object -w --stdin)" &&
+   unmarked="$(printf '#!/bin/sh\necho .widget\n' | git -C "$LARGE" hash-object -w --stdin)" &&
+   {
+       awk -v oid="$filler" 'BEGIN {
+           for (i = 1; i <= 50000; i++) printf "100644 %s\ta-record/%05d.txt\n", oid, i
+       }'
+       printf '100644 %s\ta-record/50001.txt\n' "$removable"
+       printf '100644 %s\tz-tail\n' "$marked"
+       printf '120000 %s\tz-link\n' "$unmarked"
+   } | git -C "$LARGE" update-index --index-info &&
+   git -C "$LARGE" commit -qm "large private record"; then
+    printf 'PRIVATE_RECORD="hq"\n# machine-path-exempt: isolated publication fixture, not an operational default\nPRIVATE_SOURCES="%s"\n' "$LARGE" > "$T/.publication-boundary"
+    commit_all "$T"
+    LARGE_OUT="$("$CHECK" --root "$T" --explain 2>&1)"; LARGE_RC=$?
+    if [ "$LARGE_RC" -eq 0 ] && grep -Fq '50003 tracked files, 1 read' <<<"$LARGE_OUT"; then
+        ok "the clean committed scan reaches all 50003 files and reads the marked tail"
+    else
+        bad "the large private tree should pass with complete counts (rc=$LARGE_RC)"
+        printf '%s\n' "$LARGE_OUT" | sed 's/^/        /'
+    fi
+
+    if printf '100644 %s\tz-tail\n' "$unmarked" | git -C "$LARGE" update-index --index-info &&
+       git -C "$LARGE" commit -qm "unexcused tail"; then
+        assert_finding "an unexcused extensionless mechanism beyond 50000 files is MISPLACED" \
+            "$T" MISPLACED "z-tail"
+    else
+        bad "could not commit the unexcused tail"
+    fi
+
+    # A missing blob can make Git grep emit an error even when its exit code
+    # is a normal search verdict. Such a partial scan must be BROKEN.
+    if rm "$LARGE/.git/objects/${removable:0:2}/${removable:2}"; then
+        assert_rc "an unreadable private blob fails closed" "$T" 2 "git grep"
+    else
+        bad "could not remove the fixture blob"
+    fi
+else
+    bad "could not create the large private fixture"
+fi
+
 # ---------------------------------------------------------------------------
 echo "--- (f) exemptions work, and a STALE exemption FAILS"
 # ---------------------------------------------------------------------------

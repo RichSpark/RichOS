@@ -6357,8 +6357,8 @@
     },
     "scripts/publication-completeness.py#fixture-trees": {
       "source": "scripts/publication-completeness.py",
-      "sha256": "e559d239523982b91b0ddcbaed5e7ff5d79d059931fcead3bffea458c48c5045",
-      "evidence": "AST import/call inventory and all I/O boundaries reviewed: only stdlib, stdin JSON, supplied tree files/private roots, fixed Git ls-files and check-ignore. Scans source and workflow text as data, never executes extracted commands or imports scanned modules. These callers generate all public/private trees. For a private root that is the top of its own repository, Check 4 runs only fixed Git rev-parse, ls-tree, grep and cat-file over that repository's HEAD, with the caller's GIT_* environment removed; its working tree is not read. Also reads the fixture-supplied tracked machine baseline and uses the pure machine_paths matcher; no private settings are read.",
+      "sha256": "3575635e264ab8b31d32b9444e520790e1e2e875df507acffc65d4dbf177fdfe",
+      "evidence": "AST import/call inventory and all I/O boundaries reviewed: only stdlib, stdin JSON, supplied tree files/private roots, fixed Git ls-files and check-ignore. Scans source and workflow text as data, never executes extracted commands or imports scanned modules. These callers generate all public/private trees. Check 4 pins each private repository's HEAD with fixed Git rev-parse (and uses symbolic-ref and for-each-ref to identify an unborn branch), then streams fixed Git ls-tree, grep and cat-file commands against that commit. The caller's GIT_* environment is removed and diagnostic scratch contains only those commands' stderr. Its working tree is not read. Also reads the fixture-supplied tracked machine baseline and uses the pure machine_paths matcher; no private settings are read.",
       "keys": [],
       "edges": [
         {
@@ -6432,8 +6432,8 @@
     },
     "scripts/publication-completeness.test.sh": {
       "source": "scripts/publication-completeness.test.sh",
-      "sha256": "2cb805d4dc22930d826ca29fc743c08aaff4e1ebcefbbff208f2e5181df9a7f4",
-      "evidence": "Creates all public/private trees, declarations, fake hooks, workflows and histories. Only the fixed checker runs; source/workflow text is input data. Broken-install copy invokes the same wrapper without its resolver. One raw hooks.json assertion forbids the publication-completeness text; no nested runtime suite.",
+      "sha256": "d1c7d9f8779ebc2f5f601f4e666107d0a919d357a61deeb9661397db87333a68",
+      "evidence": "Creates all public/private trees, declarations, fake hooks, workflows and histories. The large private fixture populates its own Git index and removes one of its own loose objects to exercise read failure. Only the fixed checker runs on the fixtures; source/workflow text is input data. Broken-install copy invokes the same wrapper without its resolver. One raw hooks.json assertion forbids the publication-completeness text; no nested runtime suite.",
       "keys": [],
       "edges": [
         {
@@ -18696,7 +18696,7 @@
         "scripts/lib/publication-boundary.sh": "b8e3d8f8b80e0048174b55ca2a479f0030e7b1c6f03caae6e7aa14def514ab4f",
         "scripts/lib/declaration-path.sh": "7e2801b579928d127486fb272a07e38ad54e3b12580678a4c1d6fdaa343b4205",
         "scripts/publication-completeness.sh": "49a7df0809304e4e62de627d04fdcd1cb5840760df4b490057895a9ba2feaf99",
-        "scripts/publication-completeness.py": "e559d239523982b91b0ddcbaed5e7ff5d79d059931fcead3bffea458c48c5045",
+        "scripts/publication-completeness.py": "3575635e264ab8b31d32b9444e520790e1e2e875df507acffc65d4dbf177fdfe",
         "scripts/hooks/dispatch-pretooluse.manifest": "5151275bc5a6153a25ab2c28cb9f7820a5af67ba03042fc073cdb48cf3697e38",
         "scripts/lib/machine_paths.py": "c6c84b3946aa4f1f4be46d9f6176f9149b07a75c57163ad6f649aec5d396142a",
         "scripts/lib/command_reader.py": "d029bf1f11a23667ea404e2ca2e8debb8860c0e53607c049ebf1de4ecc1f54c5",
@@ -18718,12 +18718,12 @@
     "scripts/publication-completeness.test.sh": {
       "commands": [],
       "sources": {
-        "scripts/publication-completeness.test.sh": "2cb805d4dc22930d826ca29fc743c08aaff4e1ebcefbbff208f2e5181df9a7f4",
+        "scripts/publication-completeness.test.sh": "d1c7d9f8779ebc2f5f601f4e666107d0a919d357a61deeb9661397db87333a68",
         "scripts/publication-completeness.sh": "49a7df0809304e4e62de627d04fdcd1cb5840760df4b490057895a9ba2feaf99",
         "scripts/lib/publication-boundary.sh": "b8e3d8f8b80e0048174b55ca2a479f0030e7b1c6f03caae6e7aa14def514ab4f",
         "scripts/lib/declaration-path.sh": "7e2801b579928d127486fb272a07e38ad54e3b12580678a4c1d6fdaa343b4205",
         "scripts/lib/resolve-main-checkout.sh": "7b365389e15be1f270adfbe361cff627a424f815d501d33d357054124ca286ca",
-        "scripts/publication-completeness.py": "e559d239523982b91b0ddcbaed5e7ff5d79d059931fcead3bffea458c48c5045",
+        "scripts/publication-completeness.py": "3575635e264ab8b31d32b9444e520790e1e2e875df507acffc65d4dbf177fdfe",
         "scripts/lib/machine_paths.py": "c6c84b3946aa4f1f4be46d9f6176f9149b07a75c57163ad6f649aec5d396142a"
       },
       "evidence": "The only real-manifest assertion forbids a raw publication-completeness substring. Fixture workflow and hook contents are never executed.",
