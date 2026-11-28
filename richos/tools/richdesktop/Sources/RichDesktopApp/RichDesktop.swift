@@ -127,7 +127,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "RichDesktop")
+        if let url = Bundle.main.url(forResource: "MenuBarPointer", withExtension: "png"),
+           let image = NSImage(contentsOf: url) {
+            image.size = NSSize(width: 18, height: 18)
+            image.isTemplate = true
+            status.button?.image = image
+        } else {
+            trace.error("menu bar pointer resource unavailable")
+            status.button?.title = "RichDesktop"
+        }
         status.button?.setAccessibilityLabel("RichDesktop")
         status.button?.toolTip = "RichDesktop"
         shortcuts = DesktopShortcuts { [weak self] command in self?.perform(command) }
