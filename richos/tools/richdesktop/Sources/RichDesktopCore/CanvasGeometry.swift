@@ -6,6 +6,12 @@ public enum CanvasGeometry {
         public let id: UUID
         public let frame: CGRect
         public let groups: [UUID]
+
+        public init(id: UUID, frame: CGRect, groups: [UUID]) {
+            self.id = id
+            self.frame = frame
+            self.groups = groups
+        }
     }
 
     /// Canvas and native placement coordinates have their origin at the top left.
@@ -14,19 +20,74 @@ public enum CanvasGeometry {
         items.flatMap { flatten($0, inheritedGroups: []) }
     }
 
-    public static func sweep(_ rectangle: CGRect, members: [Member]) -> [UUID] {
+    public static func sweep(_ rectangle: CGRect, members: [Member], labels: [UUID: CGRect] = [:]) -> [UUID] {
         let selection = rectangle.standardized
         guard usable(selection) else { return [] }
-        var covered: [CGRect] = []
+        var covered: [CGRect] = labels.values.filter(usable)
         var result: [UUID] = []
         for member in members where usable(member.frame) {
             let exposed = uncovered(member.frame, by: covered)
-            if exposed.contains(where: { $0.intersects(selection) }) {
+            let touchedLabel = labels[member.id].map { usable($0.intersection(selection)) } ?? false
+            if touchedLabel || exposed.contains(where: { usable($0.intersection(selection)) }) {
                 result.append(member.id)
             }
             covered.append(member.frame)
         }
         return result
+    }
+
+    /// Fully obscured members still have a visible label on the canvas. Put labels in free title rows
+    /// close to the original windows. Labels never cover each other.
+    public static func coveredLabels(for members: [Member], within canvas: CGRect) -> [UUID: CGRect] {
+        var labels: [UUID: CGRect] = [:]
+        var covered: [CGRect] = []
+        guard usable(canvas), canvas.width >= 80, canvas.height >= 22 else { return labels }
+        let columnWidth = min(180, canvas.width)
+        let rows = Int(canvas.height / 22)
+        let columns = Int(canvas.width / columnWidth)
+        for member in members where usable(member.frame) {
+            defer { covered.append(member.frame) }
+            let title = CGRect(x: member.frame.minX, y: member.frame.minY,
+                               width: member.frame.width, height: min(22, member.frame.height))
+            guard !uncovered(title, by: covered).contains(where: { $0.width >= min(80, title.width) && $0.height == title.height })
+            else { continue }
+            let x = min(max(title.minX, canvas.minX), canvas.maxX - columnWidth)
+            let y = min(max(title.minY, canvas.minY), canvas.maxY - 22)
+            let direct = CGRect(x: x, y: y, width: columnWidth, height: 22)
+            if labels.values.allSatisfy({ !usable($0.intersection(direct)) }) {
+                labels[member.id] = direct
+            } else {
+                var closest: CGRect?
+                var bestDistance = CGFloat.infinity
+                for row in 0..<rows {
+                    for column in 0..<columns {
+                        let candidate = CGRect(x: canvas.minX + CGFloat(column) * columnWidth, y: canvas.minY + CGFloat(row) * 22,
+                                               width: columnWidth, height: 22)
+                        let distance = hypot(candidate.minX - x, candidate.minY - y)
+                        guard distance < bestDistance,
+                              labels.values.allSatisfy({ !usable($0.intersection(candidate)) }) else { continue }
+                        closest = candidate
+                        bestDistance = distance
+                    }
+                }
+                labels[member.id] = closest
+            }
+        }
+        return labels
+    }
+
+    /// A selected group uses its local arrangement. A complete group among loose windows
+    /// keeps its own miniature while a partial group contributes only touched windows.
+    public static func framing(_ selection: Set<UUID>, in canvas: [CanvasItem]) -> [CanvasItem] {
+        guard !selection.isEmpty else { return [] }
+        let touched = canvas.filter { !selection.isDisjoint(with: $0.windowIDs) }
+        if touched.count == 1, case .group(_, _, _, let children) = touched.first {
+            return framing(selection, in: children)
+        }
+        return touched.flatMap { item -> [CanvasItem] in
+            if selection.isSuperset(of: item.windowIDs) { return [item] }
+            return members(in: [item]).filter { selection.contains($0.id) }.map { .window(id: $0.id, frame: $0.frame) }
+        }
     }
 
     public static func enclosingFrame(_ frames: [CGRect]) -> CGRect {

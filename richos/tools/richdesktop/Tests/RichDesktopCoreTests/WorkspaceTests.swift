@@ -34,6 +34,30 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(tight.previews, [browser])
     }
 
+    func testCoveredLabelIsAnIndependentVisibleSweepTarget() throws {
+        let front = UUID(), covered = UUID()
+        let frame = CGRect(x: 10, y: 10, width: 240, height: 120)
+        let canvas = CanvasGeometry.members(in: [.window(id: front, frame: frame), .window(id: covered, frame: frame)])
+        let labels = CanvasGeometry.coveredLabels(for: canvas, within: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let label = try XCTUnwrap(labels[covered])
+        XCTAssertNil(labels[front])
+        XCTAssertEqual(CanvasGeometry.sweep(label.insetBy(dx: 4, dy: 4), members: canvas, labels: labels), [covered])
+        XCTAssertEqual(CanvasGeometry.sweep(frame, members: canvas, labels: labels), [front, covered])
+    }
+
+    func testIsolatedAndMixedGroupFramingsPreserveTheExpectedCoordinates() throws {
+        let first = UUID(), second = UUID(), loose = UUID()
+        let local = CGRect(x: 10, y: 20, width: 200, height: 100)
+        let children: [CanvasItem] = [.window(id: first, frame: local), .window(id: second, frame: local.offsetBy(dx: 220, dy: 0))]
+        let group = CanvasItem.group(id: UUID(), name: "Reference", frame: CGRect(x: 450, y: 350, width: 120, height: 40), items: children)
+        let outside = CanvasItem.window(id: loose, frame: CGRect(x: 20, y: 400, width: 220, height: 60))
+        XCTAssertEqual(CanvasGeometry.framing([first], in: [group, outside]), [children[0]])
+        XCTAssertEqual(CanvasGeometry.framing([first, second, loose], in: [group, outside]), [group, outside])
+        let mixed = CanvasGeometry.framing([second, loose], in: [group, outside])
+        XCTAssertEqual(mixed.map(\.id), [second, loose])
+        XCTAssertEqual(mixed[0].frame, CanvasGeometry.members(in: [group]).last?.frame)
+    }
+
     func testFreeSpinCommitsOnceAndReversesWithoutWaitingForQuiet() {
         var wheel = WheelNavigation()
         XCTAssertEqual(wheel.scroll(-2, units: .lines, phase: .direct, at: 1), .down)
