@@ -23,7 +23,7 @@ public struct WindowSource: Codable, Equatable, Sendable {
 
 public struct WorkspaceWindow: Codable, Identifiable, Equatable, Sendable {
     public enum Visibility: String, Codable, Sendable {
-        case minimized, fullscreen, hidden, offSpace
+        case minimized, fullscreen, hidden, offSpace, closed
 
         public var label: String {
             switch self {
@@ -31,6 +31,7 @@ public struct WorkspaceWindow: Codable, Identifiable, Equatable, Sendable {
             case .fullscreen: return "Full screen"
             case .hidden: return "Hidden"
             case .offSpace: return "Another Space"
+            case .closed: return "Closed"
             }
         }
     }

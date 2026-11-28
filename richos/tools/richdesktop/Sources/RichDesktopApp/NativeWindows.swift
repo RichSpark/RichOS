@@ -108,6 +108,24 @@ enum WindowAccessibility {
         return WindowIdentity(process: app.processIdentifier, launched: launched, number: match.number)
     }
 
+    static func hasAttachedTransient(_ members: [NativeWindow], in application: NSRunningApplication) -> Bool {
+        let selected = members.filter { $0.identity.process == application.processIdentifier }
+        guard !selected.isEmpty else { return false }
+        for window in selected {
+            let children = value(window.element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            if children.contains(where: { value($0, kAXRoleAttribute) as? String == kAXSheetRole }) {
+                return true
+            }
+        }
+        let root = AXUIElementCreateApplication(application.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.10)
+        guard let raw = value(root, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return false }
+        let focused = raw as! AXUIElement
+        let role = value(focused, kAXRoleAttribute) as? String
+        let modal = value(focused, kAXModalAttribute) as? Bool == true
+        return role == kAXSheetRole || modal && value(focused, kAXSubroleAttribute) as? String == kAXDialogSubrole
+    }
+
     static func restoreMinimized(_ item: WorkspaceWindow) -> Bool {
         guard let owner = NSRunningApplication.runningApplications(withBundleIdentifier: item.source.bundleIdentifier).first else { return false }
         let root = AXUIElementCreateApplication(owner.processIdentifier)
@@ -130,6 +148,22 @@ enum WindowAccessibility {
         }
         guard exact.count == 1, let window = exact.first else { return false }
         return AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
+    }
+
+    static func visibility(of window: NativeWindow) -> WorkspaceWindow.Visibility? {
+        if window.application.isTerminated || window.application.launchDate != window.identity.launched { return .closed }
+        if window.application.isHidden { return .hidden }
+        if value(window.element, kAXMinimizedAttribute) as? Bool == true { return .minimized }
+        if value(window.element, "AXFullScreen") as? Bool == true { return .fullscreen }
+        var role: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(window.element, kAXRoleAttribute as CFString, &role)
+        if status == .invalidUIElement { return .closed }
+        return status == .success ? .offSpace : nil
+    }
+
+    static func restoreMinimized(_ window: NativeWindow) -> Bool {
+        guard visibility(of: window) == .minimized else { return false }
+        return AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
     }
 
     static func snapshot(on display: CGRect) -> [NativeWindow] {
@@ -167,7 +201,7 @@ enum WindowAccessibility {
         return screenStack.compactMap { matches[$0.number] }
     }
 
-    static func importable(on display: CGRect, includingUnavailable: Bool) -> [WindowImport] {
+    static func importable(on display: CGRect) -> [WindowImport] {
         let available = snapshot(on: display)
         var candidates = available.compactMap { window -> WindowImport? in
             guard let bundle = window.application.bundleIdentifier else { return nil }
@@ -178,7 +212,7 @@ enum WindowAccessibility {
             let frame = window.frame.offsetBy(dx: -display.minX, dy: -display.minY)
             return WindowImport(model: model, item: .window(id: model.id, frame: frame))
         }
-        guard includingUnavailable, AXIsProcessTrusted() else { return candidates }
+        guard AXIsProcessTrusted() else { return candidates }
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
         for app in apps {
             guard let bundle = app.bundleIdentifier else { continue }

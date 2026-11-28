@@ -87,6 +87,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var liveFrames: [UUID: CGRect] = [:]
     private var observedNativeFrames: [UUID: CGRect] = [:]
     private var savedViewChanged = false
+    private var absentMembers: [UUID: NativeWindow] = [:]
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "workspace")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -141,10 +142,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             name: Self.openViewNotice, object: Bundle.main.bundleURL.standardizedFileURL.path, suspensionBehavior: .deliverImmediately)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(suiteUpdated(_:)),
             name: DesktopUpdate.notice, object: nil, suspensionBehavior: .deliverImmediately)
-        let arguments = CommandLine.arguments
-        if let index = arguments.firstIndex(of: "--import-current-windows"), arguments.indices.contains(index + 1) {
-            importWindows(nameForFixture: arguments[index + 1])
-        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -546,6 +543,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         dismissedReferences = []
         referenceOffered = nil
         if view != current { addedMembers = [] }
+        if view.workspaceID != current.workspaceID { absentMembers = [:] }
         ordering = nil
         previewTask?.cancel()
         if view.workspaceID != current.workspaceID || !CGPreflightScreenCaptureAccess() { surface.previews = [:] }
@@ -650,7 +648,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func importWindows(adding: Bool = false, nameForFixture: String? = nil) {
+    private func importWindows(adding: Bool = false) {
         guard !storageProblem, !importLoading else { return }
         guard AXIsProcessTrusted() else {
             if !askedForAccessibility {
@@ -675,7 +673,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         importLoading = true
         Task { [weak self] in
             let available = await Task.detached {
-                WindowAccessibility.importable(on: coordinates.nativeFrame, includingUnavailable: nameForFixture == nil)
+                WindowAccessibility.importable(on: coordinates.nativeFrame)
             }.value
             guard let self else { return }
             defer { self.importLoading = false }
@@ -690,10 +688,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                     return WindowImport(model: previous, item: .window(id: previous.id, frame: candidate.item.frame))
                 }
             }
-            let chosen: (String, [WindowImport])?
-            if let nameForFixture { chosen = options.isEmpty ? nil : (nameForFixture, options) }
-            else { chosen = WindowPicker.choose(from: options, forNewWorkspace: !adding) }
-            guard let (name, selected) = chosen, self.generation == token else { return }
+            guard let (name, selected) = WindowPicker.choose(from: options, forNewWorkspace: !adding),
+                  self.generation == token else { return }
             if adding {
                 self.edit?.add(selected.map(\.model), items: selected.map(\.item))
                 self.render()
@@ -703,7 +699,33 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             var updated = self.library
             updated.workspaces.append(workspace)
             self.persist(updated)
-            if self.library.workspaces.contains(where: { $0.id == workspace.id }) { self.show(.canvas(workspace.id)) }
+            if self.library.workspaces.contains(where: { $0.id == workspace.id }) {
+                self.show(.canvas(workspace.id))
+                self.rememberSuiteSources(in: workspace, on: coordinates.nativeFrame)
+            }
+        }
+    }
+
+    private func rememberSuiteSources(in workspace: Workspace, on display: CGRect) {
+        let suiteOwners = Set(["com.richos.app", "app.richos.richfiles"])
+        guard workspace.windows.contains(where: { suiteOwners.contains($0.source.bundleIdentifier) }) else { return }
+        Task { [weak self] in
+            let live = await Task.detached { WindowAccessibility.snapshot(on: display) }.value
+            let linked = Self.link(workspace, to: live)
+            var sources: [UUID: WindowSource] = [:]
+            for (id, window) in linked where suiteOwners.contains(window.application.bundleIdentifier ?? "") {
+                sources[id] = await SuiteSources.capture(window, includingShelf: false)
+            }
+            guard let self, !sources.isEmpty,
+                  let index = self.library.workspaces.firstIndex(where: { $0.id == workspace.id }) else { return }
+            var updated = self.library
+            for slot in updated.workspaces[index].windows.indices {
+                let known = updated.workspaces[index].windows[slot]
+                if known.source.suiteState == nil, let source = sources[known.id] {
+                    updated.workspaces[index].windows[slot].source = source
+                }
+            }
+            if updated != self.library { self.persist(updated) }
         }
     }
 
@@ -900,8 +922,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             guard let entry = names[member.id] else { return nil }
             let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: entry.source.bundleIdentifier)
             let icon = appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
-            let suffix = entry.visibility.map { " · \($0.label)" } ?? ""
-            return CanvasTile(id: member.id, title: entry.label + suffix, frame: member.frame, kind: .window, icon: icon)
+            return CanvasTile(id: member.id, title: entry.label, frame: member.frame, kind: .window, icon: icon)
         }
         let covered = windows.compactMap { window -> CanvasTile? in
             guard let frame = labels[window.id] else { return nil }
@@ -1003,7 +1024,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             return
         }
         guard let tile = surface.tile(at: point) else { return }
-        if current == .overview { show(tile.id == desktopTile ? .desktop : .canvas(tile.id)) }
+        if current == .overview { enterMapTile(tile.id) }
         else if let id = current.workspaceID {
             if let members = groupMembers[tile.id] { openFraming(id, members: members) }
             else { openFraming(id, members: [tile.id]) }
@@ -1012,7 +1033,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     private func openViaKeyboard(_ selection: [UUID]) {
         guard pendingFocus == nil, let first = selection.first else { return }
-        if current == .overview { show(first == desktopTile ? .desktop : .canvas(first)) }
+        if current == .overview { enterMapTile(first) }
         else if let id = current.workspaceID {
             var seen: Set<UUID> = []
             let members = selection.flatMap { groupMembers[$0] ?? [$0] }.filter { seen.insert($0).inserted }
@@ -1043,6 +1064,24 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func enterMapTile(_ id: UUID) {
+        guard id != desktopTile else { desktop(); return }
+        let view = DesktopView.canvas(id)
+        show(view)
+        guard AXIsProcessTrusted(), let workspace = currentWorkspace, let coordinates else { return }
+        let token = generation
+        Task { [weak self] in
+            let visible = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
+            guard let self, self.generation == token, self.reopening == nil,
+                  Self.link(workspace, to: visible).isEmpty else { return }
+            let sources = workspace.windows.filter { $0.source.kind != .application }
+            if !sources.isEmpty {
+                self.surface.hint = "Opening workspace"
+                self.restoreSources(view: view, workspace: workspace, saved: nil, missing: Set(sources.map(\.id)))
+            }
+        }
+    }
+
     private func openFraming(_ workspace: UUID, members: [UUID]) {
         let matches = library.workspaces.first(where: { $0.id == workspace })?.savedMatches(selection: Set(members)) ?? []
         if matches.count == 1, let match = matches.first { show(.saved(workspace, match.id)) }
@@ -1070,7 +1109,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         case .desktop: show(.overview)
         case .overview:
             let target = surface.tile(at: point)?.id ?? lastWorkspace ?? desktopTile
-            show(target == desktopTile ? .desktop : .canvas(target))
+            enterMapTile(target)
         case .canvas(let id):
             let group = surface.group(at: point).flatMap { groupMembers[$0.id] }
             let firstGroup = surface.tiles.first(where: { $0.kind == .group }).flatMap { groupMembers[$0.id] }
@@ -1177,7 +1216,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 await self.refreshAfterExplicitOpen(in: workspace)
                 return
             case "Restore Window":
-                let restored = await Task.detached { WindowAccessibility.restoreMinimized(member) }.value
+                let previous = self.absentMembers[id]
+                let restored = await Task.detached {
+                    if let previous { return WindowAccessibility.restoreMinimized(previous) }
+                    return WindowAccessibility.restoreMinimized(member)
+                }.value
                 guard self.generation == token else { return }
                 if restored {
                     await self.refreshAfterExplicitOpen(in: workspace)
@@ -1294,7 +1337,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                     status = CanvasPlace(label: "Minimized", detail: "Its place is still in this view.", actions: ["Restore Window"])
                 } else if app != nil, item.visibility == .fullscreen || item.visibility == .offSpace {
                     status = CanvasPlace(label: item.visibility?.label ?? "Unavailable", detail: "Open its Space to use it.", actions: [])
-                } else if app != nil {
+                } else if app != nil, item.visibility != .closed {
                     status = CanvasPlace(label: "Needs you", detail: "Choose an existing window or open the original.",
                         actions: source.kind == .application ? ["Reconnect Window", "Open App"] : ["Reconnect Window", "Open Window"])
                 } else {
@@ -1355,10 +1398,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             let layout = FocusLayout.place(candidates, in: primaryFits ? reserved : safe)
             let live = await self.focus.apply(layout.live, windows: self.nativeWindows, resize: resize)
             guard !Task.isCancelled, self.generation == token else { return }
-            self.liveFrames = Dictionary(uniqueKeysWithValues: layout.live.filter { live.contains($0.windowID) }.map { ($0.windowID, $0.frame) })
+            self.liveFrames = Dictionary(uniqueKeysWithValues: live.map { ($0.windowID, $0.frame) })
             self.trace.info("placed \(live.count, privacy: .public) of \(ids.count, privacy: .public) selected windows")
             let original = self.visibleWindowTiles()
-            let destinations = Dictionary(uniqueKeysWithValues: layout.live.filter { live.contains($0.windowID) }.map {
+            let destinations = Dictionary(uniqueKeysWithValues: live.map {
                 ($0.windowID, $0.frame.offsetBy(dx: -safe.minX, dy: -safe.minY))
             })
             if !destinations.isEmpty {
@@ -1382,7 +1425,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 DesktopTiming.record(.desktopHandoff, span: span, outcome: activated && ordered ? .complete : .issues,
                                      total: ids.count, confirmed: activated && ordered ? live.count : 0)
                 if !activated || !ordered {
-                    self.pauseFocus()
+                    self.focus.selectionChanged()
+                    await self.focus.exit()
+                    guard !Task.isCancelled, self.generation == token else { return }
+                    self.loadingFocus = false
+                    self.liveFrames = [:]
+                    self.render()
+                    self.surface.hint = "Live Focus Unavailable in Current Layout"
+                    self.panel.orderFrontRegardless()
                     return
                 }
             } else {
@@ -1518,6 +1568,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                     self.pauseFocus()
                     return
                 }
+                let active = self.focus.members
+                let attached = await Task.detached { WindowAccessibility.hasAttachedTransient(active, in: front) }.value
+                guard !Task.isCancelled, self.generation == token, !attached else { return }
             }
             let windows = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
             guard !Task.isCancelled, self.generation == token else { return }
@@ -1525,6 +1578,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             let activeMembers = self.focus.members
             if activeMembers.contains(where: { !knownNumbers.contains($0.identity.number) }),
                self.panel.isVisible, AXIsProcessTrusted() {
+                let absent = self.nativeWindows.filter { !knownNumbers.contains($0.value.identity.number) }
+                let states = await Task.detached {
+                    absent.compactMapValues { WindowAccessibility.visibility(of: $0) }
+                }.value
+                guard !Task.isCancelled, self.generation == token else { return }
+                self.absentMembers.merge(absent) { _, latest in latest }
+                if let id = self.current.workspaceID, let index = self.library.workspaces.firstIndex(where: { $0.id == id }),
+                   !states.isEmpty {
+                    var revised = self.library
+                    for slot in revised.workspaces[index].windows.indices {
+                        let memberID = revised.workspaces[index].windows[slot].id
+                        if let state = states[memberID] { revised.workspaces[index].windows[slot].visibility = state }
+                    }
+                    self.persist(revised)
+                }
                 self.show(self.current, record: false)
                 return
             }

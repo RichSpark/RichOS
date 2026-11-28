@@ -17,13 +17,13 @@ final class NativeFocus {
         ungroupedFrontWindows = []
     }
 
-    func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = []) async -> Set<UUID> {
+    func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = []) async -> [WindowPlacement] {
         let generation = placements.currentGeneration
         let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
                                               generation: generation)
         guard !Task.isCancelled, placements.currentGeneration == generation else { return [] }
-        members = accepted.compactMap { windows[$0] }
-        return Set(accepted)
+        members = accepted.compactMap { windows[$0.windowID] }
+        return accepted
     }
 
     func reassert(on panel: NSPanel, display: CGRect, keeping key: NativeWindow?) async -> Bool {
@@ -120,18 +120,18 @@ private final class NativePlacementQueue: @unchecked Sendable {
     func invalidate() { gate.withLock { generation += 1 } }
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID>,
-               safeAreas: [CGRect], generation: Int) async -> [UUID] {
+               safeAreas: [CGRect], generation: Int) async -> [WindowPlacement] {
         await run {
             guard self.currentGeneration == generation else { return [] }
             let selected = Set(desired.compactMap { windows[$0.windowID]?.identity })
             self.restore(keeping: selected, safeAreas: safeAreas)
-            var accepted: [UUID] = []
+            var accepted: [WindowPlacement] = []
             for placement in desired {
                 guard self.currentGeneration == generation else { break }
-                guard let window = windows[placement.windowID], self.place(window, at: placement.frame,
+                guard let window = windows[placement.windowID], let actual = self.place(window, at: placement.frame,
                     resize: resize.contains(placement.windowID), safeAreas: safeAreas, generation: generation)
                 else { continue }
-                accepted.append(placement.windowID)
+                accepted.append(WindowPlacement(windowID: placement.windowID, frame: actual))
             }
             return accepted
         }
@@ -154,24 +154,27 @@ private final class NativePlacementQueue: @unchecked Sendable {
         }
     }
 
-    private func place(_ window: NativeWindow, at frame: CGRect, resize: Bool, safeAreas: [CGRect], generation: Int) -> Bool {
-        guard window.isCurrent(in: WindowAccessibility.order()), let original = window.currentFrame() else { return false }
+    private func place(_ window: NativeWindow, at frame: CGRect, resize: Bool, safeAreas: [CGRect], generation: Int) -> CGRect? {
+        guard window.isCurrent(in: WindowAccessibility.order()), let original = window.currentFrame() else { return nil }
         if original.size != frame.size {
-            guard resize, safeAreas.contains(where: { $0.contains(frame) }) else { return false }
+            guard resize, safeAreas.contains(where: { $0.contains(frame) }) else { return nil }
             _ = WindowAccessibility.resize(window.element, to: frame.size)
         }
         if original.origin != frame.origin || original.size != frame.size, currentGeneration == generation {
             _ = WindowAccessibility.move(window.element, to: frame.origin)
         }
-        guard let actual = window.currentFrame() else { return false }
+        guard let actual = window.currentFrame() else { return nil }
         if actual != original {
             let prior = moves[window.identity]
             let oldOrigin = prior?.applied.origin == original.origin ? prior?.original.origin ?? original.origin : original.origin
             let oldSize = prior?.applied.size == original.size ? prior?.original.size ?? original.size : original.size
             moves[window.identity] = Move(window: window, original: CGRect(origin: oldOrigin, size: oldSize), applied: actual)
         }
-        if actual != frame { restore(window: window.identity, safeAreas: safeAreas) }
-        return actual == frame
+        // WindowServer can snap a point to the physical pixel grid on a scaled display.
+        // Keep the observed frame and reject any relocation beyond that rounding difference.
+        let verified = abs(actual.minX - frame.minX) <= 1 && abs(actual.minY - frame.minY) <= 1 && actual.size == frame.size
+        if !verified { restore(window: window.identity, safeAreas: safeAreas) }
+        return verified ? actual : nil
     }
 
     private func restore(keeping selected: Set<WindowIdentity>, safeAreas: [CGRect]) {

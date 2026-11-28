@@ -45,6 +45,14 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(CanvasGeometry.sweep(frame, members: canvas, labels: labels), [front, covered])
     }
 
+    func testFocusRoundsTheTargetOriginWithoutChangingNativeSize() throws {
+        let native = CGRect(x: 173.5, y: 105.5, width: 720, height: 420)
+        let candidate = WindowPlacement(windowID: UUID(), frame: native)
+        let layout = FocusLayout.place([candidate], in: CGRect(x: 0, y: 24, width: 1280, height: 700))
+        let frame = try XCTUnwrap(layout.live.first?.frame)
+        XCTAssertEqual(frame, CGRect(x: 174, y: 106, width: 720, height: 420))
+    }
+
     func testIsolatedAndMixedGroupFramingsPreserveTheExpectedCoordinates() throws {
         let first = UUID(), second = UUID(), loose = UUID()
         let local = CGRect(x: 10, y: 20, width: 200, height: 100)

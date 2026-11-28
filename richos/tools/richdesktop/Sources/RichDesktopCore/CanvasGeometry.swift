@@ -183,8 +183,8 @@ public enum FocusLayout {
         guard CanvasGeometry.usable(frame), allowOverhang || (frame.width <= area.width && frame.height <= area.height) else { return nil }
         let bottom = max(area.minY, area.maxY - frame.height)
         let right = max(area.minX, area.maxX - frame.width)
-        var xs = [frame.minX, area.minX, right]
-        var ys = [frame.minY, area.minY, bottom]
+        var xs = [frame.minX.rounded(), area.minX, right]
+        var ys = [frame.minY.rounded(), area.minY, bottom]
         for prior in occupied {
             xs.append(contentsOf: [prior.minX - reachableTitleWidth, prior.maxX + reachableTitleWidth - frame.width])
             ys.append(contentsOf: [prior.minY - titleStripHeight, prior.maxY])
