@@ -1388,14 +1388,24 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         sweepSpan = nil
         loadingFocus = true
         placement = Task { [weak self] in
+            guard let self else { return }
+            await self.focus.finishPendingPlacement()
+            guard !Task.isCancelled, self.generation == token else { return }
             let available = await Task.detached {
                 WindowAccessibility.snapshot(on: coordinates.nativeFrame)
             }.value
-            guard let self, !Task.isCancelled, self.generation == token else { return }
+            guard !Task.isCancelled, self.generation == token else { return }
             self.existingWindows = Set(available.map(\.identity))
             var linked = Self.link(workspace, to: available)
-            if resuming.keys.contains(where: { linked[$0] == nil }), AXIsProcessTrusted() {
-                // Immediately after dismissing a sheet or switching apps, AX can briefly miss a window.
+            let selectedIDs = Set(ids)
+            let onScreen = Set(WindowAccessibility.order().map(\.number))
+            let missingLive = workspace.windows.contains { member in
+                guard selectedIDs.contains(member.id), linked[member.id] == nil,
+                      let number = member.attachment?.number else { return false }
+                return onScreen.contains(number)
+            }
+            if missingLive, AXIsProcessTrusted() {
+                // A surface change or sheet dismissal can briefly make AX and WindowServer disagree.
                 try? await Task.sleep(for: .milliseconds(120))
                 let retried = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
                 guard !Task.isCancelled, self.generation == token else { return }
@@ -1436,7 +1446,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             let live = await self.focus.apply(layout.live, windows: self.nativeWindows, resize: resize)
             guard !Task.isCancelled, self.generation == token else { return }
             self.liveFrames = Dictionary(uniqueKeysWithValues: live.map { ($0.windowID, $0.frame) })
-            self.trace.info("placed \(live.count, privacy: .public) of \(ids.count, privacy: .public) selected windows")
+            self.trace.info("placed \(live.count, privacy: .public) of \(ids.count, privacy: .public) selected windows (\(candidates.count, privacy: .public) linked, \(layout.live.count, privacy: .public) planned)")
             let original = self.visibleWindowTiles()
             let destinations = Dictionary(uniqueKeysWithValues: live.map {
                 ($0.windowID, $0.frame.offsetBy(dx: -safe.minX, dy: -safe.minY))

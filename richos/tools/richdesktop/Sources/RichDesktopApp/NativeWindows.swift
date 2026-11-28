@@ -59,6 +59,11 @@ enum WindowAccessibility {
         return CGRect(origin: point, size: extent)
     }
 
+    private static func sameGeometry(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+        abs(lhs.minX - rhs.minX) <= 1 && abs(lhs.minY - rhs.minY) <= 1
+            && abs(lhs.width - rhs.width) <= 1 && abs(lhs.height - rhs.height) <= 1
+    }
+
     static func move(_ window: AXUIElement, to origin: CGPoint) -> Bool {
         var point = origin
         guard point.x.isFinite, point.y.isFinite,
@@ -103,7 +108,7 @@ enum WindowAccessibility {
         guard let raw = value(root, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
         let window = raw as! AXUIElement
         guard eligible(window), let frame = frame(window), frame.intersects(display) else { return nil }
-        let windows = order().filter { $0.process == app.processIdentifier && $0.frame == frame }
+        let windows = order().filter { $0.process == app.processIdentifier && sameGeometry($0.frame, frame) }
         guard windows.count == 1, let match = windows.first else { return nil }
         return WindowIdentity(process: app.processIdentifier, launched: launched, number: match.number)
     }
@@ -186,9 +191,9 @@ enum WindowAccessibility {
 
             // A same-process geometry tie leaves the window unlinked. A title is not a durable identity.
             for row in windowRows {
-                let candidates = elements.filter { $0.1 == row.frame }
+                let candidates = elements.filter { sameGeometry($0.1, row.frame) }
                 guard candidates.count == 1, let (element, frame) = candidates.first,
-                      windowRows.filter({ $0.frame == frame }).count == 1 else { continue }
+                      windowRows.filter({ sameGeometry($0.frame, frame) }).count == 1 else { continue }
                 let label = value(element, kAXTitleAttribute) as? String ?? ""
                 let document = (value(element, kAXDocumentAttribute) as? String).flatMap(URL.init(string:))
                     .flatMap { $0.isFileURL || ["https", "http"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }

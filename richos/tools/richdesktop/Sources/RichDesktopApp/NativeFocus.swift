@@ -17,6 +17,10 @@ final class NativeFocus {
         ungroupedFrontWindows = []
     }
 
+    func finishPendingPlacement() async {
+        await placements.finishPendingPlacement()
+    }
+
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = []) async -> [WindowPlacement] {
         let generation = placements.currentGeneration
         let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
@@ -118,6 +122,8 @@ private final class NativePlacementQueue: @unchecked Sendable {
     var currentGeneration: Int { gate.withLock { generation } }
 
     func invalidate() { gate.withLock { generation += 1 } }
+
+    func finishPendingPlacement() async { await run {} }
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID>,
                safeAreas: [CGRect], generation: Int) async -> [WindowPlacement] {
