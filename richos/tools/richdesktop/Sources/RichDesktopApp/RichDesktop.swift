@@ -618,11 +618,33 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         if !capture { surface.previews = [:] }
         if focusedMembers(in: current) != nil { return }
         let token = generation
+        let layout = placement
+        let known = workspace.windows.compactMap { nativeWindows[$0.id] }
         let requested = Set(surface.tiles.filter { $0.kind == .window && $0.frame.width >= 160 && $0.frame.height >= 100 }.map(\.id))
         previewTask = Task { [weak self] in
-            let available = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
-            guard let self, !Task.isCancelled, self.generation == token else { return }
+            let linkSpan = DesktopTiming.Span()
+            // Match WindowServer and Accessibility geometry after the layout has stopped moving windows.
+            await layout?.value
+            guard let self, !Task.isCancelled, self.generation == token else {
+                DesktopTiming.record(.canvasLink, span: linkSpan, outcome: .canceled)
+                return
+            }
+            let trusted = AXIsProcessTrusted()
+            let available = await Task.detached {
+                let scanned = WindowAccessibility.snapshot(on: coordinates.nativeFrame)
+                guard trusted, !known.isEmpty else { return scanned }
+                let observed = Set(scanned.map(\.identity))
+                let missing = known.filter { !observed.contains($0.identity) }
+                return scanned + WindowAccessibility.revalidate(missing, on: coordinates.nativeFrame)
+            }.value
+            guard !Task.isCancelled, self.generation == token else {
+                DesktopTiming.record(.canvasLink, span: linkSpan, outcome: .canceled)
+                return
+            }
             let linked = Self.link(workspace, to: available)
+            let outcome: DesktopTiming.Outcome = !trusted ? .unavailable : linked.count == workspace.windows.count ? .complete : .issues
+            DesktopTiming.record(.canvasLink, span: linkSpan, outcome: outcome,
+                                 total: workspace.windows.count, confirmed: linked.count)
             if !self.wheelPreview, self.pendingFocus == nil {
                 self.updatePlaces(workspace, with: linked)
             }

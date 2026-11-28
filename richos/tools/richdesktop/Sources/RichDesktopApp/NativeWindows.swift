@@ -171,6 +171,22 @@ enum WindowAccessibility {
         return AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
     }
 
+    static func revalidate(_ known: [NativeWindow], on display: CGRect) -> [NativeWindow] {
+        let eligible = known.filter { window in
+            !window.application.isHidden && Self.eligible(window.element)
+        }
+        let onDisplay = order().filter { $0.frame.intersects(display) }
+        return eligible.compactMap { window in
+            guard window.isCurrent(in: onDisplay),
+                  let row = onDisplay.first(where: {
+                      $0.number == window.identity.number && $0.process == window.identity.process
+                  }) else { return nil }
+            // This AX element and window number were already matched in this app instance.
+            return NativeWindow(identity: window.identity, application: window.application, element: window.element,
+                                title: window.title, document: window.document, frame: row.frame)
+        }
+    }
+
     static func snapshot(on display: CGRect) -> [NativeWindow] {
         guard AXIsProcessTrusted() else { return [] }
         let screenStack = order().filter { $0.frame.intersects(display) && $0.process != ProcessInfo.processInfo.processIdentifier }
