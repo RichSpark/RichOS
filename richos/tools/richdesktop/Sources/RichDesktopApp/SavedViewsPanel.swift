@@ -13,9 +13,10 @@ final class SavedViewsPanel: NSWindowController, NSTableViewDataSource, NSTableV
     private let openButton = NSButton(title: "Open View", target: nil, action: nil)
     private var entries: [Entry] = []
     private var filtered: [Entry] = []
-    private let open: (UUID) -> Void
+    private let open: (UUID, Bool) -> Void
+    private var reopensSources = true
 
-    init(open: @escaping (UUID) -> Void) {
+    init(open: @escaping (UUID, Bool) -> Void) {
         self.open = open
         let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 440, height: 405), styleMask: [.titled, .closable],
                             backing: .buffered, defer: false)
@@ -63,9 +64,11 @@ final class SavedViewsPanel: NSWindowController, NSTableViewDataSource, NSTableV
 
     required init?(coder: NSCoder) { nil }
 
-    func show(_ library: WorkspaceLibrary) {
+    func show(_ library: WorkspaceLibrary, matching: Set<UUID>? = nil) {
+        reopensSources = matching == nil
         entries = library.workspaces.flatMap { workspace in
-            workspace.savedViews.map { Entry(workspace: workspace.name, view: $0) }
+            workspace.savedViews.filter { matching?.contains($0.id) ?? true }
+                .map { Entry(workspace: workspace.name, view: $0) }
         }.sorted { $0.view.name.localizedStandardCompare($1.view.name) == .orderedAscending }
         search.stringValue = ""
         updateFilter()
@@ -120,7 +123,7 @@ final class SavedViewsPanel: NSWindowController, NSTableViewDataSource, NSTableV
         let row = table.selectedRow
         guard filtered.indices.contains(row) else { return }
         close()
-        open(filtered[row].view.id)
+        open(filtered[row].view.id, reopensSources)
     }
 }
 

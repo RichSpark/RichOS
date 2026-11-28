@@ -121,7 +121,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         })
         wheel.pointThreshold = 24 * controls.sensitivity
         wheel.lineThreshold = 2 * controls.sensitivity
-        catalogue = SavedViewsPanel { [weak self] id in self?.openSaved(id) }
+        catalogue = SavedViewsPanel { [weak self] id, reopenSources in
+            self?.openSaved(id, reopenSources: reopenSources)
+        }
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "RichDesktop")
@@ -431,12 +433,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         show(paused, record: false, resuming: liveFrames)
     }
 
-    private func openSaved(_ id: UUID) {
+    private func openSaved(_ id: UUID, reopenSources: Bool = true) {
         guard let workspace = library.workspaces.first(where: { $0.savedViews.contains(where: { $0.id == id }) }),
               let saved = workspace.savedViews.first(where: { $0.id == id }) else { return }
         let view = DesktopView.saved(workspace.id, saved.id)
         guard reopening != view else { return }
-        show(view, reopenSources: true)
+        show(view, reopenSources: reopenSources)
     }
 
     @objc private func receiveOpenView(_ event: Notification) {
@@ -1083,8 +1085,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     private func openFraming(_ workspace: UUID, members: [UUID]) {
         let matches = library.workspaces.first(where: { $0.id == workspace })?.savedMatches(selection: Set(members)) ?? []
-        if matches.count == 1, let match = matches.first { show(.saved(workspace, match.id)) }
-        else { show(.focus(workspace, members, single: members.count == 1)) }
+        if matches.count > 1 {
+            surface.highlighted = []
+            catalogue.show(library, matching: Set(matches.map(\.id)))
+        } else if let match = matches.first {
+            show(.saved(workspace, match.id))
+        } else {
+            show(.focus(workspace, members, single: members.count == 1))
+        }
     }
 
     private func scroll(_ event: NSEvent, at point: CGPoint) {
@@ -1113,15 +1121,30 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             let group = surface.group(at: point).flatMap { groupMembers[$0.id] }
             let firstGroup = surface.tiles.first(where: { $0.kind == .group }).flatMap { groupMembers[$0.id] }
             let members = group ?? lastFraming[id] ?? firstGroup ?? []
-            if !members.isEmpty { commit(.focus(id, members, single: members.count == 1)) }
+            if members.isEmpty { surface.hint = "Drag across windows to choose a view" }
+            else { commit(.focus(id, members, single: members.count == 1)) }
         case .focus(let id, let members, false):
-            if let selected = surface.tile(at: point)?.id ?? members.first { commit(.focus(id, [selected], single: true)) }
-        case .focus(_, _, true): break
+            if let selected = stepTarget(at: point, among: members) { commit(.focus(id, [selected], single: true)) }
+        case .focus(_, _, true): surface.hint = "Already focused on one window"
         case .saved(let id, _):
-            if let member = surface.tile(at: point)?.id ?? focusedMembers(in: current)?.first {
-                commit(.focus(id, [member], single: true))
+            if let members = focusedMembers(in: current), let member = stepTarget(at: point, among: members) {
+                if members.count == 1 { surface.hint = "Already focused on one window" }
+                else { commit(.focus(id, [member], single: true)) }
             }
         }
+    }
+
+    private func stepTarget(at point: CGPoint, among members: [UUID]) -> UUID? {
+        if let tile = surface.tile(at: point), members.contains(tile.id) { return tile.id }
+        let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let selected = Dictionary(uniqueKeysWithValues: members.compactMap { id -> (CGWindowID, UUID)? in
+            guard liveFrames[id] != nil, let number = nativeWindows[id]?.identity.number else { return nil }
+            return (number, id)
+        })
+        if let active = WindowAccessibility.order().first(where: { $0.process == foreground && selected[$0.number] != nil }) {
+            return selected[active.number]
+        }
+        return preferredMember ?? members.first
     }
 
     private func scheduleWheelFocus(_ view: DesktopView) {
