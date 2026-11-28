@@ -22,6 +22,7 @@ find the installed helper.
 ```sh
 connect --text 'Original user request' --provenance 'Transcript/source reference'
 connect --terminal --text 'Original user request' --provenance 'Transcript/source reference'
+takeover --terminal --locator CONNECTION
 dispatch --locator CONNECTION
 resume --locator CONNECTION
 send --locator CONNECTION --id RECORDED_UNIQUE_ID --text 'Message'
@@ -31,15 +32,22 @@ read --locator CONNECTION --direction to-rich
 ```
 
 Dispatch records the Codex session as it starts. For follow-ups, send saves
-the message and returns a resume command for that same chat. Resume drains
+the message. A dispatched chat also returns its resume command. Resume drains
 pending messages and records the position after a successful turn. If the
 initial launch outcome is uncertain, recover the existing chat by its
 locator in the transcript. Messages require a recorded ID. Read sent history and retry an
 uncertain send with the same ID, text and reply-to. A different message needs
 a new ID. Saved replies wait for Codex's next read. The terminal watch prints
 framed replies once across terminal restarts. Rich's terminal watches its own
-project and session pairs plus the registered company pairs in the same
-coordination root. The company folder continues to identify the app conversation.
+project and session pairs plus the direct company pairs in the same coordination
+root. It watches independently started chats once their owner is this terminal.
+
+With the user's authorization, the terminal can take over an independently
+started Codex chat, whether queued or already bound to an app conversation.
+Takeover keeps the locator and both journals. The terminal can send through the
+same pair and Codex picks up the reply on its next read. The app stops delivering
+reports and refuses replies on that pair. Running takeover again from the owning
+terminal is safe. A pair owned by another terminal project stays with that project.
 
 ```
 legacy-target.json                       # owner of the conventional legacy channels
@@ -85,7 +93,10 @@ original request and current owner before resending it on a dedicated pair.
 RichDoctor includes the watcher's last routing state in its Configuration
 collection. It reads the bounded `engine-state/codex-watch/health.json`
 snapshot and reports its timestamp, deferred routing state, held source count
-and any recorded company repair outcome. The local `host-child.log` contains
+and any recorded company repair or terminal handover outcome. The last takeover
+outcome and timestamp are saved in `terminal-handover-health.json` in the
+coordination root, then included in the app's next watcher health snapshot.
+The local `host-child.log` contains
 watcher errors. Startup logs record a successful or held company repair.
 For terminal delivery, the monitor output includes the connection locator and
 message ID. An unreadable journal emits a held-source diagnostic to the monitor's
