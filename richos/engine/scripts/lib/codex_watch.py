@@ -66,6 +66,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 import time
 
@@ -78,6 +79,7 @@ import host_child  # noqa: E402  (sibling in scripts/lib: the app host's child)
 import stall_watch  # noqa: E402  (sibling in scripts/lib: session, lock and JSON helpers)
 
 POLL_SECONDS = 15
+LOOK_SECONDS = 30
 STATE_KEEP_SECONDS = 2 * 86400
 CONFIG_KEY = "CODEX_CHANNELS"
 # The conventional channel folders, used when the user's orchestration.config sets no
@@ -358,13 +360,33 @@ def run_loop(engine_root, config):
     prune_state(sd)
     alive = stall_watch.session_alive_check(spid) if spid else None
     poll = stall_watch._env_float("CODEX_WATCH_POLL_SECONDS", POLL_SECONDS)
+    command = [sys.executable, "-B", os.path.abspath(__file__), "--tick", "--config", config,
+               "--monitor-session", sid]
+    failure = ""
     try:
         while alive is None or alive():
-            tick(sd, config=config, sid=sid)
+            # Keep the session lock in the parent. Each child loads the
+            # evaluator and its channel reader from the engine on disk.
+            with _one_whole_look():
+                problem = child_look(command)
+                if problem and problem != failure:
+                    print(f"CODEX-WATCH: The look failed ({problem}). The next look will retry.", flush=True)
+            failure = problem
             stall_watch._nap(poll, alive)
     finally:
         os.close(fd)
     return 0
+
+
+def child_look(command):
+    """Run one look with the monitor's output and return a failure reason, if any."""
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, timeout=LOOK_SECONDS)
+    except subprocess.TimeoutExpired:
+        return f"timed out after {LOOK_SECONDS} seconds"
+    except OSError as error:
+        return f"could not start: {error.strerror}"
+    return f"exited with status {result.returncode}" if result.returncode else ""
 
 
 def legacy_folders(state):
@@ -487,6 +509,7 @@ def main(argv):
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--monitor", action="store_true")
     g.add_argument("--tick", action="store_true")
+    ap.add_argument("--monitor-session", help=argparse.SUPPRESS)
     ap.add_argument("--config", default="")
     ap.add_argument("--engine-root", default="")
     ap.add_argument("--host-json", action="store_true",
@@ -498,7 +521,9 @@ def main(argv):
         return 0  # a repository that never adopted the engine: nothing to watch, and nothing said
     engine_root = a.engine_root or os.path.dirname(os.path.dirname(HERE))
     if a.tick:
-        sid, _pid = session(engine_root)
+        sid = a.monitor_session
+        if sid is None:
+            sid, _pid = session(engine_root)
         tick(session_dir(sid), config=a.config, sid=sid)
         return 0
     return run_loop(engine_root, a.config)
