@@ -1183,6 +1183,10 @@ impl WorkHost {
             }
             backend.gate_held.lock().unwrap().remove(&through);
             let message = crate::session_tools::saved_input(&scope, "stu", through)?;
+            if crate::session_tools::inactive_codex_input(&message)? {
+                crate::session_tools::acknowledge(&scope, "stu", through)?;
+                continue;
+            }
             if !self.held_for_screen(backend, binding, &message, through) {
                 return Ok(Some((message, through)));
             }
@@ -1197,6 +1201,10 @@ impl WorkHost {
             }
             backend.gate_held.lock().unwrap().remove(&through);
             let message = crate::session_tools::saved_input(&scope, "stu", through)?;
+            if crate::session_tools::inactive_codex_input(&message)? {
+                crate::session_tools::acknowledge(&scope, "stu", through)?;
+                continue;
+            }
             if !self.held_for_screen(backend, binding, &message, through) {
                 return Ok(Some((message, through)));
             }

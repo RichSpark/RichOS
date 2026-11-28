@@ -619,6 +619,13 @@ class World(object):
     def channel_repositories(self, endpoint):
         return {name: self.repo_named(name) for name in self.repos or [] if self.repo_named(name)}
 
+    def channel_owner(self, path, endpoint):
+        if not channels.is_automatic(path):
+            return True
+        project = os.path.dirname(os.path.abspath(self.config)) if self.config else None
+        return (endpoint["entity_id"] == channels.TERMINAL
+                and endpoint["thread_id"] in channels.terminal_scopes(project, MONITOR["session"]))
+
     def codex_items(self, now, codex_state, reviewed=()):
         """(items, problems). codex_state is the shared reading state
         (offset in to-rich.md and the pending handovers), updated in place."""
@@ -867,7 +874,7 @@ class World(object):
                                                       words=words, repo_map=repos, origin=endpoint["connection_id"],
                                                       skip_work=queued)
                             if isinstance(got, str):
-                                channel_reply(path, row["message_id"], "review-held", got)
+                                channel_reply(path, row["message_id"], "review-held", got, self)
                             elif got:
                                 got["channel"] = channel
                                 got["chat"] = chat_partition(endpoint["entity_id"], endpoint["thread_id"])
@@ -890,9 +897,8 @@ class World(object):
                 if (not p.get("range_notified") and (p["repo"], p["tip"], p["work"]) not in reviewed
                         and self.chat_open(endpoint)):
                     try:
-                        channel_reply(channel["locator"], channel["message_id"], "review-held",
-                                      codex_range_problem(p, base))
-                        p["range_notified"] = True
+                        p["range_notified"] = channel_reply(channel["locator"], channel["message_id"], "review-held",
+                                                            codex_range_problem(p, base), self)
                     except (OSError, ValueError, KeyError) as exc:
                         channels.diagnostic(channel["locator"], exc)
                 continue
@@ -1017,6 +1023,9 @@ class AppWorld(World):
             if endpoint["entity_id"] != channels.TERMINAL
         ), reviewed)
 
+    def channel_owner(self, path, endpoint):
+        return endpoint["entity_id"] not in (channels.AUTOMATIC, channels.TERMINAL)
+
     def open_chats(self):
         """THE APP'S ONE RULE FOR A MODEL RUN IT STARTS BY ITSELF (the CEO, 2026-11-26: "there
         should have been absolutely zero usage after me just opening the app").
@@ -1046,15 +1055,15 @@ class AppWorld(World):
         Stu (held_by_the_bridge). Watcher.start asks this before anything else."""
         chat = os.path.basename((item.env or {}).get("RICHOS_WORKSPACES_DIR", "")) or getattr(item, "chat", "")
         channel = getattr(item, "channel", None)
-        if not chat and channel:
-            # A handover an earlier version queued names no chat; its connection does, read the
-            # way every reader resolves one: an automatic connection's place is
-            # _automatic/codex, and the chat is the one it was bound to (codex_channels.connection).
+        if channel:
             try:
-                endpoint = channels.connection(channel["locator"])[1]
-                chat = chat_partition(endpoint["entity_id"], endpoint["thread_id"])
+                path, endpoint = channels.connection(channel["locator"])
+                if not self.channel_owner(path, endpoint):
+                    return False
+                # Older queued handovers may name only their connection.
+                chat = chat or chat_partition(endpoint["entity_id"], endpoint["thread_id"])
             except (OSError, ValueError, KeyError, TypeError):
-                chat = ""
+                return False
         return bool(chat) and chat in self.open_chats() and not (channel and self.held_by_the_bridge(channel))
 
     def held_by_the_bridge(self, channel):
@@ -1521,7 +1530,7 @@ class Watcher(object):
                 json.dump(info, f)
             # Reserve the durable company owner only after this watcher has
             # a local lock. The coordinator still serializes competing roots.
-            keep_lock = not info.get("channel") or owns_channel_review(item)
+            keep_lock = not info.get("channel") or owns_channel_review(item, self.world)
             if keep_lock:
                 return path, info
         finally:
@@ -1825,7 +1834,7 @@ class Watcher(object):
         stall_watch._write_json(_p("shared.json"), shared)
         attempts = read_jsonl(_p("attempts.jsonl"))
         owners = list(codex_state.get("channel_pending", [])) + attempts + list(book.running.values())
-        publish_channel_results(rows, owners)
+        publish_channel_results(rows, owners, self.world)
         def channel_owned(row):
             return any(o.get("channel") and all(row.get(k) == o.get(k) for k in ("repo", "work", "tip")) for o in owners)
         # These results travel through their dedicated journals. An empty
@@ -1844,11 +1853,13 @@ class Watcher(object):
 CHANNEL_VERDICT_PREFIX = "Automatic independent review observation:\n"
 
 
-def owns_channel_review(item):
+def owns_channel_review(item, world):
     """The first eligible review watcher owns this company's review across restarts."""
     try:
         with channels.locked(channels.root() / "coordinator.lock"):
             path, endpoint = channels.connection(item.channel["locator"])
+            if isinstance(world, World) and not world.channel_owner(path, endpoint):
+                return False
             if endpoint["entity_id"] == channels.TERMINAL:
                 return True
             key = hashlib.sha256(json.dumps([item.work, item.tip]).encode()).hexdigest()
@@ -1871,30 +1882,35 @@ def owns_channel_review(item):
         return False
 
 
-def channel_reply(locator, reply_to, identity, text):
+def channel_reply(locator, reply_to, identity, text, world=None):
     """Same durable operation on each side; replay reconciles a split write.
 
     The outgoing journal is Codex's result. The incoming observation tells the
     owning Stu through the existing receiver, even when no chat is visible.
     It is an engine review observation, never Codex-authored or a user instruction.
     """
-    path, _ = channels.connection(locator)
     message_id = "review-" + hashlib.sha256((identity + ":" + reply_to).encode()).hexdigest()
     record = dict(version=1, message_id=message_id, kind="review_result", text=text, reply_to=reply_to)
-    try:
-        channels.append(path / "to-codex.jsonl", record)
-    except channels.MessageConflict as conflict:
-        existing = conflict.existing
-        if (identity != "review-held" or existing.get("kind") != "review_result"
-                or existing.get("reply_to") != reply_to):
-            raise
-        # Another watcher reported a hold. Reuse its notice to repair any
-        # interrupted write to the other journal instead of holding the cursor.
-        record = existing
-    channels.append(path / "to-rich.jsonl", record)
+    # A cached READY or completed review may outlive its app ownership.
+    guard = channels.locked(channels.root() / "coordinator.lock") if channels.is_automatic(locator) else contextlib.nullcontext()
+    with guard:
+        path, endpoint = channels.connection(locator)
+        if isinstance(world, World) and not world.channel_owner(path, endpoint):
+            return False
+        try:
+            channels.append(path / "to-codex.jsonl", record)
+        except channels.MessageConflict as conflict:
+            existing = conflict.existing
+            if (identity != "review-held" or existing.get("kind") != "review_result"
+                    or existing.get("reply_to") != reply_to):
+                raise
+            # Reuse a hold to repair a split write without blocking the cursor.
+            record = existing
+        channels.append(path / "to-rich.jsonl", record)
+    return True
 
 
-def publish_channel_results(rows, owners):
+def publish_channel_results(rows, owners, world=None):
     for row in rows:
         if not row.get("verdict"):
             continue
@@ -1904,9 +1920,9 @@ def publish_channel_results(rows, owners):
                 continue
             try:
                 channel_reply(channel["locator"], channel["message_id"], str(row.get("id")),
-                              CHANNEL_VERDICT_PREFIX + "\n".join(render_verdict(row, {})))
+                              CHANNEL_VERDICT_PREFIX + "\n".join(render_verdict(row, {})), world)
                 for notice_key, block in convergence_notices(row, rows, "codex"):
-                    channel_reply(channel["locator"], channel["message_id"], notice_key, "\n".join(block))
+                    channel_reply(channel["locator"], channel["message_id"], notice_key, "\n".join(block), world)
             except (OSError, ValueError, KeyError) as exc:
                 print("review-watch: result retained in review ledger for %s: %s" % (channel, exc), file=sys.stderr)
     # Use the existing loss budget and notice text, not a new first-loss or
@@ -1919,7 +1935,7 @@ def publish_channel_results(rows, owners):
             continue
         try:
             channel_reply(channel["locator"], channel["message_id"], notice,
-                          "\n".join(lost_review_notice(key, attempt, None)))
+                          "\n".join(lost_review_notice(key, attempt, None)), world)
         except (OSError, ValueError, KeyError) as exc:
             print("review-watch: attempt notice retained for %s: %s" % (channel, exc), file=sys.stderr)
 

@@ -574,18 +574,20 @@ else:
         item = review_watch.Item("branch:" + repo + ":codex/company-ready", "codex", repo, "1" * 40,
                                  "0" * 40, "ended", branch="codex/company-ready", source="codex")
         item.channel = {"locator": pair, "message_id": first_id}
-        watch = object.__new__(review_watch.Watcher)
+        engine = str(Path(c.__file__).resolve().parents[2])
+        terminal_watch = review_watch.Watcher(engine, "")
+        app_watch = review_watch.Watcher(engine, "", review_watch.AppWorld(engine, self.a["state_root"]))
         terminal = {"REVIEW_WATCH_STATE_DIR": str(self.root / "terminal-review")}
         app = {"REVIEW_WATCH_STATE_DIR": str(self.root / "app-review")}
 
         with mock.patch.dict(os.environ, terminal):
-            lock, _ = watch.take_lock(item, "handover", 10, 1)
+            lock, _ = terminal_watch.take_lock(item, "handover", 10, 1)
             Path(lock).unlink()  # The terminal ends its first attempt and later starts again.
         self.move_pair(pair, self.b["entity_id"])
         with mock.patch.dict(os.environ, app):
-            self.assertIsNone(watch.take_lock(item, "handover", 20, 1))
+            self.assertIsNone(app_watch.take_lock(item, "handover", 20, 1))
         with mock.patch.dict(os.environ, terminal):
-            self.assertIsNotNone(watch.take_lock(item, "handover", 30, 2))
+            self.assertIsNotNone(terminal_watch.take_lock(item, "handover", 30, 2))
 
         c.send(pair, "previously-reviewed", "READY TO LAND: codex/company-ready")
         review_watch.channel_reply(pair, "previously-reviewed", "previous-verdict",
@@ -593,7 +595,7 @@ else:
         item.tip = "2" * 40
         item.channel["message_id"] = "previously-reviewed"
         with mock.patch.dict(os.environ, app):
-            self.assertIsNone(watch.take_lock(item, "handover", 40, 1))
+            self.assertIsNone(app_watch.take_lock(item, "handover", 40, 1))
 
     def test_terminal_records_delivery_if_a_company_pair_moves_during_output(self):
         pair = self.connect(self.a)
@@ -609,7 +611,7 @@ else:
             self.assertEqual(watcher.tick(watcher.session_dir("replacement"), config=config,
                                           sid="replacement", out=io.StringIO()), 0)
 
-    def test_terminal_shell_uses_lead_project_from_work_folder(self):
+    def terminal_shell(self):
         scripts = Path(c.__file__).resolve().parents[1]
         project = self.root / "lead project"
         work = self.root / "work checkout"
@@ -634,6 +636,10 @@ else:
             return subprocess.run(["bash", str(scripts / "codex-channel.sh"), *args],
                                   cwd=cwd, env=env, check=check, text=True, capture_output=True)
 
+        return scripts, project, work, other, env, seat, channel
+
+    def test_terminal_shell_uses_lead_project_from_work_folder(self):
+        scripts, project, work, other, env, seat, channel = self.terminal_shell()
         seat("original", project)
         local = json.loads(channel(project, "connect", "--terminal", "--text", "Local task",
                                    "--provenance", "Transcript").stdout)["locator"]
@@ -661,6 +667,86 @@ else:
                           check=False)
         self.assertEqual(refused.returncode, 1)
         self.assertIn("Connection belongs to another company or conversation", refused.stderr)
+
+    def test_terminal_takeover_is_exclusive_and_preserves_the_pair(self):
+        scripts, project, work, other, env, seat, channel = self.terminal_shell()
+        seat("original", project)
+        scope_file = self.root / "scope.json"
+        c.save(scope_file, self.a)
+
+        def terminal_replies(cwd=project):
+            return subprocess.run(["bash", str(scripts / "codex-watch.sh"), "--tick"],
+                                  cwd=cwd, env=env, check=True, text=True, capture_output=True).stdout
+
+        def take_over(locator, check=True):
+            return channel(work, "takeover", "--terminal", "--locator", locator, check=check)
+
+        bound, unbound = self.connect(), self.connect()
+        self.bind_queued_pair(bound, self.a)
+        state = Path(self.a["state_root"])
+        for locator in (bound, unbound):
+            c.send(locator, "before", "Automatic reply before takeover")
+            refused = channel(work, "send", "--terminal", "--locator", locator, "--id", "early",
+                              "--text", "Too early", check=False)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("Connection belongs to another company or conversation", refused.stderr)
+        self.assertNotIn("Automatic reply", terminal_replies())
+        self.assertEqual([event["locator"] for event in c.scan(state)[0]], [bound])
+        self.assertEqual(list(c.automatic_requests()), [dict(type="automatic", locator=unbound)])
+        channel(work, "send", "--scope", str(scope_file), "--locator", bound, "--id", "from-app",
+                "--text", "Previous owner replied")
+
+        for locator in (bound, unbound):
+            incoming = Path(locator) / "to-rich.jsonl"
+            outgoing = Path(locator) / "to-codex.jsonl"
+            self.assertEqual(json.loads(take_over(locator).stdout), dict(locator=locator, outcome="transferred"))
+            before_send = outgoing.read_bytes()
+            refused = channel(work, "send", "--scope", str(scope_file), "--locator", locator,
+                              "--id", "from-app-late", "--text", "Previous owner tried again", check=False)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("handed over to terminal Rich", refused.stderr)
+            self.assertEqual(outgoing.read_bytes(), before_send)
+            original = incoming.read_bytes()
+            channel(work, "send", "--terminal", "--locator", locator, "--id", "from-terminal",
+                    "--text", "New owner replied", "--reply-to", "before")
+            self.assertEqual(c.read(locator)["records"][-1]["message_id"], "from-terminal")
+            self.assertEqual(incoming.read_bytes(), original)
+            c.send(locator, "after", "Automatic reply after takeover")
+        self.assertEqual(c.scan(state), ([], []))
+        self.assertEqual(list(c.automatic_requests()), [])
+
+        # Re-run the app's actual watcher loop without waiting on a clock or starting a model.
+        alive = iter([True, True, True, False])
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {**env, "RICHOS_CODEX_CHANNEL_STATE": str(state)}), \
+             mock.patch.object(watcher.host_child, "start", return_value=lambda: next(alive)), \
+             mock.patch.object(watcher.stall_watch, "_nap"), contextlib.redirect_stdout(output):
+            self.assertEqual(watcher.run_host_loop(), 0)
+        self.assertEqual(output.getvalue(), "")
+        handover = c.load(state / "codex-watch/health.json")["terminal_handover"]
+        self.assertEqual(handover, c.load(c.root() / c.TERMINAL_HANDOVER_HEALTH))
+        self.assertEqual(set(handover), {"outcome", "at_ms"})
+        self.assertEqual(handover["outcome"], "transferred")
+
+        seat("unrelated", other)
+        self.assertEqual(take_over(bound, check=False).returncode, 1)
+        self.assertNotIn("Automatic reply", terminal_replies(other))
+        seat("replacement", project)
+        output = terminal_replies()
+        for locator in (bound, unbound):
+            self.assertIn(f"Reply on {locator} (message ID after)", output)
+        self.assertEqual(terminal_replies(), "")
+        self.assertEqual(json.loads(take_over(bound).stdout)["outcome"], "already_owned")
+
+        direct = json.loads(channel(work, "connect", "--terminal", "--text", "Direct handoff",
+                                    "--provenance", "Fixture").stdout)["locator"]
+        before = {p.name: p.read_bytes() for p in Path(direct).iterdir()}
+        self.assertEqual(json.loads(take_over(direct).stdout)["outcome"], "already_owned")
+        self.assertEqual({p.name: p.read_bytes() for p in Path(direct).iterdir()}, before)
+        channel(work, "send", "--terminal", "--locator", direct, "--id", "direct-reply",
+                "--text", "Direct terminal connection still works")
+        c.send(direct, "direct-result", "Result on the existing terminal pair")
+        self.assertIn("Result on the existing terminal pair", terminal_replies())
 
     def test_resume_skips_followup_already_read_by_running_chat(self):
         pair = self.connect(self.a)

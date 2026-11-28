@@ -769,6 +769,10 @@ fn codex_channel_health(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item 
         text.push('\n');
         text.push_str(&repair);
     }
+    if let Some(handover) = codex_handover_health_line(&read.text) {
+        text.push('\n');
+        text.push_str(&handover);
+    }
     if let Some(dispatch) = codex_dispatch_health_line(&read.text) {
         text.push('\n');
         text.push_str(&dispatch);
@@ -785,6 +789,19 @@ fn codex_ownership_health_line(text: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("Legacy Codex company repair: {outcome} (at {at} ms)."))
+}
+
+fn codex_handover_health_line(text: &str) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_str(text).ok()?;
+    let handover = record.get("terminal_handover")?;
+    let at = handover["at_ms"].as_u64()?;
+    let outcome = match handover["outcome"].as_str()? {
+        "transferred" => "transferred",
+        "already_owned" => "already owned",
+        "refused" => "refused",
+        _ => return None,
+    };
+    Some(format!("Last Codex handover to the terminal: {outcome} (at {at} ms)."))
 }
 
 fn codex_dispatch_health_line(text: &str) -> Option<String> {
@@ -1172,13 +1189,15 @@ mod tests {
             "at_ms":14,"elapsed_ms":100,"preflight_ms":12,"reading":"available","reset":"none",
             "in_flight_source":"poll","in_flight_reset":"reset",
             "retry_reset":"private retry","quota_failed":true,"exit_code":1,"balance":"private balance"
-        },"ownership_repair":{"at_ms":13,"outcome":"moved","thread_id":"private thread"}}"#);
+        },"ownership_repair":{"at_ms":13,"outcome":"moved","thread_id":"private thread"},
+        "terminal_handover":{"at_ms":12,"outcome":"transferred","locator":"private pair"}}"#);
         let result = collect_health();
         assert_eq!(result.status, Status::Collected);
         assert_eq!(result.observed_at, Some(15));
         assert!(result.text.contains("deferred automatic routing: true"));
         assert!(result.text.contains("Held sources: 2"));
         assert!(result.text.contains("Legacy Codex company repair: moved (at 13 ms)."));
+        assert!(result.text.contains("Last Codex handover to the terminal: transferred (at 12 ms)."));
         assert!(result.text.contains("Preflight 12 ms. Elapsed 100 ms."));
         assert!(result.text.contains("Reset none. In-flight reset reset (poll). Retry reset unavailable. Quota failure true. Exit 1."));
         assert!(!result.text.contains("private"));
