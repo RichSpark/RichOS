@@ -3939,6 +3939,8 @@
         // made-up microphone. `home_video_save` is the Mac's own save window: he saves to Desktop
         // under the suggested name, or `preset.homeVideoSave` is "cancel" (his Cancel) or "fail" (a
         // folder that cannot be written).
+        case "video_anywhere_prefer_webm":
+          return window.__RICHOS_MOCK_PRESET__?.videoAnywhereSoftware === true;
         case "home_video_input":
           return preset.homeVideoInput === "tone" ? "tone" : "microphone";
         case "home_video_save": {

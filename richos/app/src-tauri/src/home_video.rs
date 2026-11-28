@@ -44,6 +44,53 @@ pub fn home_video_input() -> &'static str {
     input_kind(std::env::var(TONE_ENV).ok().as_deref())
 }
 
+/// WebKit advertises MP4 even on Macs where it cannot encode H.264 video.
+#[richos_command::command]
+pub fn video_anywhere_prefer_webm() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static HARDWARE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        *HARDWARE.get_or_init(hardware_h264) == Some(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn hardware_h264() -> Option<bool> {
+    use core_foundation::{
+        array::{CFArray, CFArrayRef}, base::{CFType, TCFType}, boolean::CFBoolean,
+        dictionary::{CFDictionary, CFDictionaryRef}, number::CFNumber, string::{CFString, CFStringRef},
+    };
+
+    #[link(name = "VideoToolbox", kind = "framework")]
+    extern "C" {
+        fn VTCopyVideoEncoderList(options: CFDictionaryRef, encoders: *mut CFArrayRef) -> i32;
+        static kVTVideoEncoderList_CodecType: CFStringRef;
+        static kVTVideoEncoderList_IsHardwareAccelerated: CFStringRef;
+    }
+
+    let mut list = std::ptr::null();
+    // SAFETY: NULL requests the default options. The successful call returns a retained
+    // array of dictionaries with the documented codec-number and hardware-boolean keys.
+    let result = unsafe { VTCopyVideoEncoderList(std::ptr::null(), &mut list) };
+    if result != 0 || list.is_null() { return None; }
+    let (encoders, codec, hardware) = unsafe {
+        (
+            CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(list),
+            CFString::wrap_under_get_rule(kVTVideoEncoderList_CodecType),
+            CFString::wrap_under_get_rule(kVTVideoEncoderList_IsHardwareAccelerated),
+        )
+    };
+    let avc = i32::from_be_bytes(*b"avc1");
+    Some(encoders.iter().any(|encoder| {
+        encoder.find(&codec).and_then(|value| value.downcast::<CFNumber>())
+            .and_then(|number| number.to_i32()) == Some(avc)
+            && encoder.find(&hardware).and_then(|value| value.downcast::<CFBoolean>())
+                .is_some_and(|value| value == CFBoolean::true_value())
+    }))
+}
+
 #[derive(Default)]
 struct RecordingFrames {
     recording: u32,

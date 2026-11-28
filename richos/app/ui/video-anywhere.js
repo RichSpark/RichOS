@@ -911,6 +911,12 @@ window.RichVideoAnywhere = (function () {
   // 8 frames a second on the heaviest screen).
   // ---------------------------------------------------------------------------------------------
   var rec = null;
+  var preferWebm = false;
+  function recordingMime() {
+    // A container being advertised does not mean WebKit can produce its picture.
+    if (preferWebm && window.MediaRecorder?.isTypeSupported("video/webm")) return "video/webm";
+    return P.mimeType();
+  }
   function setTime(t) {
     if (el.pillTime.textContent !== t) {
       el.pillTime.textContent = t;
@@ -929,7 +935,7 @@ window.RichVideoAnywhere = (function () {
     cv.className = "rv-skip rv-canvas";
     cv.setAttribute("aria-hidden", "true");
     document.body.appendChild(cv);
-    var R = (rec = { cv: cv, cx: cv.getContext("2d", { alpha: false }), W: W, H: H, chunks: [], t0: performance.now(), last: 0, gap: 33, cost: 0, raf: 0, timer: 0, frames: 0, nodes: 0, now: 0, inHome: false, sel: null, voice: !!mic.stream, tone: !!mic.stream && mic.tone, pointer: opts.pointer, tape: null, mime: P.mimeType() });
+    var R = (rec = { cv: cv, cx: cv.getContext("2d", { alpha: false }), W: W, H: H, chunks: [], t0: performance.now(), last: 0, gap: 33, cost: 0, raf: 0, timer: 0, frames: 0, nodes: 0, now: 0, inHome: false, sel: null, voice: !!mic.stream, tone: !!mic.stream && mic.tone, pointer: opts.pointer, tape: null, mime: recordingMime() });
     R.number = ++recordingNumber;
     R.cleanerAsked = -Infinity;
     R.filesAsked = -Infinity;
@@ -1473,6 +1479,7 @@ window.RichVideoAnywhere = (function () {
     place();
     paintMic();
     paintState();
+    window.RichBridge.invoke("video_anywhere_prefer_webm", {}).then(value => { preferWebm = value === true; }).catch(() => {});
     new MutationObserver(place).observe(wrap, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
     // the choices stay under their button while Settings rises into place or is scrolled
     wrap.addEventListener("scroll", seat, true);

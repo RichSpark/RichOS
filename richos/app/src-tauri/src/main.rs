@@ -4884,7 +4884,7 @@ fn main() {
             home_working,
             home_stage_reached,
             // "Make a video" on the home screen (round 77, CEO 2026-11-14)
-            home_video::home_video_input,
+            home_video::home_video_input, home_video::video_anywhere_prefer_webm,
             home_video::home_video_save,
             home_video::cleaner_recording_frame,
             home_video::richfiles_recording_frame,
