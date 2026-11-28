@@ -116,6 +116,32 @@ class Reviews(unittest.TestCase):
         self.assertEqual([item.channel for item in items], [dict(locator=str(self.path), message_id="ready")])
         self.assertEqual(items[0].chat, hashlib.sha256(json.dumps(["company-a", "chat-a"], separators=(",", ":")).encode()).hexdigest())
 
+    def test_app_discards_a_pending_review_reply_once_the_terminal_owns_the_pair(self):
+        path = Path(c.connect("Automatic task", "Fixture")["locator"])
+        p = path / "connection.json"
+        c.save(p, dict(c.load(p), binding={"entity_id": "company-a", "thread_id": "chat-a"}))
+        c.send(path, "automatic-ready", f"READY TO LAND: codex/automatic-fixture\nRepository: work\nCommit: {self.tip}")
+        state = {}
+        items, problems = self.world.codex_items(100, state)
+        self.assertFalse(problems)
+        item = next(item for item in items if item.channel["locator"] == str(path))
+        self.assertTrue(self.world.may_start(item))
+
+        c.takeover(path, {"entity_id": c.TERMINAL, "thread_id": "terminal-owner"})
+        self.assertFalse(self.world.may_start(item))
+        items, _ = self.world.codex_items(101, state)
+        self.assertNotIn(str(path), [item.channel["locator"] for item in items])
+        row = dict(id="old-app-review", repo=item.repo, work=item.work, tip=item.tip,
+                   trigger="handover", verdict="passed", reviewer="claude", reviewer_model="fixture")
+        rw.publish_channel_results([row], state["channel_pending"], self.world)
+        self.assertEqual(c.read(path)["records"], [])
+        self.assertFalse(any(r.get("kind") == "review_result" for r in c.read(path, "to-rich")["records"]))
+        terminal = object.__new__(rw.World)
+        terminal.config = ""
+        with mock.patch.dict(rw.MONITOR, {"session": "terminal-owner"}):
+            self.assertTrue(rw.channel_reply(path, "automatic-ready", "terminal-review", "Terminal verdict", terminal))
+        self.assertEqual(c.read(path)["records"][0]["text"], "Terminal verdict")
+
     def test_no_review_process_starts_in_a_shut_chat_whatever_found_it(self):
         """Watcher.start is the one place a review process starts (spawn has no other caller). A
         handover from a shut chat, a worker workspace of a shut chat that ended or ran long, and a

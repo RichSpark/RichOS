@@ -39,6 +39,7 @@ TEXT_LIMIT = 128 * 1024
 FRAME_LIMIT = 256 * 1024
 AUTOMATIC = "_automatic"
 TERMINAL = "_terminal"
+TERMINAL_HANDOVER_HEALTH = "terminal-handover-health.json"
 DISPATCH_LOCATOR = "RICHOS_CODEX_DISPATCH_LOCATOR"
 DISPATCH_ATTEMPT = "RICHOS_CODEX_DISPATCH_ATTEMPT"
 QUOTA_POLL_SECONDS = 5
@@ -180,10 +181,12 @@ def connection(locator, scope=None):
             raise ValueError("Invalid automatic channel endpoint")
         if "binding" in record:
             target = record["binding"]
-            if not isinstance(target, dict) or component(target.get("entity_id")) in (AUTOMATIC, TERMINAL):
+            if not isinstance(target, dict) or component(target.get("entity_id")) == AUTOMATIC:
                 raise ValueError("Invalid automatic channel binding")
             record = dict(record, entity_id=target["entity_id"], thread_id=component(target.get("thread_id")))
     if scope and (record["entity_id"], record["thread_id"]) != (scope["entity_id"], scope["thread_id"]):
+        if record["entity_id"] == TERMINAL and scope["entity_id"] != TERMINAL and is_automatic(path):
+            raise ValueError("Automatic connection has been handed over to terminal Rich")
         raise ValueError("Connection belongs to another company or conversation")
     return path, record
 
@@ -321,6 +324,41 @@ def terminal_project(directory):
     return result.stdout if result.returncode == 0 else None
 
 
+def is_automatic(path):
+    path = Path(path).absolute()
+    if path.name == "connection.json":
+        path = path.parent
+    return path.parent == root() / "connections" / AUTOMATIC / "codex"
+
+
+def takeover(locator, scope):
+    """Change ownership in place so existing Codex readers keep their locator."""
+    outcome = "refused"
+    try:
+        if not scope or scope["entity_id"] != TERMINAL:
+            raise ValueError("Takeover requires a terminal owner")
+        target = dict(entity_id=TERMINAL, thread_id=component(scope["thread_id"]))
+        with locked(root() / "coordinator.lock"):
+            path, record = connection(locator)
+            if record["entity_id"] == TERMINAL:
+                connection(path, target)
+                outcome = "already_owned"
+            else:
+                if not is_automatic(path):
+                    raise ValueError("Takeover requires an automatic Codex connection")
+                metadata = load(path / "connection.json")
+                metadata["binding"] = target
+                save(path / "connection.json", metadata)
+                outcome = "transferred"
+            return dict(locator=str(path), outcome=outcome)
+    finally:
+        try:
+            save(root() / TERMINAL_HANDOVER_HEALTH,
+                 dict(outcome=outcome, at_ms=time.time_ns() // 1_000_000))
+        except (OSError, ValueError):
+            pass  # Support evidence must not change the operation's result.
+
+
 def rich_connections(project, session):
     """Rich's company inbox plus this terminal's project and older session pairs."""
     owners = set(terminal_scopes(project, session))
@@ -331,7 +369,7 @@ def rich_connections(project, session):
         if entity == TERMINAL:
             if record["thread_id"] in owners:
                 yield path, record
-        elif project and entity != AUTOMATIC and not record.get("legacy_folder"):
+        elif project and not is_automatic(path) and not record.get("legacy_folder"):
             # Direct company pairs carry no terminal project ID. The company
             # folder is their app owner, independent of delivery to Rich.
             yield path, record
@@ -818,12 +856,15 @@ def append(path, record):
 
 
 def send(locator, message_id, text, reply_to=None, scope=None):
-    p, _ = connection(locator, scope)
     direction = "to-codex" if scope else "to-rich"
     rec = dict(version=VERSION, message_id=message_id, text=text)
     if reply_to is not None:
         rec["reply_to"] = reply_to
-    result = append(p / (direction + ".jsonl"), rec)
+    # A scoped app reply and a takeover have one order, including the journal write.
+    guard = locked(root() / "coordinator.lock") if scope and is_automatic(locator) else contextlib.nullcontext()
+    with guard:
+        p, _ = connection(locator, scope)
+        result = append(p / (direction + ".jsonl"), rec)
     if scope and (p / "dispatch.json").is_file():
         result["resume_command"] = shlex.join(helper_command() + ["resume", "--locator", str(p)])
     return result
@@ -1043,7 +1084,7 @@ def scan(state):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("action", choices=("connect", "send", "read", "dispatch", "resume", "quota", "designate"))
+    ap.add_argument("action", choices=("connect", "send", "read", "takeover", "dispatch", "resume", "quota", "designate"))
     ap.add_argument("--locator")
     ap.add_argument("--id", dest="message_id")
     ap.add_argument("--text")
@@ -1075,8 +1116,8 @@ def main(argv=None):
         s = scope_read(a.scope) if a.scope else None
         terminal_session = None
         if a.terminal:
-            if s or a.action not in ("connect", "send", "read"):
-                raise ValueError("--terminal applies to terminal connect, send or read")
+            if s or a.action not in ("connect", "send", "read", "takeover"):
+                raise ValueError("--terminal applies to terminal connect, send, read or takeover")
             from codex_watch import session
             sid, directory = session(str(Path(__file__).resolve().parents[2]), with_project=True)
             if not sid:
@@ -1090,6 +1131,10 @@ def main(argv=None):
                         s["thread_id"] = sid
         if a.action == "connect":
             result = connect(a.text or "", a.provenance or "", a.locator, s, terminal_session)
+        elif a.action == "takeover":
+            if not a.terminal or not a.locator:
+                raise ValueError("takeover requires --terminal and --locator")
+            result = takeover(a.locator, s)
         elif a.action in ("dispatch", "resume"):
             if not a.locator or s or a.terminal:
                 raise ValueError(a.action + " requires an existing Rich handoff locator")

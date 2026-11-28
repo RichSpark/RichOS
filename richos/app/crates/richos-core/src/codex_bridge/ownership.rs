@@ -1,5 +1,5 @@
 //! Ownership of automatic Codex conversations and repair of the original cutover.
-use super::{component, AUTOMATIC};
+use super::{component, AUTOMATIC, TERMINAL};
 use crate::entity::{EntityId, EntityRegistry, EntityResolveError, EntityStatus, ThreadBinding};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -113,6 +113,7 @@ pub fn publish_legacy_target(coordination: &Path, binding: &ThreadBinding) -> io
 
 /// Identity of a waiting pair is independent of the company it eventually gets.
 pub struct AutomaticRequest {
+    coordination: PathBuf,
     path: PathBuf,
     record: Value,
 }
@@ -134,16 +135,9 @@ impl AutomaticRequest {
         {
             return Err(invalid("Invalid automatic Codex locator"));
         }
-        let record: Value =
-            read_record(&locator.join("connection.json"))?.ok_or(invalid("Missing Codex pair"))?;
-        if record["version"] != 1
-            || record["entity_id"] != AUTOMATIC
-            || record["thread_id"] != "codex"
-            || record["connection_id"] != id
-        {
-            return Err(invalid("Invalid automatic Codex pair"));
-        }
+        let record = automatic_record(locator)?.ok_or(invalid("Missing Codex pair"))?;
         Ok(record.get("binding").is_none().then(|| Self {
+            coordination: coordination.into(),
             path: locator.into(),
             record,
         }))
@@ -171,12 +165,39 @@ impl AutomaticRequest {
         (owner.status == EntityStatus::Active).then(|| owner.id.clone())
     }
 
-    pub fn bind(mut self, binding: &ThreadBinding) -> io::Result<()> {
-        self.record["binding"] = json!({
+    pub fn bind(self, binding: &ThreadBinding) -> io::Result<bool> {
+        let _coordinator = coordinator_lock(&self.coordination)?;
+        let Some(mut current) = Self::read(&self.coordination, &self.path)? else {
+            return Ok(false);
+        };
+        current.record["binding"] = json!({
             "entity_id": binding.entity_id(), "thread_id": binding.thread_id(),
         });
-        save(&self.path.join("connection.json"), &self.record)
+        save(&self.path.join("connection.json"), &current.record)?;
+        Ok(true)
     }
+}
+
+fn automatic_record(locator: &Path) -> io::Result<Option<Value>> {
+    let Some(record): Option<Value> = read_record(&locator.join("connection.json"))? else {
+        return Ok(None);
+    };
+    if record["version"] != 1 || record["entity_id"] != AUTOMATIC || record["thread_id"] != "codex"
+        || record["connection_id"].as_str() != locator.file_name().and_then(|id| id.to_str())
+    {
+        return Err(invalid("Invalid automatic Codex pair"));
+    }
+    Ok(Some(record))
+}
+
+/// A retained app inbox receipt can outlive ownership of its automatic pair.
+pub(crate) fn handed_to_terminal(locator: &Path) -> io::Result<bool> {
+    if !locator.is_absolute()
+        || !locator.parent().is_some_and(|parent| parent.ends_with("connections/_automatic/codex"))
+    {
+        return Ok(false);
+    }
+    Ok(automatic_record(locator)?.is_some_and(|record| record["binding"]["entity_id"] == TERMINAL))
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -228,11 +249,15 @@ fn lock(path: &Path) -> io::Result<File> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
     // The Python receiver and coordinator use the same flock locks.
-    // lock-busy: defer the repair to the next launch if another receiver owns the state.
+    // lock-busy: callers defer routing or repair while another host owns the state.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(file)
+}
+
+pub(super) fn coordinator_lock(coordination: &Path) -> io::Result<File> {
+    lock(&coordination.join("coordinator.lock"))
 }
 
 fn conventional_legacy(coordination: &Path, endpoint: &Value) -> bool {
@@ -497,7 +522,7 @@ fn repair(data: &Path, coordination: &Path, registry: &EntityRegistry) -> io::Re
         return Ok(false);
     }
     let _receiver = lock(&coordination.join("receiver.lock"))?;
-    let _coordinator = lock(&coordination.join("coordinator.lock"))?;
+    let _coordinator = coordinator_lock(coordination)?;
     let ledger = data.join("conversation-ledger.jsonl");
     let connections = coordination.join("connections");
     let thread_dir =

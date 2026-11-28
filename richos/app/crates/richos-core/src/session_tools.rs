@@ -254,14 +254,16 @@ fn sync_observation(file:&std::fs::File,scope:&StatusToolScope,role:&str,message
     result
 }
 
-/// An earlier app may have staged an archive row in Stu's inbox before the upgrade.
-fn archived_codex_input(message: &Message) -> bool {
-    message.from == "codex-watch" && message.bridge.as_ref().is_some_and(|reference| {
-        reference.connection_id.starts_with("legacy-") &&
+/// An inbox receipt can be retained history or belong to a pair the terminal now owns.
+pub(crate) fn inactive_codex_input(message: &Message) -> Result<bool, String> {
+    let Some(reference) = &message.bridge else { return Ok(false) };
+    if message.from == "codex-watch" && reference.connection_id.starts_with("legacy-") &&
             (matches!(reference.message_id.as_str(), "legacy-outbox" | "legacy-tail") ||
                 reference.message_id.strip_prefix("legacy-").is_some_and(|hash|
-                    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())))
-    })
+                    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))) {
+        return Ok(true);
+    }
+    crate::codex_bridge::ownership::handed_to_terminal(Path::new(&reference.locator)).map_err(|e| e.to_string())
 }
 
 /// Stu's Claude account is being switched (`account_switch`: something of his still runs on the
@@ -563,7 +565,7 @@ pub fn pending_after(scope:&StatusToolScope,role:&str,after:u64)->Result<Option<
         let offset=offset.parse::<u64>().map_err(|_|"Invalid unfinished input identity")?;
         if role=="stu" {
             let message=input_at(&path,offset)?;
-            if archived_codex_input(&message) || (message.handoff && handoff_finished(scope,&message)?) {
+            if inactive_codex_input(&message)? || (message.handoff && handoff_finished(scope,&message)?) {
                 acknowledge(scope,role,offset)?;retired=true;continue
             }
         }
@@ -586,7 +588,7 @@ pub fn pending_after(scope:&StatusToolScope,role:&str,after:u64)->Result<Option<
         if cursor["accepted"].get(through.to_string()).is_some() && cursor["active"].get(format!("peer:{through}")).is_none(){continue}
         let message:Message=serde_json::from_str(&line).map_err(|e|e.to_string())?;
         sync_observation(reader.get_ref(),scope,role,&message)?;
-        if role=="stu" && (archived_codex_input(&message) || (message.handoff && handoff_finished(scope,&message)?)) {
+        if role=="stu" && (inactive_codex_input(&message)? || (message.handoff && handoff_finished(scope,&message)?)) {
             acknowledge(scope,role,through)?;continue
         }
         return Ok(Some((message,through)))
@@ -616,7 +618,7 @@ pub(crate) fn undelivered_where(scope:&StatusToolScope,role:&str,counts:&dyn Fn(
         if count==0 || !line.ends_with('\n'){return Ok(false)}through+=count as u64;
         if cursor["accepted"].get(through.to_string()).is_some(){continue}
         let message:Message=serde_json::from_str(&line).map_err(|e|e.to_string())?;
-        if role=="stu" && (archived_codex_input(&message) || (message.handoff && handoff_finished(scope,&message)?)) {continue}
+        if role=="stu" && (inactive_codex_input(&message)? || (message.handoff && handoff_finished(scope,&message)?)) {continue}
         if !counts(through) {continue}
         return Ok(true)
     }

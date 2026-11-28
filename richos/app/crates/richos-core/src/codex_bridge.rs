@@ -11,6 +11,7 @@ pub mod ownership;
 
 pub const TOOL: &str = "codex_channel";
 const AUTOMATIC: &str = "_automatic";
+const TERMINAL: &str = "_terminal";
 
 pub fn root() -> PathBuf {
     let path = std::env::var_os("CODEX_COORDINATION_ROOT")
@@ -38,6 +39,18 @@ fn digest(value: &Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 
+/// Serialize a queued app delivery with the terminal's change of owner.
+/// A report already in the watcher's pipe still names its previous conversation.
+fn automatic_delivery(event: &Value, coordination: &Path) -> Result<(Option<std::fs::File>, bool), String> {
+    let locator = Path::new(event["locator"].as_str().unwrap_or_default());
+    if locator.parent() != Some(coordination.join("connections/_automatic/codex").as_path()) {
+        return Ok((None, true));
+    }
+    let lock = ownership::coordinator_lock(coordination).map_err(|e| e.to_string())?;
+    let deliver = !ownership::handed_to_terminal(locator).map_err(|e| e.to_string())?;
+    Ok((Some(lock), deliver))
+}
+
 /// `binding` was re-resolved from the ledger for this attempt, never the visible chat.
 pub fn accept(
     state: &Path,
@@ -45,6 +58,10 @@ pub fn accept(
     event: &Value,
     coordination: &Path,
 ) -> Result<(), String> {
+    let (_coordinator, deliver) = automatic_delivery(event, coordination)?;
+    if !deliver {
+        return Ok(());
+    }
     take(state, binding, event, coordination, Take::Accept)
 }
 
@@ -347,6 +364,11 @@ impl Asked {
             let result = held_events(&path).and_then(|held| {
                 let Some(first) = held.first() else { return Ok(()) };
                 let Some(binding) = first["connection"]["thread_id"].as_str().and_then(binding_for) else { return Ok(()) };
+                let (_coordinator, deliver) = automatic_delivery(first, coordination)?;
+                if !deliver {
+                    // The terminal reads the original journal. This is only the app's queue.
+                    return std::fs::remove_file(&path).map_err(|e| e.to_string());
+                }
                 self.release_connection(state, &binding, first, coordination)
             });
             if let Err(error) = result {
@@ -478,6 +500,10 @@ pub fn accept_when_asked(
     asked: &Asked,
 ) -> Result<(), String> {
     let _one = asked.aside.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_coordinator, deliver) = automatic_delivery(event, coordination)?;
+    if !deliver {
+        return Ok(());
+    }
     if asked.written_before_launch(event) && !asked.gate.may_start(binding, crate::turn_gate::Origin::FromBefore) {
         if !asked.written_behind(event) {
             return Err(WAITS_FOR_THE_USER.into());
@@ -487,7 +513,7 @@ pub fn accept_when_asked(
         return Ok(());
     }
     asked.release_connection(state, binding, event, coordination)?;
-    accept(state, binding, event, coordination)
+    take(state, binding, event, coordination, Take::Accept)
 }
 
 // Test-only process-death probes at the real persistence calls. Nothing is
@@ -733,6 +759,47 @@ mod tests {
     fn prompt(f: &Fixture, text: &str, source: crate::ledger::Source) {
         let mut ledger = crate::ledger::Ledger::open(f.root.join("conversation-ledger.jsonl")).unwrap();
         ledger.record_prompt_received(&f.binding, text, source).unwrap();
+    }
+
+    #[test]
+    fn terminal_takeover_retires_a_stale_event_and_held_and_pending_app_reports() {
+        let mut f = Fixture::new();
+        let locator = f.coord.join("connections/_automatic/codex/pair");
+        std::fs::create_dir_all(&locator).unwrap();
+        let metadata = locator.join("connection.json");
+        let mut record = json!({"version":1,"entity_id":"_automatic","thread_id":"codex","connection_id":"pair"});
+        std::fs::write(&metadata, record.to_string()).unwrap();
+        let stale_request = ownership::AutomaticRequest::read(&f.coord, &locator).unwrap().unwrap();
+        record["binding"] = json!({"entity_id":f.binding.entity_id(),"thread_id":f.binding.thread_id()});
+        std::fs::write(&metadata, record.to_string()).unwrap();
+        f.event["locator"] = json!(locator);
+        let asked = opened(&f);
+        written(&f, json!({"version":1,"message_id":"pending","text":"Already in the app inbox"}));
+        accept_when_asked(&f.state, &f.binding, &f.event, &f.coord, &asked).unwrap();
+        assert!(f.state.join(HELD).join("pair.jsonl").is_file());
+        let mut pending = f.event.clone();
+        pending["through"] = json!(200);
+        pending["record"]["message_id"] = json!("pending");
+        accept(&f.state, &f.binding, &pending, &f.coord).unwrap();
+        assert!(session_tools::undelivered(&f.scope(), "stu").unwrap());
+        assert_eq!(f.delivered(), ["pending"]);
+
+        record["binding"] = json!({"entity_id":"_terminal","thread_id":"terminal-owner"});
+        std::fs::write(&metadata, record.to_string()).unwrap();
+        assert!(!stale_request.bind(&f.binding).unwrap());
+        assert_eq!(std::fs::read_to_string(&metadata).unwrap(), record.to_string());
+        let mut late = pending;
+        late["through"] = json!(300);
+        late["record"]["message_id"] = json!("late");
+        accept_when_asked(&f.state, &f.binding, &late, &f.coord, &asked).unwrap();
+        assert!(!session_tools::undelivered(&f.scope(), "stu").unwrap());
+        assert!(session_tools::pending(&f.scope(), "stu").unwrap().is_none());
+        prompt(&f, "Any reports?", crate::ledger::Source::Text);
+        f.release(&asked);
+        assert!(!f.state.join(HELD).join("pair.jsonl").exists());
+        assert_eq!(f.delivered(), ["pending"], "a report reached the app after takeover");
+        let cursor: Value = serde_json::from_slice(&std::fs::read(f.state.join("codex-watch/accepted/pair.json")).unwrap()).unwrap();
+        assert_eq!(cursor["through"], 200);
     }
 
     /// **Opening the app spends nothing** (CEO 2026-11-26): a Codex report for a conversation
