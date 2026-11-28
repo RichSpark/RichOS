@@ -1,0 +1,675 @@
+#!/usr/bin/env python3
+"""richdesktop-walk.py — walk RichDesktop (rounds 112-114, PRD v6) with real windows in a disposable guest.
+
+Run it as the command of run-walk.py with the candidate's bundle, so RichOS is running:
+
+  run-walk.py --bundle RichOS.zip --home EMPTY_DIR --engine ENGINE_TAR --report REPORT.json -- \\
+      richdesktop-walk.py --out DIR [--laptop]
+
+It opens two TextEdit notes, Calculator and a RichFiles window beside the RichOS window, opens
+RichDesktop from RichOS's View menu, answers macOS's Accessibility prompt the way a user does
+(Open System Settings, RichDesktop's switch, the admin password), and opens New Workspace from the
+RichDesktop menu up to three times, recording which windows each sheet lists (the guest's windows
+are read beside it, so a window missing from the sheet is visible). On the workspace it creates,
+every sweep rectangle is COMPUTED from the saved workspace (Workspaces.json) with the canvas fit
+RichDesktop.swift render() uses, so a sweep touches exactly the members it names whatever the sheet
+imported. It then checks, each with frames read through System Events and a picture:
+
+  sweep     a rectangle over two members, released: both live at their own sizes, moved
+  input     a click in a live member's text and typing reaches it
+  esc       Esc while the member has the keyboard leaves the view; a backdrop click then Esc steps
+            out to the canvas, the windows back where they were, no "Needs you" on the canvas
+  back      the left panel's Back from a focus returns to the canvas
+  menu      RichDesktop -> Step Out from a focus returns to the canvas
+  shortcut  Control-Option-Up from a focus (recorded as seen; known to be unreliable in the guest)
+  save      Save This View, the Desktop, the windows moved away, Saved Views -> Open View puts them
+            back, Step Out returns to the canvas
+  arrange   Arrange, two members clicked, Group (named), Done: the store holds the group; Arrange,
+            the group clicked, Ungroup, Done: the store holds no group
+
+--laptop is the 1280 x 800 case (run-walk.py under TESTVM_DISPLAY=1280x800): the primary fixture
+(RichOS 1024 x 700, RichFiles 720 x 420, a 560 x 400 note) swept together; each frame read before
+and after; the bar giving way; RichDesktop -> Step Out from the menu bar.
+
+Every check goes to DIR/checks.json and every look to DIR/*.png; a failed check is recorded and the
+walk goes on. RichDesktop is quit from its own menu at the end and its process confirmed gone.
+Nothing plays sound and nothing runs on this Mac's screen. canvas_rects and sweep_rect are tested
+in test/richdesktop-walk.test.py.
+"""
+import argparse
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+RD = "RichDesktop"
+TA = "richos-tauri"
+STORE = "/Users/admin/Library/Application Support/RichDesktop/Workspaces.json"
+APPG = "$(ls -d /Users/admin/testvm/*/RichOS.app | head -1)"
+
+
+# -------------------------------------------------------------------- canvas geometry (pure)
+def rect(value):
+    """A CGRect as Swift's Codable writes it ([[x, y], [w, h]]) or as a dict, to (x, y, w, h)."""
+    if isinstance(value, dict):
+        return (value["x"], value["y"], value["width"], value["height"])
+    (x, y), (w, h) = value
+    return (float(x), float(y), float(w), float(h))
+
+
+def items_of(workspace):
+    """Top-level canvas items, front to back: (kind, id, frame, name, children)."""
+    out = []
+    for item in workspace["items"]:
+        kind, body = next(iter(item.items()))
+        out.append((kind, body["id"], rect(body["frame"]), body.get("name"), body.get("items", [])))
+    return out
+
+
+def canvas_rects(frames, surface, cap):
+    """Where each top-level item lands on the canvas, in screen points. frames: [(x, y, w, h)] in
+    display coordinates; surface: the backdrop's screen frame (x, y, w, h); cap: 0.72 for a fresh
+    canvas, 1 once arranged or while arranging (RichDesktop.swift render())."""
+    sx, sy, sw, sh = surface
+    cx, cy, cw, ch = sx + 22, sy + 82, max(1, sw - 44), max(1, sh - 106)
+    left = min(f[0] for f in frames)
+    top = min(f[1] for f in frames)
+    right = max(f[0] + f[2] for f in frames)
+    bottom = max(f[1] + f[3] for f in frames)
+    bw, bh = right - left, bottom - top
+    scale = min(cw / bw, ch / bh, cap)
+    ox = cx + cw / 2 - bw * scale / 2
+    oy = cy + ch / 2 - bh * scale / 2
+    return [(ox + (f[0] - left) * scale, oy + (f[1] - top) * scale, f[2] * scale, f[3] * scale) for f in frames]
+
+
+GRID = (0.1, 0.25, 0.4, 0.55, 0.7, 0.85)
+
+
+def covered_at(rects, index, px, py):
+    return any(r[0] <= px <= r[0] + r[2] and r[1] <= py <= r[1] + r[3] for r in rects[:index])
+
+
+def exposed_points(rects, index):
+    """Points inside rects[index] that no item in front of it covers (rects are front to back)."""
+    x, y, w, h = rects[index]
+    return [(round(x + w * fx), round(y + h * fy)) for fy in GRID for fx in GRID
+            if not covered_at(rects, index, x + w * fx, y + h * fy)]
+
+
+def exposed_point(rects, index):
+    """One exposed point of rects[index], its most central, or None when it is wholly covered."""
+    points = exposed_points(rects, index)
+    if not points:
+        return None
+    x, y, w, h = rects[index]
+    return min(points, key=lambda p: abs(p[0] - x - w / 2) + abs(p[1] - y - h / 2))
+
+
+def touched_by(rects, box):
+    """Which items a sweep rectangle touches on their exposed parts (CanvasGeometry.SweepTargets)."""
+    bx, by, bw, bh = box
+    touched = []
+    for i, r in enumerate(rects):
+        x0, y0 = max(bx, r[0]), max(by, r[1])
+        x1, y1 = min(bx + bw, r[0] + r[2]), min(by + bh, r[1] + r[3])
+        if x1 <= x0 or y1 <= y0:
+            continue
+        steps = 12
+        if any(not covered_at(rects, i, x0 + (x1 - x0) * a / steps, y0 + (y1 - y0) * b / steps)
+               for a in range(steps + 1) for b in range(steps + 1)):
+            touched.append(i)
+    return touched
+
+
+def sweep_rect(rects, chosen):
+    """A drag between an exposed point of each of the two chosen members whose rectangle touches
+    exactly those two; ((start, end), touched), or (None, []) when no such drag exists."""
+    a, b = chosen[:2]
+    for pa in exposed_points(rects, a):
+        for pb in exposed_points(rects, b):
+            box = (min(pa[0], pb[0]), min(pa[1], pb[1]), abs(pa[0] - pb[0]) or 1, abs(pa[1] - pb[1]) or 1)
+            touched = touched_by(rects, box)
+            if sorted(touched) == sorted([a, b]):
+                return (pa, pb), touched
+    return None, []
+
+
+# -------------------------------------------------------------------- the guest
+def run(argv, timeout=90):
+    result = subprocess.run([str(a) for a in argv], capture_output=True, text=True, timeout=timeout)
+    return result.returncode, (result.stdout + result.stderr).strip()
+
+
+class Walk:
+    def __init__(self, vm, out):
+        self.vm, self.out = vm, out
+        self.checks = []
+
+    def guest(self, command, timeout=120):
+        return run([HERE / "guest.sh", self.vm, command], timeout)
+
+    def osa(self, *lines):
+        return self.guest("osascript " + " ".join("-e " + shlex.quote(line) for line in lines))
+
+    def shot(self, name):
+        code, text = run([HERE / "shot.sh", self.vm, self.out / f"{name}.png"], 90)
+        if code:
+            self.record(f"screenshot {name}", False, text[:300])
+
+    def tree(self, name, app=RD):
+        _, text = run([HERE / "ax.sh", self.vm, "tree", "--app", app], 90)
+        (self.out / f"{name}.tree").write_text(text + "\n")
+        return text
+
+    def record(self, name, ok, detail=""):
+        self.checks.append({"check": name, "ok": bool(ok), "detail": detail})
+        (self.out / "checks.json").write_text(json.dumps(self.checks, indent=2) + "\n")
+        print(("PASS " if ok else "FAIL ") + name + (": " + str(detail)[:400] if detail else ""), flush=True)
+
+    def nodes(self, app, *matchers):
+        _, text = run([HERE / "ax.sh", self.vm, "find", *matchers, "--app", app, "--json"], 90)
+        found = []
+        for line in text.splitlines():
+            if line.strip().startswith("{"):
+                node = json.loads(line)
+                if all(isinstance(node.get(k), (int, float)) for k in ("x", "y", "w", "h")) and node["w"] and node["h"]:
+                    found.append(node)
+        return found
+
+    def pointer(self, *args, app=RD, asis=True):
+        # pointer-drag.sh takes --app NAME (raise that app first) OR --as-is (raise nothing), never both.
+        target = ["--as-is"] if asis else ["--app", app]
+        code, text = run([HERE / "pointer-drag.sh", self.vm, *args, *target], 60)
+        if code:
+            print("pointer: " + text[-300:], flush=True)
+        return code, text
+
+    def click(self, x, y, app=RD, asis=True):
+        return self.pointer(f"{x},{y}", f"{x},{y}", app=app, asis=asis)
+
+    def press(self, app, title, role="AXButton"):
+        found = self.nodes(app, "--title", title, "--role", role)
+        if not found:
+            return False
+        n = found[0]
+        self.click(round(n["x"] + n["w"] / 2), round(n["y"] + n["h"] / 2), app=app)
+        return True
+
+    def key(self, code, modifiers=""):
+        using = f" using {{{modifiers}}}" if modifiers else ""
+        return self.osa(f'tell application "System Events" to key code {code}{using}')
+
+    def keystroke(self, text):
+        return self.osa(f'tell application "System Events" to keystroke "{text}"')
+
+    def frontmost(self):
+        return self.osa('tell application "System Events" to name of first process whose frontmost is true')[1]
+
+    def frames(self):
+        """{(process, title): (x, y, w, h)} for every window of every visible process."""
+        script = ('set out to ""\ntell application "System Events"\nrepeat with p in (every process whose visible is true)\n'
+                  'repeat with w in (every window of p)\ntry\nset {px, py} to position of w\nset {sw, sh} to size of w\n'
+                  'set out to out & (name of p) & "|" & (name of w) & "|" & px & "|" & py & "|" & sw & "|" & sh & linefeed\n'
+                  'end try\nend repeat\nend repeat\nend tell\nreturn out')
+        _, text = self.guest("osascript -e " + shlex.quote(script))
+        found = {}
+        for line in text.splitlines():
+            parts = line.split("|")
+            if len(parts) == 6:
+                try:
+                    found[(parts[0], parts[1])] = tuple(float(v) for v in parts[2:])
+                except ValueError:
+                    pass
+        return found
+
+    def set_frame(self, proc, x, y, w=None, h=None, n=1):
+        lines = [f'tell application "System Events" to tell process "{proc}" to set position of window {n} to {{{x}, {y}}}']
+        if w:
+            lines.append(f'tell application "System Events" to tell process "{proc}" to set size of window {n} to {{{w}, {h}}}')
+        return self.osa(*lines)
+
+    def status_menu(self, item=None, look=None):
+        """RichDesktop's menu bar icon clicked with the real mouse, then one item chosen (or Esc)."""
+        icon = self.nodes(RD, "--title", RD, "--in", "app")
+        if not icon:
+            return False
+        n = icon[0]
+        self.click(round(n["x"] + n["w"] / 2), round(n["y"] + n["h"] / 2))
+        time.sleep(1)
+        if look:
+            self.shot(look)
+            self.tree(look)
+        if item is None:
+            self.key(53)
+            return True
+        found = self.nodes(RD, "--title", item, "--role", "AXMenuItem", "--in", "app")
+        if not found:
+            self.key(53)
+            return False
+        m = found[0]
+        self.click(round(m["x"] + m["w"] / 2), round(m["y"] + m["h"] / 2))
+        time.sleep(2)
+        return True
+
+    def clear_banners(self):
+        """Close the guest's login-item banners ("Background Items Added"), which sit over the top right of
+        the screen where RichDesktop's canvas bar puts Arrange and New Workspace: each banner's close
+        button shows on hover at its top-left corner."""
+        self.guest("killall NotificationCenter usernoted 2>/dev/null; sleep 3")
+        for _ in range(6):
+            code, text = self.osa('tell application "System Events" to get position of every window of process "NotificationCenter"')
+            nums = [int(float(v)) for v in text.replace("{", "").replace("}", "").split(",") if v.strip().lstrip("-").replace(".", "").isdigit()]
+            if code or len(nums) < 2:
+                return
+            x, y = nums[0], nums[1]
+            self.pointer(f"{x + 130},{y + 40}", f"{x + 170},{y + 42}", "--hover")
+            time.sleep(0.6)
+            self.click(x + 3, y + 6)
+            time.sleep(1)
+
+    def ocr(self, name, pattern):
+        code, text = run([HERE.parent / "qa/ocr-find.sh", pattern, self.out / f"{name}.png", "--quiet"], 120)
+        return code == 0
+
+    def store(self):
+        code, text = self.guest("cat " + shlex.quote(STORE))
+        try:
+            return json.loads(text) if code == 0 else None
+        except json.JSONDecodeError:
+            return None
+
+    def backdrop(self):
+        """The backdrop panel's screen frame: RichDesktop's largest window."""
+        code, text = self.osa('tell application "System Events" to tell process "RichDesktop" to get {position, size} of every window')
+        nums = [float(v) for v in text.replace("{", "").replace("}", "").split(",") if v.strip().lstrip("-").replace(".", "").isdigit()]
+        frames = [tuple(nums[i:i + 4]) for i in range(0, len(nums) - 3, 4)]
+        return max(frames, key=lambda f: f[2] * f[3]) if frames else None
+
+    # ------------------------------------------------------------------ steps
+    def fixture(self, laptop):
+        self.guest("mkdir -p /Users/admin/Docs/Folder && cd /Users/admin/Docs && printf 'Morning notes\\n' > Notes.txt && "
+                   "printf 'A draft\\n' > Draft.txt && for i in 1 2 3 4 5 6; do printf 'file %s\\n' $i > Folder/file-$i.txt; done && "
+                   "defaults write com.apple.TextEdit RichText -int 0")
+        rf = APPG + "/Contents/Applications/RichFiles.app"
+        self.guest("open -a TextEdit /Users/admin/Docs/Notes.txt; sleep 3; " + ("" if laptop else
+                   "open -a TextEdit /Users/admin/Docs/Draft.txt; sleep 3; open -a /System/Applications/Calculator.app; sleep 2; ")
+                   + f'open -a "{rf}" /Users/admin/Docs/Folder; sleep 6')
+        if laptop:
+            self.set_frame("TextEdit", 700, 360, 560, 400)
+            self.set_frame("RichFiles", 520, 60, 720, 420)
+            self.set_frame(TA, 20, 40, 1024, 700)
+        else:
+            self.set_frame("TextEdit", 640, 40, 720, 420, 1)
+            self.set_frame("TextEdit", 40, 40, 560, 440, 2)
+            self.set_frame("Calculator", 1440, 80)
+            self.set_frame("RichFiles", 940, 520, 720, 420)
+            self.set_frame(TA, 300, 270, 1024, 700)
+        self.osa(f'tell application "System Events" to tell process "{TA}" to set frontmost to true')
+        self.guest("killall NotificationCenter; sleep 2")
+        time.sleep(2)
+        self.clear_banners()
+        windows = self.frames()
+        self.home = windows
+        (self.out / "windows-before.json").write_text(json.dumps({"|".join(k): v for k, v in windows.items()}, indent=1))
+        self.shot("00-windows")
+        return windows
+
+    def open_desktop(self):
+        self.osa(f'tell application "System Events" to tell process "{TA}" to set frontmost to true',
+                 f'tell application "System Events" to tell process "{TA}" to click menu item "Open RichDesktop" of menu "View" of menu bar item "View" of menu bar 1')
+        time.sleep(5)
+        code, pid = self.guest("pgrep -f 'MacOS/RichDesktop$'")
+        self.record("RichDesktop opens from RichOS's View menu", code == 0, f"pid {pid}")
+        self.shot("01-opened")
+        self.status_menu(None, "02-menu")
+
+    def grant(self, t):
+        """New Workspace's first press asks; macOS's prompt answered with Open System Settings; the switch; the password."""
+        self.status_menu("New Workspace…")
+        time.sleep(4)
+        self.shot(t + "-prompt")
+        prompted = self.press("universalAccessAuthWarn", "Open System Settings")
+        self.record("New Workspace's first press shows macOS's Accessibility prompt", prompted)
+        time.sleep(5)
+        # The pane's window goes to the left edge, clear of the guest's login-item banners at the top right.
+        self.osa('tell application "System Events" to tell process "System Settings" to set position of window 1 to {0, 30}')
+        time.sleep(1)
+        self.shot(t + "-pane")
+        tree = self.tree(t + "-pane", "System Settings")
+        switches = self.nodes("System Settings", "--role", "AXCheckBox", "--value", "0")
+        names = self.nodes("System Settings", "--value", "RichDesktop", "--role", "AXStaticText")
+        target = None
+        if names:
+            row = names[0]["y"] + names[0]["h"] / 2
+            target = next((s for s in switches if abs(s["y"] + s["h"] / 2 - row) < 10), None)
+        if target:
+            self.click(round(target["x"] + target["w"] / 2), round(target["y"] + target["h"] / 2), app="System Settings", asis=False)
+            time.sleep(3)
+            self.keystroke("admin")
+            time.sleep(0.5)
+            self.key(36)
+            time.sleep(4)
+        on = self.nodes("System Settings", "--role", "AXCheckBox", "--value", "1")
+        granted = bool(names) and any(abs(s["y"] + s["h"] / 2 - (names[0]["y"] + names[0]["h"] / 2)) < 10 for s in on)
+        self.record("RichDesktop's Accessibility switch is turned on in System Settings", granted, "RichDesktop row present" if names else tree[-300:])
+        self.shot(t + "-granted")
+        self.osa('tell application "System Settings" to quit')
+        time.sleep(2)
+
+    def picker(self, attempt, windows):
+        self.status_menu("New Workspace…")
+        time.sleep(3)
+        self.shot(f"03-picker-{attempt}")
+        boxes = [n["title"] for n in self.nodes(RD, "--role", "AXCheckBox")]
+        listed = [k[1] for k in windows if k[0] in ("TextEdit", "Calculator", "RichFiles", TA)]
+        missing = [t for t in listed if not any(t == b.split(" · ")[0] for b in boxes)]
+        self.record(f"New Workspace sheet {attempt} lists every open window", boxes and not missing,
+                    json.dumps({"listed": boxes, "open": listed, "missing": missing}))
+        return boxes
+
+    def workspace(self):
+        data = self.store()
+        if not data or not data.get("workspaces"):
+            return None
+        return data["workspaces"][-1]
+
+    def labels(self, workspace):
+        return {w["id"]: w["label"] for w in workspace["windows"]}
+
+    def layout(self, cap):
+        ws = self.workspace()
+        surface = self.backdrop()
+        if not ws or not surface:
+            return None, None, None
+        items = items_of(ws)
+        rects = canvas_rects([i[2] for i in items], surface, cap)
+        names = self.labels(ws)
+        titles = [i[3] if i[0] == "group" else names.get(i[1], "?") for i in items]
+        return items, rects, titles
+
+    def sweep(self, wanted, label, cap=0.72):
+        items, rects, titles = self.layout(cap)
+        if not items:
+            self.record(f"{label}: the workspace and its canvas are readable", False)
+            return None
+        chosen = [i for i, t in enumerate(titles) if any(t.startswith(w) for w in wanted)]
+        if len(chosen) < 2:
+            self.record(f"{label}: the workspace holds {wanted}", False, json.dumps(titles))
+            return None
+        drag, touched = sweep_rect(rects, chosen[:2])
+        if not drag:
+            self.record(f"{label}: a sweep can touch exactly {[titles[i] for i in chosen[:2]]}", False, json.dumps(rects))
+            return None
+        start, end = drag
+        mid = ((start[0] + end[0]) // 2, (start[1] + end[1]) // 2)
+        before = self.frames()
+        self.pointer(f"{start[0]},{start[1]}", f"{mid[0]},{mid[1]}", f"{end[0]},{end[1]}")
+        time.sleep(4)
+        self.shot(label)
+        after = self.frames()
+        moved = []
+        for i in chosen[:2]:
+            key = next((k for k in after if k[1] == titles[i]), None)
+            if key and key in before:
+                same_size = before[key][2:] == after[key][2:]
+                moved.append({"window": titles[i], "before": before[key], "after": after[key], "same_size": same_size,
+                              "moved": before[key][:2] != after[key][:2]})
+        self.record(f"{label}: the sweep touches exactly {[titles[i] for i in chosen[:2]]}",
+                    sorted(touched) == sorted(chosen[:2]), json.dumps({"drag": [start, end], "touched": [titles[i] for i in touched]}))
+        self.record(f"{label}: both swept windows go live at their own sizes",
+                    len(moved) == 2 and all(m["same_size"] and m["moved"] for m in moved), json.dumps(moved))
+        return {"titles": [titles[i] for i in chosen[:2]], "before": before, "after": after}
+
+    def back_on_canvas(self, label, swept, waits=(1, 5)):
+        for n, wait in enumerate(waits):
+            time.sleep(wait if n == 0 else wait - waits[n - 1])
+            self.shot(f"{label}-{wait}s")
+        now = self.frames()
+        restored = all(now.get(k) == v for k, v in self.home.items() if k[1] in swept["titles"])
+        canvas = self.ocr(f"{label}-{waits[-1]}s", "Drag across windows to focus")
+        needs = self.ocr(f"{label}-{waits[0]}s", "Needs you") or self.ocr(f"{label}-{waits[-1]}s", "Needs you")
+        self.record(f"{label}: back on the canvas with the windows where they were", restored and canvas,
+                    json.dumps({"restored": restored, "canvas hint read": canvas}))
+        self.record(f"{label}: no member the user just worked in shows Needs you", not needs)
+
+    def walk(self):
+        windows = self.fixture(False)
+        self.open_desktop()
+        self.grant("02b-access")
+        boxes = []
+        for attempt in (1, 2, 3):
+            boxes = self.picker(attempt, windows)
+            if attempt < 3:
+                self.press(RD, "Cancel")
+                time.sleep(3)
+        self.press(RD, "Create Workspace")
+        time.sleep(4)
+        self.shot("04-canvas")
+        self.tree("04-canvas")
+        ws = self.workspace()
+        self.record("the new workspace is saved with the windows the sheet listed", ws is not None and len(ws["windows"]) == len(boxes),
+                    json.dumps([w["label"] for w in ws["windows"]]) if ws else "no workspace in the store")
+        if not ws:
+            return
+        titles = list(self.labels(ws).values())
+        pair_a = [t for t in titles if t in ("Notes.txt", "Draft.txt")]
+        if len(pair_a) < 2:
+            pair_a = titles[:2]
+        pair_b = [t for t in titles if t not in pair_a][:2] or titles[-2:]
+        # sweep, input, Esc in the app, then a backdrop click and Esc
+        swept = self.sweep(pair_a, "10-sweep-a")
+        if swept:
+            first = next((k for k in swept["after"] if k[1] == pair_a[0]), None)
+            if first:
+                x, y, w, h = swept["after"][first]
+                self.click(round(x + w / 2), round(y + h * 0.6), app=first[0], asis=True)
+                time.sleep(1)
+                self.keystroke(" typed in focus")
+                time.sleep(1)
+                # The window's title gains "Edited" once typed in, so every window's text is read.
+                _, text = self.osa(f'tell application "System Events" to tell process "{first[0]}" to get value of text area 1 of scroll area 1 of every window')
+                self.record("a click in a live window and typing reach that window", "typed in focus" in text, text[:200])
+                self.shot("11-typed")
+            self.key(53)
+            time.sleep(2)
+            self.shot("12-esc-in-app")
+            stays = all(self.frames().get(k) == swept["after"][k] for k in swept["after"] if k[1] in swept["titles"])
+            self.record("Esc while the live window has the keyboard leaves the view in place", stays)
+            surface = self.backdrop()
+            if surface:
+                self.click(round(surface[0] + surface[2] - 60), round(surface[1] + surface[3] - 60))
+            time.sleep(1)
+            self.key(53)
+            self.back_on_canvas("13-esc-out", swept)
+        # Back
+        swept = self.sweep(pair_a, "14-sweep-a-again")
+        if swept:
+            self.press(RD, "Back")
+            self.back_on_canvas("15-back", swept)
+        # the menu's Step Out, with a different pair
+        swept = self.sweep(pair_b, "16-sweep-b")
+        if swept:
+            self.status_menu("Step Out", "17-menu")
+            self.back_on_canvas("18-menu-step-out", swept)
+        # the shortcut, recorded as seen
+        swept = self.sweep(pair_b, "19-sweep-b-again")
+        if swept:
+            self.key(126, "control down, option down")
+            time.sleep(3)
+            self.shot("19b-shortcut")
+            out = all(self.frames().get(k) == v for k, v in swept["before"].items() if k[1] in swept["titles"])
+            self.record("Control-Option-Up steps out of a focus (known unreliable in the guest: a note, not a finding)", out)
+            if not out:
+                self.status_menu("Step Out")
+                time.sleep(2)
+        # save, Desktop, move, reopen, step out
+        swept = self.sweep(pair_a, "20-sweep-a-save")
+        if swept:
+            self.status_menu("Save This View…")
+            time.sleep(2)
+            self.shot("21-save-sheet")
+            self.tree("21-save-sheet")
+            self.press(RD, "Save View")
+            time.sleep(3)
+            ws = self.workspace()
+            views = ws.get("savedViews", []) if ws else []
+            self.record("Save This View writes a saved view", bool(views), json.dumps([v.get("name") for v in views]))
+            self.status_menu("Desktop")
+            self.shot("22-desktop")
+            keys = [k for k in swept["after"] if k[1] in swept["titles"]]
+            for n, k in enumerate(keys):
+                self.osa(f'tell application "System Events" to tell process "{k[0]}" to set position of window "{k[1]}" to {{{500 + n * 80}, {520 + n * 60}}}')
+            time.sleep(1)
+            self.shot("23-moved")
+            self.status_menu("Saved Views")
+            time.sleep(1)
+            self.shot("24-saved-views")
+            self.tree("24-saved-views")
+            self.press(RD, "Open View")
+            time.sleep(5)
+            self.shot("25-reopened")
+            now = self.frames()
+            back = all(now.get(k) == swept["after"][k] for k in keys)
+            self.record("Saved Views -> Open View puts the saved windows back where the view had them", back,
+                        json.dumps({"|".join(k): [swept["after"][k], now.get(k)] for k in keys}))
+            self.status_menu("Step Out")
+            time.sleep(2)
+            self.shot("26-out-of-saved")
+            self.record("Step Out from a reopened saved view returns to its workspace's canvas",
+                        self.ocr("26-out-of-saved", "Drag across windows to focus"))
+        # Arrange, Group, Done; Arrange, Ungroup, Done
+        self.arrange()
+        self.status_menu("Settings…")
+        time.sleep(1)
+        self.shot("38-settings")
+        self.tree("38-settings")
+        self.press(RD, "Done")
+
+    def arrange(self):
+        self.clear_banners()
+        if not self.press(RD, "Arrange"):
+            self.record("Arrange is on the canvas bar", False)
+            return
+        time.sleep(2)
+        self.shot("30-arrange")
+        items, rects, titles = self.layout(1)
+        if not items or len(items) < 2:
+            self.record("Arrange: two members to group", False)
+            return
+        picks = [i for i, t in enumerate(titles) if t in ("Notes.txt", "Draft.txt")][:2] or [0, 1]
+        for i in picks:
+            p = exposed_point(rects, i)
+            if p:
+                self.click(*p)
+                time.sleep(1)
+        self.shot("31-two-selected")
+        self.press(RD, "Group")
+        time.sleep(2)
+        self.shot("32-group-name")
+        self.tree("32-group-name")
+        self.press(RD, "OK")
+        time.sleep(2)
+        self.press(RD, "Done")
+        time.sleep(2)
+        self.shot("33-grouped")
+        ws = self.workspace()
+        groups = [i for i in items_of(ws) if i[0] == "group"] if ws else []
+        self.record("Arrange -> Group -> Done saves a named group of the two windows", len(groups) == 1,
+                    json.dumps([(g[3], len(g[4])) for g in groups]))
+        if not groups:
+            return
+        self.press(RD, "Arrange")
+        time.sleep(2)
+        items, rects, titles = self.layout(1)
+        index = next(i for i, it in enumerate(items) if it[0] == "group")
+        g = rects[index]
+        self.click(round(g[0] + 12), round(g[1] - 8))  # the group's name sits on its top edge
+        time.sleep(1)
+        self.shot("34-group-selected")
+        self.tree("34-group-selected")
+        ungrouped = self.press(RD, "Ungroup")
+        time.sleep(2)
+        self.press(RD, "Done")
+        time.sleep(2)
+        self.shot("35-ungrouped")
+        ws = self.workspace()
+        left = [i for i in items_of(ws) if i[0] == "group"] if ws else ["?"]
+        self.record("Arrange -> the group -> Ungroup -> Done leaves no group", ungrouped and not left)
+
+    def laptop(self):
+        windows = self.fixture(True)
+        self.open_desktop()
+        self.grant("02b-access")
+        self.picker(1, windows)
+        self.press(RD, "Create Workspace")
+        time.sleep(4)
+        self.shot("04-canvas")
+        ws = self.workspace()
+        if not ws:
+            self.record("the laptop workspace is saved", False)
+            return
+        titles = list(self.labels(ws).values())
+        items, rects, all_titles = self.layout(0.72)
+        before = self.frames()
+        xs = [r[0] for r in rects] + [r[0] + r[2] for r in rects]
+        ys = [r[1] for r in rects] + [r[1] + r[3] for r in rects]
+        start, end = (round(min(xs) - 10), round(min(ys) - 10)), (round(max(xs) + 10), round(max(ys) + 10))
+        self.pointer(f"{start[0]},{start[1]}", f"{(start[0] + end[0]) // 2},{(start[1] + end[1]) // 2}", f"{end[0]},{end[1]}")
+        time.sleep(5)
+        self.shot("05-focus")
+        self.tree("05-focus")
+        after = self.frames()
+        sized = {"|".join(k): [before.get(k), after.get(k)] for k in after if k[1] in titles}
+        same = all(v[0] and v[1] and v[0][2:] == v[1][2:] for v in sized.values())
+        self.record("1280 x 800: every swept window keeps its own size", same and len(sized) == len(titles), json.dumps(sized))
+        panels = self.osa('tell application "System Events" to tell process "RichDesktop" to get {position, size} of every window')[1]
+        (self.out / "05-panels.txt").write_text(panels + "\n")
+        chat = next((v[1] for k, v in sized.items() if k.startswith(TA)), None)
+        self.record("1280 x 800: the RichOS chat is live at 1024 x 700 with its bottom on the screen",
+                    bool(chat) and chat[2:] == (1024.0, 700.0) and chat[1] + chat[3] <= 800, json.dumps(chat))
+        self.status_menu(None, "06-menu")
+        self.status_menu("Step Out")
+        time.sleep(2)
+        self.shot("07-stepped-out")
+        now = self.frames()
+        restored = all(now.get(k) == before.get(k) for k in before if k[1] in titles)
+        self.record("1280 x 800: RichDesktop -> Step Out returns every window to where it was", restored)
+
+    def quit(self):
+        self.status_menu("Desktop")
+        self.status_menu("Quit RichDesktop")
+        time.sleep(3)
+        for _ in range(10):
+            if self.guest("pgrep -f 'MacOS/RichDesktop$'")[0] != 0:
+                return True
+            time.sleep(1)
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("vm")
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--laptop", action="store_true", help="the 1280 x 800 primary fixture (TESTVM_DISPLAY=1280x800)")
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    walk = Walk(args.vm, args.out)
+    try:
+        (walk.laptop if args.laptop else walk.walk)()
+    except Exception as error:  # recorded; the quit below still runs
+        walk.record("walk step raised", False, repr(error)[:400])
+    finally:
+        gone = walk.quit()
+        walk.record("RichDesktop is quit from its own menu and its process is gone", gone)
+        walk.shot("40-quit")
+    failed = [c for c in walk.checks if not c["ok"]]
+    print(f"{len(walk.checks) - len(failed)} of {len(walk.checks)} checks passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
