@@ -203,14 +203,22 @@ def moved_locator(path):
     return path
 
 
-def registered(entity="*", thread="*", ident="*"):
-    for p in sorted((root() / "connections").glob(f"{entity}/{thread}/{ident}/connection.json")):
+def registered(entity="*", thread="*", ident="*", *, on_error=diagnostic):
+    for folder in sorted((root() / "connections").glob(f"{entity}/{thread}/{ident}")):
+        p = folder / "connection.json"
+        try:
+            p.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # A directory alone is not a published endpoint.
+        except OSError as error:
+            on_error(p, error)
+            continue
         try:
             value = connection(p)
             _diagnostics.pop(str(p), None)
             yield value
         except (OSError, ValueError) as e:
-            diagnostic(p, e)
+            on_error(p, e)
 
 
 def scope_read(path):
@@ -359,12 +367,20 @@ def takeover(locator, scope):
             pass  # Support evidence must not change the operation's result.
 
 
-def rich_connections(project, session):
+def rich_connections(project, session, *, on_error=diagnostic):
     """Rich's company inbox plus this terminal's project and older session pairs."""
     owners = set(terminal_scopes(project, session))
     if not owners:
         return
-    for path, record in registered():
+    def discovery_error(metadata, error):
+        entity, thread = metadata.parents[2].name, metadata.parents[1].name
+        # With unreadable automatic metadata the owner cannot be determined.
+        owned = entity == TERMINAL and thread in owners
+        shared = entity != TERMINAL and (project or entity == AUTOMATIC)
+        if owned or shared:
+            on_error(metadata, error)
+
+    for path, record in registered(on_error=discovery_error):
         entity = record["entity_id"]
         if entity == TERMINAL:
             if record["thread_id"] in owners:
@@ -754,6 +770,10 @@ def dispatch(locator, resume=False):
         return code
 
 
+class ChannelBusy(ValueError):
+    """A writer currently owns the journal lock."""
+
+
 def records(path, offset=0, writer_locked=False):
     """Only complete immutable frames. Release the read lock before yielding.
 
@@ -767,7 +787,7 @@ def records(path, offset=0, writer_locked=False):
                 try:
                     fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise ValueError("Channel writer is busy; retry on the next scan") from None
+                    raise ChannelBusy("Channel writer is busy; retry on the next scan") from None
             try:
                 encoded = bytearray()
                 while len(encoded) <= FRAME_LIMIT:

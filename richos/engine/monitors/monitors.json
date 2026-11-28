@@ -14,7 +14,7 @@
   {
     "name": "codex-watch",
     "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/scripts/codex-watch.sh --monitor",
-    "description": "Wakes the lead when Codex writes to it: each new entry in ~/.richos-coordination/rich-codex/to-rich.md or rich-codex-questions/to-rich.md is told once, with every one of its lines. Looks every 15 s and only reads",
+    "description": "Wakes the lead when Codex writes to a watched connection or a configured legacy channel. Each new entry is told once, with every one of its lines. Each 15 s look runs the engine's current code in a fresh child and reports unreadable connections",
     "when": "always"
   },
   {

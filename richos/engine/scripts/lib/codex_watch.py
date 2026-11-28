@@ -231,14 +231,29 @@ def tick(sd, now=None, out=None, json_lines=False, config="", sid=""):
         if not json_lines and sid:
             lock = Path(state_root()) / "terminal" / ".framed.lock"
             with codex_channels.locked(lock):
-                printed += _terminal_tick(Path(config).parent if config else None, sid, out or sys.stdout)
+                printed += _terminal_tick(Path(config).parent if config else None, sid, sd, out or sys.stdout)
         return printed
 
 
-def _terminal_tick(project, sid, out):
+def _terminal_tick(project, sid, sd, out):
     """Report framed replies once, using the same position if a pair moves."""
+    health_path = os.path.join(sd, "unreadable.json")
+    previous = stall_watch._read_json(health_path)
+    unreadable = {}
     printed = 0
-    for locator, endpoint in codex_channels.rich_connections(project, sid):
+
+    def report_error(path, error):
+        nonlocal printed
+        key = str(path)
+        reason = " ".join(str(error).splitlines())[:200]
+        unreadable[key] = reason
+        if previous.get(key) != reason:
+            codex_channels.diagnostic(path, error)
+            out.write(f"CODEX-WATCH: Could not read connection at {path} ({reason}). The next look will retry.\n")
+            out.flush()
+            printed += 1
+
+    for locator, endpoint in codex_channels.rich_connections(project, sid, on_error=report_error):
         source = locator / "to-rich.jsonl"
         pos = Path(state_root()) / "terminal" / (endpoint["connection_id"] + ".json")
         try:
@@ -253,8 +268,13 @@ def _terminal_tick(project, sid, out):
                     out.flush()
                     printed += 1
                 codex_channels.save(pos, dict(source_identity=source_identity, through=end))
+        except codex_channels.ChannelBusy:
+            if str(source) in previous:
+                unreadable[str(source)] = previous[str(source)]
         except (OSError, ValueError) as error:
-            codex_channels.diagnostic(source, error)
+            report_error(source, error)
+    if unreadable != previous:
+        stall_watch._write_json(health_path, unreadable)
     return printed
 
 

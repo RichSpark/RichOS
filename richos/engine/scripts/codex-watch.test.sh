@@ -34,6 +34,8 @@
 #        how far it told: the next start tells each entry exactly once
 #   C12  a running terminal monitor uses changed watcher and channel code
 #        on its very next look
+#   C13  unreadable framed metadata or journals wake their lead once per
+#        failure, and repaired journals deliver the waiting replies
 #
 # Exit 0 = every case passed; exit 1 = at least one failed.
 
@@ -379,6 +381,71 @@ finally:
 PY
 check "C12  the next look of the same terminal monitor runs the changed watcher and channel code" \
     "$RC" "see the C12 assertion above"
+
+# --- C13: unreadable framed connections are visible to the terminal lead ------
+CODEX_COORDINATION_ROOT="$SB/coord-c13" CODEX_WATCH_STATE_DIR="$SB/state-c13" \
+CODEX_WATCH_CHANNELS="" python3 -B - "$CW" <<'PY'; RC=$?
+import os, subprocess, sys
+from pathlib import Path
+
+watch = Path(sys.argv[1])
+sys.path.insert(0, str(watch.parent / "lib"))
+import codex_channels as channels
+
+sid = os.environ["RICHOS_SESSION_ID"]
+
+def reply(name, owner=sid):
+    connection = channels.connect("fixture task", "fixture", terminal_session=owner)
+    locator = Path(connection["locator"])
+    channels.send(locator, name, name + " body")
+    return locator
+
+def make_unreadable(path):
+    # Non-regular files cannot be read even with elevated test permissions.
+    backup = path.with_suffix(".saved")
+    path.replace(backup)
+    path.mkdir()
+    return backup
+
+def tick():
+    return subprocess.run(["bash", str(watch), "--tick"], check=True, capture_output=True, text=True)
+
+reply("healthy")
+unreadable = reply("waiting") / "to-rich.jsonl"
+metadata = reply("unlisted") / "connection.json"
+foreign = reply("foreign", owner="another-terminal") / "connection.json"
+unreadable_backup = make_unreadable(unreadable)
+metadata_backup = make_unreadable(metadata)
+make_unreadable(foreign)
+
+first = tick()
+for path in (unreadable, metadata):
+    assert first.stdout.count(f"Could not read connection at {path} (") == 1, first.stdout
+    assert f"Channel held at {path}:" in first.stderr, first.stderr
+assert "healthy body" in first.stdout and "waiting body" not in first.stdout, first.stdout
+assert "unlisted body" not in first.stdout and str(foreign) not in first.stdout, first.stdout
+second = tick()
+assert not (second.stdout or second.stderr), second
+
+for path, backup in ((unreadable, unreadable_backup), (metadata, metadata_backup)):
+    path.rmdir()
+    backup.replace(path)
+# An active writer is ordinary contention. Retry it without waking the lead.
+with channels.locked(unreadable, create=False):
+    busy = tick()
+    assert str(unreadable) not in busy.stdout and not busy.stderr, busy
+    assert "unlisted body" in busy.stdout, busy.stdout
+repaired = tick()
+assert "waiting body" in repaired.stdout and "unlisted body" not in repaired.stdout, repaired
+assert not repaired.stderr, repaired.stderr
+
+make_unreadable(unreadable)
+failed_again = tick()
+assert failed_again.stdout.count(f"Could not read connection at {unreadable} (") == 1, failed_again
+assert "waiting body" not in failed_again.stdout, failed_again.stdout
+PY
+check "C13  unreadable metadata and journals wake the lead once, and repaired connections deliver waiting replies" \
+    "$RC" "see the C13 assertion above"
 
 if [ "$FAIL" -gt 0 ]; then
     echo "=== codex-watch tests: $FAIL FAILED, $PASS passed ==="
