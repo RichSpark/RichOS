@@ -66,7 +66,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var pendingPlaceActions: Set<UUID> = []
     private var paused: DesktopView?
     private var sweep: [CanvasGeometry.Member] = []
-    private var labels: [UUID: CGRect] = [:]
     private var sweepTargets = CanvasGeometry.SweepTargets(members: [])
     private var groupMembers: [UUID: [UUID]] = [:]
     private var edit: CanvasArrangement?
@@ -937,7 +936,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         let bounds = CanvasGeometry.enclosingFrame(presented.map(\.frame))
         let miniature = focusedMembers(in: current) == nil && workspace.arranged != true && edit == nil
         let fit = CanvasGeometry.fitted(bounds, within: content, maximumScale: miniature ? 0.72 : 1)
-        labels = [:]
         groupMembers = [:]
         guard !fit.isNull else {
             surface.tiles = []
@@ -948,18 +946,27 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         canvasScale = fit.width / bounds.width
         let outer = CanvasItem.group(id: workspace.id, name: workspace.name, frame: fit, items: presented)
         sweep = CanvasGeometry.members(in: [outer])
-        labels = CanvasGeometry.coveredLabels(for: sweep, within: content)
-        sweepTargets = CanvasGeometry.SweepTargets(members: sweep, labels: labels)
         let names = Dictionary(workspace.windows.map { ($0.id, $0) }, uniquingKeysWith: { value, _ in value })
+        var appNames: [UUID: String] = [:]
         let windows: [CanvasTile] = sweep.compactMap { member in
             guard let entry = names[member.id] else { return nil }
             let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: entry.source.bundleIdentifier)
             let icon = appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
+            appNames[member.id] = appURL.map { $0.deletingPathExtension().lastPathComponent } ?? entry.label
             return CanvasTile(id: member.id, title: entry.label, frame: member.frame, kind: .window, icon: icon)
         }
+        let titleWidths = Dictionary(windows.map { ($0.id, CanvasSurface.titleWidth($0.title)) },
+                                     uniquingKeysWith: { value, _ in value })
+        let labels = CanvasGeometry.coveredLabels(for: sweep, within: content, titleWidths: titleWidths) { member, cover in
+            let name = names[member]?.label ?? "Window"
+            let text = appNames[cover].map { name + " behind " + $0 } ?? name
+            return min(360, CanvasSurface.titleWidth(text) + 42)
+        }
+        sweepTargets = CanvasGeometry.SweepTargets(members: sweep, labels: labels.mapValues(\.frame))
         let covered = windows.compactMap { window -> CanvasTile? in
-            guard let frame = labels[window.id] else { return nil }
-            return CanvasTile(id: window.id, title: window.title, frame: frame, kind: .coveredLabel, icon: nil)
+            guard let label = labels[window.id] else { return nil }
+            return CanvasTile(id: window.id, title: window.title, frame: label.frame, kind: .coveredLabel,
+                              icon: window.icon, coveringApp: appNames[label.coveringWindow])
         }
         surface.tiles = covered + windows + groupTiles(for: presented)
     }

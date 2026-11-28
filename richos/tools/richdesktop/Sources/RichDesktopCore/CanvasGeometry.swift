@@ -46,41 +46,69 @@ public enum CanvasGeometry {
         }
     }
 
-    /// Fully obscured members still have a visible label on the canvas. Put labels in free title rows
-    /// close to the original windows. Labels never cover each other.
-    public static func coveredLabels(for members: [Member], within canvas: CGRect) -> [UUID: CGRect] {
-        var labels: [UUID: CGRect] = [:]
-        var covered: [CGRect] = []
-        guard usable(canvas), canvas.width >= 80, canvas.height >= 22 else { return labels }
-        let columnWidth = min(180, canvas.width)
-        let rows = Int(canvas.height / 22)
-        let columns = Int(canvas.width / columnWidth)
+    public struct CoveredLabel {
+        public let frame: CGRect
+        public let coveringWindow: UUID
+    }
+
+    public static func titleFrame(in tile: CGRect) -> CGRect {
+        CGRect(x: tile.minX + 8, y: tile.minY + 3, width: max(0, tile.width - 16), height: 19)
+    }
+
+    /// A title covered by another window gets a tag near its original position.
+    public static func coveredLabels(for members: [Member], within canvas: CGRect,
+                                     titleWidths: [UUID: CGFloat] = [:],
+                                     tagWidth: (UUID, UUID) -> CGFloat = { _, _ in 240 }) -> [UUID: CoveredLabel] {
+        var labels: [UUID: CoveredLabel] = [:]
+        guard usable(canvas), canvas.width >= 80, canvas.height >= 24 else { return labels }
+        var front: [Member] = []
+        var occupied: [CGRect] = []
+        var obscured: [(member: Member, cover: Member)] = []
+
         for member in members where usable(member.frame) {
-            defer { covered.append(member.frame) }
-            let title = CGRect(x: member.frame.minX, y: member.frame.minY,
-                               width: member.frame.width, height: min(22, member.frame.height))
-            guard !uncovered(title, by: covered).contains(where: { $0.width >= min(80, title.width) && $0.height == title.height })
-            else { continue }
-            let x = min(max(title.minX, canvas.minX), canvas.maxX - columnWidth)
-            let y = min(max(title.minY, canvas.minY), canvas.maxY - 22)
-            let direct = CGRect(x: x, y: y, width: columnWidth, height: 22)
-            if labels.values.allSatisfy({ !usable($0.intersection(direct)) }) {
-                labels[member.id] = direct
+            defer { front.append(member) }
+            var title = titleFrame(in: member.frame)
+            title.size.width = min(title.width, titleWidths[member.id] ?? title.width)
+            guard usable(title) else { continue }
+            if let cover = front.first(where: { usable($0.frame.intersection(title)) }) {
+                obscured.append((member, cover))
             } else {
-                var closest: CGRect?
-                var bestDistance = CGFloat.infinity
-                for row in 0..<rows {
-                    for column in 0..<columns {
-                        let candidate = CGRect(x: canvas.minX + CGFloat(column) * columnWidth, y: canvas.minY + CGFloat(row) * 22,
-                                               width: columnWidth, height: 22)
-                        let distance = hypot(candidate.minX - x, candidate.minY - y)
-                        guard distance < bestDistance,
-                              labels.values.allSatisfy({ !usable($0.intersection(candidate)) }) else { continue }
-                        closest = candidate
-                        bestDistance = distance
-                    }
+                occupied.append(title)
+            }
+        }
+
+        let height: CGFloat = 24
+        let rows = Int(canvas.height / height)
+        func isFree(_ frame: CGRect) -> Bool {
+            occupied.allSatisfy { !usable($0.intersection(frame)) }
+        }
+
+        for (member, cover) in obscured {
+            let width = min(canvas.width, max(80, tagWidth(member.id, cover.id)))
+            let columns = Int(canvas.width / width)
+            let x = min(max(member.frame.minX, canvas.minX), canvas.maxX - width)
+            let y = min(max(member.frame.minY, canvas.minY), canvas.maxY - height)
+            let direct = CGRect(x: x, y: y, width: width, height: height)
+            if isFree(direct) {
+                labels[member.id] = CoveredLabel(frame: direct, coveringWindow: cover.id)
+                occupied.append(direct)
+                continue
+            }
+            var closest: CGRect?
+            var bestDistance = CGFloat.infinity
+            for row in 0..<rows {
+                for column in 0..<columns {
+                    let candidate = CGRect(x: canvas.minX + CGFloat(column) * width, y: canvas.minY + CGFloat(row) * height,
+                                           width: width, height: height)
+                    let distance = hypot(candidate.minX - x, candidate.minY - y)
+                    guard distance < bestDistance, isFree(candidate) else { continue }
+                    closest = candidate
+                    bestDistance = distance
                 }
-                labels[member.id] = closest
+            }
+            if let closest {
+                labels[member.id] = CoveredLabel(frame: closest, coveringWindow: cover.id)
+                occupied.append(closest)
             }
         }
         return labels
