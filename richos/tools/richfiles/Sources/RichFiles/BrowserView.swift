@@ -24,6 +24,7 @@ struct BrowserView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var scheme
     private let side: BrowserPaneSide
+    private let shelfID: UUID?
     private let windowSize: CGSize
     private let acceptsKeyboard: () -> Bool
     private let sessionChanged: () -> Void
@@ -81,13 +82,14 @@ struct BrowserView: View {
     }
 
     init(model: BrowserModel, workspace: WindowWorkspace, side: BrowserPaneSide, windowSize: CGSize,
-         actions: BrowserActions, acceptsKeyboard: @escaping () -> Bool, sessionChanged: @escaping () -> Void) {
+         actions: BrowserActions, shelfID: UUID?, acceptsKeyboard: @escaping () -> Bool, sessionChanged: @escaping () -> Void) {
         self.model = model
         self.workspace = workspace
         git = workspace.git
         self.side = side
         self.windowSize = windowSize
         self.actions = actions
+        self.shelfID = shelfID
         self.acceptsKeyboard = acceptsKeyboard
         self.sessionChanged = sessionChanged
     }
@@ -1335,7 +1337,7 @@ struct BrowserView: View {
                 withReferences(entries) { sheet = .createZip($0, destination) }
             }.disabled(actions.busy || !writableFolder)
             Button("Copy Path") { copyPaths(entries.map(\.url)) }
-            Button("Add to File Shelf") { withReferences(entries) { actions.addToShelf($0) } }
+            Button("Add to File Shelf") { withReferences(entries) { actions.addToShelf($0, in: shelfID) } }
             ShareLink(items: entries.map(\.url)) { Label("Share…", systemImage: "square.and.arrow.up") }
             if entries.count == 1, first.kind == .regularFile,
                UTType(filenameExtension: first.url.pathExtension)?.conforms(to: .image) == true {
@@ -1552,7 +1554,7 @@ struct BrowserView: View {
             focus = nil
         case .addToShelf:
             guard !entries.isEmpty else { return false }
-            withReferences(entries) { actions.addToShelf($0) }
+            withReferences(entries) { actions.addToShelf($0, in: shelfID) }
         case .fileShelf:
             let folder = model.folder
             Task {
@@ -2046,7 +2048,7 @@ struct BrowserView: View {
         case .connect: ConnectSheet()
         case .workspaces: WorkspacesSheet(window: workspace)
         case .fileShelf(let destination):
-            FileShelfSheet(actions: actions, destination: destination, readOnly: !writableFolder)
+            FileShelfSheet(actions: actions, shelfID: shelfID, destination: destination, readOnly: !writableFolder)
         case .actionPalette:
             ActionPaletteSheet(commands: BrowserAction.all.filter { isAvailable($0.command) },
                                shortcutLabels: shortcutLabels()) { paletteChoice = $0 }

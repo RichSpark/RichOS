@@ -13,9 +13,10 @@ let package = Package(
         .executable(name: "RichGlanceCaptureHelper", targets: ["RichGlanceCaptureHelper"]),
         .executable(name: "RichFilesWindowGestures", targets: ["RichFilesWindowGestures"])
     ],
+    dependencies: [.package(path: "../richdesktop")],
     targets: [
         .target(name: "RichFilesCore"),
-        .target(name: "RichFiles", dependencies: ["RichFilesCore"]),
+        .target(name: "RichFiles", dependencies: ["RichFilesCore", .product(name: "RichDesktopCore", package: "richdesktop")]),
         .executableTarget(name: "RichFilesApp", dependencies: ["RichFiles"]),
         .executableTarget(name: "RichGlance", dependencies: ["RichFilesCore"]),
         .executableTarget(name: "RichGlanceCaptureHelper", dependencies: ["RichFilesCore"]),

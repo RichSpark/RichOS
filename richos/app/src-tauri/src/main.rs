@@ -203,6 +203,7 @@ mod search_rerank;
 /// Finder through `opener.rs`, and the watch that shows a file as soon as it is attached.
 mod rich_files_host;
 mod richfiles_integration;
+mod richdesktop;
 mod glance_capture_shortcut;
 #[cfg(target_os = "macos")]
 mod cleaner_native;
@@ -3010,7 +3011,11 @@ fn main() {
                 .paste()
                 .select_all()
                 .build()?;
-            let view = SubmenuBuilder::new(handle, "View").fullscreen().build()?;
+            let view = SubmenuBuilder::new(handle, "View").fullscreen();
+            let view = if richdesktop::available() {
+                let desktop = MenuItemBuilder::with_id(richdesktop::MENU_OPEN, "Open RichDesktop").build(handle)?;
+                view.separator().item(&desktop)
+            } else { view }.build()?;
             let window = SubmenuBuilder::new(handle, "Window")
                 .minimize()
                 .maximize()
@@ -3029,6 +3034,8 @@ fn main() {
                 request_quit(app);
             } else if event.id() == chat_undo::MENU_UNDO {
                 chat_undo::on_menu_undo(app);
+            } else if event.id() == richdesktop::MENU_OPEN {
+                tauri::async_runtime::spawn_blocking(richdesktop::open);
             }
         })
         // THE OUTPUT PANEL'S PREVIEW SCHEME (Output side panel PRD §5.3):
@@ -4404,6 +4411,7 @@ fn main() {
                 let attachments_home = app.state::<AppState>().data_dir.clone();
                 app.manage(mac_attachments::MacAttachments::open(&attachments_home));
                 app.manage(glance_chat::Host::default());
+                app.manage(richdesktop::DeskBridge::default());
                 let chat_handoff = app.clone();
                 first_frame::after_page(app, move || glance_chat::start(chat_handoff));
                 // The Output panel's file commands and preview scheme (PRD §5), over the SAME store
@@ -4583,6 +4591,8 @@ fn main() {
             splash_did_finish,
             system_resources,
             richfiles_integration::richfiles_available, richfiles_integration::richfiles_open,
+            richdesktop::richdesktop_search, richdesktop::richdesktop_open_view,
+            richdesktop::richdesktop_chat_reply,
             richfiles_integration::richfiles_settings,
             richfiles_integration::output_git_available,
             glance_capture_shortcut::glance_capture_status, glance_capture_shortcut::glance_capture_configure,

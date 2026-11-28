@@ -1195,7 +1195,7 @@
 
   function showMedia(file) {
     clearMedia();
-    state.media = { ...file, target: file.startMs, player: null, wantsPlay: true, missing: false, outOfScope: false };
+    state.media = { ...file, target: file.startMs, player: null, wantsPlay: file.wantsPlay !== false, missing: false, outOfScope: false };
     state.view = "media";
     state.file = null;
     const body = el("op-body");
@@ -2589,6 +2589,28 @@
     setThread,
     open,
     mediaSnapshot,
+    desktopState() {
+      if (!state.open || el("outpanel").hidden) return {};
+      const media = mediaSnapshot();
+      if (media && !media.outOfScope && !media.missing && Number.isFinite(media.time)) {
+        return { output: media.id, startMs: Math.max(0, Math.round(media.time)) };
+      }
+      return { output: state.file || "" };
+    },
+    async restoreDesktop(thread, id, startMs, current) {
+      if (state.thread !== thread || !current()) return false;
+      if (!id) { open(); return true; }
+      if (!entry(id)) await load({ fresh: true });
+      if (state.thread !== thread || !current()) return false;
+      const file = entry(id);
+      if (!file || !file.exists) return false;
+      if (Number.isSafeInteger(startMs) && startMs >= 0 && (file.kind === "mp4" || file.kind === "audio")) {
+        open({ media: { ...file, startMs, points: [], wantsPlay: false } });
+      } else {
+        open({ file: id });
+      }
+      return true;
+    },
     openMoment(threadId, file, from) {
       if (!state.thread || state.thread !== threadId) return false;
       const media = state.media;

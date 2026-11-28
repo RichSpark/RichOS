@@ -484,6 +484,40 @@ async function main() {
       await p.close();
     });
 
+    await run.check("RichFinder keeps the selected saved view after an error and opens it on keyboard retry", async () => {
+      const p = await openApp(browser, { documentSearch: "none" });
+      const id = "0fb29b15-0f51-413c-87e7-05843ef9e58d";
+      await p.evaluate((viewId) => {
+        const invoke = window.RichBridge.invoke.bind(window.RichBridge);
+        let firstOpen = true;
+        window.RichBridge.invoke = async (command, args) => {
+          if (command === "search_nav") return [];
+          if (command === "richdesktop_search") return [{ id: viewId, name: "Context menu review", workspace: "Redesign" }];
+          if (command === "richdesktop_open_view") {
+            if (firstOpen) {
+              firstOpen = false;
+              throw new Error("Fixture launch refusal");
+            }
+            document.documentElement.dataset.openedWorkspaceView = args.id;
+            return;
+          }
+          return invoke(command, args);
+        };
+      }, id);
+      await p.fill("#search-input", "context menu review");
+      const row = p.getByRole("option").filter({ hasText: "Context menu review" });
+      await row.waitFor();
+      assertEqual(await row.getAttribute("aria-selected"), "true", "the saved view is the active result");
+      await p.keyboard.press("Enter");
+      await row.getByText("This saved view could not open.", { exact: true }).waitFor();
+      assertEqual(await row.isEnabled(), true, "the saved view remains available after rejection");
+      await p.keyboard.press("Enter");
+      await p.waitForSelector("#search-overlay[hidden]", { state: "attached" });
+      assertEqual(await p.locator("html").getAttribute("data-opened-workspace-view"), id, "the original view ID was sent");
+      assertEqual(p.__errors.length, 0, p.__errors.join("\n"));
+      await p.close();
+    });
+
     await run.check("Company memory opens a verified record with its citation and predecessor", async () => {
       const p = await openApp(browser, { documentSearch: "none" });
       await p.evaluate(() => {

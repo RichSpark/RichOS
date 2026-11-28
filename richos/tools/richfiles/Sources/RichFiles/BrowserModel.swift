@@ -438,8 +438,10 @@ final class BrowserModel: ObservableObject {
         guard let index = tabs.firstIndex(where: { $0.id == currentTabID }) else { return nil }
         let current = TabState(visit: captureVisit(), back: back, forward: forward)
         let states = tabs.compactMap { $0.id == currentTabID ? current : savedTabs[$0.id] }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         guard states.count == tabs.count,
-              let data = try? JSONEncoder().encode(Session(activeTab: index, tabs: states)),
+              let data = try? encoder.encode(Session(activeTab: index, tabs: states)),
               data.count <= Session.maximumBytes else { return nil }
         return data
     }

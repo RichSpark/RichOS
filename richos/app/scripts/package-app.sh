@@ -1630,6 +1630,18 @@ if ! package_richfiles; then
   exit 5
 fi
 
+package_richdesktop() (
+  richdesktop_stage="$(mktemp -d "${TMPDIR:?}/richdesktop-package.XXXXXX")" || exit 1
+  trap 'rm -rf -- "$richdesktop_stage"' EXIT
+  RICHOS_SUITE_VERSION="$target_version" RICHOS_SUITE_BUILD="$suite_build" \
+    bash "$here/package-richdesktop.sh" --embedded "$richdesktop_stage/payload" &&
+    ditto "$richdesktop_stage/payload/RichDesktop.app" "$app_bundle/Contents/Applications/RichDesktop.app"
+)
+if ! package_richdesktop; then
+  warn "The RichDesktop app could not be packaged."
+  exit 5
+fi
+
 # ---------------------------------------------------------------------------
 # The remap above is the fix. THIS is the proof.
 # ---------------------------------------------------------------------------
@@ -1781,6 +1793,9 @@ codesign --force "${richfiles_sign[@]}" "$glance_app" || exit 1
 codesign --force "${richfiles_sign[@]}" "$richfiles_app/Contents/Library/LoginItems/RichFiles Window Gestures.app" || exit 1
 codesign --force "${richfiles_sign[@]}" "$richfiles_app" || exit 1
 codesign --verify --deep --strict "$richfiles_app" || exit 1
+richdesktop_app="$app_bundle/Contents/Applications/RichDesktop.app"
+codesign --force "${richfiles_sign[@]}" "$richdesktop_app" || exit 1
+codesign --verify --strict "$richdesktop_app" || exit 1
 
 suite_check=()
 [ "${RICHOS_WITHOUT_RICHDOCTOR:-}" != 1 ] || suite_check=(--without-doctor)

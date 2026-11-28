@@ -1,5 +1,6 @@
 import AppKit
 import CoreServices
+import RichDesktopCore
 import RichFilesCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -47,6 +48,11 @@ struct SuiteBrowserWindow: Codable {
     let frame: CGRect
     let layout: BrowserWindowPlacement.Layout
     let minimized: Bool
+}
+
+struct DesktopBrowserSession: Codable {
+    let session: Data
+    let shelf: [FileReference]
 }
 
 @MainActor
@@ -104,6 +110,13 @@ public struct RichFilesScenes: Scene {
         }
         .defaultSize(width: 1120, height: 700)
 
+        WindowGroup("RichFiles", id: "richfiles-richdesktop", for: String.self) { $requestID in
+            WindowBrowserView(start: FileManager.default.homeDirectoryForCurrentUser, actions: actions,
+                              openRequests: delegate, placementFamily: .handoff, desktopRequestID: requestID)
+                .frame(minWidth: 720, minHeight: 420)
+                .defaultAppStorage(RichFilesInstallation.preferences)
+        }
+        .defaultSize(width: 1120, height: 700)
     }
 
     private static var requestedHandoff: String? {
@@ -132,6 +145,11 @@ public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, Observab
     private var handoffs: [UUID] = []
     private var openedHandoffs: Set<UUID> = []
     private var openedInitialBrowser = false
+    private var desktopRequests: [UUID: SuiteWindowRequest.Request] = [:]
+    private var desktopWindowsToOpen: [UUID] = []
+    private var desktopWindowOpener: OpenWindowAction?
+    var desktopSnapshots: [Int: (Bool) -> DesktopBrowserSession?] = [:]
+    var desktopOwned: [UUID: [Int: Data]] = [:]
     let windowPlacement = BrowserWindowPlacement(defaults: RichFilesInstallation.preferences)
     private var windowRecording: WindowRecording?
     private var suiteRestart: SuiteRestart?
@@ -148,6 +166,9 @@ public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, Observab
     weak var actions: BrowserActions?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveDesktopRequest(_:)),
+            name: SuiteWindowRequest.notice, object: Bundle.main.bundleURL.standardizedFileURL.path,
+            suspensionBehavior: .deliverImmediately)
         suiteRestart = SuiteRestart(operation: .richFilesSuiteRestart) { [weak self] in
             self?.snapshotForUpdate()
         }
@@ -163,9 +184,73 @@ public final class FolderOpenDelegate: NSObject, NSApplicationDelegate, Observab
         }
     }
 
+    @objc private func receiveDesktopRequest(_ notice: Notification) {
+        let ownBundle = Bundle.main.bundleURL.standardizedFileURL
+        let companion = ownBundle.deletingLastPathComponent().appendingPathComponent("RichDesktop.app")
+        guard let pid = notice.userInfo?["sender"] as? NSNumber,
+              let sender = NSRunningApplication(processIdentifier: pid.int32Value),
+              sender.bundleIdentifier == "app.richos.richdesktop", sender.bundleURL?.standardizedFileURL == companion,
+              let raw = notice.userInfo?["request"] as? String, let id = UUID(uuidString: raw),
+              let request = try? SuiteWindowRequest.take(id) else { return }
+        switch request.operation {
+        case .capture:
+            guard let number = request.windowNumber, let snapshot = desktopSnapshots[number]?(request.includeShelf),
+                  let blob = try? JSONEncoder().encode(snapshot) else {
+                try? SuiteWindowRequest.respond(.init(accepted: false), to: request)
+                return
+            }
+            try? SuiteWindowRequest.respond(.init(accepted: true, windowNumber: number, session: blob), to: request)
+        case .restore:
+            guard let member = request.member, let session = request.session else {
+                try? SuiteWindowRequest.respond(.init(accepted: false), to: request)
+                return
+            }
+            if let windows = desktopOwned[member],
+               let existing = windows.first(where: { number, bytes in
+                   guard bytes == session, let snapshot = desktopSnapshots[number]?(true),
+                         let stored = try? JSONDecoder().decode(DesktopBrowserSession.self, from: bytes) else { return false }
+                   return snapshot.session == stored.session && snapshot.shelf == stored.shelf
+               }) {
+                try? SuiteWindowRequest.respond(.init(accepted: true, windowNumber: existing.key), to: request)
+                return
+            }
+            desktopRequests[id] = request
+            if let opener = desktopWindowOpener { opener(id: "richfiles-richdesktop", value: id.uuidString) }
+            else { desktopWindowsToOpen.append(id) }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(0, request.until.timeIntervalSinceNow)))
+                self?.desktopRequests.removeValue(forKey: id)
+                self?.desktopWindowsToOpen.removeAll { $0 == id }
+            }
+        }
+    }
+
+    func rememberDesktopWindowOpener(_ opener: OpenWindowAction) {
+        desktopWindowOpener = opener
+        let pending = desktopWindowsToOpen
+        desktopWindowsToOpen.removeAll()
+        let now = Date()
+        for id in pending {
+            guard let request = desktopRequests[id], request.until > now else { continue }
+            opener(id: "richfiles-richdesktop", value: id.uuidString)
+        }
+    }
+
+    func takeDesktopRequest(_ id: UUID) -> SuiteWindowRequest.Request? {
+        desktopRequests.removeValue(forKey: id)
+    }
+
+    func removeDesktopSnapshot(_ number: Int) {
+        desktopSnapshots.removeValue(forKey: number)
+        for member in Array(desktopOwned.keys) {
+            desktopOwned[member]?.removeValue(forKey: number)
+            if desktopOwned[member]?.isEmpty == true { desktopOwned.removeValue(forKey: member) }
+        }
+    }
+
     private func snapshotForUpdate() -> Data? {
         guard actions?.canRestartAfterUpdate == true,
-              pending.isEmpty, handoffs.isEmpty, !imageViewerSettingsRequested else { return nil }
+              pending.isEmpty, handoffs.isEmpty, desktopRequests.isEmpty, !imageViewerSettingsRequested else { return nil }
         let windows = NSApp.windows.filter { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized || NSApp.isHidden) }
         guard windows.allSatisfy({ suiteWindows[$0.windowNumber] != nil }) else { return nil }
         let ordered = NSApp.orderedWindows.filter { suiteWindows[$0.windowNumber] != nil }

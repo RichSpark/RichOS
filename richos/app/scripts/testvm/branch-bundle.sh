@@ -2,7 +2,7 @@
 #
 # branch-bundle.sh — a walkable RichOS.app zip of THIS checkout, for run-walk.py --bundle.
 #
-#   testvm/branch-bundle.sh --out <zip> --engine-version V --engine-url URL --engine-sha256 SHA [--richfiles] [--companion]
+#   testvm/branch-bundle.sh --out <zip> --engine-version V --engine-url URL --engine-sha256 SHA [--richfiles] [--richdesktop] [--companion]
 #
 # WHY. A fix is proved on the real app in a guest before it is handed over, and a walk needs a
 # bundle. A release zip is not this branch, and a debug executable copied into a release
@@ -38,7 +38,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$HERE/../.." && pwd)"
-OUT=""; ENGINE_VERSION=""; ENGINE_URL=""; ENGINE_SHA256=""; RICHFILES=0; COMPANION=0; PROFILE=()
+OUT=""; ENGINE_VERSION=""; ENGINE_URL=""; ENGINE_SHA256=""; RICHFILES=0; RICHDESKTOP=0; COMPANION=0; PROFILE=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
@@ -46,6 +46,7 @@ while [ $# -gt 0 ]; do
     --engine-url) ENGINE_URL="$2"; shift 2 ;;
     --engine-sha256) ENGINE_SHA256="$2"; shift 2 ;;
     --richfiles) RICHFILES=1; shift ;;
+    --richdesktop) RICHDESKTOP=1; shift ;;
     --companion) COMPANION=1; shift ;;
     --release) PROFILE=(--release); shift ;;
     -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
@@ -64,9 +65,13 @@ JSON="$(mktemp "${TMPDIR:-/tmp}/branch-bundle.XXXXXX")"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/branch-bundle.XXXXXX")"
 trap 'rm -rf "$JSON" "$STAGE"' EXIT
 echo "branch-bundle.sh: building richos-tauri at $SHA with engine $ENGINE_VERSION pinned" >&2
+BUILD_RUNNER=()
+if [ "$RICHDESKTOP" -eq 1 ]; then
+  BUILD_RUNNER=(python3 "$APP_DIR/../engine/scripts/lib/native-work.py" --)
+fi
 ( cd "$APP_DIR/src-tauri" && RICHOS_SOURCE_SHA="$SHA" RICHOS_ENGINE_VERSION="$ENGINE_VERSION" \
     RICHOS_ENGINE_URL="$ENGINE_URL" RICHOS_ENGINE_SHA256="$ENGINE_SHA256" \
-    cargo build ${PROFILE[@]+"${PROFILE[@]}"} --quiet --bin richos-tauri --message-format=json-render-diagnostics ) > "$JSON"
+    ${BUILD_RUNNER[@]+"${BUILD_RUNNER[@]}"} cargo build ${PROFILE[@]+"${PROFILE[@]}"} --quiet --bin richos-tauri --message-format=json-render-diagnostics ) > "$JSON"
 EXE="$(sed -n 's/.*"executable":"\([^"]*richos-tauri\)".*/\1/p' "$JSON" | tail -1)"
 [ -x "$EXE" ] || { echo "branch-bundle.sh: cargo reported no richos-tauri executable" >&2; exit 1; }
 
@@ -82,6 +87,11 @@ if [ "$RICHFILES" -eq 1 ]; then
   mkdir -p "$STAGE/RichOS.app/Contents/Applications" "$STAGE/RichOS.app/Contents/Frameworks"
   ditto "$STAGE/richfiles/RichFiles.app" "$STAGE/RichOS.app/Contents/Applications/RichFiles.app"
   install -m 755 "$STAGE/richfiles/libRichFilesIntegration.dylib" "$STAGE/RichOS.app/Contents/Frameworks/libRichFilesIntegration.dylib"
+fi
+if [ "$RICHDESKTOP" -eq 1 ]; then
+  RICHOS_SUITE_VERSION="$VERSION" bash "$APP_DIR/scripts/package-richdesktop.sh" --embedded "$STAGE/richdesktop"
+  mkdir -p "$STAGE/RichOS.app/Contents/Applications"
+  ditto "$STAGE/richdesktop/RichDesktop.app" "$STAGE/RichOS.app/Contents/Applications/RichDesktop.app"
 fi
 if [ "$COMPANION" -eq 1 ]; then
   COMPANION_BIN="$(python3 "$APP_DIR/scripts/prepare-companion.py" --binary)"

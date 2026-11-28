@@ -1,0 +1,187 @@
+import CoreGraphics
+import Foundation
+
+public struct WindowSource: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case application, document, web, richOS, richFiles
+    }
+
+    public let kind: Kind
+    public let bundleIdentifier: String
+    public var url: URL?
+    public var bookmark: Data?
+    public var suiteState: Data?
+
+    public init(kind: Kind, bundleIdentifier: String, url: URL? = nil, bookmark: Data? = nil, suiteState: Data? = nil) {
+        self.kind = kind
+        self.bundleIdentifier = bundleIdentifier
+        self.url = url
+        self.bookmark = bookmark
+        self.suiteState = suiteState
+    }
+}
+
+public struct WorkspaceWindow: Codable, Identifiable, Equatable, Sendable {
+    public enum Visibility: String, Codable, Sendable {
+        case minimized, fullscreen, hidden, offSpace, closed
+
+        public var label: String {
+            switch self {
+            case .minimized: return "Minimized"
+            case .fullscreen: return "Full screen"
+            case .hidden: return "Hidden"
+            case .offSpace: return "Another Space"
+            case .closed: return "Closed"
+            }
+        }
+    }
+
+    public struct Attachment: Codable, Equatable, Sendable {
+        public let process: Int32
+        public let launched: Date
+        public let number: UInt32
+
+        public init(process: Int32, launched: Date, number: UInt32) {
+            self.process = process
+            self.launched = launched
+            self.number = number
+        }
+    }
+
+    public let id: UUID
+    public var label: String
+    public var source: WindowSource
+    public var nativeSize: CGSize
+    public var attachment: Attachment?
+    public var visibility: Visibility?
+
+    public init(id: UUID = UUID(), label: String, source: WindowSource, nativeSize: CGSize, attachment: Attachment? = nil,
+                visibility: Visibility? = nil) {
+        self.id = id
+        self.label = label
+        self.source = source
+        self.nativeSize = nativeSize
+        self.attachment = attachment
+        self.visibility = visibility
+    }
+}
+
+public indirect enum CanvasItem: Codable, Identifiable, Equatable, Sendable {
+    case window(id: UUID, frame: CGRect)
+    case group(id: UUID, name: String, frame: CGRect, items: [CanvasItem])
+
+    public var id: UUID {
+        switch self {
+        case .window(let id, _), .group(let id, _, _, _): return id
+        }
+    }
+
+    public var frame: CGRect {
+        switch self {
+        case .window(_, let frame), .group(_, _, let frame, _): return frame
+        }
+    }
+
+    public func withFrame(_ frame: CGRect) -> Self {
+        switch self {
+        case .window(let id, _): return .window(id: id, frame: frame)
+        case .group(let id, let name, _, let items): return .group(id: id, name: name, frame: frame, items: items)
+        }
+    }
+
+    public var windowIDs: [UUID] {
+        switch self {
+        case .window(let id, _): return [id]
+        case .group(_, _, _, let items): return items.flatMap(\.windowIDs)
+        }
+    }
+}
+
+public struct WindowPlacement: Codable, Equatable, Sendable {
+    public let windowID: UUID
+    public var frame: CGRect
+    public var source: WindowSource?
+
+    public init(windowID: UUID, frame: CGRect, source: WindowSource? = nil) {
+        self.windowID = windowID
+        self.frame = frame
+        self.source = source
+    }
+}
+
+public struct SavedView: Codable, Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var placements: [WindowPlacement]
+
+    public init(id: UUID = UUID(), name: String, placements: [WindowPlacement]) {
+        self.id = id
+        self.name = name
+        self.placements = placements
+    }
+}
+
+public struct Workspace: Codable, Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var windows: [WorkspaceWindow]
+    /// Front-to-back order. Group children use their own coordinates and stacking order.
+    public var items: [CanvasItem]
+    public var savedViews: [SavedView]
+    public var arranged: Bool?
+
+    public init(id: UUID = UUID(), name: String, windows: [WorkspaceWindow], items: [CanvasItem], savedViews: [SavedView] = [],
+                arranged: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.windows = windows
+        self.items = items
+        self.savedViews = savedViews
+        self.arranged = arranged
+    }
+
+    public func savedMatches(selection: Set<UUID>) -> [SavedView] {
+        savedViews.filter { Set($0.placements.map(\.windowID)) == selection }
+    }
+}
+
+public struct WorkspaceLibrary: Codable, Equatable, Sendable {
+    public static let currentVersion = 1
+    public var version = currentVersion
+    public var workspaces: [Workspace]
+
+    public init(workspaces: [Workspace] = []) { self.workspaces = workspaces }
+}
+
+/// One companion owns the file. A failed write leaves the previous library intact.
+public struct WorkspaceStore: Sendable {
+    public enum StoreError: Error, Equatable {
+        case unsupportedVersion(Int)
+    }
+
+    public let file: URL
+
+    public init(file: URL) { self.file = file }
+
+    public func load() throws -> WorkspaceLibrary {
+        let data: Data
+        do {
+            data = try Data(contentsOf: file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return WorkspaceLibrary()
+        }
+        let library = try JSONDecoder().decode(WorkspaceLibrary.self, from: data)
+        guard library.version == WorkspaceLibrary.currentVersion else { throw StoreError.unsupportedVersion(library.version) }
+        return library
+    }
+
+    public func save(_ library: WorkspaceLibrary) throws {
+        guard library.version == WorkspaceLibrary.currentVersion else { throw StoreError.unsupportedVersion(library.version) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(library)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try data.write(to: file, options: .atomic)
+    }
+}
