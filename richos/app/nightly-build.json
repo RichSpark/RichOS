@@ -1,0 +1,1141 @@
+{
+  "build": true,
+  "version": "1.3.10-nightly.20261128.125",
+  "tag": "v1.3.10-nightly.20261128.125",
+  "candidate_ref": "refs/candidates/125",
+  "source_commit": "9db5ee03b3ac0555cde4adfcb7bdbe9a0aebd620",
+  "created_at": "2026-11-28T22:09:38.361023+00:00",
+  "run_id": "20261128T212942Z-74a3d2e4",
+  "run_attempt": "1",
+  "channel": "nightly",
+  "platform": "darwin-aarch64",
+  "screen_suites_required": true,
+  "gate_dependencies_sha256": "3d131b85b5543cd8550e6435e532bd503f79ce9943fa96f4c02fa9f5b131f543",
+  "new_user_walk_required": true,
+  "launch_speed_required": true,
+  "install_path_required": true,
+  "no_host_screen": true,
+  "script_suites": {
+    "jobs": 3,
+    "seconds": 479,
+    "run_id": "20261128T212942Z-74a3d2e4",
+    "commit": "9db5ee03b3ac0555cde4adfcb7bdbe9a0aebd620",
+    "build": "desktop",
+    "not_in_this_build": [
+      {
+        "name": "mobile-blank.test.sh",
+        "belongs_to": "ios,android",
+        "reason": "the phone apps' no-blank-screen checks (richos/mobile/perf blank.py, blankstart.py, launchscreen.py) and both apps' launch screens they read; nothing it covers ships in the Mac app"
+      },
+      {
+        "name": "mobile-perf.test.sh",
+        "belongs_to": "ios,android",
+        "reason": "the phone apps' speed and battery measurement tool"
+      },
+      {
+        "name": "native-android-app.test.sh",
+        "belongs_to": "android",
+        "reason": "the native Android app: Robolectric app tests, its release check and its icon"
+      },
+      {
+        "name": "native-android-build-timing.test.sh",
+        "belongs_to": "android",
+        "reason": "the Android release build timing tool (richos/mobile/native-android/bin/build-timing.py), run against a stand-in randroid; covers only that file"
+      },
+      {
+        "name": "native-android-core.test.sh",
+        "belongs_to": "android",
+        "reason": "the native Android app's Kotlin core and its randroid command line"
+      },
+      {
+        "name": "native-android-pair-lab.test.sh",
+        "belongs_to": "android",
+        "reason": "the Android emulator pairing helpers"
+      },
+      {
+        "name": "native-android-ui.test.sh",
+        "belongs_to": "android",
+        "reason": "the native Android app's Compose screens, rendered by Robolectric"
+      },
+      {
+        "name": "native-ios-app.test.sh",
+        "belongs_to": "ios",
+        "reason": "the native iPhone app built and driven on an iPhone simulator (A1-A8); nothing it builds ships in the Mac app"
+      },
+      {
+        "name": "native-ios-core.test.sh",
+        "belongs_to": "ios",
+        "reason": "the native iPhone app's Swift core package and its rios command line"
+      },
+      {
+        "name": "native-ios-lab-phone.test.sh",
+        "belongs_to": "ios",
+        "reason": "the iPhone lab helper (lab-phone), a Swift package built against the native iPhone app core; nothing it builds ships in the Mac app"
+      },
+      {
+        "name": "native-ios-physical-tool.test.sh",
+        "belongs_to": "ios",
+        "reason": "the launcher for checks on a physical iPhone (rios device)"
+      },
+      {
+        "name": "native-ios-share.test.sh",
+        "belongs_to": "ios",
+        "reason": "the native iPhone app's Share and notification extensions, its release check and its TestFlight tool"
+      },
+      {
+        "name": "native-ios-ui.test.sh",
+        "belongs_to": "ios",
+        "reason": "the native iPhone app's XCUITest screens on the smallest and largest iPhone simulators"
+      },
+      {
+        "name": "native-release-policy.test.sh",
+        "belongs_to": "ios,android",
+        "reason": "the release security policy both phone apps' store builds must pass"
+      },
+      {
+        "name": "review-mock.test.sh",
+        "belongs_to": "ios,android",
+        "reason": "the hosted mock backend App Store and Google Play reviewers pair the phone apps' store builds with"
+      },
+      {
+        "name": "review-walk.test.sh",
+        "belongs_to": "ios",
+        "reason": "the native iPhone app review walk: its XCTest, Node harness and rios review-walk command; nothing it covers ships in the Mac app"
+      }
+    ],
+    "suites": [
+      {
+        "name": "arg-parsers.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "1281252a7ed2f07658a4afc6a60ab681ea66bb4aab7385b95649d2aeb9e29eee",
+        "reason": "inputs unchanged since run 20261128T003435Z-223e0e53 (sha256 1281252a7ed2f07658a4afc6a60ab681ea66bb4aab7385b95649d2aeb9e29eee)"
+      },
+      {
+        "name": "autocheck-sidecars.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "1da9982f7554e19b570ccae2a58b8403b1dc4203cc6eb927dc20efa5db53977a",
+        "reason": "inputs unchanged since run 20261128T003435Z-223e0e53 (sha256 1da9982f7554e19b570ccae2a58b8403b1dc4203cc6eb927dc20efa5db53977a)"
+      },
+      {
+        "name": "autocheck.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "de4c8eb2cdfbf2e0fe073324089c87f91c555851b70068bb99be0e1069c76999",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 de4c8eb2cdfbf2e0fe073324089c87f91c555851b70068bb99be0e1069c76999)"
+      },
+      {
+        "name": "battery-check.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "1013a743a2ea15a664dd41ec0751c88b435799d922ffb231583c00b1252f7dbe",
+        "reason": "inputs unchanged since run 20261124T005611Z-7d750177 (sha256 1013a743a2ea15a664dd41ec0751c88b435799d922ffb231583c00b1252f7dbe)"
+      },
+      {
+        "name": "browser-watchdog.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "1b9988b25593a596804905456ef8eaf38aa41b45dcfe439a830a64f958b142bc",
+        "reason": "inputs unchanged since run 20261128T003435Z-223e0e53 (sha256 1b9988b25593a596804905456ef8eaf38aa41b45dcfe439a830a64f958b142bc)"
+      },
+      {
+        "name": "build-runtimes.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "f2e5a9c1b0cfde8781e1bc25f953ed9eda120f1b729dbb23b81203643563b9e2",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 f2e5a9c1b0cfde8781e1bc25f953ed9eda120f1b729dbb23b81203643563b9e2)"
+      },
+      {
+        "name": "caption-wer.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "4c0227c700cd84204a043f642f9a0f2da71330dd3c281a260edbc355e5cbb4ae",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 4c0227c700cd84204a043f642f9a0f2da71330dd3c281a260edbc355e5cbb4ae)"
+      },
+      {
+        "name": "cargo-cache-env.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "e696ceb134b6f60e4fb52bfc28221fe922d46432eb7567a5f3e21d5a1810cf3c",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 e696ceb134b6f60e4fb52bfc28221fe922d46432eb7567a5f3e21d5a1810cf3c)"
+      },
+      {
+        "name": "cargo-identity.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "46a183b76053f1e882fbd37f3e5ccc8d55501d3ff737dc36dbdaf254fe7bbc69",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 46a183b76053f1e882fbd37f3e5ccc8d55501d3ff737dc36dbdaf254fe7bbc69)"
+      },
+      {
+        "name": "cargo-target.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "c4a40392995fc7fcb83a6170b1c3af16aeac7dbbf8ca649af04b0c9d75ddc0b5",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 c4a40392995fc7fcb83a6170b1c3af16aeac7dbbf8ca649af04b0c9d75ddc0b5)"
+      },
+      {
+        "name": "chat-cache.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "d55b5fb2a21b2af26fa8f0dd3beb3b65ef17fff54b96c5a2ccca8d2eec204858",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 d55b5fb2a21b2af26fa8f0dd3beb3b65ef17fff54b96c5a2ccca8d2eec204858)"
+      },
+      {
+        "name": "chat-sounds.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "de90fb146aaf7cadd4cdc07032ae11ebcbfbbbf5340fef20087ca0a45cd578d6",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 de90fb146aaf7cadd4cdc07032ae11ebcbfbbbf5340fef20087ca0a45cd578d6)"
+      },
+      {
+        "name": "claude-quota.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "10286f9308e81fd3b423d74c3f585e085ef04f7f080f99fa4a0668a7723babd1",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 10286f9308e81fd3b423d74c3f585e085ef04f7f080f99fa4a0668a7723babd1)"
+      },
+      {
+        "name": "cleaner-host.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "f763723f730418ae20070ad9c56cd1377a92623d8ab00dc31ffd8088cabc2de0",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 f763723f730418ae20070ad9c56cd1377a92623d8ab00dc31ffd8088cabc2de0)"
+      },
+      {
+        "name": "cleaner-resources.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "69137f526e647f825a3bdb798e124c74f3dc6e8f6d57dba289c9ab934b740ff8",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 69137f526e647f825a3bdb798e124c74f3dc6e8f6d57dba289c9ab934b740ff8)"
+      },
+      {
+        "name": "cleaner.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "333a0e0375ecab958cfcde775ec1a134e862ef96d8664a02c8fc36103e866cfa",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 333a0e0375ecab958cfcde775ec1a134e862ef96d8664a02c8fc36103e866cfa)"
+      },
+      {
+        "name": "companion-macos.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "e5874b7559e49551fe238d7e0e306a5d9efb65a480907294367e8dc8a7799fa6",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 e5874b7559e49551fe238d7e0e306a5d9efb65a480907294367e8dc8a7799fa6)"
+      },
+      {
+        "name": "connect-helper.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "bfefa0f11a8fb5cf5530bdc1b69aa9d695e7d5756bb003cd26708728388d7047",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 bfefa0f11a8fb5cf5530bdc1b69aa9d695e7d5756bb003cd26708728388d7047)"
+      },
+      {
+        "name": "context-menu-probe.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "b590d24247b7e8de400ab04a2c6fe46665a034aa95d0e27d2cbc5780a84195d3",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 b590d24247b7e8de400ab04a2c6fe46665a034aa95d0e27d2cbc5780a84195d3)"
+      },
+      {
+        "name": "dependency-license-inventory.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "7711e00258e6b09eed71b10eb06b715697c57534a8c5ac3e566dfa75b117c457",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 7711e00258e6b09eed71b10eb06b715697c57534a8c5ac3e566dfa75b117c457)"
+      },
+      {
+        "name": "dependency-pins.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "b3f5790a945dba4668e7bc13d79f879b19ae18a2e635329f34b19ef641bda06e",
+        "reason": "inputs unchanged since run 20261118T063846Z-7660775a (sha256 b3f5790a945dba4668e7bc13d79f879b19ae18a2e635329f34b19ef641bda06e)"
+      },
+      {
+        "name": "devtools.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "0b9bdcc8765846aa8b1a15e8409b1f8ff967f2d6b8bd895758a4fef6ed8aa4b9",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 0b9bdcc8765846aa8b1a15e8409b1f8ff967f2d6b8bd895758a4fef6ed8aa4b9)"
+      },
+      {
+        "name": "dictation-walk-helpers.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "275e4d20b0bc9a90f38d94ae816c8aadd33d66aeda12d180870dcc8c2800d30d",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 275e4d20b0bc9a90f38d94ae816c8aadd33d66aeda12d180870dcc8c2800d30d)"
+      },
+      {
+        "name": "episode-counter.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "aebebf0f1c715944fc921450240d1c80124af40fcf58a078d6e50ef703d48026",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 aebebf0f1c715944fc921450240d1c80124af40fcf58a078d6e50ef703d48026)"
+      },
+      {
+        "name": "example-setup.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "d5ee743fe0fdbee04de38e13a7492a9782aa6f9ed60300f01f5fe1e3ef84aed6",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 d5ee743fe0fdbee04de38e13a7492a9782aa6f9ed60300f01f5fe1e3ef84aed6)"
+      },
+      {
+        "name": "extension-alerts.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "8a9c290d9296a89d50c09dfca66758acf247a9c4892e0a585a89917613c7eed9",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 8a9c290d9296a89d50c09dfca66758acf247a9c4892e0a585a89917613c7eed9)"
+      },
+      {
+        "name": "extension-export.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "fc9dd6ab17004b18fdb50f79acb6411b7009d83b0bc8ce4bc21126aa837fab23",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 fc9dd6ab17004b18fdb50f79acb6411b7009d83b0bc8ce4bc21126aa837fab23)"
+      },
+      {
+        "name": "extension-gpt-exporter.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "da200b26daf0aaa8461232ecb8fed3938f5405186245707a360e1bff08189767",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 da200b26daf0aaa8461232ecb8fed3938f5405186245707a360e1bff08189767)"
+      },
+      {
+        "name": "extension-gpt-formatters.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "b7a886bd6d2818276223612a242d510f8085403948ebb9d8a13a797b3de9f2a8",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 b7a886bd6d2818276223612a242d510f8085403948ebb9d8a13a797b3de9f2a8)"
+      },
+      {
+        "name": "extension-health.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "7c9821a0b7aa19e66e68432ebfd61a32e98c2c69c6e0c5d9b937079ccf353af8",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 7c9821a0b7aa19e66e68432ebfd61a32e98c2c69c6e0c5d9b937079ccf353af8)"
+      },
+      {
+        "name": "extension-live-browser.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "441b12aafc8f9c092623dbc5ce77c23ae874a52b203ae1ee0257b5e15cfecc96",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 441b12aafc8f9c092623dbc5ce77c23ae874a52b203ae1ee0257b5e15cfecc96)"
+      },
+      {
+        "name": "extension-native-browser.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "4bdd21a93e91d744865eaf4d1427be4c98687d440fdab82289e0f45025fd4787",
+        "reason": "inputs unchanged since run 20261118T063846Z-7660775a (sha256 4bdd21a93e91d744865eaf4d1427be4c98687d440fdab82289e0f45025fd4787)"
+      },
+      {
+        "name": "extension-native-privacy.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "697a4d0430593858845110432cc37bb800edee5aa7b08b92c56026acc0bef5f5",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 697a4d0430593858845110432cc37bb800edee5aa7b08b92c56026acc0bef5f5)"
+      },
+      {
+        "name": "extension-recorder.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "9e44d60e7d2e0e7a007c7b4b2d4daaf7136d4b4a9c6ecc199401aac9da37e4f0",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 9e44d60e7d2e0e7a007c7b4b2d4daaf7136d4b4a9c6ecc199401aac9da37e4f0)"
+      },
+      {
+        "name": "extension-windows-host.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "5dfccc39beca3293a56d1a7c76f3b0002f65667a74d8dcd81a588bcfc4844df3",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 5dfccc39beca3293a56d1a7c76f3b0002f65667a74d8dcd81a588bcfc4844df3)"
+      },
+      {
+        "name": "first-party-license.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "ba93b49acf18149381cf0a414c176b8c111d7708b614348b5a87bd5c67b15059",
+        "reason": "inputs unchanged since run 20261121T205233Z-59144f15 (sha256 ba93b49acf18149381cf0a414c176b8c111d7708b614348b5a87bd5c67b15059)"
+      },
+      {
+        "name": "front-door-c4.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "a25eb4b2839ef0421813bb53b1a3a93f0f9dd2aa62c90be4dab2c5123c9dc527",
+        "reason": "inputs unchanged since run 20261126T212431Z-e3c47e41 (sha256 a25eb4b2839ef0421813bb53b1a3a93f0f9dd2aa62c90be4dab2c5123c9dc527)"
+      },
+      {
+        "name": "front-door.test.sh",
+        "state": "notrun",
+        "seconds": 0,
+        "where": "host",
+        "reason": "no screen this run may use; --no-host-screen is in effect and RICHOS_GUI_HOST is unset"
+      },
+      {
+        "name": "frontend-payload.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "0388303a999f7e1f28709f71a358d932c0c0d9d9292f4c6ba6b71755cfd4731f",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 0388303a999f7e1f28709f71a358d932c0c0d9d9292f4c6ba6b71755cfd4731f)"
+      },
+      {
+        "name": "github-home.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "51748f8e76614afed8c59f019298ec8ccdf938de59ef2147cf09ea3b19ed36be",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 51748f8e76614afed8c59f019298ec8ccdf938de59ef2147cf09ea3b19ed36be)"
+      },
+      {
+        "name": "glance-capture-shortcut.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "61a2813719c1542acd7190d821bd880d1460239f307abbc6cff050f5e76e598b",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 61a2813719c1542acd7190d821bd880d1460239f307abbc6cff050f5e76e598b)"
+      },
+      {
+        "name": "gui-boot-launch-lines.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "459a5ba6bf9d7a7b7457a6f3541f2e363648b20b3dee0145e9a88fccec311786",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 459a5ba6bf9d7a7b7457a6f3541f2e363648b20b3dee0145e9a88fccec311786)"
+      },
+      {
+        "name": "gui-boot.test.sh",
+        "state": "notrun",
+        "seconds": 0,
+        "where": "host",
+        "reason": "no screen this run may use; --no-host-screen is in effect and RICHOS_GUI_HOST is unset"
+      },
+      {
+        "name": "gui-launch-env.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "e4a96aa8d9c0aa14c5656e75f08bf9648a56062ff1607911ba543a3d66e30a12",
+        "reason": "inputs unchanged since run 20261124T005611Z-7d750177 (sha256 e4a96aa8d9c0aa14c5656e75f08bf9648a56062ff1607911ba543a3d66e30a12)"
+      },
+      {
+        "name": "gui-proof-in-vm.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "8301b2752a8002c7a1e6987fdbfed745962065efb3ece1133aaa85d7f9e615c6",
+        "reason": "inputs unchanged since run 20261128T003435Z-223e0e53 (sha256 8301b2752a8002c7a1e6987fdbfed745962065efb3ece1133aaa85d7f9e615c6)"
+      },
+      {
+        "name": "import-setup.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "081179bdd2498baa558712293cb977890ddb5b6c0c823f6dd9b95cc888ca2264",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 081179bdd2498baa558712293cb977890ddb5b6c0c823f6dd9b95cc888ca2264)"
+      },
+      {
+        "name": "launch-send-queue.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "f91b81a023adb8d9d351d72c1fbd3535ad378aa32a6f0bff3ed62ec63f0908f1",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 f91b81a023adb8d9d351d72c1fbd3535ad378aa32a6f0bff3ed62ec63f0908f1)"
+      },
+      {
+        "name": "lint-regressions.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "6d34060a3e22d1c7e26f34412d97329e7fdb5bad026bd7b051fb964e43c26873",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 6d34060a3e22d1c7e26f34412d97329e7fdb5bad026bd7b051fb964e43c26873)"
+      },
+      {
+        "name": "lint.test.sh",
+        "state": "passed",
+        "seconds": 177,
+        "where": "host",
+        "inputs_sha256": "534616a2e83ce77c99f73037287dcb413cd6af9022e978b33789fc8f169b5334"
+      },
+      {
+        "name": "mac-webview.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "06caca10583f1c732efee7113015e8a86b685f028aa0a7066bba1d1c1ab2339f",
+        "reason": "inputs unchanged since run 20261128T003435Z-223e0e53 (sha256 06caca10583f1c732efee7113015e8a86b685f028aa0a7066bba1d1c1ab2339f)"
+      },
+      {
+        "name": "make-engine-asset.test.sh",
+        "state": "passed",
+        "seconds": 379,
+        "where": "host",
+        "inputs_sha256": "2c8f847f3bb9fa124b0d6df0e4b2782ac17ef849af8796a9c5ce3cbb0e7f4932"
+      },
+      {
+        "name": "make-release.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "18179b071e4527377a08cd1c3615e69c837cff1559818cc7e37515d2b27070d8",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 18179b071e4527377a08cd1c3615e69c837cff1559818cc7e37515d2b27070d8)"
+      },
+      {
+        "name": "merge-check-scope.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "733848481a1b211191e98ad8eef8e02a5dec732cb5fba0848adf1f3761619e14",
+        "reason": "inputs unchanged since run 20261128T003435Z-223e0e53 (sha256 733848481a1b211191e98ad8eef8e02a5dec732cb5fba0848adf1f3761619e14)"
+      },
+      {
+        "name": "microphone-sentence.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "470ed8614e0c44f014d1595405a7f40811033d4f85178f0c66a54164ea9e9435",
+        "reason": "inputs unchanged since run 20261120T234829Z-6a8a4fe4 (sha256 470ed8614e0c44f014d1595405a7f40811033d4f85178f0c66a54164ea9e9435)"
+      },
+      {
+        "name": "mobile-device.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "c8522f4bfae7ec9398983d8bbbcb4f9eb32cf639ab5b751fd62b2d62a99fdb93",
+        "reason": "inputs unchanged since run 20261118T063846Z-7660775a (sha256 c8522f4bfae7ec9398983d8bbbcb4f9eb32cf639ab5b751fd62b2d62a99fdb93)"
+      },
+      {
+        "name": "mobile-headless.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "38b1c8fefa582fc3779bfa065a3206b96def197546f95f80100a7567fd53b100",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 38b1c8fefa582fc3779bfa065a3206b96def197546f95f80100a7567fd53b100)"
+      },
+      {
+        "name": "mobile-mac.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "daa99879d9181ed586683d754996280aedda3ba0b851e5cabbde7ef9eaa68938",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 daa99879d9181ed586683d754996280aedda3ba0b851e5cabbde7ef9eaa68938)"
+      },
+      {
+        "name": "mobile-ship-gate.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "48b3dd4fb9458d2ed07b772b9d4f5c05a388a4855d81355965b5a9d679111b93",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 48b3dd4fb9458d2ed07b772b9d4f5c05a388a4855d81355965b5a9d679111b93)"
+      },
+      {
+        "name": "my-richos-walk.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "79c4c8d87a6d9ef5b22c94d352540ec9a8320472bc72fe71381da414ea97307c",
+        "reason": "inputs unchanged since run 20261128T003435Z-223e0e53 (sha256 79c4c8d87a6d9ef5b22c94d352540ec9a8320472bc72fe71381da414ea97307c)"
+      },
+      {
+        "name": "native-conformance.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "0e0309b489ce527e0856c7273835f8b3af6358a3c75d4efec5e28ba9c8cb45b5",
+        "reason": "inputs unchanged since run 20261119T213223Z-893084c4 (sha256 0e0309b489ce527e0856c7273835f8b3af6358a3c75d4efec5e28ba9c8cb45b5)"
+      },
+      {
+        "name": "nightly-engine.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "b6d303ba18c2262603130c506813c725fdbf17bfedb6c2a676fc88efea89bbb3",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 b6d303ba18c2262603130c506813c725fdbf17bfedb6c2a676fc88efea89bbb3)"
+      },
+      {
+        "name": "nightly-launch.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "cf76c862d2f8aceab537795bfbbddd3ccc7860c677d40d3143e9f9f50736fb65",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 cf76c862d2f8aceab537795bfbbddd3ccc7860c677d40d3143e9f9f50736fb65)"
+      },
+      {
+        "name": "nightly-local.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "73fb53851d9b01470707868b6b5947f41c3427576ba4ad28e2fc3dd37ef0ee5a",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 73fb53851d9b01470707868b6b5947f41c3427576ba4ad28e2fc3dd37ef0ee5a)"
+      },
+      {
+        "name": "nightly.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "76d8ea490b4f693f96b6a21effb355c61573993986b8962f873082dec6a86025",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 76d8ea490b4f693f96b6a21effb355c61573993986b8962f873082dec6a86025)"
+      },
+      {
+        "name": "no-compile-time-paths.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "9602475f88ada502fbde4b51ffe14553418d7befd0303ecd0c421d17a458b31b",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 9602475f88ada502fbde4b51ffe14553418d7befd0303ecd0c421d17a458b31b)"
+      },
+      {
+        "name": "no-foreign-app-data.test.sh",
+        "state": "passed",
+        "seconds": 49,
+        "where": "host",
+        "inputs_sha256": "fdce68d2c1af6f181bb35eec675ff3f50435d37df19051a9089399faabfd0e26"
+      },
+      {
+        "name": "not-run-verdict.test.sh",
+        "state": "passed",
+        "seconds": 130,
+        "where": "host",
+        "inputs_sha256": "82d64013f234f31e2de722f28c25af650b7846060306750b746441a5af5f82ce"
+      },
+      {
+        "name": "openings-posters.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "982624de97863b2bdd49ed5d7358315c8a31ae4fb69d4518f609ec9b2f285513",
+        "reason": "inputs unchanged since run 20261117T013509Z-8c6660bc (sha256 982624de97863b2bdd49ed5d7358315c8a31ae4fb69d4518f609ec9b2f285513)"
+      },
+      {
+        "name": "output-files-probe.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "ce1fbd1a6bd22eb673df3c5f7d7adb5dba327a728b70991ceeb1f00468c6a50d",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 ce1fbd1a6bd22eb673df3c5f7d7adb5dba327a728b70991ceeb1f00468c6a50d)"
+      },
+      {
+        "name": "output-lock.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "6175847bc30488cd2e7425a9a0d30437925799e7fde565947d3a37e858869092",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 6175847bc30488cd2e7425a9a0d30437925799e7fde565947d3a37e858869092)"
+      },
+      {
+        "name": "output-walk.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "13d589a04e180bad4ca75717395f985176ef28df4457cca44adefe50cb38422b",
+        "reason": "inputs unchanged since run 20261117T194648Z-21e2cf65 (sha256 13d589a04e180bad4ca75717395f985176ef28df4457cca44adefe50cb38422b)"
+      },
+      {
+        "name": "oxford-comma.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "41f271c710f02d9f2700aafc7b2dd2dd74140de2bc14a2ee73641f6f647e6bfc",
+        "reason": "inputs unchanged since run 20261126T212431Z-e3c47e41 (sha256 41f271c710f02d9f2700aafc7b2dd2dd74140de2bc14a2ee73641f6f647e6bfc)"
+      },
+      {
+        "name": "package-app.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "8961f320c46a6798d83e4741abec2b8b4fce51751cb36ab54088a24b23e3bc2b",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 8961f320c46a6798d83e4741abec2b8b4fce51751cb36ab54088a24b23e3bc2b)"
+      },
+      {
+        "name": "phone-apps-independent.test.sh",
+        "state": "passed",
+        "seconds": 56,
+        "where": "host",
+        "inputs_sha256": "c314d56bcfe520959802b0a4fcdc328e872d01ddad1593c142859fb39ed87f74"
+      },
+      {
+        "name": "phone-speed-watch.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "9e1820ed416582dac21636d7850aefa41f5887841096268cdba03ecbfa18c656",
+        "reason": "inputs unchanged since run 20261118T063846Z-7660775a (sha256 9e1820ed416582dac21636d7850aefa41f5887841096268cdba03ecbfa18c656)"
+      },
+      {
+        "name": "portable-machine-paths.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "1f63c3f0c03615979a8820553d259255807b865051353872663b38097d902b21",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 1f63c3f0c03615979a8820553d259255807b865051353872663b38097d902b21)"
+      },
+      {
+        "name": "probe-engine-runtime.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "b8862552ce0fd60b5467d4e0187c76f9a8d7aa2b16992d76ba88cfa3e5a4a179",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 b8862552ce0fd60b5467d4e0187c76f9a8d7aa2b16992d76ba88cfa3e5a4a179)"
+      },
+      {
+        "name": "proof-evidence.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "b4de01b8e1ed1e51bc09291bea45250297d8cd36e37fcf847196e0d876208984",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 b4de01b8e1ed1e51bc09291bea45250297d8cd36e37fcf847196e0d876208984)"
+      },
+      {
+        "name": "proof-for.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "b32968f646ce8fe46f5997e7b833cb1d23f2a26b328df6709862eaa297fce2f7",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 b32968f646ce8fe46f5997e7b833cb1d23f2a26b328df6709862eaa297fce2f7)"
+      },
+      {
+        "name": "proof-qualification.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "def92b41801a58cfe45a0c2d549a83333bb30fdd79a96a547e8d966a885ac44d",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 def92b41801a58cfe45a0c2d549a83333bb30fdd79a96a547e8d966a885ac44d)"
+      },
+      {
+        "name": "proof-run.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "adb83ee8bd233d21a58c6ab49d3ecb40cd667ae8a7ce6cb84791b75794862667",
+        "reason": "inputs unchanged since run 20261128T003435Z-223e0e53 (sha256 adb83ee8bd233d21a58c6ab49d3ecb40cd667ae8a7ce6cb84791b75794862667)"
+      },
+      {
+        "name": "qa-regressions.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "1266fee8a2e7b5820e8f3ebb01ecb1f267f8c6bfb7e6bec9ac1bd48528774cac",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 1266fee8a2e7b5820e8f3ebb01ecb1f267f8c6bfb7e6bec9ac1bd48528774cac)"
+      },
+      {
+        "name": "qa.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "35506910fd489bafd1d016dc9f063cfea4fb1c4889f8dbf21f1a3a9ad872b804",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 35506910fd489bafd1d016dc9f063cfea4fb1c4889f8dbf21f1a3a9ad872b804)"
+      },
+      {
+        "name": "qdrant-edge-vendored.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "6b5810272ff0f432d6cdb011b486691ef3e7f3cb8082a0974b09a0126d2fdf05",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 6b5810272ff0f432d6cdb011b486691ef3e7f3cb8082a0974b09a0126d2fdf05)"
+      },
+      {
+        "name": "qualification-pins.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "868852cf27f472524de3a9a0cb7b0de0df18ed1ecdd424e98d6330252ad197ee",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 868852cf27f472524de3a9a0cb7b0de0df18ed1ecdd424e98d6330252ad197ee)"
+      },
+      {
+        "name": "questions.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "44e8306da70b9b21a069fa8ab9936739c2653f899a882e243467db877f9d249b",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 44e8306da70b9b21a069fa8ab9936739c2653f899a882e243467db877f9d249b)"
+      },
+      {
+        "name": "quiet-browser.test.sh",
+        "state": "passed",
+        "seconds": 56,
+        "where": "host",
+        "inputs_sha256": "151414d47293c54a338ad442be44f37baee70ad610d46e2393c3d971964aa508"
+      },
+      {
+        "name": "quota-account-in-use.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "fe226994b8ff27c34905a84550e4fd214269587ae9500c1e75c6f16aea5364ee",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 fe226994b8ff27c34905a84550e4fd214269587ae9500c1e75c6f16aea5364ee)"
+      },
+      {
+        "name": "rebuild-survival.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "84c4af85ac17aad03c0b6afc26353d7f3d2690b29100773f6ce9c5e3d7c47bdd",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 84c4af85ac17aad03c0b6afc26353d7f3d2690b29100773f6ce9c5e3d7c47bdd)"
+      },
+      {
+        "name": "replay.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "80fb2ba1769235b2373f1daafb9ece50fe69cfbf789e0f42ad5e9b1b4943fa6c",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 80fb2ba1769235b2373f1daafb9ece50fe69cfbf789e0f42ad5e9b1b4943fa6c)"
+      },
+      {
+        "name": "review-walk-gate.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "1d0ed5425182dfc5690cc56a7cec1cdbb3211eeff59bd8a7f0296da64d354aa1",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 1d0ed5425182dfc5690cc56a7cec1cdbb3211eeff59bd8a7f0296da64d354aa1)"
+      },
+      {
+        "name": "richdesktop-suite.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "c61c212feeb6a6ea5390ffdace10a50063297246a2b30d5973edcaeebd7ccce5",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 c61c212feeb6a6ea5390ffdace10a50063297246a2b30d5973edcaeebd7ccce5)"
+      },
+      {
+        "name": "richdesktop.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "6036b459056b447c96fd7eae0cd8bbc5084a7cc5b4aece198408e925cfec5b02",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 6036b459056b447c96fd7eae0cd8bbc5084a7cc5b4aece198408e925cfec5b02)"
+      },
+      {
+        "name": "richdoctor.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "4708cc208a44f73e1015a33347a2ea791fcbacc33bbd2f269683adc82810cc4e",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 4708cc208a44f73e1015a33347a2ea791fcbacc33bbd2f269683adc82810cc4e)"
+      },
+      {
+        "name": "richfiles.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "83953d03df82afe44e2ddabe6c8e1a93af8cc869ae2f99faec43443f5f77a63f",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 83953d03df82afe44e2ddabe6c8e1a93af8cc869ae2f99faec43443f5f77a63f)"
+      },
+      {
+        "name": "richpass-owner.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "be617b3c225fed392918b95a2eab2a77c4a08ff04924f06e71ab1109002c8238",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 be617b3c225fed392918b95a2eab2a77c4a08ff04924f06e71ab1109002c8238)"
+      },
+      {
+        "name": "richpass-standalone.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "46f92a2cd6a13e6abbbe41a568d6f9d70876d7ac177c0ea1d6cf331bd740bfdd",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 46f92a2cd6a13e6abbbe41a568d6f9d70876d7ac177c0ea1d6cf331bd740bfdd)"
+      },
+      {
+        "name": "run-tests.test.sh",
+        "state": "passed",
+        "seconds": 244,
+        "where": "host",
+        "inputs_sha256": "57da7121c7798858904d91b0a7302aa94ca610cadcafec74f6a7aafb4e9f00be"
+      },
+      {
+        "name": "runtime-supply.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "bc18864a0252966805a776607c16fcf257ca46d079113249440cffda615d4858",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 bc18864a0252966805a776607c16fcf257ca46d079113249440cffda615d4858)"
+      },
+      {
+        "name": "search-harness.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "e32782e4c2dbe789b765fdfc26c79f0cb7baff9f41ee0dcff5929a35a1e07dcc",
+        "reason": "inputs unchanged since run 20261126T212431Z-e3c47e41 (sha256 e32782e4c2dbe789b765fdfc26c79f0cb7baff9f41ee0dcff5929a35a1e07dcc)"
+      },
+      {
+        "name": "search-resources.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "39bd3ab240b5382182eb6b3cc619155d8979ce48182d27380e69260d38155422",
+        "reason": "inputs unchanged since run 20261119T220912Z-d6490d5b (sha256 39bd3ab240b5382182eb6b3cc619155d8979ce48182d27380e69260d38155422)"
+      },
+      {
+        "name": "shared-build-cache.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "a84356457ec8b9d76a3697af32a3dc25fd8853dae42baa8ff0a74b7f91ee4bd9",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 a84356457ec8b9d76a3697af32a3dc25fd8853dae42baa8ff0a74b7f91ee4bd9)"
+      },
+      {
+        "name": "signing-setup.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "c10746b32c2a812366a90b3fd70c7ecfa7b1aca91dc11b17434560c2f92904be",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 c10746b32c2a812366a90b3fd70c7ecfa7b1aca91dc11b17434560c2f92904be)"
+      },
+      {
+        "name": "splash-assets.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "04261fa9f8d783da50b45a852ac19dbc0cfa69632eab8b5ce567b11903c46510",
+        "reason": "inputs unchanged since run 20261122T064106Z-5064748f (sha256 04261fa9f8d783da50b45a852ac19dbc0cfa69632eab8b5ce567b11903c46510)"
+      },
+      {
+        "name": "splash-trials-tools.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "4a7dafc6885ef692cb09dd6c29c1948f70cea444f2e62110db231b9cccd01a09",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 4a7dafc6885ef692cb09dd6c29c1948f70cea444f2e62110db231b9cccd01a09)"
+      },
+      {
+        "name": "steps-walk-data.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "a45d33ece46ceacb17328aaa96b4634b4a514de3bfa1f226fc08465995de5ef5",
+        "reason": "inputs unchanged since run 20261128T003435Z-223e0e53 (sha256 a45d33ece46ceacb17328aaa96b4634b4a514de3bfa1f226fc08465995de5ef5)"
+      },
+      {
+        "name": "swearmeter.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "06167f310d917c3203e2c063226d023aa84a266fc78bdfbbcc8679116df64aca",
+        "reason": "inputs unchanged since run 20261126T212431Z-e3c47e41 (sha256 06167f310d917c3203e2c063226d023aa84a266fc78bdfbbcc8679116df64aca)"
+      },
+      {
+        "name": "system-resources.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "1ac4119d19823fe68a4a4d7ddcf213628440826edb6aca6e9013c85030eaf5fd",
+        "reason": "inputs unchanged since run 20261126T212431Z-e3c47e41 (sha256 1ac4119d19823fe68a4a4d7ddcf213628440826edb6aca6e9013c85030eaf5fd)"
+      },
+      {
+        "name": "terminal-quota.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "69b3a98da524d17dc774ece509efae4d6f12d3986e92713bf06f05ad7d968774",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 69b3a98da524d17dc774ece509efae4d6f12d3986e92713bf06f05ad7d968774)"
+      },
+      {
+        "name": "test-results.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "bc21cc3aa14376e075a7cf517bede032049428345102a1a68b781e32d00ea8c7",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 bc21cc3aa14376e075a7cf517bede032049428345102a1a68b781e32d00ea8c7)"
+      },
+      {
+        "name": "transcription-pipeline.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "587d338970bdc44ba2db22c014d5934f9175be15d7a60237a1c1339b22254a42",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 587d338970bdc44ba2db22c014d5934f9175be15d7a60237a1c1339b22254a42)"
+      },
+      {
+        "name": "turn-boundary-mutations.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "4aa652eb669180b6910863cda26d8e40d7181ee2ffa2b9d44b85d4ec05e7bb08",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 4aa652eb669180b6910863cda26d8e40d7181ee2ffa2b9d44b85d4ec05e7bb08)"
+      },
+      {
+        "name": "ui-ledger.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "c6def431fc3ae17f9e15f49af3cfdc83493b3958d65aca66ab4ccb8e6c1b74dc",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 c6def431fc3ae17f9e15f49af3cfdc83493b3958d65aca66ab4ccb8e6c1b74dc)"
+      },
+      {
+        "name": "ui-suite-defects.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "5cf26ebea3a0764567ce60b80943d95ee969971d99ce5bd4e3ce62a29be2f554",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 5cf26ebea3a0764567ce60b80943d95ee969971d99ce5bd4e3ce62a29be2f554)"
+      },
+      {
+        "name": "updater-setup-a3.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "6a078ddcab8cdc5acfab4ba140eb2d48b2ef584ac4a7900dbe8470bd276742c2",
+        "reason": "inputs unchanged since run 20261119T220912Z-d6490d5b (sha256 6a078ddcab8cdc5acfab4ba140eb2d48b2ef584ac4a7900dbe8470bd276742c2)"
+      },
+      {
+        "name": "updater-setup.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "63d7b1da44a4b2f2981b1fd61df1b37c7a386c2bf201a653bfd9a7cc2a03d3db",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 63d7b1da44a4b2f2981b1fd61df1b37c7a386c2bf201a653bfd9a7cc2a03d3db)"
+      },
+      {
+        "name": "verify-runtime.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "4875fa3b7afffacd0ea0b7ba0bc08ebab1b7aa115e905b478fd2be3b71089207",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 4875fa3b7afffacd0ea0b7ba0bc08ebab1b7aa115e905b478fd2be3b71089207)"
+      },
+      {
+        "name": "voice-component.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "02d1e66b34e6a62e71227143d7292251f2ceed85f4c8eb70462a38d620ad2a28",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 02d1e66b34e6a62e71227143d7292251f2ceed85f4c8eb70462a38d620ad2a28)"
+      },
+      {
+        "name": "work-walk.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "1957701114bb69d7fa54720f9b9fcfd8a95ed0549db4d5db47233a9d94939965",
+        "reason": "inputs unchanged since run 20261128T195240Z-1485fdd4 (sha256 1957701114bb69d7fa54720f9b9fcfd8a95ed0549db4d5db47233a9d94939965)"
+      },
+      {
+        "name": "workspace-calendar.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "c52bf2ad3244b038f74982e3917f4da1ffa5240b0ffee6dd18e065e169b9cd78",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 c52bf2ad3244b038f74982e3917f4da1ffa5240b0ffee6dd18e065e169b9cd78)"
+      },
+      {
+        "name": "workspace-scope.test.sh",
+        "state": "skipped",
+        "seconds": 0,
+        "where": "host",
+        "inputs_sha256": "c100f252cec3e0a51bc8d3a4f9db039923f262c898d279f76c77d52e1196587b",
+        "reason": "inputs unchanged since run 20261117T055354Z-892d1779 (sha256 c100f252cec3e0a51bc8d3a4f9db039923f262c898d279f76c77d52e1196587b)"
+      }
+    ]
+  },
+  "gate_evidence": {
+    "gates/updater-tests": {
+      "status": "passed",
+      "record": "/Users/alex/.richos-nightly/gate-evidence/20261128T212942Z-74a3d2e4/gates-updater-tests.json",
+      "record_sha256": "ec683ab2905ac8bf6de620a2c49325d023bffe0545c9242eba5a83da9ba54d70",
+      "run_id": "20261128T212942Z-74a3d2e4",
+      "identity": {
+        "source_commit": "9db5ee03b3ac0555cde4adfcb7bdbe9a0aebd620",
+        "inputs_sha256": "3d51c0972567a8bf0e550f21159ce01c11f28d0c97429e7ee2465803b3a874e3"
+      }
+    },
+    "gates/privacy-sweep": {
+      "status": "passed",
+      "record": "/Users/alex/.richos-nightly/gate-evidence/20261128T212942Z-74a3d2e4/gates-privacy-sweep.json",
+      "record_sha256": "f0f7a1894d09718a032e4856a74958e418b4d9c829ac0da8a130834693307cb9",
+      "run_id": "20261128T212942Z-74a3d2e4",
+      "identity": {
+        "source_commit": "9db5ee03b3ac0555cde4adfcb7bdbe9a0aebd620",
+        "inputs_sha256": "3d51c0972567a8bf0e550f21159ce01c11f28d0c97429e7ee2465803b3a874e3"
+      }
+    },
+    "gates/core-tests": {
+      "status": "passed",
+      "record": "/Users/alex/.richos-nightly/gate-evidence/20261128T212942Z-74a3d2e4/gates-core-tests.json",
+      "record_sha256": "487a137d8e5f9a815b80b5a4779a009fa09acafe70da13058e8fd02114afcccd",
+      "run_id": "20261128T212942Z-74a3d2e4",
+      "identity": {
+        "source_commit": "9db5ee03b3ac0555cde4adfcb7bdbe9a0aebd620",
+        "inputs_sha256": "3d51c0972567a8bf0e550f21159ce01c11f28d0c97429e7ee2465803b3a874e3"
+      }
+    },
+    "gates/script-suites": {
+      "status": "passed",
+      "record": "/Users/alex/.richos-nightly/gate-evidence/20261128T212942Z-74a3d2e4/gates-script-suites.json",
+      "record_sha256": "f8e58a882513b5c796617442dc64268f79b7ed1c39a07178018046dc9aede05a",
+      "run_id": "20261128T212942Z-74a3d2e4",
+      "identity": {
+        "source_commit": "9db5ee03b3ac0555cde4adfcb7bdbe9a0aebd620",
+        "inputs_sha256": "3d51c0972567a8bf0e550f21159ce01c11f28d0c97429e7ee2465803b3a874e3"
+      }
+    },
+    "gates/lint-tauri": {
+      "status": "passed",
+      "record": "/Users/alex/.richos-nightly/gate-evidence/20261128T212942Z-74a3d2e4/gates-lint-tauri.json",
+      "record_sha256": "4e0fc75e792f62bc2a6f437ef1103126c984ddd04f1e308374f8846bed35a10b",
+      "run_id": "20261128T212942Z-74a3d2e4",
+      "identity": {
+        "source_commit": "9db5ee03b3ac0555cde4adfcb7bdbe9a0aebd620",
+        "inputs_sha256": "3d51c0972567a8bf0e550f21159ce01c11f28d0c97429e7ee2465803b3a874e3"
+      }
+    },
+    "gates/workspace-mutants": {
+      "status": "passed",
+      "record": "/Users/alex/.richos-nightly/gate-evidence/20261128T212942Z-74a3d2e4/gates-workspace-mutants.json",
+      "record_sha256": "db75cf50fd6a5bb67de8d73d270d87d866317f59d3d02ee46854d7902b339670",
+      "run_id": "20261128T212942Z-74a3d2e4",
+      "identity": {
+        "source_commit": "9db5ee03b3ac0555cde4adfcb7bdbe9a0aebd620",
+        "inputs_sha256": "3d51c0972567a8bf0e550f21159ce01c11f28d0c97429e7ee2465803b3a874e3"
+      }
+    },
+    "gates/ui-suite": {
+      "status": "passed",
+      "record": "/Users/alex/.richos-nightly/gate-evidence/20261128T212942Z-74a3d2e4/gates-ui-suite.json",
+      "record_sha256": "73dc8f342d52602e9832423f58a4198cd91a29e1c15257166fea92e9dda3ea21",
+      "run_id": "20261128T212942Z-74a3d2e4",
+      "identity": {
+        "source_commit": "9db5ee03b3ac0555cde4adfcb7bdbe9a0aebd620",
+        "inputs_sha256": "3d51c0972567a8bf0e550f21159ce01c11f28d0c97429e7ee2465803b3a874e3"
+      }
+    }
+  },
+  "checks_skipped": []
+}
