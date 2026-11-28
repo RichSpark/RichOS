@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::collections::HashMap;
 use std::sync::{mpsc, Mutex};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 pub const MENU_OPEN: &str = "open-richdesktop";
 
@@ -105,15 +105,101 @@ pub fn available() -> bool {
 }
 
 pub fn open() -> Result<(), String> {
+    open_destination("richdesktop-workspace://overview")
+}
+
+fn open_destination(destination: &str) -> Result<(), String> {
     let desktop = bundle().ok_or("This build does not contain RichDesktop.")?;
     std::process::Command::new("/usr/bin/open")
         .arg("-a")
         .arg(desktop)
+        .arg(destination)
         .status()
         .ok()
         .filter(std::process::ExitStatus::success)
         .map(|_| ())
         .ok_or_else(|| "RichDesktop could not open.".to_string())
+}
+
+#[richos_command::command]
+pub fn richdesktop_available(window: WebviewWindow) -> bool {
+    window.label() == "main" && available()
+}
+
+#[richos_command::command]
+pub async fn richdesktop_open(window: WebviewWindow, settings: bool) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("RichDesktop is unavailable in this window.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if settings { open_destination("richdesktop-workspace://settings") } else { open() }
+    }).await.map_err(|_| "RichDesktop could not open.".to_string())?
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WheelSensitivity {
+    Less,
+    Standard,
+    More,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "option", content = "value", rename_all = "camelCase")]
+pub enum PreferenceChange {
+    WindowPreviews(bool),
+    WheelSensitivity(WheelSensitivity),
+    ReverseWheel(bool),
+    ShowButtonNames(bool),
+    SeeThroughPanels(bool),
+}
+
+impl PreferenceChange {
+    fn arguments(&self) -> [&'static str; 2] {
+        let toggle = |enabled| if enabled { "true" } else { "false" };
+        match self {
+            Self::WindowPreviews(enabled) => ["WindowPreviews", toggle(*enabled)],
+            Self::WheelSensitivity(level) => ["WheelSensitivity", match level {
+                WheelSensitivity::Less => "less",
+                WheelSensitivity::Standard => "standard",
+                WheelSensitivity::More => "more",
+            }],
+            Self::ReverseWheel(enabled) => ["InvertWheel", toggle(*enabled)],
+            Self::ShowButtonNames(enabled) => ["ShowPanelLabels", toggle(*enabled)],
+            Self::SeeThroughPanels(enabled) => ["SeeThroughPanels", toggle(*enabled)],
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    window_previews: bool,
+    wheel_sensitivity: WheelSensitivity,
+    reverse_wheel: bool,
+    show_button_names: bool,
+    see_through_panels: bool,
+}
+
+#[richos_command::command]
+pub async fn richdesktop_settings(
+    window: WebviewWindow,
+    change: Option<PreferenceChange>,
+) -> Result<Preferences, String> {
+    if window.label() != "main" {
+        return Err("RichDesktop settings are unavailable in this window.".into());
+    }
+    let error = if change.is_some() { "RichDesktop settings could not be saved." }
+        else { "RichDesktop settings could not be read." };
+    tauri::async_runtime::spawn_blocking(move || {
+        let desktop = bundle().ok_or("This build does not contain RichDesktop.")?;
+        let mut command = std::process::Command::new(desktop.join("Contents/MacOS/RichDesktop"));
+        command.arg("--settings");
+        if let Some(change) = change { command.args(change.arguments()); }
+        let output = command.output().map_err(|_| error)?;
+        if !output.status.success() { return Err(error); }
+        serde_json::from_slice(&output.stdout).map_err(|_| error)
+    }).await.map_err(|_| error.to_string())?.map_err(str::to_string)
 }
 
 #[derive(serde::Deserialize)]

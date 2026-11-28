@@ -1,0 +1,102 @@
+import CoreFoundation
+import Foundation
+
+enum DesktopPreferences {
+    static let changed = Notification.Name("app.richos.richdesktop.settings-changed")
+    private static let pendingPreviewPermission = "WindowPreviewsPermissionPending" as CFString
+
+    enum Key: String {
+        case windowPreviews = "WindowPreviews"
+        case wheelSensitivity = "WheelSensitivity"
+        case reverseWheel = "InvertWheel"
+        case showButtonNames = "ShowPanelLabels"
+        case seeThroughPanels = "SeeThroughPanels"
+    }
+
+    enum Sensitivity: String, Encodable, CaseIterable {
+        case less, standard, more
+
+        var threshold: Double {
+            switch self {
+            case .less: return 1.45
+            case .standard: return 1
+            case .more: return 0.72
+            }
+        }
+
+        init(threshold: Double) {
+            self = threshold > 1.1 ? .less : threshold < 0.9 ? .more : .standard
+        }
+    }
+
+    struct Snapshot: Encodable {
+        let windowPreviews = enabled(.windowPreviews)
+        let wheelSensitivity = Sensitivity(threshold: threshold)
+        let reverseWheel = enabled(.reverseWheel)
+        let showButtonNames = enabled(.showButtonNames)
+        let seeThroughPanels = enabled(.seeThroughPanels)
+    }
+
+    private static func value(_ key: Key) -> NSNumber? {
+        CFPreferencesCopyAppValue(key.rawValue as CFString, kCFPreferencesCurrentApplication) as? NSNumber
+    }
+
+    static func enabled(_ key: Key) -> Bool {
+        value(key)?.boolValue ?? (key == .showButtonNames)
+    }
+
+    static var threshold: Double { value(.wheelSensitivity)?.doubleValue ?? 1 }
+
+    @discardableResult
+    static func synchronize() -> Bool {
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+    }
+
+    static func set(_ key: Key, _ value: NSNumber) {
+        CFPreferencesSetAppValue(key.rawValue as CFString, value, kCFPreferencesCurrentApplication)
+    }
+
+    static func takePreviewPermissionRequest() -> Bool {
+        let pending = CFPreferencesCopyAppValue(pendingPreviewPermission, kCFPreferencesCurrentApplication) as? Bool == true
+        guard pending else { return false }
+        CFPreferencesSetAppValue(pendingPreviewPermission, nil, kCFPreferencesCurrentApplication)
+        synchronize()
+        return enabled(.windowPreviews)
+    }
+
+    /// The suite calls the bundled binary without starting a second menu bar app.
+    static func answer(_ arguments: ArraySlice<String>, bundle: URL) -> Bool {
+        let span = DesktopTiming.Span()
+        let operation: DesktopTiming.Operation = arguments.isEmpty ? .settingsRead : .settingsWrite
+        var outcome = DesktopTiming.Outcome.issues
+        defer { DesktopTiming.record(operation, span: span, outcome: outcome, flush: true) }
+        guard synchronize() else { return false }
+        if !arguments.isEmpty {
+            let fields = Array(arguments)
+            guard fields.count == 2, let key = Key(rawValue: fields[0]) else { return false }
+            let value: NSNumber
+            if key == .wheelSensitivity {
+                guard let level = Sensitivity(rawValue: fields[1]) else { return false }
+                value = NSNumber(value: level.threshold)
+            } else {
+                guard let enabled = Bool(fields[1]) else { return false }
+                value = NSNumber(value: enabled)
+            }
+            if key == .windowPreviews {
+                if value.boolValue && !enabled(key) {
+                    CFPreferencesSetAppValue(pendingPreviewPermission, kCFBooleanTrue, kCFPreferencesCurrentApplication)
+                } else if !value.boolValue {
+                    CFPreferencesSetAppValue(pendingPreviewPermission, nil, kCFPreferencesCurrentApplication)
+                }
+            }
+            set(key, value)
+            guard synchronize() else { return false }
+            DistributedNotificationCenter.default().postNotificationName(changed, object: bundle.path,
+                userInfo: nil, deliverImmediately: true)
+        }
+        guard let encoded = try? JSONEncoder().encode(Snapshot()) else { return false }
+        FileHandle.standardOutput.write(encoded)
+        outcome = .complete
+        return true
+    }
+}

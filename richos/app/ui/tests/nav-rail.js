@@ -429,6 +429,36 @@ async function main() {
       return seen.join(" → ");
     });
 
+    await run.check(`RichDesktop ${theme}  appears between RichFinder and RichFiles with a hover and keyboard label`, async () => {
+      const desktop = await newContext(browser, theme, { preset: { richDesktop: true, richFiles: true } });
+      try {
+        const app = await openApp(desktop);
+        const item = app.locator("#nr-richdesktop");
+        await item.waitFor();
+        assertEqual(await item.evaluate(node => [node.previousElementSibling.id, node.nextElementSibling.id]),
+          ["nr-finder", "nr-richfiles"], "RichDesktop's rail neighbors");
+        const svg = await item.locator("svg").boundingBox();
+        assertEqual([svg.width, svg.height], [20, 20], "the pointer is in the standard rail glyph box");
+        await item.hover();
+        assertEqual(await app.locator("#nr-tip").innerText(), "RichDesktop");
+        assertEqual(await item.getAttribute("aria-describedby"), "nr-tip");
+        await app.mouse.move(600, 300);
+        await app.locator("#nr-finder").focus();
+        await app.keyboard.press("ArrowDown");
+        assertEqual(await app.evaluate(() => document.activeElement.id), "nr-richdesktop");
+        assertEqual(await app.locator("#nr-tip").innerText(), "RichDesktop");
+        await app.keyboard.press("Enter");
+        await app.locator("#richdesktop-page").waitFor();
+        assertEqual(await item.getAttribute("aria-current"), "page");
+        await flushFrames(app);
+        assert((await railFacts(app)).barBesideSelected, "the bar follows the page selection");
+        await app.locator("#nr-chats").click();
+        assert(await app.locator("#richdesktop-page").isHidden(), "Chats returns to the conversation");
+      } finally {
+        await desktop.close();
+      }
+    });
+
     await run.check(`RichFiles ${theme}  opens its information page and remembers opening its own window`, async () => {
       const files = await newContext(browser, theme, { preset: { richFiles: true } });
       try {

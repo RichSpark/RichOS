@@ -648,6 +648,13 @@
   // thread_id -> the `rich_file` timeline items `rich_files::item` writes (round 36 screen 3).
   // Empty unless a suite asks for the `{ richFiles: "round-36" }` preset.
   const richFilesByThread = {};
+  const richDesktopPreferences = {
+    windowPreviews: false,
+    wheelSensitivity: "standard",
+    reverseWheel: false,
+    showButtonNames: true,
+    seeThroughPanels: false,
+  };
   // What `rich_file_open` / `rich_file_reveal` were asked to do, for a suite to read.
   const richFileActions = [];
 
@@ -4559,6 +4566,13 @@
         }
         case "output_git_available":
           return window.__RICHOS_MOCK_PRESET__?.gitView === true;
+        case "richdesktop_available":
+          return window.__RICHOS_MOCK_PRESET__?.richDesktop === true;
+        case "richdesktop_settings":
+          if (args.change) richDesktopPreferences[args.change.option] = args.change.value;
+          return { ...richDesktopPreferences };
+        case "richdesktop_open":
+          return null;
         case "richfiles_available":
           return window.__RICHOS_MOCK_PRESET__?.richFiles === true;
         case "richfiles_settings":

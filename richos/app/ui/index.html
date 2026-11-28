@@ -174,6 +174,7 @@
 		c4.7-1.7,7.4-5.1,8.2-10.1c0.6-3.8-0.5-7.3-3.1-10.2c-4.8-5.1-10.5-8.8-17-11.4c-7-2.8-14.3-4-21.8-3.4c-9.7,0.7-18.6,3.9-26.4,9.8
 		C447.9,100.1,446.5,101.2,445.3,102.5z"/></g></g></svg>
           </button>
+          <button type="button" class="nr-item" id="nr-richdesktop" data-item="richdesktop" data-tip="RichDesktop" aria-label="RichDesktop" hidden><svg viewBox="0 0 20 20" class="nr-glyph" aria-hidden="true" focusable="false"><g transform="translate(10 10) scale(0.051515) translate(-165 -164.5)"><path fill="currentColor" d="M308.8,89.9c14.1,4.8,21.3,14.7,21.2,29c-0.1,13.4-7.6,23.7-21.5,27.8c-31.9,9.4-63.9,18.3-95.8,27.4 c-8.8,2.5-17.5,5.2-26.4,7.5c-3.4,0.9-4.3,3-5.1,5.9c-8,29.5-16.1,59-24.1,88.5c-2.7,9.8-5.3,19.6-8,29.3 c-3.7,13.2-15,21.7-28.8,21.6c-14.1-0.1-24.2-8.1-29.5-23.8c-13-38.2-25.8-76.5-38.8-114.7c-16.2-48-32.4-96-48.9-143.9 C-0.4,34.1-2,24,4.1,14.2C11.8,2,25.4-2.9,39.8,1.7"/></g></svg></button>
           <button type="button" class="nr-item" id="nr-richfiles" data-item="richfiles" data-tip="RichFiles" aria-label="RichFiles" hidden>
             <svg viewBox="0 0 20 20" class="nr-glyph" aria-hidden="true" focusable="false"><path d="M2.6 5.5h5l1.8 1.9h7.9v7.5H2.6zM2.6 5.5V4h4.7l1.6 1.5h8.4v1.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
@@ -685,6 +686,60 @@
 
         <!-- ENTITY OVERVIEW (§3.5) and EMPTY ENTITY (§21). A practical navigation state,
              not the ambitious start screen. -->
+        <section id="richdesktop-page" aria-labelledby="dp-title" hidden>
+          <div class="dp-col">
+            <div class="dp-two">
+              <div class="dp-about">
+                <div class="app-title app-title--page"><img class="app-title-icon" src="assets/app-icons/richdesktop-128.png" alt=""><h1 class="app-title-name" id="dp-title" tabindex="-1">RichDesktop</h1></div>
+                <p class="dp-lede">Lay your windows out on one canvas and bring any few of them up at full size</p>
+                <p class="dp-body">RichDesktop is the window organizer that comes with RichOS. <b>It works with the apps you already use:</b> gather their windows into a workspace, then sweep across the ones you need and let go. They come up at full size, where you left them.</p>
+                <div class="dp-dl">
+                  <button type="button" class="dp-btn dp-btn-gold" id="dp-open"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg>Open RichDesktop</button>
+                  <span class="dp-cap">or press <kbd>⌃⌥Space</kbd> in any app</span>
+                </div>
+                <div class="dp-facts">
+                  <div class="dp-fact"><span class="dp-fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" stroke-dasharray="3 2.6"/><path d="M10 10l6 2.4-2.6 1 -1 2.6z"/></svg></span><div><b>Sweep to focus</b><span>Drag across a few windows and let go. They fill the screen at full size; the rest step aside.</span></div></div>
+                  <div class="dp-fact"><span class="dp-fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7.500" height="7" rx="1.500"/><rect x="13.500" y="4" width="7.500" height="7" rx="1.500"/><rect x="3" y="14" width="7.500" height="6" rx="1.500"/><rect x="13.500" y="14" width="7.500" height="6" rx="1.500"/></svg></span><div><b>A map of your work</b><span>Overview shows every workspace and the Desktop. Roll the wheel in to enter one.</span></div></div>
+                  <div class="dp-fact"><span class="dp-fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.500h12v17l-6-4-6 4z"/></svg></span><div><b>Saved views</b><span>Save the windows in front of you by name and bring them back later. <kbd>⌥⌘S</kbd> saves, <kbd>⌥Space</kbd> lists them.</span></div></div>
+                  <div class="dp-fact"><span class="dp-fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.500a5.500 5.500 0 0 1 0 11H11"/></svg></span><div><b>Always a way back</b><span>Esc steps out one level and <kbd>⌃⌥D</kbd> is your regular Desktop. Nothing is closed.</span></div></div>
+                </div>
+              </div>
+
+              <section class="dp-set" aria-labelledby="dp-set-t">
+                <div class="dp-set-h"><h2 id="dp-set-t">RichDesktop settings</h2><span class="dp-saved" id="dp-saved" role="status"></span></div>
+                <div class="dp-row">
+                  <div class="dp-row-h"><div><b id="s-prev">Window previews</b><span class="sub" id="prev-sum"></span></div>
+                    <button type="button" class="sw" aria-describedby="prev-sum" id="sw-prev" data-dp-setting="windowPreviews" role="switch" aria-checked="false" disabled aria-labelledby="s-prev"></button></div>
+                </div>
+                <div class="dp-row">
+                  <b id="s-sens">Wheel sensitivity</b><span class="sub">How far the wheel turns before RichDesktop steps in or out.</span>
+                  <div class="dp-seg" role="group" aria-labelledby="s-sens">
+                    <button type="button" class="dp-btn" data-sens="less" aria-pressed="false" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.500 4.500 4.500L19 7.500"/></svg>Less</button>
+                    <button type="button" class="dp-btn" data-sens="standard" aria-pressed="false" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.500 4.500 4.500L19 7.500"/></svg>Standard</button>
+                    <button type="button" class="dp-btn" data-sens="more" aria-pressed="false" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.500 4.500 4.500L19 7.500"/></svg>More</button>
+                  </div>
+                </div>
+                <div class="dp-row">
+                  <div class="dp-row-h"><div><b id="s-rev">Reverse wheel direction</b><span class="sub" id="rev-sum"></span></div>
+                    <button type="button" class="sw" aria-describedby="rev-sum" id="sw-rev" data-dp-setting="reverseWheel" role="switch" aria-checked="false" disabled aria-labelledby="s-rev"></button></div>
+                </div>
+                <div class="dp-row">
+                  <div class="dp-row-h"><div><b id="s-names">Show button names</b><span class="sub">The names under the buttons on the panels beside the Dock.</span></div>
+                    <button type="button" class="sw" id="sw-names" data-dp-setting="showButtonNames" role="switch" aria-checked="false" disabled aria-labelledby="s-names"></button></div>
+                </div>
+                <div class="dp-row">
+                  <div class="dp-row-h"><div><b id="s-see">See-through panels</b><span class="sub">The panels beside the Dock let your wallpaper show through.</span></div>
+                    <button type="button" class="sw" id="sw-see" data-dp-setting="seeThroughPanels" role="switch" aria-checked="false" disabled aria-labelledby="s-see"></button></div>
+                </div>
+                <div class="dp-foot">
+                  <p>Every shortcut is listed there.</p>
+                  <button type="button" class="dp-btn" id="dp-settings">RichDesktop Settings<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg></button>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+
         <section id="richfiles-page" class="rp-page" hidden aria-labelledby="richfiles-title">
           <div class="rp-col">
             <div class="app-title app-title--page">
@@ -1962,6 +2017,7 @@
     <!-- Your openings (round 74): the gallery, reached from Settings. -->
     <script src="openings-page.js"></script>
     <script src="richfiles-page.js"></script>
+    <script src="richdesktop-page.js"></script>
     <!-- "Let Codex review your team's work" (round 20.2): its Settings row below Technical view,
          registered once the app answers `codex_reviews_status`. -->
     <script src="codex-reviews.js"></script>

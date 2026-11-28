@@ -11,7 +11,7 @@ async function open(browser, theme, available = true, delayTools = false, shortc
     localStorage.setItem("richos-theme", theme);
     localStorage.setItem("richos-font-scale", "100");
     localStorage.setItem("richos-mock-config", JSON.stringify({ theme, font_scale: 100, user_name: "Alex Booster" }));
-    window.__RICHOS_MOCK_PRESET__ = { richFiles: true, meetingNotes: { available: !delayTools } };
+    window.__RICHOS_MOCK_PRESET__ = { richFiles: true, richDesktop: available, meetingNotes: { available: !delayTools } };
     const state = {
       shortcut: { available, enabled: shortcutStarting, registered: false, background: true, menuBar: true, service: "on",
         shortcut: { code: "KeyC", control: true, shift: true, option: false, command: false } },
@@ -35,7 +35,7 @@ async function open(browser, theme, available = true, delayTools = false, shortc
           if (event === "rich://glance-capture-status-changed") shortcutListener = callback;
           return value.listen(event, callback);
         }, async invoke(command, args) {
-          if (command.startsWith("glance_") || command === "richfiles_settings" || command === "richfiles_open") {
+          if (command.startsWith("glance_") || command.startsWith("richdesktop_") || command === "richfiles_settings" || command === "richfiles_open") {
             calls.push({ command, args });
           }
           switch (command) {
@@ -132,7 +132,7 @@ async function checkContrast(page, container) {
 }
 
 async function main() {
-  const run = createRun("RichBrief and RichGlance rail pages (rounds 98 and 99)");
+  const run = createRun("RichBrief, RichGlance and RichDesktop rail pages");
   const browser = await loadPlaywright().webkit.launch();
 
   for (const theme of ["light", "dark"]) {
@@ -140,8 +140,8 @@ async function main() {
       const page = await open(browser, theme);
       try {
         assertEqual(await page.locator("#nav-rail .nr-group [data-item]").evaluateAll(items =>
-          items.map(node => node.dataset.item).slice(0, 9)),
-        ["home", "chats", "finder", "richfiles", "glance", "cleaner", "scribe", "brief", "pass"], "rail order");
+          items.map(node => node.dataset.item).slice(0, 10)),
+        ["home", "chats", "finder", "richdesktop", "richfiles", "glance", "cleaner", "scribe", "brief", "pass"], "rail order");
         const records = [];
         for (const [name, section] of [["brief", "brief-page"], ["glance", "glance-page"]]) {
           await page.click("#nr-" + name);
@@ -172,6 +172,59 @@ async function main() {
           publishShot(shot, path.join(SHOT_DIR, theme + "-" + name + ".png"));
         }
         return records.join(", ");
+      } finally {
+        await page.close();
+      }
+    });
+
+    await run.check(theme + ": RichDesktop follows round 116 and saves each native preference", async () => {
+      const page = await open(browser, theme);
+      try {
+        await page.click("#nr-richdesktop");
+        const surface = page.locator("#richdesktop-page");
+        await surface.waitFor();
+        assertEqual(await page.locator("#page-crumb").innerText(), "RichDesktop");
+        assertEqual(await surface.locator(".app-title--page img").evaluate(img => img.naturalWidth), 256);
+        await surface.locator("#sw-prev:enabled").waitFor();
+        assertEqual(await surface.locator('[aria-checked="true"]').evaluateAll(nodes => nodes.map(node => node.id)), ["sw-names"]);
+        assertEqual(await surface.locator('[data-sens][aria-pressed="true"]').getAttribute("data-sens"), "standard");
+        const contrastFacts = await checkContrast(page, "#richdesktop-page");
+        assert(await surface.evaluate(node => node.scrollHeight <= node.clientHeight), "the full page fits at 1440 × 900");
+        const shot = await captureSettled(page, { animations: "disabled" });
+        publishShot(shot, path.join(SHOT_DIR, theme + "-richdesktop.png"));
+
+        for (const [button, attribute, state] of [
+          ["#sw-prev", "aria-checked", true],
+          ['[data-sens="less"]', "aria-pressed", true],
+          ['[data-sens="more"]', "aria-pressed", true],
+          ["#sw-rev", "aria-checked", true],
+          ["#sw-names", "aria-checked", false],
+          ["#sw-see", "aria-checked", true],
+        ]) {
+          await surface.locator(button).click();
+          await surface.locator(`${button}[${attribute}="${state}"][aria-disabled=false]`).waitFor();
+          assertEqual(await surface.locator("#dp-saved").innerText(), "Saved.");
+        }
+        assert((await surface.locator("#prev-sum").innerText()).includes("Screen Recording permission"));
+        assert((await surface.locator("#rev-sum").innerText()).includes("toward you"));
+        await surface.locator("#dp-open").click();
+        await surface.locator("#dp-settings").click();
+        await page.click("#nr-chats");
+        await page.click("#nr-richdesktop");
+        await surface.locator('#sw-see[aria-checked=true][aria-disabled=false]').waitFor();
+        const calls = await page.evaluate(() => window.glanceCalls);
+        assertEqual(calls.filter(call => call.command === "richdesktop_open").map(call => call.args.settings), [false, true]);
+        assertEqual(calls.filter(call => call.command === "richdesktop_settings" && call.args.change).map(call => call.args.change), [
+          { option: "windowPreviews", value: true },
+          { option: "wheelSensitivity", value: "less" },
+          { option: "wheelSensitivity", value: "more" },
+          { option: "reverseWheel", value: true },
+          { option: "showButtonNames", value: false },
+          { option: "seeThroughPanels", value: true },
+        ]);
+        await page.setViewportSize({ width: 900, height: 740 });
+        assert(await surface.evaluate(node => node.scrollWidth <= node.clientWidth), "narrow pages need vertical scrolling only");
+        return contrastFacts;
       } finally {
         await page.close();
       }
@@ -303,10 +356,10 @@ async function main() {
     }
   });
 
-  await run.check("the RichGlance icon is absent when RichGlance is unavailable", async () => {
+  await run.check("RichGlance and RichDesktop stay hidden when unavailable", async () => {
     const page = await open(browser, "dark", false);
     try {
-      assertEqual(await page.locator("#nr-glance[hidden]").count(), 1);
+      assertEqual(await page.locator("#nr-glance[hidden], #nr-richdesktop[hidden]").count(), 2);
     } finally {
       await page.close();
     }

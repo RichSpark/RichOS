@@ -922,7 +922,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
                 | "windowGestureDockMinimize" | "windowGestureDockRestore" | "desktopDeleteShortcut" | "desktopFolderOpen"
                 | "windowGestureTile" | "windowGestureTileRestore" | "windowSwitcherList" | "windowSwitcherActivate"),
             CompanionTiming::Desktop => matches!(operation, "desktopPreview" | "sweepFeedback" | "sweepTransition"
-                | "desktopHandoff" | "wheelSettle" | "desktopReopen"),
+                | "desktopHandoff" | "wheelSettle" | "desktopReopen" | "settingsRead" | "settingsWrite" | "settingsApply"),
             CompanionTiming::Files => matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
                 | "suiteRestartRunning" | "richFilesSuiteRestart" | "richGlanceSuiteRestart" | "captureHelperSuiteRestart" | "gesturesSuiteRestart"
                 | "windowPlacement" | "transferStall" | "transferSelection" | "cleanupScan" | "cleanupDuplicates" | "cleanupTrash" | "cleanupDelete"
@@ -1415,11 +1415,14 @@ mod tests {
         let mut desktop = record.clone();
         desktop["operation"] = serde_json::json!("desktopHandoff");
         desktop["title"] = serde_json::json!("Private workspace window title");
-        write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{record}"));
+        let mut settings = record.clone();
+        settings["operation"] = serde_json::json!("settingsWrite");
+        write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{settings}\n{record}"));
         let items = collect(Category::Configuration, &scope, &Context::default(), 0);
         let desktop = items.iter().find(|item| item.source == "RichDesktop timing log").unwrap();
         assert_eq!(desktop.status, Status::Collected);
         assert!(desktop.text.contains("operation=desktopHandoff"));
+        assert!(desktop.text.contains("operation=settingsWrite"));
         assert!(!desktop.text.contains("Private workspace window title"));
         assert!(!desktop.text.contains("operation=copy"));
         let timing = items.iter().find(|item| item.source == "RichFiles timing log").unwrap();
