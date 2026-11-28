@@ -35,7 +35,7 @@ enum SaveFramingSheet {
         rows.alignment = .leading
         let shelf = NSButton(checkboxWithTitle: "Include RichFiles File Shelf", target: nil, action: nil)
         let hasRichFiles = workspace.windows.contains { $0.source.bundleIdentifier == "app.richos.richfiles" }
-        scope.onChange = { allWindows in
+        scope.onChange = { [weak alert] allWindows in
             let placements = allWindows ? all : selected ?? all
             preview.frames = placements.map(\.frame)
             let IDs = Set(placements.map(\.windowID))
@@ -50,6 +50,10 @@ enum SaveFramingSheet {
                 case .application: statement = "Needs You"
                 }
                 rows.addArrangedSubview(NSTextField(labelWithString: "\(member.label) · \(statement)"))
+            }
+            if let alert, let accessory = alert.accessoryView {
+                accessory.setFrameSize(accessory.fittingSize)
+                alert.layout()
             }
         }
         scope.changed()
