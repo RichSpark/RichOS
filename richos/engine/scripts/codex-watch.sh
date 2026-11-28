@@ -15,7 +15,8 @@
 #                              rich-codex-questions) every 15 s and
 #                              prints each new entry ONCE, as one block with
 #                              every one of its lines; each block reaches the
-#                              lead as a notification. Ends with its session.
+#                              lead as a notification. Each look runs the current
+#                              engine code in a fresh child. Ends with its session.
 #   codex-watch.sh --tick      one look, printing what the monitor would print
 #
 # It only reads and prints. The logic: scripts/lib/codex_watch.py.
@@ -43,4 +44,4 @@ if resolve_entity_root ""; then
     fi
 fi
 
-exec python3 "$LIB" "$@" --config "$CONFIG" --engine-root "$ENGINE_ROOT"
+exec python3 -B "$LIB" "$@" --config "$CONFIG" --engine-root "$ENGINE_ROOT"

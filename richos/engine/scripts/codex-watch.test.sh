@@ -32,6 +32,10 @@
 #        folder the setting leaves out is not; an empty value watches none
 #   C11  a SIGTERM that lands after a look told an entry but before it saved
 #        how far it told: the next start tells each entry exactly once
+#   C12  a running terminal monitor uses changed watcher and channel code
+#        on its very next look
+#   C13  unreadable framed metadata or journals wake their lead once per
+#        failure, and repaired journals deliver the waiting replies
 #
 # Exit 0 = every case passed; exit 1 = at least one failed.
 
@@ -302,6 +306,146 @@ sys.exit(0 if ok and firsts == 1 and seconds == 1 else 1)
 PY
 check "C11  a stop that lands after an entry is told but before it is saved: the next start tells each entry once" \
     "$RC" "see the C11 line above; err=$(cat "$SB/c11.err" 2>/dev/null)"
+
+# --- C12: each terminal look loads the engine on disk -------------------------
+python3 -B - "$ENGINE" "$SB" <<'PY'; RC=$?
+import os, select, shutil, subprocess, sys, time
+from pathlib import Path
+
+engine, scratch = map(Path, sys.argv[1:])
+lib = scratch / "c12-lib"
+shutil.copytree(engine / "scripts/lib", lib)
+watch = lib / "codex_watch.py"
+reader = lib / "codex_channels.py"
+reader_source = reader.read_text()
+watch_source = watch.read_text()
+
+def replace(path, content):
+    temporary = path.with_suffix(".new")
+    temporary.write_text(content)
+    temporary.replace(path)
+
+def install(watcher, channel):
+    replace(reader, reader_source + f"\nfixture_version = {channel!r}\n")
+    # Pause the running parent between looks so the source change happens
+    # strictly after one look and before the next.
+    instrument = f"""
+def fixture_nap(seconds, alive):
+    print("fixture look finished", flush=True)
+    if not sys.stdin.readline():
+        raise SystemExit(0)
+
+stall_watch._nap = fixture_nap
+original_tick = tick
+
+def tick(*args, **kwargs):
+    result = original_tick(*args, **kwargs)
+    print("fixture watcher: {watcher}; reader:", codex_channels.fixture_version, flush=True)
+    return result
+
+"""
+    marker = 'if __name__ == "__main__":'
+    replace(watch, watch_source.replace(marker, instrument + marker, 1))
+
+install("before", "old")
+env = dict(os.environ, CODEX_WATCH_STATE_DIR=str(scratch / "state-c12"),
+           CODEX_WATCH_CHANNELS="")
+monitor = subprocess.Popen(
+    [sys.executable, "-B", str(watch), "--monitor", "--engine-root", str(engine),
+     "--config", str(Path(env["RICHOS_ENTITY_ROOT"]) / "orchestration.config")],
+    env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+
+def look():
+    deadline = time.monotonic() + 15
+    lines = []
+    # The deadline only guards a hung fixture. The marker proves the look finished.
+    while select.select([monitor.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+        line = monitor.stdout.readline().decode().strip()
+        if line == "fixture look finished":
+            return lines
+        if not line:
+            break
+        lines.append(line)
+    raise AssertionError(f"Monitor did not finish a look: {lines!r}")
+
+try:
+    before = look()
+    assert before == ["fixture watcher: before; reader: old"], before
+    install("after", "new channel code")
+    monitor.stdin.write(b"next\n")
+    after = look()
+    assert after == ["fixture watcher: after; reader: new channel code"], after
+finally:
+    monitor.stdin.close()
+    monitor.wait(timeout=15)
+PY
+check "C12  the next look of the same terminal monitor runs the changed watcher and channel code" \
+    "$RC" "see the C12 assertion above"
+
+# --- C13: unreadable framed connections are visible to the terminal lead ------
+CODEX_COORDINATION_ROOT="$SB/coord-c13" CODEX_WATCH_STATE_DIR="$SB/state-c13" \
+CODEX_WATCH_CHANNELS="" python3 -B - "$CW" <<'PY'; RC=$?
+import os, subprocess, sys
+from pathlib import Path
+
+watch = Path(sys.argv[1])
+sys.path.insert(0, str(watch.parent / "lib"))
+import codex_channels as channels
+
+sid = os.environ["RICHOS_SESSION_ID"]
+
+def reply(name, owner=sid):
+    connection = channels.connect("fixture task", "fixture", terminal_session=owner)
+    locator = Path(connection["locator"])
+    channels.send(locator, name, name + " body")
+    return locator
+
+def make_unreadable(path):
+    # Non-regular files cannot be read even with elevated test permissions.
+    backup = path.with_suffix(".saved")
+    path.replace(backup)
+    path.mkdir()
+    return backup
+
+def tick():
+    return subprocess.run(["bash", str(watch), "--tick"], check=True, capture_output=True, text=True)
+
+reply("healthy")
+unreadable = reply("waiting") / "to-rich.jsonl"
+metadata = reply("unlisted") / "connection.json"
+foreign = reply("foreign", owner="another-terminal") / "connection.json"
+unreadable_backup = make_unreadable(unreadable)
+metadata_backup = make_unreadable(metadata)
+make_unreadable(foreign)
+
+first = tick()
+for path in (unreadable, metadata):
+    assert first.stdout.count(f"Could not read connection at {path} (") == 1, first.stdout
+    assert f"Channel held at {path}:" in first.stderr, first.stderr
+assert "healthy body" in first.stdout and "waiting body" not in first.stdout, first.stdout
+assert "unlisted body" not in first.stdout and str(foreign) not in first.stdout, first.stdout
+second = tick()
+assert not (second.stdout or second.stderr), second
+
+for path, backup in ((unreadable, unreadable_backup), (metadata, metadata_backup)):
+    path.rmdir()
+    backup.replace(path)
+# An active writer is ordinary contention. Retry it without waking the lead.
+with channels.locked(unreadable, create=False):
+    busy = tick()
+    assert str(unreadable) not in busy.stdout and not busy.stderr, busy
+    assert "unlisted body" in busy.stdout, busy.stdout
+repaired = tick()
+assert "waiting body" in repaired.stdout and "unlisted body" not in repaired.stdout, repaired
+assert not repaired.stderr, repaired.stderr
+
+make_unreadable(unreadable)
+failed_again = tick()
+assert failed_again.stdout.count(f"Could not read connection at {unreadable} (") == 1, failed_again
+assert "waiting body" not in failed_again.stdout, failed_again.stdout
+PY
+check "C13  unreadable metadata and journals wake the lead once, and repaired connections deliver waiting replies" \
+    "$RC" "see the C13 assertion above"
 
 if [ "$FAIL" -gt 0 ]; then
     echo "=== codex-watch tests: $FAIL FAILED, $PASS passed ==="
