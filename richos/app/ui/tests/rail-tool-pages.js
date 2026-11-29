@@ -195,7 +195,7 @@ async function main() {
 
         const lifecycle = surface.locator(".dp-keep [role=switch]");
         assertEqual(await lifecycle.evaluateAll(nodes => nodes.map(node => node.id)), ["sw-always", "sw-login"]);
-        assertEqual(await surface.locator("#always-sum").innerText(), "Off. Runs only while RichOS is open.");
+        assertEqual(await surface.locator("#always-sum").innerText(), "Off. Runs only when you open RichDesktop.");
         const lifecycleState = async (always, login) => {
           await surface.locator(`#sw-always[aria-checked=${always}][aria-disabled=false]`).waitFor();
           await surface.locator(`#sw-login[aria-checked=${login}][aria-disabled=false]`).waitFor();

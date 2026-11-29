@@ -110,7 +110,7 @@ module.exports = [
   {"s": "Always a way back", "c": "INFORMATIONAL", "why": "Names the escape and Desktop shortcuts described below it."},
   {"s": "Esc steps out one level and", "c": "FRAGMENT", "why": "The shortcut and its description finish this line."},
   {"s": "is your regular Desktop. Nothing is closed.", "c": "FRAGMENT", "why": "Continues the sentence after the Desktop shortcut."},
-  {"s": "Off. Runs only while RichOS is open.", "c": "ACTIONABLE", "why": "The adjacent switch enables independent running.", "control": "#sw-always"},
+  {"s": "Off. Runs only when you open RichDesktop.", "c": "ACTIONABLE", "why": "The adjacent switch enables independent running.", "control": "#sw-always"},
   {"s": "On. Keeps running when RichOS is quit.", "c": "ACTIONABLE", "why": "The adjacent switch returns RichDesktop to running with RichOS.", "control": "#sw-always"},
   {"s": "Start at login", "c": "CONTROL", "why": "Controls RichDesktop's macOS login item."},
   {"s": "Off. Turns on with Always on.", "c": "ACTIONABLE", "why": "Either switch can enable the login item.", "control": "#sw-always, #sw-login"},

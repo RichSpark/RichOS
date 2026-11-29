@@ -1836,6 +1836,8 @@ enum Main {
             exit(DesktopUpdate.reopen(bundle: bundle, waitingFor: previous, version: arguments[3]) ? 0 : 1)
         }
         if arguments.count == 2, arguments[1] == "--start-for-suite" {
+            guard DesktopPreferences.synchronize() else { exit(1) }
+            guard DesktopPreferences.enabled(.alwaysOn) else { exit(0) }
             exit(DesktopLogin.launchQuietly(bundle) ? 0 : 1)
         }
         if arguments.dropFirst().first == "--settings" {

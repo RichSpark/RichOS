@@ -31,7 +31,7 @@
     }
     $("always-sum").textContent = current?.alwaysOn
       ? "On. Keeps running when RichOS is quit."
-      : "Off. Runs only while RichOS is open.";
+      : "Off. Runs only when you open RichDesktop.";
     $("login-sum").textContent = current?.loginStatus === "requiresApproval"
       ? "Allow RichDesktop in System Settings under Login Items."
       : enabled("startAtLogin")
