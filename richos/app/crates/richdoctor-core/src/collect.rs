@@ -424,6 +424,7 @@ fn launch_timing(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
                     if !event.starts_with("launch timing: ")
                         && !event.starts_with("native splash: ")
                         && !event.starts_with("launch engine check completed: ")
+                        && !event.starts_with("setup tour: ")
                     {
                         return None;
                     }
@@ -444,9 +445,9 @@ fn launch_timing(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     item.coverage = coverage;
     item.observed_at = selected.iter().map(|(at, _)| *at).max();
     item.summary = match coverage {
-        Coverage::InWindow => "Launch timing and splash events in the incident window.",
-        Coverage::MostRecent => "The most recent launch timing and splash events.",
-        _ => "The launch log holds no timing or splash events.",
+        Coverage::InWindow => "Launch timing, splash and setup tour events in the incident window.",
+        Coverage::MostRecent => "The most recent launch timing, splash and setup tour events.",
+        _ => "The launch log holds no timing, splash or setup tour events.",
     }.into();
     if missing != Status::Absent {
         item.note = missing_note(missing, "Some launch log files");
@@ -1253,7 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_timing_collects_the_selected_process_and_splash_outcome() {
+    fn launch_timing_collects_splash_and_setup_tour_outcomes() {
         let h = home();
         let root = h.0.join("Library/Logs/RichOS");
         let old = crate::util::utc_stamp(T - 86_400_000);
@@ -1268,6 +1269,7 @@ mod tests {
              {when} RichOS 1.2.1 pid 11 [richos] native splash: renderer missed the authored endpoint, falling back at 2999 ms of playback at 3349 ms after process start\n\
              {when} RichOS 1.2.1 pid 11 [richos] launch engine check completed: full, once for this runtime (6535 files read), 1090 ms\n\
              {when} RichOS 1.2.1 pid 11 [richos] native splash: renderer counted 300 frames, 45 dropped, 0 corrupted at 5320 ms after process start\n\
+             {when} RichOS 1.2.1 pid 11 [richos] setup tour: Complete, pointer shown at 805 ms, 9 visits, reduced motion false, ended at 18975 ms after sheet opened\n\
              {when} RichOS 1.2.1 pid 11 [richos] unrelated detail\n"
         ));
         let items = collect(Category::StartupCrash, &scope(&h.0, Window::around(T)), &Context::default(), 0);
@@ -1280,6 +1282,7 @@ mod tests {
         assert!(timing.text.contains("2999 ms of playback at 3349 ms after process start"));
         assert!(timing.text.contains("renderer counted 300 frames, 45 dropped, 0 corrupted"));
         assert!(timing.text.contains("launch engine check completed: full, once for this runtime (6535 files read), 1090 ms"));
+        assert!(timing.text.contains("setup tour: Complete, pointer shown at 805 ms, 9 visits"));
         assert!(!timing.text.contains("old outcome") && !timing.text.contains("unrelated detail"));
     }
 

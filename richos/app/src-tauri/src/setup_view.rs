@@ -1101,6 +1101,35 @@ fn model_progress(
     })
 }
 
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SetupTourOutcome {
+    Complete,
+    MouseMoved,
+    PointerPressed,
+    KeyPressed,
+    SheetClosed,
+}
+
+/// One content-free record per tour, kept in the launch log collected by RichDoctor.
+#[richos_command::command]
+pub fn setup_tour_diagnostic(
+    outcome: SetupTourOutcome,
+    start_ms: Option<u32>,
+    visits: u8,
+    reduced_motion: bool,
+    elapsed_ms: u32,
+) {
+    if visits > 9 || start_ms.is_some_and(|ms| ms > elapsed_ms) {
+        return;
+    }
+    let started = start_ms.map_or_else(|| "unshown".to_string(), |ms| format!("{ms} ms"));
+    crate::launch_timing::keep(&format!(
+        "[richos] setup tour: {outcome:?}, pointer shown at {started}, {visits} visits, reduced motion {reduced_motion}, ended at {elapsed_ms} ms after sheet opened"
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
