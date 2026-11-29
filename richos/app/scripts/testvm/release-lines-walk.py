@@ -13,7 +13,7 @@ run-walk.py passes the owned VM name as the first argument. Two runs cover it, e
   scribe   --steps identity,first-run,scribe-stage,scribe-relaunch,talk-now,scribe-long,cleaner
   onboard  --steps identity,first-run,onboarding,second-company   (with --site, a stand-in LinkedIn)
 
-WHY IT EXISTS. The 1.3.2 release added RichFiles, the five tools on a first install, media moments, Source links
+WHY IT EXISTS. The 1.3.2 release added RichFiles, the tools strip on a first install, media moments, Source links
 in meeting notes, asking Rich about a call while it records, questions across past meetings and the app's
 own cleanup when the disk is low. No committed walk drove any of them in the packaged app. This one does,
 as a user does each, reusing meeting-walk.py's guest helpers (BlackHole, the stand-in mic user, Take
@@ -21,11 +21,11 @@ Notes) and conversation-walk.py's ledger readers, never copies of them.
 
 STEPS (in the guest, never on the host's screen, CEO section 65; nothing is played aloud, section 53):
   identity        the running app says it was built from --expect-sha
-  strip           the first setup sheet: "Five tools come with me, free." and the five tools by name;
+  strip           the first setup sheet: "Eight tools come with me, free." and the eight tools in setup order;
                   each icon pressed shows its own line under the strip; light and dark frames
   first-run       the sheets declined, the company "Acme" with a folder, the first conversation
   welcome         the onboarding card ("Let's get me up to speed.", Start onboarding); Not now pressed:
-                  Rich's note that five tools came with him and the tools card with Turn on RichScribe;
+                  Rich's note that eight tools came with him and six are already working, with Turn on RichScribe;
                   Turn on RichScribe pressed: the card asks for the key, the microphone and Accessibility
   richfiles       the rail opens the information page in both themes and Open RichFiles launches
                   the standalone app; New Tab and the browser tools open in that window
@@ -85,7 +85,19 @@ sys.path.insert(0, str(HERE))
 STEPS = ['identity', 'strip', 'first-run', 'welcome', 'richfiles', 'output-file', 'moments-local', 'moments-youtube',
          'disk-low', 'companion', 'audio', 'prompt', 'ask-live', 'stop-notes', 'history',
          'scribe-stage', 'scribe-relaunch', 'talk-now', 'scribe-long', 'cleaner', 'onboarding', 'second-company']
-TOOLS = ['RichScribe', 'RichBrief', 'RichFinder', 'RichCleaner', 'RichFiles']
+TOOLS = {
+    'RichScribe': 'Talk instead of typing, anywhere on this Mac. A free & private/local replacement for Wispr Flow. It saves you $140+/year👍',
+    'RichBrief': 'Automatic meeting notes whenever you want. A free & private Granola Business replacement that saves you $160+/year👍',
+    'RichFinder': "Instantly find everything. Even if you don't remember anything. Just describe what you want and RichFinder will find it!",
+    'RichCleaner': "Never organize another screenshot or file again. Just click it, hit your RichScribe key, say a few words and you're done!",
+    'RichFiles': "The best free & open-source file manager for Mac. You'll never want to use Apple's Finder for the rest of your LIFE!",
+    'RichDesktop': 'What if you could have a 10x better desktop UX? Would you want to make your life easier and more fun?',
+    'RichGlance': "The best free & open-source screenshot tool for Mac. Everything you've been missing from Apple's standard screenshot tool.",
+    'RichPass': 'Safer than any password manager. A smart and secure way to re-generate unbreakable passwords from scratch without saving any.',
+}
+STRIP_HEAD = 'Eight tools come with me, free.'
+TOOLS_NOTE = ("One more thing, then I'm out of your way: eight tools came with me. "
+              "Six are already working, but RichScribe (which also powers RichCleaner) wants your OK.")
 RETURN_KEY = '36'
 
 
@@ -202,40 +214,37 @@ class Walk(MeetingWalk):
             time.sleep(1)
         raise StepFailed('no conversation was created after the company was added')
 
-    # --- the five tools ----------------------------------------------------------------------------
+    # --- first-run tools --------------------------------------------------------------------------
     def strip(self):
-        self.wait_for('Not now', seconds=90)
-        time.sleep(2)
+        self.wait_for('Set it up', seconds=90)
         nodes = self.tree_to('strip.tree.jsonl')
-        text = json.dumps(self.titles(nodes))
-        ev = {'head': 'Five tools come with me, free.' in text, 'tools': {t: t in text for t in TOOLS}}
+        icons = {}
+        for n in nodes:
+            name = n.get('title') or n.get('desc')
+            # Strip buttons are wider than the same tools in the rail.
+            if name in TOOLS and n.get('role') in ('AXButton', 'AXCheckBox') and n.get('w', 0) > 56:
+                icons[name] = n
+        order = sorted(icons, key=lambda name: (icons[name]['y'], icons[name]['x']))
+        ev = {'head': any(v.strip() == STRIP_HEAD for _, v in self.titles(nodes)), 'order': order}
+        if not ev['head'] or order != list(TOOLS):
+            raise StepFailed('the setup sheet heading or tool order differs from the round | ' + json.dumps(ev))
         ev['frames'] = self.both_themes('strip')
         lines = {}
-        for t in TOOLS:
-            # Pointing at an icon says what it does in the line under the strip (suite-tools.js
-            # mouseenter): the real pointer rests on the strip's button for that tool.
-            icons = [n for n in nodes if n.get('role') in ('AXButton', 'AXCheckBox') and (n.get('title') or n.get('desc') or '') == t
-                     and 540 < n.get('x', 0) < 1200]
-            if not icons:
-                lines[t] = 'no strip button'
-                continue
-            n = icons[0]
+        for name, expected in TOOLS.items():
+            n = icons[name]
             x, y = int(n['x'] + n['w'] / 2), int(n['y'] + n['h'] / 2)
-            command([HERE / 'pointer-drag.sh', self.vm, '%d,%d' % (x, y), '--hover'], 90)
-            time.sleep(1.5)
-            live = self.tree_to('strip-%s.tree.jsonl' % t.lower())
-            said = [v for _, v in self.titles(live) if len(v) > 40 and v not in json.dumps(self.titles(nodes))]
-            lines[t] = said[:2] or [v for _, v in self.titles(live) if v.startswith(t + '.')][:1]
-            self.shot('strip-%s.png' % t.lower())
+            # A mouse press ends the teaching pointer and selects this tool.
+            self.ax('click', '--at', '%d,%d' % (x, y))
+            live = self.tree_to('strip-%s.tree.jsonl' % name.lower())
+            words = [v.strip() for _, v in self.titles(live)]
+            lines[name] = name + '.' in words and expected in words
+            self.shot('strip-%s.png' % name.lower())
         ev['lines'] = lines
         self.facts['strip'] = ev
         self.save()
-        missing = [t for t, seen in ev['tools'].items() if not seen]
-        if not ev['head'] or missing:
-            raise StepFailed('the setup sheet lacks the strip head or tools %s | %s' % (missing, json.dumps(ev)[:800]))
-        unexplained = [t for t, said in lines.items() if not isinstance(said, list) or not said]
-        if unexplained:
-            raise StepFailed('no line of its own under the strip for %s | %s' % (unexplained, json.dumps(lines)[:1200]))
+        wrong = [name for name, matched in lines.items() if not matched]
+        if wrong:
+            raise StepFailed('wrong description under the setup strip for %s' % wrong)
         return ev
 
     def welcome(self):
@@ -251,9 +260,9 @@ class Walk(MeetingWalk):
         # voice is ready"); a first install downloads the speech model in the background from launch.
         ev['voice_ready'] = self.wait_log('voice: ready on this machine', 1200)
         end = time.monotonic() + 60
-        while time.monotonic() < end and not self.text_on_screen('five tools came with me'):
+        while time.monotonic() < end and not self.text_on_screen(TOOLS_NOTE):
             time.sleep(3)
-        ev['note'] = self.text_on_screen('five tools came with me')
+        ev['note'] = self.text_on_screen(TOOLS_NOTE)
         ev['turn_on'] = self.present('Turn on RichScribe')
         ev['frames'] = self.both_themes('tools-card')
         self.tree_to('tools-card.tree.jsonl')
