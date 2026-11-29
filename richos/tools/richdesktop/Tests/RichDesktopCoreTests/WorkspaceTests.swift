@@ -40,9 +40,31 @@ final class WorkspaceTests: XCTestCase {
         let canvas = CanvasGeometry.members(in: [.window(id: front, frame: frame), .window(id: covered, frame: frame)])
         let labels = CanvasGeometry.coveredLabels(for: canvas, within: CGRect(x: 0, y: 0, width: 300, height: 200))
         let label = try XCTUnwrap(labels[covered])
+        XCTAssertEqual(label.coveringWindow, front)
+        let targets = labels.mapValues(\.frame)
         XCTAssertNil(labels[front])
-        XCTAssertEqual(CanvasGeometry.sweep(label.insetBy(dx: 4, dy: 4), members: canvas, labels: labels), [covered])
-        XCTAssertEqual(CanvasGeometry.sweep(frame, members: canvas, labels: labels), [front, covered])
+        XCTAssertEqual(CanvasGeometry.sweep(label.frame.insetBy(dx: 4, dy: 4), members: canvas, labels: targets), [covered])
+        XCTAssertEqual(CanvasGeometry.sweep(frame, members: canvas, labels: targets), [front, covered])
+    }
+
+    func testCoveredTitleGetsATagEvenWhenTheRightSideOfTheWindowIsExposed() throws {
+        let front = UUID(), behind = UUID()
+        let frontFrame = CGRect(x: 10, y: 10, width: 120, height: 100)
+        let rearFrame = CGRect(x: 100, y: 10, width: 260, height: 120)
+        let canvas = CanvasGeometry.members(in: [
+            .window(id: front, frame: frontFrame),
+            .window(id: behind, frame: rearFrame),
+        ])
+        let frontTitle = CanvasGeometry.titleFrame(in: frontFrame)
+        let labels = CanvasGeometry.coveredLabels(for: canvas, within: CGRect(x: 0, y: 0, width: 500, height: 240),
+                                                   titleWidths: [front: 48, behind: 86],
+                                                   tagWidth: { _, _ in 275 })
+        let tag = try XCTUnwrap(labels[behind])
+        XCTAssertEqual(tag.frame.width, 275)
+        XCTAssertEqual(tag.coveringWindow, front)
+        XCTAssertTrue(tag.frame.intersects(frontFrame))
+        XCTAssertFalse(tag.frame.intersects(CGRect(origin: frontTitle.origin, size: CGSize(width: 48, height: frontTitle.height))))
+        XCTAssertNil(labels[front])
     }
 
     func testFocusRoundsTheTargetOriginWithoutChangingNativeSize() throws {
