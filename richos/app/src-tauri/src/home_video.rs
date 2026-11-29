@@ -44,6 +44,72 @@ pub fn home_video_input() -> &'static str {
     input_kind(std::env::var(TONE_ENV).ok().as_deref())
 }
 
+/// WebKit can advertise MP4 even when opening a hardware H.264 encoder fails.
+#[richos_command::command]
+pub async fn video_anywhere_prefer_webm() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        tauri::async_runtime::spawn_blocking(|| {
+            static HARDWARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            !*HARDWARE.get_or_init(hardware_h264)
+        }).await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn hardware_h264() -> bool {
+    use core_foundation::{
+        base::{CFAllocatorRef, CFRelease, TCFType}, boolean::CFBoolean,
+        dictionary::{CFDictionary, CFDictionaryRef}, string::{CFString, CFStringRef},
+    };
+    use std::ffi::c_void;
+
+    type Encoder = *mut c_void;
+    type OutputCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, i32, u32, *const c_void);
+
+    #[link(name = "VideoToolbox", kind = "framework")]
+    extern "C" {
+        static kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: CFStringRef;
+        fn VTCompressionSessionCreate(
+            allocator: CFAllocatorRef, width: i32, height: i32, codec: u32,
+            specification: CFDictionaryRef, image_attributes: CFDictionaryRef,
+            compressed_allocator: CFAllocatorRef, callback: Option<OutputCallback>,
+            callback_context: *mut c_void, session: *mut Encoder,
+        ) -> i32;
+        fn VTCompressionSessionPrepareToEncodeFrames(session: Encoder) -> i32;
+        fn VTCompressionSessionInvalidate(session: Encoder);
+    }
+
+    // The encoder inventory can still list hardware in a VM that cannot open it.
+    // SAFETY: the SDK key is a CFString constant, and only a session returned
+    // by a successful create call is prepared and invalidated.
+    let start = Instant::now();
+    let status = unsafe {
+        let key = CFString::wrap_under_get_rule(kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder);
+        let specification = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
+        let mut session = std::ptr::null_mut();
+        let created = VTCompressionSessionCreate(
+            std::ptr::null(), 1280, 720, u32::from_be_bytes(*b"avc1"),
+            specification.as_concrete_TypeRef(), std::ptr::null(), std::ptr::null(),
+            None, std::ptr::null_mut(), &mut session,
+        );
+        if created != 0 {
+            created
+        } else if session.is_null() {
+            -1
+        } else {
+            let prepared = VTCompressionSessionPrepareToEncodeFrames(session);
+            VTCompressionSessionInvalidate(session);
+            CFRelease(session.cast_const());
+            prepared
+        }
+    };
+    eprintln!("[richos] Settings video: hardware H.264 probe status={status} elapsed_ms={}", start.elapsed().as_millis());
+    status == 0
+}
+
 #[derive(Default)]
 struct RecordingFrames {
     recording: u32,

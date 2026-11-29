@@ -593,6 +593,76 @@ async function main() {
     return `count ${counted.toFixed(1)} s; ${file.name}: ${file.video.codec} ${file.video.width}×${file.video.height} + ${file.audio}, ${file.seconds.toFixed(1)} s, ${(file.size / 1048576).toFixed(1)} MB; each frame against the window on ${marks.map((m) => m.tag).join(" / ")}: ${table.join("; ")}; pointer in the frame (edge ${arrow.edge}, inside ${arrow.inside}); the red button ${red[0]} px in the window, ${red[1]} in the file; the highlight on "${lit.text}" ${tinted[0]} px before, ${tinted[1]} of ${area} while selected; a frame of the home screen cost ${cost.cost.toFixed(1)} ms (${cost.nodes} pieces)`;
   });
 
+  await run.check("the muted Settings recording saves the RichDesktop rail tooltip, pointer and page", async () => {
+    const page = await open(browser, "light", { preset: { richDesktop: true, videoAnywhereSoftware: true } });
+    try {
+      await page.evaluate(() => {
+        const start = MediaRecorder.prototype.start;
+        MediaRecorder.prototype.start = function (...args) {
+          const result = start.apply(this, args);
+          window.__richDesktopRecordingStart = performance.now();
+          return result;
+        };
+      });
+      const elapsed = () => page.evaluate(() => (performance.now() - window.__richDesktopRecordingStart) / 1000 - 0.25);
+      await openChoices(page);
+      assertEqual([await chosen(page, "Microphone"), await chosen(page, "Mouse pointer")], ["Off", "Shown"]);
+      await page.click("#video-anywhere-choices .rv-go");
+      await until(page, "rec");
+      await page.mouse.move(600, 300);
+      await painted(page, 12);
+      const beforeAt = await elapsed();
+      const beforeWindow = await windowOf(page);
+      const item = page.locator("#nr-richdesktop");
+      await item.hover();
+      assertEqual(await text(page, "#nr-tip"), "RichDesktop");
+      await painted(page, 12);
+      const hoverAt = await elapsed();
+      const hoverWindow = await windowOf(page);
+      const tooltip = await page.locator("#nr-tip").boundingBox();
+      const glyph = await item.boundingBox();
+      await item.click();
+      await page.locator("#richdesktop-page").waitFor();
+      assertEqual(await text(page, "#page-crumb"), "RichDesktop");
+      await painted(page, 12);
+      const pageAt = await elapsed();
+      const desktopWindow = await windowOf(page);
+      await page.click("#video-anywhere-stop");
+      await until(page, "sheet");
+      const file = await saved(page, "richdesktop");
+      assertEqual(file.audio, null, "the saved file has no audio stream");
+      if (await page.evaluate(() => MediaRecorder.isTypeSupported("video/webm"))) {
+        assert(file.name.endsWith(".webm"), "the software encoder saves WebM");
+      }
+      const hoverFrame = frameOf(file, hoverAt);
+      const beforeFrame = frameOf(file, beforeAt);
+      const desktopFrame = frameOf(file, pageAt);
+      const crop = image => {
+        const { x, y, width, height } = tooltip;
+        const left = Math.ceil(x), top = Math.ceil(y);
+        const w = Math.floor(width) - 2, h = Math.floor(height) - 2;
+        const data = Buffer.alloc(w * h * image.channels);
+        for (let row = 0; row < h; row++) {
+          const start = ((top + row) * image.width + left) * image.channels;
+          image.data.copy(data, row * w * image.channels, start, start + w * image.channels);
+        }
+        return { width: w, height: h, channels: image.channels, data };
+      };
+      assert(apart(crop(hoverFrame), crop(hoverWindow)) < apart(crop(hoverFrame), crop(beforeWindow)),
+        "the hover frame must match the RichDesktop tooltip rather than the uncovered sidebar");
+      assert(apart(crop(beforeFrame), crop(beforeWindow)) < apart(crop(beforeFrame), crop(hoverWindow)),
+        "the tooltip is absent before the pointer arrives");
+      const pointer = arrowAt(hoverFrame, Math.floor(glyph.x + glyph.width / 2), Math.floor(glyph.y + glyph.height / 2));
+      assert(pointer.there, "the pointer is on the RichDesktop icon in the hover frame");
+      assert(apart(desktopFrame, desktopWindow) < apart(desktopFrame, hoverWindow),
+        "the frame after the click matches the RichDesktop page");
+      assertEqual(await page.evaluate(() => window.__micAsked), 0);
+      return `tooltip and pointer at ${hoverAt.toFixed(2)} s, RichDesktop page at ${pageAt.toFixed(2)} s`;
+    } finally {
+      await page.close();
+    }
+  });
+
   await run.check("no microphone is said plainly and records without sound; Enter starts; Escape and Cancel call the count off; every pane in the top right corner is clear of Stop; the save window's Cancel and a folder that cannot be written; Record again opens Settings with the choices as he left them; Escape discards", async () => {
     const page = await open(browser, "dark", { preset: { homeVideoSave: "cancel" } });
     await page.click('.nav-thread[data-thread-id="hiring"]'); // a chat with files in its Output panel and a worker to look at

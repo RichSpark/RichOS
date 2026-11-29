@@ -4414,6 +4414,9 @@ fn main() {
                 app.manage(richdesktop::DeskBridge::default());
                 let chat_handoff = app.clone();
                 first_frame::after_page(app, move || glance_chat::start(chat_handoff));
+                first_frame::after_page(app, || {
+                    tauri::async_runtime::spawn_blocking(richdesktop::start_for_suite);
+                });
                 // The Output panel's file commands and preview scheme (PRD §5), over the SAME store
                 // the spine and the work host write, and the published spine for the active thread.
                 // QuickLook renditions go in the app's cache directory (§4.8).
@@ -4592,7 +4595,8 @@ fn main() {
             system_resources,
             richfiles_integration::richfiles_available, richfiles_integration::richfiles_open,
             richdesktop::richdesktop_search, richdesktop::richdesktop_open_view,
-            richdesktop::richdesktop_chat_reply,
+            richdesktop::richdesktop_chat_reply, richdesktop::richdesktop_available,
+            richdesktop::richdesktop_open, richdesktop::richdesktop_settings,
             richfiles_integration::richfiles_settings,
             richfiles_integration::output_git_available,
             glance_capture_shortcut::glance_capture_status, glance_capture_shortcut::glance_capture_configure,
@@ -4883,7 +4887,7 @@ fn main() {
             home_working,
             home_stage_reached,
             // "Make a video" on the home screen (round 77, CEO 2026-11-14)
-            home_video::home_video_input,
+            home_video::home_video_input, home_video::video_anywhere_prefer_webm,
             home_video::home_video_save,
             home_video::cleaner_recording_frame,
             home_video::richfiles_recording_frame,

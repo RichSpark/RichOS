@@ -2,7 +2,11 @@ import Darwin
 import Foundation
 
 enum DesktopTiming {
-    enum Operation: String, Codable { case canvasLink, windowImport, windowImportRetry, desktopPreview, sweepFeedback, sweepTransition, desktopHandoff, wheelSettle, desktopReopen }
+    enum Operation: String, Codable {
+        case canvasLink, windowImport, windowImportRetry
+        case desktopPreview, sweepFeedback, sweepTransition, desktopHandoff, wheelSettle, desktopReopen
+        case settingsRead, settingsWrite, settingsApply
+    }
     enum Outcome: String, Codable { case complete, issues, unavailable, interrupted, canceled }
 
     struct Span {
@@ -31,12 +35,13 @@ enum DesktopTiming {
     private static let build = String((Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development")
         .filter { $0.isASCII && ($0.isLetter || $0.isNumber || ".-+".contains($0)) }.prefix(40))
 
-    static func record(_ operation: Operation, span: Span, outcome: Outcome, total: Int = 0, confirmed: Int = 0) {
+    static func record(_ operation: Operation, span: Span, outcome: Outcome, total: Int = 0, confirmed: Int = 0, flush: Bool = false) {
         let sample = Sample(id: span.id, atMS: Int(Date().timeIntervalSince1970 * 1_000), build: build,
                             operation: operation, outcome: outcome,
                             workerMS: Int(max(0, ProcessInfo.processInfo.systemUptime - span.start) * 1_000),
                             total: total, confirmed: confirmed)
-        queue.async { try? append(sample) }
+        if flush { try? append(sample) }
+        else { queue.async { try? append(sample) } }
     }
 
     private static func append(_ sample: Sample) throws {

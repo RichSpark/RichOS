@@ -132,6 +132,7 @@ const ROLES = {
   "quota.js": { role: "ui", why: "Claude Code quota and weekly reset controls in Technical Settings" },
   "resources.js": { role: "ui", why: "the live Mac resources square on the navigation rail (round 47, moved there by round 58), its card and its Ink/Readout view menu" },
   "richos-monitor.js": { role: "ui", why: "My RichOS (round 109): the host of its Settings switch, the square under the Mac square (token use now and its speed, or Idle), its card and the Tokens and Memory details" },
+  "richdesktop-page.js": { role: "ui", why: "the RichDesktop information page and native preferences reached from the navigation rail" },
   "richfiles-page.js": { role: "ui", why: "the RichFiles information page and its standalone launch preference" },
   "richpass-page.js": { role: "ui", why: "the RichPass page (round 58): the download, the facts and Keep your copy safe, reached from the navigation rail" },
   "nav-rail.js": { role: "ui", why: "the navigation rail (round 58): what each item opens, what is selected, its tooltips, the initials circle and RichScribe's dot" },

@@ -648,6 +648,15 @@
   // thread_id -> the `rich_file` timeline items `rich_files::item` writes (round 36 screen 3).
   // Empty unless a suite asks for the `{ richFiles: "round-36" }` preset.
   const richFilesByThread = {};
+  const richDesktopPreferences = {
+    alwaysOn: false,
+    loginStatus: "off",
+    windowPreviews: false,
+    wheelSensitivity: "standard",
+    reverseWheel: false,
+    showButtonNames: true,
+    seeThroughPanels: false,
+  };
   // What `rich_file_open` / `rich_file_reveal` were asked to do, for a suite to read.
   const richFileActions = [];
 
@@ -3932,6 +3941,8 @@
         // made-up microphone. `home_video_save` is the Mac's own save window: he saves to Desktop
         // under the suggested name, or `preset.homeVideoSave` is "cancel" (his Cancel) or "fail" (a
         // folder that cannot be written).
+        case "video_anywhere_prefer_webm":
+          return window.__RICHOS_MOCK_PRESET__?.videoAnywhereSoftware === true;
         case "home_video_input":
           return preset.homeVideoInput === "tone" ? "tone" : "microphone";
         case "home_video_save": {
@@ -4559,6 +4570,22 @@
         }
         case "output_git_available":
           return window.__RICHOS_MOCK_PRESET__?.gitView === true;
+        case "richdesktop_available":
+          return window.__RICHOS_MOCK_PRESET__?.richDesktop === true;
+        case "richdesktop_settings": {
+          if (args.change) {
+            const { option, value } = args.change;
+            if (option === "alwaysOn" || option === "startAtLogin") {
+              richDesktopPreferences.loginStatus = value ? "enabled" : "off";
+              if (option === "alwaysOn" || value) richDesktopPreferences.alwaysOn = value;
+            } else {
+              richDesktopPreferences[option] = value;
+            }
+          }
+          return { ...richDesktopPreferences };
+        }
+        case "richdesktop_open":
+          return null;
         case "richfiles_available":
           return window.__RICHOS_MOCK_PRESET__?.richFiles === true;
         case "richfiles_settings":

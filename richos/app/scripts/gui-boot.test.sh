@@ -442,6 +442,8 @@ declare_rules() {
   # The late full read of the bundle and the engine, 60 s after the page (late_check.rs).
   routine '^\[richos\] late check: the (updated bundle|engine runtime).s every byte matches its (receipt|delivery) \([0-9]+ ms\)$' \
     'the late background check confirming what was written; a confirmation, not a finding'
+  routine '^\[richos\] Settings video: hardware H\.264 probe status=-?[0-9]+ elapsed_ms=[0-9]+$' \
+    'checks encoder availability for the Settings recorder, including on a VM with WebM'
   routine '^\[richos\] RichCleaner: startup panel ready$' \
     'RichCleaner is enabled and AppKit has built its startup panel'
   routine '^\[richos\] native splash: frame zero scheduled [0-9]+ ms after process start$' \

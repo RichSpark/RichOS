@@ -35,7 +35,6 @@ final class DesktopPanels {
     private let right = DockPanel()
     private let primary: [Action] = [.overview, .desktop, .save, .back, .forward]
     private let secondary: [Action] = [.saved, .settings]
-    private let defaults = UserDefaults.standard
     private var dockFrame: CGRect?
     private var coordinates: DisplayCoordinates?
     private var refreshing = false
@@ -51,11 +50,11 @@ final class DesktopPanels {
         self.onScroll = onScroll
     }
 
-    var invertsWheel: Bool { defaults.bool(forKey: "InvertWheel") }
-    var sensitivity: Double { defaults.object(forKey: "WheelSensitivity") as? Double ?? 1 }
-    var showsLabels: Bool { defaults.object(forKey: "ShowPanelLabels") as? Bool ?? true }
-    var seeThrough: Bool { defaults.bool(forKey: "SeeThroughPanels") }
-    var previewsEnabled: Bool { defaults.bool(forKey: "WindowPreviews") }
+    var invertsWheel: Bool { DesktopPreferences.enabled(.reverseWheel) }
+    var sensitivity: Double { DesktopPreferences.threshold }
+    var showsLabels: Bool { DesktopPreferences.enabled(.showButtonNames) }
+    var seeThrough: Bool { DesktopPreferences.enabled(.seeThroughPanels) }
+    var previewsEnabled: Bool { DesktopPreferences.enabled(.windowPreviews) }
 
     var reservedHeight: CGFloat {
         guard let coordinates, sideBySide(coordinates) == nil else { return 0 }
@@ -88,11 +87,6 @@ final class DesktopPanels {
     func dismiss() {
         left.orderOut(nil)
         right.orderOut(nil)
-    }
-
-    func change(_ key: String, to value: Any) {
-        defaults.set(value, forKey: key)
-        draw()
     }
 
     private func sideBySide(_ display: DisplayCoordinates) -> (CGRect, CGRect)? {

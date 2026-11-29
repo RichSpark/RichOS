@@ -38,6 +38,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var status: NSStatusItem!
     private var shortcuts: DesktopShortcuts?
     private var controls: DesktopPanels!
+    private var appliedPreviews = false
+    private var pendingURL: URL?
+    private var settingsWindow: NSWindow?
     private var catalogue: SavedViewsPanel!
     private var dockMonitor: Timer?
     private var yieldsControls = false
@@ -121,12 +124,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         })
         wheel.pointThreshold = 24 * controls.sensitivity
         wheel.lineThreshold = 2 * controls.sensitivity
+        appliedPreviews = controls.previewsEnabled
         catalogue = SavedViewsPanel { [weak self] id, reopenSources in
             self?.openSaved(id, reopenSources: reopenSources)
         }
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "RichDesktop")
+        if let url = Bundle.main.url(forResource: "MenuBarPointer", withExtension: "png"),
+           let image = NSImage(contentsOf: url) {
+            image.size = NSSize(width: 18, height: 18)
+            image.isTemplate = true
+            status.button?.image = image
+        } else {
+            trace.error("menu bar pointer resource unavailable")
+            status.button?.title = "RichDesktop"
+        }
         status.button?.setAccessibilityLabel("RichDesktop")
         status.button?.toolTip = "RichDesktop"
         shortcuts = DesktopShortcuts { [weak self] command in self?.perform(command) }
@@ -138,12 +150,40 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(foregroundChanged),
                                                             name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        if DesktopLogin.suite != nil {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(suiteQuit(_:)),
+                                                                name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
                                                 name: NSApplication.didChangeScreenParametersNotification, object: nil)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveOpenView(_:)),
             name: Self.openViewNotice, object: Bundle.main.bundleURL.standardizedFileURL.path, suspensionBehavior: .deliverImmediately)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(suiteUpdated(_:)),
             name: DesktopUpdate.notice, object: nil, suspensionBehavior: .deliverImmediately)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(preferencesChanged(_:)),
+            name: DesktopPreferences.changed, object: Bundle.main.bundleURL.standardizedFileURL.path,
+            suspensionBehavior: .deliverImmediately)
+        requestPreviewPermission(ifNeeded: DesktopPreferences.takePreviewPermissionRequest())
+        if let url = pendingURL {
+            pendingURL = nil
+            application(NSApp, open: [url])
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: {
+            $0.absoluteString == "richdesktop-workspace://overview" ||
+            $0.absoluteString == "richdesktop-workspace://settings"
+        }) else { return }
+        guard controls != nil else {
+            pendingURL = url
+            return
+        }
+        if url.host == "settings" {
+            settings()
+        } else if application.modalWindow == nil {
+            overview()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -167,6 +207,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    @objc private func suiteQuit(_ event: Notification) {
+        guard let suite = DesktopLogin.suite,
+              let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleURL?.standardizedFileURL == suite,
+              let identifier = app.bundleIdentifier else { return }
+        DesktopPreferences.synchronize()
+        if !DesktopPreferences.enabled(.alwaysOn), !DesktopLogin.isRunning(suite, identifier: identifier) {
+            NSApp.terminate(nil)
+        }
     }
 
     @objc private func suiteUpdated(_ event: Notification) {
@@ -362,20 +413,60 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     @objc private func savedCatalogue() { catalogue.show(library) }
 
+    @objc private func preferencesChanged(_ event: Notification) {
+        applyPreferences()
+    }
+
+    private func applyPreferences() {
+        let span = DesktopTiming.Span()
+        guard DesktopPreferences.synchronize() else {
+            DesktopTiming.record(.settingsApply, span: span, outcome: .issues)
+            return
+        }
+        updateControls()
+        wheel.pointThreshold = 24 * controls.sensitivity
+        wheel.lineThreshold = 2 * controls.sensitivity
+        let previews = controls.previewsEnabled
+        let pendingPermission = DesktopPreferences.takePreviewPermissionRequest()
+        requestPreviewPermission(ifNeeded: pendingPermission || (previews && !appliedPreviews))
+        if previews != appliedPreviews {
+            appliedPreviews = previews
+            refreshPreviews()
+        }
+        DesktopTiming.record(.settingsApply, span: span, outcome: .complete)
+    }
+
+    private func requestPreviewPermission(ifNeeded needed: Bool) {
+        if needed, !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+    }
+
     @objc private func settings() {
+        if let settingsWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            settingsWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard NSApp.modalWindow == nil else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        DesktopPreferences.synchronize()
         let alert = NSAlert()
         alert.messageText = "RichDesktop Settings"
         let direction = NSButton(checkboxWithTitle: "Reverse wheel direction", target: nil, action: nil)
-        direction.state = controls.invertsWheel ? .on : .off
         let labels = NSButton(checkboxWithTitle: "Show button names", target: nil, action: nil)
-        labels.state = controls.showsLabels ? .on : .off
         let transparency = NSButton(checkboxWithTitle: "See-through panels", target: nil, action: nil)
-        transparency.state = controls.seeThrough ? .on : .off
         let previews = NSButton(checkboxWithTitle: "Window previews", target: nil, action: nil)
-        previews.state = controls.previewsEnabled ? .on : .off
+        let switches: [(DesktopPreferences.Key, NSButton, Bool)] = [
+            (.reverseWheel, direction, controls.invertsWheel),
+            (.showButtonNames, labels, controls.showsLabels),
+            (.seeThroughPanels, transparency, controls.seeThrough),
+            (.windowPreviews, previews, controls.previewsEnabled),
+        ]
+        for (_, button, enabled) in switches { button.state = enabled ? .on : .off }
         let sensitivity = NSPopUpButton()
-        sensitivity.addItems(withTitles: ["Less", "Standard", "More"])
-        sensitivity.selectItem(at: controls.sensitivity > 1.1 ? 0 : controls.sensitivity < 0.9 ? 2 : 1)
+        let levels = DesktopPreferences.Sensitivity.allCases
+        let initialLevel = DesktopPreferences.Sensitivity(threshold: controls.sensitivity)
+        sensitivity.addItems(withTitles: levels.map { $0.rawValue.capitalized })
+        sensitivity.selectItem(withTitle: initialLevel.rawValue.capitalized)
         sensitivity.setAccessibilityLabel("Wheel Sensitivity")
         let choices = NSStackView(views: [NSTextField(labelWithString: "Wheel sensitivity"), sensitivity])
         let bindings = DesktopShortcuts.Command.allCases.map { command in
@@ -390,16 +481,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         alert.accessoryView = stack
         alert.addButton(withTitle: "Done")
         alert.addButton(withTitle: "Cancel")
+        settingsWindow = alert.window
+        defer { settingsWindow = nil }
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        controls.change("InvertWheel", to: direction.state == .on)
-        controls.change("WheelSensitivity", to: [1.45, 1, 0.72][max(0, sensitivity.indexOfSelectedItem)])
-        controls.change("SeeThroughPanels", to: transparency.state == .on)
-        controls.change("ShowPanelLabels", to: labels.state == .on)
-        controls.change("WindowPreviews", to: previews.state == .on)
-        if controls.previewsEnabled, !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-        refreshPreviews()
-        wheel.pointThreshold = 24 * controls.sensitivity
-        wheel.lineThreshold = 2 * controls.sensitivity
+        for (key, button, wasEnabled) in switches where (button.state == .on) != wasEnabled {
+            DesktopPreferences.set(key, NSNumber(value: button.state == .on))
+        }
+        if levels.indices.contains(sensitivity.indexOfSelectedItem) {
+            let level = levels[sensitivity.indexOfSelectedItem]
+            if level != initialLevel { DesktopPreferences.set(.wheelSensitivity, NSNumber(value: level.threshold)) }
+        }
+        applyPreferences()
     }
 
     @objc private func stepOut() {
@@ -1750,6 +1842,14 @@ enum Main {
         if arguments.count == 4, arguments[1] == "--reopen-updated", let previous = pid_t(arguments[2]),
            previous > 1, getppid() == previous || getppid() == 1 {
             exit(DesktopUpdate.reopen(bundle: bundle, waitingFor: previous, version: arguments[3]) ? 0 : 1)
+        }
+        if arguments.count == 2, arguments[1] == "--start-for-suite" {
+            guard DesktopPreferences.synchronize() else { exit(1) }
+            guard DesktopPreferences.enabled(.alwaysOn) else { exit(0) }
+            exit(DesktopLogin.launchQuietly(bundle) ? 0 : 1)
+        }
+        if arguments.dropFirst().first == "--settings" {
+            exit(DesktopPreferences.answer(arguments.dropFirst(2), bundle: bundle) ? 0 : 1)
         }
         if arguments.count == 3, arguments[1] == "--activate-saved-view" {
             guard let id = UUID(uuidString: arguments[2]), let bundleID = Bundle.main.bundleIdentifier else { exit(2) }
