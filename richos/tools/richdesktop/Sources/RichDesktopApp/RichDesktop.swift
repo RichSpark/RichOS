@@ -40,6 +40,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var controls: DesktopPanels!
     private var appliedPreviews = false
     private var pendingURL: URL?
+    private var settingsWindow: NSWindow?
     private var catalogue: SavedViewsPanel!
     private var dockMonitor: Timer?
     private var yieldsControls = false
@@ -178,11 +179,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             pendingURL = url
             return
         }
-        guard application.modalWindow == nil else { return }
         if url.host == "settings" {
-            application.activate(ignoringOtherApps: true)
             settings()
-        } else {
+        } else if application.modalWindow == nil {
             overview()
         }
     }
@@ -442,6 +441,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     @objc private func settings() {
+        if let settingsWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            settingsWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard NSApp.modalWindow == nil else { return }
+        NSApp.activate(ignoringOtherApps: true)
         DesktopPreferences.synchronize()
         let alert = NSAlert()
         alert.messageText = "RichDesktop Settings"
@@ -475,6 +481,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         alert.accessoryView = stack
         alert.addButton(withTitle: "Done")
         alert.addButton(withTitle: "Cancel")
+        settingsWindow = alert.window
+        defer { settingsWindow = nil }
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         for (key, button, wasEnabled) in switches where (button.state == .on) != wasEnabled {
             DesktopPreferences.set(key, NSNumber(value: button.state == .on))
