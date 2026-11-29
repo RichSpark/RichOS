@@ -73,6 +73,21 @@ class BannerInput(unittest.TestCase):
         for action in ('tell process "RichOS"', 'keystroke "', 'key code 36'):
             self.assertIn('my dismissWalkBanners()\n' + action, guarded)
 
+    def test_apple_script_checks_only_the_input_branch_of_an_inline_if(self):
+        script = ('tell application "System Events"\n'
+                  'if exists button "A then B" of window 1 then click button "C else D" of window 1 '
+                  'else return "missing" -- else ignored\nend tell')
+        guarded = osa.guarded(script)
+        self.assertIn('then\nmy dismissWalkBanners()\nclick button "C else D" of window 1\n'
+                      'else\nreturn "missing" -- else ignored\nend if\nend tell', guarded)
+        self.assertEqual(guarded.count('my dismissWalkBanners()'), 1)
+
+    def test_apple_script_checks_key_down_before_holding_the_modifier(self):
+        script = 'tell application "System Events"\nkey down command\nkey up command\nend tell'
+        guarded = osa.guarded(script)
+        self.assertIn('my dismissWalkBanners()\nkey down command\nkey up command', guarded)
+        self.assertEqual(guarded.count('my dismissWalkBanners()'), 1)
+
     def test_read_only_apple_script_leaves_banners_on_screen(self):
         script = ('-- click button 1\n'
                   'tell application "System Events" to get name of menu item "click"')
