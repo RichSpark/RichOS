@@ -175,9 +175,10 @@
 /* ---------------------------------------------------------------- ROUND 117.1: the showing pointer */
 /* A big pointer that is not the user's (tour() in suite-tools.js): black with a white edge, as the
    Mac's own, so it reads on the dark sheet (white edge 16.6:1 on #141e34) and the light one (black
-   19.3:1 on #f7f5ef). It never takes a click. */
+   19.3:1 on #f7f5ef). It never takes a click. The cue and pointer stack just above the setup
+   overlay at z-index 60, with Settings above them. */
 .suite-pointer {
-  position: fixed; left: 0; top: 0; z-index: 2000; pointer-events: none; will-change: transform;
+  position: fixed; left: 0; top: 0; z-index: 62; pointer-events: none; will-change: transform;
   filter: drop-shadow(0 3px 5px rgba(0, 0, 0, .38));
   animation: suite-pointer-in .32s var(--suite-out) both;
 }
@@ -205,7 +206,7 @@
   100% { opacity: 0; }
 }
 .suite-ghost {
-  position: fixed; z-index: 1999; pointer-events: none; border-radius: 13px; display: block;
+  position: fixed; z-index: 61; pointer-events: none; border-radius: 13px; display: block;
   box-shadow: 0 6px 16px rgba(0, 0, 0, .3);
 }
 
