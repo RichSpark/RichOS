@@ -325,6 +325,11 @@ PAYLOAD="/Users/$TESTVM_GUEST_USER/testvm/$VM"
 # home's keychain and the launch must use the same path it was prepared for.
 GUEST_HOME="$PAYLOAD/home"
 guest_ssh "$VM" "rm -rf '$PAYLOAD' && mkdir -p '$PAYLOAD'"
+if ! stage_walk_inputs "$VM" "$IP" "$HERE"; then
+  log "REFUSED: could not stage the guest's walk input tools"
+  clean_up_this_runs_clone
+  exit 1
+fi
 
 if [ "$NOAPP" -eq 0 ]; then
 log "copying the bundle in..."

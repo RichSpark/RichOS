@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """window-gestures-update-walk.py's walker options, refused before any guest is touched."""
+import importlib.util
 import json
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 TOOL = Path(__file__).resolve().parents[1] / 'window-gestures-update-walk.py'
 failures = []
@@ -15,6 +17,29 @@ def check(name, cond, detail=''):
     if not cond:
         failures.append(name)
 
+
+spec = importlib.util.spec_from_file_location('update_walk', TOOL.with_name('update-in-place-walk.py'))
+update = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(update)
+dock = object.__new__(update.Walk)
+dock.vm = 'fixture'
+dock.dock = lambda _: '100, 200, 30, 40'
+for right in (False, True):
+    with patch.object(update.subprocess, 'run',
+                      return_value=subprocess.CompletedProcess([], 0, '{"dragged": true}', '')) as run:
+        dock.click_dock(right=right)
+        args = run.call_args.args[0]
+        expected = ['fixture', '115,220', '115,220', '--as-is'] + (['--right'] if right else [])
+        check('Dock click uses the shared guarded pointer command (right=%s)' % right,
+              Path(args[0]) == TOOL.with_name('pointer-drag.sh') and args[1:] == expected, args)
+with patch.object(update.subprocess, 'run',
+                  return_value=subprocess.CompletedProcess([], 3, '{"error":"banners"}', '')):
+    try:
+        dock.click_dock()
+    except update.StepFailed as exc:
+        check('Dock click surfaces input refusal', 'banners' in str(exc), exc)
+    else:
+        check('Dock click surfaces input refusal', False)
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

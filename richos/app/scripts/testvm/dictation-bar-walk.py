@@ -199,7 +199,7 @@ class BarWalk(dictation_walk.DictationWalk):
         guest(self.vm, 'osascript -e ' + shlex.quote(f'tell application "System Events" to key code {int(code)}'))
 
     def click(self, x, y):
-        guest(self.vm, shlex.quote(self.post_key) + f' --click {x:.0f},{y:.0f}')
+        guest(self.vm, dictation_walk.DISMISS_BANNERS + ' && ' + shlex.quote(self.post_key) + f' --click {x:.0f},{y:.0f}')
 
     def osa(self, script, timeout=40):
         return guest(self.vm, 'osascript -e ' + shlex.quote(script), timeout)
@@ -488,9 +488,8 @@ class BarWalk(dictation_walk.DictationWalk):
         out['modifier_flags'] = {'before': flags_before, 'after': self.modifier_flags()}
         flew = [x for x in self.dlog_lines()[since:] if 'the words flew to' in x]
         out['flight'] = flew[-1].split(' ', 1)[-1] if flew else 'no flight: the app gave Accessibility no rectangle, so the bar said Added alone'
-        # Chrome's first run posts macOS notification banners at the top right, at the item's own
-        # x (walk-e7b42c44d5d8's frame); recorded here, left in place, so the next step's press
-        # meets what a person's press after Chrome's first run meets (see open_menu_from_item).
+        # Chrome's first run posts banners at the item's own x (walk-e7b42c44d5d8).
+        # Record them here before the next input's banner check.
         out['banners'] = self.banners()
         return out
 
@@ -500,14 +499,6 @@ class BarWalk(dictation_walk.DictationWalk):
             return self.osa('tell application "System Events" to tell process "NotificationCenter" to get {position, size} of windows', 20)
         except (StepFailed, RuntimeError, subprocess.TimeoutExpired) as exc:
             return f'(unread: {str(exc)[:120]})'
-
-    def clear_banners(self):
-        """Notification banners dismissed (NotificationCenter restarted by launchd), with their
-        geometry recorded before and after."""
-        before = self.banners()
-        guest(self.vm, 'killall NotificationCenter 2>/dev/null || true')
-        time.sleep(3)
-        return {'banners_before': before, 'banners_after': self.banners()}
 
     def item_answers(self, tool_pid):
         """Whether the tool's main thread answers Accessibility for its menu bar item (System Events
@@ -526,8 +517,8 @@ class BarWalk(dictation_walk.DictationWalk):
         front app, whether the tool's main thread still answers for the item); then, with Command
         believed held, a Command key-up is posted (walk-411cc5b8669f: after the paste into Chrome
         the item saw a mouse-up alone, which is how AppKit delivers a Command-click to a status
-        item: the start of dragging it), else the banners are dismissed; and the item is pressed
-        once more. Returns the evidence; raises with it when the second press opens nothing either."""
+        item: the start of dragging it). Then the item is pressed once more. Returns the
+        evidence or raises with it when the second press opens nothing either."""
         (ix, iy), item = self.item_center()
         tool = self.tool_pids()
         self.click(ix, iy)
@@ -545,8 +536,6 @@ class BarWalk(dictation_walk.DictationWalk):
             }
             if 'command' in flags.split(';')[0]:
                 evidence['command_released'] = self.release_command()
-            else:
-                evidence['banners_cleared'] = self.clear_banners()
             evidence['presses'] = 2
             self.click(ix, iy)
         try:

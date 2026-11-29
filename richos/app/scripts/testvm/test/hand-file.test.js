@@ -38,6 +38,7 @@ function drag(sourceBytes, desktopBytes) {
       Application: () => se,
       ObjC: {import: () => {}},
       delay: () => {},
+      clearWalkBanners: () => 0,
       $: Object.assign(() => ({}), {
         NSFileManager: {defaultManager: fm},
         NSHomeDirectory: () => ({js: home}),

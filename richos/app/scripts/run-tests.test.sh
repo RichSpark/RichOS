@@ -735,12 +735,12 @@ echo ""
 echo "=== G. RICHOS_GUI_HOST: the guest route, against a stand-in guest ==="
 GBOX="$TMP/guest-route"; GBIN="$TMP/guest-bin"; GSUDO="$TMP/guest-sudo"
 GROOT="$TMP/guest-home"; GLOG="$TMP/guest-log"; GPRE="$TMP/guest-prebuilt"; GENG="$TMP/guest-engine"
-mkdir -p "$GBOX/testvm" "$GBIN" "$GSUDO" "$GROOT" "$GLOG" "$GPRE" "$GENG"
+mkdir -p "$GBOX/testvm/guest-tools" "$GBIN" "$GSUDO" "$GROOT" "$GLOG" "$GPRE" "$GENG"
 # The guest half resolves its own paths with `pwd -P`; /var is a symlink on macOS.
 GROOT="$(cd "$GROOT" && pwd -P)"
 install_harness "$GBOX"
 G_READY=1
-for f in testvm/run-suite.sh testvm/suite-walk.sh testvm/suite-in-guest.sh lib/gui-launch.sh; do
+for f in testvm/run-suite.sh testvm/suite-walk.sh testvm/suite-in-guest.sh testvm/guest-tools/cliclick lib/gui-launch.sh; do
   if [ -f "$DIR/$f" ]; then cp "$DIR/$f" "$GBOX/$f"; else G_READY=""; G_MISSING="${G_MISSING:-} $f"; fi
 done
 echo "the engine a suite provisions from" > "$GENG/VERSION"
@@ -901,7 +901,11 @@ else
   cat > "$GBOX/front-door.test.sh" <<'SH'
 #!/bin/bash
 [ "$1" = --release ] && [ -f "$2/RichOS.app.tar.gz" ] && [ "$3" = --evidence ] || exit 64
-[ "$(cliclick)" = guest-cliclick ] || exit 64
+# Verify the shipped guard is staged. Only run the fake binary in this stand-in guest.
+wrapper="$(command -v cliclick)"
+[ "$wrapper" = "$HOME/run-suite/bin/cliclick" ] || exit 64
+cmp -s "$wrapper" "$(dirname "$0")/testvm/guest-tools/cliclick" || exit 64
+[ "$("${wrapper}-bin")" = guest-cliclick ] || exit 64
 mkdir -p "$4" || exit 2
 echo front-door-evidence > "$4/observed"
 echo "front-door ran in the guest with the transferred archive"

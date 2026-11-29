@@ -140,7 +140,8 @@ cp -R "$SCRIPTS" "$T/scripts" || no_guest "could not stage $SCRIPTS"
 if [ -n "$RELEASE" ]; then
   mkdir -p "$PAYLOAD/release" "$PAYLOAD/bin" || no_guest "cannot stage release inputs"
   cp "$RELEASE/RichOS.app.tar.gz" "$PAYLOAD/release/" || no_guest "could not stage the release archive"
-  cp -p "$CLICLICK" "$PAYLOAD/bin/cliclick" || no_guest "could not stage cliclick"
+  cp -p "$CLICLICK" "$PAYLOAD/bin/cliclick-bin" || no_guest "could not stage cliclick"
+  cp -p "$HERE/guest-tools/cliclick" "$PAYLOAD/bin/cliclick" || no_guest "could not stage the cliclick input guard"
 fi
 
 ENGINE="${RICHOS_GUI_ENGINE_SOURCE:-$REPO_DIR/engine}"

@@ -178,7 +178,7 @@ PY
 )"
 
 # The program travels on stdin, never in a remote command line.
-{ printf '%s\n' "$PARAMS"; cat "$HERE/pointer-drag.js"; } | ag "$REMOTE_OSA" 2>&1 | {
+{ printf '%s\n' "$PARAMS"; cat "$HERE/walk-input.js" "$HERE/pointer-drag.js"; } | ag "$REMOTE_OSA" 2>&1 | {
   answer="$(cat)"
   printf '%s\n' "$answer"
   case "$answer" in *'"error"'*) exit 3 ;; *'"dragged"'*|*'"hovered"'*|*'"scrolled"'*|*'"doubled"'*) exit 0 ;; *) exit 4 ;; esac

@@ -214,12 +214,14 @@ class Walk:
     def click_dock(self, right=False):
         raw = self.dock('return (position of icon) & (size of icon)')
         x, y, w, h = (int(part.strip()) for part in raw.split(','))
-        point = [x + w // 2, y + h // 2]
-        params = {'asis': True, 'right': right, 'points': [point, point], 'rest': .1}
-        script = 'var DRAG_PARAMS = ' + json.dumps(params) + ';\n' + (HERE / 'pointer-drag.js').read_text()
-        r = subprocess.run([str(HERE / 'guest.sh'), self.vm, 'osascript -l JavaScript -'], input=script,
-                           capture_output=True, text=True, timeout=60)
-        return r.stdout.strip()
+        point = f'{x + w // 2},{y + h // 2}'
+        argv = [str(HERE / 'pointer-drag.sh'), self.vm, point, point, '--as-is']
+        if right:
+            argv.append('--right')
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise StepFailed('Dock click failed: ' + (result.stdout + result.stderr).strip()[-600:])
+        return result.stdout.strip()
 
     def pinned(self):
         # The Dock's preferences hold bookmark data, which JSON cannot carry: read the XML plist.

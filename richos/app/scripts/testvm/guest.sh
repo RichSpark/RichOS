@@ -129,7 +129,7 @@ fi
 # and the key come from lib.sh — nothing here keeps a second copy of them, which
 # is the whole reason eleven hand-rolled wrappers were a problem.
 IP="$(guest_addr)" || exit 1
-ssh "${TESTVM_SSH_OPTS[@]}" -i "$TESTVM_SSH_KEY" "$TESTVM_GUEST_USER@$IP" "$CMD"
+ssh "${TESTVM_SSH_OPTS[@]}" -i "$TESTVM_SSH_KEY" "$TESTVM_GUEST_USER@$IP" "$(with_walk_input_path "$VM" "$CMD")"
 RC=$?
 
 # 255 is ssh's OWN failure code — it could not connect, authenticate or allocate

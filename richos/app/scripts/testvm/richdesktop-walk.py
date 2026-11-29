@@ -255,22 +255,6 @@ class Walk:
         time.sleep(2)
         return True
 
-    def clear_banners(self):
-        """Close the guest's login-item banners ("Background Items Added"), which sit over the top right of
-        the screen where RichDesktop's canvas bar puts Arrange and New Workspace: each banner's close
-        button shows on hover at its top-left corner."""
-        self.guest("killall NotificationCenter usernoted 2>/dev/null; sleep 3")
-        for _ in range(6):
-            code, text = self.osa('tell application "System Events" to get position of every window of process "NotificationCenter"')
-            nums = [int(float(v)) for v in text.replace("{", "").replace("}", "").split(",") if v.strip().lstrip("-").replace(".", "").isdigit()]
-            if code or len(nums) < 2:
-                return
-            x, y = nums[0], nums[1]
-            self.pointer(f"{x + 130},{y + 40}", f"{x + 170},{y + 42}", "--hover")
-            time.sleep(0.6)
-            self.click(x + 3, y + 6)
-            time.sleep(1)
-
     def ocr(self, name, pattern):
         code, text = run([HERE.parent / "qa/ocr-find.sh", pattern, self.out / f"{name}.png", "--quiet"], 120)
         return code == 0
@@ -309,9 +293,6 @@ class Walk:
             self.set_frame("RichFiles", 940, 520, 720, 420)
             self.set_frame(TA, 300, 270, 1024, 700)
         self.osa(f'tell application "System Events" to tell process "{TA}" to set frontmost to true')
-        self.guest("killall NotificationCenter; sleep 2")
-        time.sleep(2)
-        self.clear_banners()
         windows = self.frames()
         self.home = windows
         (self.out / "windows-before.json").write_text(json.dumps({"|".join(k): v for k, v in windows.items()}, indent=1))
@@ -553,7 +534,6 @@ class Walk:
         self.press(RD, "Done")
 
     def arrange(self):
-        self.clear_banners()
         if not self.press(RD, "Arrange"):
             self.record("Arrange is on the canvas bar", False)
             return

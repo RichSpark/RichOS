@@ -71,6 +71,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from relaunch import guest, relaunch  # noqa: E402
 
+DISMISS_BANNERS = '/usr/bin/python3 -B "$HOME/testvm/.walk-tools/walk_banners.py" >/dev/null'
+
 _spec = importlib.util.spec_from_file_location('adopt_walk', HERE / 'adopt-walk.py')
 adopt_walk = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(adopt_walk)
@@ -201,7 +203,7 @@ class DictationWalk(adopt_walk.Walk):
         through ax.sh, whose preflight costs seconds a press cannot spend (minor 9: the second
         tap comes within 1 s of the sample's end). Returns when the event has been posted."""
         if key == 'brightness':
-            guest(self.vm, shlex.quote(self.post_key) + ' --brightness-down')
+            guest(self.vm, DISMISS_BANNERS + ' && ' + shlex.quote(self.post_key) + ' --brightness-down')
         else:
             guest(self.vm, 'osascript -e ' + shlex.quote(f'tell application "System Events" to key code {int(key)}'))
 

@@ -249,6 +249,9 @@ def run(P, ax, host):
         if not front():
             return error('notfrontmost', 'coordinate click would land in another process')
         try:
+            host.before_input()
+            if not front():
+                return error('notfrontmost', 'frontmost process changed before coordinate click')
             host.click_at(P['atx'], P['aty'])
         except Exception as e:
             return error('clickfailed', e)
@@ -383,6 +386,7 @@ def run(P, ax, host):
             pressed_node = ({'role': text(el, 'AXRole'), 'title': text(el, 'AXTitle'), 'id': P.get('id')}
                             if P.get('expect') else full(target))
             # Guest-clock receipts, used by reap-walk: the press is timed where it happens.
+            host.before_input()
             pressed_at = host.now_ms()
             press_sent = True
             ax.perform(el, 'AXPress')
@@ -426,9 +430,11 @@ def run(P, ax, host):
                 return meta + '\n' + error('typefailed', 'guest clipboard is not text; left unchanged')
             try:
                 host.set_clipboard(P.get('input', ''))
-                if P.get('replace'):
-                    host.keystroke('a', command=True)
-                host.keystroke('v', command=True)
+                for key in ('a', 'v') if P.get('replace') else ('v',):
+                    host.before_input()
+                    if not front() or not get(el, 'AXFocused', False):
+                        return meta + '\n' + error('focusfailed', 'target lost focus before typing')
+                    host.keystroke(key, command=True)
                 # WebKit updates AXValue asynchronously after the keystroke returns.
                 verified = False
                 for _ in range(20):
@@ -619,6 +625,13 @@ class GuestHost:
         if r.returncode:
             raise RuntimeError(r.stderr.strip() or 'osascript failed')
         return r.stdout
+
+    def before_input(self):
+        from pathlib import Path
+        script = Path.home() / 'testvm/.walk-tools/walk_banners.py'
+        result = subprocess.run(['/usr/bin/python3', '-B', str(script)], capture_output=True, text=True, timeout=7)
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip() or 'notification banner check failed')
 
     def click_at(self, x, y):
         self._osascript('tell application "System Events" to click at {%d, %d}' % (int(x), int(y)))

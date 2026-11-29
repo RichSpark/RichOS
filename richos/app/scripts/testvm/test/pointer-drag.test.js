@@ -12,9 +12,10 @@ const assert = require("assert");
 
 const SOURCE = fs.readFileSync(path.join(__dirname, "..", "pointer-drag.js"), "utf8");
 
-function drive(params, frontmost, named) {
+function drive(params, frontmost, named, sweep = () => 0) {
   const posted = [];
   const asked = [];
+  const input = [];
   const sandbox = {
     ObjC: { import() {} },
     delay() {},
@@ -40,12 +41,15 @@ function drive(params, frontmost, named) {
   $.CGEventSetFlags = (ev, flags) => { ev.flags = flags; };
   $.CGEventSetIntegerValueField = (ev, field, value) => { if (field === 1) ev.clickState = value; };
   $.CGEventCreateKeyboardEvent = (src, code, down) => ({ type: down ? 10 : 11, code });
-  $.CGEventPost = (tap, ev) => posted.push(ev);
+  $.CGEventPost = (tap, ev) => { posted.push(ev); input.push(ev.type); };
   sandbox.$ = $;
-  const fn = new Function("ObjC", "delay", "Application", "$", "DRAG_PARAMS",
+  const fn = new Function("ObjC", "delay", "Application", "$", "DRAG_PARAMS", "clearWalkBanners",
     SOURCE + "\nreturn run();");
-  const answer = JSON.parse(fn(sandbox.ObjC, sandbox.delay, sandbox.Application, sandbox.$, params));
-  return { answer, posted, asked };
+  const answer = JSON.parse(fn(sandbox.ObjC, sandbox.delay, sandbox.Application, sandbox.$, params, () => {
+    input.push("clear");
+    return sweep();
+  }));
+  return { answer, posted, asked, input };
 }
 
 // A left drag, as the divider pull uses it.
@@ -73,7 +77,8 @@ function drive(params, frontmost, named) {
 
 // Fn can be present on legitimate pointer events after keyboard input.
 {
-  const { answer, posted } = drive({ pid: 42, points: [[10, 5]], double: true, fn: true }, true);
+  const { answer, posted, input } = drive({ pid: 42, points: [[10, 5]], double: true, fn: true }, true);
+  assert.deepStrictEqual(input, [5, "clear", 1, 2, "clear", 1, 2]);
   assert.strictEqual(answer.doubled, true);
   assert.deepStrictEqual(posted.slice(1).map((e) => e.clickState), [1, 1, 2, 2]);
   assert.ok(posted.every((e) => e.flags === 0x800000), "Fn is the only requested modifier");
@@ -81,11 +86,25 @@ function drive(params, frontmost, named) {
 
 // A click, then Down pressed from the same guest process after the button comes up.
 {
-  const { answer, posted } = drive({ pid: 42, points: [[10, 5], [10, 5]], step: 8, pause: 0, rest: 0,
-                                     thenKey: 125, thenAfter: 0.1 }, true);
+  const { answer, posted, input } = drive({ pid: 42, points: [[10, 5], [10, 5]], step: 8, pause: 0, rest: 0,
+                                     thenKey: 125, thenAfter: 0.1 }, true, null, () => 1);
+  assert.deepStrictEqual(input, [5, "clear", 1, 2, "clear", 10, 11]);
+  assert.strictEqual(answer.banners_dismissed, 2);
   assert.strictEqual(answer.thenKey, 125);
   assert.deepStrictEqual(posted.map((e) => e.type), [5, 1, 2, 10, 11]);
   assert.deepStrictEqual(posted.slice(3).map((e) => e.code), [125, 125]);
+}
+
+// A failed banner check withholds the click. An input-free hover leaves banners visible.
+{
+  const fail = () => { throw new Error("banner still on screen"); };
+  const base = { pid: 42, points: [[10, 5], [10, 5]], step: 8, pause: 0, rest: 0 };
+  const blocked = drive(base, true, null, fail);
+  assert.strictEqual(blocked.answer.error, "banners");
+  assert.deepStrictEqual(blocked.input, [5, "clear"]);
+  const hover = drive({ ...base, hover: true }, true, null, fail);
+  assert.strictEqual(hover.answer.hovered, true);
+  assert.deepStrictEqual(hover.input, [5, 5]);
 }
 
 // A right-click: one point twice.
@@ -186,9 +205,9 @@ function drive(params, frontmost, named) {
   $.CGEventCreateMouseEvent = (src, type, point, button) => ({ type, button, x: point.x, y: point.y });
   $.CGEventSetFlags = (ev, flags) => { ev.flags = flags; };
   $.CGEventPost = (tap, ev) => posted.push(ev);
-  const fn = new Function("ObjC", "delay", "Application", "$", "DRAG_PARAMS", SOURCE + "\nreturn run();");
+  const fn = new Function("ObjC", "delay", "Application", "$", "DRAG_PARAMS", "clearWalkBanners", SOURCE + "\nreturn run();");
   const answer = JSON.parse(fn({ import() {} }, () => {}, sandbox.Application, $,
-    { pid: 0, points: [[700, 1020], [700, 1020]], step: 8, pause: 0, rest: 0, asis: true }));
+    { pid: 0, points: [[700, 1020], [700, 1020]], step: 8, pause: 0, rest: 0, asis: true }, () => 0));
   assert.strictEqual(answer.dragged, true);
   assert.strictEqual(answer.asis, true);
   assert.strictEqual(answer.front_before, "Finder", "the answer names what was frontmost before the click");
