@@ -26,6 +26,10 @@
       "why": "The sheet with the video he just made (round 79) is measured in both themes by tests/video-anywhere.js: its heading, its line, Save video, Record again, Discard and where it says the file went at 4.5:1, their edges and the card's at 3:1. It opens only after a recording, which that suite makes."
     },
     {
+      "id": "richdesktop-page",
+      "why": "The RichDesktop page is covered by tests/rail-tool-pages.js. It opens the shipped page from the navigation rail in both themes and checks visible text at the WCAG AA floor, controls at 3:1 and text size at 16px or higher."
+    },
+    {
       "id": "richfiles-page",
       "why": "The RichFiles page is covered by the two-theme RichFiles check in tests/nav-rail.js. It opens the shipped page from the navigation rail and requires window.__contrastProbe to measure the heading and page without a failing or unprovable pair. The file browser itself uses AppKit and is outside WebKit's DOM contrast walk."
     },
