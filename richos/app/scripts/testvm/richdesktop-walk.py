@@ -472,7 +472,8 @@ class Walk:
                 time.sleep(1)
                 # The window's title gains "Edited" once typed in, so every window's text is read.
                 _, text = self.osa(f'tell application "System Events" to tell process "{first[0]}" to get value of text area 1 of scroll area 1 of every window')
-                self.record("a click in a live window and typing reach that window", "typed in focus" in text, text[:200])
+                # TextEdit capitalizes a sentence's first word, so the typed words are matched without case.
+                self.record("a click in a live window and typing reach that window", "typed in focus" in text.lower(), text[:200])
                 self.shot("11-typed")
             self.key(53)
             time.sleep(2)
@@ -481,7 +482,9 @@ class Walk:
             self.record("Esc while the live window has the keyboard leaves the view in place", stays)
             surface = self.backdrop()
             if surface:
-                self.click(round(surface[0] + surface[2] - 60), round(surface[1] + surface[3] - 60))
+                # The backdrop's left edge, halfway down: free of the focused windows, and clear of the Dock
+                # (its bottom-right corner is the Dock's Trash on the guest's display).
+                self.click(round(surface[0] + 60), round(surface[1] + surface[3] / 2))
             time.sleep(1)
             self.key(53)
             self.back_on_canvas("13-esc-out", swept)
