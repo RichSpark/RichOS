@@ -1,5 +1,6 @@
 import CoreFoundation
 import Foundation
+import ServiceManagement
 
 enum DesktopPreferences {
     static let changed = Notification.Name("app.richos.richdesktop.settings-changed")
@@ -78,6 +79,9 @@ enum DesktopPreferences {
                 _ = DesktopLogin.set(previous == .enabled || previous == .requiresApproval)
                 return false
             }
+        }
+        if name == "StartAtLogin", on, previous == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
         }
         return true
     }
