@@ -3976,6 +3976,8 @@
           return providerView();
         case "setup_status":
           return setupStatusOf();
+        case "setup_tour_diagnostic":
+          return null;
         // HE PRESSES THE BUTTON. It installs nothing here — the point of the mock is the
         // SURFACE — but it emits the same progress events the real command emits, on the
         // same channel, and it can be made to fail, because the failure states are the ones

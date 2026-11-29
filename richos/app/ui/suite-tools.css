@@ -1,16 +1,9 @@
-/* THE FIVE TOOLS THAT COME WITH RICH (round 70, richos-hq design/mockups/rounds/round-70; the
-   strip on the setup sheet, the tools card in the conversation and the line above the message
-   box; `suite-tools.js`). Every color is one of the app's own tokens; nothing readable is under
-   16px. The round measured every line and indicator it draws against the color behind it in both
-   themes (its audit-contrast.json, built from these same tokens): text 4.5:1 (3:1 at 24px and
-   up), indicators 3:1, no exemption claimed. `tests/contrast.js` measures them here too.
-   The 14px ticks inside the round gold marks are glyphs, measured as indicators, as the app's own
-   installed mark is. */
-
+/* Round 117.2: the first-run tool strip, cards and teaching pointer. */
 :root { --suite-out: cubic-bezier(0.22, 1, 0.36, 1); }
 
 /* ---------------------------------------------------------------- the strip on the setup sheet */
-.overlay-panel--setup.has-suite { width: min(660px, 92vw); }
+/* ROUND 117: 680px (was 660px), so four names across, RichDesktop the widest, sit without crowding. */
+.overlay-panel--setup.has-suite { width: min(680px, 92vw); }
 .overlay-panel--setup.has-suite .setup-items--r19 { margin-bottom: 16px; }
 
 .suite-strip {
@@ -22,7 +15,8 @@
 }
 .suite-strip[hidden] { display: none; }
 .suite-strip-head { margin: 0 0 12px; font-size: 1.0625rem; font-weight: 600; color: var(--ink); }
-.suite-icons { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+/* ROUND 117: eight, four across in two rows (five across was one row). */
+.suite-icons { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px 6px; }
 .suite-ico {
   position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px;
   padding: 8px 2px; border: 1px solid transparent; border-radius: 10px;
@@ -40,7 +34,7 @@
 .suite-line { margin: 12px 2px 0; min-height: 3.1em; font-size: 1.0625rem; line-height: 1.45; color: var(--ink); }
 .suite-line b { font-weight: 600; }
 
-/* The same five while things install: each arrives when the piece it runs on is in. */
+/* The same eight while things install: each arrives when the piece it runs on is in. */
 .suite-strip--arrive .suite-ico { cursor: default; }
 .suite-strip--arrive .suite-ico:hover img { transform: none; }
 .suite-strip--arrive .suite-ico img { filter: grayscale(1); opacity: .34; transform: scale(.9); }
@@ -54,6 +48,20 @@
   transform: scale(0); transition: transform .4s var(--suite-out) .12s;
 }
 .suite-ico.is-in .suite-ico-tick { transform: scale(1); }
+
+/* ROUND 117: while things install, the eight stay four across in two rows, each a small icon with
+   its name and its Waiting or Ready beside it. Big icons with the word under them (round 70's five
+   in one row) made the sheet taller than a 1440 x 900 window allows once there were two rows: Rich's
+   line or the account sentence and Start ran out of the sheet and had to be scrolled to. */
+.suite-strip--arrive .suite-icons { gap: 6px 4px; }
+.suite-strip--arrive .suite-ico {
+  display: grid; grid-template-columns: 32px minmax(0, 1fr); grid-template-rows: auto auto;
+  column-gap: 9px; row-gap: 0; align-items: center; justify-items: start; padding: 4px 4px 4px 3px;
+}
+.suite-strip--arrive .suite-ico img { grid-row: 1 / 3; width: 32px; height: 32px; border-radius: 8px; }
+.suite-strip--arrive .suite-ico-name { line-height: 1.3; }
+.suite-strip--arrive .suite-ico-state { line-height: 1.3; }
+.suite-strip--arrive .suite-ico-tick { top: -2px; left: 22px; width: 18px; height: 18px; }
 @keyframes suite-pop { 0% { transform: scale(.82); } 55% { transform: scale(1.1); } 100% { transform: none; } }
 
 /* RichScribe's item arrives in the rail when the voice & video tools are in. */
@@ -118,6 +126,9 @@
 .suite-rest { padding: 14px 18px 16px; border-top: 1px solid var(--line-strong); background: var(--surface-raised); }
 .suite-rest-head { margin: 0 0 10px; font-weight: 600; font-size: 1rem; color: var(--ink); }
 .suite-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+/* ROUND 117: seven tiles. RichBrief, which comes to you when a call starts, takes the first row;
+   the six that live in the rail sit under it, two across. */
+.suite-tile[data-tool="brief"] { grid-column: 1 / -1; }
 .suite-tile {
   display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 12px; align-items: start; text-align: left;
   padding: 10px 12px 11px 10px; border-radius: 10px; border: 1px solid var(--line-control); background: var(--surface);
@@ -127,7 +138,6 @@
 .suite-tile img { width: 44px; height: 44px; border-radius: 10px; display: block; }
 .suite-tile-name { display: flex; align-items: baseline; gap: 8px; font-weight: 600; font-size: 1.0625rem; }
 .suite-tile-what { display: block; color: var(--ink-soft); font-size: 1rem; line-height: 1.4; margin-top: 1px; }
-.suite-rest-foot { margin: 12px 0 0; color: var(--ink-soft); font-size: 1rem; }
 
 /* Where a tool lives: its item in the navigation rail answers while its tile is pointed at. */
 /* As the rail's own selected item draws it (style.css `.nr-item.is-sel`): the glyph in --nr-sel and
@@ -162,6 +172,43 @@
 .suite-brief-life { height: 2px; margin-top: 12px; border-radius: 1px; background: linear-gradient(90deg, transparent, var(--gold), transparent); background-size: 50% 100%; background-repeat: no-repeat; animation: suite-sweep 1.8s linear infinite; }
 @keyframes suite-sweep { from { background-position: -60% 0; } to { background-position: 160% 0; } }
 
+/* ---------------------------------------------------------------- ROUND 117.1: the showing pointer */
+/* A big pointer that is not the user's (tour() in suite-tools.js): black with a white edge, as the
+   Mac's own, so it reads on the dark sheet (white edge 16.6:1 on #141e34) and the light one (black
+   19.3:1 on #f7f5ef). It never takes a click. */
+.suite-pointer {
+  position: fixed; left: 0; top: 0; z-index: 2000; pointer-events: none; will-change: transform;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, .38));
+  animation: suite-pointer-in .32s var(--suite-out) both;
+}
+.suite-pointer svg { display: block; transform-origin: 4px 4px; animation: suite-pointer-in-svg .4s var(--suite-out) both; }
+.suite-pointer.is-going { animation: suite-pointer-out .3s ease-in both; }
+@keyframes suite-pointer-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes suite-pointer-in-svg { from { transform: scale(1.25); } to { transform: none; } }
+@keyframes suite-pointer-out { to { opacity: 0; } }
+
+/* The cue while it runs: the words rise into the line, a small copy of the icon drops from the tool
+   to the line, and the line rings once in gold (--gold: 6.87:1 on the dark strip, 3.6:1 on the
+   light one). */
+.suite-line { position: relative; }
+.suite-line-in { display: inline-block; animation: suite-line-rise .42s var(--suite-out) both; }
+@keyframes suite-line-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.suite-line::before {
+  content: ""; position: absolute; inset: -7px -9px; border-radius: 10px; pointer-events: none;
+  border: 2px solid var(--gold); opacity: 0;
+}
+.suite-line.is-told::before { animation: suite-line-ring 1.15s var(--suite-out) both; }
+@keyframes suite-line-ring {
+  0% { opacity: 0; transform: scale(.985); }
+  18% { opacity: 1; transform: none; }
+  62% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.suite-ghost {
+  position: fixed; z-index: 1999; pointer-events: none; border-radius: 13px; display: block;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .3);
+}
+
 /* ---------------------------------------------------------------- the line above the message box */
 .voice-hint {
   display: flex; align-items: center; gap: 8px; margin: 0 0 8px 2px; color: var(--ink); font-size: 1rem;
@@ -175,4 +222,5 @@
   .suite-ico img, .suite-turn, .suite-tile { transition: none; }
   .suite-strip--arrive .suite-ico.is-in img { animation: none; }
   #nav-rail .nr-item.suite-here::after, .suite-brief-life { animation: none; }
+  .suite-line-in, .suite-pointer svg { animation: none; }
 }

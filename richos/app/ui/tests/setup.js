@@ -45,7 +45,7 @@ const MAIN_JS = fs.readFileSync(path.join(UI_DIR, "main.js"), "utf8");
 
 /// Open the shell with a preset, recording every `invoke` so the arguments a click produces
 /// can be READ rather than inferred from what changed on screen.
-async function openApp(browser, preset) {
+async function openApp(browser, preset, { clock = false } = {}) {
   const page = await browser.newPage({ viewport: { width: 1400, height: 950 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
@@ -75,6 +75,7 @@ async function openApp(browser, preset) {
       window.__RICHOS_MOCK_PRESET__ = v;
     }, preset);
   }
+  if (clock) await page.clock.install();
   await page.goto(APP);
   await leaveHome(page);
   await page.waitForSelector(".nav-thread", { state: "attached" });
@@ -97,8 +98,7 @@ const sheetText = (page) =>
 //     (`setup_view.rs` SETUP_ACCOUNT_NOTE and SETUP_DOWNLOAD_LINE), so a changed word is not
 //     exempt; and each constant is asserted to be his text, word for word. (His round 70 line
 //     for the voice & video tools, `setup.rs` MEDIA_TOOLS_WHY, holds the floor and needs none.);
-//   - round 70's line under the strip of five tools (his words, one at a time, RichScribe's when
-//     the sheet opens), compared against `suite-tools.js`'s own five lines;
+//   - the line under the tools strip, compared against `suite-tools.js`'s eight approved lines;
 //   - the counter element's own text (`[data-counter]`), and only when it is a counter.
 // Every other word on the sheet keeps the full floor; case 2b proves a path on another line
 // still fails.
@@ -113,13 +113,13 @@ function rustConst(file, name) {
     .replace(/\\(["\\])/g, "$1");
 }
 const HIS_TOOLS_LINE = rustConst("crates/richos-core/src/setup.rs", "MEDIA_TOOLS_WHY");
-/// Round 70's five lines under the setup sheet's strip, the CEO's words (2026-11-13), as
+/// Round 117.2's eight lines under the setup sheet's strip, as
 /// `suite-tools.js` carries them: one at a time on the sheet, RichScribe's when it opens.
 /// RichScribe's ("private/local", "$140+/year") and RichBrief's ("$160+/year") would trip the floor.
 const SUITE_LINES = (() => {
   const src = fs.readFileSync(path.join(UI_DIR, "suite-tools.js"), "utf8");
   const lines = [...src.matchAll(/^\s+line: "((?:[^"\\]|\\.)*)",$/gm)].map((m) => m[1].replace(/\\(["\\])/g, "$1"));
-  if (lines.length !== 5) throw new Error("suite-tools.js carries " + lines.length + " strip lines, not five");
+  if (lines.length !== 8) throw new Error("suite-tools.js must carry eight strip lines; found " + lines.length);
   return lines;
 })();
 const HIS_DOWNLOAD_LINE = rustConst("src-tauri/src/setup_view.rs", "SETUP_DOWNLOAD_LINE");
@@ -1888,17 +1888,18 @@ async function main() {
   });
 
   // =======================================================================================
-  // ROUND 70 (richos-hq design/mockups/rounds/round-70; `suite-tools.js`): the five tools that
-  // come with Rich, on a first install. Every word is the round's, the CEO's of 2026-11-13.
+  // Round 117.2: the eight tools that come with Rich, on a first install.
   // =======================================================================================
 
-  /// Round 70's five, in order, with the CEO's line for each (build/mockup.js TOOLS[id].line).
   const SUITE = [
     ["RichScribe", "Talk instead of typing, anywhere on this Mac. A free & private/local replacement for Wispr Flow. It saves you $140+/year👍"],
     ["RichBrief", "Automatic meeting notes whenever you want. A free & private Granola Business replacement that saves you $160+/year👍"],
     ["RichFinder", "Instantly find everything. Even if you don't remember anything. Just describe what you want and RichFinder will find it!"],
     ["RichCleaner", "Never organize another screenshot or file again. Just click it, hit your RichScribe key, say a few words and you're done!"],
     ["RichFiles", "The best free & open-source file manager for Mac. You'll never want to use Apple's Finder for the rest of your LIFE!"],
+    ["RichDesktop", "What if you could have a 10x better desktop UX? Would you want to make your life easier and more fun?"],
+    ["RichGlance", "The best free & open-source screenshot tool for Mac. Everything you've been missing from Apple's standard screenshot tool."],
+    ["RichPass", "Safer than any password manager. A smart and secure way to re-generate unbreakable passwords from scratch without saving any."],
   ];
   const suiteLine = (page) => page.evaluate(() => document.querySelector("#setup-suite .suite-line").innerText.replace(/\s+/g, " ").trim());
   const suiteStates = (page) => page.evaluate(() =>
@@ -1914,17 +1915,29 @@ async function main() {
     return page;
   };
 
-  await run.check("26a round 70: the setup sheet names the five tools, and pointing at one says what it does", async () => {
-    const page = await openApp(browser, R19);
+  await run.check("26a round 117.2: the setup sheet tours the tools and gives way to the mouse", async () => {
+    const page = await openApp(browser, R19, { clock: true });
     await page.waitForSelector("#setup-sheet:not([hidden])");
-    assertEqual((await page.textContent("#setup-suite .suite-strip-head")).trim(), "Five tools come with me, free.", "the strip's heading");
+    assertEqual((await page.textContent("#setup-suite .suite-strip-head")).trim(), "Eight tools come with me, free.", "the strip's heading");
     const names = await page.evaluate(() => [...document.querySelectorAll("#setup-suite .suite-ico .suite-ico-name")].map((n) => n.textContent));
-    assertEqual(names.join(","), SUITE.map((s) => s[0]).join(","), "the five, in the round's order, RichFiles in and RichPass out");
+    assertEqual(names.join(","), SUITE.map((s) => s[0]).join(","), "the eight in strip order");
     // RichScribe is chosen when the sheet opens, with the Wispr Flow sentence.
     assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "RichScribe chosen at open");
+    await page.clock.runFor(800);
+    await page.waitForSelector(".suite-pointer");
+    await page.mouse.move(10, 45);
+    await page.mouse.move(35, 45);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "25px leaves the tour running");
+    await page.mouse.move(50, 45);
+    assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "40px ends the tour");
+    await page.clock.runFor(2500);
+    assertEqual(await page.locator(".suite-pointer").count(), 0, "the canceled tour stays stopped");
+    const endings = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "setup_tour_diagnostic"));
+    assertEqual(endings.length, 1, "one diagnostic for the tour");
+    assertEqual(endings[0].args.outcome, "mouse_moved", "the observed cancellation reason");
     // Pointing at each, and Tab to it, says what it does.
     for (let i = 1; i < SUITE.length; i++) {
-      await page.hover(`#setup-suite .suite-ico[data-tool="${["scribe", "brief", "finder", "cleaner", "files"][i]}"]`);
+      await page.hover(`#setup-suite .suite-ico[data-tool="${["scribe", "brief", "finder", "cleaner", "files", "desktop", "glance", "pass"][i]}"]`);
       assertEqual(await suiteLine(page), SUITE[i][0] + ". " + SUITE[i][1], "pointing at " + SUITE[i][0]);
     }
     await page.focus('#setup-suite .suite-ico[data-tool="brief"]');
@@ -1941,13 +1954,13 @@ async function main() {
     await off.waitForSelector("#setup-sheet:not([hidden])");
     assert(await off.isHidden("#setup-suite"), "gate off draws the strip");
     assert(page.__errors.length === 0 && off.__errors.length === 0, "the shell logged errors");
-    bump(12);
+    bump(20);
     await page.close();
     await off.close();
-    return "five icons in order; RichScribe's line at open; each line on point and on Tab; nothing with the gate off";
+    return "eight tools in order; pointer cancels on a 40px move; each line on point and Tab";
   });
 
-  await run.check("26b round 70: the tools arrive while things install, and RichScribe arrives in the rail", async () => {
+  await run.check("26b round 117.2: the tools arrive while things install, and RichScribe arrives in the rail", async () => {
     const page = await openApp(browser, R19);
     await page.waitForSelector("#setup-sheet:not([hidden])");
     // RichScribe's rail item waits for the voice & video tools it runs on.
@@ -1957,22 +1970,22 @@ async function main() {
     await page.evaluate((line) => window.__RICHOS_MOCK__.setupEmit(line), toolsLine(300_000_000, 1_061_655_396, true, "300 MB of 1.06 GB"));
     await page.click("#setup-go");
     await page.waitForSelector("#setup-suite .suite-strip--arrive");
-    // Claude Code and the engine are in: RichFinder, RichCleaner and RichFiles turn Ready.
+    // Claude Code and the engine are in: six tools turn Ready.
     await page.waitForSelector("#setup-start:not([hidden])");
-    assertEqual(await suiteStates(page), "Waiting,Waiting,Ready,Ready,Ready", "the engine's three are Ready while the voice tools count");
+    assertEqual(await suiteStates(page), "Waiting,Waiting,Ready,Ready,Ready,Ready,Ready,Ready", "the engine's six are Ready while the voice tools count");
     // The voice & video tools are in: RichScribe and RichBrief turn Ready, and RichScribe's item
     // arrives in the rail.
     await page.evaluate(() => window.__RICHOS_MOCK__.setupEmit({ state: "done", component: "media-tools", what: "My voice & video tools are installed.", index: 1, total: 1 }));
-    assertEqual(await suiteStates(page), "Ready,Ready,Ready,Ready,Ready", "all five Ready");
+    assertEqual(await suiteStates(page), "Ready,Ready,Ready,Ready,Ready,Ready,Ready,Ready", "all eight Ready");
     await page.waitForSelector("#nr-scribe", { state: "visible" });
     assertEqual((await page.textContent("#setup-title")).trim(), "You're all set.", "all set");
     assert(page.__errors.length === 0, "the shell logged errors: " + page.__errors.join(" | "));
     bump(5);
     await page.close();
-    return "Waiting x5 at the press; RichFinder, RichCleaner, RichFiles Ready with the engine; RichScribe, RichBrief Ready and RichScribe in the rail with the voice tools";
+    return "six Ready with the engine; RichScribe, RichBrief Ready and RichScribe in the rail with the voice tools";
   });
 
-  await run.check("26c round 70: the first screen makes one offer, and the tools come when Rich reads up", async () => {
+  await run.check("26c round 117.2: the first screen makes one offer, and the tools come when Rich reads up", async () => {
     const page = await startedApp({});
     await page.waitForSelector("#first-run-start", { state: "visible" });
     await settledFrames(page);
@@ -1992,7 +2005,7 @@ async function main() {
     await page.waitForSelector(".suite-note .suite-card");
     assertEqual(
       (await page.textContent(".suite-note .tl-prose")).trim(),
-      "One more thing: five tools came with me. Three are already working, but RichScribe (which also powers RichCleaner) wants your OK.",
+      "One more thing: eight tools came with me. Six are already working, but RichScribe (which also powers RichCleaner) wants your OK.",
       "Rich's note, the CEO's words"
     );
     // It sits after the turn it followed.
@@ -2004,8 +2017,9 @@ async function main() {
     assert(after, "the note is not right after the last turn");
     assertEqual((await page.textContent("#suite-turn-on")).trim(), "Turn on RichScribe", "RichScribe leads with its button");
     const tiles = await page.evaluate(() => [...document.querySelectorAll(".suite-tile .suite-tile-name")].map((n) => n.innerText.replace(/\s+/g, " ").trim()));
-    assertEqual(tiles.join(" | "), "RichBrief | RichFinder ⌘K | RichCleaner | RichFiles", "Already working: four, one line each");
+    assertEqual(tiles.join(" | "), "RichBrief | RichFinder | RichCleaner | RichFiles | RichGlance | RichDesktop | RichPass", "seven tiles in card order, with plain names");
     assertEqual((await page.evaluate(() => window.__RICHOS_MOCK__.dictationOfferCalls())).join(","), "dictation_offer,dictation_offer_shown", "asked once and recorded as shown");
+    assertEqual(await page.locator(".suite-rest-foot").count(), 0, "the card foot is gone");
     // Pointing at a tile shows where it lives: its rail item lights and is named.
     await page.hover('.suite-tile[data-tool="finder"]');
     assertEqual((await page.textContent(".suite-where")).trim(), "RichFinder lives here · ⌘K", "RichFinder's label");
@@ -2087,7 +2101,7 @@ async function main() {
     return "Turn on opens the key and both permissions; F5 set; each Allow asks macOS; On with F5; Try it here starts the bar in the message box";
   });
 
-  await run.check("26e round 70: Not now still gets the tools, and the line above the message box when Rich comes back", async () => {
+  await run.check("26e round 117.2: Not now still gets the tools, and the line above the message box when Rich comes back", async () => {
     const page = await startedApp({ dictationView: { on: true, mic: "allowed", ax: "allowed", owner: "self", keyTap: true } });
     await page.waitForSelector("#first-run-later", { state: "visible" });
     await page.click("#first-run-later");
@@ -2095,7 +2109,7 @@ async function main() {
     assertEqual((await page.textContent("#first-run-headline")).trim(), "Left with you. Ask me any time and we'll go through it.", "the app's own receipt");
     assertEqual(
       (await page.textContent(".suite-note .tl-prose")).trim(),
-      "One more thing, then I'm out of your way: five tools came with me. Three are already working, but RichScribe (which also powers RichCleaner) wants your OK.",
+      "One more thing, then I'm out of your way: eight tools came with me. Six are already working, but RichScribe (which also powers RichCleaner) wants your OK.",
       "the declined note, the CEO's words"
     );
     // RichScribe on already: the card says On, not Turn on.

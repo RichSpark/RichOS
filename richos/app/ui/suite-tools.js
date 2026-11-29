@@ -1,23 +1,5 @@
 "use strict";
-// THE FIVE TOOLS THAT COME WITH RICH, on a first install (round 70, richos-hq
-// design/mockups/rounds/round-70; the CEO, 2026-11-13: "Update the design of the onboarding flow
-// for when a user installs RichOS for the first time. Because when the current design was created
-// we didn't have RichScribe, RichBrief etc.").
-//
-// Three parts, each drawn by the surface that owns its moment (`main.js`):
-//   - THE STRIP on the setup sheet: "Five tools come with me, free." and the five icons. On the
-//     first sheet, pointing at one (or Tab to it) says what it does in the line under the strip,
-//     RichScribe chosen when it opens. While things install, the same five sit gray and Waiting,
-//     and each turns Ready when the piece it runs on is in.
-//   - THE TOOLS CARD under Rich's note while he reads up (and after Not now to onboarding):
-//     RichScribe leads with Turn on RichScribe, which asks the key, the microphone and
-//     Accessibility in the card itself (`window.RichDictation.card`, dictation.js); the four that
-//     are already working, one line each, and pointing at one shows where it lives.
-//   - THE LINE ABOVE THE MESSAGE BOX when Rich comes back with his questions and RichScribe is on:
-//     "Or just say it: press F5 and talk." and Talk now.
-//
-// Every word is the round's (build/mockup.js, the CEO's wording of 2026-11-13). RichFiles is in the
-// five and RichPass is not (the CEO: "RichPass is optional, but RichFiles is coming online now").
+// Round 117.2: the first-run tool strip, install progress and onboarding card.
 (function () {
   const TOOLS = {
     scribe: {
@@ -32,16 +14,15 @@
       icon: "assets/app-icons/richbrief-128.png",
       rail: null,
       line: "Automatic meeting notes whenever you want. A free & private Granola Business replacement that saves you $160+/year👍",
-      what: "When a call starts, I ask. Say yes and the notes are here when it ends.",
+      what: "When a call starts, press a button. And when it ends, you'll have the notes & more.",
       where: "Comes to you when a call starts",
     },
     finder: {
       name: "RichFinder",
       icon: "assets/app-icons/richfinder-128.png",
       rail: "nr-finder",
-      kbd: "⌘K",
       line: "Instantly find everything. Even if you don't remember anything. Just describe what you want and RichFinder will find it!",
-      what: "One search for your chats, files and folders.",
+      what: "Instantly find everything. Even if you don't remember anything.",
       where: "RichFinder lives here · ⌘K",
     },
     cleaner: {
@@ -49,7 +30,7 @@
       icon: "assets/app-icons/richcleaner-128.png",
       rail: "nr-cleaner",
       line: "Never organize another screenshot or file again. Just click it, hit your RichScribe key, say a few words and you're done!",
-      what: "Clears your Desktop. Say why a file matters and I file it.",
+      what: "Auto-cleans your desktop! Never organize another screenshot again.",
       where: "RichCleaner lives here",
     },
     files: {
@@ -57,22 +38,49 @@
       icon: "assets/app-icons/richfiles-128.png",
       rail: "nr-richfiles",
       line: "The best free & open-source file manager for Mac. You'll never want to use Apple's Finder for the rest of your LIFE!",
-      what: "A file browser for this Mac: folder tree, full path, full file names.",
+      what: "The best free & open-source file manager for Mac.",
       where: "RichFiles lives here",
     },
+    glance: {
+      name: "RichGlance",
+      icon: "assets/app-icons/richglance-128.png",
+      rail: "nr-glance",
+      line: "The best free & open-source screenshot tool for Mac. Everything you've been missing from Apple's standard screenshot tool.",
+      what: "A better screenshot tool and a super-fast image viewer.",
+      where: "RichGlance lives here",
+    },
+    desktop: {
+      name: "RichDesktop",
+      icon: "assets/app-icons/richdesktop-128.png",
+      rail: "nr-richdesktop",
+      line: "What if you could have a 10x better desktop UX? Would you want to make your life easier and more fun?",
+      what: "What if you could have a 10 times better desktop experience?",
+      where: "RichDesktop lives here · ⌃⌥Space",
+    },
+    pass: {
+      name: "RichPass",
+      icon: "assets/app-icons/richpass-128.png",
+      rail: "nr-pass",
+      line: "Safer than any password manager. A smart and secure way to re-generate unbreakable passwords from scratch without saving any.",
+      what: "Unbreakable passwords from scratch without saving any.",
+      where: "RichPass lives here",
+    },
   };
-  const ORDER = ["scribe", "brief", "finder", "cleaner", "files"];
-  const WORKING = ["brief", "finder", "cleaner", "files"];
-  /// What each turns Ready on while things install: the three that run on the engine when it is in,
+  const ORDER = ["scribe", "brief", "finder", "cleaner", "files", "glance", "desktop", "pass"];
+  /// ROUND 117.2: the setup sheet and the sheet while things install put RichDesktop sixth and
+  /// RichGlance seventh; the card keeps the order above.
+  const STRIP_ORDER = ["scribe", "brief", "finder", "cleaner", "files", "desktop", "glance", "pass"];
+  const WORKING = ORDER.slice(1);
+  /// What each turns Ready on while things install: the six that run on the engine when it is in,
   /// RichScribe and RichBrief when the voice & video tools are in too.
   const NEEDS_VOICE = new Set(["scribe", "brief"]);
 
-  const STRIP_HEAD = "Five tools come with me, free.";
+  const STRIP_HEAD = "Eight tools come with me, free.";
   const WAITING = "Waiting";
   const READY = "Ready";
   /// Rich's note, after he says he is reading up, and after Not now to onboarding (the CEO's words).
-  const NOTE_READING = "One more thing: five tools came with me. Three are already working, but RichScribe (which also powers RichCleaner) wants your OK.";
-  const NOTE_DECLINED = "One more thing, then I'm out of your way: five tools came with me. Three are already working, but RichScribe (which also powers RichCleaner) wants your OK.";
+  const NOTE_READING = "One more thing: eight tools came with me. Six are already working, but RichScribe (which also powers RichCleaner) wants your OK.";
+  const NOTE_DECLINED = "One more thing, then I'm out of your way: eight tools came with me. Six are already working, but RichScribe (which also powers RichCleaner) wants your OK.";
   const TURN_ON = "Turn on RichScribe";
   const NOT_NOW = "Not now";
   const ON = "On";
@@ -92,7 +100,6 @@
   const READY_AFTER = " and talk. Your voice is transcribed on this Mac.";
   const TRY = "Try it here";
   const REST_HEAD = "Already working";
-  const REST_FOOT = "RichScribe, RichFinder, RichFiles and RichCleaner stay in the bar on the far left. RichBrief comes to you when a call starts.";
   const BRIEF_HEAD = "RichBrief · what you will see";
   const BRIEF_TITLE = "Call detected in Zoom.";
   const BRIEF_TAKE = "Take Notes";
@@ -120,8 +127,8 @@
   }
 
   // ---- the strip ---------------------------------------------------------------------------
-  /// The strip for the first sheet (`arrive` false: five buttons and the line under them) or for
-  /// the sheet while things install (`arrive` true: five icons, each Waiting until it is in).
+  /// The strip for the first sheet (`arrive` false: eight buttons and the line under them) or for
+  /// the sheet while things install (`arrive` true: eight icons, each Waiting until it is in).
   function strip(arrive) {
     const box = el("div", "suite-strip" + (arrive ? " suite-strip--arrive" : ""));
     box.appendChild(el("p", "suite-strip-head", STRIP_HEAD));
@@ -137,7 +144,7 @@
       });
       line.replaceChildren(el("b", null, TOOLS[id].name + "."), " " + TOOLS[id].line);
     }
-    for (const id of ORDER) {
+    for (const id of STRIP_ORDER) {
       const b = el(arrive ? "div" : "button", "suite-ico");
       b.dataset.tool = id;
       if (arrive) b.setAttribute("role", "listitem");
@@ -150,15 +157,181 @@
       }
       b.appendChild(el("span", "suite-ico-name", TOOLS[id].name));
       if (arrive) b.appendChild(el("span", "suite-ico-state", WAITING));
-      else for (const ev of ["mouseenter", "focus", "click"]) b.addEventListener(ev, () => pick(id));
+      // ROUND 117.1: while the showing pointer runs, a pointer that is not moving (the window
+      // drawn under it) does not take the line away from it; a real move of more than 30px ends
+      // the showing first (`tour`).
+      else {
+        b.addEventListener("mouseenter", () => {
+          if (!box.classList.contains("is-touring")) pick(id);
+        });
+        b.addEventListener("focus", () => pick(id));
+        b.addEventListener("click", () => pick(id));
+      }
       icons.appendChild(b);
     }
     box.appendChild(icons);
     if (line) {
       box.appendChild(line);
       pick("scribe");
+      box.pick = pick;
     }
     return box;
+  }
+
+  // ---- ROUND 117.1: the showing pointer --------------------------------------------------------
+  /// 800 ms after the setup sheet opens, a big pointer (not the user's; it never follows the mouse)
+  /// appears on RichScribe, rests 1.5 s on each tool and glides to the next: along the top row to
+  /// RichCleaner, down to RichPass, back along the second row to RichFiles, then up to RichScribe,
+  /// where it goes. Each time it arrives, the line under the strip says what that tool does, as it
+  /// does for a real pointer, and a small copy of the icon drops from the tool to the line while the
+  /// line rings once, because in two rows the top row sits far from the line. A real mouse move of
+  /// more than 30px from where the mouse was first seen, a click or a key ends it at once and the
+  /// pointer goes. Returns a function that ends it. `box` is the strip from `strip(false)`.
+  const TOUR = { startMs: 800, restMs: 1500, outMs: 600, cancelPx: 30 };
+  /// The order the CEO gave: icon 1, 2, 3, 4, then 8, 7, 6, 5, then back to 1. ROUND 117.2: by
+  /// place, so with RichGlance seventh and RichDesktop sixth it is RichPass, RichGlance, RichDesktop.
+  const TOUR_PATH = ["scribe", "brief", "finder", "cleaner", "pass", "glance", "desktop", "files", "scribe"];
+  const POINTER_SVG =
+    '<svg viewBox="0 0 22 32" width="38" height="55" aria-hidden="true" focusable="false">' +
+    '<path d="M2 2 L2 24.5 L7.6 19.4 L11.4 28.4 L15.2 26.8 L11.5 18 L19 18 Z" ' +
+    'fill="#000" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+
+  function tour(box) {
+    if (!box || !box.pick) return () => {};
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const line = box.querySelector(".suite-line");
+    const opened = performance.now();
+    let startMs = null;
+    let visits = 0;
+    const timers = [];
+    let frame = 0, ended = false, pointer = null, ghost = null, at = null, anchor = null;
+    const later = (fn, ms) => timers.push(setTimeout(fn, ms));
+    const ico = (id) => box.querySelector('.suite-ico[data-tool="' + id + '"]');
+    /// Where the tip rests on a tool: on the picture, right of its middle and high enough that the
+    /// pointer leaves the tool's name readable under it.
+    function spot(id) {
+      const r = ico(id).querySelector("img").getBoundingClientRect();
+      return { x: r.left + r.width * 0.66, y: r.top + r.height * 0.36 };
+    }
+    function place(p) { pointer.style.transform = "translate3d(" + (p.x - 4) + "px," + (p.y - 4) + "px,0)"; }
+
+    function end(outcome = "sheet_closed") {
+      if (ended) return;
+      ended = true;
+      timers.forEach(clearTimeout);
+      cancelAnimationFrame(frame);
+      box.classList.remove("is-touring");
+      document.removeEventListener("mousemove", onMove, true);
+      document.removeEventListener("pointerdown", onPress, true);
+      document.removeEventListener("keydown", onKey, true);
+      pointer?.remove();
+      ghost?.remove();
+      line.classList.remove("is-told");
+      window.RichBridge?.invoke("setup_tour_diagnostic", {
+        outcome, startMs, visits, reducedMotion: reduce, elapsedMs: Math.round(performance.now() - opened),
+      }).catch(() => {});
+    }
+    function onMove(e) {
+      if (!e.isTrusted) return;
+      if (!anchor) { anchor = { x: e.clientX, y: e.clientY }; return; }
+      if (Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y) > TOUR.cancelPx) end("mouse_moved");
+    }
+    function onPress(e) { if (e.isTrusted) end("pointer_pressed"); }
+    function onKey(e) { if (e.isTrusted) end("key_pressed"); }
+
+    /// The pointer has arrived on `id`: the line changes as for a real pointer, and the cue runs.
+    function arrive(id) {
+      visits += 1;
+      box.pick(id);
+      if (reduce) return;
+      // The words rise in (CSS on .suite-line-in).
+      const words = document.createElement("span");
+      words.className = "suite-line-in";
+      words.append(...line.childNodes);
+      line.replaceChildren(words);
+      // A small copy of the icon drops from the tool to the start of the line.
+      const from = ico(id).querySelector("img").getBoundingClientRect();
+      const to = line.getBoundingClientRect();
+      const g = ghost = icon(id, "suite-ghost");
+      g.setAttribute("aria-hidden", "true");
+      g.style.left = from.left + "px";
+      g.style.top = from.top + "px";
+      g.style.width = from.width + "px";
+      g.style.height = from.height + "px";
+      document.body.appendChild(g);
+      // It lands on the start of the line, where the tool's name now is, and melts into it.
+      const dx = to.left - 18 - from.left, dy = to.top - 14 - from.top;
+      const fly = g.animate([
+        { transform: "translate(0,0) scale(1)", opacity: 1 },
+        { transform: "translate(" + dx * 0.6 + "px," + dy * 0.5 + "px) scale(.66)", opacity: 1, offset: 0.55 },
+        { transform: "translate(" + dx * 0.95 + "px," + dy * 0.95 + "px) scale(.46)", opacity: 0.9, offset: 0.8 },
+        { transform: "translate(" + dx + "px," + dy + "px) scale(.4)", opacity: 0 },
+      ], { duration: 560, easing: "cubic-bezier(.45,0,.3,1)" });
+      fly.onfinish = () => {
+        g.remove();
+        if (ghost === g) ghost = null;
+      };
+      later(() => {
+        line.classList.remove("is-told");
+        void line.offsetWidth;
+        line.classList.add("is-told");
+      }, 380);
+    }
+
+    /// Glides from where the pointer is to `id` on a gentle curve, then calls `done`.
+    function glide(id, done) {
+      const a = at, b = spot(id);
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      const ms = reduce ? 0 : Math.max(620, Math.min(1000, 420 + d * 1.1));
+      // The bend: a little to one side of the straight line, as a hand moves.
+      const c = { x: (a.x + b.x) / 2 + (b.y - a.y) * 0.12, y: (a.y + b.y) / 2 - (b.x - a.x) * 0.12 };
+      const t0 = performance.now();
+      (function step(now) {
+        if (ended) return;
+        const k = ms ? Math.min(1, (now - t0) / ms) : 1;
+        const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+        const u = 1 - e;
+        at = { x: u * u * a.x + 2 * u * e * c.x + e * e * b.x, y: u * u * a.y + 2 * u * e * c.y + e * e * b.y };
+        place(at);
+        if (k < 1) frame = requestAnimationFrame(step);
+        else done();
+      })(t0);
+    }
+
+    function visit(i) {
+      if (ended) return;
+      const id = TOUR_PATH[i];
+      glide(id, () => {
+        arrive(id);
+        if (i === TOUR_PATH.length - 1) {
+          // Back on RichScribe: the showing is over and the pointer goes.
+          later(() => {
+            pointer.classList.add("is-going");
+            later(() => end("complete"), 320);
+          }, TOUR.outMs);
+          return;
+        }
+        later(() => visit(i + 1), TOUR.restMs);
+      });
+    }
+
+    box.classList.add("is-touring");
+    document.addEventListener("mousemove", onMove, true);
+    document.addEventListener("pointerdown", onPress, true);
+    document.addEventListener("keydown", onKey, true);
+    later(() => {
+      if (!box.isConnected) return end();
+      startMs = Math.round(performance.now() - opened);
+      pointer = el("div", "suite-pointer");
+      pointer.setAttribute("aria-hidden", "true");
+      pointer.innerHTML = POINTER_SVG;
+      document.body.appendChild(pointer);
+      at = spot(TOUR_PATH[0]);
+      place(at);
+      arrive(TOUR_PATH[0]);
+      later(() => visit(1), TOUR.restMs);
+    }, TOUR.startMs);
+    return end;
   }
 
   /// While things install: which have arrived. `engine` is true once every piece but the voice &
@@ -303,7 +476,6 @@
       b.type = "button";
       b.dataset.tool = id;
       const name = el("span", "suite-tile-name", t.name);
-      if (t.kbd) name.append(" ", kcap(t.kbd));
       const text = el("span");
       text.append(name, el("span", "suite-tile-what", t.what));
       b.append(icon(id), text);
@@ -312,7 +484,7 @@
       for (const ev of ["mouseleave", "blur"]) b.addEventListener(ev, whereOff);
       tiles.appendChild(b);
     }
-    rest.append(el("p", "suite-rest-head", REST_HEAD), tiles, el("p", "suite-rest-foot", REST_FOOT));
+    rest.append(el("p", "suite-rest-head", REST_HEAD), tiles);
 
     c.append(lead, turn, ready, rest);
     // It arrives once. The conversation puts the same card back each time it is drawn, and a
@@ -430,5 +602,5 @@
     box.replaceChildren(HINT_BEFORE, kcap(key), HINT_AFTER, " ", talk);
   }
 
-  window.RichSuiteTools = { TOOLS, ORDER, strip, arrive, note, paintHint, whereOff, talkHere, setVoiceReady };
+  window.RichSuiteTools = { TOOLS, ORDER, strip, tour, arrive, note, paintHint, whereOff, talkHere, setVoiceReady };
 })();

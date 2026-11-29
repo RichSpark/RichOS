@@ -7599,6 +7599,7 @@ let setupDoneWaitsForVideoTools = false;
 /// The rows of state 2, one per item on the sheet, or null when the sheet is not in state 2 or 3.
 /// Each is `{component, name, state}` with state "wait", "now" or "done".
 let setupRows = null;
+let stopSetupTour = null;
 /// True once a finished press shows Start (state 3, or state 2 with the voice row counting).
 let setupStartShown = false;
 /// The voice and video tools download's last summed reading: `{received, of, counter, both}`.
@@ -7674,9 +7675,8 @@ function renderSetupSteps() {
   paintSetupSuite();
 }
 
-/// ROUND 70: THE FIVE TOOLS ARRIVE WHILE THINGS INSTALL. RichFinder, RichCleaner and RichFiles turn
-/// Ready when the engine is in (every row but the voice & video tools' is done); RichScribe and
-/// RichBrief when the voice & video tools are in too. A row that is not on the sheet is already in.
+/// Six tools turn Ready when the engine is in. RichScribe and RichBrief wait for the voice
+/// and video tools too. A row that is absent from the sheet is already installed.
 function paintSetupSuite() {
   if (!setupRows || !window.RichSuiteTools) return;
   const engine = setupRows.filter((r) => r.component !== "media-tools").every((r) => r.state === "done");
@@ -7684,13 +7684,18 @@ function paintSetupSuite() {
   window.RichSuiteTools.arrive(setupSuiteEl.firstElementChild, engine, voice);
 }
 
-/// The strip under the items (round 70), on round 19's sheet only: the first sheet's, where
-/// pointing at a tool says what it does, or the arriving one while things install.
+/// Replace the strip as setup moves from the offer to installation.
 function drawSetupSuite(r19, arriving) {
+  endSetupTour();
   const suite = r19 && window.RichSuiteTools;
   setupPanelEl.classList.toggle("has-suite", !!suite);
   setupSuiteEl.replaceChildren(...(suite ? [window.RichSuiteTools.strip(arriving)] : []));
   setupSuiteEl.hidden = !suite;
+}
+
+function endSetupTour() {
+  stopSetupTour?.();
+  stopSetupTour = null;
 }
 
 /// One row, changed only where it differs from what is drawn.
@@ -7988,6 +7993,7 @@ function openSetupSheet(ask, opts) {
   setupCloseEl.hidden = opts.canInstall;
   setupSheetEl.hidden = false;
   (opts.canInstall ? setupGoEl : setupCloseEl).focus();
+  if (!setupSuiteEl.hidden) stopSetupTour = window.RichSuiteTools.tour(setupSuiteEl.firstElementChild);
 }
 
 function closeSetupSheet() {
@@ -7999,6 +8005,7 @@ function closeSetupSheet() {
   releaseSetupHeight();
   if (setupSheetEl.contains(el("rich-profile"))) window.RichProfile.close({ instant: true, keepFocus: true });
   setupSheetEl.hidden = true;
+  endSetupTour();
   // The question that was held back, asked now rather than never — the same handoff
   // `closeMemorySetup` performs for the company question. Without this line a fresh install
   // would answer setup and silently drop both of the others.

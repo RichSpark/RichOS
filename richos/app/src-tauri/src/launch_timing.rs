@@ -206,7 +206,7 @@ pub fn log_path() -> std::path::PathBuf {
 }
 
 /// Keep `line` in the launch log. A launch that cannot write its log is still a launch.
-fn keep(line: &str) {
+pub(crate) fn keep(line: &str) {
     let entry = log_entry(now_ms(), crate::startup_alert::version(), std::process::id(), line);
     if let Err(error) = append(&log_path(), &entry) {
         eprintln!("[richos] launch log: the line was not kept in {} ({error})", log_path().display());
