@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import RichDesktopCore
 
 struct CanvasTile {
     enum Kind { case workspace, group, window, coveredLabel }
@@ -10,6 +11,7 @@ struct CanvasTile {
     let kind: Kind
     let icon: NSImage?
     var schematic: [CGRect] = []
+    var coveringApp: String?
 }
 
 struct CanvasPlace {
@@ -27,6 +29,14 @@ final class CanvasPanel: NSPanel {
 final class CanvasSurface: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    static func titleWidth(_ label: String) -> CGFloat {
+        ceil((label as NSString).size(withAttributes: [.font: labelFont(size: 14)]).width)
+    }
+
+    private static func labelFont(size: CGFloat) -> NSFont {
+        NSFont.systemFont(ofSize: size, weight: .medium)
+    }
 
     var tiles: [CanvasTile] = [] { didSet { needsDisplay = true } }
     var previews: [UUID: NSImage] = [:] { didSet { needsDisplay = true } }
@@ -256,6 +266,7 @@ final class CanvasSurface: NSView {
         background.setFill()
         dirtyRect.fill()
 
+        let covered = Set(tiles.lazy.filter { $0.kind == .coveredLabel }.map(\.id))
         for original in tiles.reversed() {
             var tile = original
             if tile.kind == .window, let start = transitionFrom[tile.id], let end = transitionTo[tile.id] {
@@ -297,18 +308,32 @@ final class CanvasSurface: NSView {
                 outline.addClip()
                 preview.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 NSGraphicsContext.restoreGraphicsState()
+            } else if tile.kind == .coveredLabel, let icon = tile.icon {
+                icon.draw(in: CGRect(x: tile.frame.minX + 6, y: tile.frame.midY - 7, width: 14, height: 14),
+                          from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             } else if let icon = tile.icon, tile.frame.width >= 12, tile.frame.height >= 12 {
                 let side = min(46, min(tile.frame.width - 4, tile.frame.height - 4))
                 icon.draw(in: CGRect(x: tile.frame.midX - side / 2, y: tile.frame.midY - side / 2, width: side, height: side),
                           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
-            if tile.frame.width >= 60, tile.frame.height >= 22 {
-                let label = places[tile.id].map { tile.title + " · " + $0.label } ?? tile.title
-                drawLabel(label, in: CGRect(x: tile.frame.minX + 8, y: tile.frame.minY + 3,
-                                                  width: tile.frame.width - 16, height: 19), size: 14, color: .labelColor)
+            if tile.frame.width >= 60, tile.frame.height >= 22,
+               tile.kind != .window || !covered.contains(tile.id) {
+                var frame = CanvasGeometry.titleFrame(in: tile.frame)
+                var label = tile.title
+                if tile.kind == .coveredLabel {
+                    if let app = tile.coveringApp { label += " behind \(app)" }
+                    if tile.icon != nil {
+                        frame.origin.x += 18
+                        frame.size.width -= 18
+                    }
+                } else if let place = places[tile.id] {
+                    label += " · " + place.label
+                }
+                drawLabel(label, in: frame, size: 14, color: .labelColor)
             }
             if let place = places[tile.id], tile.kind == .window, tile.frame.width >= 152, tile.frame.height >= 124 {
-                drawLabel(place.detail, in: CGRect(x: tile.frame.minX + 10, y: tile.frame.maxY - 61,
+                let detail = covered.contains(tile.id) ? place.label + " · " + place.detail : place.detail
+                drawLabel(detail, in: CGRect(x: tile.frame.minX + 10, y: tile.frame.maxY - 61,
                                                    width: tile.frame.width - 20, height: 20), size: 14, color: .secondaryLabelColor)
                 for (action, frame) in placeButtons(in: tile.frame, actions: place.actions) {
                     gold.withAlphaComponent(0.18).setFill()
@@ -358,8 +383,8 @@ final class CanvasSurface: NSView {
     private func drawLabel(_ label: String, in frame: CGRect, size: CGFloat, color: NSColor) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        (label as NSString).draw(with: frame, options: [.truncatesLastVisibleLine], attributes: [
-            .font: NSFont.systemFont(ofSize: size, weight: .medium), .foregroundColor: color, .paragraphStyle: paragraph,
+        (label as NSString).draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [
+            .font: Self.labelFont(size: size), .foregroundColor: color, .paragraphStyle: paragraph,
         ])
     }
 
