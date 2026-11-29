@@ -249,6 +249,26 @@ sys.exit(0 if any(r.get('Name')==want and r.get('Source')=='local' and r.get('Ru
 # real signal that the guest has finished booting.
 vm_ip() { tart ip "$1" --wait 180 2>/dev/null; }
 
+# run.sh stages the input tools per clone, before any walk can drive it. Keep
+# the generic SSH transport available for bootstrap and transport fixtures.
+stage_walk_inputs() {
+  local vm="$1" ip="$2" tools="$3"
+  local destination="/Users/$TESTVM_GUEST_USER/testvm/.walk-tools"
+  guest_ssh "$vm" "mkdir -p '$destination'" &&
+    scp "${TESTVM_SSH_OPTS[@]}" -O -i "$TESTVM_SSH_KEY" \
+      "$tools/ax.py" "$tools/walk_banners.py" "$tools/guest-tools/osascript" \
+      "$TESTVM_GUEST_USER@$ip:$destination/" >/dev/null &&
+    touch "$TESTVM_RUN/$vm/walk-inputs"
+}
+
+with_walk_input_path() {
+  local vm="$1"; shift
+  if [ -f "$TESTVM_RUN/$vm/walk-inputs" ]; then
+    printf 'export PATH="%s"; ' "\$HOME/testvm/.walk-tools:\$PATH"
+  fi
+  printf '%s' "$1"
+}
+
 guest_ssh() {
   local vm="$1"; shift
   local ip

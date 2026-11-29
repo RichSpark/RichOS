@@ -89,7 +89,12 @@ def main(argv=None):
         return 2
     cf = ctypes.CDLL(ctypes.util.find_library('CoreFoundation'))
     cf.CFRelease.argtypes = [vp]
+    from pathlib import Path
+    guard = Path.home() / 'testvm/.walk-tools/walk_banners.py'
     for n in range(a.times):
+        result = subprocess.run(['/usr/bin/python3', '-B', str(guard)], stdout=subprocess.DEVNULL, timeout=7)
+        if result.returncode:
+            return result.returncode
         for down in (True, False):
             ev = cg.CGEventCreateKeyboardEvent(None, a.keycode, down)
             if not ev:

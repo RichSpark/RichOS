@@ -486,7 +486,7 @@ esac
 # The script goes in over stdin, never interpolated into a remote command line:
 # AppleScript is full of quotes and newlines and a shell would shred it.
 ax_phase transport
-printf '%s' "$SCRIPT" | ag "$REMOTE osascript -" 2>&1 || {
+printf '%s' "$SCRIPT" | ag "$(with_walk_input_path "$VM" "$REMOTE osascript -")" 2>&1 || {
   rc=$?
   echo "[testvm] osascript failed. If the error mentions 'not allowed assistive access',"  >&2
   echo "         the Accessibility TCC grant did not take — re-run testvm/setup.sh --reprovision." >&2

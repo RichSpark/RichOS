@@ -1959,6 +1959,10 @@ t "pointer-drag: a left drag, a right-click (--right) with no dragged event, a d
   node "$HERE/pointer-drag.test.js" >"$TMP/pointer-drag.log" 2>&1; ok $? "$(cat "$TMP/pointer-drag.log")"
 t_done
 
+t "walk banners: dismiss the complete stack before input and leave read-only scripts alone"
+  python3 -B "$HERE/walk-banners.test.py" >"$TMP/walk-banners.log" 2>&1; ok $? "$(cat "$TMP/walk-banners.log")"
+t_done
+
 t "relay-log-check: a walk's relay log through the real relay's checks; a token, a second report or a wrong schema fails"
   node "$HERE/relay-log-check.test.mjs" >"$TMP/relay-log-check.log" 2>&1; ok $? "$(cat "$TMP/relay-log-check.log")"
 t_done

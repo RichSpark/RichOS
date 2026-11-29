@@ -225,6 +225,11 @@ def serve_site(a):
     http.server.ThreadingHTTPServer(('127.0.0.1', a.port), Handler).serve_forever()
 
 
+def before_input():
+    guard = os.path.expanduser('~/testvm/.walk-tools/walk_banners.py')
+    subprocess.run(['/usr/bin/python3', '-B', guard], stdout=subprocess.DEVNULL, check=True, timeout=7)
+
+
 def default_browser(a):
     """Make bundle id B the default for http and https, the way a browser's own "make default"
     does (LSSetDefaultHandlerForURLScheme), and press the button of the confirmation macOS shows
@@ -260,6 +265,7 @@ def default_browser(a):
                     if ax.text(el, 'AXRole') == 'AXButton' and (ax.text(el, 'AXTitle') or '').startswith('Use'):
                         result['pressed'] = ax.text(el, 'AXTitle')
                         ax.AS.AXUIElementPerformAction.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                        before_input()
                         ax.AS.AXUIElementPerformAction(el, ax.name('AXPress'))
                         break
                     stack.extend(ax.children(el))
@@ -494,6 +500,7 @@ def window_state(a):
             for w in windows(el):
                 button = ax.raw(w, 'AXCloseButton')
                 if button:
+                    before_input()
                     ax.AS.AXUIElementPerformAction(button, ax.name('AXPress'))
             time.sleep(1)
     elif a.state == 'not-running':

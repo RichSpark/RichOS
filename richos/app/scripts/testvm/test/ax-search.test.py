@@ -173,6 +173,9 @@ class FakeHost:
             w.value = w.pending if w.x.get('delayedPress') else w.value + w.pending
             w.pending = None
 
+    def before_input(self):
+        pass
+
     def now_ms(self):
         return int(time.time() * 1000)
 

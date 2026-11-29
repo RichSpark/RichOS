@@ -56,6 +56,7 @@ function run() {
     if (!wrote) return error("pasteboard", "the pasteboard refused the file");
     try {
       if (!bringToFront()) return error("notfront", "refusing: the app under test is not frontmost, so no key was sent");
+      try { clearWalkBanners(); } catch (e) { return error("banners", e); }
       se.keystroke("v", { using: "command down" });
       delay(0.8);
     } finally {
@@ -109,6 +110,7 @@ function run() {
     // 5 moved, 1 left down, 6 left dragged, 2 left up (CGEventType).
     mouse(5, at.x, at.y);
     delay(0.2);
+    try { clearWalkBanners(); } catch (e) { return error("banners", e); }
     mouse(1, at.x, at.y);
     delay(0.3);
     // Past the system's drag threshold first, then across, in steps a hand would take.

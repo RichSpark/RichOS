@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+"""Run AppleScript walk input with a banner check at each System Events action."""
+import os
+import re
+import subprocess
+import sys
+
+OSA = '/usr/bin/osascript'
+# Mask string literals and comments before looking for statements. Walks use both
+# block syntax and one-line 'tell application ... to tell process ... to click'.
+TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|--.*')
+INPUT = re.compile(r'^\s*(?:tell\b.*?\bto\s+)*(?:click\b|keystroke\b|key\s+code\b|perform\s+action\b)', re.I)
+HANDLER = r'''
+on dismissWalkBanners()
+    do shell script "/usr/bin/python3 -B \"$HOME/testvm/.walk-tools/walk_banners.py\""
+end dismissWalkBanners
+'''
+
+
+def guarded(source):
+    lines = source.splitlines(keepends=True)
+    result = []
+    statement = []
+    changed = False
+    for line in lines:
+        statement.append(line)
+        if line.rstrip().endswith('¬'):
+            continue
+        code = ' '.join(TOKEN.sub(' ', part).strip().removesuffix('¬') for part in statement)
+        if INPUT.match(code):
+            result.append('my dismissWalkBanners()\n')
+            changed = True
+        result.extend(statement)
+        statement.clear()
+    result.extend(statement)
+    return ''.join(result) + HANDLER if changed else source
+
+
+def main(args):
+    prefix, fragments = [], []
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        if flag == '-e' and i + 1 < len(args):
+            fragments.append(args[i + 1])
+            i += 2
+            continue
+        if flag in ('-l', '-s') and i + 1 < len(args):
+            if flag == '-l' and args[i + 1].lower() != 'applescript':
+                os.execv(OSA, [OSA, *args])
+            prefix.extend(args[i:i + 2])
+            i += 2
+            continue
+        if flag.startswith('-s') and flag != '-s':
+            prefix.append(flag)
+            i += 1
+            continue
+        break
+    rest = args[i:]
+    if fragments:
+        os.execv(OSA, [OSA, *prefix, '-e', guarded('\n'.join(fragments)), *rest])
+    if not rest or rest[0] == '-':
+        return subprocess.run([OSA, *prefix, *rest], input=guarded(sys.stdin.read()), text=True).returncode
+    # Compiled AppleScript and other languages keep their native command line.
+    os.execv(OSA, [OSA, *args])
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

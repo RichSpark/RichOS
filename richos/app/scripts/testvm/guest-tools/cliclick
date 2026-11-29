@@ -1,0 +1,5 @@
+#!/bin/bash
+# The release screen walk gives cliclick one input, with its modifier sequence.
+set -euo pipefail
+/usr/bin/python3 -B "$HOME/testvm/.walk-tools/walk_banners.py" >/dev/null
+exec "$(dirname "$0")/cliclick-bin" "$@"

@@ -85,8 +85,18 @@ for i in $(seq 1 30); do
     test "$i" -lt 30
     sleep 2
 done
+stage_walk_inputs "$vm" "$(cat "$state/ip")" "$T" || die "could not stage the guest's walk input tools"
 guest() { "$T/guest.sh" "$vm" "$@"; }
-probe() { guest "/Users/admin/Applications/Scroll Fixture.app/Contents/MacOS/CaptureProbe" "$@"; }
+probe() {
+    local fixture="/Users/$TESTVM_GUEST_USER/Applications/Scroll Fixture.app/Contents/MacOS/CaptureProbe" command
+    case "$1" in
+        down|drag|press|glance-press|approve-capture-reminder|scroll)
+            printf -v command '%q ' "$fixture" "$@"
+            guest "/usr/bin/python3 -B \"\$HOME/testvm/.walk-tools/walk_banners.py\" >/dev/null && exec $command"
+            ;;
+        *) guest "$fixture" "$@" ;;
+    esac
+}
 shot() { "$T/shot.sh" "$vm" "$evidence/$vm-$1.png"; }
 wait_for() {
     local expected="$1" actual; shift

@@ -20,6 +20,13 @@ From `richos/app/scripts/testvm`:
 ./ax.sh VM find --role AXButton --in window 'RichOS' --nth 1 --json
 ```
 
+Pointer and accessibility presses, keyboard input and file handoffs clear macOS
+notification banners in the guest before sending input. The guard closes only
+Notification Center alerts and checks for any banners that appear as the stack
+closes. If it cannot clear the stack, the input fails. Tree reads, screenshots and
+pointer hovers leave banners visible for inspection. A pointer receipt reports
+`banners_dismissed` when it cleared any.
+
 Matching reads only the requested attributes. Returned nodes carry full attributes
 and geometry. Traversal is breadth first. `--first` stops at the first match and
 `--nth N` at the zero-based Nth match in that traversal order. These flags deliberately

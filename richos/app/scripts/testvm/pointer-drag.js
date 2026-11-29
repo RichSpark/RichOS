@@ -16,11 +16,22 @@ ObjC.import("CoreGraphics");
 function run() {
   var P = DRAG_PARAMS;
   var se = Application("System Events");
+  var dismissed = 0;
   function out(o) {
+    if (dismissed) o.banners_dismissed = dismissed;
     if (P.asis) { o.asis = true; o.front_before = frontBefore; }
     return JSON.stringify(o);
   }
   function error(code, why) { return out({ error: code, reason: String(why) }); }
+  function clearBanners() {
+    try {
+      dismissed += clearWalkBanners();
+      return null;
+    } catch (e) {
+      return error("banners", e);
+    }
+  }
+  var blocked;
   function frontPid() {
     var f = se.processes.whose({ frontmost: true });
     return f.length ? f[0].unixId() : 0;
@@ -73,6 +84,8 @@ function run() {
   if (P.scroll) {
     mouse(5, pts[0][0], pts[0][1]);
     delay(0.25);
+    blocked = clearBanners();
+    if (blocked) return blocked;
     var dir = P.scroll > 0 ? 1 : -1;
     for (var w = 0; w < Math.abs(P.scroll); w++) {
       var wheel = $.CGEventCreateScrollWheelEvent2($(), 1, 1, dir, 0, 0);
@@ -92,6 +105,8 @@ function run() {
     delay(0.25);
     var presses = 0;
     for (var c = 1; c <= 2; c++) {
+      blocked = clearBanners();
+      if (blocked) return blocked;
       [1, 2].forEach(function (type) {
         mouse(type, pts[0][0], pts[0][1], c);
         presses += 1;
@@ -125,6 +140,8 @@ function run() {
   var DOWN = P.right ? 3 : 1, DRAGGED = P.right ? 7 : 6, UP = P.right ? 4 : 2;
   mouse(5, pts[0][0], pts[0][1]);
   delay(0.25);
+  blocked = clearBanners();
+  if (blocked) return blocked;
   mouse(DOWN, pts[0][0], pts[0][1]);
   delay(0.25);
   var sent = 0;
@@ -148,6 +165,8 @@ function run() {
   // 0.5 s between a click and the rename it arms).
   if (P.thenKey !== null && P.thenKey !== undefined) {
     delay(P.thenAfter);
+    blocked = clearBanners();
+    if (blocked) return blocked;
     [true, false].forEach(function (down) { $.CGEventPost(0, $.CGEventCreateKeyboardEvent($(), P.thenKey, down)); });
   }
   delay(0.3);

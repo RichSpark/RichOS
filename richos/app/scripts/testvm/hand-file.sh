@@ -99,7 +99,7 @@ print("var HAND_PARAMS = " + json.dumps(p) + ";")
 ')"
 
 # The program travels on stdin, never in a remote command line.
-{ printf '%s\n' "$PARAMS"; cat "$HERE/hand-file.js"; } | ag "$REMOTE_OSA" 2>&1 | {
+{ printf '%s\n' "$PARAMS"; cat "$HERE/walk-input.js" "$HERE/hand-file.js"; } | ag "$REMOTE_OSA" 2>&1 | {
   answer="$(cat)"
   printf '%s\n' "$answer"
   case "$answer" in *'"error"'*) exit 3 ;; *'"handed"'*) exit 0 ;; *) exit 4 ;; esac
