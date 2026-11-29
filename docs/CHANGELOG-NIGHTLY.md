@@ -2,6 +2,21 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.10-nightly.20261129.126
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.10-nightly.20261129.126)
+
+- Added RichDesktop, a window organizer that comes with RichOS: put the windows of the apps you already use on one canvas, gather them into workspaces and drag across a few to bring them up at full size; open it from RichDesktop on the bar on the left, View, Open RichDesktop or Control-Option-Space in any app
+- Added saving the windows in front of you in RichDesktop as a named view with Option-Command-S and bringing it back with Option-Space or by searching for its name in RichFinder; a RichOS window comes back on its conversation and what was open in its Output panel and a RichFiles window on its folders
+- Added Always on and Start at login to RichDesktop's page in RichOS, beside its other settings; with Always on, RichDesktop starts with RichOS and keeps running after you quit RichOS, otherwise it runs only once you open it and closes with RichOS
+- Added sorting by Date created in RichFiles; the sort menu lists it under Date modified and now marks the current sort with a dot instead of a check mark
+- Changed RichFiles to select files you paste or drop and scroll to them in the pane they land in; dropping files on a pane also makes it the active one
+- Improved RichFiles' toolbar buttons to show their names about a third of a second after you rest the pointer on them, now also for New, Paste, This Folder, Tools, File view and the sort button
+- Fixed the sort button in RichFiles needing a second click to open right after you clicked a file, a folder or empty space
+- [technical] Added letting Rich in Claude Code in Terminal take over a Codex chat you started yourself when you ask him to; from then on only Terminal answers and reviews it and the Codex chat in the app stops getting its messages
+- [technical] Added to RichDoctor's reports timings for RichDesktop, for RichFiles selecting pasted or dropped files and for its toolbar tooltips; they also note how the last handover of a Codex chat to Terminal went
+- [technical] Fixed a video recorded from Settings having no picture on a Mac that cannot use its hardware video encoder, such as a virtual Mac; it is now saved as a WebM file
+
 ## 1.3.9-nightly.20261128.123
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.9-nightly.20261128.123)
