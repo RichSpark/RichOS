@@ -1929,26 +1929,33 @@ async function main() {
     // Supply the deltas AppKit reports, including the jump back from outside the window.
     await page.evaluate(() => {
       const moves = [[50, 40], [56, 6], [56, 141], [80, 24], [82, 2]];
+      window.__tourMovesDelivered = 0;
       window.addEventListener("mousemove", function supplyDelta(event) {
         if (event.clientX !== moves[0][0]) return;
         Object.defineProperty(event, "movementX", { value: moves.shift()[1] });
+        window.__tourMovesDelivered++;
         if (!moves.length) window.removeEventListener("mousemove", supplyDelta, true);
       }, true);
     });
-    await page.mouse.move(50, 45);
+    let moves = 0;
+    const move = async (x) => {
+      await page.mouse.move(x, 45);
+      await page.waitForFunction((count) => window.__tourMovesDelivered === count, ++moves);
+    };
+    await move(50);
     assertEqual(await page.locator(".suite-pointer").count(), 1, "40px before RichBrief leaves the tour running");
     assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "the first move was before the pointer reached RichBrief");
     await page.clock.runFor(2500);
     assertEqual(await suiteLine(page), "RichBrief. " + SUITE[1][1], "the pointer has made its first glide");
-    await page.mouse.move(56, 45);
+    await move(56);
     assertEqual(await page.locator(".suite-pointer").count(), 1, "the first 6px leaves the tour running");
     await page.mouse.move(-20, 45);
     await page.mouse.move(-85, 45);
-    await page.mouse.move(56, 45);
+    await move(56);
     assertEqual(await page.locator(".suite-pointer").count(), 1, "outside movements leave the tour running");
-    await page.mouse.move(80, 45);
+    await move(80);
     assertEqual(await page.locator(".suite-pointer").count(), 1, "exactly 30px leaves the tour running");
-    await page.mouse.move(82, 45);
+    await move(82);
     assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "32px from the starting point ends the tour");
     await page.clock.runFor(2500);
     assertEqual(await page.locator(".suite-pointer").count(), 0, "the canceled tour stays stopped");
