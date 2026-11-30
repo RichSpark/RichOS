@@ -196,8 +196,9 @@ if [ "${GLANCE_DARK:-}" = 1 ]; then
     # switches the running session too, and the walk stops if it did not.
     guest /usr/bin/defaults write -g AppleInterfaceStyle Dark
     "$T/ax.sh" "$vm" 'tell application "System Events" to tell appearance preferences to set dark mode to true' >/dev/null 2>&1 || true
-    # ax.sh ends with a timing line ({"ax_timing": true, ...}); the answer is the line before it.
-    dark=$("$T/ax.sh" "$vm" 'tell application "System Events" to tell appearance preferences to return dark mode' 2>/dev/null | grep -v '"ax_timing"' | tail -1 || true)
+    # ax.sh also prints its timings as JSON lines ({"ax_timing": true, ...}); the answer is the line
+    # that reads true or false.
+    dark=$("$T/ax.sh" "$vm" 'tell application "System Events" to tell appearance preferences to return dark mode' 2>&1 | grep -E '^(true|false)$' | tail -1 || true)
     printf 'guest dark mode: %s\n' "$dark"
     [ "$dark" = true ] || die "the guest did not switch to Dark ($dark)"
 fi
