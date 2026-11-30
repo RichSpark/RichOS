@@ -163,82 +163,104 @@ struct ScrollStitcher {
     /// margins, which carry no detail for fixedEdges to follow. A run counts only when it has detail in
     /// it, as a bar with labels: a blank page margin looks the same in both views and is page.
     private static func stationaryEdges(_ old: Raster, _ new: Raster, moved: Offset, known: Fixed) -> Fixed {
+        // Every helper below takes the lines it judges as arguments and captures no variable: the
+        // optimizer of Swift 6.2 crashes (AllocBoxToStack) on closures that capture one once this is
+        // inlined into append.
+        let edges = StillEdges(old, new)
         var still = Fixed(width: old.width, height: old.height)
-        old.pixels.withUnsafeBufferPointer { before in
-            new.pixels.withUnsafeBufferPointer { after in
-                // A line beside the move is judged between the bands along the move: a header across the
-                // top of a blank page margin does not make the margin a side bar.
-                var across = 0..<old.width
-                var down = 0..<old.height
-                func same(_ line: Int, column: Bool) -> Bool {
-                    column ? down.allSatisfy { before[$0 * old.width + line] == after[$0 * old.width + line] }
-                        : across.allSatisfy { before[line * old.width + $0] == after[line * old.width + $0] }
-                }
-                func detailed(_ line: Int, column: Bool) -> Bool {
-                    let first = column ? before[down.lowerBound * old.width + line] : before[line * old.width + across.lowerBound]
-                    return column ? down.contains { before[$0 * old.width + line] != first }
-                        : across.contains { before[line * old.width + $0] != first }
-                }
-                // The page's own background: the commonest pixel in the middle of the view, away from bars.
-                var counts: [UInt32: Int] = [:]
-                for y in stride(from: old.height / 4, to: old.height * 3 / 4, by: max(1, old.height / 64)) {
-                    for x in stride(from: old.width / 4, to: old.width * 3 / 4, by: max(1, old.width / 64)) {
-                        counts[before[y * old.width + x], default: 0] += 1
-                    }
-                }
-                let background = counts.max { $0.value < $1.value }?.key
-                func blank(_ line: Int, column: Bool) -> Bool {
-                    column ? down.allSatisfy { before[$0 * old.width + line] == background }
-                        : across.allSatisfy { before[line * old.width + $0] == background }
-                }
-                func run(from edge: (Int) -> Int, reach: Int, column: Bool) -> Int {
-                    var depth = 0
-                    var detail = false
-                    while depth < reach, same(edge(depth), column: column) {
-                        detail = detail || detailed(edge(depth), column: column)
-                        depth += 1
-                    }
-                    // A blank run is page margin that looks the same in both views, never a bar. Blank
-                    // page next to a bar is page too.
-                    guard detail else { return 0 }
-                    while depth > 0, blank(edge(depth - 1), column: column) { depth -= 1 }
-                    return depth
-                }
-                let (rows, columns) = (old.height / 2, old.width / 2)
-                func topAndBottom() {
-                    still.top = run(from: { $0 }, reach: rows, column: false)
-                    still.bottom = run(from: { old.height - 1 - $0 }, reach: rows, column: false)
-                }
-                func leftAndRight() {
-                    still.left = run(from: { $0 }, reach: columns, column: true)
-                    still.right = run(from: { old.width - 1 - $0 }, reach: columns, column: true)
-                }
-                // Beside the move first, so a blank page line next to a side bar is not taken for a bar
-                // along it; then along the move between those; then beside it again between the bands
-                // along it, so a header across a blank page margin does not make the margin a side bar.
-                let full = (across, down)
-                if moved.y != 0 {
-                    leftAndRight()
-                    across = still.left..<max(still.left, old.width - still.right)
-                    if across.isEmpty { across = full.0 }
-                    topAndBottom()
-                    let (top, bottom) = (max(still.top, known.top), max(still.bottom, known.bottom))
-                    down = top..<max(top, old.height - bottom)
-                    across = full.0
-                    if down.isEmpty { (still.left, still.right) = (0, 0) } else { leftAndRight() }
-                } else {
-                    topAndBottom()
-                    down = still.top..<max(still.top, old.height - still.bottom)
-                    if down.isEmpty { down = full.1 }
-                    leftAndRight()
-                    let (left, right) = (max(still.left, known.left), max(still.right, known.right))
-                    across = left..<max(left, old.width - right)
-                    down = full.1
-                    if across.isEmpty { (still.top, still.bottom) = (0, 0) } else { topAndBottom() }
-                }
-            }
+        // A line beside the move is judged between the bands along the move: a header across the top of
+        // a blank page margin does not make the margin a side bar.
+        let across = 0..<old.width
+        let down = 0..<old.height
+        // Beside the move first, so a blank page line next to a side bar is not taken for a bar along
+        // it; then along the move between those; then beside it again between the bands along it, so a
+        // header across a blank page margin does not make the margin a side bar.
+        if moved.y != 0 {
+            (still.left, still.right) = edges.columns(down: down)
+            var between = still.left..<max(still.left, old.width - still.right)
+            if between.isEmpty { between = across }
+            (still.top, still.bottom) = edges.rows(across: between)
+            let (top, bottom) = (max(still.top, known.top), max(still.bottom, known.bottom))
+            let inside = top..<max(top, old.height - bottom)
+            (still.left, still.right) = inside.isEmpty ? (0, 0) : edges.columns(down: inside)
+        } else {
+            (still.top, still.bottom) = edges.rows(across: across)
+            var between = still.top..<max(still.top, old.height - still.bottom)
+            if between.isEmpty { between = down }
+            (still.left, still.right) = edges.columns(down: between)
+            let (left, right) = (max(still.left, known.left), max(still.right, known.right))
+            let inside = left..<max(left, old.width - right)
+            (still.top, still.bottom) = inside.isEmpty ? (0, 0) : edges.rows(across: inside)
         }
         return still
+    }
+
+    /// The runs of lines along each edge that are exactly the same in both views and have detail.
+    private struct StillEdges {
+        let old: Raster
+        let new: Raster
+        /// The page's own background: the commonest pixel in the middle of the view, away from bars.
+        let background: UInt32?
+
+        init(_ old: Raster, _ new: Raster) {
+            self.old = old
+            self.new = new
+            var counts: [UInt32: Int] = [:]
+            for y in stride(from: old.height / 4, to: old.height * 3 / 4, by: max(1, old.height / 64)) {
+                for x in stride(from: old.width / 4, to: old.width * 3 / 4, by: max(1, old.width / 64)) {
+                    counts[old.pixels[y * old.width + x], default: 0] += 1
+                }
+            }
+            var best: (key: UInt32, value: Int)?
+            for entry in counts where best == nil || entry.value > best!.value { best = (entry.key, entry.value) }
+            background = best?.key
+        }
+
+        func rows(across: Range<Int>) -> (Int, Int) {
+            (run(column: false, span: across, reach: old.height / 2, fromEnd: false),
+             run(column: false, span: across, reach: old.height / 2, fromEnd: true))
+        }
+
+        func columns(down: Range<Int>) -> (Int, Int) {
+            (run(column: true, span: down, reach: old.width / 2, fromEnd: false),
+             run(column: true, span: down, reach: old.width / 2, fromEnd: true))
+        }
+
+        private func index(_ line: Int, _ along: Int, column: Bool) -> Int {
+            column ? along * old.width + line : line * old.width + along
+        }
+
+        private func run(column: Bool, span: Range<Int>, reach: Int, fromEnd: Bool) -> Int {
+            guard !span.isEmpty else { return 0 }
+            let last = (column ? old.width : old.height) - 1
+            var depth = 0
+            var detail = false
+            while depth < reach {
+                let line = fromEnd ? last - depth : depth
+                var same = true
+                var differs = false
+                let first = old.pixels[index(line, span.lowerBound, column: column)]
+                for along in span {
+                    let at = index(line, along, column: column)
+                    if old.pixels[at] != new.pixels[at] { same = false; break }
+                    if old.pixels[at] != first { differs = true }
+                }
+                guard same else { break }
+                detail = detail || differs
+                depth += 1
+            }
+            // A blank run is page margin that looks the same in both views, never a bar. Blank page next
+            // to a bar is page too.
+            guard detail else { return 0 }
+            while depth > 0 {
+                let line = fromEnd ? last - (depth - 1) : depth - 1
+                var blank = true
+                for along in span where old.pixels[index(line, along, column: column)] != background { blank = false; break }
+                guard blank else { break }
+                depth -= 1
+            }
+            return depth
+        }
     }
 
     /// The bands whose detailed pixels mostly stayed where they were, as a header's labels do. A band that
@@ -580,18 +602,22 @@ struct ScrollStitcher {
         guard moved != .zero else { return .none }
         // A side bar already known to stand still beside the move is left out of finding the bands
         // along it: its labels do not line up and are no header.
-        var fixed = Fixed(top: beside.top, bottom: beside.bottom, left: beside.left, right: beside.right,
+        // No nested function or closure here captures a variable: the optimizer of Swift 6.2 crashes
+        // (AllocBoxToStack) specializing such closures once this is inlined into append.
+        var fixed = Fixed(top: 0, bottom: 0, left: beside.left, right: beside.right,
                           width: old.width, height: old.height)
-        func rows() {
+        (fixed.top, fixed.bottom) = bandRows(old, new, moved: moved, outside: fixed)
+        let rowsFound = fixed
+        (fixed.left, fixed.right) = edges(old.width, moved.x) { differs(old, new, moved, line: $0, column: true, outside: rowsFound) }
+        if fixed.left + fixed.right > 0 {
             (fixed.top, fixed.bottom) = (0, 0)
-            let across = fixed
-            (fixed.top, fixed.bottom) = edges(old.height, moved.y) { differs(old, new, moved, line: $0, column: false, outside: across) }
+            (fixed.top, fixed.bottom) = bandRows(old, new, moved: moved, outside: fixed)
         }
-        rows()
-        let across = fixed
-        (fixed.left, fixed.right) = edges(old.width, moved.x) { differs(old, new, moved, line: $0, column: true, outside: across) }
-        if fixed.left + fixed.right > 0 { rows() }
         return fixed
+    }
+
+    private static func bandRows(_ old: Raster, _ new: Raster, moved: Offset, outside across: Fixed) -> (start: Int, end: Int) {
+        edges(old.height, moved.y) { differs(old, new, moved, line: $0, column: false, outside: across) }
     }
 
     /// The narrowest bands at the start and the end of `length` lines that hold at least one line of
@@ -612,17 +638,22 @@ struct ScrollStitcher {
         // The end band each start band leaves to hold: every pair whose low line it does not reach.
         var needed = [Int](repeating: 0, count: pairs.count + 1)
         for index in pairs.indices.reversed() { needed[index] = max(needed[index + 1], length - pairs[index].high) }
-        var best: (start: Int, end: Int)?
+        var best = (start: 0, end: 0)
+        var found = false
         var next = 0
-        for start in [0] + pairs.map({ $0.low + 1 }) where start <= reach {
+        var starts = [0]
+        for pair in pairs { starts.append(pair.low + 1) }
+        for start in starts where start <= reach {
             while next < pairs.count, pairs[next].low < start { next += 1 }
-            if needed[next] <= reach, best.map({ start + needed[next] < $0.start + $0.end }) ?? true {
-                best = (start, needed[next])
+            let end = needed[next]
+            if end <= reach, !found || start + end < best.start + best.end {
+                best = (start, end)
+                found = true
             }
         }
         // No bands at the edges explain lines that do not line up in the middle of the view (a box or
         // a highlight that stays put, a block that appeared). Those are not bands.
-        return best ?? (0, 0)
+        return best
     }
 
     /// Whether old line `line` and the new line where its content moved do not line up: fewer than
