@@ -130,6 +130,9 @@ struct ScrollStitcher {
     /// The last view that could not be placed, until a later view is placed again.
     private(set) var issue: Update?
     private(set) var bounds = CGRect.null
+    /// How far in from the left the last view began to differ from the one before it (0 to 1): close
+    /// to 1 when only a strip along the right changed, as when a side bar scrolls and the page does not.
+    private(set) var changedFrom: Double?
 
     init(dimensionLimit: Int = ScrollStitcher.dimensionLimit) {
         limit = dimensionLimit
@@ -290,6 +293,13 @@ struct ScrollStitcher {
         }
         guard next.width == last.raster.width, next.height == last.raster.height else { return refuse(.conflict) }
         if next.pixels == last.raster.pixels { return .unchanged }
+        // The first column where this view differs from the one before it, as a share of the width.
+        var firstChanged = next.width
+        for y in 0..<next.height {
+            let row = y * next.width
+            for x in 0..<firstChanged where next.pixels[row + x] != last.raster.pixels[row + x] { firstChanged = x; break }
+        }
+        changedFrom = Double(firstChanged) / Double(next.width)
         // Most rows with detail exactly as they were: the page likely stood still while something
         // changed in place (a row lit under the user's pointer, which can lag a scroll behind it, a caret,
         // a badge). Registration then takes a move only when every pixel says so: a list whose rows repeat
