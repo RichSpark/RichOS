@@ -1960,6 +1960,46 @@ async function main() {
     return "eight tools in order; pointer cancels on a 40px move; each line on point and Tab";
   });
 
+  await run.check("26a1 the setup offer fits the default Mac webview", async () => {
+    for (const setup of ["missing-both", "missing-engine"]) {
+      const page = await openApp(browser, { ...R19, setup });
+      try {
+        await page.waitForSelector("#setup-sheet:not([hidden])");
+        await page.setViewportSize({ width: 1400, height: 836 });
+        await settledFrames(page);
+        const readSheet = () => page.evaluate(() => {
+          const panel = document.getElementById("setup-panel");
+          const bounds = panel.getBoundingClientRect();
+          const buttonsFit = ["setup-go", "setup-later"].every((id) => {
+            const button = document.getElementById(id).getBoundingClientRect();
+            return button.height > 0 && button.bottom <= bounds.bottom - 20;
+          });
+          return {
+            items: document.querySelectorAll("#setup-items > li").length,
+            inset: bounds.top,
+            overflow: panel.scrollHeight - panel.clientHeight,
+            buttonsFit,
+          };
+        });
+        const compact = await readSheet();
+        assertEqual(compact.items, setup === "missing-both" ? 3 : 2, "setup dependencies");
+        assert(compact.overflow <= 1 && compact.buttonsFit, setup + ": full sheet and actions fit");
+        if (setup === "missing-engine") {
+          assert(Math.abs(compact.inset - 836 * 0.12) <= 1, "the shorter offer keeps its usual inset");
+        }
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await settledFrames(page);
+        const tall = await readSheet();
+        assert(Math.abs(tall.inset - 108) <= 1, "the design viewport keeps its usual inset");
+        assert(tall.overflow <= 1 && tall.buttonsFit, setup + ": full sheet fits the design viewport");
+      } finally {
+        await page.close();
+      }
+    }
+    bump(9);
+    return "two and three setup items fit at 1400 × 836 and retain the design inset at 1440 × 900";
+  });
+
   await run.check("26b round 117.2: the tools arrive while things install, and RichScribe arrives in the rail", async () => {
     const page = await openApp(browser, R19);
     await page.waitForSelector("#setup-sheet:not([hidden])");
