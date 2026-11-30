@@ -43,7 +43,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     /// What the bar under the area is showing.
     private enum Phase { case asking, waitingForAccess, running, putting, failed }
     /// Why the capture ended, for the result's first sentence.
-    private enum Ending { case end, stoppedAuto, stopped, tooFast, switched(String), limit, time, nothing }
+    private enum Ending { case end, stoppedAuto, stopped, tooFast, switched(String), limit, wide, time, nothing }
 
     private var mode: Mode
     private let chosen: Mode
@@ -91,6 +91,9 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     /// Automatic scrolling is posting wheel steps. When nothing scrolls by itself, the same session
     /// goes on capturing what the user scrolls.
     private var scrollingByItself = false
+    /// Set when nothing scrolled with the pointer at the area's edge: what is there (a side bar beside the
+    /// page) took the wheel, so it is sent from the middle of the area, where the capture began.
+    private var restsInMiddle = false
     private var phase = Phase.running
     /// On the question macOS asks once: 0 Open System Settings is gold, 1 Scroll It Myself.
     private var askGold = 0
@@ -263,7 +266,9 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         closeMarks()
         panel.delegate = nil
         panel.close()
+        resultPanel?.key = nil
         resultPanel?.close()
+        resultPanel = nil
         guide.close()
         report(.cancelled)
     }
@@ -294,7 +299,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         let pointer = pointerRows()
         let progress = await assembler.append(frame, resampling: resampling, expected: expected, pointer: pointer,
                                               placing: !scrollingByItself)
-        keepForTesting(frame, progress.update, expected: expected, pointer: pointer)
+        keepForTesting(frame, progress.update, expected: expected, pointer: pointer, placing: !scrollingByItself,
+                       resampling: resampling)
         if recording, !Task.isCancelled { await updateProgress(progress) }
         return progress.update
     }
@@ -318,14 +324,18 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     /// folder the RichGlanceScrollingFramesForTesting default names, so a capture in the test VM can be
     /// replayed through the stitcher on the host. A release build never does.
     private func keepForTesting(_ frame: CGImage, _ update: ScrollStitcher.Update,
-                                expected: (dx: Int, dy: Int)? = nil, pointer: Range<Int>? = nil) {
+                                expected: (dx: Int, dy: Int)? = nil, pointer: Range<Int>? = nil,
+                                placing: Bool = true, resampling: Bool = false, final: Bool = false) {
         #if DEBUG
         guard let folder = UserDefaults.standard.string(forKey: "RichGlanceScrollingFramesForTesting"), !folder.isEmpty else { return }
         keptForTesting += 1
-        // The name carries what the replay needs: the step sent (s<dx>,<dy>) and the rows under the pointer (p<from>-<to>).
+        // The name carries everything the stitcher was given, for glance-scroll-replay.swift: the step sent
+        // (s<dx>,<dy>), the rows under the pointer (p<from>_<to>), and -auto (scrolling by itself: the pointer's
+        // rows place the view too), -again (resampling) and -final.
         let sent = expected.map { "-s\($0.dx),\($0.dy)" } ?? ""
         let rows = pointer.map { "-p\($0.lowerBound)_\($0.upperBound)" } ?? ""
-        let url = URL(fileURLWithPath: folder).appendingPathComponent(String(format: "%04d-part%d-%@%@%@.png", keptForTesting, partNumber, "\(update)", sent, rows))
+        let flags = (placing ? "" : "-auto") + (resampling ? "-again" : "") + (final ? "-final" : "")
+        let url = URL(fileURLWithPath: folder).appendingPathComponent(String(format: "%04d-part%d-%@%@%@%@.png", keptForTesting, partNumber, "\(update)", sent, rows, flags))
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         if let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
             CGImageDestinationAddImage(destination, frame, nil)
@@ -658,6 +668,15 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                         stop(captureLastFrame: panel.frame.intersects(region))
                         return
                     }
+                    if accepted <= 1, !restsInMiddle {
+                        // Nothing scrolled with the pointer at the area's edge, which can be over a side
+                        // bar that ignores the wheel: once more from the middle of the area.
+                        restsInMiddle = true
+                        inactive = 0
+                        horizontal = mode != .down
+                        direction = -1
+                        continue
+                    }
                     if accepted <= 1 {
                         // Nothing scrolled by itself (the page is at its end, does not scroll this way,
                         // or ignores the wheel). The same capture goes on with what the user scrolls.
@@ -708,7 +727,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     /// be on the page; at its edge it is over a margin or the scroll bar rather than over a row, a link
     /// or a picture that lights up under it and changes as the page moves.
     private var restingPoint: CGPoint {
-        CGPoint(x: anchor.x + max(0, region.width / 2 - 10), y: anchor.y)
+        restsInMiddle ? anchor : CGPoint(x: anchor.x + max(0, region.width / 2 - 10), y: anchor.y)
     }
 
     private func pointAtSelection() async {
@@ -939,8 +958,9 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                           NSWorkspace.shared.frontmostApplication == source {
                     // Read the current view again so coalesced or late delivery cannot hide a change.
                     guard !Task.isCancelled else { return }
-                    let progress = await assembler.append(final, final: true, pointer: pointerRows())
-                    keepForTesting(final, progress.update)
+                    let pointer = pointerRows()
+                    let progress = await assembler.append(final, final: true, pointer: pointer)
+                    keepForTesting(final, progress.update, pointer: pointer, final: true)
                     received += 1
                     if case .moved = progress.update { accepted += 1 }
                     if progress.update == .limit { failure = .sizeLimit }
@@ -986,8 +1006,13 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                               upcoming: detail == .sizeLimit ? upcoming : (nil, nil)))
             gold = nil
             shown = parts.count - 1
-            // At the limit the page goes on: the panel offers the next part, from exactly here.
-            continuation = detail == .sizeLimit ? next : nil
+            // At the limit the page goes on: the panel offers the next part, from exactly here. Down and
+            // Right that filled the picture on its first sweep to the right met a sheet wider than any
+            // picture: a later part could not hold the rows below beside the columns before it, so none
+            // is offered and the panel says so.
+            let wide = mode == .both && next?.sideways == true
+            if detail == .sizeLimit, wide { ending = .wide }
+            continuation = detail == .sizeLimit && !wide ? next : nil
             after = .none
             showResult()
         }
@@ -1026,6 +1051,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         case .tooFast: return ("The picture ends where the scrolling got too fast to follow.", "Capture Again starts over on the same area.")
         case .switched(let app): return ("The capture ended when you switched to \(app). This is the page up to that point.",
                                          "Capture Again starts over on the same area.")
+        case .wide: return ("This sheet is wider than the widest picture RichGlance can make. This is it up to there.",
+                            "For the rest, start another scrolling capture from where the sheet is now.")
         case .limit: return ("This is the longest picture RichGlance can make. The page goes on below it.",
                              "For the rest, start another scrolling capture from where the page is now.")
         case .time: return ("Auto scroll ends after two minutes. This is the page up to that point.",
@@ -1207,14 +1234,16 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         let sayRow = NSStackView(views: [returnLine, NSView(), size])
         sayRow.widthAnchor.constraint(equalToConstant: previewWidth).isActive = true
         let keysLine = GoldKeysLine()
-        func markGold() {
+        // Takes the gold place as an argument: a nested function that read self.gold would hold this
+        // capture (and every stitched picture) through the result window's key handler.
+        func markGold(_ gold: Int?) {
             for (index, entry) in entries.enumerated() {
                 entry.button.primary = index == gold
                 entry.button.showsReturn = index == gold
             }
             returnLine.stringValue = entries[gold ?? 0].saying
         }
-        markGold()
+        markGold(gold)
         let done = ScrollKeyButton("Done", key: "esc", target: self, action: #selector(donePressed))
         let divider = NSBox()
         divider.boxType = .separator
@@ -1230,10 +1259,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 if !event.isARepeat, let gold = self.gold { entries[gold].button.performClick(nil) }
             case 124 where flags.isEmpty, 49 where flags.isEmpty:
                 self.gold = ((self.gold ?? 0) + 1) % entries.count
-                markGold()
+                markGold(self.gold)
             case 123 where flags.isEmpty, 49 where flags == .shift:
                 self.gold = ((self.gold ?? 0) + entries.count - 1) % entries.count
-                markGold()
+                markGold(self.gold)
             case 125 where flags.isEmpty, 126 where flags.isEmpty:
                 // ↑ ↓ scroll the preview, with no click in it first.
                 guard let clip = preview?.contentView else { return true }
