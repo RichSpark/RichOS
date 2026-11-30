@@ -223,9 +223,14 @@ struct ScrollStitcher {
         }
         guard next.width == last.raster.width, next.height == last.raster.height else { return refuse(.conflict) }
         if next.pixels == last.raster.pixels { return .unchanged }
-        // A view that cannot be placed adds nothing. A later view rejoins the page through overlap
+        // Most rows with detail exactly as they were: the page likely stood still while something
+        // changed in place (a row lit under the user's pointer, which can lag a scroll behind it, a caret,
+        // a badge). Registration then takes a move only when every pixel says so: a list whose rows repeat
+        // can keep its rows' words in place when it moves by exactly one row.
+        let stood = Self.stoodStill(last.raster, next)        // A view that cannot be placed adds nothing. A later view rejoins the page through overlap
         // with the last placed view.
-        guard let match = Self.registration(from: last.raster, to: next, expected: expected.map { Offset(x: $0.dx, y: $0.dy) }) else {
+        guard let match = Self.registration(from: last.raster, to: next, expected: expected.map { Offset(x: $0.dx, y: $0.dy) },
+                                            stood: stood) else {
             return resampling ? .unmatched : refuse(.unmatched)
         }
         let offset = match.offset
@@ -234,7 +239,8 @@ struct ScrollStitcher {
             // The page did not move. Later views are compared with what is on screen now, and the
             // newest view of a place wins, as for a moved view.
             let frame = Frame(raster: next, origin: last.origin)
-            if let fixed { keepBody(frame, in: fixed.body(next, at: frame.origin)) }
+            // Under the user's pointer a change in place is most likely a lit row: not taken.
+            if let fixed, next.pointer == nil { keepBody(frame, in: fixed.body(next, at: frame.origin)) }
             keep(frame)
             issue = nil
             return .unchanged
@@ -719,9 +725,9 @@ struct ScrollStitcher {
     }
 
 
-    private static func registration(from old: Raster, to new: Raster, expected: Offset? = nil) -> Match? {
+    private static func registration(from old: Raster, to new: Raster, expected: Offset? = nil, stood: Bool = false) -> Match? {
         let stationary = score(.zero, from: old, to: new)
-        let still = stationary.samples >= 6 && stationary.quality >= 0.985
+        let still = stood || (stationary.samples >= 6 && stationary.quality >= 0.985)
         // Each proposed move is judged without the bands that stay put while the content moves that way.
         // When the bands found for a move leave too little to compare (lines that do not line up in the
         // middle of the view, as under a box that stays put), the whole view is compared instead.
@@ -761,7 +767,9 @@ struct ScrollStitcher {
             if let expected, let sent = counted.first(where: { $0.0.offset == expected }), sent.1 <= counted[0].1 * 1.15 + 0.05, sent.1 * 1.25 + 0.05 < inPlace {
                 return sent.0
             }
-            guard counted[0].1 * 1.25 + 0.05 < inPlace else { return stationary }
+            // Only a move that explains nearly every difference: a highlight or a caret changing in place
+            // leaves a little difference, which a move by one row of a repeating list must not beat.
+            guard counted[0].1 * 3 + 0.05 < inPlace else { return stationary }
             return counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 ? counted[0].0 : nil
         }
         if candidates.dropFirst().allSatisfy({ $0.quality < 0.97 || $0.matches < 26 }) {
@@ -833,7 +841,8 @@ struct ScrollStitcher {
             }
             compared += 1
         }
-        return compared == 0 || columns.isEmpty ? .infinity : Double(count) * 2_000 / Double(compared * columns.count)
+        // Too few rows left to compare (the pointer's rows in both views cover the rest) say nothing.
+        return compared * 4 < old.height || columns.isEmpty ? .infinity : Double(count) * 2_000 / Double(compared * columns.count)
     }
 
     private static func offsets(from old: Raster, to new: Raster, horizontal: Bool) -> [Offset] {
@@ -906,6 +915,29 @@ struct ScrollStitcher {
 
     private static func bandRows(_ old: Raster, _ new: Raster, moved: Offset, outside across: Fixed) -> (start: Int, end: Int) {
         edges(old.height, moved.y) { differs(old, new, moved, line: $0, column: false, outside: across) }
+    }
+
+    /// Whether most of the rows with detail (and a tenth of all rows) are exactly the same in both views.
+    private static func stoodStill(_ old: Raster, _ new: Raster) -> Bool {
+        var still = 0
+        var detailed = 0
+        for y in 0..<old.height {
+            let row = y * old.width
+            var same = true
+            var detail = false
+            let first = old.pixels[row]
+            for x in 0..<old.width {
+                let pixel = old.pixels[row + x]
+                if pixel != new.pixels[row + x] { same = false; break }
+                if !detail, distance(pixel, first) > 32 { detail = true }
+            }
+            if !same, !detail {
+                for x in 0..<old.width where distance(old.pixels[row + x], first) > 32 { detail = true; break }
+            }
+            if detail { detailed += 1 }
+            if same, detail { still += 1 }
+        }
+        return still * 10 >= old.height && still * 2 >= detailed
     }
 
     /// The narrowest bands at the start and the end of `length` lines that hold at least one line of
