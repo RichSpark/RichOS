@@ -1,7 +1,8 @@
 #!/bin/bash
-# RichGlance's capture bar (round 94) on the real app in a disposable, muted macOS guest, light and
-# dark: the bar as drawn, then every key a badge names (Space, T, P, esc) pressed with a screenshot
-# and a reading of what it did.
+# RichGlance's two capture bars (round 119) on the real app in a disposable, muted macOS guest, light
+# and dark: the capture bar while aiming and the after-capture bar once a region, window or display is
+# chosen, each state screenshotted, every key a badge names pressed (Space, Shift-Space, T, P, esc,
+# Return, C, E, Cmd-S, S) and what it did read from RichGlance's accessibility tree or the guest.
 #
 #   glance-capture-bars-walk.sh <RichFiles.app> <out-dir> [light dark]
 #
@@ -44,7 +45,7 @@ PLIST
     codesign --force --sign - "$fixture"
     ditto -c -k --keepParent "$fixture" "$WORK/fixture.zip"
     ditto -c -k --keepParent "$APP" "$WORK/app.zip"
-    python3 "$T/slots.py" run --wait "${GLANCE_WALK_WAIT:-1800}" --purpose "RichGlance capture bar walk" -- \
+    python3 "$T/slots.py" run --wait "${GLANCE_WALK_WAIT:-1800}" --purpose "RichGlance capture bars walk" -- \
         bash "$0" --guest "$WORK" "$OUT" "$THEMES" 2>&1 | tee "$OUT/walk.log"
     exit "${PIPESTATUS[0]}"
 fi
@@ -188,33 +189,107 @@ select_region() {
     sleep 0.4
 }
 
+sentence() { probe glance-value 'Capture actions' 2>/dev/null || true; }
+size='576 × 362 px'
+back_to='Scroll Fixture'
+
 for theme in $themes; do
     if [ "$theme" = dark ]; then guest defaults write -g AppleInterfaceStyle -string Dark
     else guest 'defaults delete -g AppleInterfaceStyle 2>/dev/null || true'; fi
     guest 'osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to '"$([ "$theme" = dark ] && echo true || echo false)"'" 2>/dev/null || true'
     printf '== %s ==\n' "$theme"
 
-    # The capture bar, then Space, T and P.
+    # The capture bar while aiming: Space, T, P, then Esc leaves.
     start_capture
-    shot 01-capture-bar
-    key 49 --char 20; check "Space: Window chosen" 1 "$(probe glance-value Window)"; shot 02-space-window
-    key 49 --char 20; check "Space: Display chosen" 1 "$(probe glance-value Display)"; shot 03-space-display
-    key 49 --char 20; check "Space: Region chosen" 1 "$(probe glance-value Region)"
-    key 17 --char 74; check "T: delay 3 s chosen" 1 "$(probe glance-value '3 s')"; shot 04-t-delay-3s
-    key 17 --char 74; check "T: delay 5 s chosen" 1 "$(probe glance-value '5 s')"
-    key 17 --char 74; check "T: delay 10 s chosen" 1 "$(probe glance-value '10 s')"
-    key 17 --char 74; check "T: delay None chosen" 1 "$(probe glance-value None)"
-    key 35 --char 70; check "P: pointer on" 1 "$(probe glance-value Pointer)"; shot 05-p-pointer-on
-    key 35 --char 70; check "P: pointer off" 0 "$(probe glance-value Pointer)"
-
-    # Cancel's esc: with nothing selected, Esc leaves the capture.
-    key 53 --char 1b; sleep 0.6; check "esc (Cancel): back in the app it started from" app.richos.test.capturepattern "$(probe front)"
+    shot 01-aiming
+    key 49 --char 20; check "aiming, Space: Window chosen" 1 "$(probe glance-value Window)"; shot 05-window-aiming
+    key 49 --char 20; check "aiming, Space: Display chosen" 1 "$(probe glance-value Display)"; shot 07-display-aiming
+    key 49 --char 20; check "aiming, Space: Region chosen" 1 "$(probe glance-value Region)"
+    key 17 --char 74; check "aiming, T: delay 3 s chosen" 1 "$(probe glance-value '3 s')"; shot 01b-aiming-t-3s
+    key 17 --char 74; key 17 --char 74; key 17 --char 74; check "aiming, T three more times: None" 1 "$(probe glance-value None)"
+    key 35 --char 70; check "aiming, P: pointer on" 1 "$(probe glance-value Pointer)"; shot 01c-aiming-p-on
+    key 35 --char 70; check "aiming, P: pointer off" 0 "$(probe glance-value Pointer)"
+    key 53 --char 1b; sleep 0.6; check "aiming, esc (Cancel): back in the app it started from" app.richos.test.capturepattern "$(probe front)"
     quit_glance
 
-    # The bar as round 94 draws it once a region is ready: no esc on Cancel, no P (P pins there).
+    # A region: the capture bar leaves, the after-capture bar walks with Space.
     start_capture; select_region
-    shot 06-capture-bar-region-ready
+    shot 03-selection-made
+    check "region: the capture bar left" '' "$(probe glance-value Region 2>/dev/null || true)"
+    check "region: the sentence" "Return copies $size and takes you back to $back_to." "$(sentence)"
+    key 49 --char 20; shot 04-space-pressed; check "Space: Open in Editor is gold" "Return opens $size in the editor." "$(sentence)"
+    key 49 --char 20; shot 21-gold-save; check "Space: Save PNG… is gold" "Return saves $size as a PNG file." "$(sentence)"
+    key 49 --char 20; shot 22-gold-pin; check "Space: Pin to Screen is gold" "Return pins $size to the screen, right where it is." "$(sentence)"
+    key 49 --char 20; shot 23-gold-scroll; check "Space: Scrolling Capture… is gold" "Return shows the four ways to scroll this area." "$(sentence)"
+    key 49 --char 20; check "Space: around to Copy Image" "Return copies $size and takes you back to $back_to." "$(sentence)"
+    key 49 --char 20 --shift; check "Shift-Space: back to Scrolling Capture…" "Return shows the four ways to scroll this area." "$(sentence)"
+    key 49 --char 20
+    key 17 --char 74; shot 09-delay-set; check "T on the selection: 3 s" "Return copies $size after 3 s and takes you back to $back_to." "$(sentence)"
+    key 17 --char 74; key 17 --char 74; key 17 --char 74
+    probe glance-press Pointer; sleep 0.8; check "Pointer setting: on" 1 "$(probe glance-value Pointer)"; shot 09b-pointer-on
+    probe glance-press Pointer; sleep 0.8; check "Pointer setting: off" 0 "$(probe glance-value Pointer)"
+    key 1 --char 73; sleep 0.8; shot 28-scrolling-menu; check "S: the four ways to scroll" yes "$(probe glance-has 'Auto Scroll Down and Right')"
+    key 53 --char 1b; sleep 0.4
+    probe glance-press 'Starts on'; sleep 0.8; shot 25-starts-on-menu
+    check "Starts on: its menu" yes "$(probe glance-has 'Return starts on Open in Editor')"
+    key 53 --char 1b; sleep 0.4
+    key 53 --char 1b; sleep 0.6; shot 12-back-aiming
+    check "esc (Back): aiming again, the capture bar is back" 1 "$(probe glance-value Region)"
+    key 53 --char 1b
+    quit_glance
+
+    # A window and a display, chosen with Return.
+    start_capture
+    key 49 --char 20; probe move 480 340; sleep 0.6
+    key 36 --char 0d; sleep 0.6; shot 06-window-chosen
+    check "window chosen: the capture bar left" '' "$(probe glance-value Window 2>/dev/null || true)"
+    check "window chosen: the after-capture bar" yes "$(probe glance-has 'Pin to Screen')"
     key 53 --char 1b; key 53 --char 1b
+    quit_glance
+    start_capture
+    key 49 --char 20; key 49 --char 20
+    key 36 --char 0d; sleep 0.6; shot 08-display-chosen
+    check "display chosen: the after-capture bar" yes "$(probe glance-has 'Pin to Screen')"
+    key 53 --char 1b; key 53 --char 1b
+    quit_glance
+
+    # The countdown: T then Return; Esc returns to the selection with the same button gold.
+    start_capture; select_region
+    key 49 --char 20; key 17 --char 74
+    key 36 --char 0d; sleep 0.8; shot 10-countdown
+    check "Return with a delay: the countdown, neither bar" no "$(probe glance-has 'Pin to Screen')"
+    key 53 --char 1b; sleep 0.8
+    check "esc from the countdown: the same button gold" "Return opens $size in the editor after 3 s." "$(sentence)"
+    key 17 --char 74; key 17 --char 74; key 17 --char 74
+    key 53 --char 1b; key 53 --char 1b
+    quit_glance
+
+    # The keys that act, each on a fresh selection.
+    start_capture; select_region
+    guest 'osascript -e "set the clipboard to \"\""' || true
+    key 36 --char 0d; check "Return (Copy Image gold): copied" "$size" "$(probe clipboard-size)"
+    quit_glance
+    start_capture; select_region
+    guest 'osascript -e "set the clipboard to \"\""' || true
+    key 8 --char 63; check "C: Copy Image" "$size" "$(probe clipboard-size)"
+    quit_glance
+    start_capture; select_region
+    key 14 --char 65; sleep 1.5; shot 29-e-editor
+    check "E: Open in Editor" yes "$(probe glance-has 'Copy Image')"
+    quit_glance
+    start_capture; select_region
+    key 1 --char 73 --cmd; sleep 1.2; shot 27-cmd-s-save-panel
+    check "⌘S: the save panel" yes "$(probe glance-has Save)"
+    key 53 --char 1b; sleep 0.6; check "esc from the save panel keeps the selection" "Crop $size" "$(probe selection)"
+    quit_glance
+    start_capture; select_region
+    key 49 --char 20; key 49 --char 20
+    key 36 --char 0d; sleep 1.2; check "Return with Save PNG… gold: the save panel" yes "$(probe glance-has Save)"
+    key 53 --char 1b; sleep 0.4
+    quit_glance
+    start_capture; select_region
+    key 35 --char 70; sleep 1.2; shot 30-p-pinned
+    check "P: Pin to Screen" yes "$(probe glance-has 'Click Through')"
     quit_glance
 done
 guest 'defaults delete -g AppleInterfaceStyle 2>/dev/null || true'
