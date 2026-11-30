@@ -1,0 +1,214 @@
+#!/bin/bash
+# RichGlance's capture bar (round 94) on the real app in a disposable, muted macOS guest, light and
+# dark: the bar as drawn, then every key a badge names (Space, T, P, esc) pressed with a screenshot
+# and a reading of what it did.
+#
+#   glance-capture-bars-walk.sh <RichFiles.app> <out-dir> [light dark]
+#
+# Uses glance-scroll-walk.sh's fixture app as the window being captured and as the guest's input
+# probe; keys are pressed at the HID event tap with hid-key.py. Every screenshot is
+# <out-dir>/<theme>-<step>.png and every check is one PASS or FAIL line in <out-dir>/walk.log. It quits
+# RichGlance and the fixture by process ID and confirms both are gone; stop.sh removes the guest.
+set -euo pipefail
+T="$(cd "$(dirname "$0")" && pwd)"
+
+if [ "${1:-}" != --guest ]; then
+    APP="${1:?usage: glance-capture-bars-walk.sh <RichFiles.app> <out-dir> [light dark]}"
+    OUT="${2:?usage: glance-capture-bars-walk.sh <RichFiles.app> <out-dir> [light dark]}"
+    shift 2
+    THEMES="${*:-light dark}"
+    [ "$(basename "$APP")" = RichFiles.app ] && [ -d "$APP" ] || { echo "not a RichFiles.app: $APP" >&2; exit 2; }
+    mkdir -p "$OUT"
+    OUT="$(cd "$OUT" && pwd)"
+    WORK="$(mktemp -d "${TMPDIR:?}/glance-bars-walk.XXXXXX")"
+    trap 'rm -rf -- "$WORK"' EXIT
+    fixture="$WORK/Scroll Fixture.app"
+    mkdir -p "$fixture/Contents/MacOS"
+    cat > "$fixture/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>app.richos.test.capturepattern</string>
+	<key>CFBundleExecutable</key><string>CaptureProbe</string>
+	<key>CFBundleName</key><string>Scroll Fixture</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+PLIST
+    xcrun swiftc -O -target arm64-apple-macosx13.0 -o "$fixture/Contents/MacOS/CaptureProbe" "$T/glance-scroll-fixture.swift"
+    codesign --force --sign - "$fixture"
+    ditto -c -k --keepParent "$fixture" "$WORK/fixture.zip"
+    ditto -c -k --keepParent "$APP" "$WORK/app.zip"
+    python3 "$T/slots.py" run --wait "${GLANCE_WALK_WAIT:-1800}" --purpose "RichGlance capture bar walk" -- \
+        bash "$0" --guest "$WORK" "$OUT" "$THEMES" 2>&1 | tee "$OUT/walk.log"
+    exit "${PIPESTATUS[0]}"
+fi
+
+# The guest part, inside a held slot.
+work="$2"
+evidence="$3"
+themes="$4"
+# shellcheck source=lib.sh
+. "$T/lib.sh"
+preflight_tart
+vm="glance-bars-$(/usr/bin/uuidgen | cut -c1-8 | tr '[:upper:]' '[:lower:]')"
+state="$TESTVM_RUN/$vm"
+slot=$(python3 "$T/slots.py" check)
+mkdir -p "$state"
+printf '%s\n' "$slot" > "$state/slot"
+trap '"$T/stop.sh" "$vm"' EXIT
+vm_exists "$TESTVM_BASE_VM"
+if vm_running "$TESTVM_BASE_VM"; then die 'test base is already running'; fi
+tart clone "$TESTVM_BASE_VM" "$vm"
+printf 'ephemeral\n' > "$state/ephemeral"
+tart set "$vm" --cpu "$TESTVM_CPU" --memory "$TESTVM_RAM_MB" --display "$TESTVM_DISPLAY"
+nohup "$TART_BIN" run "$vm" --no-graphics --no-clipboard --no-audio > "$TESTVM_LOG/$vm.log" 2>&1 &
+printf '%s\n' "$!" > "$state/vm.pid"
+printf 'off\n' > "$state/audio"
+vm_ip "$vm" > "$state/ip"
+for i in $(seq 1 30); do
+    if guest_ssh "$vm" /usr/bin/true 2>/dev/null; then break; fi
+    test "$i" -lt 30
+    sleep 2
+done
+stage_walk_inputs "$vm" "$(cat "$state/ip")" "$T" || die "could not stage the guest's walk input tools"
+guest() { "$T/guest.sh" "$vm" "$@"; }
+probe() {
+    local fixture="/Users/$TESTVM_GUEST_USER/Applications/Scroll Fixture.app/Contents/MacOS/CaptureProbe" command
+    case "$1" in
+        down|drag|press|glance-press|approve-capture-reminder|scroll)
+            printf -v command '%q ' "$fixture" "$@"
+            guest "/usr/bin/python3 -B \"\$HOME/testvm/.walk-tools/walk_banners.py\" >/dev/null && exec $command"
+            ;;
+        *) guest "$fixture" "$@" ;;
+    esac
+}
+theme=light
+shot() { "$T/shot.sh" "$vm" "$evidence/$theme-$1.png" >/dev/null; printf 'shot %s-%s.png\n' "$theme" "$1"; }
+# One key at the HID tap, with the character the keyboard gives it.
+key() { guest "/usr/bin/python3 -B \"\$HOME/hid-key.py\" $*" >/dev/null; sleep 0.6; }
+fails=0
+check() {
+    local name="$1" expected="$2" actual="$3"
+    if [ "$actual" = "$expected" ]; then printf 'PASS %s: %s\n' "$name" "$actual"
+    else printf 'FAIL %s: %s (expected %s)\n' "$name" "$actual" "$expected"; fails=$((fails+1)); fi
+}
+wait_for() {
+    local expected="$1" actual; shift
+    for _ in $(seq 1 40); do
+        actual=$(probe "$@" 2>/dev/null || true)
+        if [ "$actual" = "$expected" ]; then return 0; fi
+        probe approve-capture-reminder >/dev/null 2>&1 || true
+        sleep 0.25
+    done
+    printf 'FAIL waiting for %s = %s (last %s)\n' "$*" "$expected" "$actual"
+    shot "failed-$(date +%s)" || true
+    return 1
+}
+guest /usr/bin/sw_vers -productVersion
+guest --push "$work/fixture.zip" /Users/admin/fixture.zip
+guest --push "$work/app.zip" /Users/admin/walk-app.zip
+guest --push "$T/hid-key.py" /Users/admin/hid-key.py
+guest 'mkdir -p ~/Applications; ditto -x -k ~/fixture.zip ~/Applications; ditto -x -k ~/walk-app.zip ~/Applications'
+viewer=/Users/admin/Applications/RichFiles.app/Contents/Applications/RichGlance.app
+guest codesign --verify --deep --strict "$viewer"
+printf 'PASS signed: codesign --verify --deep --strict %s\n' "$viewer"
+guest_ssh "$vm" /usr/bin/python3 - < "$T/capture-consent.py"
+# Disposable guest only: the screen capture grant RichGlance needs (as glance-scroll-walk.sh).
+for guest_app in "$viewer" "${viewer%/Contents/Applications/*}"; do
+    guest /bin/bash -s -- "$guest_app" <<'GRANT'
+set -euo pipefail
+app="$1"
+id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
+requirement=$(/usr/bin/codesign -d -r- "$app" 2>&1 | sed -n 's/^#* *designated => //p')
+record=$(mktemp -d)
+trap 'rm -rf "$record"' EXIT
+/usr/bin/csreq -r "=$requirement" -b "$record/requirement"
+blob=$(xxd -p "$record/requirement" | tr -d '\n')
+sql="INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,indirect_object_identifier_type,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceScreenCapture','$id',0,2,3,1,X'$blob',0,'UNUSED',0,strftime('%s','now'));"
+sudo -n /usr/bin/sqlite3 -cmd ".timeout 5000" '/Library/Application Support/com.apple.TCC/TCC.db' "$sql"
+GRANT
+done
+guest 'sudo -n /usr/bin/killall tccd || true'
+
+quit_glance() {
+    local pid
+    pid=$(probe app-pid app.richos.richglance || true)
+    if [ -n "$pid" ] && [ "$pid" != 0 ]; then guest kill "$pid" || true; fi
+    wait_for 0 app-pid app.richos.richglance
+}
+
+# Opens the overlay over the fixture window, as the global shortcut does, and waits for it.
+start_capture() {
+    local origin id
+    guest open -a "/Users/admin/Applications/Scroll Fixture.app" --args page grid
+    wait_for app.richos.test.capturepattern front
+    origin=$(probe app-pid app.richos.test.capturepattern)
+    probe move 840 700
+    id=$(uuidgen | tr '[:upper:]' '[:lower:]')
+    # shellcheck disable=SC2016  # $HOME, $1 and $2 are the guest shell's, expanded there
+    guest /bin/bash -c 'dir="$HOME/Library/Application Support/app.richos.richglance/Capture Requests"; umask 077; mkdir -p "$dir"; printf "%s" "$2" > "$dir/$1"' bash "$id" "$origin"
+    guest open -g -a "$viewer" "richglance-capture://request/$id" --args --capture-request
+    wait_for 'Display 1680 × 1050 px' selection
+    sleep 0.5
+}
+
+# A region over the fixture's grid; the action bar opens below it.
+select_region() {
+    for _ in 1 2 3; do
+        if ! "$T/pointer-drag.sh" "$vm" 200,162 776,524 --step 45 --pause 0.02 --rest 0.1 --app RichGlance; then
+            probe drag 200 162 776 524
+        fi
+        if [ "$(probe selection 2>/dev/null || true)" = 'Crop 576 × 362 px' ]; then break; fi
+    done
+    wait_for 'Crop 576 × 362 px' selection
+    sleep 0.4
+}
+
+for theme in $themes; do
+    if [ "$theme" = dark ]; then guest defaults write -g AppleInterfaceStyle -string Dark
+    else guest 'defaults delete -g AppleInterfaceStyle 2>/dev/null || true'; fi
+    guest 'osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to '"$([ "$theme" = dark ] && echo true || echo false)"'" 2>/dev/null || true'
+    printf '== %s ==\n' "$theme"
+
+    # The capture bar, then Space, T and P.
+    start_capture
+    shot 01-capture-bar
+    key 49 --char 20; check "Space: Window chosen" 1 "$(probe glance-value Window)"; shot 02-space-window
+    key 49 --char 20; check "Space: Display chosen" 1 "$(probe glance-value Display)"; shot 03-space-display
+    key 49 --char 20; check "Space: Region chosen" 1 "$(probe glance-value Region)"
+    key 17 --char 74; check "T: delay 3 s chosen" 1 "$(probe glance-value '3 s')"; shot 04-t-delay-3s
+    key 17 --char 74; check "T: delay 5 s chosen" 1 "$(probe glance-value '5 s')"
+    key 17 --char 74; check "T: delay 10 s chosen" 1 "$(probe glance-value '10 s')"
+    key 17 --char 74; check "T: delay None chosen" 1 "$(probe glance-value None)"
+    key 35 --char 70; check "P: pointer on" 1 "$(probe glance-value Pointer)"; shot 05-p-pointer-on
+    key 35 --char 70; check "P: pointer off" 0 "$(probe glance-value Pointer)"
+
+    # Cancel's esc: with nothing selected, Esc leaves the capture.
+    key 53 --char 1b; sleep 0.6; check "esc (Cancel): back in the app it started from" app.richos.test.capturepattern "$(probe front)"
+    quit_glance
+
+    # The bar as round 94 draws it once a region is ready: no esc on Cancel, no P (P pins there).
+    start_capture; select_region
+    shot 06-capture-bar-region-ready
+    key 53 --char 1b; key 53 --char 1b
+    quit_glance
+done
+guest 'defaults delete -g AppleInterfaceStyle 2>/dev/null || true'
+
+for bundle in app.richos.richglance app.richos.test.capturepattern; do
+    pid=$(probe app-pid "$bundle" || true)
+    if [ -n "$pid" ] && [ "$pid" != 0 ]; then guest kill "$pid" || true; fi
+done
+sleep 1
+for bundle in app.richos.richglance app.richos.test.capturepattern; do
+    left=$(probe app-pid "$bundle" || true)
+    if [ "$left" = 0 ]; then printf 'quit %s: gone\n' "$bundle"; else printf 'quit %s: still running pid %s\n' "$bundle" "$left"; exit 1; fi
+done
+printf 'failures: %s\n' "$fails"
+test "$fails" -eq 0
