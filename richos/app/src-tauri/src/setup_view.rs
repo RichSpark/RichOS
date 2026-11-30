@@ -1120,13 +1120,16 @@ pub fn setup_tour_diagnostic(
     visits: u8,
     reduced_motion: bool,
     elapsed_ms: u32,
+    moved_px: Option<u16>,
 ) {
     if visits > 9 || start_ms.is_some_and(|ms| ms > elapsed_ms) {
         return;
     }
     let started = start_ms.map_or_else(|| "unshown".to_string(), |ms| format!("{ms} ms"));
+    // How far the real pointer was from its first move after RichBrief when it ended the tour.
+    let moved = moved_px.map_or_else(String::new, |px| format!(", mouse {px} px from its first move"));
     crate::launch_timing::keep(&format!(
-        "[richos] setup tour: {outcome:?}, pointer shown at {started}, {visits} visits, reduced motion {reduced_motion}, ended at {elapsed_ms} ms after sheet opened"
+        "[richos] setup tour: {outcome:?}, pointer shown at {started}, {visits} visits, reduced motion {reduced_motion}, ended at {elapsed_ms} ms after sheet opened{moved}"
     ));
 }
 

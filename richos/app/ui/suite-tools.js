@@ -186,9 +186,10 @@
   /// RichCleaner, down to RichPass, back along the second row to RichFiles, then up to RichScribe,
   /// where it goes. Each time it arrives, the line under the strip says what that tool does, as it
   /// does for a real pointer, and a small copy of the icon drops from the tool to the line while the
-  /// line rings once, because in two rows the top row sits far from the line. A real mouse move of
-  /// more than 30px over this window ends the tour once the pointer has reached RichBrief. This
-  /// gives the user time to see the pointer move to another tool. A click or a key ends it at once.
+  /// line rings once, because in two rows the top row sits far from the line. Once the pointer has
+  /// reached RichBrief, the real mouse more than 30px over this window from where it first moved
+  /// ends the tour; movement outside the window never does. This gives the user time to see the
+  /// pointer move to another tool. A click or a key ends it at once.
   /// Returns a function that ends it. `box` is the setup strip.
   const TOUR = { startMs: 800, restMs: 1500, outMs: 600, cancelPx: 30 };
   /// The order the CEO gave: icon 1, 2, 3, 4, then 8, 7, 6, 5, then back to 1. ROUND 117.2: by
@@ -208,7 +209,7 @@
     let visits = 0;
     const timers = [];
     let frame = 0, ended = false, pointer = null, ghost = null, at = null;
-    let movedX = 0, movedY = 0;
+    let anchor = null;
     const later = (fn, ms) => timers.push(setTimeout(fn, ms));
     const ico = (id) => box.querySelector('.suite-ico[data-tool="' + id + '"]');
     /// Where the tip rests on a tool: on the picture, right of its middle and high enough that the
@@ -219,7 +220,7 @@
     }
     function place(p) { pointer.style.transform = "translate3d(" + (p.x - 4) + "px," + (p.y - 4) + "px,0)"; }
 
-    function end(outcome = "sheet_closed") {
+    function end(outcome = "sheet_closed", movedPx = null) {
       if (ended) return;
       ended = true;
       timers.forEach(clearTimeout);
@@ -232,20 +233,21 @@
       ghost?.remove();
       line.classList.remove("is-told");
       window.RichBridge?.invoke("setup_tour_diagnostic", {
-        outcome, startMs, visits, reducedMotion: reduce, elapsedMs: Math.round(performance.now() - opened),
+        outcome, startMs, visits, reducedMotion: reduce, elapsedMs: Math.round(performance.now() - opened), movedPx,
       }).catch(() => {});
     }
     function inPage(x, y) {
       return x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight;
     }
+    /// Distance, not a sum of deltas: WebKit sends at most one `mousemove` a frame and its
+    /// `movementX`/`movementY` keep only part of a fast mouse's reports, but `clientX`/`clientY`
+    /// are always where the pointer is. So the tour measures how far the pointer is from where it
+    /// was at its first move over the window after the tour reached RichBrief.
     function onMove(e) {
-      if (visits < 2 || !e.isTrusted) return;
-      const { clientX, clientY, movementX, movementY } = e;
-      // Ignore a jump at the window's edge. A move already over the page contributes its full delta.
-      if (!inPage(clientX, clientY) || !inPage(clientX - movementX, clientY - movementY)) return;
-      movedX += movementX;
-      movedY += movementY;
-      if (Math.hypot(movedX, movedY) > TOUR.cancelPx) end("mouse_moved");
+      if (visits < 2 || !e.isTrusted || !inPage(e.clientX, e.clientY)) return;
+      if (!anchor) { anchor = { x: e.clientX, y: e.clientY }; return; }
+      const moved = Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y);
+      if (moved > TOUR.cancelPx) end("mouse_moved", Math.round(moved));
     }
     function onPress(e) { if (e.isTrusted) end("pointer_pressed"); }
     function onKey(e) { if (e.isTrusted) end("key_pressed"); }
