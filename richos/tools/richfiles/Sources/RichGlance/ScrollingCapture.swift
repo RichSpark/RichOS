@@ -118,6 +118,16 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private var shown = 0
     /// Where the next part begins, while the last part ended at the limit and the page goes on.
     private var continuation: ScrollStitcher.Continuation?
+    /// The way the part being captured goes on from the part before it: down, unless the page was being
+    /// scrolled sideways, or up or to the left by hand, when the picture filled.
+    private var goesOn: (sideways: Bool, backward: Bool) = (false, false)
+    /// "Scrolling up by itself…", "Scroll the page up now.": a later part names the way it goes on.
+    private var way: String {
+        guard !parts.isEmpty, mode != .both else { return mode.way }
+        return goesOn.sideways ? (goesOn.backward ? "left" : "right") : (goesOn.backward ? "up" : "down")
+    }
+    /// Start Over was pressed since the last view was kept (for the replay of kept views).
+    private var startedOver = false
     /// What the panel says after a later part: canceled, or nothing was below.
     private enum After { case none, canceled(Int), nothingBelow(Int) }
     private var after = After.none
@@ -332,10 +342,12 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         keptForTesting += 1
         // The name carries everything the stitcher was given, for glance-scroll-replay.swift: the step sent
         // (s<dx>,<dy>), the rows under the pointer (p<from>_<to>), and -auto (scrolling by itself: the pointer's
-        // rows place the view too), -again (resampling) and -final.
+        // rows place the view too), -again (resampling), -final and -over (Start Over came before it).
         let sent = expected.map { "-s\($0.dx),\($0.dy)" } ?? ""
         let rows = pointer.map { "-p\($0.lowerBound)_\($0.upperBound)" } ?? ""
-        let flags = (placing ? "" : "-auto") + (resampling ? "-again" : "") + (final ? "-final" : "")
+        // -over: Start Over was pressed before this view, which begins the picture again.
+        let flags = (placing ? "" : "-auto") + (resampling ? "-again" : "") + (final ? "-final" : "") + (startedOver ? "-over" : "")
+        startedOver = false
         let url = URL(fileURLWithPath: folder).appendingPathComponent(String(format: "%04d-part%d-%@%@%@%@.png", keptForTesting, partNumber, "\(update)", sent, rows, flags))
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         if let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
@@ -442,7 +454,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             // A later part says which part it is and that it carries on from the part before.
             let carriesOn = "It carries on from exactly where part \(partNumber - 1) ended."
             if scrollingByItself || (!tooFast && accepted <= 1 && !fellBack && mode != .manual) {
-                head.stringValue = partPrefix + "Scrolling \(mode.way) by itself…"
+                head.stringValue = partPrefix + "Scrolling \(way) by itself…"
                 sub.stringValue = parts.isEmpty ? "Hands off. It ends by itself at the end of the page." : "Hands off. " + carriesOn
             } else if tooFast {
                 head.stringValue = "Too fast. Scroll back \(lastMoveDown ? "up" : "down") a little."
@@ -454,7 +466,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 head.stringValue = "This did not scroll \(chosen.way) by itself."
                 sub.stringValue = "Scroll it yourself now, in any direction. Stop finishes the picture."
             } else if !parts.isEmpty {
-                head.stringValue = partPrefix + "Scroll the page \(mode.way) now."
+                head.stringValue = partPrefix + "Scroll the page \(way) now."
                 sub.stringValue = carriesOn
             } else {
                 head.stringValue = "Scroll the page now."
@@ -521,7 +533,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private func updateMarks() {
         let going = phase == .running && scrollingByItself
         if going, arrowMark == nil {
-            let (dx, dy): (CGFloat, CGFloat) = switch mode { case .right: (1, 0); case .both: (1, -1); default: (0, -1) }
+            var (dx, dy): (CGFloat, CGFloat) = switch mode { case .right: (1, 0); case .both: (1, -1); default: (0, -1) }
+            if goesOn.backward, mode != .both { (dx, dy) = (-dx, -dy) }
             arrowMark = ScrollAreaMark(.arrow(dx: dx, dy: dy), in: region)
             arrowMark?.show()
             excludeMark(arrowMark)
@@ -531,7 +544,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         }
         let mustScroll = phase == .running && !scrollingByItself && (mode == .manual || fellBack) && (accepted <= 1 || tooFast)
         let words = tooFast ? "Too fast. Scroll back \(lastMoveDown ? "up" : "down") a little."
-            : parts.isEmpty ? "Scroll the page now" : "Scroll \(mode.way) now for part \(partNumber)"
+            : parts.isEmpty ? "Scroll the page now" : "Scroll \(way) now for part \(partNumber)"
         if mustScroll, coachMark?.window.title != words {
             coachMark?.close()
             coachMark = ScrollAreaMark(.coach(words), in: region)
@@ -576,7 +589,9 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 
     private func driveScroll() async {
         var horizontal = mode != .down
-        var direction: Int32 = -1
+        // A later part goes on the way the capture was going: up (or left) after scrolling that way by hand.
+        let onward: Int32 = goesOn.backward && mode != .both ? 1 : -1
+        var direction = onward
         var inactive = 0
         // A step the next view could not be placed after is undone and the steps get shorter.
         var stepScale = 1.0
@@ -663,20 +678,20 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                         inactive = 0
                         continue
                     }
-                    if accepted <= 1, !parts.isEmpty {
-                        // A later part that cannot scroll on: the page ended where the part before ended.
-                        reachedEnd = true
-                        stop(captureLastFrame: panel.frame.intersects(region))
-                        return
-                    }
                     if accepted <= 1, !restsInMiddle {
                         // Nothing scrolled with the pointer at the area's edge, which can be over a side
                         // bar that ignores the wheel: once more from the middle of the area.
                         restsInMiddle = true
                         inactive = 0
                         horizontal = mode != .down
-                        direction = -1
+                        direction = onward
                         continue
+                    }
+                    if accepted <= 1, !parts.isEmpty {
+                        // A later part that cannot scroll on: the page ended where the part before ended.
+                        reachedEnd = true
+                        stop(captureLastFrame: panel.frame.intersects(region))
+                        return
                     }
                     if accepted <= 1 {
                         // Nothing scrolled by itself (the page is at its end, does not scroll this way,
@@ -810,8 +825,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         shown = parts.count - 1
         resultPanel?.orderOut(nil)
         result = nil
-        // Auto scroll goes the way the capture was going: down after a manual capture.
-        mode = manually ? .manual : chosen == .manual ? .down : chosen
+        // Auto scroll goes the way the capture was going: down after a manual capture, or the way the
+        // page was being scrolled by hand when the picture filled.
+        mode = manually ? .manual : chosen == .manual ? (next.sideways ? .right : .down) : chosen
+        goesOn = (next.sideways, next.backward)
         assembler = ScrollAssembly(continuing: next)
         accepted = 0
         received = 0
@@ -857,6 +874,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     @objc private func startOverPressed() {
         guard recording, phase == .running, mode == .manual || fellBack, parts.isEmpty else { return }
         assembler = ScrollAssembly()
+        startedOver = true
         accepted = 0
         received = 0
         movingShare = nil
@@ -1030,17 +1048,19 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             return ("Part \(part) canceled. \(part == 2 ? "Part 1 is" : "Parts 1 to \(part - 1) are") still here.",
                     "Capture Again starts over on the same area.")
         case .nothingBelow(let part):
-            return ("The page ended there. Nothing was below part \(part).", "")
+            return ("The page ended there. Nothing was \(goesOn.backward ? "above" : "below") part \(part).", "")
         case .none:
             break
         }
-        if continuation != nil {
-            return (count == 1 ? "This page is too long for one picture. This is part 1, and the page goes on below it."
-                    : "Part \(count) is full too, and the page still goes on below it.", "")
+        if let continuation {
+            // Scrolled up by hand until the picture filled: the rest of the page is above it.
+            let beyond = !continuation.backward ? "below" : continuation.sideways ? "to the left of" : "above"
+            return (count == 1 ? "This page is too long for one picture. This is part 1, and the page goes on \(beyond) it."
+                    : "Part \(count) is full too, and the page still goes on \(beyond) it.", "")
         }
         if count > 1 {
             switch ending {
-            case .end: return ("Captured to the end of the page, in \(count) pictures.", "")
+            case .end: return ("Captured to the \(goesOn.backward ? "top" : "end") of the page, in \(count) pictures.", "")
             case .stopped, .stoppedAuto: return ("Stopped. Part \(count) ends where you pressed Stop.", "")
             default: break
             }
@@ -1118,7 +1138,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             let manual = ScrollKeyButton("Continue Manually", key: "M", target: self, action: #selector(continueManuallyPressed))
             ring += [(auto, "Return scrolls on by itself for part \(parts.count + 1). M lets you scroll it yourself."),
                      (manual, "Return lets you scroll on yourself for part \(parts.count + 1).")]
-            let block = ContinueBlock(part: parts.count, buttons: [auto, manual])
+            let block = ContinueBlock(part: parts.count, buttons: [auto, manual],
+                                      arrow: continuation?.backward == true && continuation?.sideways == false ? "arrow.up" : "arrow.down")
             block.widthAnchor.constraint(equalToConstant: previewWidth).isActive = true
             rows.append(block)
         }
@@ -1188,7 +1209,15 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 
         // At the maximum the preview ends where part 1 ends: a gold line, and the first rows of part 2
         // dimmed under it (never in the picture). It opens there.
-        if offer, let rowsImage = everything ? part.upcoming.everything : part.upcoming.page {
+        let above = continuation?.backward == true && continuation?.sideways == false
+        if offer, above {
+            // Scrolled up by hand: the page goes on above the part, so the line is over its first row.
+            let line = PartEndLine(part: number, width: shownWidth, above: true)
+            line.frame.origin = CGPoint(x: imageView.frame.minX, y: 16)
+            imageView.frame.origin.y = line.frame.maxY + 6
+            document.frame.size.height = imageView.frame.maxY + 16
+            document.addSubview(line)
+        } else if offer, let rowsImage = everything ? part.upcoming.everything : part.upcoming.page {
             let line = PartEndLine(part: number, width: shownWidth)
             line.frame.origin = CGPoint(x: imageView.frame.minX, y: imageView.frame.maxY + 6)
             let nextHeight = CGFloat(rowsImage.height) * shownWidth / CGFloat(rowsImage.width)
@@ -1291,7 +1320,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         // The keys are the panel's, not a focused button's: Space moves the gold.
         window.makeFirstResponder(nil)
         // The top of the picture first; at the maximum the end of the part, with the line under it.
-        document.scroll(offer ? CGPoint(x: 0, y: max(0, document.frame.height - (preview.contentSize.height))) : .zero)
+        document.scroll(offer && !above ? CGPoint(x: 0, y: max(0, document.frame.height - (preview.contentSize.height))) : .zero)
     }
 
     @objc private func partPressed(_ sender: NSButton) { show(part: sender.tag) }

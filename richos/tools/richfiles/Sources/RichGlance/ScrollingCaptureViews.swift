@@ -152,8 +152,11 @@ final class GoldKeysLine: NSStackView {
 /// preview only: never in the picture that is copied, saved or opened.
 final class PartEndLine: NSView {
     private let part: Int
-    init(part: Int, width: CGFloat) {
+    /// The page goes on above the part (it was scrolled up by hand): the line is over its first row.
+    private let above: Bool
+    init(part: Int, width: CGFloat, above: Bool = false) {
         self.part = part
+        self.above = above
         super.init(frame: CGRect(x: 0, y: 0, width: width, height: 34))
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
@@ -165,8 +168,8 @@ final class PartEndLine: NSView {
         NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
         let font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ScrollStyle.onSignal]
-        let left = "↑ Part \(part) ends here" as NSString
-        let right = "Part \(part + 1) will start here ↓" as NSString
+        let left = "\(above ? "↓" : "↑") Part \(part) ends here" as NSString
+        let right = "Part \(part + 1) will start here \(above ? "↑" : "↓")" as NSString
         let height = left.size(withAttributes: attributes).height
         left.draw(at: CGPoint(x: 12, y: (bounds.height - height) / 2), withAttributes: attributes)
         right.draw(at: CGPoint(x: bounds.width - 12 - right.size(withAttributes: attributes).width, y: (bounds.height - height) / 2),
@@ -190,9 +193,10 @@ final class ScrollSurface: NSView {
 /// "Not finished yet. Capture the rest as part 2.", "It starts exactly where part 1 ends." and the two
 /// ways to continue. Gold-edged; the only gold in the panel but the button Return presses.
 final class ContinueBlock: NSView {
-    init(part: Int, buttons: [NSView]) {
+    /// `arrow`: the way the page goes on ("arrow.down"; "arrow.up" after scrolling up by hand).
+    init(part: Int, buttons: [NSView], arrow symbol: String = "arrow.down") {
         super.init(frame: .zero)
-        let arrow = NSImageView(image: NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)?
+        let arrow = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 30, weight: .semibold)) ?? NSImage())
         arrow.contentTintColor = ScrollStyle.ink
         arrow.setAccessibilityElement(false)
@@ -285,8 +289,8 @@ final class ScrollAreaMark {
         var origin = CGPoint(x: region.midX - size.width / 2, y: region.midY - size.height / 2)
         if case .arrow(let dx, let dy) = kind {
             // 40 pt in from the bottom edge, the right edge or the bottom right corner.
-            origin.x = dx > 0 ? region.maxX - 40 - size.width / 2 : region.midX - size.width / 2
-            origin.y = dy < 0 ? region.minY + 40 - size.height / 2 : region.midY - size.height / 2
+            origin.x = dx > 0 ? region.maxX - 40 - size.width / 2 : dx < 0 ? region.minX + 40 - size.width / 2 : region.midX - size.width / 2
+            origin.y = dy < 0 ? region.minY + 40 - size.height / 2 : dy > 0 ? region.maxY - 40 - size.height / 2 : region.midY - size.height / 2
         }
         window = NSWindow(contentRect: CGRect(origin: origin, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.backgroundColor = .clear
@@ -405,8 +409,10 @@ final class ScrollAreaMark {
 /// ↓ at the bottom, → on the right, ↘ in the corner, each 40 pt in from its edge. Auto Scroll Down is
 /// first and gold and wears the Return badge, so S, Return captures a whole page. ↑ ↓ or the pointer move
 /// the gold in the list and to the matching arrow; Return or a click starts that way; a click on an arrow
-/// starts it at once; Esc or a click anywhere else closes the list. A selection under 212 × 212 pt
-/// shows the list only. It covers the capture canvas, in its flipped coordinates.
+/// starts it at once; Esc or a click anywhere else closes the list. A selection under 170 × 130 pt
+/// shows the list only. On a selection that small the discs lie partly over each other: a click or the
+/// pointer is the arrow's whose middle is nearest, so each arrow is reached at its own middle, and the
+/// gold one is drawn on top. It covers the capture canvas, in its flipped coordinates.
 @MainActor
 final class ScrollWays: NSView {
     var pick: ((Int) -> Void)?
@@ -455,10 +461,8 @@ final class ScrollWays: NSView {
         list.addSubview(divider)
         addSubview(list)
         list.frame.origin = Self.place(list.frame.size, under: anchor, beside: area, in: frame)
-        // The arrows on the area, when it holds all three apart: each gold disc is 66 points, so their
-        // centers (40 points inside the edges, and halfway) need 212 points each way, or one disc lies
-        // over another and takes its clicks. A smaller area chooses from the list.
-        if area.width >= 212, area.height >= 212 {
+        // The arrows on the area, when it is large enough to hold them (round 120: 170 × 130 pt).
+        if area.width >= 170, area.height >= 130 {
             for (index, mode) in modes.enumerated() {
                 let at: CGPoint
                 switch mode {
@@ -469,16 +473,36 @@ final class ScrollWays: NSView {
                 }
                 let disc = WayDisc(mode: mode, center: at)
                 disc.pressed = { [weak self] in self?.choose(index) }
-                disc.hovered = { [weak self] in self?.highlighted = index }
                 discs.append(disc)
                 addSubview(disc)
             }
         }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
         mark()
         applyAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The arrow at a place on the canvas: of the discs the place is on, the one whose middle is nearest.
+    private func disc(at place: CGPoint) -> WayDisc? {
+        discs.filter { hypot(place.x - $0.center.x, place.y - $0.center.y) <= $0.frame.width / 2 }
+            .min { hypot(place.x - $0.center.x, place.y - $0.center.y) < hypot(place.x - $1.center.x, place.y - $1.center.y) }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        // A disc's corner outside its circle is the canvas; where two discs overlap, the nearer one.
+        guard hit is WayDisc else { return hit }
+        return disc(at: convert(point, from: superview)) ?? self
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let place = convert(event.locationInWindow, from: nil)
+        guard hitTest(superview?.convert(place, from: self) ?? place) is WayDisc, let disc = disc(at: place),
+              let index = modes.firstIndex(of: disc.mode) else { return }
+        highlighted = index
+    }
 
     /// Under the button; beside the area when there is no room under it; above the button, on the area,
     /// only when neither fits.
@@ -497,7 +521,11 @@ final class ScrollWays: NSView {
 
     private func mark() {
         for (index, row) in rows.enumerated() { row.gold = index == highlighted }
-        for disc in discs { disc.gold = modes[highlighted] == disc.mode }
+        for disc in discs {
+            disc.gold = modes[highlighted] == disc.mode
+            // The gold arrow on top, where discs overlap on a small selection.
+            if disc.gold, subviews.last !== disc { addSubview(disc, positioned: .above, relativeTo: nil) }
+        }
     }
 
     private func choose(_ index: Int) {
@@ -629,7 +657,6 @@ final class ScrollWays: NSView {
         let mode: ScrollingCapture.Mode
         let center: CGPoint
         var pressed: (() -> Void)?
-        var hovered: (() -> Void)?
         var gold = false {
             didSet {
                 guard gold != oldValue else { return }
@@ -646,13 +673,10 @@ final class ScrollWays: NSView {
             setAccessibilityElement(true)
             setAccessibilityRole(.button)
             setAccessibilityLabel(mode.title + " arrow")
-            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                           owner: self, userInfo: nil))
         }
 
         required init?(coder: NSCoder) { fatalError() }
 
-        override func mouseEntered(with event: NSEvent) { hovered?() }
         override func mouseDown(with event: NSEvent) { pressed?() }
         override func accessibilityPerformPress() -> Bool { pressed?(); return true }
 
