@@ -788,7 +788,7 @@ struct ScrollStitcher {
         if plausible.isEmpty, let expected, let sent = candidates.first(where: { $0.offset == expected }) {
             // Nothing sampled well, but automatic scrolling knows what it sent: taken when every pixel
             // agrees with it clearly better than with no move at all.
-            return mismatches(old, new, expected, bands: sent.bands) * 1.25 + 0.05 < mismatches(old, new, .zero, bands: .none) ? sent : nil
+            return mismatches(old, new, expected, bands: .none) * 1.25 + 0.05 < mismatches(old, new, .zero, bands: .none) ? sent : nil
         }
         guard let best = plausible.first else { return nil }
         if best.offset == .zero { return best }
@@ -806,7 +806,7 @@ struct ScrollStitcher {
             close.append(sent)
         }
         guard close.count > 1 else { return best }
-        let counted = close.map { ($0, mismatches(old, new, $0.offset, bands: $0.bands)) }
+        let counted = close.map { ($0, mismatches(old, new, $0.offset, bands: .none)) }
             .sorted { $0.1 < $1.1 }
         let fewest = counted[0].1
         if let expected, let sent = counted.first(where: { $0.0.offset == expected }), sent.1 <= fewest * 1.15 + 0.05 {
