@@ -405,7 +405,7 @@ final class ScrollAreaMark {
 /// ↓ at the bottom, → on the right, ↘ in the corner, each 40 pt in from its edge. Auto Scroll Down is
 /// first and gold and wears the Return badge, so S, Return captures a whole page. ↑ ↓ or the pointer move
 /// the gold in the list and to the matching arrow; Return or a click starts that way; a click on an arrow
-/// starts it at once; Esc or a click anywhere else closes the list. A selection under 170 × 130 pt
+/// starts it at once; Esc or a click anywhere else closes the list. A selection under 212 × 212 pt
 /// shows the list only. It covers the capture canvas, in its flipped coordinates.
 @MainActor
 final class ScrollWays: NSView {
@@ -455,8 +455,10 @@ final class ScrollWays: NSView {
         list.addSubview(divider)
         addSubview(list)
         list.frame.origin = Self.place(list.frame.size, under: anchor, beside: area, in: frame)
-        // The arrows on the area, when it is large enough to hold them.
-        if area.width >= 170, area.height >= 130 {
+        // The arrows on the area, when it holds all three apart: each gold disc is 66 points, so their
+        // centers (40 points inside the edges, and halfway) need 212 points each way, or one disc lies
+        // over another and takes its clicks. A smaller area chooses from the list.
+        if area.width >= 212, area.height >= 212 {
             for (index, mode) in modes.enumerated() {
                 let at: CGPoint
                 switch mode {

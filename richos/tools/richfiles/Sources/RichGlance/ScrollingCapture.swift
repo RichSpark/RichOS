@@ -275,7 +275,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 
     private func installKeys() {
         var more: [Int: () -> Void] = [:]
-        if phase == .running, mode == .manual { more[kVK_ANSI_R] = { [weak self] in self?.startOverPressed() } }
+        // A later part has no Start Over: starting it again would lose where the part before ended.
+        if phase == .running, mode == .manual, parts.isEmpty { more[kVK_ANSI_R] = { [weak self] in self?.startOverPressed() } }
         if phase == .asking {
             more[kVK_ANSI_M] = { [weak self] in self?.scrollMyselfPressed() }
             let move = { [weak self] in
@@ -854,7 +855,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 
     /// Start Over (R): throw the picture away and start again from what is on screen now.
     @objc private func startOverPressed() {
-        guard recording, phase == .running, mode == .manual || fellBack else { return }
+        guard recording, phase == .running, mode == .manual || fellBack, parts.isEmpty else { return }
         assembler = ScrollAssembly()
         accepted = 0
         received = 0
