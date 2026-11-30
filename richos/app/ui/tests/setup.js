@@ -2058,6 +2058,13 @@ async function main() {
     assertEqual((await page.textContent("#suite-turn-on")).trim(), "Turn on RichScribe", "RichScribe leads with its button");
     const tiles = await page.evaluate(() => [...document.querySelectorAll(".suite-tile .suite-tile-name")].map((n) => n.innerText.replace(/\s+/g, " ").trim()));
     assertEqual(tiles.join(" | "), "RichBrief | RichFinder | RichCleaner | RichFiles | RichGlance | RichDesktop | RichPass", "seven tiles in card order, with plain names");
+    for (const [id, name] of [
+      ["finder", "RichFinder. Instantly find everything. Even if you don't remember anything. RichFinder lives here"],
+      ["desktop", "RichDesktop. What if you could have a 10 times better desktop experience? RichDesktop lives here"],
+    ]) {
+      const button = page.getByRole("button", { name, exact: true }).and(page.locator(`.suite-tile[data-tool="${id}"]`));
+      assertEqual(await button.count(), 1, id + " has its own accessible name without the rail shortcut");
+    }
     assertEqual((await page.evaluate(() => window.__RICHOS_MOCK__.dictationOfferCalls())).join(","), "dictation_offer,dictation_offer_shown", "asked once and recorded as shown");
     assertEqual(await page.locator(".suite-rest-foot").count(), 0, "the card foot is gone");
     // Pointing at a tile shows where it lives: its rail item lights and is named.

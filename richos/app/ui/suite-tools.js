@@ -23,7 +23,8 @@
       rail: "nr-finder",
       line: "Instantly find everything. Even if you don't remember anything. Just describe what you want and RichFinder will find it!",
       what: "Instantly find everything. Even if you don't remember anything.",
-      where: "RichFinder lives here · ⌘K",
+      where: "RichFinder lives here",
+      railKey: "⌘K",
     },
     cleaner: {
       name: "RichCleaner",
@@ -55,7 +56,8 @@
       rail: "nr-richdesktop",
       line: "What if you could have a 10x better desktop UX? Would you want to make your life easier and more fun?",
       what: "What if you could have a 10 times better desktop experience?",
-      where: "RichDesktop lives here · ⌃⌥Space",
+      where: "RichDesktop lives here",
+      railKey: "⌃⌥Space",
     },
     pass: {
       name: "RichPass",
@@ -376,7 +378,7 @@
     if (!item || item.hidden || !item.getClientRects().length) return;
     item.classList.add("suite-here");
     const r = item.getBoundingClientRect();
-    const w = el("div", "suite-where", t.where);
+    const w = el("div", "suite-where", t.railKey ? t.where + " · " + t.railKey : t.where);
     w.setAttribute("aria-hidden", "true");
     w.style.top = r.top + r.height / 2 + "px";
     w.style.left = r.right + 8 + "px";
