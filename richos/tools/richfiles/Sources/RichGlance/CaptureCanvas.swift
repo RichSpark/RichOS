@@ -227,7 +227,7 @@ final class CaptureCanvas: NSView {
             // Shift–Space walks the gold button back; it does nothing while aiming or dragging.
             if ready, regionDrag == nil, !copiesText, !event.isARepeat { actions.walk(by: -1) }
         } else if !copiesText, modifiers == [.command], key == "s" {
-            if !event.isARepeat { save?() }
+            if !event.isARepeat { perform(.save) }
         } else if modifiers.isEmpty || modifiers == .option {
             let direction: [UInt16: (Int, Int)] = [123: (-1, 0), 124: (1, 0), 125: (0, 1), 126: (0, -1)]
             if let move = direction[event.keyCode], mode == .region {
@@ -262,10 +262,11 @@ final class CaptureCanvas: NSView {
                 case "m": if mode == .region { selection.toggleLens(); refresh() }
                 case "r": startOver()
                 case "t": nextDelay()
-                case "p": if ready { pin?() } else { changePointer?(!doesIncludePointer) }
-                case "c": copy?()
-                case "e": edit?()
-                default: if scroll != nil, ready { actions.showScrollMenu() }
+                // A badged key runs its button and, like a click, makes it the gold one.
+                case "p": if ready { perform(.pin) } else { changePointer?(!doesIncludePointer) }
+                case "c": perform(.copy)
+                case "e": perform(.edit)
+                default: if scroll != nil, ready { perform(.scroll) }
                 }
             }
         } else { return false }

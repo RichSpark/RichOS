@@ -190,11 +190,17 @@ final class CaptureBarDesignTests: XCTestCase {
         XCTAssertTrue(window.handleKey(try key(49, " ", .shift)))
         XCTAssertEqual(bar.gold, .edit)
         XCTAssertTrue(window.handleKey(try key(36, "\r")))
-        for (code, characters, flags) in [(UInt16(8), "c", NSEvent.ModifierFlags()), (14, "e", []), (1, "s", .command),
-                                          (35, "p", []), (17, "t", []), (53, "\u{1b}", [])] {
+        // Each badged key moves the gold to its own button, so Return then runs that button again.
+        for (code, characters, flags, gold) in [(UInt16(8), "c", NSEvent.ModifierFlags(), CaptureAction.copy), (14, "e", [], .edit),
+                                                (1, "s", .command, .save), (35, "p", [], .pin)] {
             XCTAssertTrue(window.handleKey(try key(code, characters, flags)), characters)
+            XCTAssertEqual(bar.gold, gold, characters)
+            XCTAssertTrue(window.handleKey(try key(36, "\r")))
         }
-        XCTAssertEqual(ran, ["edit", "copy", "edit", "save", "pin", "delay 3", "escape"])
+        for (code, characters) in [(UInt16(17), "t"), (53, "\u{1b}")] {
+            XCTAssertTrue(window.handleKey(try key(code, characters)), characters)
+        }
+        XCTAssertEqual(ran, ["edit", "copy", "copy", "edit", "edit", "save", "save", "pin", "pin", "delay 3", "escape"])
     }
 
     func testBothBarsFitADisplayNarrowerThanThey() throws {
