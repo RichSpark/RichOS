@@ -1916,7 +1916,7 @@ async function main() {
   };
 
   await run.check("26a round 117.2: the setup sheet tours the tools and gives way to the mouse", async () => {
-    const page = await openApp(browser, { ...R19, setupTourOrigin: [10, 45] }, { clock: true });
+    const page = await openApp(browser, R19, { clock: true });
     await page.waitForSelector("#setup-sheet:not([hidden])");
     assertEqual((await page.textContent("#setup-suite .suite-strip-head")).trim(), "Eight tools come with me, free.", "the strip's heading");
     const names = await page.evaluate(() => [...document.querySelectorAll("#setup-suite .suite-ico .suite-ico-name")].map((n) => n.textContent));
@@ -1925,11 +1925,30 @@ async function main() {
     assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "RichScribe chosen at open");
     await page.clock.runFor(800);
     await page.waitForSelector(".suite-pointer");
-    await page.mouse.move(16, 45);
+    // Playwright's WebKit driver sends trusted moves with zero platform deltas.
+    // Supply the deltas AppKit reports, including the jump back from outside the window.
+    await page.evaluate(() => {
+      const moves = [[50, 40], [56, 6], [56, 141], [80, 24], [82, 2]];
+      window.addEventListener("mousemove", function supplyDelta(event) {
+        if (event.clientX !== moves[0][0]) return;
+        Object.defineProperty(event, "movementX", { value: moves.shift()[1] });
+        if (!moves.length) window.removeEventListener("mousemove", supplyDelta, true);
+      }, true);
+    });
+    await page.mouse.move(50, 45);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "40px before RichBrief leaves the tour running");
+    assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "the first move was before the pointer reached RichBrief");
+    await page.clock.runFor(2500);
+    assertEqual(await suiteLine(page), "RichBrief. " + SUITE[1][1], "the pointer has made its first glide");
+    await page.mouse.move(56, 45);
     assertEqual(await page.locator(".suite-pointer").count(), 1, "the first 6px leaves the tour running");
-    await page.mouse.move(40, 45);
+    await page.mouse.move(-20, 45);
+    await page.mouse.move(-85, 45);
+    await page.mouse.move(56, 45);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "outside movements leave the tour running");
+    await page.mouse.move(80, 45);
     assertEqual(await page.locator(".suite-pointer").count(), 1, "exactly 30px leaves the tour running");
-    await page.mouse.move(42, 45);
+    await page.mouse.move(82, 45);
     assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "32px from the starting point ends the tour");
     await page.clock.runFor(2500);
     assertEqual(await page.locator(".suite-pointer").count(), 0, "the canceled tour stays stopped");
@@ -1955,10 +1974,10 @@ async function main() {
     await off.waitForSelector("#setup-sheet:not([hidden])");
     assert(await off.isHidden("#setup-suite"), "gate off draws the strip");
     assert(page.__errors.length === 0 && off.__errors.length === 0, "the shell logged errors");
-    bump(21);
+    bump(25);
     await page.close();
     await off.close();
-    return "eight tools in order; pointer counts the first 6px when canceling at 32px; each line on point and Tab";
+    return "eight tools in order; motion counts from RichBrief, including the first 6px; each line on point and Tab";
   });
 
   await run.check("26a1 the setup offer fits the default Mac webview", async () => {

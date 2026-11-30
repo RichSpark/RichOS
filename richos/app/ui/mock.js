@@ -3976,8 +3976,6 @@
           return providerView();
         case "setup_status":
           return setupStatusOf();
-        case "setup_tour_pointer_origin":
-          return preset.setupTourOrigin ?? null;
         case "setup_tour_diagnostic":
           return null;
         // HE PRESSES THE BUTTON. It installs nothing here — the point of the mock is the
