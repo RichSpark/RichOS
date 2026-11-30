@@ -225,7 +225,7 @@ final class CaptureCanvas: NSView {
             if !event.isARepeat { selection.shiftReturn(); refresh(); focusAction() }
         } else if modifiers == [.shift], event.keyCode == 49 {
             // Shift–Space walks the gold button back; it does nothing while aiming or dragging.
-            if ready, !copiesText, !event.isARepeat { actions.walk(by: -1) }
+            if ready, regionDrag == nil, !copiesText, !event.isARepeat { actions.walk(by: -1) }
         } else if !copiesText, modifiers == [.command], key == "s" {
             if !event.isARepeat { save?() }
         } else if modifiers.isEmpty || modifiers == .option {
@@ -252,7 +252,7 @@ final class CaptureCanvas: NSView {
             case 49:
                 // Space walks the targets while aiming and the five actions once a target is ready.
                 if !copiesText, !event.isARepeat {
-                    if ready { actions.walk(by: 1) } else if aiming { changeMode?(mode.next) }
+                    if ready { if regionDrag == nil { actions.walk(by: 1) } } else if aiming { changeMode?(mode.next) }
                 }
             default:
                 guard ["m", "r", "t", "p", "c", "e", "s"].contains(key) else { return false }
@@ -278,6 +278,7 @@ final class CaptureCanvas: NSView {
     }
 
     private func perform(_ action: CaptureAction) {
+        actions.choose(action)
         switch action {
         case .copy: copy?()
         case .edit: edit?()
@@ -384,21 +385,23 @@ final class CaptureCanvas: NSView {
         controls.isHidden = !isActiveDisplay || copiesText || !aiming
         // The after-capture bar: from the moment a target is ready, hidden while a handle or the box is
         // dragged. A new target starts the gold on the remembered button.
-        if ready, !wasReady { actions.startOver() }
+        if ready, !wasReady, regionDrag == nil { actions.startOver() }
         wasReady = ready
         actions.isHidden = !isActiveDisplay || !ready || regionDrag != nil
         let area = mode == .region ? selection.crop.map(geometry.viewRect) : targetRect
         if !actions.isHidden, let area {
             actions.describe(size: mode == .region ? readout : targetDescription, origin: originTitle)
             actions.frame = actionPlacement(around: area)
+            actions.bounds = CGRect(origin: .zero, size: actions.fittingSize)
         }
-        let controlsSize = controls.fittingSize
+        let controlsSize = fitted(controls.fittingSize)
         let bottom = CGRect(x: (bounds.width - controlsSize.width) / 2,
                             y: bounds.maxY - controlsSize.height - 14, width: controlsSize.width, height: controlsSize.height)
         // Along the bottom; at the top only while aiming a region below it.
         let point = geometry.viewPoint(selection.target)
         let aimsBelow = mode == .region && point.y > bottom.maxY && (bottom.minX...bottom.maxX).contains(point.x)
         controls.frame = aimsBelow ? CGRect(x: bottom.minX, y: 14, width: bottom.width, height: bottom.height) : bottom
+        controls.bounds = CGRect(origin: .zero, size: controls.fittingSize)
         needsDisplay = true
     }
 
@@ -472,6 +475,8 @@ final class CaptureCanvas: NSView {
         let quadrants: [(CGFloat, CGFloat)] = [(-1, 1), (1, 1), (-1, -1), (1, -1)]
         let crop = selection.crop.map(geometry.viewRect)
         var firstFit: (CGRect, CGRect)?
+        var clearOfBar: (CGRect, CGRect)?
+        let bar = actions.isHidden ? nil : actions.frame
         for (x, y) in quadrants {
             let offset = outside / 2 + Self.clearance
             let position = CGPoint(x: center.x + x * offset, y: center.y + y * offset)
@@ -486,11 +491,12 @@ final class CaptureCanvas: NSView {
                 let placement = (outer.insetBy(dx: Self.rim, dy: Self.rim), pill)
                 let occupied = selection.showsLens ? outer.union(pill) : pill
                 // The lens and its size keep clear of the selection and of the after-capture bar.
-                let bar = actions.isHidden ? nil : actions.frame
                 if crop?.intersects(occupied) != true, bar?.intersects(occupied) != true { return placement }
+                if clearOfBar == nil, bar?.intersects(occupied) != true { clearOfBar = placement }
                 if firstFit == nil { firstFit = placement }
             }
         }
+        if let clearOfBar { return clearOfBar }
         if let firstFit { return firstFit }
         let lens = CGRect(x: usable.midX - size / 2, y: usable.minY + Self.rim, width: size, height: size)
         return (lens, CGRect(x: usable.midX - labelWidth / 2, y: lens.maxY - 2, width: labelWidth, height: labelHeight))
@@ -499,14 +505,19 @@ final class CaptureCanvas: NSView {
     /// Round 119: centered under the target, 14 pt away; above it when there is no room below; inside
     /// it along its bottom when neither fits. For a display, bottom center where the capture bar was.
     private func actionPlacement(around box: CGRect) -> CGRect {
-        actions.widthLimit = bounds.width - 16
-        let size = actions.fittingSize
+        let size = fitted(actions.fittingSize)
         let x = min(max(8, box.midX - size.width / 2), bounds.width - size.width - 8)
         let room = bounds.insetBy(dx: 6, dy: 6)
         let rows = mode == .display ? [bounds.maxY - 14 - size.height]
             : [box.maxY + 14, box.minY - 14 - size.height, box.maxY - 14 - size.height, (bounds.height - size.height) / 2]
         let y = rows.first { room.contains(CGRect(x: x, y: $0, width: size.width, height: size.height)) } ?? rows[rows.count - 1]
         return CGRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    /// A bar wider than the display, less 8 pt each side, is scaled down to fit; never up.
+    private func fitted(_ size: CGSize) -> CGSize {
+        let scale = min(1, (bounds.width - 16) / max(1, size.width))
+        return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
     private func paint(_ bitmap: CGImage, in rect: CGRect, context: CGContext) {

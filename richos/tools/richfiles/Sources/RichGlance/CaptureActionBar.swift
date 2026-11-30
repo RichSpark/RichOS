@@ -40,8 +40,6 @@ final class CaptureActionBar: NSView {
     var changeAction: ((ScreenshotStore.Action) -> Void)?
     var nextDelay: (() -> Void)?
     var changePointer: ((Bool) -> Void)?
-    /// The widest the bar may be (the display less its margins); a longer sentence ends in an ellipsis.
-    var widthLimit = CGFloat.greatestFiniteMagnitude
 
     static let scrollModes = ["Scroll Manually", "Auto Scroll Down", "Auto Scroll Right", "Auto Scroll Down and Right"]
     private static let topHeight: CGFloat = 32
@@ -134,6 +132,13 @@ final class CaptureActionBar: NSView {
         refreshGold()
     }
 
+    /// The action a key or a click runs becomes the gold one.
+    func choose(_ action: CaptureAction) {
+        guard !copiesText else { return }
+        gold = action
+        refreshGold()
+    }
+
     /// Space and Shift–Space: the gold moves one button along, around the five, and nothing else moves.
     func walk(by step: Int) {
         guard !copiesText else { return }
@@ -148,10 +153,12 @@ final class CaptureActionBar: NSView {
         refreshSentence()
     }
 
-    var sentence: String {
+    var sentence: String { sentence(for: gold) }
+
+    private func sentence(for action: CaptureAction) -> String {
         if copiesText { return "Return copies text from this area." }
         let after = delay == 0 ? "" : " after \(delay) s"
-        switch gold {
+        switch action {
         case .copy: return "Return copies \(size)\(after)" + (origin.isEmpty ? "." : " and takes you back to \(origin).")
         case .edit: return "Return opens \(size) in the editor\(after)."
         case .save: return "Return saves \(size) as a PNG file\(after)."
@@ -200,7 +207,8 @@ final class CaptureActionBar: NSView {
     }
     /// `#actSay` reserves 22 pt after the sentence, then 8 pt to the first setting.
     private var topWidth: CGFloat {
-        CaptureBarType.width(sentence, CaptureBarType.regular) + (chips.isEmpty ? 0 : 22 + 8 + chipsWidth)
+        let widest = CaptureAction.allCases.map { CaptureBarType.width(sentence(for: $0), CaptureBarType.regular) }.max() ?? 0
+        return widest + (chips.isEmpty ? 0 : 22 + 8 + chipsWidth)
     }
 
     private func aligned(_ value: CGFloat) -> CGFloat {
@@ -210,7 +218,7 @@ final class CaptureActionBar: NSView {
 
     override var fittingSize: NSSize {
         let inner = max(rowWidth, 6 + topWidth)
-        return NSSize(width: min(widthLimit, aligned(inner + 18)), height: 9 + Self.topHeight + 8 + 38 + 9)
+        return NSSize(width: aligned(inner + 18), height: 9 + Self.topHeight + 8 + 38 + 9)
     }
 
     override var intrinsicContentSize: NSSize { fittingSize }

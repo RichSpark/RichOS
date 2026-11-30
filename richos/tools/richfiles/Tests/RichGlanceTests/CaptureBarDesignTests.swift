@@ -197,6 +197,71 @@ final class CaptureBarDesignTests: XCTestCase {
         XCTAssertEqual(ran, ["edit", "copy", "edit", "save", "pin", "delay 3", "escape"])
     }
 
+    func testBothBarsFitADisplayNarrowerThanThey() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1024, height: 768, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let canvas = CaptureCanvas(image: try XCTUnwrap(context.makeImage()), frame: CGRect(x: 0, y: 0, width: 1024, height: 768),
+                                   pointer: CGPoint(x: 500, y: 300))
+        canvas.scroll = { _ in }
+        canvas.configure(mode: .window, active: true, delay: 0, pointer: false, action: .copy, origin: "Tracker")
+        let controls = try XCTUnwrap(canvas.subviews.first { $0 is CaptureControls })
+        canvas.updateTarget(CGRect(x: 100, y: 100, width: 600, height: 300), description: "1200 × 600 px", locked: false)
+        XCTAssertGreaterThanOrEqual(controls.frame.minX, 8)
+        XCTAssertLessThanOrEqual(controls.frame.maxX, 1016)
+        XCTAssertEqual(controls.bounds.width, controls.fittingSize.width, accuracy: 0.5, "drawn at its own size, scaled")
+        canvas.updateTarget(CGRect(x: 100, y: 100, width: 600, height: 300), description: "1200 × 600 px", locked: true)
+        let actions = try XCTUnwrap(canvas.subviews.first { $0 is CaptureActionBar })
+        XCTAssertGreaterThanOrEqual(actions.frame.minX, 8)
+        XCTAssertLessThanOrEqual(actions.frame.maxX, 1016, "Back and its esc badge stay on the display")
+        XCTAssertEqual(actions.bounds.width, actions.fittingSize.width, accuracy: 0.5)
+        let back = try XCTUnwrap(actions.subviews.compactMap { $0 as? CaptureActionButton }.first { $0.title == "Back" })
+        XCTAssertLessThanOrEqual(back.frame.maxX, actions.bounds.width - 9 + 0.5, "Back sits inside the bar")
+    }
+
+    func testResizingARegionKeepsTheGoldAndSpaceWaitsForTheRelease() throws {
+        let canvas = try canvas(mode: .region)
+        let bar = try XCTUnwrap(canvas.subviews.first { $0 is CaptureActionBar } as? CaptureActionBar)
+        func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) throws -> NSEvent {
+            // No window: window coordinates are the canvas's, with y from the bottom.
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: canvas.bounds.height - y), modifierFlags: [],
+                                             timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        canvas.mouseDown(with: try mouse(.leftMouseDown, 200, 200))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, 600, 500))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, 600, 500))
+        XCTAssertTrue(canvas.ready)
+        XCTAssertTrue(canvas.handleKey(try key(49, " ")))
+        XCTAssertTrue(canvas.handleKey(try key(49, " ")))
+        XCTAssertEqual(bar.gold, .save)
+        // Drag the bottom right corner across the left edge: the box is empty for a moment.
+        canvas.mouseDown(with: try mouse(.leftMouseDown, 600, 500))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, 200, 500))
+        XCTAssertTrue(bar.isHidden, "the bar is hidden while the box is dragged")
+        _ = canvas.handleKey(try key(49, " "))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, 100, 450))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, 100, 450))
+        XCTAssertTrue(canvas.ready)
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertEqual(bar.gold, .save, "resizing keeps the button Space chose, and Space waited for the release")
+    }
+
+    func testTheBarKeepsRoomForTheLongestSentence() {
+        let bar = CaptureActionBar()
+        bar.configure(startsOn: .editor, copiesText: false, delay: 10, pointer: false)
+        bar.describe(size: "1066 × 194 px", origin: "Microsoft Remote Desktop")
+        let width = bar.fittingSize.width
+        bar.frame = CGRect(origin: .zero, size: bar.fittingSize)
+        bar.layoutSubtreeIfNeeded()
+        let chips = bar.subviews.compactMap { $0 as? CaptureBarChip }
+        let room = (chips.map(\.frame.minX).min() ?? 0) - 8 - 22 - 15
+        for step in [1, 1, 1, 1, 1] {
+            bar.walk(by: step)
+            XCTAssertEqual(bar.fittingSize.width, width, "the bar keeps its width while the gold walks")
+            XCTAssertLessThanOrEqual(CaptureBarType.width(bar.sentence, CaptureBarType.regular), room + 0.5, bar.sentence)
+        }
+    }
+
     func testBarColorsHoldAAInBothThemes() {
         func luminance(_ color: NSColor) -> Double {
             let rgb = color.usingColorSpace(.sRGB)!
