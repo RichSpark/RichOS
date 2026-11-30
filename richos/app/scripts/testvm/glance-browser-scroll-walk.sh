@@ -23,6 +23,11 @@
 #                top), so the picture must hold the page's first entry; with limit=N and
 #                continue=manual the picture fills on the way up, part 2 goes on upward, and the two
 #                are read back with part 2 above part 1
+#              toofast: by hand, after a few steps the page jumps 3000 points at once: the bar must say
+#                "Too fast. Scroll back up a little.", and Stop then gives the picture up to there
+#              switch: while it scrolls by itself another app (Finder) is brought to the front: the
+#                capture must end with the picture so far and say which app
+#              cancel2: with limit=N and continue=…, part 2 is canceled with Esc: part 1 must still be there
 #              area=WxH: the selection is W × H points in the middle of the page area instead of the
 #                whole of it (170x130 is the smallest that shows the arrows); the picture is not read back
 #              arrow: the way is chosen by a click on its arrow on the area, in the middle of the arrow,
@@ -64,7 +69,7 @@ if [ "${1:-}" != --guest ]; then
         IFS=: read -r browser page mode ending options <<< "$scenario"
         IFS=, read -r -a chosen <<< "${options:-}"
         for option in ${chosen[@]+"${chosen[@]}"}; do
-            case "$option" in inset|middle|keys|arrow|up|area=[0-9]*x[0-9]*|limit=[0-9]*|continue=auto|continue=manual) ;;
+            case "$option" in inset|middle|keys|arrow|up|toofast|switch|cancel2|area=[0-9]*x[0-9]*|limit=[0-9]*|continue=auto|continue=manual) ;;
                 *) echo "unknown option $option in $scenario" >&2; exit 2 ;; esac
         done
         case "$browser" in safari) ;; chrome) chrome=yes ;; *) echo "unknown browser in $scenario" >&2; exit 2 ;; esac
@@ -258,7 +263,7 @@ chrome_app='/Applications/Google Chrome.app'
 guest --push "$T/hid-key.py" /Users/admin/hid-key.py
 # A key pressed the way a hardware keyboard presses it (hid-key.py, key codes as macOS numbers them).
 key() { guest /usr/bin/python3 /Users/admin/hid-key.py "$@" >/dev/null; }
-KEY_S=1 KEY_M=46 KEY_1=18 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126 KEY_LEFT=123 KEY_RIGHT=124
+KEY_S=1 KEY_M=46 KEY_1=18 KEY_ESC=53 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126 KEY_LEFT=123 KEY_RIGHT=124
 # Read one picture (or parts joined by +) back against the page's lines; prints the checker's last line.
 read_back() {
     local pictures="$1" how="$2" out="$3"
@@ -274,6 +279,8 @@ pull_copy() {
     # The clipboard is emptied first, so only the picture this Copy Image put there can be read back.
     guest "printf '' | /usr/bin/pbcopy" || return 1
     click 'Copy Image' || return 1
+    # Round 120: "Copied W × H px", back in the app, for the scenario that walks the keys.
+    case "$name" in *-keys*) sleep 0.4; shot copied ;; esac
     sleep 1.5
     probe clipboard-write /Users/admin/scroll-result.png && guest --pull /Users/admin/scroll-result.png "$1"
 }
@@ -454,9 +461,25 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         done
     }
     if [ "$mode" = manual ]; then
-        manual_scroll
+        case "$options" in
+            *,toofast,*)
+                probe move "$cx" "$cy"
+                sleep 0.3
+                for _ in 1 2 3 4 5 6; do probe scroll "$cx" "$cy" -120 0; sleep 0.3; done
+                # More than a screen in one jump.
+                probe scroll "$cx" "$cy" -3000 0
+                appears 'Too fast. Scroll back up a little.' 20 || fail 'the bar did not say Too fast after a jump'
+                shot too-fast
+                panel_words too-fast ;;
+            *) manual_scroll ;;
+        esac
         shot scrolled
     else
+        case "$options" in *,switch,*)
+            # Another app comes to the front while it scrolls by itself.
+            sleep 2
+            guest open -a Finder ;;
+        esac
         case "$ending" in stop) sleep 5 ;; cancel) sleep 3 ;; end) ;; esac
     fi
     case "$ending" in
@@ -488,6 +511,12 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     # scrolls by itself a stretch of it, every line once and in order.
     case "$options" in *,up,*) how='head' ;; *,middle,*) how='tail' ;; *) how='whole' ;; esac
     if [ "$ending" = stop ] && [ "$mode" != manual ]; then how=partial; fi
+    case "$options" in
+        *,toofast,*) how=partial
+            case "$message" in *'got too fast to follow'*) ;; *) fail 'the result does not say the scrolling got too fast' ;; esac ;;
+        *,switch,*) how=partial
+            case "$message" in *'when you switched to'*) ;; *) fail 'the result does not say which app the user switched to' ;; esac ;;
+    esac
     if [ "$ending" = cancel ]; then
         [ "$outcome" = canceled ] || fail "Cancel left outcome=$outcome"
     elif [ "$outcome" != image ]; then
@@ -509,6 +538,17 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
             sleep 1
             shot part-2-start
             panel_words part-2
+            case "$options" in *,cancel2,*)
+                # Cancel Part 2 (Esc) throws away part 2 only.
+                key "$KEY_ESC"
+                appears 'Part 2 canceled. Part 1 is still here.' 20 || fail 'Cancel Part 2 did not come back with part 1'
+                sleep 0.5
+                shot part-2-canceled
+                panel_words part-2-canceled
+                message=$(panel_text part-2-canceled)
+                result="$(size_of "$evidence/$name-part-1.png")"
+                check=$(read_back "$evidence/$name-part-1.png" partial "$evidence/$name-check.txt") ;;
+            *)
             if [ "$continuing" = manual ]; then manual_scroll; shot part-2-scrolled; click Stop || true; fi
             wait_outcome
             sleep 0.5
@@ -518,8 +558,9 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
             pull_copy "$evidence/$name-part-2.png" || fail 'part 2 could not be copied'
             key "$KEY_1"
             sleep 0.8
-            shot two-pictures-part-1
-            if [ -f "$evidence/$name-part-1.png" ] && [ -f "$evidence/$name-part-2.png" ]; then
+            shot two-pictures-part-1 ;;
+            esac
+            if [ "${options#*,cancel2,}" = "$options" ] && [ -f "$evidence/$name-part-1.png" ] && [ -f "$evidence/$name-part-2.png" ]; then
                 result="$(size_of "$evidence/$name-part-1.png") + $(size_of "$evidence/$name-part-2.png")"
                 # Scrolled up, part 2 is the page above part 1.
                 case "$options" in
@@ -538,7 +579,13 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
             for stage in gold-on-open-in-editor gold-on-save-png gold-on-capture-again; do
                 key "$KEY_RIGHT"; sleep 0.5; shot "$stage"; panel_words "$stage"
             done
-            key "$KEY_LEFT" --times 3; sleep 0.3 ;;
+            key "$KEY_LEFT" --times 3; sleep 0.3
+            # Round 120: Picture shows: The page only · Everything selected.
+            if click 'Everything selected'; then
+                sleep 0.8; shot parts-everything-selected; panel_words everything-selected
+                click 'The page only' || true
+                sleep 0.8; shot parts-page-only
+            fi ;;
         esac
         if pull_copy "$evidence/$name-result.png"; then
             result="$(size_of "$evidence/$name-result.png")"
