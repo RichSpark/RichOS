@@ -818,11 +818,12 @@ struct ScrollStitcher {
             // agrees with it clearly better than with no move at all.
             return mismatches(old, new, expected, bands: .none) * 1.25 + 0.05 < mismatches(old, new, .zero, bands: .none) ? sent : nil
         }
-        // Moves whose scan lines line up but whose sampled pixels judged them poorly: a highlight that
+        // Moves whose scan lines line up, however their sampled pixels judged them: a highlight that
         // followed the user's pointer, or a link's address shown over the page, can spoil the sample of
-        // the real move (the CEO's page in Chrome, scrolled by hand: the real 120 px sampled at 0.38 while
-        // a wrong 355 px sampled at 0.98 on a sixth of the pixels). Every pixel decides between them.
-        let doubtful = candidates.filter { $0.offset != .zero && $0.matches >= 9 && $0.quality >= 0.3 && $0.quality < 0.75 }
+        // the real move (the CEO's page in Chrome, scrolled by hand: the real 120 px sampled at 0.38, and
+        // at 0.77 in another view, while a wrong 355 or 472 px sampled near 1 on a sixth of the pixels).
+        // Every pixel decides between them.
+        let doubtful = candidates.filter { $0.offset != .zero && $0.matches >= 9 && $0.quality >= 0.3 }
             .sorted(by: stronger)
         guard let best = plausible.first else {
             guard !doubtful.isEmpty else { return nil }
@@ -840,7 +841,9 @@ struct ScrollStitcher {
         // automatic scrolling also knows the step it sent, which wins unless every pixel says clearly
         // otherwise.
         var close = plausible.filter { $0.offset != .zero && $0.quality >= best.quality - 0.2 }.prefix(8).map { $0 }
-        for move in doubtful.prefix(3) where close.count < 8 { close.append(move) }
+        for move in doubtful where close.count < 8 && !close.contains(where: { $0.offset == move.offset }) {
+            close.append(move)
+        }
         // The sent step is compared even when the sampled pixels judged it poorly (a highlight, a
         // picture still loading): every pixel decides.
         if let expected, !close.contains(where: { $0.offset == expected }),
