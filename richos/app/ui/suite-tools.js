@@ -23,7 +23,8 @@
       rail: "nr-finder",
       line: "Instantly find everything. Even if you don't remember anything. Just describe what you want and RichFinder will find it!",
       what: "Instantly find everything. Even if you don't remember anything.",
-      where: "RichFinder lives here · ⌘K",
+      where: "RichFinder lives here",
+      railKey: "⌘K",
     },
     cleaner: {
       name: "RichCleaner",
@@ -55,7 +56,8 @@
       rail: "nr-richdesktop",
       line: "What if you could have a 10x better desktop UX? Would you want to make your life easier and more fun?",
       what: "What if you could have a 10 times better desktop experience?",
-      where: "RichDesktop lives here · ⌃⌥Space",
+      where: "RichDesktop lives here",
+      railKey: "⌃⌥Space",
     },
     pass: {
       name: "RichPass",
@@ -185,8 +187,9 @@
   /// where it goes. Each time it arrives, the line under the strip says what that tool does, as it
   /// does for a real pointer, and a small copy of the icon drops from the tool to the line while the
   /// line rings once, because in two rows the top row sits far from the line. A real mouse move of
-  /// more than 30px from where the mouse was first seen, a click or a key ends it at once and the
-  /// pointer goes. Returns a function that ends it. `box` is the strip from `strip(false)`.
+  /// more than 30px over this window ends the tour once the pointer has reached RichBrief. This
+  /// gives the user time to see the pointer move to another tool. A click or a key ends it at once.
+  /// Returns a function that ends it. `box` is the setup strip.
   const TOUR = { startMs: 800, restMs: 1500, outMs: 600, cancelPx: 30 };
   /// The order the CEO gave: icon 1, 2, 3, 4, then 8, 7, 6, 5, then back to 1. ROUND 117.2: by
   /// place, so with RichGlance seventh and RichDesktop sixth it is RichPass, RichGlance, RichDesktop.
@@ -204,7 +207,8 @@
     let startMs = null;
     let visits = 0;
     const timers = [];
-    let frame = 0, ended = false, pointer = null, ghost = null, at = null, anchor = null;
+    let frame = 0, ended = false, pointer = null, ghost = null, at = null;
+    let movedX = 0, movedY = 0;
     const later = (fn, ms) => timers.push(setTimeout(fn, ms));
     const ico = (id) => box.querySelector('.suite-ico[data-tool="' + id + '"]');
     /// Where the tip rests on a tool: on the picture, right of its middle and high enough that the
@@ -231,10 +235,17 @@
         outcome, startMs, visits, reducedMotion: reduce, elapsedMs: Math.round(performance.now() - opened),
       }).catch(() => {});
     }
+    function inPage(x, y) {
+      return x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight;
+    }
     function onMove(e) {
-      if (!e.isTrusted) return;
-      if (!anchor) { anchor = { x: e.clientX, y: e.clientY }; return; }
-      if (Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y) > TOUR.cancelPx) end("mouse_moved");
+      if (visits < 2 || !e.isTrusted) return;
+      const { clientX, clientY, movementX, movementY } = e;
+      // Ignore a jump at the window's edge. A move already over the page contributes its full delta.
+      if (!inPage(clientX, clientY) || !inPage(clientX - movementX, clientY - movementY)) return;
+      movedX += movementX;
+      movedY += movementY;
+      if (Math.hypot(movedX, movedY) > TOUR.cancelPx) end("mouse_moved");
     }
     function onPress(e) { if (e.isTrusted) end("pointer_pressed"); }
     function onKey(e) { if (e.isTrusted) end("key_pressed"); }
@@ -252,6 +263,7 @@
       // A small copy of the icon drops from the tool to the start of the line.
       const from = ico(id).querySelector("img").getBoundingClientRect();
       const to = line.getBoundingClientRect();
+      ghost?.remove();
       const g = ghost = icon(id, "suite-ghost");
       g.setAttribute("aria-hidden", "true");
       g.style.left = from.left + "px";
@@ -376,7 +388,7 @@
     if (!item || item.hidden || !item.getClientRects().length) return;
     item.classList.add("suite-here");
     const r = item.getBoundingClientRect();
-    const w = el("div", "suite-where", t.where);
+    const w = el("div", "suite-where", t.railKey ? t.where + " · " + t.railKey : t.where);
     w.setAttribute("aria-hidden", "true");
     w.style.top = r.top + r.height / 2 + "px";
     w.style.left = r.right + 8 + "px";

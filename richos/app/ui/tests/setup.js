@@ -1925,11 +1925,38 @@ async function main() {
     assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "RichScribe chosen at open");
     await page.clock.runFor(800);
     await page.waitForSelector(".suite-pointer");
-    await page.mouse.move(10, 45);
-    await page.mouse.move(35, 45);
-    assertEqual(await page.locator(".suite-pointer").count(), 1, "25px leaves the tour running");
-    await page.mouse.move(50, 45);
-    assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "40px ends the tour");
+    // Playwright's WebKit driver sends trusted moves with zero platform deltas.
+    // Supply the deltas AppKit reports, including the jump back from outside the window.
+    await page.evaluate(() => {
+      const moves = [[50, 40], [56, 6], [56, 141], [80, 24], [82, 2]];
+      window.__tourMovesDelivered = 0;
+      window.addEventListener("mousemove", function supplyDelta(event) {
+        if (event.clientX !== moves[0][0]) return;
+        Object.defineProperty(event, "movementX", { value: moves.shift()[1] });
+        window.__tourMovesDelivered++;
+        if (!moves.length) window.removeEventListener("mousemove", supplyDelta, true);
+      }, true);
+    });
+    let moves = 0;
+    const move = async (x) => {
+      await page.mouse.move(x, 45);
+      await page.waitForFunction((count) => window.__tourMovesDelivered === count, ++moves);
+    };
+    await move(50);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "40px before RichBrief leaves the tour running");
+    assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "the first move was before the pointer reached RichBrief");
+    await page.clock.runFor(2500);
+    assertEqual(await suiteLine(page), "RichBrief. " + SUITE[1][1], "the pointer has made its first glide");
+    await move(56);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "the first 6px leaves the tour running");
+    await page.mouse.move(-20, 45);
+    await page.mouse.move(-85, 45);
+    await move(56);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "outside movements leave the tour running");
+    await move(80);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "exactly 30px leaves the tour running");
+    await move(82);
+    assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "32px from the starting point ends the tour");
     await page.clock.runFor(2500);
     assertEqual(await page.locator(".suite-pointer").count(), 0, "the canceled tour stays stopped");
     const endings = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "setup_tour_diagnostic"));
@@ -1954,10 +1981,50 @@ async function main() {
     await off.waitForSelector("#setup-sheet:not([hidden])");
     assert(await off.isHidden("#setup-suite"), "gate off draws the strip");
     assert(page.__errors.length === 0 && off.__errors.length === 0, "the shell logged errors");
-    bump(20);
+    bump(25);
     await page.close();
     await off.close();
-    return "eight tools in order; pointer cancels on a 40px move; each line on point and Tab";
+    return "eight tools in order; motion counts from RichBrief, including the first 6px; each line on point and Tab";
+  });
+
+  await run.check("26a1 the setup offer fits the default Mac webview", async () => {
+    for (const setup of ["missing-both", "missing-engine"]) {
+      const page = await openApp(browser, { ...R19, setup });
+      try {
+        await page.waitForSelector("#setup-sheet:not([hidden])");
+        await page.setViewportSize({ width: 1400, height: 836 });
+        await settledFrames(page);
+        const readSheet = () => page.evaluate(() => {
+          const panel = document.getElementById("setup-panel");
+          const bounds = panel.getBoundingClientRect();
+          const buttonsFit = ["setup-go", "setup-later"].every((id) => {
+            const button = document.getElementById(id).getBoundingClientRect();
+            return button.height > 0 && button.bottom <= bounds.bottom - 20;
+          });
+          return {
+            items: document.querySelectorAll("#setup-items > li").length,
+            inset: bounds.top,
+            overflow: panel.scrollHeight - panel.clientHeight,
+            buttonsFit,
+          };
+        });
+        const compact = await readSheet();
+        assertEqual(compact.items, setup === "missing-both" ? 3 : 2, "setup dependencies");
+        assert(compact.overflow <= 1 && compact.buttonsFit, setup + ": full sheet and actions fit");
+        if (setup === "missing-engine") {
+          assert(Math.abs(compact.inset - 836 * 0.12) <= 1, "the shorter offer keeps its usual inset");
+        }
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await settledFrames(page);
+        const tall = await readSheet();
+        assert(Math.abs(tall.inset - 108) <= 1, "the design viewport keeps its usual inset");
+        assert(tall.overflow <= 1 && tall.buttonsFit, setup + ": full sheet fits the design viewport");
+      } finally {
+        await page.close();
+      }
+    }
+    bump(9);
+    return "two and three setup items fit at 1400 × 836 and retain the design inset at 1440 × 900";
   });
 
   await run.check("26b round 117.2: the tools arrive while things install, and RichScribe arrives in the rail", async () => {
@@ -2018,6 +2085,13 @@ async function main() {
     assertEqual((await page.textContent("#suite-turn-on")).trim(), "Turn on RichScribe", "RichScribe leads with its button");
     const tiles = await page.evaluate(() => [...document.querySelectorAll(".suite-tile .suite-tile-name")].map((n) => n.innerText.replace(/\s+/g, " ").trim()));
     assertEqual(tiles.join(" | "), "RichBrief | RichFinder | RichCleaner | RichFiles | RichGlance | RichDesktop | RichPass", "seven tiles in card order, with plain names");
+    for (const [id, name] of [
+      ["finder", "RichFinder. Instantly find everything. Even if you don't remember anything. RichFinder lives here"],
+      ["desktop", "RichDesktop. What if you could have a 10 times better desktop experience? RichDesktop lives here"],
+    ]) {
+      const button = page.getByRole("button", { name, exact: true }).and(page.locator(`.suite-tile[data-tool="${id}"]`));
+      assertEqual(await button.count(), 1, id + " has its own accessible name without the rail shortcut");
+    }
     assertEqual((await page.evaluate(() => window.__RICHOS_MOCK__.dictationOfferCalls())).join(","), "dictation_offer,dictation_offer_shown", "asked once and recorded as shown");
     assertEqual(await page.locator(".suite-rest-foot").count(), 0, "the card foot is gone");
     // Pointing at a tile shows where it lives: its rail item lights and is named.

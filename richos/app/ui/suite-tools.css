@@ -6,6 +6,25 @@
 .overlay-panel--setup.has-suite { width: min(680px, 92vw); }
 .overlay-panel--setup.has-suite .setup-items--r19 { margin-bottom: 16px; }
 
+/* Keep the setup offer at its usual 12vh inset when it fits. On shorter webviews,
+   the spacer gives up height before the sheet needs to scroll. Leave room for the
+   shadow at both edges and keep scrolling available for large text or small windows. */
+#setup-sheet:has(> .has-suite > #setup-items:not([hidden])) {
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 0 24px;
+}
+#setup-sheet:has(> .has-suite > #setup-items:not([hidden]))::before {
+  content: "";
+  flex: 0 1 12vh;
+  min-height: 24px;
+}
+#setup-sheet:has(> .has-suite > #setup-items:not([hidden])) > .has-suite {
+  flex: 0 0 auto;
+  max-height: calc(100% - 24px);
+}
+
 .suite-strip {
   margin: 0 0 16px;
   padding: 14px 16px;
