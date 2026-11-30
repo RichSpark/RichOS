@@ -1,0 +1,67 @@
+<!doctype html>
+<!-- glance-browser-article.html — the long page glance-browser-scroll-walk.sh opens in Safari and Chrome.
+     An ordinary article: real type, headings, figures and a table, about 7000 px tall. Every paragraph
+     starts with "Paragraph N." (1 to 60, in order), so glance-browser-check.swift can read the stitched
+     PNG back and find any paragraph missing, repeated or cut. Add ?sticky for a translucent, blurred
+     site header that stays at the top, as many real sites have. Nothing on it moves by itself. -->
+<html lang="en"><head><meta charset="utf-8"><title>Scrolling capture article</title>
+<style>
+html{background:#fff}
+body{margin:0;font:17px/1.6 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;color:#1d1d1f}
+header{display:none;position:sticky;top:0;z-index:5;height:52px;align-items:center;gap:26px;padding:0 28px;
+  background:rgba(250,250,252,0.78);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);
+  border-bottom:1px solid rgba(0,0,0,0.12);font-weight:600;font-size:15px}
+body.sticky header{display:flex}
+main{max-width:760px;margin:0 auto;padding:32px 28px 80px}
+h1{font-size:38px;line-height:1.15;margin:8px 0 18px}
+h2{font-size:26px;margin:40px 0 10px}
+p{margin:0 0 16px}
+p b{color:#0b57d0}
+figure{margin:26px 0;padding:0}
+figure div{height:190px;border-radius:12px}
+figcaption{font-size:14px;color:#515154;margin-top:8px}
+table{border-collapse:collapse;width:100%;margin:22px 0;font-size:15px}
+td,th{border:1px solid #d2d2d7;padding:7px 10px;text-align:left}
+th{background:#f5f5f7}
+footer{max-width:760px;margin:0 auto;padding:24px 28px 60px;border-top:1px solid #d2d2d7;color:#515154;font-size:15px}
+</style></head><body>
+<header><span>Northwind Journal</span><span>Stories</span><span>Topics</span><span>About</span></header>
+<main id="main"><h1>A field guide to long pages</h1>
+<p>This article is long on purpose. It is the page a scrolling capture must take whole, from this title to the footer.</p></main>
+<footer>End of the article. Northwind Journal, the last line of the page.</footer>
+<script>
+if (location.search.includes('sticky')) document.body.classList.add('sticky');
+const words = ('the river bends past the old mill where morning light falls on stone walls and quiet fields ' +
+  'a traveler counts the bridges between towns and writes each name in a small notebook kept dry ' +
+  'markets open early with bread fruit and coffee while bells ring from a tower above the square').split(' ');
+let seed = 11;
+const next = n => { seed = seed * 48271 % 2147483647; return seed % n; };
+const main = document.getElementById('main');
+const colors = [['#ff9f0a', '#ff375f'], ['#30d158', '#0a84ff'], ['#bf5af2', '#5e5ce6'], ['#64d2ff', '#30b0c7']];
+for (let n = 1; n <= 60; n++) {
+  if (n % 6 === 1) {
+    const h = document.createElement('h2');
+    h.textContent = 'Section ' + ((n - 1) / 6 + 1);
+    main.appendChild(h);
+  }
+  const p = document.createElement('p');
+  const length = 38 + next(46);
+  const text = Array.from({ length }, () => words[next(words.length)]).join(' ');
+  p.innerHTML = '<b>Paragraph ' + n + '.</b> ' + text.charAt(0).toUpperCase() + text.slice(1) + '.';
+  main.appendChild(p);
+  if (n % 9 === 4) {
+    const [a, b] = colors[(n / 9 | 0) % colors.length];
+    const f = document.createElement('figure');
+    f.innerHTML = '<div style="background:linear-gradient(135deg,' + a + ',' + b + ')"></div><figcaption>Figure ' +
+      ((n / 9 | 0) + 1) + '. A still picture between paragraphs ' + n + ' and ' + (n + 1) + '.</figcaption>';
+    main.appendChild(f);
+  }
+  if (n === 30) {
+    const t = document.createElement('table');
+    t.innerHTML = '<tr><th>Town</th><th>Bridges</th><th>Market day</th></tr>' +
+      ['Ashford,4,Monday', 'Brook End,2,Wednesday', 'Calder,7,Friday', 'Dunmore,3,Saturday']
+        .map(r => '<tr><td>' + r.split(',').join('</td><td>') + '</td></tr>').join('');
+    main.appendChild(t);
+  }
+}
+</script></body></html>

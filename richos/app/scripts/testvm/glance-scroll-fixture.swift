@@ -3,11 +3,12 @@
 //
 //   CaptureProbe page sticky|inset|opaque|grid    open the chosen WebKit test page
 //   CaptureProbe front | app-pid ID     the frontmost app's bundle ID | an app's process ID (0 when none)
+//   CaptureProbe place ID X Y W H | webarea ID    move and size an app's front window | its page's rectangle
 //   CaptureProbe move|down|up X Y       a mouse event at a display point
 //   CaptureProbe scroll X Y DY DX       one pixel scroll-wheel event at a display point
 //   CaptureProbe press TITLE            press a control of the frontmost app by its accessible name
 //   CaptureProbe selection              RichGlance's region selection value ("Crop 576 × 362 px")
-//   CaptureProbe glance-has|glance-press TITLE    find | press a RichGlance control by its name
+//   CaptureProbe glance-has|glance-press|glance-center TITLE    find | press | locate a RichGlance control
 //   CaptureProbe clipboard-size | clipboard-write PATH    the PNG on the pasteboard
 import AppKit
 import ApplicationServices
@@ -137,10 +138,19 @@ case "scroll":
     CGWarpMouseCursorPosition(point)
     event.location = point
     event.post(tap: .cghidEventTap)
-case "glance-press", "glance-has":
+case "glance-press", "glance-has", "glance-center":
     guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "app.richos.richglance").first else { exit(2) }
     let element = find(AXUIElementCreateApplication(app.processIdentifier), args[1])
     if args[0] == "glance-has" { print(element == nil ? "no" : "yes") }
+    else if args[0] == "glance-center" {
+        // Where a hand clicks the control: the center of its frame, in display points.
+        guard let element, let position = attr(element, "AXPosition"), let extent = attr(element, "AXSize") else { exit(2) }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        AXValueGetValue(position as! AXValue, .cgPoint, &point)
+        AXValueGetValue(extent as! AXValue, .cgSize, &size)
+        print("\(Int(point.x + size.width / 2)),\(Int(point.y + size.height / 2))")
+    }
     else { require(element.map { AXUIElementPerformAction($0, kAXPressAction as CFString) } == .success, "control unavailable: \(args[1])") }
 case "clipboard-size":
     guard let data = NSPasteboard.general.data(forType: .png),
@@ -150,6 +160,46 @@ case "clipboard-size":
 case "clipboard-write":
     guard let data = NSPasteboard.general.data(forType: .png) else { exit(2) }
     try data.write(to: URL(fileURLWithPath: args[1]))
+case "place", "webarea":
+    // A browser's front window moved and sized (place ID X Y W H), or the display rectangle of the page
+    // it shows (webarea ID, printed as X Y W H in points), for glance-browser-scroll-walk.sh.
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[1]).first else { exit(2) }
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    guard let window = cast(attr(root, "AXFocusedWindow")) ?? (attr(root, "AXWindows") as? [AXUIElement])?.first else { exit(2) }
+    if args[0] == "place" {
+        var origin = CGPoint(x: Double(args[2])!, y: Double(args[3])!)
+        var size = CGSize(width: Double(args[4])!, height: Double(args[5])!)
+        require(AXUIElementSetAttributeValue(window, "AXPosition" as CFString, AXValueCreate(.cgPoint, &origin)!) == .success
+            && AXUIElementSetAttributeValue(window, "AXSize" as CFString, AXValueCreate(.cgSize, &size)!) == .success,
+                "could not place the window")
+        break
+    }
+    func frame(_ element: AXUIElement) -> CGRect? {
+        guard let position = attr(element, "AXPosition"), let extent = attr(element, "AXSize") else { return nil }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        AXValueGetValue(position as! AXValue, .cgPoint, &point)
+        AXValueGetValue(extent as! AXValue, .cgSize, &size)
+        return CGRect(origin: point, size: size)
+    }
+    // Chrome builds its page's accessibility tree only for a client that asks for it.
+    AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    var web: AXUIElement?
+    for _ in 0..<20 where web == nil {
+        var queue = [window]
+        while !queue.isEmpty {
+            let node = queue.removeFirst()
+            if attr(node, "AXRole") as? String == "AXWebArea" { web = node; break }
+            queue += attr(node, "AXChildren") as? [AXUIElement] ?? []
+        }
+        if web == nil { Thread.sleep(forTimeInterval: 0.25) }
+    }
+    // Safari's web area is the whole document; the part on screen is its scroll area, inside the window.
+    guard let web, var rect = frame(web), let bounds = frame(window) else { exit(2) }
+    if let parent = cast(attr(web, "AXParent")), attr(parent, "AXRole") as? String == "AXScrollArea",
+       let visible = frame(parent) { rect = visible }
+    rect = rect.intersection(bounds)
+    print("\(Int(rect.minX)) \(Int(rect.minY)) \(Int(rect.width)) \(Int(rect.height))")
 case "app-pid":
     print(NSRunningApplication.runningApplications(withBundleIdentifier: args[1]).first?.processIdentifier ?? 0)
 case "front":
