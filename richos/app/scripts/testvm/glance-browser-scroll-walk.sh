@@ -24,7 +24,7 @@
 # article pages, read back by glance-browser-check.swift (whole for `end`, partial for `stop`).
 # GLANCE_LIMITS="WIDTH HEIGHT ..." first runs glance-image-limits.swift in the guest (limits.txt): how
 # tall a picture of that width can be before ImageIO, the pasteboard or drawing it stops it, and the
-# memory it took. TESTVM_DISPLAY=3360x2100px asks for a 2x guest display.
+# memory it took. TESTVM_DISPLAY=3360x2100px asks for a 2x guest display. GLANCE_DARK=1 walks it in Dark.
 # One scenario failing does not stop the others. summary.txt has one line per scenario. The guest
 # apps are quit by pid, checked gone, and the clone is removed even after a failure.
 set -euo pipefail
@@ -172,6 +172,10 @@ guest /usr/bin/sw_vers -productVersion
 guest --push "$work/fixture.zip" /Users/admin/fixture.zip
 guest --push "$work/app.zip" /Users/admin/walk-app.zip
 guest --push "$work/article.html" /Users/admin/glance-article.html
+if [ "${GLANCE_DARK:-}" = 1 ]; then
+    # Dark appearance for the whole disposable guest, before any app opens.
+    guest /usr/bin/defaults write -g AppleInterfaceStyle Dark
+fi
 guest /usr/sbin/system_profiler SPDisplaysDataType | grep -E 'Resolution|Retina|UI Looks' || true
 if [ -f "$work/limits" ]; then
     guest --push "$work/limits" /Users/admin/glance-image-limits
@@ -288,8 +292,8 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     shot selection
     click 'Scrolling Capture…' || true
     case "$mode" in
-        manual) title='Scroll Manually'; instructions='Scroll the selected area, then click Stop.' ;;
-        down) title='Auto Scroll Down'; instructions='Scrolling down…' ;;
+        manual) title='Scroll Manually'; instructions='Scroll the page now.' ;;
+        down) title='Auto Scroll Down'; instructions='Scrolling down by itself…' ;;
     esac
     wait_for yes 20 glance-has "$title" || true
     shot menu
@@ -322,8 +326,9 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     for _ in $(seq 1 200); do
         probe approve-capture-reminder >/dev/null 2>&1 || true
         if [ "$(probe glance-has 'Copy Image' 2>/dev/null || true)" = yes ]; then outcome=image; break; fi
+        if [ "$(probe glance-has 'Try Again' 2>/dev/null || true)" = yes ]; then outcome=refused; break; fi
         if [ "$(probe glance-has 'Try Again…' 2>/dev/null || true)" = yes ]; then outcome=refused; break; fi
-        if [ "$(probe glance-has 'Scrolling capture canceled.' 2>/dev/null || true)" = yes ]; then outcome=canceled; break; fi
+        if [ "$ending" = cancel ] && [ "$(probe glance-has Stop 2>/dev/null || true)" = no ]; then outcome=canceled; break; fi
         sleep 0.7
     done
     local seconds=$((SECONDS - started))
@@ -343,7 +348,7 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         fi
         click Done || true
     elif [ "$outcome" = canceled ]; then
-        click Done || true
+        :
     elif [ "$outcome" = refused ]; then
         click Close || true
     fi
