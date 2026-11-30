@@ -952,7 +952,7 @@ struct ScrollStitcher {
             }
             let inPlace = mismatches(old, new, .zero, bands: .none)
             let counted = moves.map { ($0, mismatches(old, new, $0.offset, bands: .none)) }.sorted { $0.1 < $1.1 }
-            if let expected, let sent = counted.first(where: { $0.0.offset == expected }), sent.1 <= counted[0].1 * 1.15 + 0.05, sent.1 * 1.25 + 0.05 < inPlace {
+            if let expected, let sent = counted.first(where: { $0.0.offset == expected }), sent.1 <= counted[0].1 * 1.15 + Self.sentSlack, sent.1 * 1.25 + 0.05 < inPlace {
                 return sent.0
             }
             // Only a move that explains nearly every difference: a highlight or a caret changing in place
@@ -984,7 +984,12 @@ struct ScrollStitcher {
         if plausible.isEmpty, let expected, let sent = candidates.first(where: { $0.offset == expected }) {
             // Nothing sampled well, but automatic scrolling knows what it sent: taken when every pixel
             // agrees with it clearly better than with no move at all.
-            return mismatches(old, new, expected, bands: .none) * 1.25 + 0.05 < mismatches(old, new, .zero, bands: .none) ? sent : nil
+            let (moved, inPlace) = (mismatches(old, new, expected, bands: .none), mismatches(old, new, .zero, bands: .none))
+            if moved * 1.25 + 0.05 < inPlace { return sent }
+            // A view a few rows tall can hold one line of words and the edge of the row lit under the
+            // pointer, and nothing of either after a step. When the view clearly changed and the sent
+            // step explains it about as well as standing still, the page made the step.
+            return stationary.samples >= 9 && stationary.quality < 0.5 && moved <= inPlace * 1.25 ? sent : nil
         }
         // Moves whose scan lines line up, however their sampled pixels judged them: a highlight that
         // followed the user's pointer, or a link's address shown over the page, can spoil the sample of
@@ -1028,11 +1033,23 @@ struct ScrollStitcher {
         let counted = close.map { ($0, mismatches(old, new, $0.offset, bands: held)) }
             .sorted { $0.1 < $1.1 }
         let fewest = counted[0].1
-        if let expected, let sent = counted.first(where: { $0.0.offset == expected }), sent.1 <= fewest * 1.15 + 0.05 {
-            return sent.0
+        if let expected, let sent = counted.first(where: { $0.0.offset == expected }) {
+            if sent.1 <= fewest * 1.15 + Self.sentSlack { return sent.0 }
+            // A move that leaves less than half as much of the two views to compare as the sent step is
+            // not taken over it while the sent step fits half its strips: on a selection a few rows tall,
+            // an entry further on can show the same words in the little that overlaps.
+            func overlap(_ offset: Offset) -> Int { max(0, old.height - abs(offset.y)) * max(0, old.width - abs(offset.x)) }
+            if overlap(counted[0].0.offset) * 2 < overlap(expected), sent.1 < 500 { return sent.0 }
         }
         return counted[1].1 > fewest * 1.25 + 0.05 ? counted[0].0 : nil
     }
+
+    /// The step automatic scrolling sent is taken unless another move has this many strips in a thousand
+    /// fewer wrong. On a selection a few rows tall over a list, a move one entry off overlaps in a few
+    /// strips that can all agree, while the sent step has the row lit under the pointer against it (the
+    /// CEO's page, 170 x 130 pt: 23 px were sent and -93 px taken, an entry less). A step the page did
+    /// not make has most of its strips wrong, far beyond this.
+    private static let sentSlack = 150.0
 
     /// The pixels with detail that do not match when `new` is placed at `offset` from `old`, leaving
     /// out the bands that stay put, per thousand pixels of the overlap: every pixel is compared, for a

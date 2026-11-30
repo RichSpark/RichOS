@@ -1067,7 +1067,9 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             case .timeLimit?: ending = .time
             case .lostOverlap?: ending = .tooFast
             default:
-                if wasTooFast || lastViewLost { ending = .tooFast }
+                // After scrolling by itself, a last view that could not be placed (the pointer went back
+                // and another row lit up) takes nothing from the picture: it is the page down to there.
+                if wasTooFast || (lastViewLost && !byItself) { ending = .tooFast }
                 else if reachedEnd { ending = .end }
                 else if byItself, stoppedByHand { ending = .stoppedAuto }
                 else { ending = .stopped }
