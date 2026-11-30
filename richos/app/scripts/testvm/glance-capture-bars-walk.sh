@@ -154,7 +154,25 @@ start_capture() {
     # shellcheck disable=SC2016  # $HOME, $1 and $2 are the guest shell's, expanded there
     guest /bin/bash -c 'dir="$HOME/Library/Application Support/app.richos.richglance/Capture Requests"; umask 077; mkdir -p "$dir"; printf "%s" "$2" > "$dir/$1"' bash "$id" "$origin"
     guest open -g -a "$viewer" "richglance-capture://request/$id" --args --capture-request
-    wait_for 'Display 1680 × 1050 px' selection
+    # macOS can put its capture reminder over the overlay; acknowledge it (disposable guest only)
+    # and go on only once the overlay has held the key window for five readings in a row.
+    local stable=0 front
+    for _ in $(seq 1 60); do
+        front="$(probe front || true)"
+        if [ "$(probe approve-capture-reminder 2>/dev/null || true)" = yes ]; then
+            stable=0
+        elif [ "$front" = com.apple.UserNotificationCenter ]; then
+            probe press Allow || true
+            stable=0
+        elif [ "$(probe selection 2>/dev/null || true)" = 'Display 1680 × 1050 px' ]; then
+            stable=$((stable+1))
+            if [ "$stable" -eq 5 ]; then break; fi
+        else
+            stable=0
+        fi
+        sleep 0.3
+    done
+    if [ "$stable" -ne 5 ]; then shot failed-start || true; return 1; fi
     sleep 0.5
 }
 
