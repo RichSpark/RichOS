@@ -230,8 +230,9 @@
   /// does for a real pointer, and a small copy of the icon drops from the tool to the line while the
   /// line rings once, because in two rows the top row sits far from the line. Once the pointer has
   /// reached RichBrief, the real mouse more than 30px over this window from where it first moved
-  /// ends the tour; movement outside the window never does. This gives the user time to see the
-  /// pointer move to another tool. A click or a key ends it at once.
+  /// ends the tour; movement outside the window never does, and a mouse that leaves the window is
+  /// measured afresh from where it comes back in. This gives the user time to see the pointer move
+  /// to another tool. A click or a key ends it at once.
   /// Returns a function that ends it. `box` is the setup strip.
   const TOUR = { startMs: 800, restMs: 1500, outMs: 600, cancelPx: 30 };
   /// The order the CEO gave: icon 1, 2, 3, 4, then 8, 7, 6, 5, then back to 1. ROUND 117.2: by
@@ -269,6 +270,7 @@
       cancelAnimationFrame(frame);
       box.classList.remove("is-touring");
       document.removeEventListener("mousemove", onMove, true);
+      document.removeEventListener("mouseout", onLeave, true);
       document.removeEventListener("pointerdown", onPress, true);
       document.removeEventListener("keydown", onKey, true);
       pointer?.remove();
@@ -278,19 +280,25 @@
         outcome, startMs, visits, reducedMotion: reduce, elapsedMs: Math.round(performance.now() - opened), movedPx,
       }).catch(() => {});
     }
-    function inPage(x, y) {
-      return x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight;
-    }
     /// Distance, not a sum of deltas: WebKit sends at most one `mousemove` a frame and its
     /// `movementX`/`movementY` keep only part of a fast mouse's reports, but `clientX`/`clientY`
     /// are always where the pointer is. So the tour measures how far the pointer is from where it
-    /// was at its first move over the window after the tour reached RichBrief.
+    /// was at its first move over the window after the tour reached RichBrief. Leaving the window
+    /// (a move reported outside it or on its outermost pixel, or `mouseout` with nothing under the
+    /// pointer) drops that point, so the jump back in is never counted: the first move after
+    /// re-entry is the new start.
     function onMove(e) {
-      if (visits < 2 || !e.isTrusted || !inPage(e.clientX, e.clientY)) return;
-      if (!anchor) { anchor = { x: e.clientX, y: e.clientY }; return; }
-      const moved = Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y);
+      if (visits < 2 || !e.isTrusted) return;
+      const { clientX: x, clientY: y } = e;
+      if (x < 1 || y < 1 || x >= window.innerWidth - 1 || y >= window.innerHeight - 1) {
+        anchor = null;
+        return;
+      }
+      if (!anchor) { anchor = { x, y }; return; }
+      const moved = Math.hypot(x - anchor.x, y - anchor.y);
       if (moved > TOUR.cancelPx) end("mouse_moved", Math.round(moved));
     }
+    function onLeave(e) { if (!e.relatedTarget) anchor = null; }
     function onPress(e) { if (e.isTrusted) end("pointer_pressed"); }
     function onKey(e) { if (e.isTrusted) end("key_pressed"); }
 
@@ -373,6 +381,7 @@
 
     box.classList.add("is-touring");
     document.addEventListener("mousemove", onMove, true);
+    document.addEventListener("mouseout", onLeave, true);
     document.addEventListener("pointerdown", onPress, true);
     document.addEventListener("keydown", onKey, true);
     later(() => {

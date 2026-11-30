@@ -1944,14 +1944,16 @@ async function main() {
     // The first move over the window after RichBrief is where the distance counts from.
     await move(56);
     assertEqual(await page.locator(".suite-pointer").count(), 1, "the first move after RichBrief leaves the tour running");
+    // Out of the window, along it, and back in 359px from that first move: the jump back in is not
+    // counted, and the first move after re-entry is where the distance counts from.
     await page.mouse.move(-20, 45);
-    await page.mouse.move(-85, 300);
-    await move(56);
-    assertEqual(await page.locator(".suite-pointer").count(), 1, "movement outside the window leaves the tour running");
-    await move(74, 69);
-    assertEqual(await page.locator(".suite-pointer").count(), 1, "exactly 30px from the first move leaves the tour running");
-    await move(75, 69);
-    assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "30.6px from the first move ends the tour");
+    await page.mouse.move(-85, 400);
+    await move(10, 400);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "leaving the window and coming back far away leaves the tour running");
+    await move(28, 424);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "exactly 30px from the move back in leaves the tour running");
+    await move(29, 424);
+    assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "30.6px from the move back in ends the tour");
     await page.clock.runFor(2500);
     assertEqual(await page.locator(".suite-pointer").count(), 0, "the canceled tour stays stopped");
     const endings = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "setup_tour_diagnostic"));
@@ -1980,7 +1982,7 @@ async function main() {
     bump(26);
     await page.close();
     await off.close();
-    return "eight tools in order; the distance from the first move after RichBrief ends the tour; each line on point and Tab";
+    return "eight tools in order; the distance from the first move after RichBrief ends the tour, measured afresh after the mouse leaves the window; each line on point and Tab";
   });
 
   await run.check("26a1 the setup offer fits the default window on every supported Mac screen", async () => {
