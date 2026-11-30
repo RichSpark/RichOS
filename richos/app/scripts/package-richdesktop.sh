@@ -46,7 +46,7 @@ binary="$app/Contents/MacOS/RichDesktop"
 plist="$app/Contents/Info.plist"
 install -m 755 "$build/$configuration/RichDesktop" "$binary"
 install -m 644 "$package/Info.plist" "$plist"
-install -m 644 "$package/MenuBarPointer.png" "$app/Contents/Resources/"
+install -m 644 "$package/MenuBarPointer.png" "$package/RichDesktop.icns" "$app/Contents/Resources/"
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $suite_base" -c "Add :CFBundleVersion string $suite_build" "$plist"
 if [ "$configuration" = release ]; then
   /usr/libexec/PlistBuddy -c "Add :RichOSSuiteVersion string $version" "$plist"
