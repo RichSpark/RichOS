@@ -441,6 +441,11 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 stop(.sourceChanged)
                 return
             }
+            if pointerNearBar() {
+                // The user is reaching for Stop or Cancel: wait, never pull the pointer back.
+                try? await Task.sleep(for: .milliseconds(120))
+                continue
+            }
             let before = accepted
             let dimension = horizontal ? region.width : region.height
             let share = movingShare.map { Double(horizontal ? $0.width : $0.height) }
@@ -544,6 +549,13 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     /// carries. After choosing Auto Scroll Down the pointer rests on the menu, outside the page, so
     /// every step scrolled whatever was under the menu. Move the pointer onto the middle of the
     /// selected area before a step whenever it is somewhere else.
+    /// Whether the pointer is on the bar or on its way there from the area.
+    private func pointerNearBar() -> Bool {
+        let mouse = NSEvent.mouseLocation
+        return panel.isVisible && panel.frame.insetBy(dx: -24, dy: -24).union(panel.frame.insetBy(dx: -60, dy: -60)
+            .intersection(region.insetBy(dx: -60, dy: -60))).contains(mouse)
+    }
+
     private func pointAtSelection() async {
         let display = CGDisplayBounds(displayID)
         let pointer = CGEvent(source: nil)?.location ?? .zero
@@ -668,6 +680,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private func stop(_ failure: Failure? = nil, captureLastFrame: Bool = false) {
         guard recording else { return }
         let stoppedByHand = failure == nil && captureLastFrame && !reachedEnd
+        var lastViewLost = false
         recording = false
         liveKeys = nil
         automatic?.cancel()
@@ -710,6 +723,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     received += 1
                     if case .moved = progress.update { accepted += 1 }
                     if progress.update == .limit { failure = .sizeLimit }
+                    if progress.update == .unmatched || progress.update == .conflict { lastViewLost = true }
                 }
             }
             let (image, detail) = await assembler.finish(stoppingFor: failure, requireComplete: mode != .manual)
@@ -732,7 +746,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             case .timeLimit?: ending = .time
             case .lostOverlap?: ending = .tooFast
             default:
-                if wasTooFast { ending = .tooFast }
+                if wasTooFast || lastViewLost { ending = .tooFast }
                 else if reachedEnd { ending = .end }
                 else if byItself, stoppedByHand { ending = .stoppedAuto }
                 else { ending = .stopped }

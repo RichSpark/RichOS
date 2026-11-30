@@ -130,6 +130,7 @@ struct ScrollStitcher {
         if offset.x == 0 { (besides.top, besides.bottom) = (0, 0) }
         if offset.y == 0 { (besides.left, besides.right) = (0, 0) }
         var moving = match.bands == .none ? Fixed.none : Self.fixedEdges(last.raster, next, moved: offset, beside: besides)
+        moving = Self.heldBands(last.raster, next, moving)
         if offset.y == 0 { (moving.top, moving.bottom) = (0, 0) }
         if offset.x == 0 { (moving.left, moving.right) = (0, 0) }
         let still = Self.stationaryEdges(last.raster, next, moved: offset, known: moving)
@@ -238,6 +239,31 @@ struct ScrollStitcher {
             }
         }
         return still
+    }
+
+    /// The bands whose detailed pixels mostly stayed where they were, as a header's labels do. A band that
+    /// holds page text which moved is no bar: it came from lines that do not line up in the middle of the
+    /// view, as under a highlighted row the pointer rests on.
+    private static func heldBands(_ old: Raster, _ new: Raster, _ bands: Fixed) -> Fixed {
+        func holds(_ xs: Range<Int>, _ ys: Range<Int>) -> Bool {
+            guard !xs.isEmpty, !ys.isEmpty else { return true }
+            var samples = 0
+            var still = 0
+            for y in stride(from: ys.lowerBound, to: min(ys.upperBound, old.height - 2), by: max(1, ys.count / 48)) {
+                for x in stride(from: xs.lowerBound, to: min(xs.upperBound, old.width - 2), by: max(1, xs.count / 64)) {
+                    guard clear(old, x, y) || clear(new, x, y) else { continue }
+                    samples += 1
+                    if near(old.pixels[y * old.width + x], new.pixels[y * old.width + x]) { still += 1 }
+                }
+            }
+            return samples < 12 || still * 5 >= samples * 2
+        }
+        var held = bands
+        if !holds(0..<old.width, 0..<bands.top) { held.top = 0 }
+        if !holds(0..<old.width, (old.height - bands.bottom)..<old.height) { held.bottom = 0 }
+        if !holds(0..<bands.left, 0..<old.height) { held.left = 0 }
+        if !holds((old.width - bands.right)..<old.width, 0..<old.height) { held.right = 0 }
+        return held
     }
 
     /// The widest strip taken for a scroll bar: a legacy scroll bar on a Retina display is 30 pixels.
@@ -388,6 +414,26 @@ struct ScrollStitcher {
         }
         let barColumns = vertical && barRight > 0 ? (Int(bounds.maxX) - barRight)..<Int(bounds.maxX) : 0..<0
         let barRows = horizontal && barBottom > 0 ? (Int(bounds.maxY) - barBottom)..<Int(bounds.maxY) : 0..<0
+        // A legacy scroll bar's track is one flat color down the first view, but for its thumb.
+        func flatShare(_ raster: Raster, column: Int?, row: Int?) -> Bool {
+            var counts: [UInt32: Int] = [:]
+            let total = column != nil ? raster.height : raster.width
+            for index in 0..<total {
+                let value = column.map { raster.pixels[index * raster.width + $0] } ?? raster.pixels[row! * raster.width + index]
+                counts[value, default: 0] += 1
+            }
+            return (counts.values.max() ?? 0) * 3 >= total * 2
+        }
+        let trackColumns = Set(barColumns.filter { column in
+            guard let top else { return false }
+            let x = column - top.origin.x
+            return x >= 0 && x < top.raster.width && flatShare(top.raster, column: x, row: nil)
+        })
+        let trackRows = Set(barRows.filter { row in
+            guard let left else { return false }
+            let y = row - left.origin.y
+            return y >= 0 && y < left.raster.height && flatShare(left.raster, column: nil, row: y)
+        })
 
         let scale = min(1, Double(previewLimit ?? max(width, height)) / Double(max(width, height)))
         let outWidth = max(1, Int((Double(width) * scale).rounded(.up)))
@@ -404,7 +450,8 @@ struct ScrollStitcher {
                 for x in 0..<outWidth {
                     let column = minX + x * width / outWidth
                     // The scroll bar's strip shows the first view's, continued, never pieces of a thumb.
-                    if !pageOnly, barColumns.contains(column) || barRows.contains(row), let value = edgePixel(x: column, y: row) {
+                    if !pageOnly, trackColumns.contains(column) || trackRows.contains(row),
+                       let value = edgePixel(x: column, y: row) {
                         pixels[y * outWidth + x] = value
                     } else if let body, body.pixels.indices.contains(column - body.x), case let value = body.pixels[column - body.x], value != 0 {
                         pixels[y * outWidth + x] = value
