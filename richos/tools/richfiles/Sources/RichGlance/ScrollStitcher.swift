@@ -65,9 +65,11 @@ struct ScrollStitcher {
         var pixels: ContiguousArray<UInt32>
         /// The row came from a view that had the pointer over it, where a row or a link can light up.
         var underPointer = false
-        /// What the last view that differed showed here instead, until another view agrees with it or
-        /// with the row.
+        /// What the last views that differed showed here instead, how many of them in a row, and whether
+        /// one of them had the row ahead of the pointer: until enough agree, or a view agrees with the row.
         var other: UInt64?
+        var others: UInt8 = 0
+        var otherAhead = false
     }
 
     /// The largest picture, measured in the test VM with glance-image-limits.swift (2026-11-30): at
@@ -640,9 +642,12 @@ struct ScrollStitcher {
                 let underPointer = frame.raster.kept?.contains(y - frame.origin.y) ?? false
                 // Scrolled by hand, a row can also be lit ahead of the pointer (Safari after a fast scroll
                 // lit the entry 250 px below it, the whole capture long). A lit row is lit in one or two of
-                // the views that show it, so a row the picture has stays until two views agree on
-                // something else; a view that had the pointer's rows over it can agree, never propose. The
-                // scroll bar's strip is left out of the comparison: its thumb is elsewhere in every view.
+                // the views that show it, so a row the picture has stays until views in a row agree on
+                // something else: two when one of them had the row ahead of the pointer, four when the page
+                // had taken it past the pointer in all of them (a row that stays lit as it leaves is seen
+                // lit up to three times; what was over the page the first time it showed, and gone since,
+                // is seen without it every time after). The scroll bar's strip is left out of the
+                // comparison: its thumb is elsewhere in every view.
                 if voting, let kept = rows[y], !kept.underPointer, kept.x <= start, kept.x + kept.pixels.count >= end, compared > start {
                     var same = true
                     var hash = UInt64(14_695_981_039_346_656_037)
@@ -656,11 +661,15 @@ struct ScrollStitcher {
                         if !underPointer { for x in compared..<end { rows[y]!.pixels[x - kept.x] = source[offset + x] } }
                         continue
                     }
-                    guard kept.other == hash else {
-                        if !underPointer { rows[y]!.other = hash }
+                    let count = kept.other == hash ? kept.others &+ 1 : 1
+                    let ahead = (kept.other == hash && kept.otherAhead) || !underPointer
+                    guard count >= (ahead ? 2 : 4) else {
+                        rows[y]!.other = hash
+                        rows[y]!.others = count
+                        rows[y]!.otherAhead = ahead
                         continue
                     }
-                    // Two views agree: the row is as they show it, whichever rows the pointer was over.
+                    // Enough views agree: the row is as they show it.
                     for x in start..<end { rows[y]!.pixels[x - kept.x] = source[offset + x] }
                     rows[y]!.other = nil
                     continue

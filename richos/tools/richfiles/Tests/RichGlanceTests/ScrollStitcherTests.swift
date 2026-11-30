@@ -404,6 +404,29 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(wrong, 0, "page beside the thumb")
     }
 
+    func testARowLeftLitAfterThePageTookItPastThePointerIsNotInThePicture() throws {
+        // Chrome leaves a row lit until the pointer moves: scrolled by hand, the lit row is one the page
+        // has already taken past the pointer, outside the rows around it. Every row of the picture comes
+        // from a view in which it had not reached the pointer yet.
+        let (width, height, viewport, step) = (300, 2_400, 800, 80)
+        let page = pixels(fixture(width: width, height: height))
+        let pointer = 400..<520
+        var sut = ScrollStitcher()
+        for y in stride(from: 0, through: height - viewport, by: step) {
+            var frame = Array(page[(y * width)..<((y + viewport) * width)])
+            for row in 200..<300 {
+                for x in 20..<280 { frame[row * width + x] = 0xffff_ffff }
+            }
+            XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: frame), pointer: pointer),
+                           y == 0 ? .initial : .moved(dx: 0, dy: step))
+        }
+        let actual = pixels(try XCTUnwrap(sut.image()))
+        XCTAssertEqual(actual.count, page.count)
+        var wrong = 0
+        for index in (300 * width)..<page.count where actual[index] != page[index] { wrong += 1 }
+        XCTAssertEqual(wrong, 0, "pixels of the lit row in the picture below the lit row of the first view")
+    }
+
     func testARowLitAtTheEdgeOfAShortSelectionLeavesNoHolesInThePicture() throws {
         // A row lit under the pointer near the top of a short selection, then near its bottom (review
         // rv-20261130T174227Z-948176a6-be93 #1): it stays put for a few views and looks like a bar, but
