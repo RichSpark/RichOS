@@ -10,6 +10,8 @@
   <string>RichDesktop</string>
   <key>CFBundleDisplayName</key>
   <string>RichDesktop</string>
+  <key>CFBundleIconFile</key>
+  <string>RichDesktop.icns</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

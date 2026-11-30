@@ -2103,6 +2103,10 @@ t "hid-key: a key as a hardware keyboard sends it (flags, character), each refus
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/hid-key.test.py" >"$TMP/hid-key.log" 2>&1; ok $? "$(cat "$TMP/hid-key.log")"
 t_done
 
+t "hid-move: a move as a hardware mouse reports it (reports at a rate, deltas adding up to the distance), each refusal, and nothing posted outside a virtual machine"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/hid-move.test.py" >"$TMP/hid-move.log" 2>&1; ok $? "$(cat "$TMP/hid-move.log")"
+t_done
+
 t "frame-probe: an all-black frame measures black, a lit one lit, an undecodable one refuses (shot.sh's black-frame gate)"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/frame-probe.test.py" >"$TMP/frame-probe.log" 2>&1; ok $? "$(cat "$TMP/frame-probe.log")"
 t_done
