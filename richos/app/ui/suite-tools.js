@@ -197,17 +197,22 @@
       frame = 0;
       if (sheet.hidden || !sheet.clientHeight) return;
       const s = panel.style;
+      // Measured with no scrollbar at either end: where the Mac shows scroll bars always, an
+      // overflowing panel draws one, the words wrap narrower and the sheet grows (seen in the test
+      // VM at 1280 x 800: one pixel to scroll and a scrollbar at the fitted value).
+      s.overflowY = "hidden";
       s.setProperty("--fit", "1");
       const full = panel.scrollHeight;
       s.setProperty("--fit", "0");
       const tight = panel.scrollHeight;
-      // `scrollHeight` leaves out the panel's border and is rounded, hence the border and 1px.
+      // `scrollHeight` leaves out the panel's border and is rounded, hence the border and 2px.
       const room = sheet.clientHeight - parseFloat(getComputedStyle(sheet).paddingBottom) -
         (parseFloat(getComputedStyle(sheet, "::before").minHeight) || 0) -
-        (panel.offsetHeight - panel.clientHeight) - 1;
+        (panel.offsetHeight - panel.clientHeight) - 2;
       let k = 1;
       if (full > room && full > tight) k = Math.max(0, Math.min(1, (room - tight) / (full - tight)));
       s.setProperty("--fit", String(Math.floor(k * 1000) / 1000));
+      s.overflowY = "";
     };
     const soon = () => { if (!frame) frame = requestAnimationFrame(run); };
     const watch = new ResizeObserver(soon);
