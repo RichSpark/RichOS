@@ -65,6 +65,9 @@ struct ScrollStitcher {
         var pixels: ContiguousArray<UInt32>
         /// The row came from a view that had the pointer over it, where a row or a link can light up.
         var underPointer = false
+        /// What the last view that differed showed here instead, until another view agrees with it or
+        /// with the row.
+        var other: UInt64?
     }
 
     /// The largest picture, measured in the test VM with glance-image-limits.swift (2026-11-30): at
@@ -87,19 +90,26 @@ struct ScrollStitcher {
     /// What a later part needs to begin at the first row (or column) after the part before it: the
     /// view furthest along, the bands that stood still and where the next part begins.
     struct Continuation {
-        /// Whether the next part goes on to the right rather than down.
+        /// Whether the next part goes on sideways rather than down or up.
         var sideways: Bool { !start.vertical }
+        /// Whether the next part goes on up (or to the left): the capture was scrolled that way by hand
+        /// when the picture filled.
+        var backward: Bool { start.backward }
         fileprivate let frame: Frame
         fileprivate let fixed: Fixed
         fileprivate let indicatorRight: Int
         fileprivate let indicatorBottom: Int
+        fileprivate let thumbRight: Set<Int>
+        fileprivate let thumbBottom: Set<Int>
         fileprivate let start: Start
     }
 
     /// Where this part begins: rows (or columns, sideways) before `from` belong to the part before it.
+    /// `backward`: the part before lies from `from` on, and this part holds what is before it.
     fileprivate struct Start {
         let vertical: Bool
         let from: Int
+        var backward = false
     }
 
     private let limit: Int
@@ -114,6 +124,10 @@ struct ScrollStitcher {
     /// The scroll bar strips along the right side (vertical scrolling) and the bottom (sideways).
     private var indicatorRight = 0
     private var indicatorBottom = 0
+    /// How far in from the edge a scroll bar's thumb was seen, in those strips: only there is the strip
+    /// the first view's. The rest of a strip is the page as it was captured.
+    private var thumbRight: Set<Int> = []
+    private var thumbBottom: Set<Int> = []
     /// The view that did not fit when the picture reached the limit, and where it lay.
     private var beyond: (image: CGImage, origin: Offset)?
     /// The last view that could not be placed, until a later view is placed again.
@@ -132,27 +146,35 @@ struct ScrollStitcher {
         fixed = part.fixed
         indicatorRight = part.indicatorRight
         indicatorBottom = part.indicatorBottom
+        thumbRight = part.thumbRight
+        thumbBottom = part.thumbBottom
         start = part.start
         keep(part.frame)
     }
 
     /// Where the next part begins, once this one reached the limit.
     var continuation: Continuation? {
-        guard let fixed, let bottom, let right, let last, !bounds.isNull else { return nil }
+        guard let fixed, let top, let bottom, let left, let right, let last, !bounds.isNull else { return nil }
         // Sideways only when the page moved sideways and never down.
         let vertical = Int(bounds.height) != bottom.raster.height || Int(bounds.width) == right.raster.width
-        let from = vertical ? Int(bounds.maxY) - fixed.bottom : Int(bounds.maxX) - fixed.right
+        // The way the capture was going when the picture filled: the view that did not fit lies before
+        // the picture when the page was being scrolled up (or to the left) by hand.
+        let backward = beyond.map { vertical ? $0.origin.y < Int(bounds.minY) : $0.origin.x < Int(bounds.minX) } ?? false
+        let from = vertical ? (backward ? Int(bounds.minY) + fixed.top : Int(bounds.maxY) - fixed.bottom)
+            : (backward ? Int(bounds.minX) + fixed.left : Int(bounds.maxX) - fixed.right)
         // The view the capture ended on when it is the one furthest along (a wide sheet ends at its
         // right side), so the live view still overlaps it.
-        let furthest = vertical ? (last.origin.y == bottom.origin.y ? last : bottom) : (last.origin.x == right.origin.x ? last : right)
+        let edge = vertical ? (backward ? top : bottom) : (backward ? left : right)
+        let furthest = (vertical ? last.origin.y == edge.origin.y : last.origin.x == edge.origin.x) ? last : edge
         return Continuation(frame: furthest, fixed: fixed, indicatorRight: indicatorRight,
-                            indicatorBottom: indicatorBottom, start: Start(vertical: vertical, from: from))
+                            indicatorBottom: indicatorBottom, thumbRight: thumbRight, thumbBottom: thumbBottom,
+                            start: Start(vertical: vertical, from: from, backward: backward))
     }
 
     /// Round 120.2: the first rows of what the next part will begin with, from the view the capture
     /// stopped on, as wide as the picture (`page`: as the page only). For the preview only.
     func nextRows(_ count: Int, page: Bool) -> CGImage? {
-        guard let beyond, let next = continuation, next.start.vertical, let fixed, let last else { return nil }
+        guard let beyond, let next = continuation, next.start.vertical, !next.start.backward, let fixed, let last else { return nil }
         let top = next.start.from - beyond.origin.y
         let bar = Int(bounds.width) == last.raster.width ? indicatorRight : 0
         let rows = min(count, beyond.image.height - fixed.bottom - top)
@@ -166,14 +188,23 @@ struct ScrollStitcher {
     /// A later part that holds nothing beyond the part before it: the page ended there.
     var addsNothing: Bool {
         guard let start, let fixed, !bounds.isNull else { return false }
+        if start.backward {
+            return start.vertical ? Int(bounds.minY) + fixed.top >= start.from : Int(bounds.minX) + fixed.left >= start.from
+        }
         return start.vertical ? Int(bounds.maxY) - fixed.bottom <= start.from : Int(bounds.maxX) - fixed.right <= start.from
     }
 
     /// The rows (columns, sideways) a later part leaves out because the part before it holds them:
-    /// from the end of the header band to where this part begins.
+    /// from the end of the header band to where this part begins (going up or left: from where the part
+    /// before begins to the band at the far edge).
     private func skipped(in rect: CGRect) -> Range<Int> {
         guard let start, let fixed, !rect.isNull else { return 0..<0 }
         let first = start.vertical ? Int(rect.minY) + fixed.top : Int(rect.minX) + fixed.left
+        if start.backward {
+            let end = start.vertical ? Int(rect.maxY) - fixed.bottom : Int(rect.maxX) - fixed.right
+            let low = max(first, start.from)
+            return low..<max(low, end)
+        }
         return first..<max(first, start.from)
     }
 
@@ -221,6 +252,10 @@ struct ScrollStitcher {
         // Over a short selection the rows around the pointer can be most of the view: then they place it
         // too, as nothing else could.
         next.pointer = placing && (next.lit?.count ?? 0) * 2 <= image.height ? next.lit : nil
+        // For the picture the rows around the pointer reach half as far again: an entry of a list can be
+        // taller than the pointer's rows (the CEO's page: the bottom 20 rows of a lit entry four lines
+        // tall were in every picture from the top).
+        next.kept = pointer.map { ($0.lowerBound - $0.count / 2)..<($0.upperBound + $0.count / 2) }?.clamped(to: 0..<image.height)
         guard let last else {
             keep(Frame(raster: next, origin: .zero))
             return .initial
@@ -249,6 +284,14 @@ struct ScrollStitcher {
             issue = nil
             return .unchanged
         }
+        // Scrolled by hand, the row lit under the pointer can be one the page has already taken past it:
+        // Chrome leaves a row lit until the pointer moves, for as many scrolls as it takes (the CEO's page:
+        // lit rows in 2,378 of the picture's 19,892 rows). So for the picture, everything from the
+        // pointer's rows back to the edge the page is moving toward is given only where no other view
+        // shows it: a row comes from a view in which it had not reached the pointer yet.
+        if next.pointer != nil, let around = next.kept, offset.y != 0 {
+            next.kept = offset.y > 0 ? 0..<around.upperBound : around.lowerBound..<next.height
+        }
         let frame = Frame(raster: next, origin: Offset(x: last.origin.x + offset.x, y: last.origin.y + offset.y))
         // At the limit the picture keeps every view placed so far; the next part begins after them.
         guard fits(bounds.union(frame.viewport)) else {
@@ -274,14 +317,42 @@ struct ScrollStitcher {
         if offset.x == 0 { (moving.left, moving.right) = (0, 0) }
         let still = Self.stationaryEdges(last.raster, next, moved: offset, known: moving)
         var layout = fixed ?? Fixed(width: next.width, height: next.height)
+        // A band along the top or bottom whose rows now move with the page was never a bar: a row lit
+        // under the pointer near the edge of a short selection stays put for a few views, then the
+        // pointer moves on. It is page again, and the rows of the view at that end, kept out of the page
+        // while it looked like a bar, are given back where no other view shows them.
+        if let known = fixed, offset.y != 0 {
+            let found = Fixed(top: max(moving.top, still.top), bottom: max(moving.bottom, still.bottom))
+            let bands = Fixed(top: max(known.top, found.top), bottom: max(known.bottom, found.bottom),
+                              width: next.width, height: next.height)
+            if known.top > found.top, Self.follows(last.raster, next, moved: offset, rows: found.top..<known.top, outside: bands) {
+                layout.top = found.top
+                if let top {
+                    keepMissing(top, in: CGRect(x: top.origin.x + layout.left, y: top.origin.y + found.top,
+                                                width: next.width - layout.left - layout.right, height: known.top - found.top))
+                }
+            }
+            if known.bottom > found.bottom,
+               Self.follows(last.raster, next, moved: offset, rows: (next.height - known.bottom)..<(next.height - found.bottom), outside: bands) {
+                layout.bottom = found.bottom
+                if let bottom {
+                    keepMissing(bottom, in: CGRect(x: bottom.origin.x + layout.left, y: bottom.origin.y + next.height - known.bottom,
+                                                   width: next.width - layout.left - layout.right, height: known.bottom - found.bottom))
+                }
+            }
+        }
         for side in Fixed.sides {
             layout[keyPath: side] = max(layout[keyPath: side], moving[keyPath: side], still[keyPath: side])
         }
         if offset.x == 0 {
-            indicatorRight = max(indicatorRight, Self.indicator(last.raster, next, offset, vertical: true, outside: layout))
+            let bar = Self.indicator(last.raster, next, offset, vertical: true, outside: layout)
+            indicatorRight = max(indicatorRight, bar.depth)
+            thumbRight.formUnion(bar.thumb)
         }
         if offset.y == 0 {
-            indicatorBottom = max(indicatorBottom, Self.indicator(last.raster, next, offset, vertical: false, outside: layout))
+            let bar = Self.indicator(last.raster, next, offset, vertical: false, outside: layout)
+            indicatorBottom = max(indicatorBottom, bar.depth)
+            thumbBottom.formUnion(bar.thumb)
         }
         if fixed == nil { keepBody(last, in: layout.body(last.raster, at: last.origin)) }
         fixed = layout
@@ -376,9 +447,14 @@ struct ScrollStitcher {
              run(column: false, span: across, reach: old.height / 2, fromEnd: true))
         }
 
+        /// A column is judged above the view's last rows: what a browser shows over the page's bottom
+        /// corner while the pointer is on a link (the link's address) stays put between two views and
+        /// has detail, and made the blank page margin above it a side bar (the CEO's page in Chrome,
+        /// scrolled by hand: 230 px of margin left out of the picture on the left).
         func columns(down: Range<Int>) -> (Int, Int) {
-            (run(column: true, span: down, reach: old.width / 2, fromEnd: false),
-             run(column: true, span: down, reach: old.width / 2, fromEnd: true))
+            let above = down.clamped(to: 0..<max(1, old.height - min(60, old.height / 8)))
+            return (run(column: true, span: above, reach: old.width / 2, fromEnd: false),
+                    run(column: true, span: above, reach: old.width / 2, fromEnd: true))
         }
 
         private func index(_ line: Int, _ along: Int, column: Bool) -> Int {
@@ -448,6 +524,32 @@ struct ScrollStitcher {
         return held
     }
 
+    /// Whether what is in `rows` (rows of the view, a band along the top or bottom) moved with the page:
+    /// nearly every place with clear detail on the page beside the band shows the same in the band's
+    /// rows of the other view, where the page's move put it, and little of it stayed where it was. A
+    /// bar's own rows never do, and neither does page seen through a fade.
+    private static func follows(_ old: Raster, _ new: Raster, moved: Offset, rows: Range<Int>, outside bands: Fixed) -> Bool {
+        var samples = 0
+        var matches = 0
+        var stayed = 0
+        let step = max(1, old.width / 160)
+        for row in rows where row + 2 < old.height {
+            // The band's row in the new view against where the page had it in the old one, and the band's
+            // row in the old view against where the page took it in the new one.
+            for inNew in [true, false] {
+                let other = inNew ? row + moved.y : row - moved.y
+                guard other >= 0, other + 2 < old.height, !bands.row(other), !rows.contains(other) else { continue }
+                let (page, band) = inNew ? (old, new) : (new, old)
+                for x in stride(from: 0, to: old.width - 2, by: step) where clear(page, x, other) {
+                    samples += 1
+                    if same(page, x, other, band, x, row) { matches += 1 }
+                    if near(old.pixels[row * old.width + x], new.pixels[row * old.width + x]) { stayed += 1 }
+                }
+            }
+        }
+        return samples >= 64 && matches * 10 >= samples * 9 && stayed * 2 < samples
+    }
+
     /// `bands` without a band along the move that reaches into the rows lit around the pointer in either
     /// view. Not over a short selection, where those rows are most of the view.
     private static func clearOfPointer(_ bands: Fixed, _ old: Range<Int>?, _ new: Range<Int>?) -> Fixed {
@@ -464,15 +566,18 @@ struct ScrollStitcher {
     /// The width of a scroll bar along the trailing edge: the columns (rows, for sideways scrolling)
     /// next to the right (bottom) edge, within a scroll bar's width, where pixels do not follow the
     /// content, as a thumb that moves less than the page or an overlay thumb shown while scrolling.
-
-    private static func indicator(_ old: Raster, _ new: Raster, _ moved: Offset, vertical: Bool, outside bands: Fixed) -> Int {
+    /// `thumb` is how far in from the edge the thumb itself was seen: an overlay thumb can sit a little
+    /// inside the edge, with page on both sides of it.
+    private static func indicator(_ old: Raster, _ new: Raster, _ moved: Offset, vertical: Bool, outside bands: Fixed)
+        -> (depth: Int, thumb: Set<Int>) {
         let length = vertical ? old.width : old.height
         let reach = indicatorReach(length)
         let shift = vertical ? moved.y : moved.x
         let along = vertical ? old.height : old.width
         let span = max(0, shift)..<min(along, along + shift)
-        guard reach > 0, span.count >= 6 else { return 0 }
+        guard reach > 0, span.count >= 6 else { return (0, []) }
         var innermost: Int?
+        var differing = [Int](repeating: 0, count: reach + 1)
         // Only where both views show page: a header moving over the page is no scroll bar.
         let band: (Int) -> Bool = { vertical ? bands.row($0) : ($0 < bands.left || (bands.right > 0 && $0 >= bands.width - bands.right)) }
         // Nor where the pointer is: what lights up under it is no scroll bar either.
@@ -481,7 +586,7 @@ struct ScrollStitcher {
         let positions = span.filter {
             !band($0) && !band($0 - shift) && oldPointer?.contains($0) != true && newPointer?.contains($0 - shift) != true
         }
-        guard positions.count >= 6 else { return 0 }
+        guard positions.count >= 6 else { return (0, []) }
         func stationary(_ line: Int) -> Bool {
             (0..<along).allSatisfy {
                 let index = vertical ? $0 * old.width + line : line * old.width + $0
@@ -500,9 +605,18 @@ struct ScrollStitcher {
                     if mismatched >= 3 { break }
                 }
             }
+            differing[depth] = mismatched
             if mismatched >= 3 { innermost = depth }
         }
-        guard var depth = innermost else { return 0 }
+        guard var depth = innermost else { return (0, []) }
+        // The thumb: where pixels clearly do not follow the page, and the soft edge beside it.
+        var thumb: Set<Int> = []
+        for at in 1...reach where differing[at] >= 3 {
+            thumb.insert(at)
+            for beside in [at - 2, at - 1, at + 1, at + 2] where beside >= 1 && beside <= reach && differing[beside] >= 1 {
+                thumb.insert(beside)
+            }
+        }
         // The rest of the scroll bar's track inside the thumb, and any blank margin beside it, is one
         // flat color the length of the view in both views: nothing of the page is lost with it.
         func flat(_ raster: Raster, _ line: Int) -> Bool {
@@ -512,15 +626,45 @@ struct ScrollStitcher {
             }
         }
         while depth < reach, flat(old, length - depth - 1), flat(new, length - depth - 1) { depth += 1 }
-        return depth
+        return (depth, thumb)
     }
 
     private mutating func keepBody(_ frame: Frame, in body: CGRect) {
         let (start, end) = (Int(body.minX), Int(body.maxX))
+        // By hand, with the pointer over the view.
+        let voting = frame.raster.pointer != nil
+        let compared = min(end, frame.origin.x + frame.raster.width - Self.indicatorReach(frame.raster.width))
         frame.raster.pixels.withUnsafeBufferPointer { source in
             for y in Int(body.minY)..<Int(body.maxY) {
                 let offset = (y - frame.origin.y) * frame.raster.width - frame.origin.x
-                let underPointer = frame.raster.lit?.contains(y - frame.origin.y) ?? false
+                let underPointer = frame.raster.kept?.contains(y - frame.origin.y) ?? false
+                // Scrolled by hand, a row can also be lit ahead of the pointer (Safari after a fast scroll
+                // lit the entry 250 px below it, the whole capture long). A lit row is lit in one or two of
+                // the views that show it, so a row the picture has stays until two views agree on
+                // something else; a view that had the pointer's rows over it can agree, never propose. The
+                // scroll bar's strip is left out of the comparison: its thumb is elsewhere in every view.
+                if voting, let kept = rows[y], !kept.underPointer, kept.x <= start, kept.x + kept.pixels.count >= end, compared > start {
+                    var same = true
+                    var hash = UInt64(14_695_981_039_346_656_037)
+                    for x in start..<compared {
+                        let value = source[offset + x]
+                        if value != kept.pixels[x - kept.x] { same = false }
+                        hash = (hash ^ UInt64(value)) &* 1_099_511_628_211
+                    }
+                    if same {
+                        rows[y]!.other = nil
+                        if !underPointer { for x in compared..<end { rows[y]!.pixels[x - kept.x] = source[offset + x] } }
+                        continue
+                    }
+                    guard kept.other == hash else {
+                        if !underPointer { rows[y]!.other = hash }
+                        continue
+                    }
+                    // Two views agree: the row is as they show it, whichever rows the pointer was over.
+                    for x in start..<end { rows[y]!.pixels[x - kept.x] = source[offset + x] }
+                    rows[y]!.other = nil
+                    continue
+                }
                 // A place a view showed away from the pointer is not replaced by one under it.
                 if underPointer, let kept = rows[y], !kept.underPointer, kept.x <= start, kept.x + kept.pixels.count >= end {
                     continue
@@ -538,8 +682,19 @@ struct ScrollStitcher {
                 }
                 for x in start..<end { row.pixels[x - row.x] = source[offset + x] }
                 row.underPointer = underPointer
+                row.other = nil
                 rows[y] = row
             }
+        }
+    }
+
+    /// The rows of `frame` in `body` that no view has given the page yet. A later view of them wins.
+    private mutating func keepMissing(_ frame: Frame, in body: CGRect) {
+        let (start, end) = (Int(body.minX), Int(body.maxX))
+        guard end > start else { return }
+        for y in Int(body.minY)..<Int(body.maxY) where rows[y] == nil {
+            let offset = (y - frame.origin.y) * frame.raster.width - frame.origin.x
+            rows[y] = Row(x: start, pixels: ContiguousArray(frame.raster.pixels[(offset + start)..<(offset + end)]), underPointer: true)
         }
     }
 
@@ -607,7 +762,13 @@ struct ScrollStitcher {
         // header band stays at the top and the rows between it and that place are left out.
         var skip = 0..<0
         if let start {
-            if pageOnly {
+            if pageOnly, start.backward {
+                if start.vertical, outer.maxY > CGFloat(start.from) {
+                    outer = CGRect(x: outer.minX, y: outer.minY, width: outer.width, height: CGFloat(start.from) - outer.minY)
+                } else if !start.vertical, outer.maxX > CGFloat(start.from) {
+                    outer = CGRect(x: outer.minX, y: outer.minY, width: CGFloat(start.from) - outer.minX, height: outer.height)
+                }
+            } else if pageOnly {
                 if start.vertical, outer.minY < CGFloat(start.from) {
                     outer = CGRect(x: outer.minX, y: CGFloat(start.from), width: outer.width, height: outer.maxY - CGFloat(start.from))
                 } else if !start.vertical, outer.minX < CGFloat(start.from) {
@@ -661,13 +822,14 @@ struct ScrollStitcher {
             }
             return (counts.values.max() ?? 0) * 3 >= total * 2
         }
+        // Only where the thumb was: page beside an overlay thumb is the page as it was captured.
         let trackColumns = Set(barColumns.filter { column in
-            guard let top else { return false }
+            guard let top, thumbRight.contains(Int(bounds.maxX) - column) else { return false }
             let x = column - top.origin.x
             return x >= 0 && x < top.raster.width && flatShare(top.raster, column: x, row: nil)
         })
         let trackRows = Set(barRows.filter { row in
-            guard let left else { return false }
+            guard let left, thumbBottom.contains(Int(bounds.maxY) - row) else { return false }
             let y = row - left.origin.y
             return y >= 0 && y < left.raster.height && flatShare(left.raster, column: nil, row: y)
         })
@@ -789,7 +951,7 @@ struct ScrollStitcher {
             }
             // Only a move that explains nearly every difference: a highlight or a caret changing in place
             // leaves a little difference, which a move by one row of a repeating list must not beat.
-            guard counted[0].1 * 3 + 0.05 < inPlace else { return stationary }
+            guard counted[0].1 * 2 + 0.05 < inPlace else { return stationary }
             return counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 ? counted[0].0 : nil
         }
         if candidates.dropFirst().allSatisfy({ $0.quality < 0.97 || $0.matches < 26 }) {
@@ -830,7 +992,7 @@ struct ScrollStitcher {
             let held = heldEdges(old, new, known: known)
             let counted = doubtful.prefix(8).map { ($0, mismatches(old, new, $0.offset, bands: held)) }.sorted { $0.1 < $1.1 }
             // Only a move that every pixel prefers clearly, to the others and to no move at all.
-            guard counted[0].1 * 3 + 0.05 < mismatches(old, new, .zero, bands: held) else { return nil }
+            guard counted[0].1 * 2 + 0.05 < mismatches(old, new, .zero, bands: held) else { return nil }
             return counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 ? counted[0].0 : nil
         }
         if best.offset == .zero { return best }
@@ -878,23 +1040,70 @@ struct ScrollStitcher {
         return min(around, share(old, new, offset, bands: bands, leavingOutPointer: false))
     }
 
+    /// Counted in strips of a few rows, each of which either agrees or does not: the share is of the
+    /// strips with detail in them. What changes in one place while the page moves (a row lit under the
+    /// pointer, or the one it was on a scroll or two earlier, which Chrome leaves lit until the pointer
+    /// moves; the address of a link shown over the page's corner) spoils the strips it lies in and no
+    /// more, while a move one or more entries off, on a list whose entries differ only in a number, has a
+    /// wrong digit in nearly every strip of text. So the two longest unbroken stretches of wrong strips
+    /// (of each, at most two fifths of all the strips) hardly count: a fifth of what the others do. Counted by pixels, the lit rows outweighed the digits (the CEO's page in Chrome,
+    /// scrolled by hand: the real 120 px had 21 pixels in a thousand wrong, a move four entries too far
+    /// 13; counted this way the real move has 100 in a thousand and every other move over 700).
     private static func share(_ old: Raster, _ new: Raster, _ offset: Offset, bands: Fixed, leavingOutPointer: Bool) -> Double {
         let rows = max(0, offset.y)..<min(old.height, old.height + offset.y)
-        let columns = max(0, offset.x)..<min(old.width, old.width + offset.x)
-        var count = 0
+        var columns = max(0, offset.x)..<min(old.width, old.width + offset.x)
+        // A scroll bar's thumb along the right edge moves less than the page: not compared.
+        if offset.x == 0 { columns = columns.lowerBound..<max(columns.lowerBound, columns.upperBound - indicatorReach(old.width)) }
+        // The row lit under the pointer can be the one it was on before this scroll (Chrome leaves it
+        // lit until the pointer moves): the rows around the pointer reach that far back, too.
+        let lag = (above: max(0, offset.y), below: max(0, -offset.y))
+        func lit(_ raster: Raster, _ y: Int) -> Bool {
+            guard let pointer = raster.pointer else { return false }
+            return y >= pointer.lowerBound - lag.above && y < pointer.upperBound + lag.below
+        }
+        let strip = max(4, old.height / 106)
         var compared = 0
+        var strips = 0
+        var wrong = 0
+        /// The lengths of the unbroken stretches of wrong strips; a strip without detail breaks none.
+        var stretches: [Int] = []
+        var stretch = 0
+        var (inStrip, detailed, differing) = (0, 0, 0)
+        func close() {
+            if detailed >= 6 {
+                strips += 1
+                if differing >= 3 {
+                    wrong += 1
+                    stretch += 1
+                } else if stretch > 0 {
+                    stretches.append(stretch)
+                    stretch = 0
+                }
+            }
+            (inStrip, detailed, differing) = (0, 0, 0)
+        }
+        var before = rows.lowerBound - 1
         for y in rows where !bands.row(y) && !bands.row(y - offset.y)
-            && (!leavingOutPointer || (old.pointer?.contains(y) != true && new.pointer?.contains(y - offset.y) != true)) {
+            && (!leavingOutPointer || (!lit(old, y) && !lit(new, y - offset.y))) {
+            // A strip never spans rows that were left out.
+            if y != before + 1 || inStrip == strip { close() }
+            before = y
             // Every other column: a letter's stroke is wider than one pixel.
             for x in stride(from: columns.lowerBound, to: columns.upperBound, by: 2) {
-                let a = old.pixels[y * old.width + x]
-                let b = new.pixels[(y - offset.y) * new.width + x - offset.x]
-                if !near(a, b), clear(old, x, y) || clear(new, x - offset.x, y - offset.y) { count += 1 }
+                guard clear(old, x, y) || clear(new, x - offset.x, y - offset.y) else { continue }
+                detailed += 1
+                if !near(old.pixels[y * old.width + x], new.pixels[(y - offset.y) * new.width + x - offset.x]) { differing += 1 }
             }
+            inStrip += 1
             compared += 1
         }
+        close()
+        if stretch > 0 { stretches.append(stretch) }
         // Too few rows left to compare (the pointer's rows in both views cover the rest) say nothing.
-        return compared * 4 < old.height || columns.isEmpty ? .infinity : Double(count) * 2_000 / Double(compared * columns.count)
+        if compared * 6 < old.height || columns.isEmpty { return .infinity }
+        guard strips > 0 else { return 0 }
+        let inPlace = stretches.sorted(by: >).prefix(2).reduce(0) { $0 + min($1, strips * 2 / 5) }
+        return (Double(wrong - inPlace) + Double(inPlace) * 0.2) * 1_000 / Double(strips)
     }
 
     /// The bands along the top and the bottom found while the page moved (`known`), widened to the runs
@@ -1160,6 +1369,9 @@ private struct Raster {
     /// placing the view (`pointer`), and given to the picture only where no other view shows them (`lit`).
     var pointer: Range<Int>?
     var lit: Range<Int>?
+    /// The rows given to the picture only where no other view shows them: `lit`, and by hand everything
+    /// the page has already taken past the pointer.
+    var kept: Range<Int>?
 
     init?(_ image: CGImage) {
         original = image
