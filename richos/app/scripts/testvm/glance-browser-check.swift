@@ -50,6 +50,9 @@ let expected = list.split(separator: "\n").map { $0.trimmingCharacters(in: .whit
 let tail = args.dropFirst(3).contains("tail")
 let whole = !args.dropFirst(3).contains("partial") && !tail
 if parts.count > 1 { print("parts " + parts.map { "\($0.width) × \($0.height)" }.joined(separator: " + ")) }
+func plain(_ text: String) -> String {
+    String(text.map { "lI|".contains($0) ? "1" : $0 == "O" ? "0" : $0 })
+}
 let (width, height) = (image.width, image.height)
 let band = min(height, max(700, width))
 let overlap = min(band / 3, 240)
@@ -66,7 +69,14 @@ while true {
         guard let text = observation.topCandidates(1).first?.string.trimmingCharacters(in: .whitespaces) else { continue }
         // Vision's box is normalized with its origin at the bottom left of the band.
         let y = top + Int((1 - observation.boundingBox.midY) * Double(rows))
-        for (index, entry) in expected.enumerated() where text == entry || text.hasPrefix(entry + " ") {
+        // Text recognition reads a 1 after a dot as l or I now and then ("round-100.l"), or adds a stray
+        // l after it ("round-100.1l"): such look-alikes count as the number they stand for, and a stray
+        // one at the end of a line is dropped.
+        var trimmed = Substring(text)
+        while let last = trimmed.last, "lI|".contains(last), trimmed.dropLast().last?.isNumber == true, trimmed.count > 1,
+              trimmed.dropLast().hasSuffix(".1") || trimmed.dropLast().last == "1" { trimmed = trimmed.dropLast() }
+        let read = plain(String(trimmed))
+        for (index, entry) in expected.enumerated() where read == plain(entry) || read.hasPrefix(plain(entry) + " ") {
             // The same line read again from the next band lies within a few pixels.
             if !(found[index] ?? []).contains(where: { abs($0 - y) <= 14 }) { found[index, default: []].append(y) }
         }
