@@ -180,6 +180,43 @@
     return box;
   }
 
+  // ---- the setup sheet in a short window -------------------------------------------------------
+  /// Sets the setup panel's `--fit` (suite-tools.css): 1 is round 117.2's sheet as drawn, 0 its
+  /// tightest spacing and smallest icons. Everything `--fit` moves is linear in it and changes no
+  /// line breaks, so the panel's height is linear too: measured once at 1 and once at 0, the value
+  /// that fills the room exactly is worked out, not searched for. The room is the overlay less its
+  /// bottom padding and the smallest top gap, the same sum as the panel's `max-height`. Sheets that
+  /// fit at 1 stay at 1; one that does not fit even at 0 (very large text) scrolls, as before.
+  /// Watches the window and the panel, so a resize, a font arriving or new words refit it; the
+  /// work runs on the next frame, never inside the observer's own delivery.
+  function fit(panel) {
+    if (!panel || panel.__fit) return;
+    const sheet = panel.parentElement;
+    let frame = 0;
+    const run = () => {
+      frame = 0;
+      if (sheet.hidden || !sheet.clientHeight) return;
+      const s = panel.style;
+      s.setProperty("--fit", "1");
+      const full = panel.scrollHeight;
+      s.setProperty("--fit", "0");
+      const tight = panel.scrollHeight;
+      // `scrollHeight` leaves out the panel's border and is rounded, hence the border and 1px.
+      const room = sheet.clientHeight - parseFloat(getComputedStyle(sheet).paddingBottom) -
+        (parseFloat(getComputedStyle(sheet, "::before").minHeight) || 0) -
+        (panel.offsetHeight - panel.clientHeight) - 1;
+      let k = 1;
+      if (full > room && full > tight) k = Math.max(0, Math.min(1, (room - tight) / (full - tight)));
+      s.setProperty("--fit", String(Math.floor(k * 1000) / 1000));
+    };
+    const soon = () => { if (!frame) frame = requestAnimationFrame(run); };
+    const watch = new ResizeObserver(soon);
+    watch.observe(sheet);
+    watch.observe(panel);
+    panel.__fit = soon;
+    soon();
+  }
+
   // ---- ROUND 117.1: the showing pointer --------------------------------------------------------
   /// 800 ms after the setup sheet opens, a big pointer (not the user's; it never follows the mouse)
   /// appears on RichScribe, rests 1.5 s on each tool and glides to the next: along the top row to
@@ -209,7 +246,7 @@
     let visits = 0;
     const timers = [];
     let frame = 0, ended = false, pointer = null, ghost = null, at = null;
-    let anchor = null;
+    let anchor = null, tip = 1;
     const later = (fn, ms) => timers.push(setTimeout(fn, ms));
     const ico = (id) => box.querySelector('.suite-ico[data-tool="' + id + '"]');
     /// Where the tip rests on a tool: on the picture, right of its middle and high enough that the
@@ -218,7 +255,7 @@
       const r = ico(id).querySelector("img").getBoundingClientRect();
       return { x: r.left + r.width * 0.66, y: r.top + r.height * 0.36 };
     }
-    function place(p) { pointer.style.transform = "translate3d(" + (p.x - 4) + "px," + (p.y - 4) + "px,0)"; }
+    function place(p) { pointer.style.transform = "translate3d(" + (p.x - 4 * tip) + "px," + (p.y - 4 * tip) + "px,0)"; }
 
     function end(outcome = "sheet_closed", movedPx = null) {
       if (ended) return;
@@ -339,6 +376,14 @@
       pointer = el("div", "suite-pointer");
       pointer.setAttribute("aria-hidden", "true");
       pointer.innerHTML = POINTER_SVG;
+      // Where the sheet has compacted its icons (`fit`), the pointer keeps its size to them, so it
+      // still leaves the name under a tool readable.
+      tip = Math.min(1, ico(TOUR_PATH[0]).querySelector("img").offsetWidth / 56);
+      if (tip < 1) {
+        const svg = pointer.firstElementChild;
+        svg.setAttribute("width", String(38 * tip));
+        svg.setAttribute("height", String(55 * tip));
+      }
       document.body.appendChild(pointer);
       at = spot(TOUR_PATH[0]);
       place(at);
@@ -616,5 +661,5 @@
     box.replaceChildren(HINT_BEFORE, kcap(key), HINT_AFTER, " ", talk);
   }
 
-  window.RichSuiteTools = { TOOLS, ORDER, strip, tour, arrive, note, paintHint, whereOff, talkHere, setVoiceReady };
+  window.RichSuiteTools = { TOOLS, ORDER, strip, fit, tour, arrive, note, paintHint, whereOff, talkHere, setVoiceReady };
 })();

@@ -1983,44 +1983,56 @@ async function main() {
     return "eight tools in order; the distance from the first move after RichBrief ends the tour; each line on point and Tab";
   });
 
-  await run.check("26a1 the setup offer fits the default Mac webview", async () => {
+  await run.check("26a1 the setup offer fits the default window on every supported Mac screen", async () => {
+    // The webview of the default window (window_geometry.rs: the work area less 24px a side and
+    // the 28px title bar), as measured in the test VM at each screen size: 1680 x 1050 gives
+    // 1400 x 836, 1470 x 956 gives 1400 x 747, 1440 x 900 gives 1392 x 693, and
+    // 1280 x 800, the CEO's smallest laptop, is taken as 1232 x 589: the same 131-138px off the screen's height for the menu bar and Dock as the other three, plus 76px.
+    const WEBVIEWS = [[1400, 836], [1400, 747], [1392, 693], [1232, 589]];
     for (const setup of ["missing-both", "missing-engine"]) {
       const page = await openApp(browser, { ...R19, setup });
       try {
         await page.waitForSelector("#setup-sheet:not([hidden])");
-        await page.setViewportSize({ width: 1400, height: 836 });
-        await settledFrames(page);
         const readSheet = () => page.evaluate(() => {
           const panel = document.getElementById("setup-panel");
           const bounds = panel.getBoundingClientRect();
           const buttonsFit = ["setup-go", "setup-later"].every((id) => {
             const button = document.getElementById(id).getBoundingClientRect();
-            return button.height > 0 && button.bottom <= bounds.bottom - 20;
+            return button.height > 0 && button.bottom <= bounds.bottom - 12 && bounds.bottom <= window.innerHeight;
           });
           return {
             items: document.querySelectorAll("#setup-items > li").length,
             inset: bounds.top,
             overflow: panel.scrollHeight - panel.clientHeight,
+            fit: Number(getComputedStyle(panel).getPropertyValue("--fit") || 1),
+            icon: document.querySelector("#setup-suite .suite-ico img").offsetWidth,
+            itemFont: getComputedStyle(document.querySelector("#setup-items > li")).fontSize,
             buttonsFit,
           };
         });
-        const compact = await readSheet();
-        assertEqual(compact.items, setup === "missing-both" ? 3 : 2, "setup dependencies");
-        assert(compact.overflow <= 1 && compact.buttonsFit, setup + ": full sheet and actions fit");
-        if (setup === "missing-engine") {
-          assert(Math.abs(compact.inset - 836 * 0.12) <= 1, "the shorter offer keeps its usual inset");
+        const sizes = [];
+        for (const [width, height] of WEBVIEWS) {
+          await page.setViewportSize({ width, height });
+          await settledFrames(page);
+          const sheet = await readSheet();
+          assertEqual(sheet.items, setup === "missing-both" ? 3 : 2, "setup dependencies");
+          assert(sheet.overflow <= 0 && sheet.buttonsFit, setup + " at " + width + " x " + height + ": the whole sheet and both buttons in view, nothing to scroll (" + JSON.stringify(sheet) + ")");
+          assertEqual(sheet.itemFont, "17px", "compacting never makes the words smaller");
+          sizes.push(sheet);
         }
+        assertEqual(sizes[0].fit, 1, setup + ": the 1680 x 1050 screen shows round 117.2's sheet as drawn");
+        assert(sizes[3].fit < sizes[2].fit && sizes[2].icon < 56, setup + ": a shorter window compacts the sheet further");
         await page.setViewportSize({ width: 1440, height: 900 });
         await settledFrames(page);
         const tall = await readSheet();
-        assert(Math.abs(tall.inset - 108) <= 1, "the design viewport keeps its usual inset");
-        assert(tall.overflow <= 1 && tall.buttonsFit, setup + ": full sheet fits the design viewport");
+        assert(Math.abs(tall.inset - 108) <= 1 && tall.fit === 1 && tall.icon === 56, "the design viewport keeps round 117.2's sheet and inset");
+        assert(tall.overflow <= 0 && tall.buttonsFit, setup + ": full sheet fits the design viewport");
       } finally {
         await page.close();
       }
     }
-    bump(9);
-    return "two and three setup items fit at 1400 × 836 and retain the design inset at 1440 × 900";
+    bump(32);
+    return "two and three setup items fit, buttons in view and nothing to scroll, at the default window of 1680 x 1050, 1470 x 956, 1440 x 900 and 1280 x 800; 1440 x 900 in the browser keeps round 117.2's sheet";
   });
 
   await run.check("26b round 117.2: the tools arrive while things install, and RichScribe arrives in the rail", async () => {
