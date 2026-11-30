@@ -130,9 +130,11 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(restored.update, .unchanged)
         let (result, reason) = await assembly.finish(stoppingFor: .sizeLimit, requireComplete: true)
         XCTAssertEqual(reason, .sizeLimit)
+        // The picture ends where the view left on screen begins, so a capture started from there
+        // continues it with no gap and no overlap.
         let actual = try XCTUnwrap(result)
-        XCTAssertEqual(actual.height, limit)
-        XCTAssertTrue(pixels(actual) == pixels(crop(document, x: 0, y: 0, w: width, h: limit)))
+        XCTAssertEqual(actual.height, limit - 2_000)
+        XCTAssertTrue(pixels(actual) == pixels(crop(document, x: 0, y: 0, w: width, h: limit - 2_000)))
     }
 
     @MainActor

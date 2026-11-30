@@ -114,8 +114,23 @@ final class CaptureCanvas: NSView {
         actionMenu.setAccessibilityLabel("Default capture action")
         actionMenu.target = self
         actionMenu.action = #selector(pickAction)
-        scrollMenu.addItems(withTitles: ["Scrolling Capture…", "Scroll Manually", "Auto Scroll Down",
-                                         "Auto Scroll Right", "Auto Scroll Down and Right"])
+        // Round 120's four ways, each with what it does: Auto Scroll Down first, Return starts it.
+        scrollMenu.addItem(withTitle: "Scrolling Capture…")
+        for mode in ScrollingCapture.Mode.allCases {
+            let item = NSMenuItem(title: mode.title, action: nil, keyEquivalent: "")
+            let words = NSMutableAttributedString(string: mode.title, attributes: [.font: NSFont.systemFont(ofSize: 16, weight: .semibold)])
+            words.append(NSAttributedString(string: "\n" + mode.detail, attributes: [.font: NSFont.systemFont(ofSize: 15),
+                                                                                    .foregroundColor: NSColor.secondaryLabelColor]))
+            item.attributedTitle = words
+            let symbol = switch mode { case .down: "arrow.down"; case .right: "arrow.right"; case .both: "arrow.down.right"; case .manual: "computermouse" }
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 18, weight: .semibold))
+            item.setAccessibilityLabel(mode.title)
+            item.target = self
+            item.action = #selector(pickWay(_:))
+            if mode == .manual { scrollMenu.menu?.addItem(.separator()) }
+            scrollMenu.menu?.addItem(item)
+        }
         scrollMenu.setAccessibilityLabel("Scrolling Capture…")
         scrollMenu.target = self
         scrollMenu.action = #selector(pickScroll)
@@ -316,7 +331,7 @@ final class CaptureCanvas: NSView {
                 case "p": if ready { pin?() } else { changePointer?(!doesIncludePointer) }
                 case "c": copy?()
                 case "e": edit?()
-                default: if scroll != nil, ready { scrollMenu.performClick(nil) }
+                default: if scroll != nil, ready { showScrollWays() }
                 }
             }
         } else { return false }
@@ -392,7 +407,26 @@ final class CaptureCanvas: NSView {
         if actionMenu.indexOfSelectedItem > 0 { changeAction?(actionMenu.indexOfSelectedItem == 1 ? .copy : .editor) }
     }
     @objc private func pickScroll() {
-        if scrollMenu.indexOfSelectedItem > 0 { scroll?(scrollMenu.indexOfSelectedItem - 1) }
+        guard let item = scrollMenu.selectedItem,
+              let index = ScrollingCapture.Mode.allCases.firstIndex(where: { $0.title == item.title }) else { return }
+        scroll?(index)
+    }
+
+    /// The four ways open under the button with Auto Scroll Down highlighted, so S, Return captures a
+    /// whole page.
+    private func showScrollWays() {
+        guard let menu = scrollMenu.menu, let first = menu.items.first(where: { $0.title == ScrollingCapture.Mode.down.title }) else {
+            scrollMenu.performClick(nil)
+            return
+        }
+        menu.items.first?.isHidden = true
+        menu.popUp(positioning: first, at: NSPoint(x: 0, y: scrollMenu.bounds.height + 4), in: scrollMenu)
+        menu.items.first?.isHidden = false
+    }
+
+    @objc private func pickWay(_ item: NSMenuItem) {
+        guard let index = ScrollingCapture.Mode.allCases.firstIndex(where: { $0.title == item.title }) else { return }
+        scroll?(index)
     }
 
     func resetSelection() -> Bool {

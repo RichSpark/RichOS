@@ -537,52 +537,18 @@ final class CaptureController: NSObject, NSWindowDelegate {
         let anchor = CGPoint(x: displayBounds.minX + crop.midX * displayBounds.width / CGFloat(canvas.image.width),
                              y: displayBounds.minY + crop.midY * displayBounds.height / CGFloat(canvas.image.height))
         let expected = mode == .window ? windowTarget : nil
-        if mode == .window, let expected, !expected.frame.contains(anchor) {
-            canvas.showError("Choose a scrolling area on the selected window.")
-            return
-        }
-        let sourcePID = expected?.pid ?? CaptureFrame.targets().first { $0.frame.contains(anchor) }?.pid
-        guard let sourcePID, let owner = NSRunningApplication(processIdentifier: sourcePID),
-              owner.activationPolicy == .regular else {
-            canvas.showError("Select an area inside the app you want to scroll.")
-            return
-        }
+        // The app under the middle of the area is scrolled; over the desktop or another app's edge the
+        // capture still starts, and with nothing scrolling it ends in the area as it is on screen.
+        let underneath = expected?.pid ?? CaptureFrame.targets().first { $0.frame.contains(anchor) }?.pid
+        let found = underneath.flatMap { NSRunningApplication(processIdentifier: $0) }
+        guard let owner = found?.activationPolicy == .regular ? found : previousApp ?? NSWorkspace.shared.frontmostApplication else { return }
         let geometry = GlanceCaptureGeometry(frame: CGSize(width: canvas.image.width, height: canvas.image.height),
                                              view: display.frame.size)
         let box = geometry.viewRect(crop)
         let region = CGRect(x: display.frame.minX + box.minX, y: display.frame.maxY - box.maxY,
                             width: box.width, height: box.height)
 
-        askingScrollAccess = true
-        defer { askingScrollAccess = false }
-        var mode = requested
-        var access = ScrollAccessPrompt()
-        prompt: while mode != .manual, !CGPreflightPostEventAccess() {
-            let alert = NSAlert()
-            alert.messageText = "Allow automatic scrolling"
-            alert.informativeText = access.message
-            alert.addButton(withTitle: access.allowTitle)
-            alert.addButton(withTitle: "Scroll Manually")
-            alert.addButton(withTitle: "Cancel")
-            let answer: ScrollAccessPrompt.Answer
-            switch alert.runModal() {
-            case .alertFirstButtonReturn: answer = .allow
-            case .alertSecondButtonReturn: answer = .scrollManually
-            default: answer = .cancel
-            }
-            guard !isFinished else { return }
-            switch access.next(after: answer, mode: mode, isTrusted: { CGPreflightPostEventAccess() },
-                               request: { CGRequestPostEventAccess() }) {
-            case .scroll(let chosen):
-                mode = chosen
-                break prompt
-            case .ask: continue
-            case .cancel:
-                focusCapture()
-                return
-            }
-        }
-
+        let mode = requested
         let session = ScrollingCapture(mode: mode, source: owner, anchor: anchor, displayID: display.id,
                                        displaySize: display.size, crop: crop, region: region,
                                        visible: screen.visibleFrame, id: id)
@@ -590,6 +556,9 @@ final class CaptureController: NSObject, NSWindowDelegate {
         session.edit = { [weak self] in self?.deliverScroll(.editor) }
         session.save = { [weak self] in self?.deliverScroll(.save) }
         session.cancel = { [weak self] in self?.cancel() }
+        session.canceled = { [weak self] in
+            self?.stop(.cancelled, copied: "Scrolling capture canceled. Nothing was copied or saved.")
+        }
         session.retry = { [weak self] in self?.retryScrolling() }
         session.opensEditor = action == .editor
         scrolling = session
@@ -605,12 +574,6 @@ final class CaptureController: NSObject, NSWindowDelegate {
                 guard !Task.isCancelled else { return }
             }
             guard scrolling === session else { return }
-            let front = CaptureFrame.targets().first { $0.frame.contains(anchor) }
-            guard front?.pid == sourcePID, expected == nil || front?.id == expected?.id else {
-                retryScrolling()
-                canvas.showError("Bring the window to the front to capture its scrolling area.")
-                return
-            }
             session.start()
         }
     }
@@ -625,7 +588,8 @@ final class CaptureController: NSObject, NSWindowDelegate {
 
     private func deliverScroll(_ route: Route) {
         guard let scrolling, let image = scrolling.result, let display, savePanel == nil else { return }
-        let document = scrollingDocument ?? ScreenshotDocument(original: image, scale: display.scale, kind: .scrolling)
+        let document = scrollingDocument.flatMap { $0.original === image ? $0 : nil }
+            ?? ScreenshotDocument(original: image, scale: display.scale, kind: .scrolling)
         scrollingDocument = document
         publish(document, route: route, started: ProcessInfo.processInfo.systemUptime)
     }

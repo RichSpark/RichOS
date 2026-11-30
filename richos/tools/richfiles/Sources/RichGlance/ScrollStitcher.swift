@@ -72,6 +72,9 @@ struct ScrollStitcher {
     /// The scroll bar strips along the right side (vertical scrolling) and the bottom (sideways).
     private var indicatorRight = 0
     private var indicatorBottom = 0
+    /// Where the view on screen begins when the picture reached its limit: the picture ends there, so
+    /// another capture started from the page as it now is continues it with no gap and no overlap.
+    private(set) var limitCut: Int?
     /// The last view that could not be placed, until a later view is placed again.
     private(set) var issue: Update?
     private(set) var bounds = CGRect.null
@@ -113,7 +116,11 @@ struct ScrollStitcher {
             return .unchanged
         }
         let frame = Frame(raster: next, origin: Offset(x: last.origin.x + offset.x, y: last.origin.y + offset.y))
-        guard Self.fits(bounds.union(frame.viewport)) else { return .limit }
+        guard Self.fits(bounds.union(frame.viewport)) else {
+            // The page now on screen starts below its header band, where the next capture's page begins.
+            if offset.x == 0, offset.y > 0 { limitCut = frame.origin.y + (fixed?.top ?? 0) }
+            return .limit
+        }
         // Bands that stay put while the content moves are not page. Once seen, a band stays out of the
         // page: a sticky header that appears later is drawn from the first view only.
         // Along the move, a band is what the registration left out (a see-through header) or what is
@@ -351,11 +358,12 @@ struct ScrollStitcher {
         // A scroll bar along the trailing edge of a capture that scrolled one way.
         let barRight = vertical ? indicatorRight : 0
         let barBottom = horizontal ? indicatorBottom : 0
-        let outer = pageOnly
+        var outer = pageOnly
             ? CGRect(x: Int(bounds.minX) + fixed.left, y: Int(bounds.minY) + fixed.top,
                      width: Int(bounds.width) - fixed.left - max(fixed.right, barRight),
                      height: Int(bounds.height) - fixed.top - max(fixed.bottom, barBottom))
             : bounds
+        if let limitCut, CGFloat(limitCut) < outer.maxY { outer.size.height = CGFloat(limitCut) - outer.minY }
         guard outer.width >= 1, outer.height >= 1 else { return nil }
         let (minX, minY, width, height) = (Int(outer.minX), Int(outer.minY), Int(outer.width), Int(outer.height))
 

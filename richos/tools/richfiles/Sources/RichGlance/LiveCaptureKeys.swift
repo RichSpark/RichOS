@@ -9,9 +9,11 @@ final class LiveCaptureKeys {
     private var registrations: [EventHotKeyRef] = []
     private let actions: [UInt32: () -> Void]
 
-    init(escape: @escaping () -> Void, stop: (() -> Void)? = nil) {
+    /// `more` adds plain keys by virtual key code, as R for Start Over while scrolling by hand.
+    init(escape: @escaping () -> Void, stop: (() -> Void)? = nil, more: [Int: () -> Void] = [:]) {
         var actions = [UInt32(kVK_Escape): escape]
         if let stop { actions[UInt32(kVK_Return)] = stop }
+        for (code, action) in more { actions[UInt32(code)] = action }
         self.actions = actions
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let target = GetApplicationEventTarget()
