@@ -8,7 +8,7 @@
 //   CaptureProbe press TITLE            press a control of the frontmost app by its accessible name
 //   CaptureProbe selection              RichGlance's region selection value ("Crop 576 × 362 px")
 //   CaptureProbe glance-has|glance-press TITLE    find | press a RichGlance control by its name
-//   CaptureProbe glance-value TITLE     a RichGlance control's accessibility value (1 for a chosen target)
+//   CaptureProbe glance-value TITLE     a control's accessibility value in RichGlance's focused window
 //   CaptureProbe clipboard-size | clipboard-write PATH    the PNG on the pasteboard
 import AppKit
 import ApplicationServices
@@ -144,8 +144,10 @@ case "glance-press", "glance-has":
     if args[0] == "glance-has" { print(element == nil ? "no" : "yes") }
     else { require(element.map { AXUIElementPerformAction($0, kAXPressAction as CFString) } == .success, "control unavailable: \(args[1])") }
 case "glance-value":
+    // Inside the focused window (the overlay), so the menu bar's Window menu is not read for Window.
     guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "app.richos.richglance").first,
-          let element = find(AXUIElementCreateApplication(app.processIdentifier), args[1]) else { exit(2) }
+          let window = cast(attr(AXUIElementCreateApplication(app.processIdentifier), "AXFocusedWindow")),
+          let element = find(window, args[1]) else { exit(2) }
     let value = attr(element, "AXValue")
     print((value as? NSNumber)?.stringValue ?? (value as? String) ?? "")
 case "clipboard-size":
