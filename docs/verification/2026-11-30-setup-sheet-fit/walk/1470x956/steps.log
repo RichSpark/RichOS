@@ -1,0 +1,527 @@
+[
+  {
+    "i": 0,
+    "step": {
+      "op": "guest",
+      "command": "mkdir -p /Users/admin/n /Users/admin/qa && echo made",
+      "allow_fail": true
+    },
+    "at": "16:29:45Z",
+    "exit": 0,
+    "output": "made"
+  },
+  {
+    "i": 1,
+    "step": {
+      "op": "push",
+      "src": "<scratch>/RichOS-branch.zip",
+      "dest": "/Users/admin/n/RichOS.zip"
+    },
+    "at": "16:29:46Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 2,
+    "step": {
+      "op": "push",
+      "src": "<scratch>/walk/hid-move.py",
+      "dest": "/Users/admin/qa/hid-move.py"
+    },
+    "at": "16:29:47Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 3,
+    "step": {
+      "op": "guest",
+      "command": "cd /Users/admin/n && ditto -x -k RichOS.zip . && xattr -dr com.apple.quarantine RichOS.app; /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' -c 'Print CFBundleVersion' RichOS.app/Contents/Info.plist",
+      "allow_fail": true
+    },
+    "at": "16:29:47Z",
+    "exit": 0,
+    "output": "1.3.11\n1.3.11"
+  },
+  {
+    "i": 4,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to false' -e 'tell application \"System Events\" to tell appearance preferences to get dark mode'; sleep 3",
+      "allow_fail": true
+    },
+    "at": "16:29:48Z",
+    "exit": 0,
+    "output": "false"
+  },
+  {
+    "i": 5,
+    "step": {
+      "op": "guest",
+      "command": "mkdir -p /Users/admin/h3 && open -n -a /Users/admin/n/RichOS.app --env HOME=/Users/admin/h3 --env RICHOS_ACTIVATION=regular; sleep 2; pgrep -fl 'MacOS/richos-tauri' | cut -c1-140",
+      "allow_fail": true
+    },
+    "at": "16:29:53Z",
+    "exit": 0,
+    "output": "1082 /Users/admin/n/RichOS.app/Contents/MacOS/richos-tauri"
+  },
+  {
+    "i": 6,
+    "step": {
+      "op": "until",
+      "args": [
+        "find",
+        "--app",
+        "richos-tauri",
+        "--id",
+        "setup-go",
+        "--first"
+      ],
+      "contains": "matches=1",
+      "seconds": 120,
+      "allow_fail": true
+    },
+    "at": "16:29:56Z",
+    "exit": 0,
+    "output": "# app=richos-tauri pid=1082 windows=1 nodes=33 mode=find matches=1\n            AXButton title='Set it up' desc='' value='' enabled=yes pos=450 772 size=88 35\n{\"ax_phase\": \"guest\"}\n{\"ax_guest_seconds\": 2.5924}\n{\"ax_timing\": true, \"total_seconds\": 4.098, \"preflight_seconds\": 1.0924, \"transport_seconds\": 2.9577, \"render_seconds\": 0.0482, \"guest_seconds\": 2.5924, \"transport_overhead_seconds\": 0.3653}"
+  },
+  {
+    "i": 7,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell process \"richos-tauri\" to get {position, size} of window 1'",
+      "allow_fail": true
+    },
+    "at": "16:30:13Z",
+    "exit": 0,
+    "output": "35, 77, 1400, 775"
+  },
+  {
+    "i": 8,
+    "step": {
+      "op": "wait",
+      "seconds": 24
+    },
+    "at": "16:30:15Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 9,
+    "step": {
+      "op": "shot",
+      "name": "three-1470x956-light"
+    },
+    "at": "16:30:39Z",
+    "exit": 0,
+    "output": "[testvm] 16:30:40Z captured 1470x956, 96.0% non-black -> <scratch>/walk/out-1470x956/three-1470x956-light.png"
+  },
+  {
+    "i": 10,
+    "step": {
+      "op": "tree",
+      "name": "three-1470x956-light",
+      "app": "richos-tauri",
+      "allow_fail": true
+    },
+    "at": "16:30:40Z",
+    "exit": 0,
+    "output": "57 lines"
+  },
+  {
+    "i": 11,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to true' -e 'tell application \"System Events\" to tell appearance preferences to get dark mode'; sleep 3",
+      "allow_fail": true
+    },
+    "at": "16:30:42Z",
+    "exit": 0,
+    "output": "true"
+  },
+  {
+    "i": 12,
+    "step": {
+      "op": "shot",
+      "name": "three-1470x956-dark"
+    },
+    "at": "16:30:45Z",
+    "exit": 0,
+    "output": "[testvm] 16:30:47Z captured 1470x956, 52.8% non-black -> <scratch>/walk/out-1470x956/three-1470x956-dark.png"
+  },
+  {
+    "i": 13,
+    "step": {
+      "op": "tree",
+      "name": "three-1470x956-dark",
+      "app": "richos-tauri",
+      "allow_fail": true
+    },
+    "at": "16:30:47Z",
+    "exit": 0,
+    "output": "57 lines"
+  },
+  {
+    "i": 14,
+    "step": {
+      "op": "pointer",
+      "points": [
+        "761,250"
+      ],
+      "app": "richos-tauri",
+      "scroll": -5,
+      "allow_fail": true
+    },
+    "at": "16:30:48Z",
+    "exit": 0,
+    "output": "{\"ax_phase\": \"guest\"}\n{\"scrolled\":true,\"lines\":-5,\"ctrl\":false,\"point\":[761,250],\"pid\":1082}\n{\"ax_guest_seconds\": 1.247}\n{\"ax_timing\": true, \"total_seconds\": 2.1312, \"preflight_seconds\": 2.1316}"
+  },
+  {
+    "i": 15,
+    "step": {
+      "op": "wait",
+      "seconds": 1
+    },
+    "at": "16:30:50Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 16,
+    "step": {
+      "op": "shot",
+      "name": "three-1470x956-dark-wheel-down"
+    },
+    "at": "16:30:51Z",
+    "exit": 0,
+    "output": "[testvm] 16:30:53Z captured 1470x956, 52.8% non-black -> <scratch>/walk/out-1470x956/three-1470x956-dark-wheel-down.png"
+  },
+  {
+    "i": 17,
+    "step": {
+      "op": "tree",
+      "name": "three-1470x956-dark-wheel-down",
+      "app": "richos-tauri",
+      "allow_fail": true
+    },
+    "at": "16:30:53Z",
+    "exit": 0,
+    "output": "57 lines"
+  },
+  {
+    "i": 18,
+    "step": {
+      "op": "pointer",
+      "points": [
+        "761,250"
+      ],
+      "app": "richos-tauri",
+      "scroll": 5,
+      "allow_fail": true
+    },
+    "at": "16:30:54Z",
+    "exit": 0,
+    "output": "{\"ax_phase\": \"guest\"}\n{\"scrolled\":true,\"lines\":5,\"ctrl\":false,\"point\":[761,250],\"pid\":1082}\n{\"ax_guest_seconds\": 1.1375}\n{\"ax_timing\": true, \"total_seconds\": 1.9135, \"preflight_seconds\": 1.9142}"
+  },
+  {
+    "i": 19,
+    "step": {
+      "op": "wait",
+      "seconds": 1
+    },
+    "at": "16:30:56Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 20,
+    "step": {
+      "op": "tree",
+      "name": "three-1470x956-dark-wheel-up",
+      "app": "richos-tauri",
+      "allow_fail": true
+    },
+    "at": "16:30:57Z",
+    "exit": 0,
+    "output": "57 lines"
+  },
+  {
+    "i": 21,
+    "step": {
+      "op": "guest",
+      "command": "for f in $(find /Users/admin -name launch.log -path '*Logs/RichOS*' 2>/dev/null); do echo \"== $f\"; grep -n -E 'setup tour' \"$f\" | tail -3 | cut -c1-320; done",
+      "allow_fail": true
+    },
+    "at": "16:30:58Z",
+    "exit": 0,
+    "output": "== /Users/admin/h3/Library/Logs/RichOS/launch.log\n2:2026-11-30T16:30:31Z RichOS 1.3.11 pid 1082 [richos] setup tour: Complete, pointer shown at 972 ms, 9 visits, reduced motion false, ended at 19021 ms after sheet opened"
+  },
+  {
+    "i": 22,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to false' -e 'tell application \"System Events\" to tell appearance preferences to get dark mode'; sleep 3",
+      "allow_fail": true
+    },
+    "at": "16:31:00Z",
+    "exit": 0,
+    "output": "false"
+  },
+  {
+    "i": 23,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell process \"richos-tauri\" to set frontmost to true' -e 'delay 0.7' -e 'tell application \"System Events\" to tell process \"richos-tauri\" to click menu item \"Quit RichOS\" of menu \"RichOS\" of menu bar item \"RichOS\" of menu bar 1'; for i in $(seq 1 20); do pgrep -f 'MacOS/richos-tauri' >/dev/null || break; sleep 1; done; pgrep -fl 'MacOS/richos-tauri' || echo 'RichOS: not running'",
+      "allow_fail": true
+    },
+    "at": "16:31:03Z",
+    "exit": 0,
+    "output": "menu item Quit RichOS of menu RichOS of menu bar item RichOS of menu bar 1 of application process richos-tauri\nRichOS: not running"
+  },
+  {
+    "i": 24,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to false' -e 'tell application \"System Events\" to tell appearance preferences to get dark mode'; sleep 3",
+      "allow_fail": true
+    },
+    "at": "16:31:06Z",
+    "exit": 0,
+    "output": "false"
+  },
+  {
+    "i": 25,
+    "step": {
+      "op": "guest",
+      "command": "open -n -a /Users/admin/n/RichOS.app --env RICHOS_ACTIVATION=regular; sleep 2; pgrep -fl 'MacOS/richos-tauri' | cut -c1-140",
+      "allow_fail": true
+    },
+    "at": "16:31:09Z",
+    "exit": 0,
+    "output": "1488 /Users/admin/n/RichOS.app/Contents/MacOS/richos-tauri"
+  },
+  {
+    "i": 26,
+    "step": {
+      "op": "until",
+      "args": [
+        "find",
+        "--app",
+        "richos-tauri",
+        "--id",
+        "setup-go",
+        "--first"
+      ],
+      "contains": "matches=1",
+      "seconds": 120,
+      "allow_fail": true
+    },
+    "at": "16:31:11Z",
+    "exit": 0,
+    "output": "# app=richos-tauri pid=1488 windows=1 nodes=33 mode=find matches=1\n            AXButton title='Set it up' desc='' value='' enabled=yes pos=450 771 size=88 34\n{\"ax_phase\": \"guest\"}\n{\"ax_guest_seconds\": 0.5571}\n{\"ax_timing\": true, \"total_seconds\": 2.2277, \"preflight_seconds\": 0.8073, \"transport_seconds\": 1.3747, \"render_seconds\": 0.0463, \"guest_seconds\": 0.5571, \"transport_overhead_seconds\": 0.8176}"
+  },
+  {
+    "i": 27,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell process \"richos-tauri\" to get {position, size} of window 1'",
+      "allow_fail": true
+    },
+    "at": "16:31:13Z",
+    "exit": 0,
+    "output": "35, 77, 1400, 775"
+  },
+  {
+    "i": 28,
+    "step": {
+      "op": "wait",
+      "seconds": 24
+    },
+    "at": "16:31:14Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 29,
+    "step": {
+      "op": "shot",
+      "name": "two-1470x956-light"
+    },
+    "at": "16:31:38Z",
+    "exit": 0,
+    "output": "[testvm] 16:31:39Z captured 1470x956, 95.9% non-black -> <scratch>/walk/out-1470x956/two-1470x956-light.png"
+  },
+  {
+    "i": 30,
+    "step": {
+      "op": "tree",
+      "name": "two-1470x956-light",
+      "app": "richos-tauri",
+      "allow_fail": true
+    },
+    "at": "16:31:39Z",
+    "exit": 0,
+    "output": "54 lines"
+  },
+  {
+    "i": 31,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to true' -e 'tell application \"System Events\" to tell appearance preferences to get dark mode'; sleep 3",
+      "allow_fail": true
+    },
+    "at": "16:31:40Z",
+    "exit": 0,
+    "output": "true"
+  },
+  {
+    "i": 32,
+    "step": {
+      "op": "shot",
+      "name": "two-1470x956-dark"
+    },
+    "at": "16:31:44Z",
+    "exit": 0,
+    "output": "[testvm] 16:31:45Z captured 1470x956, 52.7% non-black -> <scratch>/walk/out-1470x956/two-1470x956-dark.png"
+  },
+  {
+    "i": 33,
+    "step": {
+      "op": "tree",
+      "name": "two-1470x956-dark",
+      "app": "richos-tauri",
+      "allow_fail": true
+    },
+    "at": "16:31:45Z",
+    "exit": 0,
+    "output": "54 lines"
+  },
+  {
+    "i": 34,
+    "step": {
+      "op": "pointer",
+      "points": [
+        "761,250"
+      ],
+      "app": "richos-tauri",
+      "scroll": -5,
+      "allow_fail": true
+    },
+    "at": "16:31:47Z",
+    "exit": 0,
+    "output": "{\"ax_phase\": \"guest\"}\n{\"scrolled\":true,\"lines\":-5,\"ctrl\":false,\"point\":[761,250],\"pid\":1488}\n{\"ax_guest_seconds\": 1.17}\n{\"ax_timing\": true, \"total_seconds\": 2.007, \"preflight_seconds\": 2.0075}"
+  },
+  {
+    "i": 35,
+    "step": {
+      "op": "wait",
+      "seconds": 1
+    },
+    "at": "16:31:49Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 36,
+    "step": {
+      "op": "shot",
+      "name": "two-1470x956-dark-wheel-down"
+    },
+    "at": "16:31:50Z",
+    "exit": 0,
+    "output": "[testvm] 16:31:51Z captured 1470x956, 52.7% non-black -> <scratch>/walk/out-1470x956/two-1470x956-dark-wheel-down.png"
+  },
+  {
+    "i": 37,
+    "step": {
+      "op": "tree",
+      "name": "two-1470x956-dark-wheel-down",
+      "app": "richos-tauri",
+      "allow_fail": true
+    },
+    "at": "16:31:51Z",
+    "exit": 0,
+    "output": "54 lines"
+  },
+  {
+    "i": 38,
+    "step": {
+      "op": "pointer",
+      "points": [
+        "761,250"
+      ],
+      "app": "richos-tauri",
+      "scroll": 5,
+      "allow_fail": true
+    },
+    "at": "16:31:52Z",
+    "exit": 0,
+    "output": "{\"ax_phase\": \"guest\"}\n{\"scrolled\":true,\"lines\":5,\"ctrl\":false,\"point\":[761,250],\"pid\":1488}\n{\"ax_guest_seconds\": 1.0546}\n{\"ax_timing\": true, \"total_seconds\": 1.815, \"preflight_seconds\": 1.8153}"
+  },
+  {
+    "i": 39,
+    "step": {
+      "op": "wait",
+      "seconds": 1
+    },
+    "at": "16:31:54Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 40,
+    "step": {
+      "op": "tree",
+      "name": "two-1470x956-dark-wheel-up",
+      "app": "richos-tauri",
+      "allow_fail": true
+    },
+    "at": "16:31:55Z",
+    "exit": 0,
+    "output": "54 lines"
+  },
+  {
+    "i": 41,
+    "step": {
+      "op": "guest",
+      "command": "for f in $(find /Users/admin -name launch.log -path '*Logs/RichOS*' 2>/dev/null); do echo \"== $f\"; grep -n -E 'setup tour' \"$f\" | tail -3 | cut -c1-320; done",
+      "allow_fail": true
+    },
+    "at": "16:31:56Z",
+    "exit": 0,
+    "output": "== /Users/admin/h3/Library/Logs/RichOS/launch.log\n2:2026-11-30T16:30:31Z RichOS 1.3.11 pid 1082 [richos] setup tour: Complete, pointer shown at 972 ms, 9 visits, reduced motion false, ended at 19021 ms after sheet opened\n== /Users/admin/Library/Logs/RichOS/launch.log\n2:2026-11-30T16:31:31Z RichOS 1.3.11 pid 1488 [richos] setup tour: Complete, pointer shown at 801 ms, 9 visits, reduced motion false, ended at 19060 ms after sheet opened"
+  },
+  {
+    "i": 42,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to false' -e 'tell application \"System Events\" to tell appearance preferences to get dark mode'; sleep 3",
+      "allow_fail": true
+    },
+    "at": "16:31:57Z",
+    "exit": 0,
+    "output": "false"
+  },
+  {
+    "i": 43,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell process \"richos-tauri\" to set frontmost to true' -e 'delay 0.7' -e 'tell application \"System Events\" to tell process \"richos-tauri\" to click menu item \"Quit RichOS\" of menu \"RichOS\" of menu bar item \"RichOS\" of menu bar 1'; for i in $(seq 1 20); do pgrep -f 'MacOS/richos-tauri' >/dev/null || break; sleep 1; done; pgrep -fl 'MacOS/richos-tauri' || echo 'RichOS: not running'",
+      "allow_fail": true
+    },
+    "at": "16:32:01Z",
+    "exit": 0,
+    "output": "menu item Quit RichOS of menu RichOS of menu bar item RichOS of menu bar 1 of application process richos-tauri\nRichOS: not running"
+  },
+  {
+    "i": 44,
+    "step": {
+      "op": "guest",
+      "command": "pgrep -fl 'MacOS/richos-tauri' || echo 'RichOS: not running'",
+      "allow_fail": true
+    },
+    "at": "16:32:02Z",
+    "exit": 0,
+    "output": "RichOS: not running"
+  }
+]

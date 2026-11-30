@@ -1,0 +1,54 @@
+# app=richos-tauri pid=1488 windows=1 nodes=50 mode=tree matches=50
+AXWindow/AXStandardWindow title='RichOS' desc='standard window' value='' enabled=- pos=35 77 size=1400 775
+  AXGroup title='' desc='group' value='' enabled=yes pos=35 77 size=1400 775
+  AXButton/AXCloseButton title='' desc='close button' value='' enabled=yes pos=41 83 size=16 16
+  AXButton/AXFullScreenButton title='' desc='full screen button' value='' enabled=yes pos=81 83 size=16 16
+  AXButton/AXMinimizeButton title='' desc='minimize button' value='' enabled=yes pos=61 83 size=16 16
+  AXStaticText title='' desc='text' value='RichOS' enabled=yes pos=709 82 size=52 16
+    AXGroup title='' desc='group' value='' enabled=- pos=35 77 size=1400 775
+    AXGroup title='' desc='group' value='' enabled=- pos=82 83 size=14 16
+      AXScrollArea title='' desc='' value='' enabled=yes pos=35 105 size=1400 747
+      AXGroup title='' desc='group' value='' enabled=- pos=82 83 size=14 16
+        AXWebArea title='' desc='RichOS' value='' enabled=yes pos=35 105 size=1400 747
+          AXGroup/AXApplicationDialog title="There's a bit of setting up to do first." desc="There's a bit of setting up to do first." value='' enabled=yes pos=87 105 size=1348 747
+            AXGroup title='' desc='' value='' enabled=yes pos=450 159 size=622 37
+            AXGroup/AXEmptyGroup title='' desc='' value='' enabled=yes pos=421 134 size=680 10
+            AXGroup/AXEmptyGroup title='' desc='' value='' enabled=yes pos=421 134 size=680 10
+            AXGroup/AXApplicationGroup title='' desc='' value='' enabled=yes pos=450 211 size=622 113
+            AXList/AXContentList title='' desc='' value='' enabled=yes pos=421 134 size=680 10
+            AXGroup title='' desc='' value='' enabled=yes pos=467 354 size=588 21
+            AXCheckBox/AXToggle title='RichScribe' desc='' value='1' enabled=yes pos=467 386 size=143 102
+            AXCheckBox/AXToggle title='RichBrief' desc='' value='0' enabled=yes pos=615 386 size=144 102
+            AXCheckBox/AXToggle title='RichFinder' desc='' value='0' enabled=yes pos=764 386 size=143 102
+            AXCheckBox/AXToggle title='RichCleaner' desc='' value='0' enabled=yes pos=912 386 size=144 102
+            AXCheckBox/AXToggle title='RichFiles' desc='' value='0' enabled=yes pos=467 491 size=143 102
+            AXCheckBox/AXToggle title='RichDesktop' desc='' value='0' enabled=yes pos=615 491 size=144 102
+            AXCheckBox/AXToggle title='RichGlance' desc='' value='0' enabled=yes pos=764 491 size=143 102
+            AXCheckBox/AXToggle title='RichPass' desc='' value='0' enabled=yes pos=912 491 size=144 102
+            AXGroup title='' desc='' value='' enabled=yes pos=469 604 size=584 54
+            AXGroup/AXApplicationStatus title='' desc='' value='' enabled=yes pos=450 688 size=622 69
+            AXGroup/AXEmptyGroup title='' desc='' value='' enabled=yes pos=421 134 size=680 10
+            AXGroup/AXEmptyGroup title='' desc='' value='' enabled=yes pos=421 134 size=680 10
+            AXButton title='' desc='' value='' enabled=yes pos=450 771 size=622 10
+            AXButton title='' desc='' value='' enabled=yes pos=450 771 size=622 10
+            AXButton title='Set it up' desc='' value='' enabled=yes pos=450 771 size=88 34
+            AXButton title='Not now' desc='' value='' enabled=yes pos=545 771 size=90 34
+            AXButton title='' desc='' value='' enabled=yes pos=450 771 size=622 10
+            AXButton title='' desc='' value='' enabled=yes pos=450 771 size=622 10
+              AXStaticText title='' desc='' value="There's a bit of setting up to do first." enabled=yes pos=450 161 size=478 33
+              AXGroup title='' desc='' value='' enabled=yes pos=450 211 size=622 51
+              AXGroup title='' desc='' value='' enabled=yes pos=450 273 size=622 51
+              AXStaticText title='' desc='' value='Eight tools come with me, free.' enabled=yes pos=467 354 size=251 21
+              AXStaticText title='' desc='' value='RichScribe.' enabled=yes pos=469 606 size=94 21
+              AXStaticText title='' desc='' value=' Talk instead of typing, anywhere on this Mac. A free & private/local replacement for Wispr Flow. It saves you $140+/year👍' enabled=yes pos=469 606 size=541 45
+              AXStaticText title='' desc='' value="You need your own Anthropic account and an Ultra subscription there. You can sign in through your browser after setup; I never see your password. If you don't already have that subscription, " enabled=yes pos=450 689 size=601 66
+              AXLink title='sign up there first and pick the Ultra tier' desc='' value='' enabled=yes pos=685 735 size=297 20
+              AXStaticText title='' desc='' value='.' enabled=yes pos=981 735 size=6 20
+                AXStaticText title='' desc='' value='The RichOS engine:' enabled=yes pos=482 213 size=160 21
+                AXStaticText title='' desc='' value='the heart of RichOS. Includes my instructions and my specialist teammates (all of which you can tweak and expand).' enabled=yes pos=482 213 size=585 46
+                AXStaticText title='' desc='' value='My voice & video tools:' enabled=yes pos=482 275 size=188 21
+                AXStaticText title='' desc='' value='they let me hear and talk. And also enable me to watch and download videos and podcasts for you.' enabled=yes pos=482 275 size=573 46
+                AXStaticText title='' desc='' value='sign up there first and pick the Ultra tier' enabled=yes pos=684 735 size=298 20
+{"ax_phase": "guest"}
+{"ax_guest_seconds": 0.1321}
+{"ax_timing": true, "total_seconds": 0.9213, "preflight_seconds": 0.5765, "transport_seconds": 0.3166, "render_seconds": 0.0285, "guest_seconds": 0.1321, "transport_overhead_seconds": 0.1845}
