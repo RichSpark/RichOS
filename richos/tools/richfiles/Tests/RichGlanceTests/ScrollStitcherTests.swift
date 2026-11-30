@@ -160,6 +160,69 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(sut.image(page: true)).width, 700)
     }
 
+    func testAListWhoseRowsDifferOnlyInANumberIsStitchedAtTheStepAutoScrollSent() throws {
+        // The CEO's page of design rounds: rows of one height whose words are the same but for the
+        // round's number, scrolled by itself in steps a little shorter than a row.
+        let page = numberedRows(width: 600, rows: 40, pitch: 116)
+        let viewport = 500
+        func view(_ y: Int) -> CGImage { crop(page, x: 0, y: y, w: 600, h: viewport) }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0)), .initial)
+        var y = 0
+        while y + viewport < page.height {
+            let next = min(page.height - viewport, y + 110)
+            XCTAssertEqual(sut.append(view(next), resampling: true, expected: (dx: 0, dy: next - y)), .moved(dx: 0, dy: next - y),
+                           "step to y=\(next)")
+            y = next
+        }
+        try check(sut, against: page)
+        // By hand, with no step known, a close call between rows is never placed one row off.
+        var hand = ScrollStitcher()
+        XCTAssertEqual(hand.append(view(0)), .initial)
+        y = 0
+        for next in stride(from: 116, through: page.height - viewport, by: 116) {
+            let update = hand.append(view(next))
+            XCTAssertTrue(update == .moved(dx: 0, dy: next - y) || update == .unmatched, "step to y=\(next): \(update)")
+            if update != .unmatched { y = next }
+        }
+    }
+
+    func testTheRowLitUnderThePointerIsNeverInThePicture() throws {
+        // Scrolled by hand with the pointer resting on the list: the row under it lights up (a white
+        // ground and a gold outline) and a different row lights up in every view.
+        // The view is as tall as Safari's page area in the test VM.
+        let page = numberedRows(width: 600, rows: 40, pitch: 116)
+        let (viewport, pointer) = (855, 427)
+        func view(_ y: Int) -> CGImage {
+            let plain = crop(page, x: 0, y: y, w: 600, h: viewport)
+            let context = CGContext(data: nil, width: 600, height: viewport, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: colorSpace, bitmapInfo: bitmap.rawValue)!
+            context.draw(plain, in: CGRect(x: 0, y: 0, width: 600, height: viewport))
+            let top = (y + pointer) / 116 * 116 - y
+            let lit = CGRect(x: 12, y: CGFloat(viewport - top - 116), width: 576, height: 116)
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.6))
+            context.fill(lit)
+            context.setStrokeColor(CGColor(red: 0.42, green: 0.31, blue: 0.06, alpha: 1))
+            context.setLineWidth(2)
+            context.stroke(lit.insetBy(dx: 1, dy: 1))
+            return context.makeImage()!
+        }
+        let rows = (pointer - 130)..<(pointer + 130)
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0), pointer: rows), .initial)
+        var y = 0
+        for next in stride(from: 120, through: page.height - viewport, by: 120) {
+            let update = sut.append(view(next), pointer: rows)
+            XCTAssertTrue(update == .moved(dx: 0, dy: next - y) || update == .unmatched, "step to y=\(next): \(update)")
+            if update != .unmatched { y = next }
+        }
+        let actual = try XCTUnwrap(sut.image())
+        let expected = crop(page, x: 0, y: 0, w: 600, h: y + viewport)
+        XCTAssertEqual(actual.height, expected.height)
+        let bad = (0..<min(actual.height, expected.height)).filter { wrong(actual, expected, x: 0, y: $0, w: 600, h: 1) > 0 }
+        XCTAssertEqual(bad.count, 0, "rows with wrong pixels: \(bad.first ?? -1)…\(bad.last ?? -1), stitched to y=\(y), still \(sut.stillParts), first row \(bad.first.map { wrong(actual, expected, x: 0, y: $0, w: 600, h: 1) } ?? 0) px")
+    }
+
     func testTheLimitIsTheMeasuredCeiling() {
         // glance-image-limits.swift in the test VM: 2880 × 160,000 px saved, copied and drew; 240,000 px
         // failed to copy.
@@ -552,18 +615,23 @@ final class ScrollStitcherTests: XCTestCase {
 
     func testHighlightUnderTheRestingPointerDoesNotStopTheCapture() throws {
         // The pointer rests over the page while it scrolls: whatever passes under it is highlighted,
-        // a box that stays put. Every step is stitched, and the page is right above the last view's box.
-        let page = textPage(width: 800, height: 2000)
-        for (top, height) in [(200, 100), (140, 220), (424, 56)] {
+        // a box that stays put. Every step is stitched, and the box is nowhere in the picture. The view
+        // is as tall as Safari's page area in the test VM.
+        let page = textPage(width: 800, height: 3000)
+        let viewport = 855
+        for (top, height) in [(380, 100), (320, 220), (700, 56)] {
             func view(_ y: Int) -> CGImage {
-                withBox(crop(page, x: 0, y: y, w: 800, h: 500), x: 300, y: top, w: 200, h: height, gray: 0.9)
+                withBox(crop(page, x: 0, y: y, w: 800, h: viewport), x: 300, y: top, w: 200, h: height, gray: 0.9)
             }
-            let (sut, reached) = automaticDown(to: 1500, viewport: 500, view: view)
-            XCTAssertEqual(reached, 1500, "captured to the end, box at \(top)")
+            // The capture knows where its pointer rests: the rows within 130 of it.
+            let middle = top + height / 2
+            let end = page.height - viewport
+            let (sut, reached) = automaticDown(to: end, viewport: viewport, view: view, pointer: (middle - 130)..<(middle + 130))
+            XCTAssertEqual(reached, end, "captured to the end, box at \(top)")
             let actual = try XCTUnwrap(sut.image())
-            XCTAssertEqual(actual.height, 2000)
-            guard actual.height == 2000 else { continue }
-            XCTAssertEqual(wrong(actual, page, x: 0, y: 0, w: 800, h: 1500 + top), 0, "wrong pixels, box at \(top)")
+            XCTAssertEqual(actual.height, page.height)
+            guard actual.height == page.height else { continue }
+            XCTAssertEqual(wrong(actual, page, x: 0, y: 0, w: 800, h: end + top), 0, "wrong pixels, box at \(top)")
         }
     }
 
@@ -754,14 +822,15 @@ final class ScrollStitcherTests: XCTestCase {
 
     /// Automatic downward scrolling to `end`, with steps sized as the capture sizes them, stopping at
     /// the first step that is not stitched, as the capture does. Returns how far it got.
-    private func automaticDown(to end: Int, viewport: Int, view: (Int) -> CGImage) -> (ScrollStitcher, reached: Int) {
+    private func automaticDown(to end: Int, viewport: Int, view: (Int) -> CGImage,
+                               pointer: Range<Int>? = nil) -> (ScrollStitcher, reached: Int) {
         var sut = ScrollStitcher()
-        XCTAssertEqual(sut.append(view(0)), .initial)
+        XCTAssertEqual(sut.append(view(0), pointer: pointer, placing: false), .initial)
         var y = 0
         while y < end {
             let step = Int(ScrollStitcher.automaticStep(along: Double(viewport), moving: sut.movingShare.map { Double($0.height) }).rounded())
             let next = min(end, y + step)
-            guard sut.append(view(next)) == .moved(dx: 0, dy: next - y) else { break }
+            guard sut.append(view(next), expected: (dx: 0, dy: next - y), pointer: pointer, placing: false) == .moved(dx: 0, dy: next - y) else { break }
             y = next
         }
         return (sut, y)
@@ -837,6 +906,33 @@ final class ScrollStitcherTests: XCTestCase {
         let path = CGPath(rect: CGRect(x: 20 * scale, y: 0, width: CGFloat(width) - 40 * scale, height: CGFloat(height)),
                           transform: nil)
         CTFrameDraw(CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), path, nil), context)
+        return context.makeImage()!
+    }
+
+    /// Rows of one height, each a bold name "round-N", the same sentence and a divider: a list whose
+    /// rows differ only in their number.
+    private func numberedRows(width: Int, rows: Int, pitch: Int) -> CGImage {
+        let height = rows * pitch
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: colorSpace, bitmapInfo: bitmap.rawValue)!
+        context.setFillColor(CGColor(red: 0.98, green: 0.97, blue: 0.94, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        func draw(_ words: String, at y: CGFloat, size: CGFloat, bold: Bool) {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: words, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName((bold ? "Helvetica-Bold" : "Helvetica") as CFString, size, nil),
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1)
+            ]))
+            context.textPosition = CGPoint(x: 24, y: y)
+            CTLineDraw(line, context)
+        }
+        for row in 0..<rows {
+            let top = CGFloat(height - row * pitch)
+            draw("round-6.\(row)", at: top - 30, size: 17, bold: true)
+            draw("Six versions each, loro in the brain's shape and size.", at: top - 58, size: 14, bold: false)
+            draw("opens round-6.\(row)/index.html", at: top - 86, size: 14, bold: false)
+            context.setFillColor(CGColor(red: 0.55, green: 0.52, blue: 0.47, alpha: 1))
+            context.fill(CGRect(x: 12, y: top - CGFloat(pitch), width: CGFloat(width - 24), height: 1))
+        }
         return context.makeImage()!
     }
 
