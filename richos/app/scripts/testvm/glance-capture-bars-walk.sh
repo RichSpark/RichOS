@@ -5,6 +5,7 @@
 # Return, C, E, Cmd-S, S) and what it did read from RichGlance's accessibility tree or the guest.
 #
 #   glance-capture-bars-walk.sh <RichFiles.app> <out-dir> [light dark]
+#   TESTVM_DISPLAY=1024x768 glance-capture-bars-walk.sh ...    the same on a display narrower than the bars
 #
 # Uses glance-scroll-walk.sh's fixture app as the window being captured and as the guest's input
 # probe; keys are pressed at the HID event tap with hid-key.py. Every screenshot is
@@ -79,6 +80,9 @@ for i in $(seq 1 30); do
 done
 stage_walk_inputs "$vm" "$(cat "$state/ip")" "$T" || die "could not stage the guest's walk input tools"
 guest() { "$T/guest.sh" "$vm" "$@"; }
+display_w="${TESTVM_DISPLAY%x*}"
+display_h="${TESTVM_DISPLAY#*x}"
+display_px="$display_w × $display_h px"
 probe() {
     local fixture="/Users/$TESTVM_GUEST_USER/Applications/Scroll Fixture.app/Contents/MacOS/CaptureProbe" command
     case "$1" in
@@ -171,7 +175,7 @@ start_capture() {
         elif [ "$front" = com.apple.UserNotificationCenter ]; then
             probe press Allow || true
             stable=0
-        elif [ "$(probe selection 2>/dev/null || true)" = 'Display 1680 × 1050 px' ]; then
+        elif [ "$(probe selection 2>/dev/null || true)" = "Display $display_px" ]; then
             stable=$((stable+1))
             if [ "$stable" -eq 5 ]; then break; fi
         else
@@ -198,6 +202,12 @@ select_region() {
 sentence() { probe glance-value 'Capture actions' 2>/dev/null || true; }
 size='576 × 362 px'
 back_to='Scroll Fixture'
+# A bar is whole on the display, 8 pt in from each side (it is scaled down on a narrower display).
+on_display() {
+    local x y w h
+    read -r x y w h <<< "$(probe glance-frame "$1" 2>/dev/null || echo '-1 0 0 0')"
+    if [ "$x" -ge 7 ] && [ $((x + w)) -le $((display_w - 7)) ] && [ $((y + h)) -le "$display_h" ]; then echo whole; else echo "cut: $x $y $w $h"; fi
+}
 
 for theme in $themes; do
     if [ "$theme" = dark ]; then guest defaults write -g AppleInterfaceStyle -string Dark
@@ -208,6 +218,7 @@ for theme in $themes; do
     # The capture bar while aiming: Space, T, P, then Esc leaves.
     start_capture
     shot 01-aiming
+    check "aiming: the capture bar is whole on the display" whole "$(on_display Capture)"
     key 49 --char 20; check "aiming, Space: Window chosen" 1 "$(probe glance-value Window)"; shot 05-window-aiming
     key 49 --char 20; check "aiming, Space: Display chosen" 1 "$(probe glance-value Display)"; shot 07-display-aiming
     key 49 --char 20; check "aiming, Space: Region chosen" 1 "$(probe glance-value Region)"
@@ -223,6 +234,7 @@ for theme in $themes; do
     shot 03-selection-made
     check "region: the capture bar left" '' "$(probe glance-value Region 2>/dev/null || true)"
     check "region: the sentence" "Return copies $size and takes you back to $back_to." "$(sentence)"
+    check "region: the after-capture bar is whole on the display" whole "$(on_display 'Capture actions')"
     key 49 --char 20; shot 04-space-pressed; check "Space: Open in Editor is gold" "Return opens $size in the editor." "$(sentence)"
     key 49 --char 20; shot 21-gold-save; check "Space: Save PNG… is gold" "Return saves $size as a PNG file." "$(sentence)"
     key 49 --char 20; shot 22-gold-pin; check "Space: Pin to Screen is gold" "Return pins $size to the screen, right where it is." "$(sentence)"
@@ -242,6 +254,23 @@ for theme in $themes; do
     key 53 --char 1b; sleep 0.6; shot 12-back-aiming
     check "esc (Back): aiming again, the capture bar is back" 1 "$(probe glance-value Region)"
     key 53 --char 1b
+    quit_glance
+
+    # Resizing keeps the button Space chose: Save PNG… gold, then the bottom right corner dragged
+    # across the left edge (the box is empty for a moment) and Space pressed during the drag.
+    start_capture; select_region
+    key 49 --char 20; key 49 --char 20
+    "$T/pointer-drag.sh" "$vm" 776,524 150,500 --step 45 --pause 0.02 --rest 0.1 --app RichGlance >/dev/null
+    sleep 0.6; shot 13-resized-save-still-gold
+    check "resize across the edge: Save PNG… is still gold" "Return saves" "$(sentence | cut -c1-12)"
+    key 53 --char 1b; key 53 --char 1b
+    quit_glance
+
+    # A large selection: the lens keeps clear of the after-capture bar.
+    start_capture
+    "$T/pointer-drag.sh" "$vm" 100,100 $((display_w - 180)),$((display_h - 250)) --step 45 --pause 0.02 --rest 0.1 --app RichGlance >/dev/null
+    sleep 0.6; shot 31-large-selection-lens-clear
+    key 53 --char 1b; key 53 --char 1b
     quit_glance
 
     # A window and a display, chosen with Return.
