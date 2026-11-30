@@ -90,6 +90,18 @@ final class ScrollStitcherTests: XCTestCase {
         try check(sut, against: crop(document, x: 0, y: 0, w: 156, h: 181))
     }
 
+    func testAShortSelectionScrolledByHandWithThePointerInTheMiddleIsStitched() throws {
+        // 240 points tall with the pointer in the middle: the 130 points on either side of it are every row.
+        let document = fixture(width: 200, height: 384)
+        func view(_ y: Int) -> CGImage { crop(document, x: 0, y: y, w: 200, h: 240) }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0), pointer: -10..<250), .initial)
+        for y in [48, 96, 144] {
+            XCTAssertEqual(sut.append(view(y), pointer: -10..<250), .moved(dx: 0, dy: 48))
+        }
+        try check(sut, against: document)
+    }
+
     func testManualCaptureResumesAfterReturningToAnOverlappingView() throws {
         let document = fixture(width: 200, height: 1_300)
         func view(_ y: Int) -> CGImage { crop(document, x: 0, y: y, w: 200, h: 400) }
@@ -221,6 +233,20 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(actual.height, expected.height)
         let bad = (0..<min(actual.height, expected.height)).filter { wrong(actual, expected, x: 0, y: $0, w: 600, h: 1) > 0 }
         XCTAssertEqual(bad.count, 0, "rows with wrong pixels: \(bad.first ?? -1)…\(bad.last ?? -1), stitched to y=\(y), still \(sut.stillParts), first row \(bad.first.map { wrong(actual, expected, x: 0, y: $0, w: 600, h: 1) } ?? 0) px")
+    }
+
+    func testASheetThatFillsThePictureOnItsWayRightGoesOnSideways() {
+        // Down and Right ends there rather than offer a part 2: no later picture could hold the rows below
+        // beside the columns before (ScrollingCapture's .wide ending).
+        let document = fixture(width: 400, height: 100)
+        var sut = ScrollStitcher(dimensionLimit: 250)
+        XCTAssertEqual(sut.append(crop(document, x: 0, y: 0, w: 120, h: 100)), .initial)
+        var reached = false
+        for x in stride(from: 40, through: 280, by: 40) where !reached {
+            reached = sut.append(crop(document, x: x, y: 0, w: 120, h: 100)) == .limit
+        }
+        XCTAssertTrue(reached)
+        XCTAssertEqual(sut.continuation?.sideways, true)
     }
 
     func testTheLimitIsTheMeasuredCeiling() {

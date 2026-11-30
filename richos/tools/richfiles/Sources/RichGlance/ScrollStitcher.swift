@@ -87,6 +87,8 @@ struct ScrollStitcher {
     /// What a later part needs to begin at the first row (or column) after the part before it: the
     /// view furthest along, the bands that stood still and where the next part begins.
     struct Continuation {
+        /// Whether the next part goes on to the right rather than down.
+        var sideways: Bool { !start.vertical }
         fileprivate let frame: Frame
         fileprivate let fixed: Fixed
         fileprivate let indicatorRight: Int
@@ -216,7 +218,9 @@ struct ScrollStitcher {
         // While it scrolls by itself the pointer rests at the edge: its rows are kept out of the picture
         // where another view shows them, but every row still places the view (`placing` false).
         next.lit = pointer.map { $0.clamped(to: 0..<image.height) }
-        next.pointer = placing ? next.lit : nil
+        // Over a short selection the rows around the pointer can be most of the view: then they place it
+        // too, as nothing else could.
+        next.pointer = placing && (next.lit?.count ?? 0) * 2 <= image.height ? next.lit : nil
         guard let last else {
             keep(Frame(raster: next, origin: .zero))
             return .initial
@@ -230,7 +234,7 @@ struct ScrollStitcher {
         let stood = Self.stoodStill(last.raster, next)        // A view that cannot be placed adds nothing. A later view rejoins the page through overlap
         // with the last placed view.
         guard let match = Self.registration(from: last.raster, to: next, expected: expected.map { Offset(x: $0.dx, y: $0.dy) },
-                                            stood: stood) else {
+                                            stood: stood, known: fixed) else {
             return resampling ? .unmatched : refuse(.unmatched)
         }
         let offset = match.offset
@@ -261,6 +265,11 @@ struct ScrollStitcher {
         if offset.y == 0 { (besides.left, besides.right) = (0, 0) }
         var moving = match.bands == .none ? Fixed.none : Self.fixedEdges(last.raster, next, moved: offset, beside: besides)
         moving = Self.heldBands(last.raster, next, moving)
+        // Lines that do not line up around the pointer are what lit up under it (the CEO's page in Chrome,
+        // scrolled by hand: a highlight that lagged a scroll behind made 327 rows of a list look like a
+        // header). A band reaching into those rows is not taken from this move; a real one is taken from
+        // a move with the pointer elsewhere.
+        moving = Self.clearOfPointer(moving, last.raster.lit, next.lit)
         if offset.y == 0 { (moving.top, moving.bottom) = (0, 0) }
         if offset.x == 0 { (moving.left, moving.right) = (0, 0) }
         let still = Self.stationaryEdges(last.raster, next, moved: offset, known: moving)
@@ -437,6 +446,16 @@ struct ScrollStitcher {
         if !holds(0..<bands.left, 0..<old.height) { held.left = 0 }
         if !holds((old.width - bands.right)..<old.width, 0..<old.height) { held.right = 0 }
         return held
+    }
+
+    /// `bands` without a band along the move that reaches into the rows lit around the pointer in either
+    /// view. Not over a short selection, where those rows are most of the view.
+    private static func clearOfPointer(_ bands: Fixed, _ old: Range<Int>?, _ new: Range<Int>?) -> Fixed {
+        var clear = bands
+        let lit = [old, new].compactMap { $0 }.filter { $0.count * 2 <= bands.height }
+        if lit.contains(where: { $0.lowerBound < bands.top }) { clear.top = 0 }
+        if lit.contains(where: { $0.upperBound > bands.height - bands.bottom }), bands.bottom > 0 { clear.bottom = 0 }
+        return clear
     }
 
     /// The widest strip taken for a scroll bar: a legacy scroll bar on a Retina display is 30 pixels.
@@ -725,7 +744,8 @@ struct ScrollStitcher {
     }
 
 
-    private static func registration(from old: Raster, to new: Raster, expected: Offset? = nil, stood: Bool = false) -> Match? {
+    private static func registration(from old: Raster, to new: Raster, expected: Offset? = nil, stood: Bool = false,
+                                     known: Fixed? = nil) -> Match? {
         let stationary = score(.zero, from: old, to: new)
         let still = stood || (stationary.samples >= 6 && stationary.quality >= 0.985)
         // Each proposed move is judged without the bands that stay put while the content moves that way.
@@ -798,7 +818,20 @@ struct ScrollStitcher {
             // agrees with it clearly better than with no move at all.
             return mismatches(old, new, expected, bands: .none) * 1.25 + 0.05 < mismatches(old, new, .zero, bands: .none) ? sent : nil
         }
-        guard let best = plausible.first else { return nil }
+        // Moves whose scan lines line up but whose sampled pixels judged them poorly: a highlight that
+        // followed the user's pointer, or a link's address shown over the page, can spoil the sample of
+        // the real move (the CEO's page in Chrome, scrolled by hand: the real 120 px sampled at 0.38 while
+        // a wrong 355 px sampled at 0.98 on a sixth of the pixels). Every pixel decides between them.
+        let doubtful = candidates.filter { $0.offset != .zero && $0.matches >= 9 && $0.quality >= 0.3 && $0.quality < 0.75 }
+            .sorted(by: stronger)
+        guard let best = plausible.first else {
+            guard !doubtful.isEmpty else { return nil }
+            let held = heldEdges(old, new, known: known)
+            let counted = doubtful.prefix(8).map { ($0, mismatches(old, new, $0.offset, bands: held)) }.sorted { $0.1 < $1.1 }
+            // Only a move that every pixel prefers clearly, to the others and to no move at all.
+            guard counted[0].1 * 3 + 0.05 < mismatches(old, new, .zero, bands: held) else { return nil }
+            return counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 ? counted[0].0 : nil
+        }
         if best.offset == .zero { return best }
         guard best.quality > stationary.quality + 0.035 || stationary.samples < 9 else { return nil }
         // Entries that repeat (a list whose rows differ only in a number) let a move by a few entries'
@@ -807,6 +840,7 @@ struct ScrollStitcher {
         // automatic scrolling also knows the step it sent, which wins unless every pixel says clearly
         // otherwise.
         var close = plausible.filter { $0.offset != .zero && $0.quality >= best.quality - 0.2 }.prefix(8).map { $0 }
+        for move in doubtful.prefix(3) where close.count < 8 { close.append(move) }
         // The sent step is compared even when the sampled pixels judged it poorly (a highlight, a
         // picture still loading): every pixel decides.
         if let expected, !close.contains(where: { $0.offset == expected }),
@@ -814,7 +848,13 @@ struct ScrollStitcher {
             close.append(sent)
         }
         guard close.count > 1 else { return best }
-        let counted = close.map { ($0, mismatches(old, new, $0.offset, bands: .none)) }
+        // Every move is judged on the same pixels: without the bands along the top and bottom that stay
+        // put, those already found while the page moved (a bar, a fade over the page's bottom edge) and
+        // the rows that are the same in both views where they are. Compared at a move, a band differs the
+        // more the longer the move, which favored a move one entry too short (the CEO's page in Safari:
+        // the fade along its bottom made 120 px look worse than 4).
+        let held = heldEdges(old, new, known: known)
+        let counted = close.map { ($0, mismatches(old, new, $0.offset, bands: held)) }
             .sorted { $0.1 < $1.1 }
         let fewest = counted[0].1
         if let expected, let sent = counted.first(where: { $0.0.offset == expected }), sent.1 <= fewest * 1.15 + 0.05 {
@@ -852,6 +892,27 @@ struct ScrollStitcher {
         }
         // Too few rows left to compare (the pointer's rows in both views cover the rest) say nothing.
         return compared * 4 < old.height || columns.isEmpty ? .infinity : Double(count) * 2_000 / Double(compared * columns.count)
+    }
+
+    /// The bands along the top and the bottom found while the page moved (`known`), widened to the runs
+    /// of rows that are exactly the same in both views where they are, each at most a quarter of the view.
+    private static func heldEdges(_ old: Raster, _ new: Raster, known: Fixed?) -> Fixed {
+        var held = Fixed(width: old.width, height: old.height)
+        held.top = max(known?.top ?? 0, heldRun(old, new, from: 0, step: 1, count: old.height / 4))
+        held.bottom = max(known?.bottom ?? 0, heldRun(old, new, from: old.height - 1, step: -1, count: old.height / 4))
+        return held
+    }
+
+    private static func heldRun(_ old: Raster, _ new: Raster, from start: Int, step: Int, count: Int) -> Int {
+        var run = 0
+        while run < count {
+            let row = (start + run * step) * old.width
+            var same = true
+            for x in 0..<old.width where old.pixels[row + x] != new.pixels[row + x] { same = false; break }
+            if !same { break }
+            run += 1
+        }
+        return run
     }
 
     private static func offsets(from old: Raster, to new: Raster, horizontal: Bool) -> [Offset] {
