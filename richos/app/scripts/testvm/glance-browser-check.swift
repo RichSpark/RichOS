@@ -1,7 +1,11 @@
 // glance-browser-check.swift — read a stitched PNG of a long page back with Vision and say whether the
 // page is all there, once, in order. Built and run on the host by glance-browser-scroll-walk.sh.
 //
-//   glance-browser-check <png> <expected.txt> [whole|partial]
+//   glance-browser-check <png>[+<png>...] <expected.txt> [whole|partial|tail]
+//
+// Several PNGs joined by + are the parts of one capture, read as one picture with each part under
+// the one before it: every line once, in order, across the joins. `tail` is a capture started from the
+// middle of the page: it must reach the last entry and must not hold the first.
 //
 // expected.txt lists, in page order, the start of lines that appear exactly once on the page (for
 // glance-browser-article.html: its title, "Paragraph 1." to "Paragraph 60." and the footer's first
@@ -18,13 +22,34 @@ import ImageIO
 import Vision
 
 let args = CommandLine.arguments
-guard args.count > 2, let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[1]) as CFURL, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+func load(_ path: Substring) -> CGImage? {
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: String(path)) as CFURL, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+}
+/// The parts one under the other, as wide as the widest.
+func joined(_ parts: [CGImage]) -> CGImage? {
+    guard parts.count > 1 else { return parts.first }
+    let width = parts.map(\.width).max() ?? 0
+    let height = parts.map(\.height).reduce(0, +)
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) else { return nil }
+    var top = height
+    for part in parts {
+        top -= part.height
+        context.draw(part, in: CGRect(x: 0, y: top, width: part.width, height: part.height))
+    }
+    return context.makeImage()
+}
+let parts = args.count > 1 ? args[1].split(separator: "+").compactMap(load) : []
+guard args.count > 2, parts.count == args[1].split(separator: "+").count, let image = joined(parts),
       let list = try? String(contentsOfFile: args[2], encoding: .utf8) else {
-    print("FAIL usage: glance-browser-check <png> <expected.txt> [whole|partial]"); exit(1)
+    print("FAIL usage: glance-browser-check <png>[+<png>...] <expected.txt> [whole|partial|tail]"); exit(1)
 }
 let expected = list.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-let whole = !args.dropFirst(3).contains("partial")
+let tail = args.dropFirst(3).contains("tail")
+let whole = !args.dropFirst(3).contains("partial") && !tail
+if parts.count > 1 { print("parts " + parts.map { "\($0.width) × \($0.height)" }.joined(separator: " + ")) }
 let (width, height) = (image.width, image.height)
 let band = min(height, max(700, width))
 let overlap = min(band / 3, 240)
@@ -62,12 +87,13 @@ if let first = indices.first, let last = indices.last {
     let heights = indices.compactMap { found[$0]?.min() }
     if heights != heights.sorted() { failures.append("entries out of order") }
     if whole, first != 0 { failures.append("starts at \"\(expected[first])\", expected \"\(expected[0])\"") }
-    if whole, last != expected.count - 1 { failures.append("ends at \"\(expected[last])\", expected \"\(expected[expected.count - 1])\"") }
+    if whole || tail, last != expected.count - 1 { failures.append("ends at \"\(expected[last])\", expected \"\(expected[expected.count - 1])\"") }
+    if tail, first == 0 { failures.append("holds \"\(expected[0])\", but the capture started from the middle of the page") }
 } else {
     failures.append("nothing read")
 }
 if failures.isEmpty {
-    print("PASS \(indices.count) entries, each once, in order\(whole ? ", first to last" : "")")
+    print("PASS \(indices.count) entries, each once, in order\(whole ? ", first to last" : tail ? ", to the last" : "")")
 } else {
     print("FAIL " + failures.joined(separator: "; "))
     exit(1)

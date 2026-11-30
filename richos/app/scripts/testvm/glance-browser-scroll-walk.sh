@@ -4,7 +4,7 @@
 #
 #   glance-browser-scroll-walk.sh <RichFiles.app> <out-dir> <scenario> [<scenario> ...]
 #
-#   scenario = BROWSER:PAGE:MODE:ENDING[:inset]
+#   scenario = BROWSER:PAGE:MODE:ENDING[:OPTION,OPTION...]
 #     BROWSER  safari | chrome (Chrome is installed in the guest from GLANCE_CHROME_DMG, or downloaded)
 #     PAGE     article | sticky (glance-browser-article.html, plain or with a blurred sticky header)
 #              | file (the HTML file GLANCE_PAGE_FILE, opened from disk; GLANCE_PAGE_EXPECT, when
@@ -13,8 +13,18 @@
 #     MODE     down | manual
 #     ENDING   end (automatic scrolling runs to the page's end) | stop (Stop pressed while it scrolls)
 #              | cancel (Cancel pressed while it scrolls)
-#     inset    the selection stops 24 points short of the page area's right side, leaving out its
-#              scroll bar (without it the selection takes the whole page area, as a hand does)
+#     OPTION   inset: the selection stops 24 points short of the page area's right side, leaving out
+#                its scroll bar (without it the selection takes the whole page area, as a hand does)
+#              middle: the page is scrolled to its middle (GLANCE_MIDDLE_STEPS wheel steps of 120
+#                points, 80 by default) before the capture, which must then hold the page from there to
+#                its end and not its top
+#              keys: the way is chosen as a hand on the keyboard does, S then Return (manual: S, three
+#                presses of the down arrow, Return), with a screenshot of the four ways and their arrows
+#              limit=N: the debug build's picture limit is set to N pixels for this scenario
+#                (RichGlanceScrollingPictureLimitForTesting), so a page longer than that reaches it
+#              continue=auto | continue=manual: at the limit, part 1 is copied and pulled back, part 2
+#                is captured with Continue with Auto Scroll (Return) or Continue Manually (M) and
+#                pulled back, and the two parts are read back as one picture
 #
 # Each scenario opens the page in the browser, sizes the window to 1400 × 1020 at the top left of the
 # guest's 1680 × 1050 display, opens RichGlance's capture, drags a selection over the whole page area
@@ -25,8 +35,12 @@
 # GLANCE_LIMITS="WIDTH HEIGHT ..." first runs glance-image-limits.swift in the guest (limits.txt): how
 # tall a picture of that width can be before ImageIO, the pasteboard or drawing it stops it, and the
 # memory it took. TESTVM_DISPLAY=3360x2100px asks for a 2x guest display. GLANCE_DARK=1 walks it in Dark.
-# One scenario failing does not stop the others. summary.txt has one line per scenario. The guest
-# apps are quit by pid, checked gone, and the clone is removed even after a failure.
+# GLANCE_KEEP_FRAMES=1 has the debug build keep every view it stitches (<scenario>-frames.tgz), each
+# named with what the stitcher made of it, to replay through the stitcher on the host.
+# One scenario failing does not stop the others. summary.txt has one line per scenario, starting PASS
+# or FAIL. EXIT STATUS: 0 only when every scenario passed: the capture started, ended the way ENDING
+# says, and every picture read back passed. The guest apps are quit by pid, checked gone, and the clone
+# is removed even after a failure.
 set -euo pipefail
 T="$(cd "$(dirname "$0")" && pwd)"
 usage='usage: glance-browser-scroll-walk.sh <RichFiles.app> <out-dir> BROWSER:PAGE:MODE:ENDING ...'
@@ -38,8 +52,12 @@ if [ "${1:-}" != --guest ]; then
     [ "$#" -gt 0 ] || { echo "$usage" >&2; exit 2; }
     chrome=no
     for scenario in "$@"; do
-        IFS=: read -r browser page mode ending inset <<< "$scenario"
-        case "${inset:-}" in ""|inset) ;; *) echo "unknown option in $scenario" >&2; exit 2 ;; esac
+        IFS=: read -r browser page mode ending options <<< "$scenario"
+        IFS=, read -r -a chosen <<< "${options:-}"
+        for option in ${chosen[@]+"${chosen[@]}"}; do
+            case "$option" in inset|middle|keys|limit=[0-9]*|continue=auto|continue=manual) ;;
+                *) echo "unknown option $option in $scenario" >&2; exit 2 ;; esac
+        done
         case "$browser" in safari) ;; chrome) chrome=yes ;; *) echo "unknown browser in $scenario" >&2; exit 2 ;; esac
         case "$page" in article|sticky|wiki) ;; file) [ -f "${GLANCE_PAGE_FILE:-}" ] || { echo "page file needs GLANCE_PAGE_FILE" >&2; exit 2; } ;; *) echo "unknown page in $scenario" >&2; exit 2 ;; esac
         case "$mode" in down|manual) ;; *) echo "unknown mode in $scenario" >&2; exit 2 ;; esac
@@ -161,11 +179,11 @@ click() {
 }
 # The panel's own words: every text in RichGlance's windows but the window title.
 panel_text() {
-    sed -n "s/.*AXStaticText .* value='\([^']*\)'.*/\1/p" "$evidence/$name-panel.txt" 2>/dev/null | grep -v '^Scrolling Capture$' | tr '\n' ' ' || true
+    sed -n "s/.*AXStaticText .* value='\([^']*\)'.*/\1/p" "$evidence/$name-panel-$1.txt" 2>/dev/null | grep -v '^Scrolling Capture$' | tr '\n' ' ' || true
 }
 panel_words() {
-    # The panel's words, from RichGlance's own accessibility tree.
-    "$T/ax.sh" "$vm" tree --app RichGlance --depth 9 2>/dev/null > "$evidence/$name-panel.txt" || true
+    # The panel's words at stage $1, from RichGlance's own accessibility tree.
+    "$T/ax.sh" "$vm" tree --app RichGlance --depth 9 2>/dev/null > "$evidence/$name-panel-$1.txt" || true
 }
 
 guest /usr/bin/sw_vers -productVersion
@@ -220,9 +238,32 @@ done
 guest 'sudo -n /usr/bin/killall tccd || true'
 
 chrome_app='/Applications/Google Chrome.app'
+guest --push "$T/hid-key.py" /Users/admin/hid-key.py
+# A key pressed the way a hardware keyboard presses it (hid-key.py, key codes as macOS numbers them).
+key() { guest /usr/bin/python3 /Users/admin/hid-key.py "$@" >/dev/null; }
+KEY_S=1 KEY_M=46 KEY_1=18 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126
+# Read one picture (or parts joined by +) back against the page's lines; prints the checker's last line.
+read_back() {
+    local pictures="$1" how="$2" out="$3"
+    if [ -z "$expect" ]; then echo 'not checked'; return 0; fi
+    "$work/check" "$pictures" "$expect" "$how" > "$out" 2>&1 || true
+    tail -1 "$out"
+}
+# Copy Image on the panel and pull the picture the clipboard holds.
+pull_copy() {
+    rm -f "$1"
+    click 'Copy Image' || true
+    sleep 1.5
+    probe clipboard-write /Users/admin/scroll-result.png && guest --pull /Users/admin/scroll-result.png "$1"
+}
+size_of() { sips -g pixelWidth -g pixelHeight "$1" | awk '/pixel/ {print $2}' | paste -sd x -; }
+# Wait for a RichGlance control or words, at most $2 quarter seconds.
+appears() { wait_for yes "$2" glance-has "$1"; }
+
 run_scenario() {
-    local browser="$1" page="$2" mode="$3" ending="$4" inset="${5:-}" bundle url title instructions selection area expect=''
-    local x y w h result=none message='' check='not checked'
+    local browser="$1" page="$2" mode="$3" ending="$4" options=",${5:-},"
+    local bundle url title instructions selection area expect='' x y w h result=none message='' check='not checked'
+    local verdict=PASS reasons='' limit='' continuing='' how
     case "$browser" in safari) bundle=com.apple.Safari ;; chrome) bundle=com.google.Chrome ;; esac
     case "$page" in
         article) url='file:///Users/admin/glance-article.html'; expect="$work/article.expect" ;;
@@ -230,8 +271,17 @@ run_scenario() {
         file) url='file:///Users/admin/glance-page.html'; if [ -f "$work/page.expect" ]; then expect="$work/page.expect"; fi ;;
         wiki) url='https://en.wikipedia.org/wiki/Moon' ;;
     esac
+    case "$options" in *,limit=*) limit="${options#*,limit=}"; limit="${limit%%,*}" ;; esac
+    case "$options" in *,continue=auto,*) continuing=auto ;; *,continue=manual,*) continuing=manual ;; esac
+    fail() { verdict=FAIL; reasons="$reasons $1;"; }
     printf '\n=== %s\n' "$name"
     quit_bundle app.richos.richglance || true
+    if [ -n "$limit" ]; then guest /usr/bin/defaults write app.richos.richglance RichGlanceScrollingPictureLimitForTesting -int "$limit"
+    else guest /usr/bin/defaults delete app.richos.richglance RichGlanceScrollingPictureLimitForTesting 2>/dev/null || true; fi
+    if [ "${GLANCE_KEEP_FRAMES:-}" = 1 ]; then
+        # The debug build keeps every view it stitches, pulled back as <scenario>-frames.tgz.
+        guest /usr/bin/defaults write app.richos.richglance RichGlanceScrollingFramesForTesting "/Users/admin/frames/$name"
+    fi
     if [ "$browser" = safari ]; then guest open -a Safari "$url"
     else guest open -a "$chrome_app" --args --no-first-run --no-default-browser-check --use-mock-keychain --disable-sync "$url"; fi
     wait_for "$bundle" 60 front || { probe approve-capture-reminder >/dev/null || true; }
@@ -258,10 +308,15 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         sleep 1
     fi
     read -r x y w h <<< "$area"
-    if [ -z "${h:-}" ]; then printf 'RESULT %s: page area not found\n' "$name" >> "$evidence/summary.txt"; shot no-page; return 0; fi
+    if [ -z "${h:-}" ]; then printf 'FAIL %s: page area not found\n' "$name" >> "$evidence/summary.txt"; shot no-page; return 0; fi
     printf '  page area %s\n' "$area"
-    local right=2
-    if [ "$inset" = inset ]; then right=24; fi
+    local right=2 cx=$((x + w / 2)) cy=$((y + h / 2))
+    case "$options" in *,inset,*) right=24 ;; esac
+    case "$options" in *,middle,*)
+        # The page in the middle, scrolled there by a hand before the capture.
+        for _ in $(seq 1 "${GLANCE_MIDDLE_STEPS:-80}"); do probe scroll "$cx" "$cy" -120 0; sleep 0.05; done
+        sleep 1 ;;
+    esac
     shot page
     local origin id
     origin=$(probe app-pid "$bundle")
@@ -278,7 +333,7 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     done
     if [ "${display#Display}" = "$display" ]; then
         shot no-overlay
-        printf 'RESULT %s: the capture overlay did not open\n' "$name" >> "$evidence/summary.txt"
+        printf 'FAIL %s: the capture overlay did not open\n' "$name" >> "$evidence/summary.txt"
         return 0
     fi
     # The whole page area, scroll bar included, dragged from its top left to its bottom right.
@@ -290,29 +345,58 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     done
     printf '  selection %s\n' "$selection"
     shot selection
-    click 'Scrolling Capture…' || true
     case "$mode" in
         manual) title='Scroll Manually'; instructions='Scroll the page now.' ;;
         down) title='Auto Scroll Down'; instructions='Scrolling down by itself…' ;;
     esac
-    wait_for yes 20 glance-has "$title" || true
-    shot menu
-    click "$title" || true
+    case "$options" in
+        *,keys,*)
+            # S opens the four ways with their arrows on the area; Return starts the gold one.
+            key "$KEY_S"
+            appears 'Auto Scroll Down' 20 || fail 'S did not open the four ways'
+            shot ways
+            panel_words ways
+            local arrow
+            arrow=$(probe glance-center 'Auto Scroll Right arrow' 2>/dev/null || true)
+            if [ -n "$arrow" ]; then
+                # The pointer on the → arrow moves the gold there; ↑ brings it back to Auto Scroll Down.
+                probe move "${arrow%,*}" "${arrow#*,}"
+                sleep 0.6
+                shot arrow-pointed-at
+                key "$KEY_UP"
+            else
+                fail 'no arrows on the area'
+            fi
+            if [ "$mode" = manual ]; then key "$KEY_DOWN" --times 3; fi
+            key "$KEY_RETURN"
+            ;;
+        *)
+            click 'Scrolling Capture…' || true
+            appears "$title" 20 || true
+            shot menu
+            click "$title" || true
+            ;;
+    esac
     local started=$SECONDS
-    if ! wait_for yes 40 glance-has "$instructions"; then
+    if ! appears "$instructions" 40; then
         shot no-start
-        panel_words
-        message=$(panel_text)
-        printf 'RESULT %s: capture did not start; panel: %s\n' "$name" "$message" >> "$evidence/summary.txt"
+        panel_words no-start
+        printf 'FAIL %s: capture did not start; panel: %s\n' "$name" "$(panel_text no-start)" >> "$evidence/summary.txt"
+        quit_bundle app.richos.richglance || true
+        quit_bundle "$bundle" || true
         return 0
     fi
     sleep 1.5
     shot scrolling
-    if [ "$mode" = manual ]; then
-        # A hand turning the wheel down to the end of the page (GLANCE_MANUAL_STEPS steps of 120 points).
-        local cx=$((x + w / 2)) cy=$((y + h / 2)) count="${GLANCE_MANUAL_STEPS:-150}"
+    panel_words scrolling
+    manual_scroll() {
+        # A hand turning the wheel down (GLANCE_MANUAL_STEPS steps of 120 points, 190 by default).
+        local count="${GLANCE_MANUAL_STEPS:-190}"
         if [ "$ending" = cancel ]; then count=4; fi
         for _ in $(seq 1 "$count"); do probe scroll "$cx" "$cy" -120 0; sleep 0.3; done
+    }
+    if [ "$mode" = manual ]; then
+        manual_scroll
         shot scrolled
     else
         case "$ending" in stop) sleep 5 ;; cancel) sleep 3 ;; end) ;; esac
@@ -321,51 +405,97 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         stop) click Stop || true ;;
         cancel) click Cancel || true ;;
     esac
-    # The panel ends with an image (Copy Image), a refusal (Try Again…) or the canceled note (Done only).
-    local outcome=running
-    for _ in $(seq 1 200); do
-        probe approve-capture-reminder >/dev/null 2>&1 || true
-        if [ "$(probe glance-has 'Copy Image' 2>/dev/null || true)" = yes ]; then outcome=image; break; fi
-        if [ "$(probe glance-has 'Try Again' 2>/dev/null || true)" = yes ]; then outcome=refused; break; fi
-        if [ "$(probe glance-has 'Try Again…' 2>/dev/null || true)" = yes ]; then outcome=refused; break; fi
-        if [ "$ending" = cancel ] && [ "$(probe glance-has Stop 2>/dev/null || true)" = no ]; then outcome=canceled; break; fi
-        sleep 0.7
-    done
+    # The panel ends with an image (Copy Image), the one refusal (Try Again) or nothing after Cancel.
+    wait_outcome() {
+        outcome=running
+        for _ in $(seq 1 240); do
+            probe approve-capture-reminder >/dev/null 2>&1 || true
+            if [ "$(probe glance-has 'Copy Image' 2>/dev/null || true)" = yes ]; then outcome=image; break; fi
+            if [ "$(probe glance-has 'Try Again' 2>/dev/null || true)" = yes ]; then outcome=refused; break; fi
+            if [ "$ending" = cancel ] && [ "$(probe glance-has Stop 2>/dev/null || true)" = no ]; then outcome=canceled; break; fi
+            sleep 0.7
+        done
+    }
+    local outcome
+    wait_outcome
     local seconds=$((SECONDS - started))
     sleep 0.5
     shot ended
-    panel_words
-    message=$(panel_text)
-    if [ "$outcome" = image ]; then
-        click 'Copy Image' || true
-        sleep 1
-        if probe clipboard-write /Users/admin/scroll-result.png && guest --pull /Users/admin/scroll-result.png "$evidence/$name-result.png"; then
-            result="$(sips -g pixelWidth -g pixelHeight "$evidence/$name-result.png" | awk '/pixel/ {print $2}' | paste -sd x -)"
-            if [ -n "$expect" ]; then
-                "$work/check" "$evidence/$name-result.png" "$expect" "$([ "$ending" = end ] || [ "$mode" = manual ] && echo whole || echo partial)" > "$evidence/$name-check.txt" 2>&1 || true
-                check=$(tail -1 "$evidence/$name-check.txt")
+    panel_words ended
+    message=$(panel_text ended)
+    # What the picture must hold: from the top the whole page, from the middle its rest; Stop while it
+    # scrolls by itself a stretch of it, every line once and in order.
+    case "$options" in *,middle,*) how='tail' ;; *) how='whole' ;; esac
+    if [ "$ending" = stop ] && [ "$mode" != manual ]; then how=partial; fi
+    if [ "$ending" = cancel ]; then
+        [ "$outcome" = canceled ] || fail "Cancel left outcome=$outcome"
+    elif [ "$outcome" != image ]; then
+        fail "no picture (outcome=$outcome)"
+    elif [ -n "$continuing" ]; then
+        # Round 120.1: the page is too long for one picture; part 1 is kept and part 2 continues.
+        appears 'Continue with Auto Scroll' 8 || fail 'no Continue with Auto Scroll at the maximum'
+        shot maximum-reached
+        panel_words maximum
+        pull_copy "$evidence/$name-part-1.png" || fail 'part 1 could not be copied'
+        appears 'Continue with Auto Scroll' 8 || fail 'the panel closed after copying part 1'
+        if [ "$continuing" = auto ]; then key "$KEY_RETURN"; else key "$KEY_M"; fi
+        local part2='Part 2 · Scrolling down by itself…'
+        if [ "$continuing" = manual ]; then part2='Part 2 · Scroll the page down now.'; fi
+        if appears "$part2" 40; then
+            sleep 1
+            shot part-2-start
+            panel_words part-2
+            if [ "$continuing" = manual ]; then manual_scroll; shot part-2-scrolled; click Stop || true; fi
+            wait_outcome
+            sleep 0.5
+            shot two-pictures-part-2
+            panel_words two-pictures
+            message=$(panel_text two-pictures)
+            pull_copy "$evidence/$name-part-2.png" || fail 'part 2 could not be copied'
+            key "$KEY_1"
+            sleep 0.8
+            shot two-pictures-part-1
+            if [ -f "$evidence/$name-part-1.png" ] && [ -f "$evidence/$name-part-2.png" ]; then
+                result="$(size_of "$evidence/$name-part-1.png") + $(size_of "$evidence/$name-part-2.png")"
+                check=$(read_back "$evidence/$name-part-1.png+$evidence/$name-part-2.png" "$how" "$evidence/$name-check.txt")
             fi
+        else
+            fail "part 2 did not start ($part2)"
+            shot part-2-no-start
         fi
         click Done || true
-    elif [ "$outcome" = canceled ]; then
-        :
-    elif [ "$outcome" = refused ]; then
-        click Close || true
+    else
+        if pull_copy "$evidence/$name-result.png"; then
+            result="$(size_of "$evidence/$name-result.png")"
+            check=$(read_back "$evidence/$name-result.png" "$how" "$evidence/$name-check.txt")
+        else
+            fail 'the picture could not be copied'
+        fi
+        click Done || true
     fi
+    case "$check" in PASS*|'not checked') ;; *) fail "read back: $check" ;; esac
+    if [ "$outcome" = refused ]; then click Close || true; fi
     sleep 0.5
     local left
     left=$(probe app-pid app.richos.richglance 2>/dev/null || echo '?')
-    printf 'RESULT %s: outcome=%s after %ss; image=%s; check=%s; panel=%s; RichGlance pid after closing=%s\n' \
-        "$name" "$outcome" "$seconds" "$result" "$check" "$message" "$left" | tee -a "$evidence/summary.txt"
+    printf '%s %s: outcome=%s after %ss; image=%s; check=%s; panel=%s; RichGlance pid after closing=%s;%s\n' \
+        "$verdict" "$name" "$outcome" "$seconds" "$result" "$check" "$message" "$left" "$reasons" | tee -a "$evidence/summary.txt"
     quit_bundle app.richos.richglance || true
     quit_bundle "$bundle" || true
+    guest /usr/bin/defaults delete app.richos.richglance RichGlanceScrollingPictureLimitForTesting 2>/dev/null || true
+    if [ "${GLANCE_KEEP_FRAMES:-}" = 1 ]; then
+        guest "cd /Users/admin/frames && tar czf /Users/admin/frames-$name.tgz $name" 2>/dev/null &&
+            guest --pull "/Users/admin/frames-$name.tgz" "$evidence/$name-frames.tgz" || true
+    fi
 }
 
 : > "$evidence/summary.txt"
 for scenario in "$@"; do
     name="${scenario//:/-}"
+    name="${name//,/-}"
+    name="${name//=/-}"
     IFS=: read -r -a fields <<< "$scenario"
-    run_scenario "${fields[@]}" || printf 'RESULT %s: walk error\n' "$name" >> "$evidence/summary.txt"
+    run_scenario "${fields[@]}" || printf 'FAIL %s: walk error\n' "$name" >> "$evidence/summary.txt"
 done
 guest --pull /Users/admin/Library/Logs/RichOS/richfiles-timing.jsonl "$evidence/timing.jsonl" || true
 for bundle in app.richos.richglance com.apple.Safari com.google.Chrome; do
@@ -375,3 +505,5 @@ for bundle in app.richos.richglance com.apple.Safari com.google.Chrome; do
 done
 printf '\n'
 cat "$evidence/summary.txt"
+# Every scenario must pass.
+if grep -q '^FAIL' "$evidence/summary.txt"; then exit 1; fi

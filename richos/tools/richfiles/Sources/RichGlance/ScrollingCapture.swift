@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import ImageIO
 import RichFilesCore
 
 /// Scrolling capture as round 120 draws it: it starts the moment a way is chosen, a bar under the
@@ -276,8 +277,27 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 
     private func verify(_ frame: CGImage, resampling: Bool = false) async -> ScrollStitcher.Update {
         let progress = await assembler.append(frame, resampling: resampling)
+        keepForTesting(frame, progress.update)
         if recording, !Task.isCancelled { await updateProgress(progress) }
         return progress.update
+    }
+
+    private var keptForTesting = 0
+
+    /// A debug build keeps every view the stitcher is given, with what the stitcher made of it, in the
+    /// folder the RichGlanceScrollingFramesForTesting default names, so a capture in the test VM can be
+    /// replayed through the stitcher on the host. A release build never does.
+    private func keepForTesting(_ frame: CGImage, _ update: ScrollStitcher.Update) {
+        #if DEBUG
+        guard let folder = UserDefaults.standard.string(forKey: "RichGlanceScrollingFramesForTesting"), !folder.isEmpty else { return }
+        keptForTesting += 1
+        let url = URL(fileURLWithPath: folder).appendingPathComponent(String(format: "%04d-part%d-%@.png", keptForTesting, partNumber, "\(update)"))
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        if let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(destination, frame, nil)
+            CGImageDestinationFinalize(destination)
+        }
+        #endif
     }
 
     private func updateProgress(_ progress: ScrollAssembly.Progress) async {
@@ -861,6 +881,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     // Read the current view again so coalesced or late delivery cannot hide a change.
                     guard !Task.isCancelled else { return }
                     let progress = await assembler.append(final, final: true)
+                    keepForTesting(final, progress.update)
                     received += 1
                     if case .moved = progress.update { accepted += 1 }
                     if progress.update == .limit { failure = .sizeLimit }
