@@ -191,8 +191,14 @@ guest --push "$work/fixture.zip" /Users/admin/fixture.zip
 guest --push "$work/app.zip" /Users/admin/walk-app.zip
 guest --push "$work/article.html" /Users/admin/glance-article.html
 if [ "${GLANCE_DARK:-}" = 1 ]; then
-    # Dark appearance for the whole disposable guest, before any app opens.
+    # Dark appearance for the whole disposable guest, before any app opens. The default alone takes
+    # effect only at the next login (measured: the walk's screenshots stayed light), so System Events
+    # switches the running session too, and the walk stops if it did not.
     guest /usr/bin/defaults write -g AppleInterfaceStyle Dark
+    "$T/ax.sh" "$vm" 'tell application "System Events" to tell appearance preferences to set dark mode to true' >/dev/null 2>&1 || true
+    dark=$("$T/ax.sh" "$vm" 'tell application "System Events" to tell appearance preferences to return dark mode' 2>&1 | tail -1 || true)
+    printf 'guest dark mode: %s\n' "$dark"
+    case "$dark" in *true*) ;; *) die "the guest did not switch to Dark ($dark)" ;; esac
 fi
 guest /usr/sbin/system_profiler SPDisplaysDataType | grep -E 'Resolution|Retina|UI Looks' || true
 if [ -f "$work/limits" ]; then
