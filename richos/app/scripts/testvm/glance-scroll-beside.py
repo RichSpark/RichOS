@@ -5,7 +5,7 @@ the design round's own capture of that state, at the same height, for a person t
   glance-scroll-beside.py <walk-evidence-dir> <rounds-dir> <out-dir> [--theme light|dark] [--before DIR]
 
 <walk-evidence-dir> is a glance-browser-scroll-walk.sh output directory; <rounds-dir> is
-design/mockups/rounds in richos-hq (round 120 and round 120.1 captures are read from it). Each walk
+design/mockups/rounds in richos-hq (round 120, 120.1 and 120.2 captures are read from it). Each walk
 screenshot whose stage names a design state (STATES below) becomes <out-dir>/<theme>-<state>-<shot>.png:
 the design's capture on the left, the app on the right, each labeled. With --before DIR (a walk of an
 older build with the same scenario names), a third column shows that build at the same stage.
@@ -20,6 +20,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 # Walk stage (and scenario words) -> the design's capture of that state, newest round first.
 STATES = [
+    ('gold-on-open-in-editor', None, ['round-120.2/captures/{t}-40-gold-on-open-in-editor.jpg']),
+    ('gold-on-save-png', None, ['round-120.2/captures/{t}-41-gold-on-save-png.jpg']),
+    ('gold-on-capture-again', None, ['round-120.2/captures/{t}-42-gold-on-capture-again.jpg']),
+    ('maximum-gold-on-continue-manually', None, ['round-120.2/captures/{t}-43-maximum-gold-on-continue-manually.jpg']),
     ('ways', None, ['round-120.1/captures/{t}-27-middle-ways.jpg', 'round-120.1/captures/{t}-02-ways-to-scroll.jpg']),
     ('arrow-pointed-at', None, ['round-120.1/captures/{t}-23-arrow-pointed-at.jpg']),
     ('menu', None, ['round-120.1/captures/{t}-02-ways-to-scroll.jpg']),
@@ -30,16 +34,16 @@ STATES = [
     ('scrolling', None, ['round-120/captures/{t}-03-auto-scrolling.jpg']),
     ('scrolled', 'manual', ['round-120/captures/{t}-06-manual-scrolling.jpg']),
     ('ended', 'cancel', ['round-120/captures/{t}-20-canceled.jpg']),
-    ('ended', 'continue', ['round-120.1/captures/{t}-30-maximum-reached.jpg']),
-    ('ended', 'manual', ['round-120/captures/{t}-08-manual-result.jpg']),
-    ('ended', 'middle', ['round-120.1/captures/{t}-29-middle-result.jpg']),
-    ('ended', None, ['round-120.1/captures/{t}-04-auto-result.jpg']),
-    ('maximum-reached', None, ['round-120.1/captures/{t}-30-maximum-reached.jpg']),
+    ('ended', 'continue', ['round-120.2/captures/{t}-30-maximum-reached.jpg']),
+    ('ended', 'manual', ['round-120.2/captures/{t}-08-manual-result.jpg']),
+    ('ended', 'middle', ['round-120.2/captures/{t}-29-middle-result.jpg']),
+    ('ended', None, ['round-120.2/captures/{t}-04-auto-result.jpg']),
+    ('maximum-reached', None, ['round-120.2/captures/{t}-30-maximum-reached.jpg']),
     ('part-2-start', 'continue-manual', ['round-120.1/captures/{t}-32-part-2-manual-start.jpg']),
     ('part-2-start', None, ['round-120.1/captures/{t}-31-part-2-auto.jpg']),
     ('part-2-scrolled', None, ['round-120.1/captures/{t}-33-part-2-manual-scrolling.jpg']),
-    ('two-pictures-part-2', None, ['round-120.1/captures/{t}-34-two-pictures-part-2.jpg']),
-    ('two-pictures-part-1', None, ['round-120.1/captures/{t}-35-two-pictures-part-1.jpg']),
+    ('two-pictures-part-2', None, ['round-120.2/captures/{t}-34-two-pictures-part-2.jpg']),
+    ('two-pictures-part-1', None, ['round-120.2/captures/{t}-35-two-pictures-part-1.jpg']),
 ]
 HEIGHT = 900
 

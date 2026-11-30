@@ -241,7 +241,7 @@ chrome_app='/Applications/Google Chrome.app'
 guest --push "$T/hid-key.py" /Users/admin/hid-key.py
 # A key pressed the way a hardware keyboard presses it (hid-key.py, key codes as macOS numbers them).
 key() { guest /usr/bin/python3 /Users/admin/hid-key.py "$@" >/dev/null; }
-KEY_S=1 KEY_M=46 KEY_1=18 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126
+KEY_S=1 KEY_M=46 KEY_1=18 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126 KEY_LEFT=123 KEY_RIGHT=124
 # Read one picture (or parts joined by +) back against the page's lines; prints the checker's last line.
 read_back() {
     local pictures="$1" how="$2" out="$3"
@@ -252,7 +252,9 @@ read_back() {
 # Copy Image on the panel and pull the picture the clipboard holds.
 pull_copy() {
     rm -f "$1"
-    click 'Copy Image' || true
+    # The clipboard is emptied first, so only the picture this Copy Image put there can be read back.
+    guest "printf '' | /usr/bin/pbcopy" || return 1
+    click 'Copy Image' || return 1
     sleep 1.5
     probe clipboard-write /Users/admin/scroll-result.png && guest --pull /Users/admin/scroll-result.png "$1"
 }
@@ -263,7 +265,7 @@ appears() { wait_for yes "$2" glance-has "$1"; }
 run_scenario() {
     local browser="$1" page="$2" mode="$3" ending="$4" options=",${5:-},"
     local bundle url title instructions selection area expect='' x y w h result=none message='' check='not checked'
-    local verdict=PASS reasons='' limit='' continuing='' how
+    local verdict=PASS reasons='' limit='' continuing='' how approver=''
     case "$browser" in safari) bundle=com.apple.Safari ;; chrome) bundle=com.google.Chrome ;; esac
     case "$page" in
         article) url='file:///Users/admin/glance-article.html'; expect="$work/article.expect" ;;
@@ -324,6 +326,10 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     # shellcheck disable=SC2016  # $HOME, $1 and $2 are the guest shell's, expanded there
     guest /bin/bash -c 'dir="$HOME/Library/Application Support/app.richos.richglance/Capture Requests"; umask 077; mkdir -p "$dir"; printf "%s" "$2" > "$dir/$1"' bash "$id" "$origin"
     guest open -g -a "$viewer" "richglance-capture://request/$id" --args --capture-request
+    # macOS asks now and then whether RichGlance may keep reading the screen; a person answers Allow.
+    # Answered here every half second for the whole scenario, so the question never sits on the page.
+    ( while :; do probe approve-capture-reminder >/dev/null 2>&1 || true; sleep 0.5; done ) &
+    approver=$!
     local display=''
     for _ in $(seq 1 80); do
         display=$(probe selection 2>/dev/null || true)
@@ -334,6 +340,7 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     if [ "${display#Display}" = "$display" ]; then
         shot no-overlay
         printf 'FAIL %s: the capture overlay did not open\n' "$name" >> "$evidence/summary.txt"
+        kill "$approver" 2>/dev/null || true
         return 0
     fi
     # The whole page area, scroll bar included, dragged from its top left to its bottom right.
@@ -384,6 +391,7 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         printf 'FAIL %s: capture did not start; panel: %s\n' "$name" "$(panel_text no-start)" >> "$evidence/summary.txt"
         quit_bundle app.richos.richglance || true
         quit_bundle "$bundle" || true
+        kill "$approver" 2>/dev/null || true
         return 0
     fi
     sleep 1.5
@@ -393,6 +401,9 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         # A hand turning the wheel down (GLANCE_MANUAL_STEPS steps of 120 points, 190 by default).
         local count="${GLANCE_MANUAL_STEPS:-190}"
         if [ "$ending" = cancel ]; then count=4; fi
+        # The hand is on the page first: a real move, so what lights up under it follows the pointer.
+        probe move "$cx" "$cy"
+        sleep 0.3
         for _ in $(seq 1 "$count"); do probe scroll "$cx" "$cy" -120 0; sleep 0.3; done
     }
     if [ "$mode" = manual ]; then
@@ -412,7 +423,10 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
             probe approve-capture-reminder >/dev/null 2>&1 || true
             if [ "$(probe glance-has 'Copy Image' 2>/dev/null || true)" = yes ]; then outcome=image; break; fi
             if [ "$(probe glance-has 'Try Again' 2>/dev/null || true)" = yes ]; then outcome=refused; break; fi
-            if [ "$ending" = cancel ] && [ "$(probe glance-has Stop 2>/dev/null || true)" = no ]; then outcome=canceled; break; fi
+            # After Cancel the bar is gone; RichGlance may have quit with it.
+            if [ "$ending" = cancel ]; then
+                case "$(probe glance-has Stop 2>/dev/null || true)" in yes) ;; *) outcome=canceled; break ;; esac
+            fi
             sleep 0.7
         done
     }
@@ -436,6 +450,8 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         appears 'Continue with Auto Scroll' 8 || fail 'no Continue with Auto Scroll at the maximum'
         shot maximum-reached
         panel_words maximum
+        # Round 120.2: → moves the gold to Continue Manually, ← back.
+        key "$KEY_RIGHT"; sleep 0.5; shot maximum-gold-on-continue-manually; key "$KEY_LEFT"; sleep 0.3
         pull_copy "$evidence/$name-part-1.png" || fail 'part 1 could not be copied'
         appears 'Continue with Auto Scroll' 8 || fail 'the panel closed after copying part 1'
         if [ "$continuing" = auto ]; then key "$KEY_RETURN"; else key "$KEY_M"; fi
@@ -465,6 +481,13 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         fi
         click Done || true
     else
+        case "$options" in *,keys,*)
+            # Round 120.2: → walks the gold through Open in Editor, Save PNG… and Capture Again; ← back.
+            for stage in gold-on-open-in-editor gold-on-save-png gold-on-capture-again; do
+                key "$KEY_RIGHT"; sleep 0.5; shot "$stage"; panel_words "$stage"
+            done
+            key "$KEY_LEFT" --times 3; sleep 0.3 ;;
+        esac
         if pull_copy "$evidence/$name-result.png"; then
             result="$(size_of "$evidence/$name-result.png")"
             check=$(read_back "$evidence/$name-result.png" "$how" "$evidence/$name-check.txt")
@@ -483,6 +506,8 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     quit_bundle app.richos.richglance || true
     quit_bundle "$bundle" || true
     guest /usr/bin/defaults delete app.richos.richglance RichGlanceScrollingPictureLimitForTesting 2>/dev/null || true
+    kill "$approver" 2>/dev/null || true
+    wait "$approver" 2>/dev/null || true
     if [ "${GLANCE_KEEP_FRAMES:-}" = 1 ]; then
         guest "cd /Users/admin/frames && tar czf /Users/admin/frames-$name.tgz $name" 2>/dev/null &&
             guest --pull "/Users/admin/frames-$name.tgz" "$evidence/$name-frames.tgz" || true
