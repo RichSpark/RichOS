@@ -826,13 +826,22 @@ struct ScrollStitcher {
     /// The pixels with detail that do not match when `new` is placed at `offset` from `old`, leaving
     /// out the bands that stay put, per thousand pixels of the overlap: every pixel is compared, for a
     /// close call. A share, so a long move with less overlap is not favored for having fewer to compare.
+    /// With the user's pointer over the views, the share is taken both with and without the rows around
+    /// it, and the lower one counts: the real move is clean on one of them, whether the row lit under
+    /// the pointer stayed with it or lagged behind, while a move a few rows off is clean on neither.
     private static func mismatches(_ old: Raster, _ new: Raster, _ offset: Offset, bands: Fixed) -> Double {
+        let around = share(old, new, offset, bands: bands, leavingOutPointer: true)
+        guard old.pointer != nil || new.pointer != nil else { return around }
+        return min(around, share(old, new, offset, bands: bands, leavingOutPointer: false))
+    }
+
+    private static func share(_ old: Raster, _ new: Raster, _ offset: Offset, bands: Fixed, leavingOutPointer: Bool) -> Double {
         let rows = max(0, offset.y)..<min(old.height, old.height + offset.y)
         let columns = max(0, offset.x)..<min(old.width, old.width + offset.x)
         var count = 0
         var compared = 0
         for y in rows where !bands.row(y) && !bands.row(y - offset.y)
-            && old.pointer?.contains(y) != true && new.pointer?.contains(y - offset.y) != true {
+            && (!leavingOutPointer || (old.pointer?.contains(y) != true && new.pointer?.contains(y - offset.y) != true)) {
             // Every other column: a letter's stroke is wider than one pixel.
             for x in stride(from: columns.lowerBound, to: columns.upperBound, by: 2) {
                 let a = old.pixels[y * old.width + x]
