@@ -39,7 +39,7 @@ final class CaptureCanvas: NSView {
     var edit: (() -> Void)?
     var save: (() -> Void)?
     var pin: (() -> Void)?
-    var scroll: ((Int) -> Void)? { didSet { scrollMenu.isHidden = scroll == nil } }
+    var scroll: ((Int) -> Void)?
     var escape: (() -> Void)?
     var cancel: (() -> Void)?
     var chooseTarget: ((CGPoint?) -> Void)?
@@ -57,21 +57,16 @@ final class CaptureCanvas: NSView {
     private var originTitle = ""
     private var doesIncludePointer = false
     private var delay = 0
-    private var returnAction = ScreenshotStore.Action.copy
     private let controls = CaptureControls()
-    private let actions = NSStackView()
-    private let actionButtons = NSStackView()
-    private let hint = NSTextField(labelWithString: "")
-    private let copyButton = NSButton(title: "Copy Image", target: nil, action: nil)
-    private let editButton = NSButton(title: "Open in Editor", target: nil, action: nil)
-    private let pinButton = NSButton(title: "Pin to Screen", target: nil, action: nil)
-    private let saveButton = NSButton(title: "Save PNG…", target: nil, action: nil)
-    private let retryButton = NSButton(title: "Back", target: nil, action: nil)
-    private let scrollMenu = NSPopUpButton(frame: .zero, pullsDown: true)
-    private let actionMenu = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let actions = CaptureActionBar()
+    private var wasReady = false
     private var pointerTracking: NSTrackingArea?
     private var regionDrag: (anchor: CGPoint, initial: GlanceCaptureSelection, handle: Int)?
     private var failure: String?
+    /// The magnifier and the size beside it, for VoiceOver and the accessibility tree.
+    private let lensElement = NSAccessibilityElement()
+    private let readoutElement = NSAccessibilityElement()
+    private var drawsLens = false
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
@@ -86,60 +81,32 @@ final class CaptureCanvas: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Region selection")
-        actions.orientation = .vertical
-        actions.alignment = .leading
-        actions.spacing = 5
-        actions.edgeInsets = NSEdgeInsets(top: 7, left: 8, bottom: 7, right: 8)
-        actions.wantsLayer = true
-        actions.layer?.cornerRadius = 12
-        actions.layer?.borderWidth = 1
-        hint.font = .systemFont(ofSize: 16)
-        hint.lineBreakMode = .byTruncatingTail
-        hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        actions.addArrangedSubview(hint)
-        actionButtons.spacing = 6
-        actions.addArrangedSubview(actionButtons)
-        for (button, action) in [(copyButton, #selector(copyPressed)), (editButton, #selector(editPressed)),
-                                 (saveButton, #selector(savePressed)), (pinButton, #selector(pinPressed)), (retryButton, #selector(startOver))] {
-            button.target = self
-            button.action = action
-            button.bezelStyle = .rounded
-            button.font = .systemFont(ofSize: 16, weight: .medium)
-            button.controlSize = .large
-            button.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        }
-        copyButton.setAccessibilityLabel("Copy Image")
-        editButton.setAccessibilityLabel("Open in Editor")
-        actionMenu.addItems(withTitles: ["↩", "Return copies the image", "Return opens the editor"])
-        actionMenu.setAccessibilityLabel("Default capture action")
-        actionMenu.target = self
-        actionMenu.action = #selector(pickAction)
-        scrollMenu.addItems(withTitles: ["Scrolling Capture…", "Scroll Manually", "Auto Scroll Down",
-                                         "Auto Scroll Right", "Auto Scroll Down and Right"])
-        scrollMenu.setAccessibilityLabel("Scrolling Capture…")
-        scrollMenu.target = self
-        scrollMenu.action = #selector(pickScroll)
-        scrollMenu.isHidden = true
-        for menu in [actionMenu, scrollMenu] {
-            menu.font = .systemFont(ofSize: 16)
-            menu.controlSize = .large
-        }
-        for view in [copyButton, editButton, actionMenu, saveButton, pinButton, scrollMenu, retryButton] {
-            actionButtons.addArrangedSubview(view)
-        }
+        lensElement.setAccessibilityRole(.image)
+        lensElement.setAccessibilityLabel("Magnifier")
+        readoutElement.setAccessibilityRole(.staticText)
+        readoutElement.setAccessibilityLabel("Selection size")
+        for element in [lensElement, readoutElement] { element.setAccessibilityParent(self) }
+        actions.run = { [weak self] in self?.perform($0) }
+        actions.back = { [weak self] in self?.startOver() }
+        actions.scroll = { [weak self] in self?.scroll?($0) }
+        actions.changeAction = { [weak self] in self?.changeAction?($0) }
+        actions.nextDelay = { [weak self] in self?.nextDelay() }
+        actions.changePointer = { [weak self] in self?.changePointer?($0) }
         controls.modeChanged = { [weak self] in self?.changeMode?($0) }
         controls.delayChanged = { [weak self] in self?.changeDelay?($0) }
         controls.pointerChanged = { [weak self] in self?.changePointer?($0) }
         controls.canceled = { [weak self] in self?.cancel?() }
         addSubview(controls)
         addSubview(actions)
-        applyAppearance()
         refresh()
     }
 
     required init?(coder: NSCoder) { nil }
 
     var ready: Bool { mode == .region ? selection.phase == .refining && selection.canCapture : locked }
+    /// Choosing what to capture: no region started, no window or display chosen. The capture bar is on
+    /// screen only then (round 119).
+    var aiming: Bool { mode == .region ? selection.phase == .aiming : !locked }
     var visibleCrop: CGRect? { mode == .region ? selection.crop : targetRect.map(geometry.sourceRect) }
 
     func configure(mode: CaptureMode, active: Bool, delay: Int, pointer: Bool, action: ScreenshotStore.Action, origin: String) {
@@ -147,22 +114,9 @@ final class CaptureCanvas: NSView {
         isActiveDisplay = active
         self.delay = delay
         doesIncludePointer = pointer
-        returnAction = action
         originTitle = origin
         controls.update(mode: mode, delay: delay, includesPointer: pointer)
-        controls.isHidden = !active || copiesText
-        editButton.isHidden = copiesText
-        saveButton.isHidden = copiesText
-        pinButton.isHidden = copiesText
-        actionMenu.isHidden = copiesText
-        scrollMenu.isHidden = copiesText || scroll == nil
-        copyButton.title = copiesText ? "Copy Text ↩" : action == .copy ? "Copy Image ↩" : "Copy Image"
-        copyButton.setAccessibilityLabel(copiesText ? "Copy Text" : "Copy Image")
-        retryButton.title = copiesText ? "Adjust Area" : "Back"
-        editButton.title = action == .editor ? "Open in Editor ↩" : "Open in Editor"
-        actionMenu.item(at: 1)?.state = action == .copy ? .on : .off
-        actionMenu.item(at: 2)?.state = action == .editor ? .on : .off
-        applyAppearance()
+        actions.configure(startsOn: action, copiesText: copiesText, delay: delay, pointer: pointer)
         refresh()
     }
 
@@ -183,8 +137,7 @@ final class CaptureCanvas: NSView {
     }
 
     func focusAction() {
-        let action: NSView = returnAction == .copy ? copyButton : editButton
-        window?.makeFirstResponder(ready ? action : self)
+        window?.makeFirstResponder(self)
     }
 
     override func updateTrackingAreas() {
@@ -279,8 +232,11 @@ final class CaptureCanvas: NSView {
         defer { needsDisplay = true }
         if modifiers == [.shift], event.keyCode == 36, mode == .region {
             if !event.isARepeat { selection.shiftReturn(); refresh(); focusAction() }
+        } else if modifiers == [.shift], event.keyCode == 49 {
+            // Shift–Space walks the gold button back; it does nothing while aiming or dragging.
+            if ready, regionDrag == nil, !copiesText, !event.isARepeat { actions.walk(by: -1) }
         } else if !copiesText, modifiers == [.command], key == "s" {
-            if !event.isARepeat { save?() }
+            if !event.isARepeat { perform(.save) }
         } else if modifiers.isEmpty || modifiers == .option {
             let direction: [UInt16: (Int, Int)] = [123: (-1, 0), 124: (1, 0), 125: (0, 1), 126: (0, -1)]
             if let move = direction[event.keyCode], mode == .region {
@@ -302,7 +258,11 @@ final class CaptureCanvas: NSView {
                     if mode != .region, !ready { chooseTarget?(nil) }
                     else { performReturn() }
                 }
-            case 49: if !copiesText, !event.isARepeat { changeMode?(mode.next) }
+            case 49:
+                // Space walks the targets while aiming and the five actions once a target is ready.
+                if !copiesText, !event.isARepeat {
+                    if ready { if regionDrag == nil { actions.walk(by: 1) } } else if aiming { changeMode?(mode.next) }
+                }
             default:
                 guard ["m", "r", "t", "p", "c", "e", "s"].contains(key) else { return false }
                 guard !event.isARepeat else { return true }
@@ -310,27 +270,41 @@ final class CaptureCanvas: NSView {
                 switch key {
                 case "m": if mode == .region { selection.toggleLens(); refresh() }
                 case "r": startOver()
-                case "t":
-                    let values = [0, 3, 5, 10]
-                    changeDelay?(values[((values.firstIndex(of: delay) ?? 0) + 1) % values.count])
-                case "p": if ready { pin?() } else { changePointer?(!doesIncludePointer) }
-                case "c": copy?()
-                case "e": edit?()
-                default: if scroll != nil, ready { scrollMenu.performClick(nil) }
+                case "t": nextDelay()
+                // A badged key runs its button and, like a click, makes it the gold one.
+                case "p": if ready { perform(.pin) } else { changePointer?(!doesIncludePointer) }
+                case "c": perform(.copy)
+                case "e": perform(.edit)
+                default: if scroll != nil, ready { perform(.scroll) }
                 }
             }
         } else { return false }
         return true
     }
 
+    /// Return runs the gold button.
     private func performReturn() {
-        if returnAction == .copy { copy?() }
-        else { edit?() }
+        if copiesText { copy?() } else { perform(actions.gold) }
+    }
+
+    private func perform(_ action: CaptureAction) {
+        actions.choose(action)
+        switch action {
+        case .copy: copy?()
+        case .edit: edit?()
+        case .save: save?()
+        case .pin: pin?()
+        case .scroll: if scroll != nil { actions.showScrollMenu() }
+        }
+    }
+
+    private func nextDelay() {
+        let values = CaptureControls.seconds
+        changeDelay?(values[((values.firstIndex(of: delay) ?? 0) + 1) % values.count])
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
         needsDisplay = true
     }
 
@@ -368,6 +342,17 @@ final class CaptureCanvas: NSView {
         label(readout, in: position.label, size: 16, compact: true)
         if selection.showsLens { drawLens(in: position.lens, context: context) }
         drawFailure()
+        if let window {
+            drawsLens = selection.showsLens
+            lensElement.setAccessibilityFrame(window.convertToScreen(convert(position.lens, to: nil)))
+            readoutElement.setAccessibilityFrame(window.convertToScreen(convert(position.label, to: nil)))
+            readoutElement.setAccessibilityValue(readout)
+        }
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        let own: [Any] = mode == .region && isActiveDisplay ? (drawsLens ? [lensElement] : []) + [readoutElement] : []
+        return (super.accessibilityChildren() ?? []) + own
     }
 
     private func drawFailure() {
@@ -383,17 +368,7 @@ final class CaptureCanvas: NSView {
         needsDisplay = true
     }
 
-    @objc private func copyPressed() { copy?() }
-    @objc private func editPressed() { edit?() }
-    @objc private func savePressed() { save?() }
-    @objc private func pinPressed() { pin?() }
-    @objc private func startOver() { if ready { escape?() } }
-    @objc private func pickAction() {
-        if actionMenu.indexOfSelectedItem > 0 { changeAction?(actionMenu.indexOfSelectedItem == 1 ? .copy : .editor) }
-    }
-    @objc private func pickScroll() {
-        if scrollMenu.indexOfSelectedItem > 0 { scroll?(scrollMenu.indexOfSelectedItem - 1) }
-    }
+    private func startOver() { if ready { escape?() } }
 
     func resetSelection() -> Bool {
         fixedRepeat = false
@@ -428,38 +403,27 @@ final class CaptureCanvas: NSView {
         failure = nil
         setAccessibilityValue(mode == .region ? dimensions : targetDescription)
         window?.invalidateCursorRects(for: self)
-        actions.isHidden = !isActiveDisplay || !ready
+        controls.isHidden = !isActiveDisplay || copiesText || !aiming
+        // The after-capture bar: from the moment a target is ready, hidden while a handle or the box is
+        // dragged. A new target starts the gold on the remembered button.
+        if ready, !wasReady, regionDrag == nil { actions.startOver() }
+        wasReady = ready
+        actions.isHidden = !isActiveDisplay || !ready || regionDrag != nil
         let area = mode == .region ? selection.crop.map(geometry.viewRect) : targetRect
         if !actions.isHidden, let area {
-            let placement = mode == .region ? lensPlacement(around: geometry.viewPoint(selection.target)) : (.zero, .zero)
-            let size = mode == .region ? readout : targetDescription
-            let verb = returnAction == .copy ? "copies" : "opens"
-            let suffix = delay == 0 ? "" : " after \(delay) s"
-            let route = returnAction == .copy && !originTitle.isEmpty ? " and takes you back to \(originTitle)" : ""
-            hint.stringValue = copiesText ? "Return copies text from this area." : "Return \(verb) \(size)\(suffix)\(route)."
-            actions.frame = actionPlacement(around: area, avoiding: placement)
+            actions.describe(size: mode == .region ? readout : targetDescription, origin: originTitle)
+            actions.frame = actionPlacement(around: area)
+            actions.bounds = CGRect(origin: .zero, size: actions.fittingSize)
         }
-        let controlsSize = controls.fittingSize
+        let controlsSize = fitted(controls.fittingSize)
         let bottom = CGRect(x: (bounds.width - controlsSize.width) / 2,
                             y: bounds.maxY - controlsSize.height - 14, width: controlsSize.width, height: controlsSize.height)
-        let point = mode == .region ? geometry.viewPoint(selection.target) : .zero
-        // Keep the bar reachable from above. Move it when aiming below it or when it covers a crop.
-        let aimsBelow = point.y > bottom.maxY && (bottom.minX...bottom.maxX).contains(point.x)
-        let top = CGRect(x: bottom.minX, y: 14, width: bottom.width, height: bottom.height)
-        let pointsAtTopBar = controls.frame == top && top.contains(point)
-        controls.frame = area?.intersects(bottom) == true || aimsBelow || pointsAtTopBar ||
-            (!actions.isHidden && actions.frame.intersects(bottom)) ? top : bottom
+        // Along the bottom; at the top only while aiming a region below it.
+        let point = geometry.viewPoint(selection.target)
+        let aimsBelow = mode == .region && point.y > bottom.maxY && (bottom.minX...bottom.maxX).contains(point.x)
+        controls.frame = aimsBelow ? CGRect(x: bottom.minX, y: 14, width: bottom.width, height: bottom.height) : bottom
+        controls.bounds = CGRect(origin: .zero, size: controls.fittingSize)
         needsDisplay = true
-    }
-
-    private func applyAppearance() {
-        actions.layer?.backgroundColor = surface.cgColor
-        actions.layer?.borderColor = border.cgColor
-        hint.textColor = ink
-        styleAction(copyButton, primary: returnAction == .copy)
-        styleAction(editButton, primary: returnAction == .editor)
-        styleAction(saveButton, primary: false)
-        styleAction(retryButton, primary: false)
     }
 
     private func positions(_ box: CGRect) -> [CGPoint] {
@@ -523,20 +487,9 @@ final class CaptureCanvas: NSView {
                                            width: width, height: 26), size: 16)
     }
 
-    private func styleAction(_ button: NSButton, primary: Bool) {
-        let signal = dark ? Self.gold : NSColor(srgbRed: 113 / 255, green: 87 / 255, blue: 21 / 255, alpha: 1)
-        button.isBordered = false
-        button.wantsLayer = true
-        button.layer?.cornerRadius = 8
-        button.layer?.borderWidth = 1
-        button.layer?.borderColor = (primary ? signal : border).cgColor
-        button.layer?.backgroundColor = (primary ? signal : surface).cgColor
-        button.attributedTitle = NSAttributedString(string: "  " + button.title.trimmingCharacters(in: .whitespaces) + "  ", attributes: [
-            .font: NSFont.systemFont(ofSize: 16, weight: primary ? .semibold : .medium),
-            .foregroundColor: primary ? (dark ? Self.darkStroke : NSColor.white) : ink
-        ])
-    }
-
+    /// The lens and its size sit diagonally off the target, in the first quadrant clear of the selection
+    /// and the after-capture bar. The bar never covers either: when every quadrant meets the bar, the
+    /// nearest one slides just past the bar's edge, keeping clear of the target itself.
     private func lensPlacement(around center: CGPoint) -> (lens: CGRect, label: CGRect) {
         let size = Self.lensSize
         let outside = size + 2 * Self.rim
@@ -545,50 +498,75 @@ final class CaptureCanvas: NSView {
         let usable = bounds.insetBy(dx: Self.margin, dy: Self.margin)
         let quadrants: [(CGFloat, CGFloat)] = [(-1, 1), (1, 1), (-1, -1), (1, -1)]
         let crop = selection.crop.map(geometry.viewRect)
+        let aim = CGRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20)
         var firstFit: (CGRect, CGRect)?
+        var clearOfBar: (CGRect, CGRect)?
+        var moved: (placement: (CGRect, CGRect), clearOfCrop: Bool, distance: CGFloat)?
+        let bar = actions.isHidden ? nil : actions.frame
         for (x, y) in quadrants {
             let offset = outside / 2 + Self.clearance
             let position = CGPoint(x: center.x + x * offset, y: center.y + y * offset)
             let outer = CGRect(x: position.x - outside / 2, y: position.y - outside / 2, width: outside, height: outside)
-            let pillX = min(max(usable.minX, position.x - labelWidth / 2), usable.maxX - labelWidth)
             let pillY = y > 0 ? outer.maxY - 4 : outer.minY + 4 - labelHeight
             let pill = selection.showsLens
-                ? CGRect(x: pillX, y: pillY, width: labelWidth, height: labelHeight)
+                ? CGRect(x: position.x - labelWidth / 2, y: pillY, width: labelWidth, height: labelHeight)
                 : CGRect(x: x > 0 ? center.x + 16 : center.x - 16 - labelWidth,
                          y: y > 0 ? center.y + 16 : center.y - 16 - labelHeight, width: labelWidth, height: labelHeight)
-            if usable.contains(pill) && (!selection.showsLens || usable.contains(outer)) {
-                let placement = (outer.insetBy(dx: Self.rim, dy: Self.rim), pill)
-                let occupied = selection.showsLens ? outer.union(pill) : pill
-                if crop?.intersects(occupied) != true { return placement }
+            let occupied = selection.showsLens ? outer.union(pill) : pill
+            let clamped = selection.showsLens
+                ? CGRect(x: min(max(usable.minX, pill.minX), usable.maxX - labelWidth), y: pillY, width: labelWidth, height: labelHeight)
+                : pill
+            if usable.contains(clamped) && (!selection.showsLens || usable.contains(outer)) {
+                let placement = (outer.insetBy(dx: Self.rim, dy: Self.rim), clamped)
+                let space = selection.showsLens ? outer.union(clamped) : clamped
+                // The lens and its size keep clear of the selection and of the after-capture bar.
+                if crop?.intersects(space) != true, bar?.intersects(space) != true { return placement }
+                if clearOfBar == nil, bar?.intersects(space) != true { clearOfBar = placement }
                 if firstFit == nil { firstFit = placement }
             }
+            guard let bar else { continue }
+            let shifts = [CGPoint(x: 0, y: bar.minY - Self.clearance - occupied.maxY),
+                          CGPoint(x: 0, y: bar.maxY + Self.clearance - occupied.minY),
+                          CGPoint(x: bar.minX - Self.clearance - occupied.maxX, y: 0),
+                          CGPoint(x: bar.maxX + Self.clearance - occupied.minX, y: 0)]
+            for shift in shifts {
+                let space = occupied.offsetBy(dx: shift.x, dy: shift.y)
+                guard usable.contains(space), !space.intersects(bar), !space.intersects(aim) else { continue }
+                let clearOfCrop = crop?.intersects(space) != true
+                let distance = hypot(shift.x, shift.y)
+                if let best = moved, best.clearOfCrop && !clearOfCrop || best.clearOfCrop == clearOfCrop && best.distance <= distance {
+                    continue
+                }
+                moved = ((outer.insetBy(dx: Self.rim, dy: Self.rim).offsetBy(dx: shift.x, dy: shift.y),
+                          pill.offsetBy(dx: shift.x, dy: shift.y)), clearOfCrop, distance)
+            }
         }
+        if let clearOfBar { return clearOfBar }
+        if let moved { return moved.placement }
         if let firstFit { return firstFit }
         let lens = CGRect(x: usable.midX - size / 2, y: usable.minY + Self.rim, width: size, height: size)
         return (lens, CGRect(x: usable.midX - labelWidth / 2, y: lens.maxY - 2, width: labelWidth, height: labelHeight))
     }
 
-    private func actionPlacement(around box: CGRect, avoiding hud: (lens: CGRect, label: CGRect)) -> CGRect {
-        var size = actions.fittingSize
-        size.width = min(bounds.width - 2 * Self.margin, max(size.width, actionButtons.fittingSize.width + 16))
-        let usable = bounds.insetBy(dx: Self.margin, dy: Self.margin)
-        let x = min(max(usable.minX, box.midX - size.width / 2), usable.maxX - size.width)
-        let y = min(max(usable.minY, box.midY - size.height / 2), usable.maxY - size.height)
-        let gap: CGFloat = 14
-        let positions = [
-            CGPoint(x: x, y: box.maxY + gap), CGPoint(x: x, y: box.minY - gap - size.height),
-            CGPoint(x: box.maxX + gap, y: y), CGPoint(x: box.minX - gap - size.width, y: y),
-            CGPoint(x: x, y: box.maxY - gap - size.height),
-            CGPoint(x: x, y: y), CGPoint(x: usable.midX - size.width / 2, y: usable.maxY - size.height - 8),
-            CGPoint(x: usable.midX - size.width / 2, y: usable.minY + 36)
-        ]
-        let corners = [selection.first, selection.second].map(geometry.viewPoint).map {
-            CGRect(x: $0.x - 26, y: $0.y - 26, width: 52, height: 52)
-        }
-        let hudArea = (selection.showsLens ? hud.lens.union(hud.label) : hud.label).insetBy(dx: -8, dy: -8)
-        return positions.map { CGRect(origin: $0, size: size) }.first {
-            usable.contains($0) && !$0.intersects(hudArea) && !corners[0].intersects($0) && !corners[1].intersects($0)
-        } ?? CGRect(x: usable.midX - size.width / 2, y: usable.maxY - size.height, width: size.width, height: size.height)
+    /// Where the lens and the size readout are drawn now (for the tests).
+    var lensAndReadout: (lens: CGRect, label: CGRect) { lensPlacement(around: geometry.viewPoint(selection.target)) }
+
+    /// Round 119: centered under the target, 14 pt away; above it when there is no room below; inside
+    /// it along its bottom when neither fits. For a display, bottom center where the capture bar was.
+    private func actionPlacement(around box: CGRect) -> CGRect {
+        let size = fitted(actions.fittingSize)
+        let x = min(max(8, box.midX - size.width / 2), bounds.width - size.width - 8)
+        let room = bounds.insetBy(dx: 6, dy: 6)
+        let rows = mode == .display ? [bounds.maxY - 14 - size.height]
+            : [box.maxY + 14, box.minY - 14 - size.height, box.maxY - 14 - size.height, (bounds.height - size.height) / 2]
+        let y = rows.first { room.contains(CGRect(x: x, y: $0, width: size.width, height: size.height)) } ?? rows[rows.count - 1]
+        return CGRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    /// A bar wider than the display, less 8 pt each side, is scaled down to fit; never up.
+    private func fitted(_ size: CGSize) -> CGSize {
+        let scale = min(1, (bounds.width - 16) / max(1, size.width))
+        return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
     private func paint(_ bitmap: CGImage, in rect: CGRect, context: CGContext) {
