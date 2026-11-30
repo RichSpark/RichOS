@@ -259,14 +259,16 @@ for theme in $themes; do
     key 53 --char 1b; key 53 --char 1b
     quit_glance
 
-    # The countdown: T then Return; Esc returns to the selection with the same button gold.
+    # The countdown: T to 10 s (long enough for a screenshot), then Return; Esc returns to the
+    # selection with the same button gold.
     start_capture; select_region
-    key 49 --char 20; key 17 --char 74
-    key 36 --char 0d; sleep 0.8; shot 10-countdown
-    check "Return with a delay: the countdown, neither bar" no "$(probe glance-has 'Pin to Screen')"
+    key 49 --char 20; key 17 --char 74; key 17 --char 74; key 17 --char 74
+    key 36 --char 0d; sleep 0.8
+    check "Return with a delay: the countdown, neither bar" '' "$(sentence)"
+    shot 10-countdown
     key 53 --char 1b; sleep 0.8
-    check "esc from the countdown: the same button gold" "Return opens $size in the editor after 3 s." "$(sentence)"
-    key 17 --char 74; key 17 --char 74; key 17 --char 74
+    check "esc from the countdown: the same button gold" "Return opens $size in the editor after 10 s." "$(sentence)"
+    key 17 --char 74
     key 53 --char 1b; key 53 --char 1b
     quit_glance
 
