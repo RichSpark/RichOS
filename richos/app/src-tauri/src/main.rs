@@ -4972,6 +4972,7 @@ fn main() {
             richpass_host::richpass_permissions,
             chat_undo::set_chat_undo,
             chat_undo::native_undo,
+            setup_view::setup_tour_pointer_origin,
             setup_view::setup_tour_diagnostic,
         ])
         .build(context)

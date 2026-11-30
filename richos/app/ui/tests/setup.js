@@ -1916,7 +1916,7 @@ async function main() {
   };
 
   await run.check("26a round 117.2: the setup sheet tours the tools and gives way to the mouse", async () => {
-    const page = await openApp(browser, R19, { clock: true });
+    const page = await openApp(browser, { ...R19, setupTourOrigin: [10, 45] }, { clock: true });
     await page.waitForSelector("#setup-sheet:not([hidden])");
     assertEqual((await page.textContent("#setup-suite .suite-strip-head")).trim(), "Eight tools come with me, free.", "the strip's heading");
     const names = await page.evaluate(() => [...document.querySelectorAll("#setup-suite .suite-ico .suite-ico-name")].map((n) => n.textContent));
@@ -1925,11 +1925,12 @@ async function main() {
     assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "RichScribe chosen at open");
     await page.clock.runFor(800);
     await page.waitForSelector(".suite-pointer");
-    await page.mouse.move(10, 45);
-    await page.mouse.move(35, 45);
-    assertEqual(await page.locator(".suite-pointer").count(), 1, "25px leaves the tour running");
-    await page.mouse.move(50, 45);
-    assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "40px ends the tour");
+    await page.mouse.move(16, 45);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "the first 6px leaves the tour running");
+    await page.mouse.move(40, 45);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "exactly 30px leaves the tour running");
+    await page.mouse.move(42, 45);
+    assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "32px from the starting point ends the tour");
     await page.clock.runFor(2500);
     assertEqual(await page.locator(".suite-pointer").count(), 0, "the canceled tour stays stopped");
     const endings = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "setup_tour_diagnostic"));
@@ -1954,10 +1955,10 @@ async function main() {
     await off.waitForSelector("#setup-sheet:not([hidden])");
     assert(await off.isHidden("#setup-suite"), "gate off draws the strip");
     assert(page.__errors.length === 0 && off.__errors.length === 0, "the shell logged errors");
-    bump(20);
+    bump(21);
     await page.close();
     await off.close();
-    return "eight tools in order; pointer cancels on a 40px move; each line on point and Tab";
+    return "eight tools in order; pointer counts the first 6px when canceling at 32px; each line on point and Tab";
   });
 
   await run.check("26a1 the setup offer fits the default Mac webview", async () => {

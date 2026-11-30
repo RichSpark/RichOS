@@ -187,7 +187,7 @@
   /// where it goes. Each time it arrives, the line under the strip says what that tool does, as it
   /// does for a real pointer, and a small copy of the icon drops from the tool to the line while the
   /// line rings once, because in two rows the top row sits far from the line. A real mouse move of
-  /// more than 30px from where the mouse was first seen, a click or a key ends it at once and the
+  /// more than 30px from where the mouse was when the tour started, a click or a key ends it and the
   /// pointer goes. Returns a function that ends it. `box` is the strip from `strip(false)`.
   const TOUR = { startMs: 800, restMs: 1500, outMs: 600, cancelPx: 30 };
   /// The order the CEO gave: icon 1, 2, 3, 4, then 8, 7, 6, 5, then back to 1. ROUND 117.2: by
@@ -206,6 +206,10 @@
     let startMs = null;
     let visits = 0;
     const timers = [];
+    // The pointer can already be over the app without the webview having seen a mouse event.
+    // Start the native sample now and let any early mouse events compare against the same point.
+    const origin = window.RichBridge?.invoke("setup_tour_pointer_origin").catch(() => null)
+      ?? Promise.resolve(null);
     let frame = 0, ended = false, pointer = null, ghost = null, at = null, anchor = null;
     const later = (fn, ms) => timers.push(setTimeout(fn, ms));
     const ico = (id) => box.querySelector('.suite-ico[data-tool="' + id + '"]');
@@ -235,8 +239,12 @@
     }
     function onMove(e) {
       if (!e.isTrusted) return;
-      if (!anchor) { anchor = { x: e.clientX, y: e.clientY }; return; }
-      if (Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y) > TOUR.cancelPx) end("mouse_moved");
+      const { clientX, clientY } = e;
+      origin.then((start) => {
+        if (ended) return;
+        anchor ??= start ?? [clientX, clientY];
+        if (Math.hypot(clientX - anchor[0], clientY - anchor[1]) > TOUR.cancelPx) end("mouse_moved");
+      });
     }
     function onPress(e) { if (e.isTrusted) end("pointer_pressed"); }
     function onKey(e) { if (e.isTrusted) end("key_pressed"); }
