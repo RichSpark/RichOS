@@ -467,6 +467,9 @@ final class CaptureCanvas: NSView {
                                            width: width, height: 26), size: 16)
     }
 
+    /// The lens and its size sit diagonally off the target, in the first quadrant clear of the selection
+    /// and the after-capture bar. The bar never covers either: when every quadrant meets the bar, the
+    /// nearest one slides just past the bar's edge, keeping clear of the target itself.
     private func lensPlacement(around center: CGPoint) -> (lens: CGRect, label: CGRect) {
         let size = Self.lensSize
         let outside = size + 2 * Self.rim
@@ -475,33 +478,58 @@ final class CaptureCanvas: NSView {
         let usable = bounds.insetBy(dx: Self.margin, dy: Self.margin)
         let quadrants: [(CGFloat, CGFloat)] = [(-1, 1), (1, 1), (-1, -1), (1, -1)]
         let crop = selection.crop.map(geometry.viewRect)
+        let aim = CGRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20)
         var firstFit: (CGRect, CGRect)?
         var clearOfBar: (CGRect, CGRect)?
+        var moved: (placement: (CGRect, CGRect), clearOfCrop: Bool, distance: CGFloat)?
         let bar = actions.isHidden ? nil : actions.frame
         for (x, y) in quadrants {
             let offset = outside / 2 + Self.clearance
             let position = CGPoint(x: center.x + x * offset, y: center.y + y * offset)
             let outer = CGRect(x: position.x - outside / 2, y: position.y - outside / 2, width: outside, height: outside)
-            let pillX = min(max(usable.minX, position.x - labelWidth / 2), usable.maxX - labelWidth)
             let pillY = y > 0 ? outer.maxY - 4 : outer.minY + 4 - labelHeight
             let pill = selection.showsLens
-                ? CGRect(x: pillX, y: pillY, width: labelWidth, height: labelHeight)
+                ? CGRect(x: position.x - labelWidth / 2, y: pillY, width: labelWidth, height: labelHeight)
                 : CGRect(x: x > 0 ? center.x + 16 : center.x - 16 - labelWidth,
                          y: y > 0 ? center.y + 16 : center.y - 16 - labelHeight, width: labelWidth, height: labelHeight)
-            if usable.contains(pill) && (!selection.showsLens || usable.contains(outer)) {
-                let placement = (outer.insetBy(dx: Self.rim, dy: Self.rim), pill)
-                let occupied = selection.showsLens ? outer.union(pill) : pill
+            let occupied = selection.showsLens ? outer.union(pill) : pill
+            let clamped = selection.showsLens
+                ? CGRect(x: min(max(usable.minX, pill.minX), usable.maxX - labelWidth), y: pillY, width: labelWidth, height: labelHeight)
+                : pill
+            if usable.contains(clamped) && (!selection.showsLens || usable.contains(outer)) {
+                let placement = (outer.insetBy(dx: Self.rim, dy: Self.rim), clamped)
+                let space = selection.showsLens ? outer.union(clamped) : clamped
                 // The lens and its size keep clear of the selection and of the after-capture bar.
-                if crop?.intersects(occupied) != true, bar?.intersects(occupied) != true { return placement }
-                if clearOfBar == nil, bar?.intersects(occupied) != true { clearOfBar = placement }
+                if crop?.intersects(space) != true, bar?.intersects(space) != true { return placement }
+                if clearOfBar == nil, bar?.intersects(space) != true { clearOfBar = placement }
                 if firstFit == nil { firstFit = placement }
+            }
+            guard let bar else { continue }
+            let shifts = [CGPoint(x: 0, y: bar.minY - Self.clearance - occupied.maxY),
+                          CGPoint(x: 0, y: bar.maxY + Self.clearance - occupied.minY),
+                          CGPoint(x: bar.minX - Self.clearance - occupied.maxX, y: 0),
+                          CGPoint(x: bar.maxX + Self.clearance - occupied.minX, y: 0)]
+            for shift in shifts {
+                let space = occupied.offsetBy(dx: shift.x, dy: shift.y)
+                guard usable.contains(space), !space.intersects(bar), !space.intersects(aim) else { continue }
+                let clearOfCrop = crop?.intersects(space) != true
+                let distance = hypot(shift.x, shift.y)
+                if let best = moved, best.clearOfCrop && !clearOfCrop || best.clearOfCrop == clearOfCrop && best.distance <= distance {
+                    continue
+                }
+                moved = ((outer.insetBy(dx: Self.rim, dy: Self.rim).offsetBy(dx: shift.x, dy: shift.y),
+                          pill.offsetBy(dx: shift.x, dy: shift.y)), clearOfCrop, distance)
             }
         }
         if let clearOfBar { return clearOfBar }
+        if let moved { return moved.placement }
         if let firstFit { return firstFit }
         let lens = CGRect(x: usable.midX - size / 2, y: usable.minY + Self.rim, width: size, height: size)
         return (lens, CGRect(x: usable.midX - labelWidth / 2, y: lens.maxY - 2, width: labelWidth, height: labelHeight))
     }
+
+    /// Where the lens and the size readout are drawn now (for the tests).
+    var lensAndReadout: (lens: CGRect, label: CGRect) { lensPlacement(around: geometry.viewPoint(selection.target)) }
 
     /// Round 119: centered under the target, 14 pt away; above it when there is no room below; inside
     /// it along its bottom when neither fits. For a display, bottom center where the capture bar was.

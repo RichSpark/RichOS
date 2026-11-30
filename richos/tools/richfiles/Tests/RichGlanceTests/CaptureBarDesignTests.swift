@@ -252,6 +252,41 @@ final class CaptureBarDesignTests: XCTestCase {
         XCTAssertEqual(bar.gold, .save, "resizing keeps the button Space chose, and Space waited for the release")
     }
 
+    func testTheAfterCaptureBarNeverCoversTheLensOrTheSize() throws {
+        func mouse(_ canvas: CaptureCanvas, _ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: canvas.bounds.height - y), modifierFlags: [],
+                                             timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        // The review's two drags first (rv-20261130T165301Z-7adc3a6b-e791#3), then a sweep across the display.
+        var drags: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [(420, 740, 850, 830), (100, 100, 1300, 600)]
+        for x0 in stride(from: CGFloat(20), to: 1440, by: 140) {
+            for y0 in stride(from: CGFloat(20), to: 900, by: 110) {
+                for (dx, dy) in [(CGFloat(430), CGFloat(90)), (-300, 200), (120, -60), (900, 500)] {
+                    drags.append((x0, y0, min(1430, max(10, x0 + dx)), min(890, max(10, y0 + dy))))
+                }
+            }
+        }
+        var checked = 0
+        for (x0, y0, x1, y1) in drags where abs(x1 - x0) > 4 && abs(y1 - y0) > 4 {
+            for lens in [true, false] {
+                let canvas = try canvas(mode: .region)
+                canvas.mouseDown(with: try mouse(canvas, .leftMouseDown, x0, y0))
+                canvas.mouseDragged(with: try mouse(canvas, .leftMouseDragged, x1, y1))
+                canvas.mouseUp(with: try mouse(canvas, .leftMouseUp, x1, y1))
+                if !lens { XCTAssertTrue(canvas.handleKey(try key(46, "m"))) }
+                let bar = try XCTUnwrap(canvas.subviews.first { $0 is CaptureActionBar })
+                guard canvas.ready, !bar.isHidden else { continue }
+                checked += 1
+                let placed = canvas.lensAndReadout
+                let drag = "drag (\(x0), \(y0)) to (\(x1), \(y1)), lens \(lens)"
+                if lens { XCTAssertFalse(placed.lens.intersects(bar.frame), "the bar covers the lens: \(drag)") }
+                XCTAssertFalse(placed.label.intersects(bar.frame), "the bar covers the size: \(drag)")
+                XCTAssertTrue(canvas.bounds.contains(placed.label), "the size is on the display: \(drag)")
+            }
+        }
+        XCTAssertGreaterThan(checked, 200)
+    }
+
     func testTheBarKeepsRoomForTheLongestSentence() {
         let bar = CaptureActionBar()
         bar.configure(startsOn: .editor, copiesText: false, delay: 10, pointer: false)
