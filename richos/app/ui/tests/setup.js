@@ -1925,43 +1925,41 @@ async function main() {
     assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "RichScribe chosen at open");
     await page.clock.runFor(800);
     await page.waitForSelector(".suite-pointer");
-    // Playwright's WebKit driver sends trusted moves with zero platform deltas.
-    // Supply the deltas AppKit reports, including the jump back from outside the window.
+    // The tour reads where the pointer is, never movementX/movementY (WebKit sends one move a
+    // frame and keeps only part of a fast mouse's deltas). Each move waits until WebKit has
+    // delivered it at that position.
     await page.evaluate(() => {
-      const moves = [[50, 40], [56, 6], [56, 141], [80, 24], [82, 2]];
-      window.__tourMovesDelivered = 0;
-      window.addEventListener("mousemove", function supplyDelta(event) {
-        if (event.clientX !== moves[0][0]) return;
-        Object.defineProperty(event, "movementX", { value: moves.shift()[1] });
-        window.__tourMovesDelivered++;
-        if (!moves.length) window.removeEventListener("mousemove", supplyDelta, true);
-      }, true);
+      window.addEventListener("mousemove", (event) => { window.__lastMove = event.clientX + "," + event.clientY; }, true);
     });
-    let moves = 0;
-    const move = async (x) => {
-      await page.mouse.move(x, 45);
-      await page.waitForFunction((count) => window.__tourMovesDelivered === count, ++moves);
+    const move = async (x, y = 45) => {
+      await page.mouse.move(x, y);
+      await page.waitForFunction((at) => window.__lastMove === at, x + "," + y);
     };
+    await move(10);
     await move(50);
     assertEqual(await page.locator(".suite-pointer").count(), 1, "40px before RichBrief leaves the tour running");
-    assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "the first move was before the pointer reached RichBrief");
+    assertEqual(await suiteLine(page), "RichScribe. " + SUITE[0][1], "the moves were before the pointer reached RichBrief");
     await page.clock.runFor(2500);
     assertEqual(await suiteLine(page), "RichBrief. " + SUITE[1][1], "the pointer has made its first glide");
+    // The first move over the window after RichBrief is where the distance counts from.
     await move(56);
-    assertEqual(await page.locator(".suite-pointer").count(), 1, "the first 6px leaves the tour running");
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "the first move after RichBrief leaves the tour running");
+    // Out of the window, along it, and back in 359px from that first move: the jump back in is not
+    // counted, and the first move after re-entry is where the distance counts from.
     await page.mouse.move(-20, 45);
-    await page.mouse.move(-85, 45);
-    await move(56);
-    assertEqual(await page.locator(".suite-pointer").count(), 1, "outside movements leave the tour running");
-    await move(80);
-    assertEqual(await page.locator(".suite-pointer").count(), 1, "exactly 30px leaves the tour running");
-    await move(82);
-    assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "32px from the starting point ends the tour");
+    await page.mouse.move(-85, 400);
+    await move(10, 400);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "leaving the window and coming back far away leaves the tour running");
+    await move(28, 424);
+    assertEqual(await page.locator(".suite-pointer").count(), 1, "exactly 30px from the move back in leaves the tour running");
+    await move(29, 424);
+    assertEqual(await page.locator(".suite-pointer, .suite-ghost, .suite-line.is-told").count(), 0, "30.6px from the move back in ends the tour");
     await page.clock.runFor(2500);
     assertEqual(await page.locator(".suite-pointer").count(), 0, "the canceled tour stays stopped");
     const endings = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "setup_tour_diagnostic"));
     assertEqual(endings.length, 1, "one diagnostic for the tour");
     assertEqual(endings[0].args.outcome, "mouse_moved", "the observed cancellation reason");
+    assertEqual(endings[0].args.movedPx, 31, "the log says how far the mouse was from its first move");
     // Pointing at each, and Tab to it, says what it does.
     for (let i = 1; i < SUITE.length; i++) {
       await page.hover(`#setup-suite .suite-ico[data-tool="${["scribe", "brief", "finder", "cleaner", "files", "desktop", "glance", "pass"][i]}"]`);
@@ -1981,50 +1979,62 @@ async function main() {
     await off.waitForSelector("#setup-sheet:not([hidden])");
     assert(await off.isHidden("#setup-suite"), "gate off draws the strip");
     assert(page.__errors.length === 0 && off.__errors.length === 0, "the shell logged errors");
-    bump(25);
+    bump(26);
     await page.close();
     await off.close();
-    return "eight tools in order; motion counts from RichBrief, including the first 6px; each line on point and Tab";
+    return "eight tools in order; the distance from the first move after RichBrief ends the tour, measured afresh after the mouse leaves the window; each line on point and Tab";
   });
 
-  await run.check("26a1 the setup offer fits the default Mac webview", async () => {
+  await run.check("26a1 the setup offer fits the default window on every supported Mac screen", async () => {
+    // The webview of the default window (window_geometry.rs: the work area less 24px a side and
+    // the 28px title bar), as measured in the test VM at each screen size: 1680 x 1050 gives
+    // 1400 x 836, 1470 x 956 gives 1400 x 747, 1440 x 900 gives 1392 x 693, and 1280 x 800, the
+    // CEO's smallest laptop, gives 1232 x 599. 1232 x 589 stands for a Mac with a taller Dock.
+    const WEBVIEWS = [[1400, 836], [1400, 747], [1392, 693], [1232, 599], [1232, 589]];
     for (const setup of ["missing-both", "missing-engine"]) {
       const page = await openApp(browser, { ...R19, setup });
       try {
         await page.waitForSelector("#setup-sheet:not([hidden])");
-        await page.setViewportSize({ width: 1400, height: 836 });
-        await settledFrames(page);
         const readSheet = () => page.evaluate(() => {
           const panel = document.getElementById("setup-panel");
           const bounds = panel.getBoundingClientRect();
           const buttonsFit = ["setup-go", "setup-later"].every((id) => {
             const button = document.getElementById(id).getBoundingClientRect();
-            return button.height > 0 && button.bottom <= bounds.bottom - 20;
+            return button.height > 0 && button.bottom <= bounds.bottom - 12 && bounds.bottom <= window.innerHeight;
           });
           return {
             items: document.querySelectorAll("#setup-items > li").length,
             inset: bounds.top,
             overflow: panel.scrollHeight - panel.clientHeight,
+            fit: Number(getComputedStyle(panel).getPropertyValue("--fit") || 1),
+            icon: document.querySelector("#setup-suite .suite-ico img").offsetWidth,
+            itemFont: getComputedStyle(document.querySelector("#setup-items > li")).fontSize,
             buttonsFit,
           };
         });
-        const compact = await readSheet();
-        assertEqual(compact.items, setup === "missing-both" ? 3 : 2, "setup dependencies");
-        assert(compact.overflow <= 1 && compact.buttonsFit, setup + ": full sheet and actions fit");
-        if (setup === "missing-engine") {
-          assert(Math.abs(compact.inset - 836 * 0.12) <= 1, "the shorter offer keeps its usual inset");
+        const sizes = [];
+        for (const [width, height] of WEBVIEWS) {
+          await page.setViewportSize({ width, height });
+          await settledFrames(page);
+          const sheet = await readSheet();
+          assertEqual(sheet.items, setup === "missing-both" ? 3 : 2, "setup dependencies");
+          assert(sheet.overflow <= 0 && sheet.buttonsFit, setup + " at " + width + " x " + height + ": the whole sheet and both buttons in view, nothing to scroll (" + JSON.stringify(sheet) + ")");
+          assertEqual(sheet.itemFont, "17px", "compacting never makes the words smaller");
+          sizes.push(sheet);
         }
+        assertEqual(sizes[0].fit, 1, setup + ": the 1680 x 1050 screen shows round 117.2's sheet as drawn");
+        assert(sizes[4].fit < sizes[3].fit && sizes[3].fit < sizes[2].fit && sizes[2].icon < 56, setup + ": a shorter window compacts the sheet further");
         await page.setViewportSize({ width: 1440, height: 900 });
         await settledFrames(page);
         const tall = await readSheet();
-        assert(Math.abs(tall.inset - 108) <= 1, "the design viewport keeps its usual inset");
-        assert(tall.overflow <= 1 && tall.buttonsFit, setup + ": full sheet fits the design viewport");
+        assert(Math.abs(tall.inset - 108) <= 1 && tall.fit === 1 && tall.icon === 56, "the design viewport keeps round 117.2's sheet and inset");
+        assert(tall.overflow <= 0 && tall.buttonsFit, setup + ": full sheet fits the design viewport");
       } finally {
         await page.close();
       }
     }
-    bump(9);
-    return "two and three setup items fit at 1400 × 836 and retain the design inset at 1440 × 900";
+    bump(38);
+    return "two and three setup items fit, buttons in view and nothing to scroll, at the default window of 1680 x 1050, 1470 x 956, 1440 x 900 and 1280 x 800, and 10px shorter; 1440 x 900 in the browser keeps round 117.2's sheet";
   });
 
   await run.check("26b round 117.2: the tools arrive while things install, and RichScribe arrives in the rail", async () => {

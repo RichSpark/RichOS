@@ -1,0 +1,17 @@
+{
+  "vm": "walk-f6f63cb55e07",
+  "load": 4.93603515625,
+  "reservation": "<testvm-state>/guest.lock",
+  "resources": {
+    "TESTVM_CPU": "4",
+    "TESTVM_RAM_MB": "5120",
+    "TESTVM_DISPLAY": "1280x800"
+  },
+  "boot_seconds": 48.45845112501411,
+  "scenario_seconds": 149.631823624979,
+  "execution": "completed",
+  "scenario_exit": 0,
+  "cleanup_complete": true,
+  "cleanup_seconds": 2.9673257080139592,
+  "elapsed_seconds": 201.0576705840067
+}

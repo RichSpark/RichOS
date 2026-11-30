@@ -7,8 +7,8 @@
 .overlay-panel--setup.has-suite .setup-items--r19 { margin-bottom: 16px; }
 
 /* Keep the setup offer at its usual 12vh inset when it fits. On shorter webviews,
-   the spacer gives up height before the sheet needs to scroll. Leave room for the
-   shadow at both edges and keep scrolling available for large text or small windows. */
+   the spacer gives up height first, down to 24px. Leave room for the shadow at
+   both edges and keep scrolling available for large text or small windows. */
 #setup-sheet:has(> .has-suite > #setup-items:not([hidden])) {
   flex-direction: column;
   align-items: center;
@@ -23,6 +23,45 @@
 #setup-sheet:has(> .has-suite > #setup-items:not([hidden])) > .has-suite {
   flex: 0 0 auto;
   max-height: calc(100% - 24px);
+}
+
+/* THEN THE SHEET COMPACTS ITSELF instead of scrolling. `--fit` runs from 1, round 117.2's
+   sheet as drawn, to 0, its tightest; `fit()` in suite-tools.js sets the largest value at
+   which the whole sheet is in the window. Only spacing, line spacing and the icons' size
+   move, all together; no font gets smaller. At 0 the three-item sheet is about 190px
+   shorter, which is what the 1280 x 800 screen's default window needs. */
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) {
+  --f: var(--fit, 1);
+  padding-top: calc(12px + 12px * var(--f));
+  padding-bottom: calc(12px + 10px * var(--f));
+}
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .overlay-title { margin-bottom: calc(6px + 10px * var(--f)); }
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .setup-items--r19 {
+  gap: calc(4px + 8px * var(--f));
+  margin-bottom: calc(8px + 8px * var(--f));
+}
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .setup-items--r19 li { line-height: calc(1.35 + .15 * var(--f)); }
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .suite-strip {
+  margin-bottom: calc(8px + 8px * var(--f));
+  padding-top: calc(8px + 6px * var(--f));
+  padding-bottom: calc(8px + 6px * var(--f));
+}
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .suite-strip-head { margin-bottom: calc(4px + 8px * var(--f)); }
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .suite-icons { row-gap: calc(4px * var(--f)); }
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .suite-ico {
+  padding-top: calc(2px + 6px * var(--f));
+  padding-bottom: calc(2px + 6px * var(--f));
+  gap: calc(3px + 4px * var(--f));
+}
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .suite-ico img {
+  width: calc(32px + 24px * var(--f));
+  height: calc(32px + 24px * var(--f));
+  border-radius: calc(8px + 5px * var(--f));
+}
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .suite-line { margin-top: calc(4px + 8px * var(--f)); }
+.overlay-panel--setup.has-suite:has(> #setup-items:not([hidden])) .setup-account {
+  margin-bottom: calc(8px + 6px * var(--f));
+  line-height: calc(1.35 + .1 * var(--f));
 }
 
 .suite-strip {
