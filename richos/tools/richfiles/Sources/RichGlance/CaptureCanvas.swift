@@ -67,7 +67,8 @@ final class CaptureCanvas: NSView {
     private let pinButton = NSButton(title: "Pin to Screen", target: nil, action: nil)
     private let saveButton = NSButton(title: "Save PNG…", target: nil, action: nil)
     private let retryButton = NSButton(title: "Back", target: nil, action: nil)
-    private let scrollMenu = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let scrollMenu = NSButton(title: "Scrolling Capture…", target: nil, action: nil)
+    private var ways: ScrollWays?
     private let actionMenu = NSPopUpButton(frame: .zero, pullsDown: true)
     private var pointerTracking: NSTrackingArea?
     private var regionDrag: (anchor: CGPoint, initial: GlanceCaptureSelection, handle: Int)?
@@ -114,34 +115,16 @@ final class CaptureCanvas: NSView {
         actionMenu.setAccessibilityLabel("Default capture action")
         actionMenu.target = self
         actionMenu.action = #selector(pickAction)
-        // Round 120's four ways, each with what it does: Auto Scroll Down first, Return starts it.
-        scrollMenu.addItem(withTitle: "Scrolling Capture…")
-        for (index, mode) in ScrollingCapture.Mode.allCases.enumerated() {
-            let item = NSMenuItem(title: mode.title, action: nil, keyEquivalent: "")
-            let words = NSMutableAttributedString(string: mode.title, attributes: [.font: NSFont.systemFont(ofSize: 16, weight: .semibold)])
-            words.append(NSAttributedString(string: "\n" + mode.detail, attributes: [.font: NSFont.systemFont(ofSize: 15),
-                                                                                    .foregroundColor: NSColor.secondaryLabelColor]))
-            item.attributedTitle = words
-            let symbol = switch mode { case .down: "arrow.down"; case .right: "arrow.right"; case .both: "arrow.down.right"; case .manual: "computermouse" }
-            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 18, weight: .semibold))
-            item.setAccessibilityLabel(mode.title)
-            // The attributed title replaces the item's title with both lines, so a way is known by its
-            // tag, never by its words.
-            item.tag = index
-            item.target = self
-            item.action = #selector(pickWay(_:))
-            if mode == .manual { scrollMenu.menu?.addItem(.separator()) }
-            scrollMenu.menu?.addItem(item)
-        }
+        // Round 120: the button opens the four ways as a list and as arrows on the area (ScrollWays).
         scrollMenu.setAccessibilityLabel("Scrolling Capture…")
         scrollMenu.target = self
-        scrollMenu.action = #selector(pickScroll)
+        scrollMenu.action = #selector(scrollPressed)
         scrollMenu.isHidden = true
-        for menu in [actionMenu, scrollMenu] {
+        for menu in [actionMenu, scrollMenu] as [NSControl] {
             menu.font = .systemFont(ofSize: 16)
             menu.controlSize = .large
         }
+        scrollMenu.bezelStyle = .rounded
         for view in [copyButton, editButton, actionMenu, saveButton, pinButton, scrollMenu, retryButton] {
             actionButtons.addArrangedSubview(view)
         }
@@ -292,6 +275,8 @@ final class CaptureCanvas: NSView {
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
+        // While the four ways are open, the keys are theirs.
+        if let ways, ways.handleKey(event) { return true }
         let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         defer { needsDisplay = true }
@@ -409,23 +394,19 @@ final class CaptureCanvas: NSView {
     @objc private func pickAction() {
         if actionMenu.indexOfSelectedItem > 0 { changeAction?(actionMenu.indexOfSelectedItem == 1 ? .copy : .editor) }
     }
-    /// Each way's item sends its own action; the button's action never starts a second capture.
-    @objc private func pickScroll() {}
+    @objc private func scrollPressed() { if ready { showScrollWays() } }
 
-    /// The four ways open under the button with Auto Scroll Down highlighted, so S, Return captures a
-    /// whole page.
+    /// Round 120's four ways, under the button and as arrows on the selected area, with Auto Scroll Down
+    /// gold, so S, Return captures a whole page.
     private func showScrollWays() {
-        guard let menu = scrollMenu.menu,
-              let first = menu.items.first(where: { $0.action == #selector(pickWay(_:)) && $0.tag == 0 }) else {
-            scrollMenu.performClick(nil)
-            return
-        }
-        menu.items.first?.isHidden = true
-        menu.popUp(positioning: first, at: NSPoint(x: 0, y: scrollMenu.bounds.height + 4), in: scrollMenu)
-        menu.items.first?.isHidden = false
+        guard scroll != nil, ways == nil, let crop = visibleCrop else { return }
+        let anchor = convert(scrollMenu.bounds, from: scrollMenu)
+        let list = ScrollWays(frame: bounds, area: geometry.viewRect(crop), under: anchor)
+        list.pick = { [weak self] index in self?.scroll?(index) }
+        list.closed = { [weak self] in self?.ways = nil; self?.focusAction() }
+        ways = list
+        addSubview(list)
     }
-
-    @objc private func pickWay(_ item: NSMenuItem) { scroll?(item.tag) }
 
     func resetSelection() -> Bool {
         fixedRepeat = false

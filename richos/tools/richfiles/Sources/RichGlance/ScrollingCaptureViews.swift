@@ -20,6 +20,8 @@ enum ScrollStyle {
     static let edge = color(0x53575e, 0x9399a5)
     /// The ground of round 120.1's block at the maximum (`--hover`).
     static let hover = color(0xe4dbc5, 0x2a3a60)
+    /// The ground of the list of the four ways (`--menu`).
+    static let menu = color(0xf6f4ee, 0x182440)
 
     static func text(_ string: String, size: CGFloat = 16, weight: NSFont.Weight = .regular,
                      color: NSColor = ink, wraps: Bool = false) -> NSTextField {
@@ -322,3 +324,281 @@ final class ScrollAreaMark {
     }
 }
 
+/// Round 120's four ways to scroll, as a list under the Scrolling Capture… button (beside the area when
+/// there is no room under it, above the button when neither fits) and as arrows on the area itself:
+/// ↓ at the bottom, → on the right, ↘ in the corner, each 40 pt in from its edge. Auto Scroll Down is
+/// first and gold and wears the Return badge, so S, Return captures a whole page. ↑ ↓ or the pointer move
+/// the gold in the list and to the matching arrow; Return or a click starts that way; a click on an arrow
+/// starts it at once; Esc or a click anywhere else closes the list. A selection under 170 × 130 pt
+/// shows the list only. It covers the capture canvas, in its flipped coordinates.
+@MainActor
+final class ScrollWays: NSView {
+    var pick: ((Int) -> Void)?
+    var closed: (() -> Void)?
+    private let modes = ScrollingCapture.Mode.allCases
+    private let list = ListSurface()
+    private var rows: [WayRow] = []
+    private var discs: [WayDisc] = []
+    private(set) var highlighted = 0 { didSet { if highlighted != oldValue { mark() } } }
+    override var isFlipped: Bool { true }
+
+    init(frame: CGRect, area: CGRect, under anchor: CGRect) {
+        super.init(frame: frame)
+        // The list: each line says what it does; Scroll Manually below a divider.
+        var y: CGFloat = 5
+        var width: CGFloat = 0
+        for (index, mode) in modes.enumerated() {
+            if mode == .manual { y += 11 }
+            let row = WayRow(mode: mode)
+            row.pressed = { [weak self] in self?.choose(index) }
+            row.hovered = { [weak self] in self?.highlighted = index }
+            row.frame.origin = CGPoint(x: 5, y: y)
+            y += row.frame.height
+            width = max(width, row.frame.width)
+            rows.append(row)
+        }
+        for row in rows { row.frame.size.width = width; list.addSubview(row) }
+        list.frame.size = CGSize(width: width + 10, height: y + 5)
+        list.wantsLayer = true
+        list.layer?.cornerRadius = 9
+        list.layer?.borderWidth = 1
+        list.shadow = {
+            let shadow = NSShadow()
+            shadow.shadowBlurRadius = 17
+            shadow.shadowOffset = CGSize(width: 0, height: -14)
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+            return shadow
+        }()
+        list.setAccessibilityElement(true)
+        list.setAccessibilityRole(.menu)
+        list.setAccessibilityLabel("Ways to scroll")
+        let divider = NSBox(frame: CGRect(x: 13, y: rows[3].frame.minY - 6, width: width - 16, height: 1))
+        divider.boxType = .custom
+        divider.borderWidth = 0
+        divider.fillColor = ScrollStyle.control
+        list.addSubview(divider)
+        addSubview(list)
+        list.frame.origin = Self.place(list.frame.size, under: anchor, beside: area, in: frame)
+        // The arrows on the area, when it is large enough to hold them.
+        if area.width >= 170, area.height >= 130 {
+            for (index, mode) in modes.enumerated() {
+                let at: CGPoint
+                switch mode {
+                case .down: at = CGPoint(x: area.midX, y: area.maxY - 40)
+                case .right: at = CGPoint(x: area.maxX - 40, y: area.midY)
+                case .both: at = CGPoint(x: area.maxX - 40, y: area.maxY - 40)
+                case .manual: continue
+                }
+                let disc = WayDisc(mode: mode, center: at)
+                disc.pressed = { [weak self] in self?.choose(index) }
+                disc.hovered = { [weak self] in self?.highlighted = index }
+                discs.append(disc)
+                addSubview(disc)
+            }
+        }
+        mark()
+        applyAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Under the button; beside the area when there is no room under it; above the button, on the area,
+    /// only when neither fits.
+    private static func place(_ size: CGSize, under anchor: CGRect, beside area: CGRect, in bounds: CGRect) -> CGPoint {
+        let room = bounds.insetBy(dx: 8, dy: 8)
+        let x = min(max(room.minX, anchor.minX), room.maxX - size.width)
+        let below = CGRect(origin: CGPoint(x: x, y: anchor.maxY + 6), size: size)
+        if room.contains(below) { return below.origin }
+        let y = min(max(room.minY, area.maxY - size.height), room.maxY - size.height)
+        for side in [CGPoint(x: area.maxX + 12, y: y), CGPoint(x: area.minX - 12 - size.width, y: y)]
+            where room.contains(CGRect(origin: side, size: size)) {
+            return side
+        }
+        return CGPoint(x: x, y: max(room.minY, anchor.minY - 6 - size.height))
+    }
+
+    private func mark() {
+        for (index, row) in rows.enumerated() { row.gold = index == highlighted }
+        for disc in discs { disc.gold = modes[highlighted] == disc.mode }
+    }
+
+    private func choose(_ index: Int) {
+        let pick = self.pick
+        close()
+        pick?(index)
+    }
+
+    func close() {
+        removeFromSuperview()
+        closed?()
+        closed = nil
+    }
+
+    /// ↑ ↓ move the gold, Return starts it, Esc closes the list. Every other key is the list's too.
+    func handleKey(_ event: NSEvent) -> Bool {
+        guard !event.modifierFlags.contains(.command) else { return false }
+        switch event.keyCode {
+        case 125: highlighted = (highlighted + 1) % modes.count
+        case 126: highlighted = (highlighted + modes.count - 1) % modes.count
+        case 36, 76: if !event.isARepeat { choose(highlighted) }
+        case 53: if !event.isARepeat { close() }
+        default: break
+        }
+        return true
+    }
+
+    /// A click anywhere but on the list or an arrow closes the list, as a menu does.
+    override func mouseDown(with event: NSEvent) { close() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            list.layer?.backgroundColor = ScrollStyle.menu.cgColor
+            list.layer?.borderColor = ScrollStyle.edge.cgColor
+        }
+    }
+
+    private static func symbol(_ mode: ScrollingCapture.Mode) -> String {
+        switch mode {
+        case .down: "arrow.down"
+        case .right: "arrow.right"
+        case .both: "arrow.down.right"
+        case .manual: "computermouse"
+        }
+    }
+
+    /// The list's ground: a click on its edge is no click outside it.
+    private final class ListSurface: NSView {
+        override var isFlipped: Bool { true }
+        override func mouseDown(with event: NSEvent) {}
+    }
+
+    /// One line of the list: its arrow, its name, what it does and, when gold, the Return badge.
+    private final class WayRow: NSView {
+        let mode: ScrollingCapture.Mode
+        var pressed: (() -> Void)?
+        var hovered: (() -> Void)?
+        var gold = false { didSet { if gold != oldValue { needsDisplay = true } } }
+        private let titleFont = NSFont.systemFont(ofSize: 16, weight: .semibold)
+        private let detailFont = NSFont.systemFont(ofSize: 16)
+        private let keyFont = NSFont.systemFont(ofSize: 16, weight: .medium)
+        override var isFlipped: Bool { true }
+
+        init(mode: ScrollingCapture.Mode) {
+            self.mode = mode
+            super.init(frame: .zero)
+            let words = max((mode.title as NSString).size(withAttributes: [.font: titleFont]).width,
+                            (mode.detail as NSString).size(withAttributes: [.font: detailFont]).width)
+            frame.size = CGSize(width: (10 + 26 + 12 + words + 24 + 34 + 14).rounded(.up), height: 62)
+            setAccessibilityElement(true)
+            setAccessibilityRole(.menuItem)
+            setAccessibilityLabel(mode.title)
+            setAccessibilityHelp(mode.detail)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                                           owner: self, userInfo: nil))
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func mouseEntered(with event: NSEvent) { hovered?() }
+        override func mouseMoved(with event: NSEvent) { hovered?() }
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) {
+            if bounds.contains(convert(event.locationInWindow, from: nil)) { pressed?() }
+        }
+        override func accessibilityPerformPress() -> Bool { pressed?(); return true }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let ink = gold ? ScrollStyle.onSignal : ScrollStyle.ink
+            if gold {
+                ScrollStyle.signal.setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+            }
+            if let image = NSImage(systemSymbolName: ScrollWays.symbol(mode), accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 21, weight: .semibold)) {
+                let tinted = NSImage(size: image.size, flipped: false) { rect in
+                    image.draw(in: rect)
+                    ink.set()
+                    rect.fill(using: .sourceAtop)
+                    return true
+                }
+                tinted.draw(in: CGRect(x: 10 + (26 - image.size.width) / 2, y: (bounds.height - image.size.height) / 2,
+                                       width: image.size.width, height: image.size.height),
+                            from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+            (mode.title as NSString).draw(at: CGPoint(x: 48, y: 8), withAttributes: [.font: titleFont, .foregroundColor: ink])
+            (mode.detail as NSString).draw(at: CGPoint(x: 48, y: 31),
+                                           withAttributes: [.font: detailFont, .foregroundColor: gold ? ScrollStyle.onSignal : ScrollStyle.muted])
+            guard gold else { return }
+            let badge = CGRect(x: bounds.maxX - 14 - 34, y: bounds.midY - 12, width: 34, height: 24)
+            let outline = NSBezierPath(roundedRect: badge, xRadius: 6, yRadius: 6)
+            outline.lineWidth = 1
+            ink.setStroke()
+            outline.stroke()
+            let size = ("↩" as NSString).size(withAttributes: [.font: keyFont])
+            ("↩" as NSString).draw(at: CGPoint(x: badge.midX - size.width / 2, y: badge.midY - size.height / 2),
+                                   withAttributes: [.font: keyFont, .foregroundColor: ink])
+        }
+    }
+
+    /// An arrow on the area: a disc with a two-tone ring, so it shows on any page; gold and larger when it
+    /// is the way Return starts.
+    private final class WayDisc: NSView {
+        let mode: ScrollingCapture.Mode
+        let center: CGPoint
+        var pressed: (() -> Void)?
+        var hovered: (() -> Void)?
+        var gold = false {
+            didSet {
+                guard gold != oldValue else { return }
+                let side: CGFloat = gold ? 66 : 54
+                frame = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
+                needsDisplay = true
+            }
+        }
+
+        init(mode: ScrollingCapture.Mode, center: CGPoint) {
+            self.mode = mode
+            self.center = center
+            super.init(frame: CGRect(x: center.x - 27, y: center.y - 27, width: 54, height: 54))
+            setAccessibilityElement(true)
+            setAccessibilityRole(.button)
+            setAccessibilityLabel(mode.title + " arrow")
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                           owner: self, userInfo: nil))
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func mouseEntered(with event: NSEvent) { hovered?() }
+        override func mouseDown(with event: NSEvent) { pressed?() }
+        override func accessibilityPerformPress() -> Bool { pressed?(); return true }
+
+        override func draw(_ dirtyRect: NSRect) {
+            // 46 pt (58 when gold) with a 2 pt light ring and a 1.5 pt dark ring outside it.
+            let disc = bounds.insetBy(dx: 4, dy: 4)
+            NSColor(srgbRed: 12 / 255, green: 19 / 255, blue: 34 / 255, alpha: 1).setFill()
+            NSBezierPath(ovalIn: disc.insetBy(dx: -3.5, dy: -3.5).insetBy(dx: 0.5, dy: 0.5)).fill()
+            NSColor(srgbRed: 253 / 255, green: 252 / 255, blue: 248 / 255, alpha: 1).setFill()
+            NSBezierPath(ovalIn: disc.insetBy(dx: -2, dy: -2)).fill()
+            (gold ? ScrollStyle.signal : ScrollStyle.floating).setFill()
+            NSBezierPath(ovalIn: disc).fill()
+            let ink = gold ? ScrollStyle.onSignal : ScrollStyle.ink
+            guard let image = NSImage(systemSymbolName: ScrollWays.symbol(mode), accessibilityDescription: mode.title)?
+                .withSymbolConfiguration(.init(pointSize: gold ? 26 : 22, weight: .semibold)) else { return }
+            let tinted = NSImage(size: image.size, flipped: false) { rect in
+                image.draw(in: rect)
+                ink.set()
+                rect.fill(using: .sourceAtop)
+                return true
+            }
+            tinted.draw(in: CGRect(x: bounds.midX - image.size.width / 2, y: bounds.midY - image.size.height / 2,
+                                   width: image.size.width, height: image.size.height),
+                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+    }
+}
