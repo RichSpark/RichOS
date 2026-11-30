@@ -18,6 +18,8 @@ enum ScrollStyle {
     static let onSignal = color(0xffffff, 0x0c1322)
     static let well = color(0xdedacf, 0x0b1226)
     static let edge = color(0x53575e, 0x9399a5)
+    /// The ground of round 120.1's block at the maximum (`--hover`).
+    static let hover = color(0xe4dbc5, 0x2a3a60)
 
     static func text(_ string: String, size: CGFloat = 16, weight: NSFont.Weight = .regular,
                      color: NSColor = ink, wraps: Bool = false) -> NSTextField {
@@ -33,6 +35,8 @@ enum ScrollStyle {
 final class ScrollKeyButton: NSButton {
     private let key: String
     var primary: Bool { didSet { needsDisplay = true; invalidateIntrinsicContentSize() } }
+    /// On round 120.1's block the plain button's edge is the darker `--border`, for 3:1 on its ground.
+    var edged = false { didSet { needsDisplay = true } }
 
     init(_ title: String, key: String, primary: Bool = false, target: AnyObject?, action: Selector?) {
         self.key = key
@@ -74,7 +78,7 @@ final class ScrollKeyButton: NSButton {
             (isHighlighted ? ScrollStyle.well : ScrollStyle.floating).setFill()
             shape.fill()
             shape.lineWidth = 1
-            ScrollStyle.control.setStroke()
+            (edged ? ScrollStyle.edge : ScrollStyle.control).setStroke()
             shape.stroke()
         }
         let title = self.title as NSString
@@ -100,6 +104,52 @@ final class ScrollSurface: NSView {
         shape.fill()
         shape.lineWidth = 1
         ScrollStyle.edge.setStroke()
+        shape.stroke()
+    }
+}
+
+/// Round 120.1's block at the maximum, right under the message and above the picture: a down arrow,
+/// "Not finished yet. Capture the rest as part 2.", "It starts exactly where part 1 ends." and the two
+/// ways to continue. Gold-edged; the only gold in the panel but the button Return presses.
+final class ContinueBlock: NSView {
+    init(part: Int, buttons: [NSView]) {
+        super.init(frame: .zero)
+        let arrow = NSImageView(image: NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 30, weight: .semibold)) ?? NSImage())
+        arrow.contentTintColor = ScrollStyle.ink
+        arrow.setAccessibilityElement(false)
+        let title = ScrollStyle.text("Not finished yet. Capture the rest as part \(part + 1).", size: 18, weight: .semibold, wraps: true)
+        let line = ScrollStyle.text("It starts exactly where part \(part) ends.", wraps: true)
+        title.preferredMaxLayoutWidth = 420
+        line.preferredMaxLayoutWidth = 420
+        let words = NSStackView(views: [title, line])
+        words.orientation = .vertical
+        words.alignment = .leading
+        words.spacing = 2
+        for case let button as ScrollKeyButton in buttons { button.edged = true }
+        let row = NSStackView(views: [arrow, words, NSView()] + buttons)
+        row.alignment = .centerY
+        row.spacing = 12
+        row.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 12)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo: leadingAnchor),
+                                     row.trailingAnchor.constraint(equalTo: trailingAnchor),
+                                     row.topAnchor.constraint(equalTo: topAnchor),
+                                     row.bottomAnchor.constraint(equalTo: bottomAnchor)])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Not finished yet")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 10, yRadius: 10)
+        ScrollStyle.hover.setFill()
+        shape.fill()
+        shape.lineWidth = 2
+        ScrollStyle.signal.setStroke()
         shape.stroke()
     }
 }
@@ -271,3 +321,4 @@ final class ScrollAreaMark {
         }
     }
 }
+

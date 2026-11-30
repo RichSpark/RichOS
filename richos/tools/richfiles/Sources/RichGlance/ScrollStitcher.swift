@@ -10,9 +10,14 @@ import Vision
 struct ScrollStitcher {
     enum Update: Equatable {
         case initial, unchanged, moved(dx: Int, dy: Int), unmatched, conflict, limit
+
+        var isMove: Bool {
+            if case .moved = self { return true }
+            return false
+        }
     }
 
-    private struct Offset: Hashable {
+    fileprivate struct Offset: Hashable {
         let x: Int
         let y: Int
         static let zero = Offset(x: 0, y: 0)
@@ -27,7 +32,7 @@ struct ScrollStitcher {
         var quality: Double { samples == 0 ? 0 : Double(matches) / Double(samples) }
     }
 
-    private struct Fixed: Equatable {
+    fileprivate struct Fixed: Equatable {
         var top = 0
         var bottom = 0
         var left = 0
@@ -46,7 +51,7 @@ struct ScrollStitcher {
         }
     }
 
-    private struct Frame {
+    fileprivate struct Frame {
         let raster: Raster
         let origin: Offset
 
@@ -60,8 +65,41 @@ struct ScrollStitcher {
         var pixels: ContiguousArray<UInt32>
     }
 
-    static let pixelLimit = 48_000_000
-    static let dimensionLimit = 32_000
+    /// The largest picture, measured in the test VM with glance-image-limits.swift (2026-11-30): at
+    /// 2880 px wide, pictures 40,000 to 160,000 px tall (115 M to 460.8 M px) were all made, encoded to
+    /// PNG, copied to the pasteboard and drawn; at 240,000 px (691 M px) the copy to the pasteboard
+    /// failed. So a picture is at most the largest measured size that worked for all four. A page longer
+    /// than this is captured as several pictures, each continuing where the one before ended.
+    static let pixelLimit = 460_800_000
+    static let measuredDimensionLimit = 160_000
+    /// The longest side of a picture. A debug build can lower it with the
+    /// RichGlanceScrollingPictureLimitForTesting default, so the test VM reaches it on an ordinary page.
+    static var dimensionLimit: Int {
+        #if DEBUG
+        let testing = UserDefaults.standard.integer(forKey: "RichGlanceScrollingPictureLimitForTesting")
+        if testing >= 1_000, testing < measuredDimensionLimit { return testing }
+        #endif
+        return measuredDimensionLimit
+    }
+
+    /// What a later part needs to begin at the first row (or column) after the part before it: the
+    /// view furthest along, the bands that stood still and where the next part begins.
+    struct Continuation {
+        fileprivate let frame: Frame
+        fileprivate let fixed: Fixed
+        fileprivate let indicatorRight: Int
+        fileprivate let indicatorBottom: Int
+        fileprivate let start: Start
+    }
+
+    /// Where this part begins: rows (or columns, sideways) before `from` belong to the part before it.
+    fileprivate struct Start {
+        let vertical: Bool
+        let from: Int
+    }
+
+    private let limit: Int
+    private var start: Start?
     private var last: Frame?
     private var fixed: Fixed?
     private var rows: [Int: Row] = [:]
@@ -72,12 +110,64 @@ struct ScrollStitcher {
     /// The scroll bar strips along the right side (vertical scrolling) and the bottom (sideways).
     private var indicatorRight = 0
     private var indicatorBottom = 0
-    /// Where the view on screen begins when the picture reached its limit: the picture ends there, so
-    /// another capture started from the page as it now is continues it with no gap and no overlap.
-    private(set) var limitCut: Int?
     /// The last view that could not be placed, until a later view is placed again.
     private(set) var issue: Update?
     private(set) var bounds = CGRect.null
+
+    init(dimensionLimit: Int = ScrollStitcher.dimensionLimit) {
+        limit = dimensionLimit
+    }
+
+    /// The next part of a page too long for one picture. It takes the view the part before ended on
+    /// as already captured: its picture begins at the first row below that view (the first column
+    /// after it, sideways), so nothing is in both pictures and nothing is missing.
+    init(continuing part: Continuation, dimensionLimit: Int = ScrollStitcher.dimensionLimit) {
+        limit = dimensionLimit
+        fixed = part.fixed
+        indicatorRight = part.indicatorRight
+        indicatorBottom = part.indicatorBottom
+        start = part.start
+        keep(part.frame)
+    }
+
+    /// Where the next part begins, once this one reached the limit.
+    var continuation: Continuation? {
+        guard let fixed, let bottom, let right, !bounds.isNull else { return nil }
+        // Sideways only when the page moved sideways and never down.
+        let vertical = Int(bounds.height) != bottom.raster.height || Int(bounds.width) == right.raster.width
+        let from = vertical ? Int(bounds.maxY) - fixed.bottom : Int(bounds.maxX) - fixed.right
+        return Continuation(frame: vertical ? bottom : right, fixed: fixed, indicatorRight: indicatorRight,
+                            indicatorBottom: indicatorBottom, start: Start(vertical: vertical, from: from))
+    }
+
+    /// A later part that holds nothing beyond the part before it: the page ended there.
+    var addsNothing: Bool {
+        guard let start, let fixed, !bounds.isNull else { return false }
+        return start.vertical ? Int(bounds.maxY) - fixed.bottom <= start.from : Int(bounds.maxX) - fixed.right <= start.from
+    }
+
+    /// The rows (columns, sideways) a later part leaves out because the part before it holds them:
+    /// from the end of the header band to where this part begins.
+    private func skipped(in rect: CGRect) -> Range<Int> {
+        guard let start, let fixed, !rect.isNull else { return 0..<0 }
+        let first = start.vertical ? Int(rect.minY) + fixed.top : Int(rect.minX) + fixed.left
+        return first..<max(first, start.from)
+    }
+
+    /// The size of the picture with every still part once.
+    var size: CGSize {
+        guard !bounds.isNull else { return .zero }
+        let skip = CGFloat(skipped(in: bounds).count)
+        let vertical = start?.vertical ?? true
+        return CGSize(width: bounds.width - (vertical ? 0 : skip), height: bounds.height - (vertical ? skip : 0))
+    }
+
+    private func fits(_ rect: CGRect) -> Bool {
+        let skip = CGFloat(skipped(in: rect).count)
+        let vertical = start?.vertical ?? true
+        let (width, height) = (rect.width - (vertical ? 0 : skip), rect.height - (vertical ? skip : 0))
+        return width <= CGFloat(limit) && height <= CGFloat(limit) && width * height <= CGFloat(Self.pixelLimit)
+    }
 
     var movingShare: CGSize? {
         guard let fixed, let last else { return nil }
@@ -91,7 +181,7 @@ struct ScrollStitcher {
 
     mutating func append(_ image: CGImage, final: Bool = false, resampling: Bool = false) -> Update {
         guard image.width >= 24, image.height >= 24 else { return refuse(.conflict) }
-        guard Self.fits(CGRect(x: 0, y: 0, width: image.width, height: image.height)) else { return .limit }
+        guard fits(CGRect(x: 0, y: 0, width: image.width, height: image.height)) else { return .limit }
         guard let next = Raster(image) else { return refuse(.conflict) }
         guard let last else {
             keep(Frame(raster: next, origin: .zero))
@@ -116,11 +206,8 @@ struct ScrollStitcher {
             return .unchanged
         }
         let frame = Frame(raster: next, origin: Offset(x: last.origin.x + offset.x, y: last.origin.y + offset.y))
-        guard Self.fits(bounds.union(frame.viewport)) else {
-            // The page now on screen starts below its header band, where the next capture's page begins.
-            if offset.x == 0, offset.y > 0 { limitCut = frame.origin.y + (fixed?.top ?? 0) }
-            return .limit
-        }
+        // At the limit the picture keeps every view placed so far; the next part begins after them.
+        guard fits(bounds.union(frame.viewport)) else { return .limit }
         // Bands that stay put while the content moves are not page. Once seen, a band stays out of the
         // page: a sticky header that appears later is drawn from the first view only.
         // Along the move, a band is what the registration left out (a see-through header) or what is
@@ -395,6 +482,17 @@ struct ScrollStitcher {
         return parts
     }
 
+    /// Where the page only lies in `picture`, the picture with every still part: the same pixels as
+    /// `image(page: true)`, so the page only is a crop of it rather than a second copy.
+    func pageRect(in picture: CGImage) -> CGRect? {
+        guard let fixed, let last else { return nil }
+        let barRight = Int(bounds.width) == last.raster.width ? indicatorRight : 0
+        let barBottom = Int(bounds.height) == last.raster.height ? indicatorBottom : 0
+        let rect = CGRect(x: fixed.left, y: fixed.top, width: picture.width - fixed.left - max(fixed.right, barRight),
+                          height: picture.height - fixed.top - max(fixed.bottom, barBottom))
+        return rect.width >= 1 && rect.height >= 1 ? rect : nil
+    }
+
     /// The stitched picture. `page` leaves out everything that stood still while the page scrolled (bars,
     /// side bars, the scroll bar): the part that moved. Otherwise each still part is in it once, where it
     /// was, a strip beside the move continued down (or across) the picture from its last line.
@@ -411,16 +509,39 @@ struct ScrollStitcher {
                      width: Int(bounds.width) - fixed.left - max(fixed.right, barRight),
                      height: Int(bounds.height) - fixed.top - max(fixed.bottom, barBottom))
             : bounds
-        if let limitCut, CGFloat(limitCut) < outer.maxY { outer.size.height = CGFloat(limitCut) - outer.minY }
+        // A later part: the page begins where the part before ended. With everything selected the
+        // header band stays at the top and the rows between it and that place are left out.
+        var skip = 0..<0
+        if let start {
+            if pageOnly {
+                if start.vertical, outer.minY < CGFloat(start.from) {
+                    outer = CGRect(x: outer.minX, y: CGFloat(start.from), width: outer.width, height: outer.maxY - CGFloat(start.from))
+                } else if !start.vertical, outer.minX < CGFloat(start.from) {
+                    outer = CGRect(x: CGFloat(start.from), y: outer.minY, width: outer.maxX - CGFloat(start.from), height: outer.height)
+                }
+            } else {
+                skip = skipped(in: bounds)
+            }
+        }
+        let skipsRows = start?.vertical ?? true
         guard outer.width >= 1, outer.height >= 1 else { return nil }
-        let (minX, minY, width, height) = (Int(outer.minX), Int(outer.minY), Int(outer.width), Int(outer.height))
+        let (minX, minY) = (Int(outer.minX), Int(outer.minY))
+        let width = Int(outer.width) - (skipsRows ? 0 : skip.count)
+        let height = Int(outer.height) - (skipsRows ? skip.count : 0)
+        guard width >= 1, height >= 1 else { return nil }
+        /// The row (column) of the stitched page shown at a place in the picture.
+        func source(_ offset: Int, from origin: Int, skipping: Bool) -> Int {
+            let line = origin + offset
+            return skipping && line >= skip.lowerBound ? line + skip.count : line
+        }
 
         // Each bar is drawn from a single original viewport on its own outside edge. In particular,
         // a sidebar beside a long vertical capture never contributes more copies of its controls; its
         // last line continues down the picture.
-        var bars = edgeTiles(fixed, in: last.raster)
-        if barRight > fixed.right { bars.append((top, CGRect(x: last.raster.width - barRight, y: 0, width: barRight, height: last.raster.height))) }
-        if barBottom > fixed.bottom { bars.append((left, CGRect(x: 0, y: last.raster.height - barBottom, width: last.raster.width, height: barBottom))) }
+        var tiles = edgeTiles(fixed, in: last.raster)
+        if barRight > fixed.right { tiles.append((top, CGRect(x: last.raster.width - barRight, y: 0, width: barRight, height: last.raster.height))) }
+        if barBottom > fixed.bottom { tiles.append((left, CGRect(x: 0, y: last.raster.height - barBottom, width: last.raster.width, height: barBottom))) }
+        let bars = tiles
         func edgePixel(x: Int, y: Int) -> UInt32? {
             for (owner, rect) in bars {
                 guard let owner, !rect.isEmpty else { continue }
@@ -464,13 +585,46 @@ struct ScrollStitcher {
                           width: max(0, Int(bounds.width) - fixed.left - max(fixed.right, barRight)),
                           height: max(0, Int(bounds.height) - fixed.top - max(fixed.bottom, barBottom)))
         var data = Data(count: outWidth * outHeight * 4)
+        let tracks = trackColumns.sorted()
         let complete = data.withUnsafeMutableBytes { buffer -> Bool in
             let pixels = buffer.bindMemory(to: UInt32.self)
+            guard scale < 1 else {
+                // Full size: each row of the page is copied as a whole; only the places it does not
+                // cover (a still part, the scroll bar's strip, a corner no view showed) go one by one.
+                for y in 0..<outHeight {
+                    let row = source(y, from: minY, skipping: skipsRows)
+                    let out = y * outWidth
+                    if let body = rows[row] {
+                        for (start, end) in skipsRows || skip.isEmpty ? [(0, outWidth)] : [(0, skip.lowerBound - minX), (skip.lowerBound - minX, outWidth)] {
+                            let first = source(start, from: minX, skipping: !skipsRows)
+                            let low = max(first, body.x)
+                            let high = min(first + (end - start), body.x + body.pixels.count)
+                            guard high > low else { continue }
+                            body.pixels.withUnsafeBufferPointer { line in
+                                for index in 0..<(high - low) { pixels[out + start + low - first + index] = line[low - body.x + index] }
+                            }
+                        }
+                    }
+                    if !pageOnly {
+                        for column in tracks {
+                            let x = column - minX
+                            if x >= 0, x < outWidth, let value = edgePixel(x: column, y: row) { pixels[out + x] = value }
+                        }
+                    }
+                    guard requireComplete || !pageOnly else { continue }
+                    for x in 0..<outWidth where pixels[out + x] == 0 {
+                        let column = source(x, from: minX, skipping: !skipsRows)
+                        if requireComplete, page.contains(CGPoint(x: column, y: row)) { return false }
+                        if !pageOnly, let value = edgePixel(x: column, y: row) { pixels[out + x] = value }
+                    }
+                }
+                return true
+            }
             for y in 0..<outHeight {
-                let row = minY + y * height / outHeight
+                let row = source(y * height / outHeight, from: minY, skipping: skipsRows)
                 let body = rows[row]
                 for x in 0..<outWidth {
-                    let column = minX + x * width / outWidth
+                    let column = source(x * width / outWidth, from: minX, skipping: !skipsRows)
                     // The scroll bar's strip shows the first view's, continued, never pieces of a thumb.
                     if !pageOnly, trackColumns.contains(column) || trackRows.contains(row),
                        let value = edgePixel(x: column, y: row) {
@@ -489,10 +643,6 @@ struct ScrollStitcher {
         return complete ? Raster.image(data, width: outWidth, height: outHeight) : nil
     }
 
-    private static func fits(_ rect: CGRect) -> Bool {
-        rect.width <= CGFloat(dimensionLimit) && rect.height <= CGFloat(dimensionLimit)
-            && rect.width * rect.height <= CGFloat(pixelLimit)
-    }
 
     private static func registration(from old: Raster, to new: Raster) -> Match? {
         let stationary = score(.zero, from: old, to: new)

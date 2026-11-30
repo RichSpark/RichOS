@@ -63,7 +63,6 @@ final class CaptureController: NSObject, NSWindowDelegate {
     private var countdownTask: Task<Void, Never>?
     private var output: Task<Void, Never>?
     private var scrolling: ScrollingCapture?
-    private var askingScrollAccess = false
     private var scrollingDocument: ScreenshotDocument?
     private var countdownKeys: LiveCaptureKeys?
     private var pointerPosition = CGPoint.zero
@@ -277,7 +276,6 @@ final class CaptureController: NSObject, NSWindowDelegate {
             scrolling.appActivated(app)
             return
         }
-        if askingScrollAccess { return }
         if Self.isCaptureConsent(app) {
             if overlay != nil, savePanel == nil { waitForCaptureConsent() }
             return
@@ -591,7 +589,31 @@ final class CaptureController: NSObject, NSWindowDelegate {
         let document = scrollingDocument.flatMap { $0.original === image ? $0 : nil }
             ?? ScreenshotDocument(original: image, scale: display.scale, kind: .scrolling)
         scrollingDocument = document
-        publish(document, route: route, started: ProcessInfo.processInfo.systemUptime)
+        let started = ProcessInfo.processInfo.systemUptime
+        guard scrolling.keepsOpen else {
+            publish(document, route: route, started: started)
+            return
+        }
+        // Round 120.1: with more than one part, or the rest of the page still to capture, copy, edit and
+        // save take the part shown and the panel stays open until Done.
+        switch route {
+        case .copy:
+            guard let data = ScreenshotRenderer.png(document.original), ScreenshotRenderer.copy(data) else {
+                outputFailed("The selected image could not be copied.", since: started)
+                return
+            }
+            retain(document)
+            record(.glanceCaptureOutput, .complete, since: started)
+            scrolling.didOutput("Copied")
+        case .editor:
+            retain(document)
+            record(.glanceCaptureOutput, .complete, since: started)
+            openEditor(document)
+        case .save:
+            save(document, keepingOpen: true)
+        case .pin:
+            break
+        }
     }
 
     private func shot() -> Shot? {
@@ -763,13 +785,15 @@ final class CaptureController: NSObject, NSWindowDelegate {
         return nil
     }
 
-    private func save(_ document: ScreenshotDocument) {
+    private func save(_ document: ScreenshotDocument, keepingOpen: Bool = false) {
         guard let window = scrolling?.reviewWindow ?? overlay, savePanel == nil else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         let stamp = DateFormatter()
         stamp.dateFormat = "yyyy-MM-dd 'at' h.mm.ss a"
-        panel.nameFieldStringValue = "RichGlance Capture \(stamp.string(from: Date())).png"
+        // A part of a page too long for one picture: the name ends in "part 1", "part 2".
+        let part = scrolling?.partName.map { " \($0)" } ?? ""
+        panel.nameFieldStringValue = "RichGlance Capture \(stamp.string(from: Date()))\(part).png"
         panel.canCreateDirectories = true
         savePanel = panel
         panel.level = window.level
@@ -786,7 +810,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
                 try data.write(to: url, options: .atomic)
                 retain(document)
                 record(.glanceCaptureOutput, .complete, since: started)
-                stop(.complete)
+                if keepingOpen, let scrolling { scrolling.didOutput("Saved") } else { stop(.complete) }
             } catch {
                 outputFailed("The PNG could not be saved. Choose a different location and try again.", since: started)
             }
@@ -928,12 +952,12 @@ final class CaptureController: NSObject, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) {
         guard notification.object as? NSWindow === overlay, savePanel == nil, countdown == nil,
-              scrolling == nil, !askingScrollAccess else { return }
+              scrolling == nil else { return }
         keyLoss?.cancel()
         // Workspace activation can arrive just after AppKit reports loss of the key window.
         keyLoss = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled, let self, let overlay, !overlay.isKeyWindow, savePanel == nil, countdown == nil, output == nil, scrolling == nil, !askingScrollAccess else { return }
+            guard !Task.isCancelled, let self, let overlay, !overlay.isKeyWindow, savePanel == nil, countdown == nil, output == nil, scrolling == nil else { return }
             if Self.isCaptureConsent(NSWorkspace.shared.frontmostApplication) { waitForCaptureConsent() }
             else { stop(.cancelled, restoreFocus: false) }
         }
@@ -997,33 +1021,4 @@ private final class CaptureWindow: NSWindow {
     }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
-}
-
-/// The Accessibility question before automatic scrolling. macOS answers a request at once, before
-/// the user can turn access on in System Settings, so a refused request asks again with Try Again
-/// instead of ending the capture. The selection is kept until the user scrolls or cancels.
-struct ScrollAccessPrompt {
-    enum Answer { case allow, scrollManually, cancel }
-    enum Next: Equatable { case scroll(ScrollingCapture.Mode), ask, cancel }
-
-    private(set) var requested = false
-
-    var allowTitle: String { requested ? "Try Again" : "Request Access" }
-    var message: String {
-        requested
-            ? "Turn on the app named by macOS under Privacy & Security > Accessibility in System Settings, then click Try Again. You can scroll manually right away."
-            : "RichGlance needs Accessibility access to scroll another app. You can scroll manually right away."
-    }
-
-    mutating func next(after answer: Answer, mode: ScrollingCapture.Mode,
-                       isTrusted: () -> Bool, request: () -> Bool) -> Next {
-        switch answer {
-        case .allow:
-            let granted = requested ? isTrusted() : request()
-            requested = true
-            return granted ? .scroll(mode) : .ask
-        case .scrollManually: return .scroll(.manual)
-        case .cancel: return .cancel
-        }
-    }
 }

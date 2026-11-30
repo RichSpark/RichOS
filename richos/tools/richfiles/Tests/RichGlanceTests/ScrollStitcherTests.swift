@@ -109,10 +109,10 @@ final class ScrollStitcherTests: XCTestCase {
     @MainActor
     func testSizeLimitKeepsTheImageStitchedSoFar() async throws {
         let width = 72
-        let limit = ScrollStitcher.dimensionLimit
+        let limit = 32_000
         let document = fixture(width: width, height: limit + 2_000)
         func view(_ y: Int) -> CGImage { crop(document, x: 0, y: y, w: width, h: 4_000) }
-        let assembly = ScrollAssembly()
+        let assembly = ScrollAssembly(dimensionLimit: limit)
         let initial = await assembly.append(view(0))
         XCTAssertEqual(initial.update, .initial)
         for y in stride(from: 2_000, through: limit - 4_000, by: 2_000) {
@@ -130,11 +130,95 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(restored.update, .unchanged)
         let (result, reason) = await assembly.finish(stoppingFor: .sizeLimit, requireComplete: true)
         XCTAssertEqual(reason, .sizeLimit)
-        // The picture ends where the view left on screen begins, so a capture started from there
-        // continues it with no gap and no overlap.
+        // The picture keeps every view placed before the limit; the next part begins after them.
         let actual = try XCTUnwrap(result)
-        XCTAssertEqual(actual.height, limit - 2_000)
-        XCTAssertTrue(pixels(actual) == pixels(crop(document, x: 0, y: 0, w: width, h: limit - 2_000)))
+        XCTAssertEqual(actual.height, limit)
+        XCTAssertTrue(pixels(actual) == pixels(crop(document, x: 0, y: 0, w: width, h: limit)))
+        let next = await assembly.takeContinuation()
+        XCTAssertNotNil(next)
+    }
+
+    func testTheLimitIsTheMeasuredCeiling() {
+        // glance-image-limits.swift in the test VM: 2880 × 160,000 px saved, copied and drew; 240,000 px
+        // failed to copy.
+        XCTAssertEqual(ScrollStitcher.measuredDimensionLimit, 160_000)
+        XCTAssertEqual(ScrollStitcher.pixelLimit, 2_880 * 160_000)
+    }
+
+    @MainActor
+    func testAPageLongerThanThePictureContinuesAsPartTwoWithNothingTwiceAndNothingMissing() async throws {
+        // A sticky header over a page longer than the limit, scrolled down by itself as the capture does:
+        // part 1 ends at the limit, part 2 continues from the view left on screen.
+        let page = textPage(width: 400, height: 3_000)
+        let (viewport, header, limit) = (500, 48, 1_800)
+        func view(_ y: Int) -> CGImage { withHeader(crop(page, x: 0, y: y, w: 400, h: viewport), rows: header) }
+        let first = ScrollAssembly(dimensionLimit: limit)
+        var y = 0
+        _ = await first.append(view(0))
+        var stopped = false
+        while y + viewport < page.height {
+            let next = min(page.height - viewport, y + 140)
+            let update = await first.append(view(next)).update
+            y = next
+            if update == .limit { stopped = true; break }
+            XCTAssertNotEqual(update, .unmatched)
+        }
+        XCTAssertTrue(stopped, "the page reached the limit")
+        let (one, _) = await first.finish(stoppingFor: .sizeLimit, requireComplete: true)
+        let (pageOne, stillOne) = await first.takePage()
+        let taken = await first.takeContinuation()
+        let continuation = try XCTUnwrap(taken)
+        XCTAssertEqual(stillOne, ["at the top"])
+        let partOne = try XCTUnwrap(pageOne)
+        let wholeOne = try XCTUnwrap(one)
+        XCTAssertLessThanOrEqual(wholeOne.height, limit)
+
+        // Part 2 starts on the view left on screen when part 1 stopped, then runs to the end.
+        let second = ScrollAssembly(continuing: continuation, dimensionLimit: limit)
+        let resumed = await second.append(view(y)).update
+        XCTAssertNotEqual(resumed, .unmatched)
+        while y + viewport < page.height {
+            let next = min(page.height - viewport, y + 140)
+            let update = await second.append(view(next)).update
+            XCTAssertEqual(update, .moved(dx: 0, dy: next - y))
+            y = next
+        }
+        let (two, _) = await second.finish(stoppingFor: nil, requireComplete: true)
+        let (pageTwo, _) = await second.takePage()
+        let partTwo = try XCTUnwrap(pageTwo)
+        let wholeTwo = try XCTUnwrap(two)
+        // The page only: part 1 then part 2 is the page below the header, every row once.
+        XCTAssertEqual(partOne.height + partTwo.height, page.height - header)
+        XCTAssertTrue(pixels(partOne) == pixels(crop(page, x: 0, y: header, w: 400, h: partOne.height)))
+        XCTAssertTrue(pixels(partTwo) == pixels(crop(page, x: 0, y: header + partOne.height, w: 400, h: partTwo.height)))
+        // Everything selected: each part has the header once, at its top.
+        XCTAssertEqual(wholeTwo.height, partTwo.height + header)
+        XCTAssertTrue(pixels(crop(wholeTwo, x: 0, y: 0, w: 400, h: header))
+                      == pixels(crop(view(0), x: 0, y: 0, w: 400, h: header)))
+        XCTAssertTrue(pixels(crop(wholeTwo, x: 0, y: header, w: 400, h: partTwo.height)) == pixels(partTwo))
+    }
+
+    @MainActor
+    func testAPartTwoThatFindsNothingBelowSaysThePageEndedThere() async throws {
+        let page = fixture(width: 120, height: 900)
+        func view(_ y: Int) -> CGImage { crop(page, x: 0, y: y, w: 120, h: 300) }
+        let first = ScrollAssembly(dimensionLimit: 1_000)
+        _ = await first.append(view(0))
+        _ = await first.append(view(200))
+        _ = await first.append(view(400))
+        _ = await first.append(view(600))
+        let again = await first.append(view(600)).update
+        XCTAssertEqual(again, .unchanged)
+        _ = await first.finish(stoppingFor: .sizeLimit, requireComplete: true)
+        let taken = await first.takeContinuation()
+        let continuation = try XCTUnwrap(taken)
+        let second = ScrollAssembly(continuing: continuation, dimensionLimit: 1_000)
+        let same = await second.append(view(600)).update
+        XCTAssertEqual(same, .unchanged)
+        let (image, _) = await second.finish(stoppingFor: nil, requireComplete: true)
+        XCTAssertNil(image)
+        let nothing = await second.endedWithNothingBelow
+        XCTAssertTrue(nothing)
     }
 
     @MainActor
@@ -867,24 +951,5 @@ final class ScrollStitcherTests: XCTestCase {
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         }
         return bytes
-    }
-}
-
-final class ScrollAccessPromptTests: XCTestCase {
-    func testRequestAccessKeepsTheCaptureUntilAccessIsGranted() {
-        var prompt = ScrollAccessPrompt()
-        var trusted = false
-        XCTAssertEqual(prompt.allowTitle, "Request Access")
-        // macOS answers the request at once, before the user can turn access on.
-        XCTAssertEqual(prompt.next(after: .allow, mode: .down, isTrusted: { trusted }, request: { false }), .ask)
-        XCTAssertEqual(prompt.allowTitle, "Try Again")
-        XCTAssertTrue(prompt.message.contains("Try Again"))
-        XCTAssertEqual(prompt.next(after: .allow, mode: .down, isTrusted: { trusted },
-                                   request: { XCTFail("asked macOS twice"); return false }), .ask)
-        trusted = true
-        XCTAssertEqual(prompt.next(after: .allow, mode: .down, isTrusted: { trusted }, request: { false }), .scroll(.down))
-        XCTAssertEqual(prompt.next(after: .scrollManually, mode: .down, isTrusted: { false }, request: { false }),
-                       .scroll(.manual))
-        XCTAssertEqual(prompt.next(after: .cancel, mode: .down, isTrusted: { false }, request: { false }), .cancel)
     }
 }
