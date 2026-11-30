@@ -36,7 +36,10 @@ enum ScrollStyle {
 /// Return does.
 final class ScrollKeyButton: NSButton {
     private let key: String
-    var primary: Bool { didSet { needsDisplay = true; invalidateIntrinsicContentSize() } }
+    var primary: Bool { didSet { needsDisplay = true } }
+    /// Round 120.2: the gold button shows ↩ in place of its own letter (which still works).
+    var showsReturn = false { didSet { needsDisplay = true } }
+    private var shownKey: String { showsReturn ? "↩" : key }
     /// On round 120.1's block the plain button's edge is the darker `--border`, for 3:1 on its ground.
     var edged = false { didSet { needsDisplay = true } }
 
@@ -58,10 +61,17 @@ final class ScrollKeyButton: NSButton {
     private var titleFont: NSFont { .systemFont(ofSize: 16, weight: primary ? .semibold : .medium) }
     private let keyFont = NSFont.systemFont(ofSize: 15, weight: .medium)
     private var titleSize: CGSize { (title as NSString).size(withAttributes: [.font: titleFont]) }
-    private var keySize: CGSize { (key as NSString).size(withAttributes: [.font: keyFont]) }
+    private var keySize: CGSize { (shownKey as NSString).size(withAttributes: [.font: keyFont]) }
+    /// The badge keeps the width of the wider of its letter and ↩, and the title the width of its bold
+    /// form, so nothing shifts while the gold moves.
+    private var badgeWidth: CGFloat {
+        max(22, max((key as NSString).size(withAttributes: [.font: keyFont]).width,
+                    ("↩" as NSString).size(withAttributes: [.font: keyFont]).width) + 12)
+    }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: (14 + titleSize.width + 10 + max(22, keySize.width + 12) + 10).rounded(.up), height: 40)
+        let bold = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 16, weight: .semibold)]).width
+        return NSSize(width: (14 + bold + 10 + badgeWidth + 10).rounded(.up), height: 40)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -87,14 +97,80 @@ final class ScrollKeyButton: NSButton {
         let size = titleSize
         title.draw(at: NSPoint(x: body.minX + 12, y: body.midY - size.height / 2),
                    withAttributes: [.font: titleFont, .foregroundColor: foreground])
-        let keyWidth = max(22, keySize.width + 12)
+        // A button with no letter (Continue with Auto Scroll) shows no badge until it is gold.
+        guard !shownKey.isEmpty else { return }
+        let keyWidth = badgeWidth
         let badge = NSRect(x: body.maxX - 10 - keyWidth, y: body.midY - 12, width: keyWidth, height: 24)
         let outline = NSBezierPath(roundedRect: badge, xRadius: 5, yRadius: 5)
         outline.lineWidth = 1.2
         foreground.setStroke()
         outline.stroke()
-        (key as NSString).draw(at: NSPoint(x: badge.midX - keySize.width / 2, y: badge.midY - keySize.height / 2),
+        (shownKey as NSString).draw(at: NSPoint(x: badge.midX - keySize.width / 2, y: badge.midY - keySize.height / 2),
                                withAttributes: [.font: keyFont, .foregroundColor: foreground])
+    }
+}
+
+/// Round 120.2's line right above a row of buttons: "[←] [→] or [space] moves the gold to another button."
+final class GoldKeysLine: NSStackView {
+    init() {
+        super.init(frame: .zero)
+        func badge(_ key: String) -> NSView {
+            let label = ScrollStyle.text(key, weight: .medium)
+            label.alignment = .center
+            label.wantsLayer = true
+            label.layer?.borderWidth = 1
+            label.layer?.cornerRadius = 6
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.widthAnchor.constraint(greaterThanOrEqualToConstant: 26).isActive = true
+            return label
+        }
+        for view in [badge("←"), badge("→"), ScrollStyle.text("or"), badge("space"),
+                     ScrollStyle.text("moves the gold to another button.")] { addArrangedSubview(view) }
+        spacing = 6
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("Left arrow, right arrow or space moves the gold to another button.")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateLayer() {
+        super.updateLayer()
+        for case let label as NSTextField in arrangedSubviews { label.layer?.borderColor = ScrollStyle.ink.cgColor }
+    }
+    override var wantsUpdateLayer: Bool { true }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            for case let label as NSTextField in arrangedSubviews { label.layer?.borderColor = ScrollStyle.ink.cgColor }
+        }
+    }
+}
+
+/// Round 120.2: at the maximum, the preview ends with a gold line under part 1's last row, "↑ Part 1 ends
+/// here" and "Part 2 will start here ↓", and the next rows of the page dimmed under it. Drawn in the
+/// preview only: never in the picture that is copied, saved or opened.
+final class PartEndLine: NSView {
+    private let part: Int
+    init(part: Int, width: CGFloat) {
+        self.part = part
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: 34))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("Part \(part) ends here. Part \(part + 1) will start here.")
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        ScrollStyle.signal.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+        let font = NSFont.systemFont(ofSize: 16, weight: .semibold)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ScrollStyle.onSignal]
+        let left = "↑ Part \(part) ends here" as NSString
+        let right = "Part \(part + 1) will start here ↓" as NSString
+        let height = left.size(withAttributes: attributes).height
+        left.draw(at: CGPoint(x: 12, y: (bounds.height - height) / 2), withAttributes: attributes)
+        right.draw(at: CGPoint(x: bounds.width - 12 - right.size(withAttributes: attributes).width, y: (bounds.height - height) / 2),
+                   withAttributes: attributes)
     }
 }
 
