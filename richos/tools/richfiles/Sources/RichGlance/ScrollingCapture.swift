@@ -48,6 +48,11 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private var reported = false
     private var recording = true
     private var liveKeys: LiveCaptureKeys?
+    /// Where the pointer was before automatic scrolling moved it onto the selected area.
+    private var pointerBefore: CGPoint?
+    /// Automatic scrolling is posting wheel steps. When nothing scrolls by itself, the same session
+    /// goes on capturing what the user scrolls.
+    private var scrollingByItself = false
 
     private(set) var result: CGImage?
     var reviewWindow: NSWindow? { result == nil ? nil : panel }
@@ -153,7 +158,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                         stop(.sourceChanged)
                         break
                     }
-                    if mode != .manual, firstFrameMS != nil {
+                    if scrollingByItself {
                         latestAutomaticFrame = frame
                     } else {
                         _ = await verify(frame)
@@ -208,6 +213,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             stopButton.isEnabled = true
             status.stringValue = instructions
             if mode != .manual {
+                scrollingByItself = true
                 automatic = Task { [weak self] in await self?.driveScroll() }
             }
         case .moved:
@@ -237,7 +243,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     }
 
     private var instructions: String {
-        switch mode {
+        guard scrollingByItself || mode == .manual else { return "Scroll the selected area, then click Stop." }
+        return switch mode {
         case .manual: "Scroll the selected area, then click Stop."
         case .down: "Scrolling down…"
         case .right: "Scrolling right…"
@@ -249,6 +256,9 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         var horizontal = mode != .down
         var direction: Int32 = -1
         var inactive = 0
+        // A step the next view could not be placed after is undone and the steps get shorter.
+        var stepScale = 1.0
+        var lost = 0
         let until = ContinuousClock.now + .seconds(120)
         while recording, !Task.isCancelled, ContinuousClock.now < until {
             if source.isTerminated || NSWorkspace.shared.frontmostApplication != source {
@@ -258,7 +268,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             let before = accepted
             let dimension = horizontal ? region.width : region.height
             let share = movingShare.map { Double(horizontal ? $0.width : $0.height) }
-            let delta = direction * Int32(ScrollStitcher.automaticStep(along: Double(dimension), moving: share).rounded())
+            let delta = direction * Int32(max(4, (ScrollStitcher.automaticStep(along: Double(dimension), moving: share) * stepScale).rounded()))
             guard CGPreflightPostEventAccess(),
                   let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                       wheel1: horizontal ? 0 : delta, wheel2: horizontal ? delta : 0, wheel3: 0) else {
@@ -266,12 +276,14 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 return
             }
             latestAutomaticFrame = nil
+            await pointAtSelection()
+            guard recording, !Task.isCancelled else { return }
             event.location = anchor
             event.post(tap: .cghidEventTap)
-            try? await Task.sleep(for: .milliseconds(340))
+            try? await Task.sleep(for: .milliseconds(200))
             guard recording, !Task.isCancelled else { return }
             // Take one more sample before giving up on a wheel step whose first paint has no
-            // reliable placement. A pixel conflict at a known placement still refuses export.
+            // reliable placement.
             if let frame = latestAutomaticFrame {
                 latestAutomaticFrame = nil
                 var update = await verify(frame, resampling: true)
@@ -284,9 +296,20 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 }
                 guard recording, !Task.isCancelled else { return }
                 if update == .unmatched || update == .conflict {
-                    stop(update == .conflict ? .conflictingPixels : .lostOverlap)
-                    return
+                    // Scroll back to where the last view was placed and go on in shorter steps.
+                    lost += 1
+                    guard lost < 4 else { stop(.lostOverlap); return }
+                    stepScale = max(0.125, stepScale / 2)
+                    if let back = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                          wheel1: horizontal ? 0 : -delta, wheel2: horizontal ? -delta : 0, wheel3: 0) {
+                        back.location = anchor
+                        back.post(tap: .cghidEventTap)
+                    }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    latestAutomaticFrame = nil
+                    continue
                 }
+                lost = 0
             }
             if accepted == before {
                 inactive += 1
@@ -305,14 +328,23 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                         inactive = 0
                         continue
                     }
+                    if accepted <= 1 {
+                        // Nothing scrolled by itself (the page is at its end, does not scroll this way,
+                        // or ignores the wheel). The same capture goes on with what the user scrolls.
+                        scrollingByItself = false
+                        latestAutomaticFrame = nil
+                        restorePointer()
+                        status.stringValue = instructions
+                        return
+                    }
                     // This sample already verified the end. A panel overlapping the crop needs
                     // one more check with the controls hidden to guard against compositor leakage.
                     stop(captureLastFrame: panel.frame.intersects(region))
                     return
                 }
                 if accepted == before {
-                    stop(update == .conflict ? .conflictingPixels : .lostOverlap)
-                    return
+                    inactive = 0
+                    continue
                 }
             }
             inactive = 0
@@ -324,6 +356,32 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             }
         }
         if recording, !Task.isCancelled { stop(.timeLimit) }
+    }
+
+    /// macOS delivers a wheel event to the window under the pointer, not to the location the event
+    /// carries. After choosing Auto Scroll Down the pointer rests on the menu, outside the page, so
+    /// every step scrolled whatever was under the menu. Move the pointer onto the middle of the
+    /// selected area before a step whenever it is somewhere else.
+    private func pointAtSelection() async {
+        let display = CGDisplayBounds(displayID)
+        let pointer = CGEvent(source: nil)?.location ?? .zero
+        // The selected area in global display points (origin at the top left of the main display).
+        let main = CGDisplayBounds(CGMainDisplayID())
+        let area = CGRect(x: region.minX, y: main.maxY - region.maxY, width: region.width, height: region.height)
+        guard !area.insetBy(dx: 2, dy: 2).contains(pointer), display.contains(anchor) else { return }
+        if pointerBefore == nil { pointerBefore = pointer }
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: anchor,
+                mouseButton: .left)?.post(tap: .cghidEventTap)
+        try? await Task.sleep(for: .milliseconds(60))
+    }
+
+    /// Put the pointer back where it was before automatic scrolling, unless the user moved it since.
+    private func restorePointer() {
+        guard let before = pointerBefore else { return }
+        pointerBefore = nil
+        guard let now = CGEvent(source: nil)?.location, abs(now.x - anchor.x) < 2, abs(now.y - anchor.y) < 2 else { return }
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: before,
+                mouseButton: .left)?.post(tap: .cghidEventTap)
     }
 
     private func confirmBoundary() async -> ScrollStitcher.Update? {
@@ -344,6 +402,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         guard recording || completing != nil else { cancel?(); return }
         recording = false
         liveKeys = nil
+        restorePointer()
         automatic?.cancel()
         frames?.cancel()
         deadline?.cancel()
@@ -368,6 +427,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         automatic?.cancel()
         deadline?.cancel()
         frames?.cancel()
+        restorePointer()
         stopButton.isEnabled = false
         let controlsCoverSelection = panel.frame.intersects(region)
         if controlsCoverSelection {
@@ -413,16 +473,19 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         case .conflictingPixels:
             "The selected area changed while scrolling and could not be stitched. Select just the scrolling content and try again."
         case .lostOverlap:
-            "The views could not be stitched. Select just the scrolling content and try scrolling more slowly."
+            hasImage ? "Part of the page could not be stitched. Review the area captured so far."
+                : "The views could not be stitched. Select just the scrolling content and try scrolling more slowly."
         case .incompleteCoverage:
             "Some of the selected area could not be stitched. Try a smaller selection or capture in one direction."
         case .noMotion:
-            "The selected area did not scroll. Try selecting an area that can scroll."
+            hasImage ? "Only the visible area was captured."
+                : "The selected area did not scroll. Try selecting an area that can scroll."
         case .sourceChanged:
             hasImage ? "The source app changed. Review the area captured so far."
                 : "The source app changed during capture. Try again with the source app active."
         case .streamInterrupted, .noFrame, .finalFrameUnavailable:
-            "RichGlance could not verify the screen capture. Try selecting the area again."
+            hasImage ? "Capture stopped early. Review the area captured so far."
+                : "RichGlance could not verify the screen capture. Try selecting the area again."
         case .sizeLimit:
             hasImage ? "The capture reached the image size limit. Review the area captured so far."
                 : "The capture reached the image size limit. Try selecting a smaller area."
@@ -586,19 +649,15 @@ actor ScrollAssembly {
     func finish(stoppingFor stop: RichFilesDiagnostics.ScrollCaptureFailure?, requireComplete: Bool)
         -> (CGImage?, RichFilesDiagnostics.ScrollCaptureFailure?) {
         defer { stitcher = ScrollStitcher() }
-        switch stop {
-        case nil, .sizeLimit, .timeLimit, .sourceChanged: break
-        default: return (nil, stop)
+        // Whatever was stitched before the capture ended is offered, with the reason it ended.
+        if stop == .accessibility { return (nil, stop) }
+        guard stitcher.movingShare != nil else {
+            // Nothing scrolled: the visible area is the capture.
+            guard let image = stitcher.image() else { return (nil, stop ?? .noFrame) }
+            return (image, stop ?? .noMotion)
         }
-        switch stitcher.issue {
-        case .conflict: return (nil, .conflictingPixels)
-        case .unmatched: return (nil, .lostOverlap)
-        default: break
-        }
-        guard stitcher.movingShare != nil else { return (nil, stop ?? .noMotion) }
-        guard let image = stitcher.image(requireComplete: requireComplete) else {
-            return (nil, stop ?? .incompleteCoverage)
-        }
-        return (image, stop)
+        if let image = stitcher.image(requireComplete: requireComplete) { return (image, stop) }
+        guard let image = stitcher.image() else { return (nil, stop ?? .noFrame) }
+        return (image, stop ?? .incompleteCoverage)
     }
 }

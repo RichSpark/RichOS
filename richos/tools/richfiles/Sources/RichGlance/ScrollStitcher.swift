@@ -2,8 +2,11 @@ import CoreGraphics
 import Foundation
 import Vision
 
-/// Registration proposes an integer translation. It cannot grant permission to export:
-/// every multiply observed page pixel must agree exactly at that translation.
+/// Registration finds the integer translation between two views of a scrolling page. Pixels that do
+/// not follow it are expected on real pages and never refuse a capture: a scroll bar's thumb, a link
+/// or row highlighted under the resting pointer, a blinking caret, an animation. Bands that stay put
+/// while the content moves (a sticky header, a bottom bar, a side bar) are kept out of the page and
+/// drawn once, and a scroll bar strip along the trailing edge is left out of the image.
 struct ScrollStitcher {
     enum Update: Equatable {
         case initial, unchanged, moved(dx: Int, dy: Int), unmatched, conflict, limit
@@ -19,6 +22,8 @@ struct ScrollStitcher {
         let offset: Offset
         let matches: Int
         let samples: Int
+        /// The bands left out of the comparison that placed this move.
+        var bands = Fixed.none
         var quality: Double { samples == 0 ? 0 : Double(matches) / Double(samples) }
     }
 
@@ -32,7 +37,6 @@ struct ScrollStitcher {
         static let none = Fixed()
 
         static let sides = [\Fixed.top, \Fixed.bottom, \Fixed.left, \Fixed.right]
-        var hasEdges: Bool { top + bottom + left + right > 0 }
 
         func row(_ y: Int) -> Bool { y < top || (bottom > 0 && y >= height - bottom) }
         func covers(_ x: Int, _ y: Int) -> Bool { row(y) || x < left || (right > 0 && x >= width - right) }
@@ -51,8 +55,9 @@ struct ScrollStitcher {
 
     private struct Row {
         let x: Int
-        // nil means no frame showed this place, as at the corner of a diagonal pan.
-        var pixels: ContiguousArray<UInt32?>
+        // Screen pixels are opaque, so 0 (fully transparent) means no frame showed this place, as at the
+        // corner of a diagonal pan. Four bytes a pixel: an optional would take eight.
+        var pixels: ContiguousArray<UInt32>
     }
 
     static let pixelLimit = 48_000_000
@@ -60,11 +65,14 @@ struct ScrollStitcher {
     private var last: Frame?
     private var fixed: Fixed?
     private var rows: [Int: Row] = [:]
-    private var origins: Set<Offset> = []
     private var top: Frame?
     private var bottom: Frame?
     private var left: Frame?
     private var right: Frame?
+    /// The scroll bar strips along the right side (vertical scrolling) and the bottom (sideways).
+    private var indicatorRight = 0
+    private var indicatorBottom = 0
+    /// The last view that could not be placed, until a later view is placed again.
     private(set) var issue: Update?
     private(set) var bounds = CGRect.null
 
@@ -83,75 +91,54 @@ struct ScrollStitcher {
         guard Self.fits(CGRect(x: 0, y: 0, width: image.width, height: image.height)) else { return .limit }
         guard let next = Raster(image) else { return refuse(.conflict) }
         guard let last else {
-            let first = Frame(raster: next, origin: .zero)
-            keep(first)
+            keep(Frame(raster: next, origin: .zero))
             return .initial
         }
         guard next.width == last.raster.width, next.height == last.raster.height else { return refuse(.conflict) }
-        if next.pixels == last.raster.pixels {
+        if next.pixels == last.raster.pixels { return .unchanged }
+        // A view that cannot be placed adds nothing. A later view rejoins the page through overlap
+        // with the last placed view.
+        guard let match = Self.registration(from: last.raster, to: next) else {
+            return resampling ? .unmatched : refuse(.unmatched)
+        }
+        let offset = match.offset
+        guard offset != .zero else {
+            // Something changed in place (a highlight under the pointer, a caret, a scroll bar fading).
+            // The page did not move. Later views are compared with what is on screen now, and the
+            // newest view of a place wins, as for a moved view.
+            let frame = Frame(raster: next, origin: last.origin)
+            if let fixed { keepBody(frame, in: fixed.body(next, at: frame.origin)) }
+            keep(frame)
             issue = nil
             return .unchanged
         }
-        // An unplaced frame adds no pixels. A later view can rejoin the verified page
-        // through exact overlap. A known conflict requires returning to the last view.
-        if issue == .conflict { return .conflict }
-        if issue == nil, final, let fixed, fixed.hasEdges, origins.count >= 3 {
-            let settled = Frame(raster: next, origin: last.origin)
-            if finalRepaintAgrees(last, settled, fixed: fixed) {
-                keep(settled)
-                return .unchanged
-            }
-        }
-        guard let offset = Self.registration(from: last.raster, to: next)?.offset else {
-            return resampling ? .unmatched : refuse(.unmatched)
-        }
-        guard offset != .zero else { return refuse(.conflict) }
         let frame = Frame(raster: next, origin: Offset(x: last.origin.x + offset.x, y: last.origin.y + offset.y))
-        let fits = Self.fits(bounds.union(frame.viewport))
-
-        let layout: Fixed
-        if let fixed {
-            var narrower = fixed
-            if !Self.fixedPixelsAgree(last.raster, next, fixed) {
-                let stationary = Self.stationaryEdges(last.raster, next)
-                for side in Fixed.sides {
-                    narrower[keyPath: side] = min(fixed[keyPath: side], stationary[keyPath: side])
-                }
-            }
-            let overlap = Self.overlap(last, frame, excluding: narrower)
-            guard overlap.width >= 6, overlap.height >= 6 else {
-                return resampling ? .unmatched : refuse(.unmatched)
-            }
-            for (index, side) in Fixed.sides.enumerated() where narrower[keyPath: side] > 0 {
-                let perpendicular = index < 2 ? offset.x != 0 : offset.y != 0
-                if perpendicular && !Self.visibleSeam(in: next, side: index, depth: narrower[keyPath: side]) {
-                    return refuse(.conflict)
-                }
-            }
-            if narrower != fixed {
-                // All previously masked pixels were identical on screen. Replay those actual
-                // observations before exposing any of them as page. Never enlarge a mask to
-                // explain away a new conflict.
-                var trial = self
-                guard trial.restoreEdges(from: last.raster, old: fixed, new: narrower),
-                      trial.agrees(frame, in: narrower.body(next, at: frame.origin)) else {
-                    return refuse(.conflict)
-                }
-                guard fits else { return .limit }
-                self = trial
-            } else if !agrees(frame, in: fixed.body(next, at: frame.origin)) {
-                return refuse(.conflict)
-            }
-            layout = narrower
-        } else {
-            guard let verified = Self.verifyFirstMove(from: last, to: frame) else { return refuse(.conflict) }
-            layout = verified
+        guard Self.fits(bounds.union(frame.viewport)) else { return .limit }
+        // Bands that stay put while the content moves are not page. Once seen, a band stays out of the
+        // page: a sticky header that appears later is drawn from the first view only.
+        // Along the move, a band is what the registration left out (a see-through header) or what is
+        // the same in both views (an opaque bar). Beside the move only an unchanged bar with detail
+        // counts: a side bar, never a blank page margin.
+        var besides = Self.stationaryEdges(last.raster, next, moved: offset, known: .none)
+        if offset.x == 0 { (besides.top, besides.bottom) = (0, 0) }
+        if offset.y == 0 { (besides.left, besides.right) = (0, 0) }
+        var moving = match.bands == .none ? Fixed.none : Self.fixedEdges(last.raster, next, moved: offset, beside: besides)
+        if offset.y == 0 { (moving.top, moving.bottom) = (0, 0) }
+        if offset.x == 0 { (moving.left, moving.right) = (0, 0) }
+        let still = Self.stationaryEdges(last.raster, next, moved: offset, known: moving)
+        var layout = fixed ?? Fixed(width: next.width, height: next.height)
+        for side in Fixed.sides {
+            layout[keyPath: side] = max(layout[keyPath: side], moving[keyPath: side], still[keyPath: side])
         }
-        // Check the incoming overlap first. Hitting the output cap must never hide a conflict
-        // in pixels we would keep.
-        guard fits else { return .limit }
+        if offset.x == 0 {
+            indicatorRight = max(indicatorRight, Self.indicator(last.raster, next, offset, vertical: true, outside: layout))
+        }
+        if offset.y == 0 {
+            indicatorBottom = max(indicatorBottom, Self.indicator(last.raster, next, offset, vertical: false, outside: layout))
+        }
         if fixed == nil { keepBody(last, in: layout.body(last.raster, at: last.origin)) }
         fixed = layout
+        // The newest view of a place wins: a picture that finished loading replaces its placeholder.
         keepBody(frame, in: layout.body(next, at: frame.origin))
         keep(frame)
         issue = nil
@@ -159,137 +146,143 @@ struct ScrollStitcher {
     }
 
     private mutating func refuse(_ update: Update) -> Update {
-        if issue != .conflict { issue = update }
+        issue = update
         return update
     }
 
-    /// Longest completely unchanged strips touching each screen edge. Fuzzy similarity, blending
-    /// and a stationary object in the middle of moving content cannot establish a fixed strip.
-    private static func stationaryEdges(_ old: Raster, _ new: Raster) -> Fixed {
-        var minX = old.width
-        var minY = old.height
-        var maxX = -1
-        var maxY = -1
+    /// The rows along the top and bottom and the columns along the left and right that are exactly the
+    /// same in both views while the content between them moved: an opaque bar, including its blank
+    /// margins, which carry no detail for fixedEdges to follow. A run counts only when it has detail in
+    /// it, as a bar with labels: a blank page margin looks the same in both views and is page.
+    private static func stationaryEdges(_ old: Raster, _ new: Raster, moved: Offset, known: Fixed) -> Fixed {
+        var still = Fixed(width: old.width, height: old.height)
         old.pixels.withUnsafeBufferPointer { before in
             new.pixels.withUnsafeBufferPointer { after in
-                for y in 0..<old.height {
-                    let start = y * old.width
-                    for x in 0..<old.width where before[start + x] != after[start + x] {
-                        minX = min(x, minX)
-                        maxX = max(x, maxX)
-                        minY = min(y, minY)
-                        maxY = y
-                    }
-                    // No edge remains stationary. The rest cannot affect these bounds.
-                    if minX == 0, maxX == old.width - 1, minY == 0, maxY == old.height - 1 { break }
+                // A line beside the move is judged between the bands along the move: a header across the
+                // top of a blank page margin does not make the margin a side bar.
+                var across = 0..<old.width
+                var down = 0..<old.height
+                func same(_ line: Int, column: Bool) -> Bool {
+                    column ? down.allSatisfy { before[$0 * old.width + line] == after[$0 * old.width + line] }
+                        : across.allSatisfy { before[line * old.width + $0] == after[line * old.width + $0] }
                 }
-            }
-        }
-        return Fixed(top: minY, bottom: old.height - maxY - 1, left: minX, right: old.width - maxX - 1,
-                     width: old.width, height: old.height)
-    }
-
-    private static func verifyFirstMove(from old: Frame, to new: Frame) -> Fixed? {
-        if overlapAgrees(old, new, excluding: .none) { return Fixed.none }
-        let stationary = stationaryEdges(old.raster, new.raster)
-        var choices = [Fixed.none]
-        for (index, edge) in Fixed.sides.enumerated() {
-            let extent = stationary[keyPath: edge]
-            guard extent > 0 else { continue }
-            let perpendicular = index < 2 ? old.origin.x != new.origin.x : old.origin.y != new.origin.y
-            let boundary = (1...extent).reversed().first { visibleSeam(in: old.raster, side: index, depth: $0) }
-            // An entire strip beside the scroll is drawn only once. Require a visible separation
-            // so a fixed corner button cannot turn a blank page margin into a missing sidebar.
-            guard let depth = boundary ?? (perpendicular ? nil : extent) else { continue }
-            choices += choices.map { choice in
-                var withEdge = choice
-                withEdge[keyPath: edge] = depth
-                return withEdge
-            }
-        }
-        let matching = choices.dropFirst().filter { overlapAgrees(old, new, excluding: $0) }
-        // If two different minimal sets of edges explain the conflict, the layout is ambiguous.
-        let minimal = matching.filter { mask in
-            !matching.contains { other in
-                other != mask && Fixed.sides.allSatisfy { other[keyPath: $0] <= mask[keyPath: $0] }
-            }
-        }
-        return minimal.count == 1 ? minimal.first : nil
-    }
-
-    private static func visibleSeam(in raster: Raster, side: Int, depth: Int) -> Bool {
-        let column = side >= 2
-        let leading = side.isMultiple(of: 2)
-        let length = column ? raster.width : raster.height
-        guard depth > 0, depth < length else { return false }
-        let across = column ? raster.height : raster.width
-        let boundary = leading ? depth : length - depth
-        let strideInRaster = column ? 1 : raster.width
-        var contrasting = 0
-        for cross in 0..<across {
-            let index = column ? cross * raster.width + boundary : boundary * raster.width + cross
-            if distance(raster.pixels[index], raster.pixels[index - strideInRaster]) > 8 { contrasting += 1 }
-        }
-        return contrasting * 4 >= across * 3
-    }
-
-    private static func fixedPixelsAgree(_ old: Raster, _ new: Raster, _ fixed: Fixed) -> Bool {
-        guard fixed.hasEdges else { return true }
-        return old.pixels.withUnsafeBufferPointer { before in
-            new.pixels.withUnsafeBufferPointer { after in
-                for y in 0..<old.height {
-                    let start = y * old.width
-                    let end = start + old.width
-                    if y < fixed.top || y >= old.height - fixed.bottom {
-                        if !before[start..<end].elementsEqual(after[start..<end]) { return false }
-                    } else {
-                        let leading = start..<(start + fixed.left)
-                        let trailing = (end - fixed.right)..<end
-                        if !before[leading].elementsEqual(after[leading])
-                            || !before[trailing].elementsEqual(after[trailing]) { return false }
+                func detailed(_ line: Int, column: Bool) -> Bool {
+                    let first = column ? before[down.lowerBound * old.width + line] : before[line * old.width + across.lowerBound]
+                    return column ? down.contains { before[$0 * old.width + line] != first }
+                        : across.contains { before[line * old.width + $0] != first }
+                }
+                // The page's own background: the commonest pixel in the middle of the view, away from bars.
+                var counts: [UInt32: Int] = [:]
+                for y in stride(from: old.height / 4, to: old.height * 3 / 4, by: max(1, old.height / 64)) {
+                    for x in stride(from: old.width / 4, to: old.width * 3 / 4, by: max(1, old.width / 64)) {
+                        counts[before[y * old.width + x], default: 0] += 1
                     }
                 }
-                return true
-            }
-        }
-    }
-
-    private static func overlap(_ old: Frame, _ new: Frame, excluding fixed: Fixed) -> CGRect {
-        fixed.body(old.raster, at: old.origin).intersection(fixed.body(new.raster, at: new.origin))
-    }
-
-    private static func overlapAgrees(_ old: Frame, _ new: Frame, excluding fixed: Fixed) -> Bool {
-        let common = overlap(old, new, excluding: fixed)
-        guard !common.isNull, common.width >= 6, common.height >= 6 else { return false }
-        let (x, width) = (Int(common.minX), Int(common.width))
-        return old.raster.pixels.withUnsafeBufferPointer { before in
-            new.raster.pixels.withUnsafeBufferPointer { after in
-                for y in Int(common.minY)..<Int(common.maxY) {
-                    let oldStart = (y - old.origin.y) * old.raster.width + x - old.origin.x
-                    let newStart = (y - new.origin.y) * new.raster.width + x - new.origin.x
-                    if !before[oldStart..<(oldStart + width)].elementsEqual(after[newStart..<(newStart + width)]) {
-                        return false
+                let background = counts.max { $0.value < $1.value }?.key
+                func blank(_ line: Int, column: Bool) -> Bool {
+                    column ? down.allSatisfy { before[$0 * old.width + line] == background }
+                        : across.allSatisfy { before[line * old.width + $0] == background }
+                }
+                func run(from edge: (Int) -> Int, reach: Int, column: Bool) -> Int {
+                    var depth = 0
+                    var detail = false
+                    while depth < reach, same(edge(depth), column: column) {
+                        detail = detail || detailed(edge(depth), column: column)
+                        depth += 1
                     }
+                    // A blank run is page margin that looks the same in both views, never a bar. Blank
+                    // page next to a bar is page too.
+                    guard detail else { return 0 }
+                    while depth > 0, blank(edge(depth - 1), column: column) { depth -= 1 }
+                    return depth
                 }
-                return true
+                let (rows, columns) = (old.height / 2, old.width / 2)
+                func topAndBottom() {
+                    still.top = run(from: { $0 }, reach: rows, column: false)
+                    still.bottom = run(from: { old.height - 1 - $0 }, reach: rows, column: false)
+                }
+                func leftAndRight() {
+                    still.left = run(from: { $0 }, reach: columns, column: true)
+                    still.right = run(from: { old.width - 1 - $0 }, reach: columns, column: true)
+                }
+                // Beside the move first, so a blank page line next to a side bar is not taken for a bar
+                // along it; then along the move between those; then beside it again between the bands
+                // along it, so a header across a blank page margin does not make the margin a side bar.
+                let full = (across, down)
+                if moved.y != 0 {
+                    leftAndRight()
+                    across = still.left..<max(still.left, old.width - still.right)
+                    if across.isEmpty { across = full.0 }
+                    topAndBottom()
+                    let (top, bottom) = (max(still.top, known.top), max(still.bottom, known.bottom))
+                    down = top..<max(top, old.height - bottom)
+                    across = full.0
+                    if down.isEmpty { (still.left, still.right) = (0, 0) } else { leftAndRight() }
+                } else {
+                    topAndBottom()
+                    down = still.top..<max(still.top, old.height - still.bottom)
+                    if down.isEmpty { down = full.1 }
+                    leftAndRight()
+                    let (left, right) = (max(still.left, known.left), max(still.right, known.right))
+                    across = left..<max(left, old.width - right)
+                    down = full.1
+                    if across.isEmpty { (still.top, still.bottom) = (0, 0) } else { topAndBottom() }
+                }
             }
         }
+        return still
     }
 
-    private func agrees(_ frame: Frame, in body: CGRect) -> Bool {
-        return frame.raster.pixels.withUnsafeBufferPointer { source in
-            for y in Int(body.minY)..<Int(body.maxY) {
-                guard let row = rows[y] else { continue }
-                let start = max(row.x, Int(body.minX))
-                let end = min(row.x + row.pixels.count, Int(body.maxX))
-                guard start < end else { continue }
-                let offset = (y - frame.origin.y) * frame.raster.width - frame.origin.x
-                for x in start..<end {
-                    if let old = row.pixels[x - row.x], old != source[offset + x] { return false }
+    /// The widest strip taken for a scroll bar: a legacy scroll bar on a Retina display is 30 pixels.
+    private static func indicatorReach(_ length: Int) -> Int { min(48, length / 8) }
+
+    /// The width of a scroll bar along the trailing edge: the columns (rows, for sideways scrolling)
+    /// next to the right (bottom) edge, within a scroll bar's width, where pixels do not follow the
+    /// content, as a thumb that moves less than the page or an overlay thumb shown while scrolling.
+
+    private static func indicator(_ old: Raster, _ new: Raster, _ moved: Offset, vertical: Bool, outside bands: Fixed) -> Int {
+        let length = vertical ? old.width : old.height
+        let reach = indicatorReach(length)
+        let shift = vertical ? moved.y : moved.x
+        let along = vertical ? old.height : old.width
+        let span = max(0, shift)..<min(along, along + shift)
+        guard reach > 0, span.count >= 6 else { return 0 }
+        var innermost: Int?
+        // Only where both views show page: a header moving over the page is no scroll bar.
+        let band: (Int) -> Bool = { vertical ? bands.row($0) : ($0 < bands.left || (bands.right > 0 && $0 >= bands.width - bands.right)) }
+        let positions = span.filter { !band($0) && !band($0 - shift) }
+        guard positions.count >= 6 else { return 0 }
+        func stationary(_ line: Int) -> Bool {
+            (0..<along).allSatisfy {
+                let index = vertical ? $0 * old.width + line : line * old.width + $0
+                return old.pixels[index] == new.pixels[index]
+            }
+        }
+        for depth in 1...reach {
+            let line = length - depth
+            if stationary(line) { continue }
+            var mismatched = 0
+            for position in positions {
+                let (ox, oy) = vertical ? (line, position) : (position, line)
+                let (nx, ny) = vertical ? (line, position - shift) : (position - shift, line)
+                if !near(old.pixels[oy * old.width + ox], new.pixels[ny * new.width + nx]) {
+                    mismatched += 1
+                    if mismatched >= 3 { break }
                 }
             }
-            return true
+            if mismatched >= 3 { innermost = depth }
         }
+        guard var depth = innermost else { return 0 }
+        // The rest of the scroll bar's track inside the thumb, and any blank margin beside it, is one
+        // flat color the length of the view in both views: nothing of the page is lost with it.
+        func flat(_ raster: Raster, _ line: Int) -> Bool {
+            let first = vertical ? raster.pixels[line] : raster.pixels[line * raster.width]
+            return (0..<along).allSatisfy {
+                (vertical ? raster.pixels[$0 * raster.width + line] : raster.pixels[line * raster.width + $0]) == first
+            }
+        }
+        while depth < reach, flat(old, length - depth - 1), flat(new, length - depth - 1) { depth += 1 }
+        return depth
     }
 
     private mutating func keepBody(_ frame: Frame, in body: CGRect) {
@@ -300,11 +293,11 @@ struct ScrollStitcher {
                 var row = rows.removeValue(forKey: y) ?? Row(x: start, pixels: [])
                 let rowEnd = row.x + row.pixels.count
                 if start >= row.x {
-                    row.pixels.append(contentsOf: repeatElement(nil, count: max(0, end - rowEnd)))
+                    row.pixels.append(contentsOf: repeatElement(0, count: max(0, end - rowEnd)))
                 } else {
                     let low = min(start, row.x)
                     let high = max(end, rowEnd)
-                    var grown = ContiguousArray<UInt32?>(repeating: nil, count: high - low)
+                    var grown = ContiguousArray<UInt32>(repeating: 0, count: high - low)
                     grown.replaceSubrange((row.x - low)..<(rowEnd - low), with: row.pixels)
                     row = Row(x: low, pixels: grown)
                 }
@@ -314,26 +307,6 @@ struct ScrollStitcher {
         }
     }
 
-    private mutating func restoreEdges(from raster: Raster, old: Fixed, new: Fixed) -> Bool {
-        let origins = origins
-        for origin in origins {
-            let former = old.body(raster, at: origin)
-            let body = new.body(raster, at: origin)
-            let strips = [
-                CGRect(x: body.minX, y: body.minY, width: body.width, height: former.minY - body.minY),
-                CGRect(x: body.minX, y: former.maxY, width: body.width, height: body.maxY - former.maxY),
-                CGRect(x: body.minX, y: former.minY, width: former.minX - body.minX, height: former.height),
-                CGRect(x: former.maxX, y: former.minY, width: body.maxX - former.maxX, height: former.height)
-            ]
-            let frame = Frame(raster: raster, origin: origin)
-            for strip in strips where !strip.isEmpty {
-                guard agrees(frame, in: strip) else { return false }
-                keepBody(frame, in: strip)
-            }
-        }
-        return true
-    }
-
     private mutating func keep(_ frame: Frame) {
         let (x, y) = (frame.origin.x, frame.origin.y)
         if top.map({ (y, x) <= ($0.origin.y, $0.origin.x) }) ?? true { top = frame }
@@ -341,7 +314,6 @@ struct ScrollStitcher {
         if left.map({ (x, y) <= ($0.origin.x, $0.origin.y) }) ?? true { left = frame }
         if right.map({ (-x, y) <= (-$0.origin.x, $0.origin.y) }) ?? true { right = frame }
         bounds = bounds.union(frame.viewport)
-        origins.insert(frame.origin)
         last = frame
     }
 
@@ -354,52 +326,67 @@ struct ScrollStitcher {
         ]
     }
 
-    private func finalRepaintAgrees(_ old: Frame, _ settled: Frame, fixed: Fixed) -> Bool {
-        // Every changed pixel must be in a proven edge that this viewport actually contributes to
-        // the result. The body and edges contributed from other positions still have to agree.
-        let edges = edgeTiles(fixed, in: settled.raster).compactMap { owner, edge in
-            owner?.origin == settled.origin && !edge.isEmpty ? edge : nil
-        }
-        guard !edges.isEmpty else { return false }
-        let width = settled.raster.width
-        return old.raster.pixels.withUnsafeBufferPointer { before in
-            settled.raster.pixels.withUnsafeBufferPointer { after in
-                for index in before.indices where before[index] != after[index] {
-                    if !edges.contains(where: { $0.contains(CGPoint(x: index % width, y: index / width)) }) {
-                        return false
-                    }
-                }
-                return true
-            }
-        }
+    /// Where parts of the selection stood still while the page scrolled, in the words of the result:
+    /// "at the top", "at the bottom", "on the left", "on the right".
+    var stillParts: [String] {
+        guard let fixed, let last else { return [] }
+        let vertical = Int(bounds.width) == last.raster.width
+        let horizontal = Int(bounds.height) == last.raster.height
+        var parts: [String] = []
+        if fixed.top > 0 { parts.append("at the top") }
+        if fixed.bottom > 0 || (horizontal && indicatorBottom > 0) { parts.append("at the bottom") }
+        if fixed.left > 0 { parts.append("on the left") }
+        if fixed.right > 0 || (vertical && indicatorRight > 0) { parts.append("on the right") }
+        return parts
     }
 
-    func image(previewLimit: Int? = nil, requireComplete: Bool = false) -> CGImage? {
-        guard issue == nil, let last else { return nil }
+    /// The stitched picture. `page` leaves out everything that stood still while the page scrolled (bars,
+    /// side bars, the scroll bar): the part that moved. Otherwise each still part is in it once, where it
+    /// was, a strip beside the move continued down (or across) the picture from its last line.
+    func image(previewLimit: Int? = nil, requireComplete: Bool = false, page pageOnly: Bool = false) -> CGImage? {
+        guard let last else { return nil }
         guard let fixed else { return previewLimit == nil ? last.raster.original : nil }
-        // Two views can identify an overlap. A fixed edge also needs an independent position.
-        guard previewLimit != nil || !fixed.hasEdges || origins.count >= 3 else { return nil }
-        let (minX, minY, width, height) = (Int(bounds.minX), Int(bounds.minY), Int(bounds.width), Int(bounds.height))
+        let vertical = Int(bounds.width) == last.raster.width
+        let horizontal = Int(bounds.height) == last.raster.height
+        // A scroll bar along the trailing edge of a capture that scrolled one way.
+        let barRight = vertical ? indicatorRight : 0
+        let barBottom = horizontal ? indicatorBottom : 0
+        let outer = pageOnly
+            ? CGRect(x: Int(bounds.minX) + fixed.left, y: Int(bounds.minY) + fixed.top,
+                     width: Int(bounds.width) - fixed.left - max(fixed.right, barRight),
+                     height: Int(bounds.height) - fixed.top - max(fixed.bottom, barBottom))
+            : bounds
+        guard outer.width >= 1, outer.height >= 1 else { return nil }
+        let (minX, minY, width, height) = (Int(outer.minX), Int(outer.minY), Int(outer.width), Int(outer.height))
 
         // Each bar is drawn from a single original viewport on its own outside edge. In particular,
-        // a sidebar beside a long vertical capture never contributes more copies of its controls.
-        let bars = edgeTiles(fixed, in: last.raster)
+        // a sidebar beside a long vertical capture never contributes more copies of its controls; its
+        // last line continues down the picture.
+        var bars = edgeTiles(fixed, in: last.raster)
+        if barRight > fixed.right { bars.append((top, CGRect(x: last.raster.width - barRight, y: 0, width: barRight, height: last.raster.height))) }
+        if barBottom > fixed.bottom { bars.append((left, CGRect(x: 0, y: last.raster.height - barBottom, width: last.raster.width, height: barBottom))) }
         func edgePixel(x: Int, y: Int) -> UInt32? {
             for (owner, rect) in bars {
-                guard let owner else { continue }
-                let (column, row) = (x - owner.origin.x, y - owner.origin.y)
+                guard let owner, !rect.isEmpty else { continue }
+                var (column, row) = (x - owner.origin.x, y - owner.origin.y)
+                let beside = rect.height == CGFloat(owner.raster.height) ? vertical : horizontal
+                if beside, rect.height == CGFloat(owner.raster.height) { row = min(max(row, 0), owner.raster.height - 1) }
+                if beside, rect.width == CGFloat(owner.raster.width) { column = min(max(column, 0), owner.raster.width - 1) }
                 if rect.contains(CGPoint(x: column, y: row)) {
                     return owner.raster.pixels[row * owner.raster.width + column]
                 }
             }
             return nil
         }
+        let barColumns = vertical && barRight > 0 ? (Int(bounds.maxX) - barRight)..<Int(bounds.maxX) : 0..<0
+        let barRows = horizontal && barBottom > 0 ? (Int(bounds.maxY) - barBottom)..<Int(bounds.maxY) : 0..<0
 
         let scale = min(1, Double(previewLimit ?? max(width, height)) / Double(max(width, height)))
         let outWidth = max(1, Int((Double(width) * scale).rounded(.up)))
         let outHeight = max(1, Int((Double(height) * scale).rounded(.up)))
-        let page = CGRect(x: minX + fixed.left, y: minY + fixed.top,
-                          width: width - fixed.left - fixed.right, height: height - fixed.top - fixed.bottom)
+        let page = CGRect(x: Int(bounds.minX) + fixed.left, y: Int(bounds.minY) + fixed.top,
+                          width: max(0, Int(bounds.width) - fixed.left - max(fixed.right, barRight)),
+                          height: max(0, Int(bounds.height) - fixed.top - max(fixed.bottom, barBottom)))
         var data = Data(count: outWidth * outHeight * 4)
         let complete = data.withUnsafeMutableBytes { buffer -> Bool in
             let pixels = buffer.bindMemory(to: UInt32.self)
@@ -408,11 +395,14 @@ struct ScrollStitcher {
                 let body = rows[row]
                 for x in 0..<outWidth {
                     let column = minX + x * width / outWidth
-                    if let body, body.pixels.indices.contains(column - body.x), let value = body.pixels[column - body.x] {
+                    // The scroll bar's strip shows the first view's, continued, never pieces of a thumb.
+                    if !pageOnly, barColumns.contains(column) || barRows.contains(row), let value = edgePixel(x: column, y: row) {
+                        pixels[y * outWidth + x] = value
+                    } else if let body, body.pixels.indices.contains(column - body.x), case let value = body.pixels[column - body.x], value != 0 {
                         pixels[y * outWidth + x] = value
                     } else if requireComplete, page.contains(CGPoint(x: column, y: row)) {
                         return false
-                    } else if let value = edgePixel(x: column, y: row) {
+                    } else if !pageOnly, let value = edgePixel(x: column, y: row) {
                         pixels[y * outWidth + x] = value
                     }
                 }
@@ -431,8 +421,17 @@ struct ScrollStitcher {
         let stationary = score(.zero, from: old, to: new)
         if stationary.samples >= 6, stationary.quality >= 0.985 { return stationary }
         // Each proposed move is judged without the bands that stay put while the content moves that way.
+        // When the bands found for a move leave too little to compare (lines that do not line up in the
+        // middle of the view, as under a box that stays put), the whole view is compared instead.
         func scored(_ offset: Offset) -> Match {
-            score(offset, from: old, to: new, fixed: fixedEdges(old, new, moved: offset))
+            let bands = fixedEdges(old, new, moved: offset)
+            var banded = score(offset, from: old, to: new, fixed: bands)
+            banded.bands = bands
+            let whole = score(offset, from: old, to: new)
+            // Bands are taken only when they explain lines the whole view cannot, and leave most of
+            // the view to compare: lines in the middle of the view are no band.
+            let kept = banded.samples >= 9 && banded.samples * 3 >= whole.samples
+            return kept && banded.quality > whole.quality + 0.05 ? banded : whole
         }
 
         var candidates = [stationary]
@@ -459,7 +458,9 @@ struct ScrollStitcher {
                 }
             }
         }
-        let plausible = candidates.filter { $0.matches >= 9 && $0.quality >= 0.87 }.sorted(by: stronger)
+        // Content that changes as it scrolls (a picture loading, a block appearing) lowers the share
+        // that matches. The ambiguity check below still refuses a move that another explains as well.
+        let plausible = candidates.filter { $0.matches >= 9 && $0.quality >= 0.75 }.sorted(by: stronger)
         guard let best = plausible.first else { return nil }
         if best.offset == .zero { return best }
         guard best.quality > stationary.quality + 0.035 || stationary.samples < 9 else { return nil }
@@ -520,9 +521,12 @@ struct ScrollStitcher {
     /// column, a side bar. Such a band matches only when nothing moved, so it is left out of the
     /// comparison. Rows are found first across the columns, then columns between those rows, then rows
     /// again beside any side bar.
-    private static func fixedEdges(_ old: Raster, _ new: Raster, moved: Offset) -> Fixed {
+    private static func fixedEdges(_ old: Raster, _ new: Raster, moved: Offset, beside: Fixed = .none) -> Fixed {
         guard moved != .zero else { return .none }
-        var fixed = Fixed(width: old.width, height: old.height)
+        // A side bar already known to stand still beside the move is left out of finding the bands
+        // along it: its labels do not line up and are no header.
+        var fixed = Fixed(top: beside.top, bottom: beside.bottom, left: beside.left, right: beside.right,
+                          width: old.width, height: old.height)
         func rows() {
             (fixed.top, fixed.bottom) = (0, 0)
             let across = fixed
@@ -553,13 +557,17 @@ struct ScrollStitcher {
         // The end band each start band leaves to hold: every pair whose low line it does not reach.
         var needed = [Int](repeating: 0, count: pairs.count + 1)
         for index in pairs.indices.reversed() { needed[index] = max(needed[index + 1], length - pairs[index].high) }
-        var best = (start: reach, end: reach)
+        var best: (start: Int, end: Int)?
         var next = 0
         for start in [0] + pairs.map({ $0.low + 1 }) where start <= reach {
             while next < pairs.count, pairs[next].low < start { next += 1 }
-            if needed[next] <= reach, start + needed[next] < best.start + best.end { best = (start, needed[next]) }
+            if needed[next] <= reach, best.map({ start + needed[next] < $0.start + $0.end }) ?? true {
+                best = (start, needed[next])
+            }
         }
-        return best
+        // No bands at the edges explain lines that do not line up in the middle of the view (a box or
+        // a highlight that stays put, a block that appeared). Those are not bands.
+        return best ?? (0, 0)
     }
 
     /// Whether old line `line` and the new line where its content moved do not line up: fewer than
@@ -636,6 +644,10 @@ struct ScrollStitcher {
                 let bEdge = new.pixels[nx + old.width * 2 + 2]
                 // Flat areas such as a white page margin cannot establish an offset.
                 if near(a, aEdge) && near(b, bEdge) { continue }
+                // Nor can a place that did not change between the views while the content moved:
+                // a box or highlight that stays put over the page.
+                if offset != .zero, (a == new.pixels[ox] && aEdge == new.pixels[ox + old.width * 2 + 2])
+                    || (b == old.pixels[nx] && bEdge == old.pixels[nx + old.width * 2 + 2]) { continue }
                 samples += 1
                 if near(a, b) && near(aEdge, bEdge) { matches += 1 }
             }
