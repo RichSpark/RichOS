@@ -985,7 +985,10 @@ struct ScrollStitcher {
             }
             // Only a move that explains nearly every difference: a highlight or a caret changing in place
             // leaves a little difference, which a move by one row of a repeating list must not beat.
-            guard counted[0].1 * 2 + 0.05 < inPlace else { return stationary }
+            // And by a tenth of the strips at least: where the entries of a list say the same words but
+            // for one digit, a row lit in another place between two views of a page that stood still must
+            // not make it a move two entries back (the CEO's page in Chrome, rounds 6.5 to 6.7).
+            guard counted[0].1 * 2 + 0.05 < inPlace, inPlace - counted[0].1 >= 100 else { return stationary }
             return counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 ? counted[0].0 : nil
         }
         if candidates.dropFirst().allSatisfy({ $0.quality < 0.97 || $0.matches < 26 }) {
@@ -1098,7 +1101,27 @@ struct ScrollStitcher {
                 }
                 if count == old.width { break }
             }
-            if count < old.width, count * 8 >= old.width { columns = changed }
+            // Only a block along the left or the right edge, at least a seventh of the width, with detail in
+            // it: a blank page margin says nothing either way, and columns in the middle of a page that
+            // happen to look the same in both views are page (rows that repeat).
+            func block(_ run: Range<Int>) -> Range<Int>? {
+                guard run.count * 7 >= old.width else { return nil }
+                var detail = 0
+                for x in stride(from: run.lowerBound, to: run.upperBound, by: 4) {
+                    let first = old.pixels[x]
+                    for y in stride(from: 0, to: old.height, by: 2) where old.pixels[y * old.width + x] != first { detail += 1 }
+                }
+                return detail >= 200 ? run : nil
+            }
+            let left = changed.firstIndex(of: true) ?? old.width
+            let right = changed.lastIndex(of: true).map { $0 + 1 } ?? 0
+            var side = [Bool](repeating: true, count: old.width)
+            var any = false
+            for run in [block(0..<left), right >= left ? block(right..<old.width) : nil].compactMap({ $0 }) {
+                for x in run { side[x] = false }
+                any = true
+            }
+            if any, count * 8 >= old.width { columns = side }
         }
         let around = share(old, new, offset, bands: bands, leavingOutPointer: true, changed: columns)
         guard old.pointer != nil || new.pointer != nil else { return around }
