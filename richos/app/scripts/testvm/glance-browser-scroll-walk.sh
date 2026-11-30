@@ -10,14 +10,23 @@
 #              | file (the HTML file GLANCE_PAGE_FILE, opened from disk; GLANCE_PAGE_EXPECT, when
 #              given, lists the start of its lines that appear once, in order, for the check)
 #              | wiki (a real Wikipedia article over the guest's network)
-#     MODE     down | manual
+#     MODE     down | right | both | manual (Auto Scroll Down, Right, Down and Right; Scroll Manually)
 #     ENDING   end (automatic scrolling runs to the page's end) | stop (Stop pressed while it scrolls)
 #              | cancel (Cancel pressed while it scrolls)
 #     OPTION   inset: the selection stops 24 points short of the page area's right side, leaving out
 #                its scroll bar (without it the selection takes the whole page area, as a hand does)
 #              middle: the page is scrolled to its middle (GLANCE_MIDDLE_STEPS wheel steps of 120
 #                points, 80 by default) before the capture, which must then hold the page from there to
-#                its end and not its top
+#                its end: its first entry is the first one on screen before the capture (read from the
+#                screenshot taken then), or the one above it cut by the selection's edge
+#              up: by hand the page is scrolled up instead of down (with middle: from the middle to its
+#                top), so the picture must hold the page's first entry; with limit=N and
+#                continue=manual the picture fills on the way up, part 2 goes on upward, and the two
+#                are read back with part 2 above part 1
+#              area=WxH: the selection is W × H points in the middle of the page area instead of the
+#                whole of it (170x130 is the smallest that shows the arrows); the picture is not read back
+#              arrow: the way is chosen by a click on its arrow on the area, in the middle of the arrow,
+#                and the bar must then name that way
 #              keys: the way is chosen as a hand on the keyboard does, S then Return (manual: S, three
 #                presses of the down arrow, Return), with a screenshot of the four ways and their arrows
 #              limit=N: the debug build's picture limit is set to N pixels for this scenario
@@ -55,12 +64,12 @@ if [ "${1:-}" != --guest ]; then
         IFS=: read -r browser page mode ending options <<< "$scenario"
         IFS=, read -r -a chosen <<< "${options:-}"
         for option in ${chosen[@]+"${chosen[@]}"}; do
-            case "$option" in inset|middle|keys|limit=[0-9]*|continue=auto|continue=manual) ;;
+            case "$option" in inset|middle|keys|arrow|up|area=[0-9]*x[0-9]*|limit=[0-9]*|continue=auto|continue=manual) ;;
                 *) echo "unknown option $option in $scenario" >&2; exit 2 ;; esac
         done
         case "$browser" in safari) ;; chrome) chrome=yes ;; *) echo "unknown browser in $scenario" >&2; exit 2 ;; esac
         case "$page" in article|sticky|wiki) ;; file) [ -f "${GLANCE_PAGE_FILE:-}" ] || { echo "page file needs GLANCE_PAGE_FILE" >&2; exit 2; } ;; *) echo "unknown page in $scenario" >&2; exit 2 ;; esac
-        case "$mode" in down|manual) ;; *) echo "unknown mode in $scenario" >&2; exit 2 ;; esac
+        case "$mode" in down|right|both|manual) ;; *) echo "unknown mode in $scenario" >&2; exit 2 ;; esac
         case "$ending" in end|stop|cancel) ;; *) echo "unknown ending in $scenario" >&2; exit 2 ;; esac
         if [ "$mode" = manual ] && [ "$ending" = end ]; then echo "manual capture ends with stop or cancel: $scenario" >&2; exit 2; fi
     done
@@ -254,7 +263,9 @@ KEY_S=1 KEY_M=46 KEY_1=18 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126 KEY_LEFT=123 KEY
 read_back() {
     local pictures="$1" how="$2" out="$3"
     if [ -z "$expect" ]; then echo 'not checked'; return 0; fi
-    "$work/check" "$pictures" "$expect" "$how" > "$out" 2>&1 || true
+    # A capture from the middle must begin with what was on screen: the screenshot taken before it says what.
+    # shellcheck disable=SC2086
+    "$work/check" "$pictures" "$expect" "$how" ${page_shot:+start="$page_shot"} > "$out" 2>&1 || true
     tail -1 "$out"
 }
 # Copy Image on the panel and pull the picture the clipboard holds.
@@ -273,7 +284,7 @@ appears() { wait_for yes "$2" glance-has "$1"; }
 run_scenario() {
     local browser="$1" page="$2" mode="$3" ending="$4" options=",${5:-},"
     local bundle url title instructions selection area expect='' x y w h result=none message='' check='not checked'
-    local verdict=PASS reasons='' limit='' continuing='' how approver=''
+    local verdict=PASS reasons='' limit='' continuing='' how approver='' fallback='' page_shot='' box=''
     case "$browser" in safari) bundle=com.apple.Safari ;; chrome) bundle=com.google.Chrome ;; esac
     case "$page" in
         article) url='file:///Users/admin/glance-article.html'; expect="$work/article.expect" ;;
@@ -283,6 +294,7 @@ run_scenario() {
     esac
     case "$options" in *,limit=*) limit="${options#*,limit=}"; limit="${limit%%,*}" ;; esac
     case "$options" in *,continue=auto,*) continuing=auto ;; *,continue=manual,*) continuing=manual ;; esac
+    case "$options" in *,area=*) box="${options#*,area=}"; box="${box%%,*}"; expect='' ;; esac
     fail() { verdict=FAIL; reasons="$reasons $1;"; }
     printf '\n=== %s\n' "$name"
     quit_bundle app.richos.richglance || true
@@ -328,6 +340,7 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         sleep 1 ;;
     esac
     shot page
+    case "$options" in *,up,*) ;; *,middle,*) page_shot="$evidence/$(printf %02d "$step")-$name-page.png" ;; esac
     local origin id
     origin=$(probe app-pid "$bundle")
     id=$(uuidgen | tr '[:upper:]' '[:lower:]')
@@ -351,10 +364,16 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         kill "$approver" 2>/dev/null || true
         return 0
     fi
-    # The whole page area, scroll bar included, dragged from its top left to its bottom right.
+    # The whole page area, scroll bar included, dragged from its top left to its bottom right; or a box
+    # of the size asked for in its middle.
+    local from="$((x+2)),$((y+2))" to="$((x+w-right)),$((y+h-2))"
+    if [ -n "$box" ]; then
+        from="$((cx - ${box%x*} / 2)),$((cy - ${box#*x} / 2))"
+        to="$((cx - ${box%x*} / 2 + ${box%x*})),$((cy - ${box#*x} / 2 + ${box#*x}))"
+    fi
     for _ in 1 2 3; do
-        "$T/pointer-drag.sh" "$vm" "$((x+2)),$((y+2))" "$((x+w-right)),$((y+h-2))" --step 45 --pause 0.02 --rest 0.1 --app RichGlance >/dev/null 2>&1 ||
-            probe drag "$((x+2))" "$((y+2))" "$((x+w-right))" "$((y+h-2))"
+        "$T/pointer-drag.sh" "$vm" "$from" "$to" --step 45 --pause 0.02 --rest 0.1 --app RichGlance >/dev/null 2>&1 ||
+            probe drag "${from%,*}" "${from#*,}" "${to%,*}" "${to#*,}"
         selection=$(probe selection 2>/dev/null || true)
         case "$selection" in Crop*) break ;; esac
     done
@@ -363,6 +382,9 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     case "$mode" in
         manual) title='Scroll Manually'; instructions='Scroll the page now.' ;;
         down) title='Auto Scroll Down'; instructions='Scrolling down by itself…' ;;
+        # A page that does not scroll sideways says so and goes on with what the user scrolls.
+        right) title='Auto Scroll Right'; instructions='Scrolling right by itself…'; fallback='This did not scroll right by itself.' ;;
+        both) title='Auto Scroll Down and Right'; instructions='Scrolling down and right by itself…' ;;
     esac
     case "$options" in
         *,keys,*)
@@ -389,11 +411,22 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
             click 'Scrolling Capture…' || true
             appears "$title" 20 || true
             shot menu
-            click "$title" || true
+            case "$options" in
+                *,arrow,*)
+                    # A click in the middle of the way's arrow on the area starts that way at once.
+                    appears "$title arrow" 8 || fail "no $title arrow on the area"
+                    click "$title arrow" || true ;;
+                *) click "$title" || true ;;
+            esac
             ;;
     esac
-    local started=$SECONDS
-    if ! appears "$instructions" 40; then
+    local started=$SECONDS begun=no
+    for _ in $(seq 1 40); do
+        if [ "$(probe glance-has "$instructions" 2>/dev/null || true)" = yes ]; then begun=yes; break; fi
+        if [ -n "$fallback" ] && [ "$(probe glance-has "$fallback" 2>/dev/null || true)" = yes ]; then begun=yes; break; fi
+        sleep 0.25
+    done
+    if [ "$begun" != yes ]; then
         shot no-start
         panel_words no-start
         printf 'FAIL %s: capture did not start; panel: %s\n' "$name" "$(panel_text no-start)" >> "$evidence/summary.txt"
@@ -406,13 +439,19 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     shot scrolling
     panel_words scrolling
     manual_scroll() {
-        # A hand turning the wheel down (GLANCE_MANUAL_STEPS steps of 120 points, 190 by default).
-        local count="${GLANCE_MANUAL_STEPS:-190}"
+        # A hand turning the wheel down, or up (GLANCE_MANUAL_STEPS steps of 120 points, 190 by default).
+        local count="${GLANCE_MANUAL_STEPS:-190}" turn=-120 n
         if [ "$ending" = cancel ]; then count=4; fi
+        case "$options" in *,up,*) turn=120 ;; esac
         # The hand is on the page first: a real move, so what lights up under it follows the pointer.
         probe move "$cx" "$cy"
         sleep 0.3
-        for _ in $(seq 1 "$count"); do probe scroll "$cx" "$cy" -120 0; sleep 0.3; done
+        for n in $(seq 1 "$count"); do
+            probe scroll "$cx" "$cy" "$turn" 0
+            sleep 0.3
+            # A hand stops turning when the picture is full and the panel offers the next part.
+            if [ -n "$limit" ] && [ $((n % 2)) = 0 ] && [ "$(probe glance-has 'Continue with Auto Scroll' 2>/dev/null || true)" = yes ]; then break; fi
+        done
     }
     if [ "$mode" = manual ]; then
         manual_scroll
@@ -447,7 +486,7 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     message=$(panel_text ended)
     # What the picture must hold: from the top the whole page, from the middle its rest; Stop while it
     # scrolls by itself a stretch of it, every line once and in order.
-    case "$options" in *,middle,*) how='tail' ;; *) how='whole' ;; esac
+    case "$options" in *,up,*) how='head' ;; *,middle,*) how='tail' ;; *) how='whole' ;; esac
     if [ "$ending" = stop ] && [ "$mode" != manual ]; then how=partial; fi
     if [ "$ending" = cancel ]; then
         [ "$outcome" = canceled ] || fail "Cancel left outcome=$outcome"
@@ -465,6 +504,7 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         if [ "$continuing" = auto ]; then key "$KEY_RETURN"; else key "$KEY_M"; fi
         local part2='Part 2 · Scrolling down by itself…'
         if [ "$continuing" = manual ]; then part2='Part 2 · Scroll the page down now.'; fi
+        case "$options" in *,up,*) part2='Part 2 · Scroll the page up now.' ;; esac
         if appears "$part2" 40; then
             sleep 1
             shot part-2-start
@@ -481,7 +521,11 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
             shot two-pictures-part-1
             if [ -f "$evidence/$name-part-1.png" ] && [ -f "$evidence/$name-part-2.png" ]; then
                 result="$(size_of "$evidence/$name-part-1.png") + $(size_of "$evidence/$name-part-2.png")"
-                check=$(read_back "$evidence/$name-part-1.png+$evidence/$name-part-2.png" "$how" "$evidence/$name-check.txt")
+                # Scrolled up, part 2 is the page above part 1.
+                case "$options" in
+                    *,up,*) check=$(read_back "$evidence/$name-part-2.png+$evidence/$name-part-1.png" "$how" "$evidence/$name-check.txt") ;;
+                    *) check=$(read_back "$evidence/$name-part-1.png+$evidence/$name-part-2.png" "$how" "$evidence/$name-check.txt") ;;
+                esac
             fi
         else
             fail "part 2 did not start ($part2)"

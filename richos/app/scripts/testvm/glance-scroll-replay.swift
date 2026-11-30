@@ -9,7 +9,8 @@
 // The views are appended in the order of their numbers (0001-part1-….png), each with what the app gave
 // the stitcher, read from its name: the step automatic scrolling sent (-s<dx>,<dy>), the rows under the
 // pointer (-p<from>_<to>), -auto (scrolling by itself: the pointer's rows place the view too), -again
-// (resampling) and -final. A new part number starts the next part where the part before ended, as the
+// (resampling), -final and -over (Start Over came before it: the picture begins again with this view,
+// and what was stitched before it is thrown away, as in the app). A new part number starts the next part where the part before ended, as the
 // app does; <picture-limit> is the longest side of a picture (the app's
 // RichGlanceScrollingPictureLimitForTesting, when the capture set one). Prints what the stitcher makes of
 // each view now, then the parts that stood still, and writes <out-prefix>-page.png (the page only) and
@@ -40,6 +41,7 @@ struct Replay {
                     ?? ScrollStitcher(dimensionLimit: limit)
                 current = number
             }
+            if name.contains("-over") { stitcher = ScrollStitcher(dimensionLimit: limit) }
             let sent = pair(in: name, tag: "s").map { (dx: $0.0, dy: $0.1) }
             let rows = pair(in: name, tag: "p").map { $0.0..<$0.1 }
             let update = stitcher.append(image, final: name.contains("-final"), resampling: name.contains("-again"),
