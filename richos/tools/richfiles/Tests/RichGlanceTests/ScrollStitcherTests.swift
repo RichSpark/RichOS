@@ -138,6 +138,28 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertNotNil(next)
     }
 
+    func testBlankMarginsUnderAPlainLineAcrossTheTopArePage() throws {
+        // A browser's page area: a plain line along its top that never moves, and a page column with
+        // blank margins either side. The margins are page, never side bars to leave out.
+        let page = textPage(width: 400, height: 1_400)
+        func view(_ y: Int) -> CGImage {
+            let context = CGContext(data: nil, width: 700, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: colorSpace, bitmapInfo: bitmap.rawValue)!
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 700, height: 300))
+            context.draw(crop(page, x: 0, y: y, w: 400, h: 300), in: CGRect(x: 150, y: 0, width: 400, height: 300))
+            context.setFillColor(CGColor(red: 0.6, green: 0.6, blue: 0.6, alpha: 1))
+            context.fill(CGRect(x: 0, y: 299, width: 700, height: 1))
+            return context.makeImage()!
+        }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0)), .initial)
+        for y in stride(from: 80, through: 640, by: 80) { XCTAssertEqual(sut.append(view(y)), .moved(dx: 0, dy: 80)) }
+        XCTAssertFalse(sut.stillParts.contains("on the left"), "\(sut.stillParts)")
+        XCTAssertFalse(sut.stillParts.contains("on the right"), "\(sut.stillParts)")
+        XCTAssertEqual(try XCTUnwrap(sut.image(page: true)).width, 700)
+    }
+
     func testTheLimitIsTheMeasuredCeiling() {
         // glance-image-limits.swift in the test VM: 2880 × 160,000 px saved, copied and drew; 240,000 px
         // failed to copy.

@@ -288,10 +288,26 @@ struct ScrollStitcher {
         let new: Raster
         /// The page's own background: the commonest pixel in the middle of the view, away from bars.
         let background: UInt32?
+        /// The rows (columns) where something differs between the two views. A column beside a vertical
+        /// move is judged only on those rows: a row that is the same across the whole view (a plain line
+        /// along the top of the page area, a blank stretch) says nothing about a column, and must not
+        /// make a blank page margin look like a side bar with detail.
+        let changedRows: [Bool]
+        let changedColumns: [Bool]
 
         init(_ old: Raster, _ new: Raster) {
             self.old = old
             self.new = new
+            var changedRows = [Bool](repeating: false, count: old.height)
+            var changedColumns = [Bool](repeating: false, count: old.width)
+            for y in 0..<old.height {
+                for x in 0..<old.width where old.pixels[y * old.width + x] != new.pixels[y * old.width + x] {
+                    changedRows[y] = true
+                    changedColumns[x] = true
+                }
+            }
+            self.changedRows = changedRows
+            self.changedColumns = changedColumns
             var counts: [UInt32: Int] = [:]
             for y in stride(from: old.height / 4, to: old.height * 3 / 4, by: max(1, old.height / 64)) {
                 for x in stride(from: old.width / 4, to: old.width * 3 / 4, by: max(1, old.width / 64)) {
@@ -318,7 +334,9 @@ struct ScrollStitcher {
         }
 
         private func run(column: Bool, span: Range<Int>, reach: Int, fromEnd: Bool) -> Int {
-            guard !span.isEmpty else { return 0 }
+            var judged: [Int] = []
+            for along in span where column ? changedRows[along] : changedColumns[along] { judged.append(along) }
+            guard let start = judged.first else { return 0 }
             let last = (column ? old.width : old.height) - 1
             var depth = 0
             var detail = false
@@ -326,8 +344,8 @@ struct ScrollStitcher {
                 let line = fromEnd ? last - depth : depth
                 var same = true
                 var differs = false
-                let first = old.pixels[index(line, span.lowerBound, column: column)]
-                for along in span {
+                let first = old.pixels[index(line, start, column: column)]
+                for along in judged {
                     let at = index(line, along, column: column)
                     if old.pixels[at] != new.pixels[at] { same = false; break }
                     if old.pixels[at] != first { differs = true }
@@ -342,7 +360,7 @@ struct ScrollStitcher {
             while depth > 0 {
                 let line = fromEnd ? last - (depth - 1) : depth - 1
                 var blank = true
-                for along in span where old.pixels[index(line, along, column: column)] != background { blank = false; break }
+                for along in judged where old.pixels[index(line, along, column: column)] != background { blank = false; break }
                 guard blank else { break }
                 depth -= 1
             }
