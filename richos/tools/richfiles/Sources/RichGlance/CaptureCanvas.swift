@@ -63,6 +63,10 @@ final class CaptureCanvas: NSView {
     private var pointerTracking: NSTrackingArea?
     private var regionDrag: (anchor: CGPoint, initial: GlanceCaptureSelection, handle: Int)?
     private var failure: String?
+    /// The magnifier and the size beside it, for VoiceOver and the accessibility tree.
+    private let lensElement = NSAccessibilityElement()
+    private let readoutElement = NSAccessibilityElement()
+    private var drawsLens = false
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
@@ -77,6 +81,11 @@ final class CaptureCanvas: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Region selection")
+        lensElement.setAccessibilityRole(.image)
+        lensElement.setAccessibilityLabel("Magnifier")
+        readoutElement.setAccessibilityRole(.staticText)
+        readoutElement.setAccessibilityLabel("Selection size")
+        for element in [lensElement, readoutElement] { element.setAccessibilityParent(self) }
         actions.run = { [weak self] in self?.perform($0) }
         actions.back = { [weak self] in self?.startOver() }
         actions.scroll = { [weak self] in self?.scroll?($0) }
@@ -333,6 +342,17 @@ final class CaptureCanvas: NSView {
         label(readout, in: position.label, size: 16, compact: true)
         if selection.showsLens { drawLens(in: position.lens, context: context) }
         drawFailure()
+        if let window {
+            drawsLens = selection.showsLens
+            lensElement.setAccessibilityFrame(window.convertToScreen(convert(position.lens, to: nil)))
+            readoutElement.setAccessibilityFrame(window.convertToScreen(convert(position.label, to: nil)))
+            readoutElement.setAccessibilityValue(readout)
+        }
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        let own: [Any] = mode == .region && isActiveDisplay ? (drawsLens ? [lensElement] : []) + [readoutElement] : []
+        return (super.accessibilityChildren() ?? []) + own
     }
 
     private func drawFailure() {
