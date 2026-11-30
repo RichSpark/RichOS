@@ -263,6 +263,7 @@
       // A small copy of the icon drops from the tool to the start of the line.
       const from = ico(id).querySelector("img").getBoundingClientRect();
       const to = line.getBoundingClientRect();
+      ghost?.remove();
       const g = ghost = icon(id, "suite-ghost");
       g.setAttribute("aria-hidden", "true");
       g.style.left = from.left + "px";
