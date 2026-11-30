@@ -1121,35 +1121,40 @@ pub async fn setup_tour_pointer_origin(window: tauri::WebviewWindow) -> Option<(
     }
     #[cfg(target_os = "macos")]
     {
-        use crate::dictation::appkit::{NSPoint, NSRect};
-        use objc2::{msg_send, runtime::AnyObject};
-
-        let (send, receive) = tokio::sync::oneshot::channel();
-        window.with_webview(move |webview| {
-            let view = webview.inner().cast::<AnyObject>();
-            // SAFETY: Tauri supplies a live WKWebView on the main thread.
-            let point = unsafe {
-                let window: *mut AnyObject = msg_send![view, window];
-                if window.is_null() {
-                    None
-                } else {
-                    let mouse: NSPoint = msg_send![window, mouseLocationOutsideOfEventStream];
-                    let point: NSPoint = msg_send![view, convertPoint: mouse, fromView: std::ptr::null::<AnyObject>()];
-                    let bounds: NSRect = msg_send![view, bounds];
-                    let flipped: bool = msg_send![view, isFlipped];
-                    let x = point.x - bounds.origin.x;
-                    let y = point.y - bounds.origin.y;
-                    Some((x, if flipped { y } else { bounds.size.height - y }))
-                }
-            };
-            let _ignored = send.send(point);
-        }).ok()?;
-        tokio::time::timeout(std::time::Duration::from_millis(400), receive).await.ok()?.ok()?
+        sample_pointer_on_main(&window).await
     }
     #[cfg(not(target_os = "macos"))]
     {
         None
     }
+}
+
+#[cfg(target_os = "macos")]
+async fn sample_pointer_on_main(window: &tauri::WebviewWindow) -> Option<(f64, f64)> {
+    use crate::dictation::appkit::{NSPoint, NSRect};
+    use objc2::{msg_send, runtime::AnyObject};
+
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window.with_webview(move |webview| {
+        let view = webview.inner().cast::<AnyObject>();
+        // SAFETY: Tauri supplies a live WKWebView on the main thread.
+        let point = unsafe {
+            let window: *mut AnyObject = msg_send![view, window];
+            if window.is_null() {
+                None
+            } else {
+                let mouse: NSPoint = msg_send![window, mouseLocationOutsideOfEventStream];
+                let point: NSPoint = msg_send![view, convertPoint: mouse, fromView: std::ptr::null::<AnyObject>()];
+                let bounds: NSRect = msg_send![view, bounds];
+                let flipped: bool = msg_send![view, isFlipped];
+                let x = point.x - bounds.origin.x;
+                let y = point.y - bounds.origin.y;
+                Some((x, if flipped { y } else { bounds.size.height - y }))
+            }
+        };
+        let _ignored = send.send(point);
+    }).ok()?;
+    tokio::time::timeout(std::time::Duration::from_millis(400), receive).await.ok()?.ok()?
 }
 
 /// One content-free record per tour, kept in the launch log collected by RichDoctor.
