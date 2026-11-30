@@ -439,6 +439,7 @@ final class CaptureCanvas: NSView {
             hint.stringValue = copiesText ? "Return copies text from this area." : "Return \(verb) \(size)\(suffix)\(route)."
             actions.frame = actionPlacement(around: area, avoiding: placement)
         }
+        controls.targetReady = ready
         let controlsSize = controls.fittingSize
         let bottom = CGRect(x: (bounds.width - controlsSize.width) / 2,
                             y: bounds.maxY - controlsSize.height - 14, width: controlsSize.width, height: controlsSize.height)
