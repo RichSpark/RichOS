@@ -2,9 +2,12 @@
 # RichGlance's two capture bars (round 119) on the real app in a disposable, muted macOS guest, light
 # and dark: the capture bar while aiming and the after-capture bar once a region, window or display is
 # chosen, each state screenshotted, every key a badge names pressed (Space, Shift-Space, T, P, esc,
-# Return, C, E, Cmd-S, S) and what it did read from RichGlance's accessibility tree or the guest.
+# Return, C, E, Cmd-S, S) and what it did read from RichGlance's accessibility tree or the guest. After
+# each of C, E, Cmd-S, P and S the gold sits on that key's button and Return runs it; the magnifier and
+# the size beside it are never under the after-capture bar.
 #
 #   glance-capture-bars-walk.sh <RichFiles.app> <out-dir> [light dark]
+#   TESTVM_DISPLAY=1440x900 glance-capture-bars-walk.sh ...    round 119's own size, for the side-by-sides
 #   TESTVM_DISPLAY=1024x768 glance-capture-bars-walk.sh ...    the same on a display narrower than the bars
 #
 # Uses glance-scroll-walk.sh's fixture app as the window being captured and as the guest's input
@@ -208,6 +211,18 @@ on_display() {
     read -r x y w h <<< "$(probe glance-frame "$1" 2>/dev/null || echo '-1 0 0 0')"
     if [ "$x" -ge 7 ] && [ $((x + w)) -le $((display_w - 7)) ] && [ $((y + h)) -le "$display_h" ]; then echo whole; else echo "cut: $x $y $w $h"; fi
 }
+# Whether the after-capture bar covers a piece drawn on the overlay ("Magnifier", "Selection size").
+uncovered() {
+    local ax ay aw ah bx by bw bh w h
+    read -r ax ay aw ah <<< "$(probe glance-frame 'Capture actions' 2>/dev/null || echo '- - - -')"
+    read -r bx by bw bh <<< "$(probe glance-frame "$1" 2>/dev/null || echo '- - - -')"
+    if [ "$ax" = - ] || [ "$bx" = - ]; then echo "not found: bar $ax, $1 $bx"; return; fi
+    w=$(( (ax + aw < bx + bw ? ax + aw : bx + bw) - (ax > bx ? ax : bx) ))
+    h=$(( (ay + ah < by + bh ? ay + ah : by + bh) - (ay > by ? ay : by) ))
+    if [ "$w" -gt 0 ] && [ "$h" -gt 0 ]; then echo "covered ${w} x ${h} pt (bar $ax $ay $aw $ah, $1 $bx $by $bw $bh)"
+    else printf 'frames: bar %s %s %s %s, %s %s %s %s %s
+' "$ax" "$ay" "$aw" "$ah" "$1" "$bx" "$by" "$bw" "$bh" >&2; echo clear; fi
+}
 
 for theme in $themes; do
     if [ "$theme" = dark ]; then guest defaults write -g AppleInterfaceStyle -string Dark
@@ -248,6 +263,9 @@ for theme in $themes; do
     probe glance-press Pointer; sleep 0.8; check "Pointer setting: off" 0 "$(probe glance-value Pointer)"
     key 1 --char 73; sleep 0.8; shot 28-scrolling-menu; check "S: the four ways to scroll" yes "$(probe glance-has 'Auto Scroll Down and Right')"
     key 53 --char 1b; sleep 0.4
+    check "after S: Scrolling Capture… is gold" "Return shows the four ways to scroll this area." "$(sentence)"
+    key 36 --char 0d; sleep 0.8; check "Return after S: the four ways again" yes "$(probe glance-has 'Auto Scroll Down and Right')"
+    key 53 --char 1b; sleep 0.4
     probe glance-press 'Starts on'; sleep 0.8; shot 25-starts-on-menu
     check "Starts on: its menu" yes "$(probe glance-has 'Return starts on Open in Editor')"
     key 53 --char 1b; sleep 0.4
@@ -270,6 +288,20 @@ for theme in $themes; do
     start_capture
     "$T/pointer-drag.sh" "$vm" 100,100 $((display_w - 180)),$((display_h - 250)) --step 45 --pause 0.02 --rest 0.1 --app RichGlance >/dev/null
     sleep 0.6; shot 31-large-selection-lens-clear
+    check "large selection: the bar does not cover the magnifier" clear "$(uncovered Magnifier)"
+    check "large selection: the bar does not cover the size" clear "$(uncovered 'Selection size')"
+    key 53 --char 1b; key 53 --char 1b
+    quit_glance
+
+    # The review's drag (rv-20261130T165301Z-7adc3a6b-e791#3): (420, 740) to (850, 830) on a
+    # 1440 × 900 display, scaled to this one. Every quadrant beside the pointer meets the bar above
+    # the selection, so the lens slides past the bar.
+    start_capture
+    "$T/pointer-drag.sh" "$vm" $((420 * display_w / 1440)),$((740 * display_h / 900)) $((850 * display_w / 1440)),$((830 * display_h / 900)) --step 45 --pause 0.02 --rest 0.1 --app RichGlance >/dev/null
+    sleep 0.6; shot 32-low-selection-lens-clear
+    check "low selection: the after-capture bar is up" yes "$(probe glance-has 'Pin to Screen')"
+    check "low selection: the bar does not cover the magnifier" clear "$(uncovered Magnifier)"
+    check "low selection: the bar does not cover the size" clear "$(uncovered 'Selection size')"
     key 53 --char 1b; key 53 --char 1b
     quit_glance
 
@@ -318,6 +350,9 @@ for theme in $themes; do
     key 1 --char 73 --cmd; sleep 1.2; shot 27-cmd-s-save-panel
     check "⌘S: the save panel" yes "$(probe glance-has Save)"
     key 53 --char 1b; sleep 0.6; check "esc from the save panel keeps the selection" "Crop $size" "$(probe selection)"
+    check "after ⌘S: Save PNG… is gold" "Return saves $size as a PNG file." "$(sentence)"
+    key 36 --char 0d; sleep 1.2; check "Return after ⌘S: the save panel again" yes "$(probe glance-has Save)"
+    key 53 --char 1b; sleep 0.4
     quit_glance
     start_capture; select_region
     key 49 --char 20; key 49 --char 20
@@ -327,6 +362,36 @@ for theme in $themes; do
     start_capture; select_region
     key 35 --char 70; sleep 1.2; shot 30-p-pinned
     check "P: Pin to Screen" yes "$(probe glance-has 'Click Through')"
+    quit_glance
+
+    # C, E and P with a 10 s delay, so the overlay stays: Esc from the countdown shows which button is
+    # gold. T then sets the delay back to None and Return runs that button. C starts from Open in Editor.
+    start_capture; select_region
+    key 49 --char 20; key 17 --char 74; key 17 --char 74; key 17 --char 74
+    key 8 --char 63; sleep 0.8; check "C with a delay: the countdown" '' "$(sentence)"
+    key 53 --char 1b; sleep 0.8; shot 33-after-c-gold
+    check "after C: Copy Image is gold" "Return copies $size after 10 s and takes you back to $back_to." "$(sentence)"
+    key 17 --char 74
+    guest 'osascript -e "set the clipboard to \"\""' || true
+    key 36 --char 0d; sleep 0.8; check "Return after C: copied" "$size" "$(probe clipboard-size)"
+    quit_glance
+    start_capture; select_region
+    key 17 --char 74; key 17 --char 74; key 17 --char 74
+    key 14 --char 65; sleep 0.8; check "E with a delay: the countdown" '' "$(sentence)"
+    key 53 --char 1b; sleep 0.8; shot 34-after-e-gold
+    check "after E: Open in Editor is gold" "Return opens $size in the editor after 10 s." "$(sentence)"
+    key 17 --char 74
+    key 36 --char 0d; sleep 1.5
+    check "Return after E: the overlay left" '' "$(sentence)"
+    check "Return after E: the editor" yes "$(probe glance-has 'Copy Image')"
+    quit_glance
+    start_capture; select_region
+    key 17 --char 74; key 17 --char 74; key 17 --char 74
+    key 35 --char 70; sleep 0.8; check "P with a delay: the countdown" '' "$(sentence)"
+    key 53 --char 1b; sleep 0.8; shot 35-after-p-gold
+    check "after P: Pin to Screen is gold" "Return pins $size to the screen, right where it is after 10 s." "$(sentence)"
+    key 17 --char 74
+    key 36 --char 0d; sleep 1.2; check "Return after P: pinned" yes "$(probe glance-has 'Click Through')"
     quit_glance
 done
 guest 'defaults delete -g AppleInterfaceStyle 2>/dev/null || true'
