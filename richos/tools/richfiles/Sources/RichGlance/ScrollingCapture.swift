@@ -94,6 +94,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     /// Set when nothing scrolled with the pointer at the area's edge: what is there (a side bar beside the
     /// page) took the wheel, so it is sent from the middle of the area, where the capture began.
     private var restsInMiddle = false
+    /// Auto scroll has looked once at how wide the part that moved is, and whether it came to the middle
+    /// because only a strip along the right moved.
+    private var paneChecked = false
+    private var leftPaneForMiddle = false
     private var phase = Phase.running
     /// On the question macOS asks once: 0 Open System Settings is gold, 1 Scroll It Myself.
     private var askGold = 0
@@ -284,6 +288,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     }
 
     private func installKeys() {
+        // The keys before these are given up first: macOS refuses a key the app already holds, and
+        // letting the old ones go afterwards would leave Return and Esc with nobody (review
+        // rv-20261130T222435Z-258ba650-fa78 #2: dead after Scroll It Myself).
+        liveKeys = nil
         var more: [Int: () -> Void] = [:]
         // A later part has no Start Over: starting it again would lose where the part before ended.
         if phase == .running, mode == .manual, parts.isEmpty { more[kVK_ANSI_R] = { [weak self] in self?.startOverPressed() } }
@@ -687,6 +695,14 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                         direction = onward
                         continue
                     }
+                    if accepted <= 1, leftPaneForMiddle {
+                        // The middle does not scroll: the pane along the right was the one to capture.
+                        leftPaneForMiddle = false
+                        restsInMiddle = false
+                        inactive = 0
+                        await beginPictureAgain()
+                        continue
+                    }
                     if accepted <= 1, !parts.isEmpty {
                         // A later part that cannot scroll on: the page ended where the part before ended.
                         reachedEnd = true
@@ -715,6 +731,25 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 }
             }
             inactive = 0
+            // The wheel goes to what is under the pointer, 10 points inside the area's right edge. When
+            // only a strip along the right moved while at least as much beside it stood still, that was a
+            // pane beside the page (a side bar that scrolls): the step is taken back and the capture
+            // begins again from the middle of the area, where the page is.
+            if mode == .down, !paneChecked, parts.isEmpty, !restsInMiddle, accepted > before {
+                paneChecked = true
+                if let share = movingShare, share.width <= 0.55 {
+                    if let back = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -delta, wheel2: 0, wheel3: 0) {
+                        back.location = restingPoint
+                        back.post(tap: .cghidEventTap)
+                    }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard recording, !Task.isCancelled else { return }
+                    restsInMiddle = true
+                    leftPaneForMiddle = true
+                    await beginPictureAgain()
+                    continue
+                }
+            }
             if mode == .both, !horizontal {
                 horizontal = true
                 // Alternate horizontal sweeps at successive vertical positions.
@@ -723,6 +758,22 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             }
         }
         if recording, !Task.isCancelled { stop(.timeLimit) }
+    }
+
+    /// Auto scroll begins the picture again from what is on screen now (it had scrolled the wrong pane).
+    private func beginPictureAgain() async {
+        assembler = ScrollAssembly()
+        startedOver = true
+        movingShare = nil
+        latestAutomaticFrame = nil
+        thumbnail.image = nil
+        await pointAtSelection()
+        if let image = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop, excluding: excludedWindows),
+           recording, !Task.isCancelled {
+            _ = await verify(image)
+        }
+        // The first view counts as one, as when the capture began.
+        accepted = 1
     }
 
     /// Whether the pointer is on the bar or on its way there from the area.

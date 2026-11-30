@@ -404,6 +404,64 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(wrong, 0, "page beside the thumb")
     }
 
+    func testPageBesideAnOverlayThumbOnAPlainGroundStaysInThePageOnly() throws {
+        // Review rv-20261130T222435Z-258ba650-fa78 #4: the thumb floats over the page's plain ground a
+        // little inside the edge, and rules of the page run under it to the edge. Nothing is cut off the
+        // page only, nothing is said to be left out, and no piece of the thumb is in the picture.
+        let (width, height, viewport) = (300, 720, 240)
+        var body = pixels(fixture(width: width, height: height))
+        for y in 0..<height {
+            for x in 280..<300 where y % 11 != 0 { body[y * width + x] = 0xfffa_fafa }
+        }
+        var sut = ScrollStitcher()
+        for y in stride(from: 0, through: 480, by: 48) {
+            var frame = Array(body[(y * width)..<((y + viewport) * width)])
+            if y != 0 {
+                for row in (y / 6)..<(y / 6 + 35) {
+                    for x in 288..<294 { frame[row * width + x] = 0xff77_7777 }
+                }
+            }
+            XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: frame)), y == 0 ? .initial : .moved(dx: 0, dy: 48))
+        }
+        let pageOnly = try XCTUnwrap(sut.image(page: true))
+        XCTAssertEqual(pageOnly.width, width)
+        XCTAssertEqual(sut.stillParts, [])
+        let only = pixels(pageOnly)
+        var wrong = 0
+        for row in 0..<height {
+            for x in 294..<300 where only[row * width + x] != body[row * width + x] { wrong += 1 }
+        }
+        XCTAssertEqual(wrong, 0, "page beside the thumb, in the page only")
+        XCTAssertFalse(only.contains(0xff77_7777), "a piece of the thumb in the page only")
+    }
+
+    func testAPictureThatFinishesLoadingAheadOfThePointerWhileThePageStandsStillIsInThePicture() throws {
+        // Scrolled by hand with the pointer on the page (review rv-20261130T222435Z-258ba650-fa78 #3): a
+        // block below the pointer changes while the page stands still, and the capture ends there.
+        let (width, height, viewport) = (300, 1_600, 800)
+        let page = pixels(fixture(width: width, height: height))
+        let pointer = 300..<420
+        var sut = ScrollStitcher()
+        for y in stride(from: 0, through: 400, by: 80) {
+            let frame = Array(page[(y * width)..<((y + viewport) * width)])
+            XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: frame), pointer: pointer),
+                           y == 0 ? .initial : .moved(dx: 0, dy: 80))
+        }
+        var loaded = Array(page[(400 * width)..<((400 + viewport) * width)])
+        for row in 600..<700 {
+            for x in 40..<260 { loaded[row * width + x] = 0xff20_60a0 }
+        }
+        XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: loaded), pointer: pointer), .unchanged)
+        XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: loaded), final: true, pointer: pointer), .unchanged)
+        let actual = pixels(try XCTUnwrap(sut.image()))
+        let shown = pixels(image(width: width, height: viewport, pixels: loaded))
+        var stale = 0
+        for row in 600..<700 {
+            for x in 40..<260 where actual[(400 + row) * width + x] != shown[row * width + x] { stale += 1 }
+        }
+        XCTAssertEqual(stale, 0, "pixels of the block as it was before it changed")
+    }
+
     func testARowLeftLitAfterThePageTookItPastThePointerIsNotInThePicture() throws {
         // Chrome leaves a row lit until the pointer moves: scrolled by hand, the lit row is one the page
         // has already taken past the pointer, outside the rows around it. Every row of the picture comes
