@@ -8,6 +8,7 @@
 #
 #   glance-capture-bars-walk.sh <RichFiles.app> <out-dir> [light dark]
 #   TESTVM_DISPLAY=1440x900 glance-capture-bars-walk.sh ...    round 119's own size, for the side-by-sides
+#   glance-capture-bars-beside.py <out-dir> <round-119>/captures <dir>    then each state beside round 119's
 #   TESTVM_DISPLAY=1024x768 glance-capture-bars-walk.sh ...    the same on a display narrower than the bars
 #
 # Uses glance-scroll-walk.sh's fixture app as the window being captured and as the guest's input
