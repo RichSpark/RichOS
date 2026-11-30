@@ -180,15 +180,59 @@
     return box;
   }
 
+  // ---- the setup sheet in a short window -------------------------------------------------------
+  /// Sets the setup panel's `--fit` (suite-tools.css): 1 is round 117.2's sheet as drawn, 0 its
+  /// tightest spacing and smallest icons. Everything `--fit` moves is linear in it and changes no
+  /// line breaks, so the panel's height is linear too: measured once at 1 and once at 0, the value
+  /// that fills the room exactly is worked out, not searched for. The room is the overlay less its
+  /// bottom padding and the smallest top gap, the same sum as the panel's `max-height`. Sheets that
+  /// fit at 1 stay at 1; one that does not fit even at 0 (very large text) scrolls, as before.
+  /// Watches the window and the panel, so a resize, a font arriving or new words refit it; the
+  /// work runs on the next frame, never inside the observer's own delivery.
+  function fit(panel) {
+    if (!panel || panel.__fit) return;
+    const sheet = panel.parentElement;
+    let frame = 0;
+    const run = () => {
+      frame = 0;
+      if (sheet.hidden || !sheet.clientHeight) return;
+      const s = panel.style;
+      // Measured with no scrollbar at either end: where the Mac shows scroll bars always, an
+      // overflowing panel draws one, the words wrap narrower and the sheet grows (seen in the test
+      // VM at 1280 x 800: one pixel to scroll and a scrollbar at the fitted value).
+      s.overflowY = "hidden";
+      s.setProperty("--fit", "1");
+      const full = panel.scrollHeight;
+      s.setProperty("--fit", "0");
+      const tight = panel.scrollHeight;
+      // `scrollHeight` leaves out the panel's border and is rounded, hence the border and 2px.
+      const room = sheet.clientHeight - parseFloat(getComputedStyle(sheet).paddingBottom) -
+        (parseFloat(getComputedStyle(sheet, "::before").minHeight) || 0) -
+        (panel.offsetHeight - panel.clientHeight) - 2;
+      let k = 1;
+      if (full > room && full > tight) k = Math.max(0, Math.min(1, (room - tight) / (full - tight)));
+      s.setProperty("--fit", String(Math.floor(k * 1000) / 1000));
+      s.overflowY = "";
+    };
+    const soon = () => { if (!frame) frame = requestAnimationFrame(run); };
+    const watch = new ResizeObserver(soon);
+    watch.observe(sheet);
+    watch.observe(panel);
+    panel.__fit = soon;
+    soon();
+  }
+
   // ---- ROUND 117.1: the showing pointer --------------------------------------------------------
   /// 800 ms after the setup sheet opens, a big pointer (not the user's; it never follows the mouse)
   /// appears on RichScribe, rests 1.5 s on each tool and glides to the next: along the top row to
   /// RichCleaner, down to RichPass, back along the second row to RichFiles, then up to RichScribe,
   /// where it goes. Each time it arrives, the line under the strip says what that tool does, as it
   /// does for a real pointer, and a small copy of the icon drops from the tool to the line while the
-  /// line rings once, because in two rows the top row sits far from the line. A real mouse move of
-  /// more than 30px over this window ends the tour once the pointer has reached RichBrief. This
-  /// gives the user time to see the pointer move to another tool. A click or a key ends it at once.
+  /// line rings once, because in two rows the top row sits far from the line. Once the pointer has
+  /// reached RichBrief, the real mouse more than 30px over this window from where it first moved
+  /// ends the tour; movement outside the window never does, and a mouse that leaves the window is
+  /// measured afresh from where it comes back in. This gives the user time to see the pointer move
+  /// to another tool. A click or a key ends it at once.
   /// Returns a function that ends it. `box` is the setup strip.
   const TOUR = { startMs: 800, restMs: 1500, outMs: 600, cancelPx: 30 };
   /// The order the CEO gave: icon 1, 2, 3, 4, then 8, 7, 6, 5, then back to 1. ROUND 117.2: by
@@ -208,7 +252,7 @@
     let visits = 0;
     const timers = [];
     let frame = 0, ended = false, pointer = null, ghost = null, at = null;
-    let movedX = 0, movedY = 0;
+    let anchor = null, tip = 1;
     const later = (fn, ms) => timers.push(setTimeout(fn, ms));
     const ico = (id) => box.querySelector('.suite-ico[data-tool="' + id + '"]');
     /// Where the tip rests on a tool: on the picture, right of its middle and high enough that the
@@ -217,36 +261,44 @@
       const r = ico(id).querySelector("img").getBoundingClientRect();
       return { x: r.left + r.width * 0.66, y: r.top + r.height * 0.36 };
     }
-    function place(p) { pointer.style.transform = "translate3d(" + (p.x - 4) + "px," + (p.y - 4) + "px,0)"; }
+    function place(p) { pointer.style.transform = "translate3d(" + (p.x - 4 * tip) + "px," + (p.y - 4 * tip) + "px,0)"; }
 
-    function end(outcome = "sheet_closed") {
+    function end(outcome = "sheet_closed", movedPx = null) {
       if (ended) return;
       ended = true;
       timers.forEach(clearTimeout);
       cancelAnimationFrame(frame);
       box.classList.remove("is-touring");
       document.removeEventListener("mousemove", onMove, true);
+      document.removeEventListener("mouseout", onLeave, true);
       document.removeEventListener("pointerdown", onPress, true);
       document.removeEventListener("keydown", onKey, true);
       pointer?.remove();
       ghost?.remove();
       line.classList.remove("is-told");
       window.RichBridge?.invoke("setup_tour_diagnostic", {
-        outcome, startMs, visits, reducedMotion: reduce, elapsedMs: Math.round(performance.now() - opened),
+        outcome, startMs, visits, reducedMotion: reduce, elapsedMs: Math.round(performance.now() - opened), movedPx,
       }).catch(() => {});
     }
-    function inPage(x, y) {
-      return x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight;
-    }
+    /// Distance, not a sum of deltas: WebKit sends at most one `mousemove` a frame and its
+    /// `movementX`/`movementY` keep only part of a fast mouse's reports, but `clientX`/`clientY`
+    /// are always where the pointer is. So the tour measures how far the pointer is from where it
+    /// was at its first move over the window after the tour reached RichBrief. Leaving the window
+    /// (a move reported outside it or on its outermost pixel, or `mouseout` with nothing under the
+    /// pointer) drops that point, so the jump back in is never counted: the first move after
+    /// re-entry is the new start.
     function onMove(e) {
       if (visits < 2 || !e.isTrusted) return;
-      const { clientX, clientY, movementX, movementY } = e;
-      // Ignore a jump at the window's edge. A move already over the page contributes its full delta.
-      if (!inPage(clientX, clientY) || !inPage(clientX - movementX, clientY - movementY)) return;
-      movedX += movementX;
-      movedY += movementY;
-      if (Math.hypot(movedX, movedY) > TOUR.cancelPx) end("mouse_moved");
+      const { clientX: x, clientY: y } = e;
+      if (x < 1 || y < 1 || x >= window.innerWidth - 1 || y >= window.innerHeight - 1) {
+        anchor = null;
+        return;
+      }
+      if (!anchor) { anchor = { x, y }; return; }
+      const moved = Math.hypot(x - anchor.x, y - anchor.y);
+      if (moved > TOUR.cancelPx) end("mouse_moved", Math.round(moved));
     }
+    function onLeave(e) { if (!e.relatedTarget) anchor = null; }
     function onPress(e) { if (e.isTrusted) end("pointer_pressed"); }
     function onKey(e) { if (e.isTrusted) end("key_pressed"); }
 
@@ -329,6 +381,7 @@
 
     box.classList.add("is-touring");
     document.addEventListener("mousemove", onMove, true);
+    document.addEventListener("mouseout", onLeave, true);
     document.addEventListener("pointerdown", onPress, true);
     document.addEventListener("keydown", onKey, true);
     later(() => {
@@ -337,6 +390,14 @@
       pointer = el("div", "suite-pointer");
       pointer.setAttribute("aria-hidden", "true");
       pointer.innerHTML = POINTER_SVG;
+      // Where the sheet has compacted its icons (`fit`), the pointer keeps its size to them, so it
+      // still leaves the name under a tool readable.
+      tip = Math.min(1, ico(TOUR_PATH[0]).querySelector("img").offsetWidth / 56);
+      if (tip < 1) {
+        const svg = pointer.firstElementChild;
+        svg.setAttribute("width", String(38 * tip));
+        svg.setAttribute("height", String(55 * tip));
+      }
       document.body.appendChild(pointer);
       at = spot(TOUR_PATH[0]);
       place(at);
@@ -614,5 +675,5 @@
     box.replaceChildren(HINT_BEFORE, kcap(key), HINT_AFTER, " ", talk);
   }
 
-  window.RichSuiteTools = { TOOLS, ORDER, strip, tour, arrive, note, paintHint, whereOff, talkHere, setVoiceReady };
+  window.RichSuiteTools = { TOOLS, ORDER, strip, fit, tour, arrive, note, paintHint, whereOff, talkHere, setVoiceReady };
 })();

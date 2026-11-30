@@ -7993,7 +7993,11 @@ function openSetupSheet(ask, opts) {
   setupCloseEl.hidden = opts.canInstall;
   setupSheetEl.hidden = false;
   (opts.canInstall ? setupGoEl : setupCloseEl).focus();
-  if (!setupSuiteEl.hidden) stopSetupTour = window.RichSuiteTools.tour(setupSuiteEl.firstElementChild);
+  if (!setupSuiteEl.hidden) {
+    // In a window shorter than the sheet, the sheet compacts instead of scrolling.
+    window.RichSuiteTools.fit(setupPanelEl);
+    stopSetupTour = window.RichSuiteTools.tour(setupSuiteEl.firstElementChild);
+  }
 }
 
 function closeSetupSheet() {
