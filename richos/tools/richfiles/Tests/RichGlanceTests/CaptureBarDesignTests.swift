@@ -2,28 +2,34 @@ import AppKit
 import XCTest
 @testable import RichGlance
 
-/// The capture bar against round 94 (`design/mockups/rounds/round-94` in richos-hq). The expected
-/// positions are the mockup's own, read from its page in Chromium at 1440 × 900
-/// (`getBoundingClientRect()` of `#capbar` in "Region: aiming", light theme), in points from the
-/// bar's top left corner.
+/// Both capture bars against round 119 (`design/mockups/rounds/round-119` in richos-hq), whose capture
+/// bar keeps round 94's look. The expected positions are the mockup's own, read from its page in
+/// Chromium at 1440 × 900 (`getBoundingClientRect()` of `#capbar` while aiming and of `#actbar` in the
+/// state "ready", light theme), in points from each bar's top left corner.
 @MainActor
 final class CaptureBarDesignTests: XCTestCase {
+    private func name(_ piece: NSView) -> String? {
+        switch piece {
+        case let button as CaptureBarButton: return button.title + (button.badge.map { " [\($0)]" } ?? "")
+        case let button as CaptureActionButton: return button.title + (button.gold ? " (gold)" : "")
+        case let chip as CaptureBarChip: return "\(chip.label) \(chip.value)"
+        case let badge as CaptureKeyBadge: return "[\(badge.key)]"
+        case is CaptureBarRule: return "|"
+        case is CaptureBarGroup: return "group"
+        default: return nil
+        }
+    }
+
     private func frames(_ view: NSView) -> [(String, CGRect)] {
         view.layoutSubtreeIfNeeded()
-        return view.subviews.filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }.compactMap { piece in
-            let frame = piece.frame
-            switch piece {
-            case let button as CaptureBarButton: return (button.title + (button.badge.map { " [\($0)]" } ?? ""), frame)
-            case let badge as CaptureKeyBadge: return ("[\(badge.key)]", frame)
-            case is CaptureBarRule: return ("|", frame)
-            case is CaptureBarGroup: return ("group", frame)
-            default: return nil
-            }
-        }
+        return view.subviews.filter { !$0.isHidden }
+            .sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+            .compactMap { piece in name(piece).map { ($0, piece.frame) } }
     }
 
     private func assertFrames(_ actual: [(String, CGRect)], _ expected: [(String, CGFloat, CGFloat, CGFloat, CGFloat)],
                               file: StaticString = #filePath, line: UInt = #line) {
+        let expected = expected.sorted { ($0.2, $0.1) < ($1.2, $1.1) }
         XCTAssertEqual(actual.map(\.0), expected.map(\.0), file: file, line: line)
         for ((name, frame), (_, x, y, width, height)) in zip(actual, expected) {
             // Within a pixel: the app puts every edge on a device pixel (1× with no window), the browser on 1/64 px.
@@ -34,7 +40,7 @@ final class CaptureBarDesignTests: XCTestCase {
         }
     }
 
-    func testCaptureBarIsRound94sBar() {
+    func testCaptureBarIsTheDesignedBar() {
         let bar = CaptureControls()
         bar.update(mode: .region, delay: 0, includesPointer: false)
         let size = bar.fittingSize
@@ -46,7 +52,7 @@ final class CaptureBarDesignTests: XCTestCase {
             ("group", 416.23, 7, 283.98, 38), ("[T]", 708.22, 14, 26, 24), ("Pointer", 742.22, 7, 137.44, 38),
             ("[P]", 887.66, 14, 26, 24), ("|", 921.66, 12, 1, 28), ("Cancel [esc]", 930.66, 7, 125.05, 38),
         ])
-        let groups = bar.subviews.compactMap { $0 as? CaptureBarGroup }
+        let groups = bar.subviews.compactMap { $0 as? CaptureBarGroup }.sorted { $0.frame.minX < $1.frame.minX }
         let target = frames(groups[0]).map { ($0.0, $0.1.offsetBy(dx: 9, dy: 7)) }
         assertFrames(target, [("Region", 12, 10, 101.86, 32), ("Window", 115.86, 10, 108.66, 32),
                               ("Display", 226.52, 10, 103.28, 32)])
@@ -55,58 +61,140 @@ final class CaptureBarDesignTests: XCTestCase {
                              ("5 s", 595.27, 10, 46.17, 32), ("10 s", 643.44, 10, 53.78, 32)])
     }
 
-    func testCaptureBarShowsTheSelectionAndDropsTheStepBackKeysOnceATargetIsReady() {
+    func testCaptureBarShowsTheChoicesAndReportsClicks() {
         let bar = CaptureControls()
         bar.update(mode: .window, delay: 5, includesPointer: true)
         bar.frame = CGRect(origin: .zero, size: bar.fittingSize)
         bar.layoutSubtreeIfNeeded()
-        let buttons = bar.subviews.compactMap { $0 as? CaptureBarGroup }.flatMap { $0.subviews.compactMap { $0 as? CaptureBarButton } }
-        XCTAssertEqual(buttons.filter(\.selected).map(\.title), ["Window", "5 s"])
-        let pointer = bar.subviews.compactMap { $0 as? CaptureBarButton }.first { $0.title == "Pointer" }
-        XCTAssertEqual(pointer?.state, "On")
-        XCTAssertEqual(pointer?.selected, true)
-        let wide = bar.fittingSize.width
-        bar.targetReady = true
-        bar.frame = CGRect(origin: .zero, size: bar.fittingSize)
-        XCTAssertEqual(frames(bar).map(\.0), ["group", "[space]", "|", "group", "[T]", "Pointer", "|", "Cancel"])
-        XCTAssertEqual(wide - bar.fittingSize.width, 34 + 48.06, accuracy: 1)
-    }
-
-    func testCaptureBarClicksReportTheirChoices() {
-        let bar = CaptureControls()
+        let grouped = bar.subviews.compactMap { $0 as? CaptureBarGroup }.flatMap { $0.subviews.compactMap { $0 as? CaptureBarButton } }
+        let buttons = grouped + bar.subviews.compactMap { $0 as? CaptureBarButton }
+        XCTAssertEqual(grouped.filter(\.selected).map(\.title), ["Window", "5 s"])
+        XCTAssertEqual(buttons.first { $0.title == "Pointer" }?.state, "On")
         var picked: [String] = []
         bar.modeChanged = { picked.append($0.title) }
         bar.delayChanged = { picked.append("\($0)") }
         bar.pointerChanged = { picked.append("pointer \($0)") }
         bar.canceled = { picked.append("cancel") }
-        let groups = bar.subviews.compactMap { $0 as? CaptureBarGroup }
-        let buttons = groups.flatMap { $0.subviews.compactMap { $0 as? CaptureBarButton } }
-            + bar.subviews.compactMap { $0 as? CaptureBarButton }
         for title in ["Display", "10 s", "Pointer", "Cancel"] { buttons.first { $0.title == title }?.pressed?() }
-        XCTAssertEqual(picked, ["Display", "10", "pointer true", "cancel"])
+        XCTAssertEqual(picked, ["Display", "10", "pointer false", "cancel"])
     }
 
-    func testEveryBadgedKeyDoesWhatItsBadgeSays() throws {
-        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+    func testAfterCaptureBarIsTheDesignedBar() {
+        let bar = CaptureActionBar()
+        bar.configure(startsOn: .copy, copiesText: false, delay: 0, pointer: false)
+        bar.describe(size: "1066 × 194 px", origin: "Northwind")
+        XCTAssertEqual(bar.sentence, "Return copies 1066 × 194 px and takes you back to Northwind.")
+        let size = bar.fittingSize
+        XCTAssertEqual(size.width, 1113.38, accuracy: 1)
+        XCTAssertEqual(size.height, 96)
+        bar.frame = CGRect(origin: .zero, size: size)
+        assertFrames(frames(bar), [
+            ("Starts on Copy Image", 613.02, 9, 208.19, 32), ("Delay None", 829.20, 9, 139.73, 32),
+            ("Pointer Off", 976.94, 9, 127.44, 32),
+            ("Copy Image (gold)", 9, 49, 154.83, 38), ("Open in Editor", 169.83, 49, 172.41, 38),
+            ("Save PNG…", 348.23, 49, 169.08, 38), ("Pin to Screen", 523.31, 49, 165.27, 38),
+            ("Scrolling Capture…", 694.58, 49, 211.70, 38), ("Back", 993.72, 49, 110.66, 38),
+            ("|", 986.72, 54, 1, 28), ("[space]", 918.28, 56, 58.44, 24),
+        ])
+    }
+
+    func testSpaceWalksTheGoldAndNothingMoves() {
+        let bar = CaptureActionBar()
+        bar.configure(startsOn: .copy, copiesText: false, delay: 5, pointer: false)
+        bar.describe(size: "1066 × 194 px", origin: "Northwind")
+        bar.frame = CGRect(origin: .zero, size: bar.fittingSize)
+        let before = frames(bar).map(\.1)
+        var said: [String] = []
+        for _ in 0..<5 {
+            bar.walk(by: 1)
+            said.append(bar.sentence)
+            XCTAssertEqual(frames(bar).map(\.1), before, "a button moved while Space walked")
+        }
+        XCTAssertEqual(said, ["Return opens 1066 × 194 px in the editor after 5 s.",
+                              "Return saves 1066 × 194 px as a PNG file after 5 s.",
+                              "Return pins 1066 × 194 px to the screen, right where it is after 5 s.",
+                              "Return shows the four ways to scroll this area.",
+                              "Return copies 1066 × 194 px after 5 s and takes you back to Northwind."])
+        bar.walk(by: -1)
+        XCTAssertEqual(bar.gold, .scroll)
+        bar.configure(startsOn: .editor, copiesText: false, delay: 0, pointer: false)
+        XCTAssertEqual(bar.gold, .edit, "Starts on puts the gold on its button")
+        bar.walk(by: 1)
+        bar.startOver()
+        XCTAssertEqual(bar.gold, .edit, "the next target starts on the remembered button")
+        bar.configure(startsOn: .copy, copiesText: true, delay: 0, pointer: false)
+        bar.frame = CGRect(origin: .zero, size: bar.fittingSize)
+        XCTAssertEqual(frames(bar).map(\.0), ["Copy Text (gold)", "Adjust Area"])
+    }
+
+    private func canvas(mode: CaptureMode) throws -> CaptureCanvas {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1440, height: 900, bitsPerComponent: 8, bytesPerRow: 0,
                                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let canvas = CaptureCanvas(image: try XCTUnwrap(context.makeImage()), frame: CGRect(x: 0, y: 0, width: 64, height: 40),
-                                   pointer: .zero)
-        canvas.configure(mode: .region, active: true, delay: 0, pointer: false, action: .copy, origin: "Tracker")
+        let canvas = CaptureCanvas(image: try XCTUnwrap(context.makeImage()), frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                   pointer: CGPoint(x: 700, y: 400))
+        canvas.scroll = { _ in }
+        canvas.configure(mode: mode, active: true, delay: 0, pointer: false, action: .copy, origin: "Tracker")
+        return canvas
+    }
+
+    private func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                                       context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                       isARepeat: false, keyCode: code))
+    }
+
+    func testTheCaptureBarIsOnScreenOnlyWhileAiming() throws {
+        let canvas = try canvas(mode: .window)
+        let controls = try XCTUnwrap(canvas.subviews.first { $0 is CaptureControls })
+        let actions = try XCTUnwrap(canvas.subviews.first { $0 is CaptureActionBar })
+        canvas.updateTarget(CGRect(x: 420, y: 100, width: 600, height: 300), description: "1200 × 600 px", locked: false)
+        XCTAssertFalse(controls.isHidden)
+        XCTAssertTrue(actions.isHidden)
+        canvas.updateTarget(CGRect(x: 420, y: 100, width: 600, height: 300), description: "1200 × 600 px", locked: true)
+        XCTAssertTrue(controls.isHidden, "the capture bar leaves once a window is chosen")
+        XCTAssertFalse(actions.isHidden)
+        XCTAssertEqual(actions.frame.minY, 414, accuracy: 1, "14 pt under the window")
+        XCTAssertEqual(actions.frame.midX, 720, accuracy: 1, "centered under the window")
+    }
+
+    func testEveryKeyDoesWhatItsBadgeSays() throws {
+        let aiming = try canvas(mode: .region)
         var did: [String] = []
-        canvas.changeMode = { did.append("mode \($0.title)") }
-        canvas.changeDelay = { did.append("delay \($0)") }
-        canvas.changePointer = { did.append("pointer \($0)") }
-        canvas.escape = { did.append("escape") }
-        func key(_ code: UInt16, _ characters: String) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-                                           context: nil, characters: characters, charactersIgnoringModifiers: characters,
-                                           isARepeat: false, keyCode: code))
-        }
+        aiming.changeMode = { did.append("mode \($0.title)") }
+        aiming.changeDelay = { did.append("delay \($0)") }
+        aiming.changePointer = { did.append("pointer \($0)") }
+        aiming.escape = { did.append("escape") }
+        // Aiming: Space the target, T the delay, P the pointer, Esc leaves.
         for (code, characters) in [(UInt16(49), " "), (17, "t"), (35, "p"), (53, "\u{1b}")] {
-            XCTAssertTrue(canvas.handleKey(try key(code, characters)), characters)
+            XCTAssertTrue(aiming.handleKey(try key(code, characters)), characters)
         }
         XCTAssertEqual(did, ["mode Window", "delay 3", "pointer true", "escape"])
+
+        // A chosen window: Space walks the gold, Return runs it, the letters run their own buttons.
+        let window = try canvas(mode: .window)
+        window.updateTarget(CGRect(x: 420, y: 100, width: 600, height: 300), description: "1200 × 600 px", locked: true)
+        let bar = try XCTUnwrap(window.subviews.first { $0 is CaptureActionBar } as? CaptureActionBar)
+        var ran: [String] = []
+        window.copy = { ran.append("copy") }
+        window.edit = { ran.append("edit") }
+        window.save = { ran.append("save") }
+        window.pin = { ran.append("pin") }
+        window.changeMode = { ran.append("mode \($0.title)") }
+        window.changeDelay = { ran.append("delay \($0)") }
+        window.escape = { ran.append("escape") }
+        XCTAssertTrue(window.handleKey(try key(49, " ")))
+        XCTAssertEqual(bar.gold, .edit)
+        XCTAssertTrue(window.handleKey(try key(49, " ")))
+        XCTAssertEqual(bar.gold, .save)
+        XCTAssertTrue(window.handleKey(try key(49, " ", .shift)))
+        XCTAssertEqual(bar.gold, .edit)
+        XCTAssertTrue(window.handleKey(try key(36, "\r")))
+        for (code, characters, flags) in [(UInt16(8), "c", NSEvent.ModifierFlags()), (14, "e", []), (1, "s", .command),
+                                          (35, "p", []), (17, "t", []), (53, "\u{1b}", [])] {
+            XCTAssertTrue(window.handleKey(try key(code, characters, flags)), characters)
+        }
+        XCTAssertEqual(ran, ["edit", "copy", "edit", "save", "pin", "delay 3", "escape"])
     }
 
     func testBarColorsHoldAAInBothThemes() {
@@ -125,12 +213,13 @@ final class CaptureBarDesignTests: XCTestCase {
         for dark in [false, true] {
             let p = CaptureBarPalette(dark: dark)
             let theme = dark ? "dark" : "light"
-            for (name, text, ground) in [("ink on the bar", p.ink, p.floating), ("Delay label", p.muted, p.floating),
-                                         ("words on gold", p.onSignal, p.signal), ("ink on hover", p.ink, p.hover)] {
+            for (name, text, ground) in [("ink on the bar", p.ink, p.floating), ("muted labels", p.muted, p.floating),
+                                         ("words on gold", p.onSignal, p.signal), ("ink on hover", p.ink, p.hover),
+                                         ("muted on hover", p.muted, p.hover)] {
                 XCTAssertGreaterThanOrEqual(ratio(text, ground), 4.5, "\(theme): \(name)")
             }
-            for (name, mark, ground) in [("control border", p.control, p.floating), ("gold on the bar", p.signal, p.floating),
-                                         ("bar edge", p.border, p.floating)] {
+            for (name, mark, ground) in [("control border and divider", p.control, p.floating),
+                                         ("gold button and focus ring", p.signal, p.floating), ("bar edge", p.border, p.floating)] {
                 XCTAssertGreaterThanOrEqual(ratio(mark, ground), 3, "\(theme): \(name)")
             }
         }

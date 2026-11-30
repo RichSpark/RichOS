@@ -9,9 +9,10 @@ enum CaptureMode: String, CaseIterable {
     }
 }
 
-/// Round 94's capture bar (`design/mockups/rounds/round-94`, `#capbar` in `index.html` and `style.css`):
-/// the three targets with the space badge, the delay with the T badge, Pointer with the P badge and
-/// Cancel with the esc badge, at the mockup's sizes, weights and colors in light and dark.
+/// The capture bar as rounds 94 and 119 draw it (`#capbar` in `design/mockups/rounds/round-119`): the
+/// three targets with the space badge, the delay with the T badge, Pointer with the P badge and Cancel
+/// with the esc badge, at the mockup's sizes, weights and colors in light and dark. It is on screen
+/// only while aiming.
 @MainActor
 final class CaptureControls: NSView {
     static let height: CGFloat = 52
@@ -38,17 +39,6 @@ final class CaptureControls: NSView {
     private(set) var mode = CaptureMode.region
     private(set) var delay = 0
     private(set) var includesPointer = false
-    /// With a target ready, Esc steps back to aiming and P pins it (round 102), so Cancel's esc badge
-    /// and the P badge leave the bar, as round 94 hides `#capEsc` once the target is locked.
-    var targetReady = false {
-        didSet {
-            guard targetReady != oldValue else { return }
-            cancel.badge = targetReady ? nil : "esc"
-            pointerBadge.isHidden = targetReady
-            needsLayout = true
-        }
-    }
-
     var modeChanged: ((CaptureMode) -> Void)?
     var delayChanged: ((Int) -> Void)?
     var pointerChanged: ((Bool) -> Void)?
@@ -139,9 +129,9 @@ final class CaptureControls: NSView {
     }
 }
 
-/// `style.css` of round 94, light and dark (`body[data-theme]`).
+/// The palette of rounds 94 and 119, light and dark (`body[data-theme]`).
 struct CaptureBarPalette {
-    let floating, border, control, signal, onSignal, ink, muted, line, hover: NSColor
+    let floating, border, control, signal, onSignal, ink, muted, hover: NSColor
 
     @MainActor init(for view: NSView) {
         self.init(dark: view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
@@ -159,7 +149,6 @@ struct CaptureBarPalette {
         onSignal = hex(dark ? 0x0c1322 : 0xffffff)
         ink = hex(dark ? 0xdfe4ee : 0x0c1322)
         muted = hex(dark ? 0xa8aeba : 0x4d5158)
-        line = hex(dark ? 0x2a3654 : 0xc4c0b6)
         hover = hex(dark ? 0x2a3a60 : 0xe4dbc5)
     }
 }
@@ -237,13 +226,13 @@ final class CaptureKeyBadge: CaptureBarPiece {
     }
 }
 
-/// `#capbar .sep`: 1 × 28 pt in the line color.
+/// `.sep`: 1 × 28 pt in the control color (round 119, for both bars).
 @MainActor
 final class CaptureBarRule: CaptureBarPiece {
     override var size: CGSize { CGSize(width: 1, height: 28) }
 
     override func draw(_ dirtyRect: NSRect) {
-        palette.line.setFill()
+        palette.control.setFill()
         bounds.fill()
     }
 }
