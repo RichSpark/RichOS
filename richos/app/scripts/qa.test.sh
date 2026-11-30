@@ -105,11 +105,14 @@
 #           starts the command and a missing binary are refused, exit 2, against a scripted claude
 #   SW1-SW7 speech-wav: two lines become one WAV with each line's times; a voice name with spaces is accepted; a pause filled with room noise; an existing
 #           output, an unknown voice and an empty line are each refused
+#   PS1-PS4 pointer-stops: two rests of a drawn pointer with their lengths and nearest place on
+#           the capture's clock; frames where it never appears exit 1; no meta.tsv without
+#           --clock mtime is refused, exit 2; --clock mtime reads the file times instead
 #   X1      the committed fixtures still match their generator
 #
 # run-tests: no-host-screen: its only capture/keystroke references are the strings it asserts those two tools REFUSE to act on, and its frames are committed PNG fixtures
 # run-tests: inputs richos/app/scripts/qa.test.sh richos/app/scripts/qa richos/mobile/conformance/vectors/fingerprint.json richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
-# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
+# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -158,7 +161,7 @@ python3 -c 'import PIL' >/dev/null 2>&1 && HAVE_PIL=1
 echo ""
 echo "=== H. every tool answers for itself ==="
 for t in contrast.py beside.py frame.py redact.py timeline.py ocr-gate.sh ocr-find.sh \
-         ocr-watch.sh wait-for.sh phone-client.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py fixtures/make-fixtures.py; do
+         ocr-watch.sh wait-for.sh phone-client.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py fixtures/make-fixtures.py; do
   if [ ! -x "$QA/$t" ]; then
     bad "H $t is executable" "not present or not executable at $QA/$t"
     continue
@@ -1940,6 +1943,47 @@ run python3 "$QA/speech-wav.py" "$TMP/sw-empty.json" "$TMP/sw-empty.wav"
 expect "SW4 a line with no text is refused before anything is rendered, exit 1" 1 'needs a non-empty "text"'
 run python3 "$QA/speech-wav.py" "$TMP/sw-script.json" "$TMP/sw-loud.wav" --room-noise -10
 expect "SW7 room noise louder than -20 dBFS is refused, exit 1" 1 "must be between -90 and -20 dBFS"
+
+echo ""
+echo "=== PS. pointer-stops: where a drawn pointer rests, and how long ==="
+
+# Fourteen 100x60 frames 100 ms apart: a black 6x8 block (the pointer) at 10,10 for frames 0-5,
+# gliding through 30,10 and 50,10, then at 70,10 for frames 8-13. Two rests of 500 ms each.
+mkdir -p "$TMP/ps" "$TMP/ps-none" "$TMP/ps-nometa"
+python3 - "$QA/lib" "$TMP" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import qaimg
+tmp = sys.argv[2]
+xs = [10] * 6 + [30, 50] + [70] * 6
+for d in ("ps", "ps-nometa"):
+    with open(os.path.join(tmp, d, "meta.tsv") if d == "ps" else os.devnull, "w") as meta:
+        meta.write("action\twait-only \n")
+        for n, x in enumerate(xs):
+            qaimg.save(qaimg.render_blocks(100, 60, (250, 250, 250), (0, 0, 0), (x, 10, 6, 8)),
+                       os.path.join(tmp, d, "%04d.png" % n))
+            meta.write("frame\t%d\t%.1f\n" % (n, 1000000.0 + n * 100))
+for n in range(3):
+    qaimg.save(qaimg.render_blocks(100, 60, (250, 250, 250), (90, 90, 200), (10, 10, 6, 8)),
+               os.path.join(tmp, "ps-none", "%04d.png" % n))
+with open(os.path.join(tmp, "ps-none", "meta.tsv"), "w") as meta:
+    for n in range(3):
+        meta.write("frame\t%d\t%.1f\n" % (n, 1000000.0 + n * 100))
+PY
+run python3 "$QA/pointer-stops.py" "$TMP/ps" --box 0,0,100,60 --at Left=12,12 --at Right=72,12
+if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq "rest 1: +0..+500 ms  length 500 ms  tip 10,10" \
+   && printf '%s' "$OUT" | grep -Fq "rest 2: +800..+1300 ms  length 500 ms  tip 70,10" \
+   && printf '%s' "$OUT" | grep -Fq "at Right" && printf '%s' "$OUT" | grep -Fq "moved for 300 ms"; then
+  ok "PS1 two rests, each 500 ms on the capture's clock, at the nearest named place, the glide between"
+else
+  bad "PS1 two rests with their lengths" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-400)"
+fi
+run python3 "$QA/pointer-stops.py" "$TMP/ps-none" --box 0,0,100,60
+expect "PS2 frames in which the pointer never appears exit 1, never a rest" 1 "was never seen"
+run python3 "$QA/pointer-stops.py" "$TMP/ps-nometa" --box 0,0,100,60
+expect "PS3 no meta.tsv and no --clock mtime is refused, exit 2: the tool never picks a clock" 2 "has no meta.tsv"
+run python3 "$QA/pointer-stops.py" "$TMP/ps-nometa" --box 0,0,100,60 --clock mtime --min-ms 0
+expect "PS4 --clock mtime reads the frames' file times instead" 0 "clock: file times"
 
 echo ""
 echo "=== X. the fixtures are still the fixtures ==="
