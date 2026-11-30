@@ -97,7 +97,7 @@
 # No application window is opened. Signed bundles contain a native fixture
 # that prints a source stamp. The isolation test runs a headless file reader.
 # run-tests: no-host-screen: bundles contain a native fixture; the isolated probe runs only that fixture and the headless compiler
-# run-tests: inputs richos/app/scripts/build-cleaner-resources.py richos/app/scripts/runtime-sources.json richos/app/scripts/package-app.test.sh richos/app/scripts/package-app.sh richos/app/scripts/lib/bundle_invariants.py richos/app/scripts/lib/no_host_paths.py richos/app/scripts/lib/probe_packaged.py richos/app/scripts/lib/probe_packaged.test.py richos/engine/scripts/lib/named-persons.py richos/app/scripts/install-signing-cert.sh richos/app/scripts/nightly-local.py richos/engine/scripts/lib/proc_tree.py richos/app/src-tauri/Cargo.toml richos/app/src-tauri/Info.plist richos/app/src-tauri/Entitlements.plist richos/app/src-tauri/tauri.conf.json richos/app/scripts/lib/suite_version.py
+# run-tests: inputs richos/app/scripts/build-cleaner-resources.py richos/app/scripts/runtime-sources.json richos/app/scripts/package-app.test.sh richos/app/scripts/package-app.sh richos/app/scripts/lib/bundle_invariants.py richos/app/scripts/lib/no_host_paths.py richos/app/scripts/lib/probe_packaged.py richos/app/scripts/lib/probe_packaged.test.py richos/engine/scripts/lib/named-persons.py richos/app/scripts/install-signing-cert.sh richos/app/scripts/nightly-local.py richos/engine/scripts/lib/proc_tree.py richos/app/src-tauri/Cargo.toml richos/app/src-tauri/Info.plist richos/app/src-tauri/Entitlements.plist richos/app/src-tauri/tauri.conf.json richos/app/scripts/lib/suite_version.py richos/tools/richdesktop/RichDesktop.icns
 # run-tests: covers richos/app/scripts/package-app.sh richos/app/scripts/lib/bundle_invariants.py richos/app/scripts/lib/no_host_paths.py richos/app/scripts/lib/probe_packaged.py richos/app/scripts/lib/suite_version.py
 set -uo pipefail
 
@@ -460,6 +460,44 @@ expect "I8 executable path traversal refuses" 1 "bundle-executable-path"
 make_bundle "$BUNDLE"
 run bash "$SBS" --verify-only "$BUNDLE" --release
 expect "I9 intact positive control recovers" 0 "diagnostic only"
+
+# Exercise the finished-bundle gate with valid signatures, even when the icon is missing.
+make_tool_bundle() {
+  local tool="$1" identifier="$2"
+  mkdir -p "$tool/Contents/MacOS" "$tool/Contents/Resources"
+  cp "$TMP/fixture" "$tool/Contents/MacOS/Tool"
+  plutil -create xml1 "$tool/Contents/Info.plist"
+  plutil -insert CFBundleIdentifier -string "$identifier" "$tool/Contents/Info.plist"
+  plutil -insert CFBundleExecutable -string Tool "$tool/Contents/Info.plist"
+  plutil -insert CFBundlePackageType -string APPL "$tool/Contents/Info.plist"
+}
+sign_tool_bundle() {
+  codesign --force --sign - --timestamp=none "$1" >/dev/null 2>&1 || exit 2
+}
+
+make_bundle "$BUNDLE"
+TOOL="$BUNDLE/Contents/Applications/FutureTool.app"
+make_tool_bundle "$TOOL" app.richos.fixture.tool
+sign_tool_bundle "$TOOL"; resign
+run bash "$SBS" --verify-only "$BUNDLE" --release
+expect "I10 an embedded app with no declared icon refuses" 1 "bundle-app-icon: Contents/Applications/FutureTool.app"
+
+plutil -insert CFBundleIconFile -string Tool "$TOOL/Contents/Info.plist"
+sign_tool_bundle "$TOOL"; resign
+run bash "$SBS" --verify-only "$BUNDLE" --release
+expect "I11 declaring an icon without shipping it refuses" 1 "bundle-app-icon: Contents/Applications/FutureTool.app"
+
+cp "$SRC_DIR/../../tools/richdesktop/RichDesktop.icns" "$TOOL/Contents/Resources/Tool.icns"
+LOGIN="$TOOL/Contents/Library/LoginItems/FutureLogin.app"
+make_tool_bundle "$LOGIN" app.richos.fixture.login
+sign_tool_bundle "$LOGIN"; sign_tool_bundle "$TOOL"; resign
+run bash "$SBS" --verify-only "$BUNDLE" --release
+expect "I12 a newly bundled login item with no icon refuses" 1 "bundle-app-icon: Contents/Applications/FutureTool.app/Contents/Library/LoginItems/FutureLogin.app"
+
+plutil -replace CFBundleIdentifier -string app.richos.richfiles.window-gestures "$LOGIN/Contents/Info.plist"
+sign_tool_bundle "$LOGIN"; sign_tool_bundle "$TOOL"; resign
+run bash "$SBS" --verify-only "$BUNDLE" --release
+expect "I13 an extensionless icon reference and the known iconless background helper pass" 0 "OK: RichOS.app verifies"
 
 # ---- D13-D17: THE BUNDLE HOLDS NO STATE (spec point 17) -------------------------------
 #
