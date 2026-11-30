@@ -9,6 +9,8 @@
 //   CaptureProbe press TITLE            press a control of the frontmost app by its accessible name
 //   CaptureProbe selection              RichGlance's region selection value ("Crop 576 × 362 px")
 //   CaptureProbe glance-has|glance-press|glance-center TITLE    find | press | locate a RichGlance control
+//   CaptureProbe glance-value TITLE     a control's accessibility value in RichGlance's focused window
+//   CaptureProbe glance-frame TITLE     that control's frame on screen: x y width height in points
 //   CaptureProbe clipboard-size | clipboard-write PATH    the PNG on the pasteboard
 import AppKit
 import ApplicationServices
@@ -152,6 +154,22 @@ case "glance-press", "glance-has", "glance-center":
         print("\(Int(point.x + size.width / 2)),\(Int(point.y + size.height / 2))")
     }
     else { require(element.map { AXUIElementPerformAction($0, kAXPressAction as CFString) } == .success, "control unavailable: \(args[1])") }
+case "glance-value":
+    // Inside the focused window (the overlay), so the menu bar's Window menu is not read for Window.
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "app.richos.richglance").first,
+          let window = cast(attr(AXUIElementCreateApplication(app.processIdentifier), "AXFocusedWindow")),
+          let element = find(window, args[1]) else { exit(2) }
+    let value = attr(element, "AXValue")
+    print((value as? NSNumber)?.stringValue ?? (value as? String) ?? "")
+case "glance-frame":
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "app.richos.richglance").first,
+          let window = cast(attr(AXUIElementCreateApplication(app.processIdentifier), "AXFocusedWindow")),
+          let element = find(window, args[1]),
+          let position = attr(element, "AXPosition"), let size = attr(element, "AXSize") else { exit(2) }
+    var origin = CGPoint.zero, extent = CGSize.zero
+    AXValueGetValue(position as! AXValue, .cgPoint, &origin)
+    AXValueGetValue(size as! AXValue, .cgSize, &extent)
+    print("\(Int(origin.x)) \(Int(origin.y)) \(Int(extent.width.rounded(.up))) \(Int(extent.height.rounded(.up)))")
 case "clipboard-size":
     guard let data = NSPasteboard.general.data(forType: .png),
           let source = CGImageSourceCreateWithData(data as CFData, nil),

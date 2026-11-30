@@ -1,0 +1,203 @@
+[
+  {
+    "i": 0,
+    "step": {
+      "op": "guest",
+      "command": "mkdir -p /Users/admin/n /Users/admin/qa && echo made",
+      "allow_fail": true
+    },
+    "at": "16:40:49Z",
+    "exit": 0,
+    "output": "made"
+  },
+  {
+    "i": 1,
+    "step": {
+      "op": "push",
+      "src": "<scratch>/RichOS-branch.zip",
+      "dest": "/Users/admin/n/RichOS.zip"
+    },
+    "at": "16:40:49Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 2,
+    "step": {
+      "op": "push",
+      "src": "<scratch>/walk/hid-move.py",
+      "dest": "/Users/admin/qa/hid-move.py"
+    },
+    "at": "16:40:50Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 3,
+    "step": {
+      "op": "guest",
+      "command": "cd /Users/admin/n && ditto -x -k RichOS.zip . && xattr -dr com.apple.quarantine RichOS.app; /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' -c 'Print CFBundleVersion' RichOS.app/Contents/Info.plist",
+      "allow_fail": true
+    },
+    "at": "16:40:50Z",
+    "exit": 0,
+    "output": "1.3.11\n1.3.11"
+  },
+  {
+    "i": 4,
+    "step": {
+      "op": "guest",
+      "command": "mkdir -p /Users/admin/k2 && open -n -a /Users/admin/n/RichOS.app --env HOME=/Users/admin/k2 --env RICHOS_ACTIVATION=regular; sleep 2; pgrep -fl 'MacOS/richos-tauri' | cut -c1-140",
+      "allow_fail": true
+    },
+    "at": "16:40:51Z",
+    "exit": 0,
+    "output": "1042 /Users/admin/n/RichOS.app/Contents/MacOS/richos-tauri"
+  },
+  {
+    "i": 5,
+    "step": {
+      "op": "until",
+      "args": [
+        "find",
+        "--app",
+        "richos-tauri",
+        "--id",
+        "setup-go",
+        "--first"
+      ],
+      "contains": "matches=1",
+      "seconds": 120,
+      "allow_fail": true
+    },
+    "at": "16:40:53Z",
+    "exit": 0,
+    "output": "# app=richos-tauri pid=1042 windows=1 nodes=33 mode=find matches=1\n            AXButton title='Set it up' desc='' value='' enabled=yes pos=555 860 size=88 34\n{\"ax_phase\": \"guest\"}\n{\"ax_guest_seconds\": 0.4478}\n{\"ax_timing\": true, \"total_seconds\": 1.7215, \"preflight_seconds\": 0.8358, \"transport_seconds\": 0.8136, \"render_seconds\": 0.0763, \"guest_seconds\": 0.4478, \"transport_overhead_seconds\": 0.3658}"
+  },
+  {
+    "i": 6,
+    "step": {
+      "op": "wait",
+      "seconds": 6
+    },
+    "at": "16:40:59Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 7,
+    "step": {
+      "op": "shot",
+      "name": "k2-on-richbrief"
+    },
+    "at": "16:41:05Z",
+    "exit": 0,
+    "output": "[testvm] 16:41:07Z captured 1680x1050, 91.7% non-black -> <scratch>/walk/out-cutoff/k2-on-richbrief.png"
+  },
+  {
+    "i": 8,
+    "step": {
+      "op": "guest",
+      "command": "python3 /Users/admin/qa/hid-move.py 100,500 130,500 130,700 100,700 --hz 125; sleep 0.5; echo \"tour lines after moves outside the window: $(python3 -c 'import sys; print(sum(\"setup tour\" in l for l in open(sys.argv[1])))' /Users/admin/k2/Library/Logs/RichOS/launch.log 2>/dev/null || echo 0)\"; python3 /Users/admin/qa/hid-move.py 400,520 418,520 --hz 125; sleep 0.5; echo \"tour lines after 18 px over the window: $(python3 -c 'import sys; print(sum(\"setup tour\" in l for l in open(sys.argv[1])))' /Users/admin/k2/Library/Logs/RichOS/launch.log 2>/dev/null || echo 0)\"; python3 /Users/admin/qa/hid-move.py 418,520 460,520 --hz 125; sleep 1; grep 'setup tour' /Users/admin/k2/Library/Logs/RichOS/launch.log | tail -1 | cut -c1-320",
+      "allow_fail": true
+    },
+    "at": "16:41:07Z",
+    "exit": 0,
+    "output": "{\"posted\": true, \"tap\": \"hid\", \"reports\": 83, \"hz\": 125, \"speed\": 400.0, \"sum_dx\": 0, \"sum_dy\": 200, \"from\": [100.0, 500.0], \"to\": [100.0, 700.0], \"start\": 1796056867.814, \"end\": 1796056868.48, \"measured_hz\": 124.7}\ntour lines after moves outside the window: 0\n{\"posted\": true, \"tap\": \"hid\", \"reports\": 6, \"hz\": 125, \"speed\": 400.0, \"sum_dx\": 18, \"sum_dy\": 0, \"from\": [400.0, 520.0], \"to\": [418.0, 520.0], \"start\": 1796056869.41, \"end\": 1796056869.46, \"measured_hz\": 120.2}\ntour lines after 18 px over the window: 0\n{\"posted\": true, \"tap\": \"hid\", \"reports\": 14, \"hz\": 125, \"speed\": 400.0, \"sum_dx\": 42, \"sum_dy\": 0, \"from\": [418.0, 520.0], \"to\": [460.0, 520.0], \"start\": 1796056870.331, \"end\": 1796056870.444, \"measured_hz\": 124.4}\n2026-11-30T16:41:10Z RichOS 1.3.11 pid 1042 [richos] setup tour: MouseMoved, pointer shown at 1329 ms, 6 visits, reduced motion false, ended at 13433 ms after sheet opened, mouse 36 px from its first move"
+  },
+  {
+    "i": 9,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell process \"richos-tauri\" to set frontmost to true' -e 'delay 0.7' -e 'tell application \"System Events\" to tell process \"richos-tauri\" to click menu item \"Quit RichOS\" of menu \"RichOS\" of menu bar item \"RichOS\" of menu bar 1'; for i in $(seq 1 20); do pgrep -f 'MacOS/richos-tauri' >/dev/null || break; sleep 1; done; pgrep -fl 'MacOS/richos-tauri' || echo 'RichOS: not running'",
+      "allow_fail": true
+    },
+    "at": "16:41:11Z",
+    "exit": 0,
+    "output": "menu item Quit RichOS of menu RichOS of menu bar item RichOS of menu bar 1 of application process richos-tauri\nRichOS: not running"
+  },
+  {
+    "i": 10,
+    "step": {
+      "op": "guest",
+      "command": "mkdir -p /Users/admin/k3 && open -n -a /Users/admin/n/RichOS.app --env HOME=/Users/admin/k3 --env RICHOS_ACTIVATION=regular; sleep 2; pgrep -fl 'MacOS/richos-tauri' | cut -c1-140",
+      "allow_fail": true
+    },
+    "at": "16:41:14Z",
+    "exit": 0,
+    "output": "1262 /Users/admin/n/RichOS.app/Contents/MacOS/richos-tauri"
+  },
+  {
+    "i": 11,
+    "step": {
+      "op": "until",
+      "args": [
+        "find",
+        "--app",
+        "richos-tauri",
+        "--id",
+        "setup-go",
+        "--first"
+      ],
+      "contains": "matches=1",
+      "seconds": 120,
+      "allow_fail": true
+    },
+    "at": "16:41:16Z",
+    "exit": 0,
+    "output": "# app=richos-tauri pid=1262 windows=1 nodes=32 mode=find matches=1\n            AXButton title='Set it up' desc='' value='' enabled=yes pos=555 860 size=88 34\n{\"ax_phase\": \"guest\"}\n{\"ax_guest_seconds\": 0.5229}\n{\"ax_timing\": true, \"total_seconds\": 1.5116, \"preflight_seconds\": 0.6485, \"transport_seconds\": 0.8215, \"render_seconds\": 0.0419, \"guest_seconds\": 0.5229, \"transport_overhead_seconds\": 0.2986}"
+  },
+  {
+    "i": 12,
+    "step": {
+      "op": "wait",
+      "seconds": 6
+    },
+    "at": "16:41:17Z",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "i": 13,
+    "step": {
+      "op": "shot",
+      "name": "k3-on-richbrief"
+    },
+    "at": "16:41:23Z",
+    "exit": 0,
+    "output": "[testvm] 16:41:24Z captured 1680x1050, 91.7% non-black -> <scratch>/walk/out-cutoff/k3-on-richbrief.png"
+  },
+  {
+    "i": 14,
+    "step": {
+      "op": "guest",
+      "command": "python3 /Users/admin/qa/hid-move.py 100,500 130,500 130,700 100,700 --hz 1000; sleep 0.5; echo \"tour lines after moves outside the window: $(python3 -c 'import sys; print(sum(\"setup tour\" in l for l in open(sys.argv[1])))' /Users/admin/k3/Library/Logs/RichOS/launch.log 2>/dev/null || echo 0)\"; python3 /Users/admin/qa/hid-move.py 400,520 418,520 --hz 1000; sleep 0.5; echo \"tour lines after 18 px over the window: $(python3 -c 'import sys; print(sum(\"setup tour\" in l for l in open(sys.argv[1])))' /Users/admin/k3/Library/Logs/RichOS/launch.log 2>/dev/null || echo 0)\"; python3 /Users/admin/qa/hid-move.py 418,520 460,520 --hz 1000; sleep 1; grep 'setup tour' /Users/admin/k3/Library/Logs/RichOS/launch.log | tail -1 | cut -c1-320",
+      "allow_fail": true
+    },
+    "at": "16:41:24Z",
+    "exit": 0,
+    "output": "{\"posted\": true, \"tap\": \"hid\", \"reports\": 650, \"hz\": 1000, \"speed\": 400.0, \"sum_dx\": 0, \"sum_dy\": 200, \"from\": [100.0, 500.0], \"to\": [100.0, 700.0], \"start\": 1796056885.437, \"end\": 1796056886.088, \"measured_hz\": 999.7}\ntour lines after moves outside the window: 0\n{\"posted\": true, \"tap\": \"hid\", \"reports\": 45, \"hz\": 1000, \"speed\": 400.0, \"sum_dx\": 18, \"sum_dy\": 0, \"from\": [400.0, 520.0], \"to\": [418.0, 520.0], \"start\": 1796056886.974, \"end\": 1796056887.019, \"measured_hz\": 991.4}\ntour lines after 18 px over the window: 0\n{\"posted\": true, \"tap\": \"hid\", \"reports\": 105, \"hz\": 1000, \"speed\": 400.0, \"sum_dx\": 42, \"sum_dy\": 0, \"from\": [418.0, 520.0], \"to\": [460.0, 520.0], \"start\": 1796056887.874, \"end\": 1796056887.98, \"measured_hz\": 997.7}\n2026-11-30T16:41:27Z RichOS 1.3.11 pid 1262 [richos] setup tour: MouseMoved, pointer shown at 802 ms, 6 visits, reduced motion false, ended at 11741 ms after sheet opened, mouse 34 px from its first move"
+  },
+  {
+    "i": 15,
+    "step": {
+      "op": "guest",
+      "command": "osascript -e 'tell application \"System Events\" to tell process \"richos-tauri\" to set frontmost to true' -e 'delay 0.7' -e 'tell application \"System Events\" to tell process \"richos-tauri\" to click menu item \"Quit RichOS\" of menu \"RichOS\" of menu bar item \"RichOS\" of menu bar 1'; for i in $(seq 1 20); do pgrep -f 'MacOS/richos-tauri' >/dev/null || break; sleep 1; done; pgrep -fl 'MacOS/richos-tauri' || echo 'RichOS: not running'",
+      "allow_fail": true
+    },
+    "at": "16:41:28Z",
+    "exit": 0,
+    "output": "menu item Quit RichOS of menu RichOS of menu bar item RichOS of menu bar 1 of application process richos-tauri\nRichOS: not running"
+  },
+  {
+    "i": 16,
+    "step": {
+      "op": "guest",
+      "command": "pgrep -fl 'MacOS/richos-tauri' || echo 'RichOS: not running'",
+      "allow_fail": true
+    },
+    "at": "16:41:30Z",
+    "exit": 0,
+    "output": "RichOS: not running"
+  }
+]
