@@ -90,7 +90,13 @@ probe() {
     esac
 }
 theme=light
-shot() { "$T/shot.sh" "$vm" "$evidence/$theme-$1.png" >/dev/null; printf 'shot %s-%s.png\n' "$theme" "$1"; }
+# Each screenshot also records where the bar on screen is (for the side-by-side crops).
+shot() {
+    "$T/shot.sh" "$vm" "$evidence/$theme-$1.png" >/dev/null
+    local bar
+    bar=$(probe glance-frame 'Capture actions' 2>/dev/null || probe glance-frame Capture 2>/dev/null || true)
+    printf 'shot %s-%s.png bar %s\n' "$theme" "$1" "${bar:-none}"
+}
 # One key at the HID tap, with the character the keyboard gives it.
 key() { guest "/usr/bin/python3 -B \"\$HOME/hid-key.py\" $*" >/dev/null; sleep 0.6; }
 fails=0
