@@ -22,7 +22,8 @@
 #              up: by hand the page is scrolled up instead of down (with middle: from the middle to its
 #                top), so the picture must hold the page's first entry; with limit=N and
 #                continue=manual the picture fills on the way up, part 2 goes on upward, and the two
-#                are read back with part 2 above part 1
+#                are read back with part 2 above part 1; the picture must also reach down to what was
+#                on screen before the capture
 #              toofast: by hand, after a few steps the page jumps 3000 points at once: the bar must say
 #                "Too fast. Scroll back up a little.", and Stop then gives the picture up to there
 #              switch: while it scrolls by itself another app (Finder) is brought to the front: the
@@ -347,7 +348,7 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         sleep 1 ;;
     esac
     shot page
-    case "$options" in *,up,*) ;; *,middle,*) page_shot="$evidence/$(printf %02d "$step")-$name-page.png" ;; esac
+    case "$options" in *,middle,*) page_shot="$evidence/$(printf %02d "$step")-$name-page.png" ;; esac
     local origin id
     origin=$(probe app-pid "$bundle")
     id=$(uuidgen | tr '[:upper:]' '[:lower:]')
@@ -511,6 +512,10 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     # scrolls by itself a stretch of it, every line once and in order.
     case "$options" in *,up,*) how='head' ;; *,middle,*) how='tail' ;; *) how='whole' ;; esac
     if [ "$ending" = stop ] && [ "$mode" != manual ]; then how=partial; fi
+    # Only a jump the walk made on purpose may end in "too fast".
+    case "$options" in *,toofast,*) ;; *)
+        case "$message" in *'got too fast to follow'*) fail 'the result says the scrolling got too fast' ;; esac ;;
+    esac
     case "$options" in
         *,toofast,*) how=partial
             case "$message" in *'got too fast to follow'*) ;; *) fail 'the result does not say the scrolling got too fast' ;; esac ;;

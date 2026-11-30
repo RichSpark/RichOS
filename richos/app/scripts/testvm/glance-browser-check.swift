@@ -10,7 +10,8 @@
 // start=<screenshot.png>, a screenshot of the page taken right before the capture, it must also begin
 // where the page was: its first entry is the first one read from the screenshot, or the one before it
 // (cut by the selection's edge on screen, so not read there). A capture that begins further down the
-// page has lost what was on screen when it started.
+// page has lost what was on screen when it started. With `head` and start=, the picture must reach
+// down to the last entry read from the screenshot (or the one before it).
 //
 // expected.txt lists, in page order, the start of lines that appear exactly once on the page (for
 // glance-browser-article.html: its title, "Paragraph 1." to "Paragraph 60." and the footer's first
@@ -126,7 +127,11 @@ if let first = indices.first, let last = indices.last {
         // The page's heading can also be the window's title: it counts only with the entry after it.
         let shown = load(start.dropFirst(6)).map(read) ?? [:]
         let onScreen = shown.keys.filter { $0 != 0 || shown[1] != nil }.min()
-        if let onScreen {
+        if head, let lowest = shown.keys.max() {
+            // Scrolled up from the middle: the picture reaches down to what was on screen then.
+            print("the page before the capture ended with \"\(expected[lowest])\"")
+            if last < lowest - 1 { failures.append("ends at \"\(expected[last])\", but \"\(expected[lowest])\" was on screen when the capture began") }
+        } else if let onScreen {
             print("the page before the capture began with \"\(expected[onScreen])\"")
             if first > onScreen { failures.append("starts at \"\(expected[first])\", but \"\(expected[onScreen])\" was on screen when the capture began") }
             if first < onScreen - 1 { failures.append("starts at \"\(expected[first])\", above \"\(expected[onScreen])\", where the page was when the capture began") }
