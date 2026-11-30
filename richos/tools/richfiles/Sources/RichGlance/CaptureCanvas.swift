@@ -116,7 +116,7 @@ final class CaptureCanvas: NSView {
         actionMenu.action = #selector(pickAction)
         // Round 120's four ways, each with what it does: Auto Scroll Down first, Return starts it.
         scrollMenu.addItem(withTitle: "Scrolling Capture…")
-        for mode in ScrollingCapture.Mode.allCases {
+        for (index, mode) in ScrollingCapture.Mode.allCases.enumerated() {
             let item = NSMenuItem(title: mode.title, action: nil, keyEquivalent: "")
             let words = NSMutableAttributedString(string: mode.title, attributes: [.font: NSFont.systemFont(ofSize: 16, weight: .semibold)])
             words.append(NSAttributedString(string: "\n" + mode.detail, attributes: [.font: NSFont.systemFont(ofSize: 15),
@@ -126,6 +126,9 @@ final class CaptureCanvas: NSView {
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 18, weight: .semibold))
             item.setAccessibilityLabel(mode.title)
+            // The attributed title replaces the item's title with both lines, so a way is known by its
+            // tag, never by its words.
+            item.tag = index
             item.target = self
             item.action = #selector(pickWay(_:))
             if mode == .manual { scrollMenu.menu?.addItem(.separator()) }
@@ -406,16 +409,14 @@ final class CaptureCanvas: NSView {
     @objc private func pickAction() {
         if actionMenu.indexOfSelectedItem > 0 { changeAction?(actionMenu.indexOfSelectedItem == 1 ? .copy : .editor) }
     }
-    @objc private func pickScroll() {
-        guard let item = scrollMenu.selectedItem,
-              let index = ScrollingCapture.Mode.allCases.firstIndex(where: { $0.title == item.title }) else { return }
-        scroll?(index)
-    }
+    /// Each way's item sends its own action; the button's action never starts a second capture.
+    @objc private func pickScroll() {}
 
     /// The four ways open under the button with Auto Scroll Down highlighted, so S, Return captures a
     /// whole page.
     private func showScrollWays() {
-        guard let menu = scrollMenu.menu, let first = menu.items.first(where: { $0.title == ScrollingCapture.Mode.down.title }) else {
+        guard let menu = scrollMenu.menu,
+              let first = menu.items.first(where: { $0.action == #selector(pickWay(_:)) && $0.tag == 0 }) else {
             scrollMenu.performClick(nil)
             return
         }
@@ -424,10 +425,7 @@ final class CaptureCanvas: NSView {
         menu.items.first?.isHidden = false
     }
 
-    @objc private func pickWay(_ item: NSMenuItem) {
-        guard let index = ScrollingCapture.Mode.allCases.firstIndex(where: { $0.title == item.title }) else { return }
-        scroll?(index)
-    }
+    @objc private func pickWay(_ item: NSMenuItem) { scroll?(item.tag) }
 
     func resetSelection() -> Bool {
         fixedRepeat = false
