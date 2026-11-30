@@ -229,6 +229,12 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 // The menu and capture overlay have just closed. Let the source finish repainting
                 // before locking the baseline. The stream buffers the latest complete frame.
                 try await Task.sleep(for: .milliseconds(180))
+                // The bar has been on screen for a moment now: left out once more, by the app, so the first
+                // view cannot hold it; the views composed until then are not used.
+                excluding += 1
+                try? await opened.exclude(excludedWindows)
+                try? await Task.sleep(for: .milliseconds(150))
+                excluding -= 1
                 for try await frame in opened.images {
                     guard recording, !Task.isCancelled else { break }
                     // System Settings is in front while RichGlance waits for the switch: no switch.

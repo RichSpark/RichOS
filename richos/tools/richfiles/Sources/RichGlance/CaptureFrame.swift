@@ -51,9 +51,19 @@ enum CaptureFrame {
         // Every window of RichGlance, one opened later included, left out by the app rather than by a
         // list of windows read at one moment: a scrolling capture's own bar once came into the views
         // (Chrome in the test VM) after a list read while a mark appeared did not name it.
-        if excludingThisApp, let app = content.applications.first(where: { $0.processID == getpid() }) {
-            return (SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: []),
-                    configuration(size: size, pointer: pointer))
+        if excludingThisApp {
+            // RichGlance is not among the apps with windows on screen in the moment its bar is first
+            // shown, and the bar was then in the first view of every scrolling capture whose bar sits on
+            // the area (seen in the kept views of the test VM walks). It is looked up among all apps then.
+            var app = content.applications.first(where: { $0.processID == getpid() })
+            if app == nil {
+                app = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                    .applications.first(where: { $0.processID == getpid() })
+            }
+            if let app {
+                return (SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: []),
+                        configuration(size: size, pointer: pointer))
+            }
         }
         let excluded = content.windows.filter {
             if windows.contains($0.windowID) { return true }

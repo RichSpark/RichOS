@@ -485,6 +485,43 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(wrong, 0, "pixels of the lit row in the picture below the lit row of the first view")
     }
 
+    func testALastStepTheBrowserCutShortIsPlacedWhereThePageReallyWent() throws {
+        // Review rv-20261130T232529Z-7e4eaf21-d4ef #1: a selection a few rows tall over rows that repeat,
+        // 45 px sent and 10 px moved (the end of the page). One thing in the overlap tells the two apart.
+        let (width, height, actual, sent) = (170, 130, 10, 45)
+        let tile = pixels(fixture(width: width, height: sent - actual))
+        var page = (0..<((height + actual) * width)).map { tile[$0 % tile.count] }
+        for y in 80..<84 {
+            for x in 20..<32 { page[y * width + x] = 0xffe3_921b }
+        }
+        func view(_ y: Int) -> CGImage { image(width: width, height: height, pixels: Array(page[(y * width)..<((y + height) * width)])) }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0), pointer: -65..<195, placing: false), .initial)
+        XCTAssertEqual(sut.append(view(actual), expected: (dx: 0, dy: sent), pointer: -65..<195, placing: false), .moved(dx: 0, dy: actual))
+        XCTAssertEqual(try XCTUnwrap(sut.image()).height, height + actual)
+    }
+
+    func testSomethingRepaintingAtTheEndOfThePageIsNotCountedAsSteps() throws {
+        // Review rv-20261130T232529Z-7e4eaf21-d4ef #2: the page is at its end and a video in it goes on
+        // playing; the sent steps did not happen and the picture stays as tall as the view.
+        let (width, height) = (170, 130)
+        let base = pixels(fixture(width: width, height: height))
+        func frame(_ n: Int) -> CGImage {
+            let values = base.enumerated().map { index, value -> UInt32 in
+                let (x, y) = (index % width, index / width)
+                return x < 12 || x >= 158 || y < 8 || y >= 122
+                    ? 0xfff0_f0f0 : 0xff00_0000 | ((value &* UInt32(n * 2 + 1) &+ UInt32(n * 0x81e35)) & 0x00ff_ffff)
+            }
+            return image(width: width, height: height, pixels: values)
+        }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(frame(0), pointer: -65..<195, placing: false), .initial)
+        for n in 1...5 {
+            XCTAssertFalse(sut.append(frame(n), expected: (dx: 0, dy: 13), pointer: -65..<195, placing: false).isMove, "repaint \(n)")
+        }
+        XCTAssertEqual(try XCTUnwrap(sut.image()).height, height)
+    }
+
     func testARowLitAtTheEdgeOfAShortSelectionLeavesNoHolesInThePicture() throws {
         // A row lit under the pointer near the top of a short selection, then near its bottom (review
         // rv-20261130T174227Z-948176a6-be93 #1): it stays put for a few views and looks like a bar, but

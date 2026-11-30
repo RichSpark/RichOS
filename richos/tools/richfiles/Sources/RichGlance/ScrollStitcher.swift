@@ -130,9 +130,12 @@ struct ScrollStitcher {
     /// The last view that could not be placed, until a later view is placed again.
     private(set) var issue: Update?
     private(set) var bounds = CGRect.null
+    /// The last view was placed at the step automatic scrolling sent, on what the views showed.
+    private var madeSentStep = false
     /// How far in from the left the last view began to differ from the one before it (0 to 1): close
     /// to 1 when only a strip along the right changed, as when a side bar scrolls and the page does not.
     private(set) var changedFrom: Double?
+    private var seen: [UInt32]?
 
     init(dimensionLimit: Int = ScrollStitcher.dimensionLimit) {
         limit = dimensionLimit
@@ -186,7 +189,9 @@ struct ScrollStitcher {
         // A capture that went both ways goes on along the way it was going when the picture filled.
         if let beyond {
             let grown = bounds.union(CGRect(x: beyond.origin.x, y: beyond.origin.y, width: last.raster.width, height: last.raster.height))
-            if grown.height > bounds.height { vertical = true } else if grown.width > bounds.width { vertical = false }
+            // The side that grew past the longest picture; a move both ways fills one of them first.
+            if grown.width > CGFloat(limit), grown.height <= CGFloat(limit) { vertical = false }
+            else if grown.height > bounds.height { vertical = true } else if grown.width > bounds.width { vertical = false }
         }
         // The way the capture was going when the picture filled: the view that did not fit lies before
         // the picture when the page was being scrolled up (or to the left) by hand.
@@ -294,22 +299,35 @@ struct ScrollStitcher {
         guard next.width == last.raster.width, next.height == last.raster.height else { return refuse(.conflict) }
         if next.pixels == last.raster.pixels { return .unchanged }
         // The first column where this view differs from the one before it, as a share of the width.
+        // Against the view before it, placed or not.
+        let earlier = seen ?? last.raster.pixels
         var firstChanged = next.width
-        for y in 0..<next.height {
-            let row = y * next.width
-            for x in 0..<firstChanged where next.pixels[row + x] != last.raster.pixels[row + x] { firstChanged = x; break }
+        if earlier.count == next.pixels.count {
+            for y in 0..<next.height {
+                let row = y * next.width
+                for x in 0..<firstChanged where next.pixels[row + x] != earlier[row + x] { firstChanged = x; break }
+            }
+            if firstChanged < next.width { changedFrom = Double(firstChanged) / Double(next.width) }
         }
-        changedFrom = Double(firstChanged) / Double(next.width)
+        seen = next.pixels
         // Most rows with detail exactly as they were: the page likely stood still while something
         // changed in place (a row lit under the user's pointer, which can lag a scroll behind it, a caret,
         // a badge). Registration then takes a move only when every pixel says so: a list whose rows repeat
         // can keep its rows' words in place when it moves by exactly one row.
         let stood = Self.stoodStill(last.raster, next)        // A view that cannot be placed adds nothing. A later view rejoins the page through overlap
         // with the last placed view.
-        guard let match = Self.registration(from: last.raster, to: next, expected: expected.map { Offset(x: $0.dx, y: $0.dy) },
-                                            stood: stood, known: fixed) else {
+        let sent = expected.map { Offset(x: $0.dx, y: $0.dy) }
+        let before = madeSentStep
+        madeSentStep = false
+        guard let match = Self.registration(from: last.raster, to: next, expected: sent, stood: stood, known: fixed,
+                                            madeSentStep: before) else {
+            // The same view is asked about once more (resampling): the step before it still counts.
+            madeSentStep = before && resampling
             return resampling ? .unmatched : refuse(.unmatched)
         }
+        // A step the views themselves showed (some of their sampled places match at it): the next view may
+        // lean on the sent step once when it shows next to nothing.
+        madeSentStep = sent != nil && match.offset == sent && match.matches >= 9
         let offset = match.offset
         guard offset != .zero else {
             // Something changed in place (a highlight under the pointer, a caret, a scroll bar fading).
@@ -923,7 +941,7 @@ struct ScrollStitcher {
 
 
     private static func registration(from old: Raster, to new: Raster, expected: Offset? = nil, stood: Bool = false,
-                                     known: Fixed? = nil) -> Match? {
+                                     known: Fixed? = nil, madeSentStep: Bool = false) -> Match? {
         let stationary = score(.zero, from: old, to: new)
         let still = stood || (stationary.samples >= 6 && stationary.quality >= 0.985)
         // Each proposed move is judged without the bands that stay put while the content moves that way.
@@ -962,7 +980,7 @@ struct ScrollStitcher {
             }
             let inPlace = mismatches(old, new, .zero, bands: .none)
             let counted = moves.map { ($0, mismatches(old, new, $0.offset, bands: .none)) }.sorted { $0.1 < $1.1 }
-            if let expected, let sent = counted.first(where: { $0.0.offset == expected }), sent.1 <= counted[0].1 * 1.15 + Self.sentSlack, sent.1 * 1.25 + 0.05 < inPlace {
+            if let expected, let sent = counted.first(where: { $0.0.offset == expected }), sent.1 <= counted[0].1 * 1.15 + 0.05, sent.1 * 1.25 + 0.05 < inPlace {
                 return sent.0
             }
             // Only a move that explains nearly every difference: a highlight or a caret changing in place
@@ -999,7 +1017,10 @@ struct ScrollStitcher {
             // A view a few rows tall can hold one line of words and the edge of the row lit under the
             // pointer, and nothing of either after a step. When the view clearly changed and the sent
             // step explains it about as well as standing still, the page made the step.
-            return stationary.samples >= 9 && stationary.quality < 0.5 && moved <= inPlace * 1.25 ? sent : nil
+            // Only right after a step the page made in full, and not twice in a row: at the end of a page
+            // the step before was cut short, and something repainting there (a video) must not go on
+            // counting as steps.
+            return madeSentStep && stationary.samples >= 9 && stationary.quality < 0.5 && moved <= inPlace * 1.25 ? sent : nil
         }
         // Moves whose scan lines line up, however their sampled pixels judged them: a highlight that
         // followed the user's pointer, or a link's address shown over the page, can spoil the sample of
@@ -1044,7 +1065,7 @@ struct ScrollStitcher {
             .sorted { $0.1 < $1.1 }
         let fewest = counted[0].1
         if let expected, let sent = counted.first(where: { $0.0.offset == expected }) {
-            if sent.1 <= fewest * 1.15 + Self.sentSlack { return sent.0 }
+            if sent.1 <= fewest * 1.15 + 0.05 { return sent.0 }
             // A move that leaves less than half as much of the two views to compare as the sent step is
             // not taken over it while the sent step fits half its strips: on a selection a few rows tall,
             // an entry further on can show the same words in the little that overlaps.
@@ -1054,13 +1075,6 @@ struct ScrollStitcher {
         return counted[1].1 > fewest * 1.25 + 0.05 ? counted[0].0 : nil
     }
 
-    /// The step automatic scrolling sent is taken unless another move has this many strips in a thousand
-    /// fewer wrong. On a selection a few rows tall over a list, a move one entry off overlaps in a few
-    /// strips that can all agree, while the sent step has the row lit under the pointer against it (the
-    /// CEO's page, 170 x 130 pt: 23 px were sent and -93 px taken, an entry less). A step the page did
-    /// not make has most of its strips wrong, far beyond this.
-    private static let sentSlack = 150.0
-
     /// The pixels with detail that do not match when `new` is placed at `offset` from `old`, leaving
     /// out the bands that stay put, per thousand pixels of the overlap: every pixel is compared, for a
     /// close call. A share, so a long move with less overlap is not favored for having fewer to compare.
@@ -1068,9 +1082,27 @@ struct ScrollStitcher {
     /// it, and the lower one counts: the real move is clean on one of them, whether the row lit under
     /// the pointer stayed with it or lagged behind, while a move a few rows off is clean on neither.
     private static func mismatches(_ old: Raster, _ new: Raster, _ offset: Offset, bands: Fixed) -> Double {
-        let around = share(old, new, offset, bands: bands, leavingOutPointer: true)
+        // A move down or up is judged on the columns where something changed between the two views: a pane
+        // beside the page that stands still (a side bar full of words) is the same in both where it is,
+        // differs at every move, and counted against the real one in every strip (a page beside a side
+        // bar, scrolled by itself: the real 86 px was not taken, and the steps halved to 11 px).
+        var columns: [Bool]?
+        if offset.x == 0, offset.y != 0 {
+            var changed = [Bool](repeating: false, count: old.width)
+            var count = 0
+            for y in 0..<old.height {
+                let row = y * old.width
+                for x in 0..<old.width where !changed[x] && old.pixels[row + x] != new.pixels[row + x] {
+                    changed[x] = true
+                    count += 1
+                }
+                if count == old.width { break }
+            }
+            if count < old.width, count * 8 >= old.width { columns = changed }
+        }
+        let around = share(old, new, offset, bands: bands, leavingOutPointer: true, changed: columns)
         guard old.pointer != nil || new.pointer != nil else { return around }
-        return min(around, share(old, new, offset, bands: bands, leavingOutPointer: false))
+        return min(around, share(old, new, offset, bands: bands, leavingOutPointer: false, changed: columns))
     }
 
     /// Counted in strips of a few rows, each of which either agrees or does not: the share is of the
@@ -1082,7 +1114,8 @@ struct ScrollStitcher {
     /// (of each, at most two fifths of all the strips) hardly count: a fifth of what the others do. Counted by pixels, the lit rows outweighed the digits (the CEO's page in Chrome,
     /// scrolled by hand: the real 120 px had 21 pixels in a thousand wrong, a move four entries too far
     /// 13; counted this way the real move has 100 in a thousand and every other move over 700).
-    private static func share(_ old: Raster, _ new: Raster, _ offset: Offset, bands: Fixed, leavingOutPointer: Bool) -> Double {
+    private static func share(_ old: Raster, _ new: Raster, _ offset: Offset, bands: Fixed, leavingOutPointer: Bool,
+                              changed: [Bool]? = nil) -> Double {
         let rows = max(0, offset.y)..<min(old.height, old.height + offset.y)
         var columns = max(0, offset.x)..<min(old.width, old.width + offset.x)
         // A scroll bar's thumb along the right edge moves less than the page: not compared.
@@ -1123,6 +1156,7 @@ struct ScrollStitcher {
             before = y
             // Every other column: a letter's stroke is wider than one pixel.
             for x in stride(from: columns.lowerBound, to: columns.upperBound, by: 2) {
+                if let changed, !changed[x] { continue }
                 guard clear(old, x, y) || clear(new, x - offset.x, y - offset.y) else { continue }
                 detailed += 1
                 // The same detail on another ground agrees: a row lit under the pointer keeps its words
