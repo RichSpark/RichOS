@@ -160,7 +160,20 @@ final class ScrollFrameStream {
         let stream = SCStream(filter: filter, configuration: config, delegate: output)
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
         try await stream.startCapture()
-        return ScrollFrameStream(stream: stream, output: output)
+        let opened = ScrollFrameStream(stream: stream, output: output)
+        opened.displayID = displayID
+        opened.size = size
+        return opened
+    }
+
+    private var displayID: CGDirectDisplayID = 0
+    private var size = CGSize.zero
+
+    /// Leaves these windows out of the frames from now on, as a mark shown on the area after the
+    /// stream opened.
+    func exclude(_ windows: Set<CGWindowID>) async throws {
+        let (filter, _) = try await CaptureFrame.configuration(displayID: displayID, size: size, excluding: windows)
+        try await stream.updateContentFilter(filter)
     }
 
     /// A fresh viewport through the same pixel pipeline as the frames used for stitching.

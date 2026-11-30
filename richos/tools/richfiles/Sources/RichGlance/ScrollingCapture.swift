@@ -71,6 +71,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private var deadline: Task<Void, Never>?
     private var completing: Task<Void, Never>?
     private var accessWatch: Task<Void, Never>?
+    private var exclusion: Task<Void, Never>?
+    private var excluding = 0
     private let started = ProcessInfo.processInfo.systemUptime
     private let id: UUID
     private var firstFrameMS: Int?
@@ -166,19 +168,27 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         installKeys()
         guide.orderFrontRegardless()
         panel.orderFrontRegardless()
-        excludedWindows = Set([guide, panel].compactMap { CGWindowID(exactly: $0.windowNumber) })
+        // The frame, the bar and any mark already on the area are never part of the picture.
+        excludedWindows.formUnion([guide, panel].compactMap { CGWindowID(exactly: $0.windowNumber) })
         frames = Task { [weak self] in
             guard let self else { return }
             do {
+                let first = excludedWindows
                 let opened = try await ScrollFrameStream.open(displayID: displayID, size: displaySize,
-                                                              crop: crop, excluding: excludedWindows)
+                                                              crop: crop, excluding: first)
                 guard recording, !Task.isCancelled else { await opened.stop(); return }
                 stream = opened
+                // A mark shown while the stream opened is left out before the first view is read.
+                if excludedWindows != first { try? await opened.exclude(excludedWindows) }
                 // The menu and capture overlay have just closed. Let the source finish repainting
                 // before locking the baseline. The stream buffers the latest complete frame.
                 try await Task.sleep(for: .milliseconds(180))
                 for try await frame in opened.images {
                     guard recording, !Task.isCancelled else { break }
+                    // System Settings is in front while RichGlance waits for the switch: no switch.
+                    if phase == .waitingForAccess { continue }
+                    // A view taken while a new mark is being left out of the stream can show it.
+                    if excluding > 0 { continue }
                     if let front = NSWorkspace.shared.frontmostApplication, front != source {
                         // Activating the source can take longer than opening the stream.
                         if front == .current, firstFrameMS == nil { continue }
@@ -287,12 +297,21 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private func startAutomatic() {
         scrollingByItself = true
         renderBar()
-        automatic = Task { [weak self] in await self?.driveScroll() }
+        automatic = Task { [weak self] in
+            // The moving arrow has just shown on the area: no step is read until it is left out.
+            await self?.marksExcluded()
+            await self?.driveScroll()
+        }
     }
 
     // MARK: - The bar
 
     private func renderBar() {
+        // The words, the picture and the buttons are kept from one state to the next: take them out
+        // of the old bar before they go into the new one.
+        for view in [head, sub, sizeLabel, thumbnail, stopButton, startOverButton, cancelButton] as [NSView] {
+            view.removeFromSuperview()
+        }
         var buttons: [NSView] = []
         switch phase {
         case .asking:
@@ -355,7 +374,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         row.alignment = .top
         row.spacing = 14
         row.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 16)
-        for view in [head, sub, sizeLabel, thumbnail, titleRow, buttonRow, text, row] as [NSView] { view.removeFromSuperview() }
         let surface = ScrollSurface()
         row.translatesAutoresizingMaskIntoConstraints = false
         surface.addSubview(row)
@@ -412,11 +430,26 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         }
     }
 
-    /// A mark shown after the stream opened is left out of the frames by the next stream (snapshots);
-    /// the live stream's frames that show it differ only in place and never stop the capture.
+    /// A mark on the area is never part of the picture: the live stream leaves it out from the moment it
+    /// shows, and the views taken until the stream has done so are not used.
     private func excludeMark(_ mark: ScrollAreaMark?) {
-        if let mark, let id = CGWindowID(exactly: mark.window.windowNumber) { excludedWindows.insert(id) }
+        guard let mark, let id = CGWindowID(exactly: mark.window.windowNumber) else { return }
+        excludedWindows.insert(id)
+        guard let stream else { return }
+        let windows = excludedWindows
+        let previous = exclusion
+        excluding += 1
+        exclusion = Task { [weak self] in
+            await previous?.value
+            try? await stream.exclude(windows)
+            // The view being composed when the filter changed can still show the mark.
+            try? await Task.sleep(for: .milliseconds(150))
+            self?.excluding -= 1
+        }
     }
+
+    /// Waits until every mark shown so far is left out of the live views.
+    private func marksExcluded() async { await exclusion?.value }
 
     private func closeMarks() {
         arrowMark?.close()
