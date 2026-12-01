@@ -928,7 +928,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
             CompanionTiming::Files => matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
                 | "suiteRestartRunning" | "richFilesSuiteRestart" | "richGlanceSuiteRestart" | "captureHelperSuiteRestart" | "gesturesSuiteRestart"
                 | "windowPlacement" | "transferStall" | "transferSelection" | "cleanupScan" | "cleanupDuplicates" | "cleanupTrash" | "cleanupDelete"
-                | "openWithDiscovery" | "toolbarTooltip"
+                | "openWithDiscovery" | "toolbarTooltip" | "selectionMarquee"
                 | "glanceDisplay" | "glanceDecode" | "glanceFolder" | "glancePreview" | "glanceDefaults" | "glanceMetadata" | "glanceViewerEdit"
                 | "glanceCaptureFrame" | "glanceCaptureOutput" | "glanceCaptureSession" | "glanceScrollCapture" | "glanceCompare" | "glanceOCR" | "glanceSearch" | "glancePin" | "glanceRedactedCopy" | "glanceShare"
                 | "glanceAnnotationDefaults"
@@ -1363,6 +1363,7 @@ mod tests {
             "transferStall",
             "transferSelection",
             "openWithDiscovery",
+            "selectionMarquee",
             "listingVisible",
         ]
         .map(|stage| {
@@ -1475,6 +1476,7 @@ mod tests {
         assert!(timing.text.contains("operation=transferSelection"));
         assert!(timing.text.contains("operation=openWithDiscovery"));
         assert!(timing.text.contains("operation=toolbarTooltip outcome=complete worker=357ms"));
+        assert!(timing.text.contains("operation=selectionMarquee outcome=canceled"));
         assert!(timing.text.contains("operation=listingVisible"));
         for stage in ["cleanupScan", "cleanupDuplicates", "cleanupTrash", "cleanupDelete"] {
             assert!(timing.text.contains(&format!("operation={stage}")));
