@@ -25,8 +25,12 @@ private enum DesktopView: Equatable {
     }
 }
 
+private final class DesktopMenuItem: NSMenuItem {
+    var command: Selector?
+}
+
 @MainActor
-final class RichDesktop: NSObject, NSApplicationDelegate {
+final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     fileprivate static let openViewNotice = Notification.Name("app.richos.richdesktop.open-saved-view")
     private let desktopTile = UUID()
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
@@ -241,7 +245,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         pendingUpdate = Task { [weak self] in
             while let self, !Task.isCancelled {
                 guard DesktopUpdate.version(in: bundle) == version else { return }
-                if self.edit == nil, NSApp.modalWindow == nil, self.reopening == nil {
+                if self.edit == nil, self.settingsWindow?.isVisible != true, NSApp.modalWindow == nil, self.reopening == nil {
                     if DesktopUpdate.launchHelper(bundle: bundle, version: version) { NSApp.terminate(nil) }
                     return
                 }
@@ -254,12 +258,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         let menu = NSMenu(title: "RichDesktop")
         add("Overview", #selector(overview), to: menu)
         add("Desktop", #selector(desktop), to: menu)
-        add("New Workspace…", #selector(newWorkspace), to: menu).isEnabled = !storageProblem
+        add("New Workspace…", #selector(newWorkspace), to: menu)
         add("Step Out", #selector(stepOut), to: menu)
         add("Step In", #selector(stepInFromPointer), to: menu)
         add("Back", #selector(back), to: menu)
         add("Forward", #selector(forward), to: menu)
-        add("Resume View", #selector(resume), to: menu).isEnabled = paused != nil
+        add("Resume View", #selector(resume), to: menu)
         if let members = focusedMembers(in: current), let workspace = currentWorkspace {
             add("In This View", nil, to: menu).submenu = membersMenu(members, in: workspace)
             if !newReferences.isEmpty {
@@ -278,16 +282,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
         menu.addItem(.separator())
         add("Saved Views", #selector(savedCatalogue), to: menu)
-        add("Save This View…", #selector(saveView), to: menu).isEnabled = !storageProblem && paused == nil
+        add("Save This View…", #selector(saveView), to: menu)
         if selectedSavedView(in: current) != nil {
-            add("Update", #selector(updateSavedView), to: menu).isEnabled = !storageProblem && paused == nil
-            add("Put Back", #selector(putBack), to: menu).isEnabled = paused == nil
+            add("Update", #selector(updateSavedView), to: menu)
+            add("Put Back", #selector(putBack), to: menu)
         }
         add("Settings…", #selector(settings), to: menu)
         if storageProblem { add("Workspace File Unavailable", nil, to: menu).isEnabled = false }
         menu.addItem(.separator())
         add("Quit RichDesktop", #selector(quit), to: menu)
         menu.autoenablesItems = false
+        menu.delegate = self
         status.menu = menu
         updateControls()
     }
@@ -330,12 +335,62 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         membersMenu(members, in: workspace).popUp(positioning: nil, at: CGPoint(x: 0, y: sender.bounds.maxY), in: sender)
     }
 
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        for case let item as DesktopMenuItem in menu.items {
+            let available: Bool
+            switch item.command {
+            case #selector(settings):
+                item.isEnabled = NSApp.modalWindow == nil
+                continue
+            case #selector(overview):
+                item.state = current == .overview ? .on : .off
+                available = true
+            case #selector(desktop):
+                item.state = current == .desktop ? .on : .off
+                available = current != .desktop || NSApp.isHidden || catalogue.window?.isVisible == true || settingsWindow?.isVisible == true
+            case #selector(back): available = historyIndex > 0
+            case #selector(forward): available = historyIndex + 1 < history.count
+            case #selector(stepInFromPointer): available = pendingFocus == nil && edit == nil
+            case #selector(resume): available = paused != nil
+            case #selector(newWorkspace): available = !storageProblem && !importLoading
+            case #selector(saveView):
+                available = currentWorkspace != nil && !storageProblem && paused == nil && !savingFraming
+            case #selector(updateSavedView): available = !storageProblem && paused == nil && !savingFraming
+            case #selector(putBack): available = paused == nil
+            default: available = true
+            }
+            item.isEnabled = available && NSApp.modalWindow == nil
+        }
+    }
+
     @discardableResult
     private func add(_ title: String, _ selector: Selector?, to menu: NSMenu) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+        let item: NSMenuItem
+        if let selector, selector != #selector(quit) {
+            let command = DesktopMenuItem(title: title, action: #selector(performMenuCommand(_:)), keyEquivalent: "")
+            command.command = selector
+            item = command
+        } else {
+            item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+        }
         item.target = self
         menu.addItem(item)
         return item
+    }
+
+    @objc private func performMenuCommand(_ item: DesktopMenuItem) {
+        guard let command = item.command else { return }
+        revealForCommand()
+        NSApp.sendAction(command, to: self, from: item)
+    }
+
+    private func revealForCommand() {
+        guard NSApp.isHidden else { return }
+        let span = DesktopTiming.Span()
+        NSApp.unhideWithoutActivation()
+        let revealed = !NSApp.isHidden
+        DesktopTiming.record(.commandReveal, span: span, outcome: revealed ? .complete : .issues,
+                             total: 1, confirmed: revealed ? 1 : 0)
     }
 
     @objc private func overview() {
@@ -345,7 +400,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         panel.makeFirstResponder(surface)
         if !DesktopPreferences.enabled(.wheelHintSeen), wheelHintWindow == nil { showWheelHint() }
     }
-    @objc private func desktop() { show(.desktop) }
+    @objc private func desktop() {
+        catalogue.close()
+        show(.desktop)
+    }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func newWorkspace() { importWindows() }
     @objc private func addWindows() { importWindows(adding: true) }
@@ -382,6 +440,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func perform(_ command: DesktopShortcuts.Command) {
+        revealForCommand()
         switch command {
         case .overview: overview()
         case .desktop: desktop()
@@ -395,6 +454,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func perform(_ action: DesktopPanels.Action) {
+        revealForCommand()
         switch action {
         case .overview: overview()
         case .desktop: desktop()
@@ -486,7 +546,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     @objc private func settings() {
         if let settingsWindow, settingsWindow.isVisible {
-            settingsWindow.makeKeyAndOrderFront(nil)
+            settingsWindow.makeKey()
+            settingsWindow.orderFrontRegardless()
+            trace.info("raised existing Settings popup")
             return
         }
         guard NSApp.modalWindow == nil, let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
