@@ -110,7 +110,7 @@ module.exports = [
   {"s": "Always a way back", "c": "INFORMATIONAL", "why": "Names the escape and Desktop shortcuts described below it."},
   {"s": "Esc steps out one level and", "c": "FRAGMENT", "why": "The shortcut and its description finish this line."},
   {"s": "is your regular Desktop. Nothing is closed.", "c": "FRAGMENT", "why": "Continues the sentence after the Desktop shortcut."},
-  {"s": "Off. Runs only when you open RichDesktop.", "c": "ACTIONABLE", "why": "The adjacent switch enables independent running.", "control": "#sw-always"},
+  {"s": "Off. Runs only while RichOS is open.", "c": "ACTIONABLE", "why": "The adjacent switch enables independent running.", "control": "#sw-always"},
   {"s": "On. Keeps running when RichOS is quit.", "c": "ACTIONABLE", "why": "The adjacent switch returns RichDesktop to running with RichOS.", "control": "#sw-always"},
   {"s": "Start at login", "c": "CONTROL", "why": "Controls RichDesktop's macOS login item."},
   {"s": "Off. Turns on with Always on.", "c": "ACTIONABLE", "why": "Either switch can enable the login item.", "control": "#sw-always, #sw-login"},
@@ -6042,6 +6042,8 @@ module.exports = [
   {"s":"Search tool server: {error}","c":"NOT-RENDERED","why":"The `--search-mcp` child's stderr line when its stdio loop fails, the same machinery half as `status tool server:`. It never reaches the window; Rich's tool call fails and he says so in his own words."},
   {"s":"RichOS's storage settings could not be read.","c":"INFORMATIONAL","why":"Document search cannot resolve its storage when the machine settings are unreadable. The folder status also reports the error and the old document grant is revoked. Existing company, thread and conversation navigation remains usable."},
   {"s":"RichFinder's model is available on macOS only.","c":"UNREACHABLE","why":"`doc_search::make_embedder` on a target that is not macOS. RichOS ships for macOS only (`package-app.sh`), so no shipped build compiles this branch."},
+
+  {"s": "Projects & Views", "c": "INFORMATIONAL", "why": "Groups RichDesktop projects and saved views in the search results."},
 
   // The search palette's Documents section, RichFinder and Require quoted text (search PRD
   // v3.1; the CEO's chosen design is richos-hq design/mockups/rounds/round-26/; `main.js`'s

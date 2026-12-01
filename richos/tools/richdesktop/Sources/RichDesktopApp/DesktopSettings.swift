@@ -1,0 +1,318 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+extension NSWindow {
+    func selectTextForKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              event.charactersIgnoringModifiers?.lowercased() == "a",
+              let editor = firstResponder as? NSTextView, editor.isEditable else { return false }
+        editor.selectAll(nil)
+        return true
+    }
+}
+
+@MainActor
+final class DesktopPopup: NSPanel {
+    var onScroll: ((NSEvent) -> Void)?
+    var onCancel: (() -> Void)?
+    init(title: String, content: some View) {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        self.title = title
+        setAccessibilityTitle(title)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = false
+        level = .floating
+        collectionBehavior = [.moveToActiveSpace, .fullScreenNone]
+        contentView = NSHostingView(rootView: content)
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        selectTextForKeyEquivalent(event) || super.performKeyEquivalent(with: event)
+    }
+    override func cancelOperation(_ sender: Any?) {
+        if let onCancel { onCancel() } else { close() }
+    }
+    override func scrollWheel(with event: NSEvent) {
+        if let onScroll { onScroll(event) } else { super.scrollWheel(with: event) }
+    }
+
+    func place(in safe: CGRect, above anchor: CGRect?, below menu: CGRect? = nil, alignLeading: Bool = false) {
+        guard let contentView else { return }
+        let size = contentView.fittingSize
+        let idealX = anchor.map { alignLeading ? $0.minX : $0.maxX - size.width }
+            ?? menu.map { alignLeading ? $0.minX : $0.maxX - size.width } ?? (safe.midX - size.width / 2)
+        let idealY = anchor.map { $0.maxY + 10 }
+            ?? menu.map { $0.minY - size.height - 10 } ?? (safe.midY - size.height / 2)
+        let x = max(safe.minX + 8, min(idealX, safe.maxX - size.width - 8))
+        let y = max(safe.minY + 4, min(idealY, safe.maxY - size.height - 4))
+        setFrame(CGRect(origin: CGPoint(x: x, y: y), size: size).integral, display: true)
+    }
+}
+
+@MainActor
+final class DesktopWheelStatus: ObservableObject {
+    @Published var text = "ready"
+}
+
+struct DesktopKeycap: View {
+    @Environment(\.colorScheme) private var scheme
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        let palette = DesktopDesign(scheme)
+        Text(text)
+            .font(.system(size: 13, weight: .medium, design: .monospaced))
+            .foregroundStyle(Color(nsColor: palette.ink))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color(nsColor: palette.ground), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: palette.control)))
+            .fixedSize()
+    }
+}
+
+struct DesktopGroupNameEditor: View {
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var focused: Bool
+    @State private var name = ""
+    let original: String
+    let commit: (String) -> Void
+
+    var body: some View {
+        let palette = DesktopDesign(scheme)
+        let fieldShape = RoundedRectangle(cornerRadius: 8)
+        HStack(spacing: 8) {
+            TextField("Group Name", text: $name, prompt: Text(original))
+                .textFieldStyle(.plain)
+                .font(DesktopFonts.swiftText(16, weight: .semibold))
+                .frame(width: 210)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(Color(nsColor: palette.ground), in: fieldShape)
+                .overlay(fieldShape.strokeBorder(Color(nsColor: focused ? palette.goldText : palette.control),
+                                                 lineWidth: focused ? 2 : 1).allowsHitTesting(false))
+                .focused($focused)
+                .onSubmit { commit(name) }
+            DesktopKeycap("Return")
+            Text("names it").foregroundStyle(Color(nsColor: palette.soft))
+        }
+        .frame(width: 386, height: 48)
+        .modifier(DesktopPopoverChrome())
+        .onAppear { focused = true }
+    }
+}
+
+extension DesktopDesign {
+    init(_ scheme: ColorScheme) { light = scheme == .light }
+}
+
+struct DesktopPopoverChrome: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let palette = DesktopDesign(scheme)
+        let outline = RoundedRectangle(cornerRadius: 13)
+        content
+            .font(DesktopFonts.swiftText(16))
+            .foregroundStyle(Color(nsColor: palette.ink))
+            .background(Color(nsColor: palette.card), in: outline)
+            .clipShape(outline)
+            .overlay(outline.strokeBorder(Color(nsColor: palette.control)).allowsHitTesting(false))
+    }
+}
+
+struct DesktopSettings: View {
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject var wheel: DesktopWheelStatus
+    @State private var wheelUpIn = DesktopPreferences.enabled(.reverseWheel)
+    @State private var sensitivity = DesktopPreferences.Sensitivity(threshold: DesktopPreferences.threshold)
+    @State private var names = DesktopPreferences.enabled(.showButtonNames)
+    @State private var through = DesktopPreferences.enabled(.seeThroughPanels)
+    let width: CGFloat
+    let maxHeight: CGFloat
+    let unavailableShortcuts: [String]
+    let apply: () -> Void
+    let hint: () -> Void
+
+    private var palette: DesktopDesign { DesktopDesign(scheme) }
+
+    var body: some View {
+        ScrollView {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 0) {
+                    heading("RichDesktop settings · Moving between views")
+                    row("Rolling the wheel up") {
+                        segments("Rolling the wheel up", choices: [(false, "Steps out"), (true, "Steps in")], value: wheelUpIn) {
+                            wheelUpIn = $0
+                            change(.reverseWheel, NSNumber(value: $0))
+                        }
+                    }
+                    row("Roll needed for a step") {
+                        segments("Roll needed for a step", choices: [(.more, "Light"), (.standard, "Normal"), (.less, "Firm")],
+                                 value: sensitivity) {
+                            sensitivity = $0
+                            change(.wheelSensitivity, NSNumber(value: $0.threshold))
+                        }
+                    }
+                    note("The wheel steps when the pointer is on the bar left of the Dock, on open canvas or on a window drawn small. In Overview it enters the workspace under the pointer. Over a window you can read, or a list, it scrolls as usual. A free-spinning wheel that keeps turning after one flick still moves one level.")
+                    row("The wheel right now") {
+                        Text(wheel.text).fontWeight(.semibold).multilineTextAlignment(.trailing)
+                    }
+                    separator
+                    Button(action: hint) {
+                        Label("Show the wheel hint again", systemImage: "computermouse")
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                    }
+                    .buttonStyle(.borderless)
+                    .tint(Color(nsColor: palette.ink))
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                Rectangle().fill(Color(nsColor: palette.line)).frame(width: 1)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    heading("From the keyboard")
+                    shortcuts
+                    if !unavailableShortcuts.isEmpty {
+                        note("Shortcuts unavailable: " + unavailableShortcuts.joined(separator: ", ") + ". The RichDesktop menu still works.")
+                    }
+                    separator
+                    heading("The panels beside the Dock")
+                    row("Names on the buttons") {
+                        segments("Names on the buttons", choices: [(true, "Shown"), (false, "Hidden")], value: names) {
+                            names = $0
+                            change(.showButtonNames, NSNumber(value: $0))
+                        }
+                    }
+                    note("Hidden leaves the icons. Each name still appears when the pointer or the keyboard is on its button.")
+                    row("How they look") {
+                        segments("How they look", choices: [(false, "Solid"), (true, "See-through")], value: through) {
+                            through = $0
+                            change(.seeThroughPanels, NSNumber(value: $0))
+                        }
+                    }
+                    note("See-through lets the desktop show through, for when you know the controls by heart. They turn solid under the pointer. On a bright or busy desktop they are harder to read.")
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .padding(8)
+        }
+        .frame(width: width, height: min(565, maxHeight))
+        .modifier(DesktopPopoverChrome())
+    }
+
+    private var shortcuts: some View {
+        let keys: [(String, [String])] = [
+            ("Overview", ["⌃⌥Space"]), ("Desktop", ["⌃⌥D"]), ("Step out one level", ["⌃⌥↑", "Esc"]),
+            ("Step back in", ["⌃⌥↓"]), ("Back, Forward", ["⌃⌥[", "⌃⌥]"]), ("Save This View", ["⌥⌘S"]),
+            ("Saved Views, then type a name", ["⌥Space"]), ("Find a project in RichOS", ["⌘K"]),
+        ]
+        return VStack(spacing: 6) {
+            ForEach(keys, id: \.0) { label, badges in
+                HStack(spacing: 6) {
+                    Text(label)
+                    Spacer(minLength: 8)
+                    ForEach(badges, id: \.self) { DesktopKeycap($0) }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.system(size: 11, weight: .bold))
+            .tracking(1.25)
+            .foregroundStyle(Color(nsColor: palette.goldText))
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).foregroundStyle(Color(nsColor: palette.soft))
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10).padding(.vertical, 4)
+    }
+
+    private var separator: some View {
+        Rectangle().fill(Color(nsColor: palette.line)).frame(height: 1).padding(.vertical, 5).padding(.horizontal, 10)
+    }
+
+    private func row<Control: View>(_ title: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 10) {
+            Text(title)
+            Spacer(minLength: 0)
+            control()
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+    }
+
+    private func segments<Value: Hashable>(_ title: String, choices: [(Value, String)], value: Value,
+                                          select: @escaping (Value) -> Void) -> some View {
+        let outline = RoundedRectangle(cornerRadius: 8)
+        return HStack(spacing: 0) {
+            ForEach(choices, id: \.0) { choice, label in
+                if choice != choices.first?.0 {
+                    Rectangle().fill(Color(nsColor: palette.control)).frame(width: 1, height: 32)
+                }
+                Button { select(choice) } label: {
+                    Text(label)
+                        .fontWeight(value == choice ? .semibold : .regular)
+                        .foregroundStyle(Color(nsColor: value == choice ? palette.onGold : palette.ink))
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(value == choice ? Color(nsColor: palette.gold) : .clear)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(value == choice ? .isSelected : [])
+            }
+        }
+        .clipShape(outline)
+        .overlay(outline.strokeBorder(Color(nsColor: palette.control)).allowsHitTesting(false))
+        .fixedSize(horizontal: true, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private func change(_ key: DesktopPreferences.Key, _ value: NSNumber) {
+        DesktopPreferences.set(key, value)
+        apply()
+    }
+}
+
+struct DesktopWheelHint: View {
+    @Environment(\.colorScheme) private var scheme
+    let reverse: Bool
+    let close: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "computermouse").font(.system(size: 20))
+                .foregroundStyle(Color(nsColor: DesktopDesign(scheme).goldText))
+                .accessibilityHidden(true)
+            (Text("Roll the mouse wheel here or anywhere on empty space above. ").fontWeight(.semibold)
+             + Text(reverse ? "Down steps out, up steps back in." : "Up steps out, down steps back in."))
+            Button(action: close) {
+                Image(systemName: "xmark").frame(width: 28, height: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close this hint")
+        }
+        .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 7)
+        .fixedSize(horizontal: true, vertical: true)
+        .modifier(DesktopPopoverChrome())
+    }
+}

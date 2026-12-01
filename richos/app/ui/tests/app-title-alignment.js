@@ -54,7 +54,7 @@ const GEOMETRY = ["font", "font-size", "font-family", "line-height", "height", "
   "--app-title-tracking"];
 const COMPONENT_SELECTORS = [".app-title", ".app-title > .app-title-icon", ".app-title > .app-title-mark",
   ".app-title > .app-title-mark > img", ".app-title > .app-title-name", ".app-title--page",
-  ".app-title--sheet", ".app-title--bar"];
+  ".app-title--page-compact", ".app-title--sheet", ".app-title--bar"];
 
 // ---- where it runs ----------------------------------------------------------------------
 const args = process.argv.slice(2);
@@ -202,7 +202,7 @@ const PAGE = `(() => {
       const out = [];
       const els = [...document.querySelectorAll(".app-title, .app-title > .app-title-icon, .app-title > .app-title-name")];
       const visit = (rules, href, allowed = new Set()) => { for (const r of rules) {
-        if (r.cssRules && !r.selectorText) { visit(r.cssRules, href); continue; }
+        if (r.cssRules && !r.selectorText) { visit(r.cssRules, href, allowed); continue; }
         if (!r.selectorText || allowed.delete(r.selectorText)) continue;
         if (!/[.#\\[]/.test(r.selectorText)) continue; // element-only resets (h1, h2, html, *)
         const set = props.filter((p) => r.style.getPropertyValue(p));
@@ -289,6 +289,8 @@ const APP_SURFACES = [
   { name: "RichBrief page", file: "index.html", show: "#brief-page" },
   { name: "RichGlance page", file: "index.html", show: "#glance-page" },
   { name: "RichPass page", file: "index.html", show: "#richpass-page" },
+  { name: "RichDesktop page", file: "index.html", show: "#richdesktop-page", viewport: { width: 1680, height: 1050 } },
+  { name: "RichDesktop page at 1280 × 800", file: "index.html", show: "#richdesktop-page", viewport: { width: 1280, height: 800 } },
   { name: "RichScribe sheet", file: "index.html", panel: "#dictation-sheet", open: "window.RichDictation && window.RichDictation.open()" },
   { name: "RichCleaner settings sheet", file: "index.html", panel: "#cleaner-settings", open: "window.RichCleaner && window.RichCleaner.open()" },
   // The library also shows the app icon beside empty-state copy below the title bar.
@@ -298,7 +300,7 @@ const APP_SURFACES = [
 ];
 
 async function openAppSurface(browser, s, theme, scale) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: SCALE, reducedMotion: "reduce" });
+  const page = await browser.newPage({ viewport: s.viewport || { width: 1440, height: 900 }, deviceScaleFactor: SCALE, reducedMotion: "reduce" });
   await page.addInitScript(([theme, scale, bridge]) => {
     window.__r105theme = theme; window.__r105scale = scale;
     localStorage.setItem("richos-theme", theme);

@@ -227,14 +227,18 @@ pub async fn richdesktop_settings(
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Library {
     version: u32,
     workspaces: Vec<SavedWorkspace>,
+    #[serde(default)]
+    saved_places: Vec<NamedView>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SavedWorkspace {
+    id: String,
     name: String,
     saved_views: Vec<NamedView>,
 }
@@ -250,6 +254,15 @@ pub struct SearchHit {
     id: String,
     name: String,
     workspace: String,
+    kind: SearchKind,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchKind {
+    Workspace,
+    SavedView,
+    SavedPlace,
 }
 
 #[cfg(target_os = "macos")]
@@ -307,15 +320,23 @@ pub async fn richdesktop_search(query: String) -> Vec<SearchHit> {
     tauri::async_runtime::spawn_blocking(move || {
         let needle = query.trim().to_lowercase();
         let Some(library) = list() else { return Vec::new() };
-        library.workspaces.into_iter().flat_map(|workspace| {
-            workspace.saved_views.into_iter().map(move |view| SearchHit {
-                id: view.id,
-                name: view.name,
-                workspace: workspace.name.clone(),
-            })
-        }).filter(|view| view_id(&view.id) && (view.name.to_lowercase().contains(&needle)
-            || view.workspace.to_lowercase().contains(&needle)))
-            .take(20).collect()
+        let mut hits = Vec::new();
+        for workspace in library.workspaces {
+            let matches_workspace = workspace.name.to_lowercase().contains(&needle);
+            for view in workspace.saved_views {
+                if view_id(&view.id) && (matches_workspace || view.name.to_lowercase().contains(&needle)) {
+                    hits.push(SearchHit { id: view.id, name: view.name, workspace: workspace.name.clone(), kind: SearchKind::SavedView });
+                }
+            }
+            if matches_workspace && view_id(&workspace.id) {
+                hits.push(SearchHit { id: workspace.id, name: workspace.name, workspace: String::new(), kind: SearchKind::Workspace });
+            }
+        }
+        hits.extend(library.saved_places.into_iter()
+            .filter(|place| view_id(&place.id) && place.name.to_lowercase().contains(&needle))
+            .map(|place| SearchHit { id: place.id, name: place.name, workspace: String::new(), kind: SearchKind::SavedPlace }));
+        hits.truncate(20);
+        hits
     }).await.unwrap_or_default()
 }
 
@@ -324,8 +345,11 @@ pub async fn richdesktop_open_view(id: String) -> Result<(), String> {
     if !view_id(&id) { return Err("Saved view is unavailable.".into()); }
     tauri::async_runtime::spawn_blocking(move || {
         let desktop = bundle().ok_or("This build does not contain RichDesktop.")?;
-        let exists = list().is_some_and(|library| library.workspaces.iter().any(|workspace|
-            workspace.saved_views.iter().any(|view| view.id.eq_ignore_ascii_case(&id))));
+        let exists = list().is_some_and(|library| {
+            library.workspaces.iter().any(|workspace| workspace.id.eq_ignore_ascii_case(&id)
+                || workspace.saved_views.iter().any(|view| view.id.eq_ignore_ascii_case(&id)))
+                || library.saved_places.iter().any(|place| place.id.eq_ignore_ascii_case(&id))
+        });
         if !exists {
             return Err("Saved view is unavailable.".into());
         }

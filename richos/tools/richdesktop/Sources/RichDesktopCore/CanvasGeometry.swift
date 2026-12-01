@@ -233,7 +233,7 @@ public enum FocusLayout {
         return best
     }
 
-    private static func hasReachableTitle(in frame: CGRect, area: CGRect, occupied: [CGRect]) -> Bool {
+    public static func hasReachableTitle(in frame: CGRect, area: CGRect, occupied: [CGRect]) -> Bool {
         let height = min(titleStripHeight, frame.height)
         let width = min(reachableTitleWidth, frame.width)
         let strip = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: height).intersection(area)
