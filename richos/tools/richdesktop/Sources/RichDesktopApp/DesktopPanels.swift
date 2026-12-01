@@ -288,7 +288,7 @@ private final class DockPanel: NSPanel {
         let colors = DesktopDesign(effectiveAppearance)
         let label = NSTextField(labelWithString: text)
         label.alignment = .center
-        label.font = .systemFont(ofSize: 16, weight: .medium)
+        label.font = DesktopFonts.text(16, weight: .medium)
         label.textColor = colors.ink
         let width = min(screen.visibleFrame.width - 16, label.fittingSize.width + 22)
         let bounds = convertToScreen(button.convert(button.bounds, to: nil))
@@ -413,7 +413,7 @@ private final class DockGlass: NSVisualEffectView {
         }
         layer?.cornerRadius = ledge ? 6 : compact ? 14 : 16
         self.seeThrough = seeThrough
-        handleScroll = onScroll
+        handleScroll = depth == nil ? nil : onScroll
         applyMaterial()
     }
 
@@ -479,7 +479,7 @@ private final class DockButton: NSButton {
     private var isSelected = false
     private var hovering = false
     private var tracking: NSTrackingArea?
-    private static let font = NSFont.systemFont(ofSize: 16, weight: .medium)
+    private static let font = DesktopFonts.text(16, weight: .medium)
 
     static func width(for action: DesktopPanels.Action, labels: Bool) -> CGFloat {
         guard labels, action.hasName else { return 38 }
@@ -533,7 +533,7 @@ private final class DockButton: NSButton {
         if isSelected {
             palette.selection.setFill()
             button.fill()
-            palette.glassEdge(solid: true).setStroke()
+            palette.selectedEdge.setStroke()
             button.stroke()
         } else if (hovering || isHighlighted) && isEnabled {
             palette.hover.setFill()

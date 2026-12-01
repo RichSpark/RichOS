@@ -30,7 +30,8 @@ final class DesktopModal<Result> {
     func run(title: String, safe: CGRect, content: () -> some View) -> Result? {
         if NSApp.modalWindow != nil { return nil }
         let shade = NSPanel(contentRect: safe, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        shade.backgroundColor = NSColor.black.withAlphaComponent(0.52)
+        let palette = DesktopDesign(NSApp.effectiveAppearance)
+        shade.backgroundColor = NSColor.black.withAlphaComponent(palette.light ? 0.30 : 0.62)
         shade.isOpaque = false
         shade.level = .floating
         shade.ignoresMouseEvents = true
@@ -78,7 +79,7 @@ struct DesktopSheetColumns<Leading: View, Trailing: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(title).font(.system(size: 26, design: .serif)).accessibilityAddTraits(.isHeader)
+            Text(title).font(DesktopFonts.swiftTitle(26)).accessibilityAddTraits(.isHeader)
             HStack(alignment: .top, spacing: 20) {
                 leading().frame(width: 514, alignment: .topLeading)
                 trailing().frame(width: 320, alignment: .topLeading)
@@ -110,11 +111,11 @@ struct DesktopSheetButtonStyle: ButtonStyle {
         let palette = DesktopDesign(scheme)
         let shape = RoundedRectangle(cornerRadius: 8)
         configuration.label
-            .font(.system(size: 16, weight: primary ? .semibold : .regular))
+            .font(DesktopFonts.swiftText(16, weight: primary ? .semibold : .regular))
             .padding(.horizontal, 14)
             .frame(height: 34)
             .foregroundStyle(Color(nsColor: primary ? palette.onGold : palette.ink))
-            .background(Color(nsColor: primary ? palette.gold : palette.ground), in: shape)
+            .background(Color(nsColor: primary ? palette.gold : palette.raised), in: shape)
             .overlay(shape.strokeBorder(Color(nsColor: primary ? palette.gold : palette.control)))
             .contentShape(shape)
             .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.43)
@@ -174,7 +175,7 @@ struct DesktopSheetRow: View {
             Spacer(minLength: 5)
             if !outcome.isEmpty {
                 HStack(spacing: 6) {
-                    Circle().fill(Color(nsColor: selected ? NSColor.systemGreen : palette.control)).frame(width: 9, height: 9)
+                    Circle().fill(Color(nsColor: selected ? (outcome == "Needs You" ? palette.attention : palette.good) : palette.control)).frame(width: 9, height: 9)
                         .accessibilityHidden(true)
                     Text(outcome).fixedSize()
                 }
@@ -380,7 +381,7 @@ private struct ReconnectContent: View {
     var body: some View {
         let palette = DesktopDesign(scheme)
         VStack(alignment: .leading, spacing: 10) {
-            Text("Reconnect Window").font(.system(size: 26, design: .serif)).accessibilityAddTraits(.isHeader)
+            Text("Reconnect Window").font(DesktopFonts.swiftTitle(26)).accessibilityAddTraits(.isHeader)
             Text(choices.isEmpty ? "No matching windows are open on this display." : "Choose the window for this place.")
                 .foregroundStyle(Color(nsColor: palette.soft))
             if !choices.isEmpty {

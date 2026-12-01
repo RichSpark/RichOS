@@ -97,7 +97,7 @@ private struct CatalogueContent: View {
         let palette = DesktopDesign(scheme)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("Saved Views").font(.system(size: 24, design: .serif)).accessibilityAddTraits(.isHeader)
+                Text("Saved Views").font(DesktopFonts.swiftTitle(24)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 DesktopKeycap("↑↓")
                 DesktopKeycap("Return")

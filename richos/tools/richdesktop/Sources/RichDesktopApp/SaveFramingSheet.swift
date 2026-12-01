@@ -184,7 +184,7 @@ private struct PlaceSaveContent: View {
         let palette = DesktopDesign(scheme)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 14) {
-            Text("Save This Place").font(.system(size: 26, design: .serif)).accessibilityAddTraits(.isHeader)
+            Text("Save This Place").font(DesktopFonts.swiftTitle(26)).accessibilityAddTraits(.isHeader)
             DesktopSheetName(name: $name, accessibilityName: "Saved Place Name")
             Label(kind.title, systemImage: kind == .desktop ? "macwindow" : "square.grid.2x2").fontWeight(.semibold)
             Text(kind == .desktop ? "Returns to the regular Desktop." : "Returns to Overview, the map of every workspace.")

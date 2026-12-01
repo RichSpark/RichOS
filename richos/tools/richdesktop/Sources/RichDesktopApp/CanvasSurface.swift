@@ -54,7 +54,7 @@ final class CanvasSurface: NSView {
     }
 
     private static func labelFont(size: CGFloat) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: .medium)
+        DesktopFonts.text(size, weight: .medium)
     }
 
     var tiles: [CanvasTile] = [] { didSet { needsDisplay = true } }
@@ -451,7 +451,7 @@ final class CanvasSurface: NSView {
         let defaults = ["Drag across windows to focus", "In This View"]
         if showsChrome, !hint.isEmpty, !defaults.contains(hint), marquee == nil {
             let message = hint
-            let width = min(bounds.width - 20, ceil((message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 16)]).width) + 32)
+            let width = min(bounds.width - 20, ceil((message as NSString).size(withAttributes: [.font: DesktopFonts.text(16)]).width) + 32)
             let rect = CGRect(x: bounds.midX - width / 2, y: bounds.maxY - 65, width: width, height: 41)
             let toast = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
             palette.card.setFill()
@@ -685,7 +685,7 @@ final class CanvasSurface: NSView {
         card.lineWidth = active ? 1.5 : 1
         card.stroke()
         let title = tile.title as NSString
-        let font = NSFont.serifWorkspaceFont(size: 21)
+        let font = DesktopFonts.title(21)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         title.draw(in: CGRect(x: frame.minX + 7, y: frame.maxY + 6, width: frame.width - 14, height: 28),
@@ -693,7 +693,7 @@ final class CanvasSurface: NSView {
                                     .underlineStyle: active ? NSUnderlineStyle.single.rawValue : 0])
         let dot = map.display == nil
         if dot {
-            (map.open ? NSColor.systemGreen : palette.control).setFill()
+            (map.open ? palette.good : palette.control).setFill()
             NSBezierPath(ovalIn: CGRect(x: frame.minX + 7, y: frame.maxY + 39, width: 8, height: 8)).fill()
         }
         drawLabel(map.subtitle, in: CGRect(x: frame.minX + (dot ? 23 : 7), y: frame.maxY + 34,
@@ -716,7 +716,7 @@ final class CanvasSurface: NSView {
         paragraph.lineBreakMode = .byTruncatingTail
         paragraph.alignment = alignment
         (label as NSString).draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [
-            .font: serif ? NSFont.serifWorkspaceFont(size: size) : Self.labelFont(size: size),
+            .font: serif ? DesktopFonts.title(size) : Self.labelFont(size: size),
             .foregroundColor: color, .paragraphStyle: paragraph,
         ])
     }

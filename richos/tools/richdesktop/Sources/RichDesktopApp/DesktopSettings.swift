@@ -76,7 +76,7 @@ struct DesktopPopoverChrome: ViewModifier {
         let palette = DesktopDesign(scheme)
         let outline = RoundedRectangle(cornerRadius: 13)
         content
-            .font(.system(size: 16))
+            .font(DesktopFonts.swiftText(16))
             .foregroundStyle(Color(nsColor: palette.ink))
             .background(Color(nsColor: palette.card), in: outline)
             .clipShape(outline)
@@ -93,6 +93,7 @@ struct DesktopSettings: View {
     @State private var through = DesktopPreferences.enabled(.seeThroughPanels)
     let width: CGFloat
     let maxHeight: CGFloat
+    let unavailableShortcuts: [String]
     let apply: () -> Void
     let hint: () -> Void
 
@@ -135,6 +136,9 @@ struct DesktopSettings: View {
                 VStack(alignment: .leading, spacing: 0) {
                     heading("From the keyboard")
                     shortcuts
+                    if !unavailableShortcuts.isEmpty {
+                        note("Shortcuts unavailable: " + unavailableShortcuts.joined(separator: ", ") + ". The RichDesktop menu still works.")
+                    }
                     separator
                     heading("The panels beside the Dock")
                     row("Names on the buttons") {

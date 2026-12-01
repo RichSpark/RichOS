@@ -81,8 +81,8 @@ final class WorkspaceBarLabel: NSTextField {
         drawsBackground = false
         maximumNumberOfLines = 1
         lineBreakMode = .byTruncatingTail
-        font = style == .title ? NSFont(name: "NewYork-Regular", size: 21) ?? .serifWorkspaceFont(size: 21)
-            : .systemFont(ofSize: 16, weight: style == .badge ? .semibold : .regular)
+        font = style == .title ? DesktopFonts.title(21)
+            : DesktopFonts.text(16, weight: style == .badge ? .semibold : .regular)
         setContentCompressionResistancePriority(style == .badge ? .required : .defaultLow, for: .horizontal)
         setContentHuggingPriority(.defaultHigh, for: .horizontal)
         if style == .badge {
@@ -115,13 +115,6 @@ final class WorkspaceBarLabel: NSTextField {
     }
 }
 
-extension NSFont {
-    static func serifWorkspaceFont(size: CGFloat) -> NSFont {
-        let descriptor = NSFont.systemFont(ofSize: size).fontDescriptor.withDesign(.serif)
-        return descriptor.flatMap { NSFont(descriptor: $0, size: size) } ?? .systemFont(ofSize: size)
-    }
-}
-
 final class WorkspaceBarButton: NSButton {
     private let primary: Bool
     private var hovering = false
@@ -134,14 +127,14 @@ final class WorkspaceBarButton: NSButton {
         self.target = target
         self.action = action
         isBordered = false
-        font = .systemFont(ofSize: 16, weight: primary ? .semibold : .regular)
+        font = DesktopFonts.text(16, weight: primary ? .semibold : .regular)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.defaultHigh, for: .horizontal)
     }
 
     required init?(coder: NSCoder) { nil }
     override var intrinsicContentSize: NSSize {
-        let textWidth = (title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 16)]).width
+        let textWidth = (title as NSString).size(withAttributes: [.font: font ?? DesktopFonts.text(16)]).width
         return NSSize(width: ceil(textWidth) + 22, height: 30)
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -160,7 +153,7 @@ final class WorkspaceBarButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let palette = DesktopDesign(effectiveAppearance)
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
-        (primary ? palette.gold : palette.card).setFill()
+        (primary ? palette.gold : palette.raised).setFill()
         path.fill()
         if isEnabled && (hovering || isHighlighted) { palette.hover.setFill(); path.fill() }
         let focused = window?.isKeyWindow == true && window?.firstResponder === self
@@ -170,7 +163,7 @@ final class WorkspaceBarButton: NSButton {
             path.stroke()
         }
         let ink = (primary ? palette.onGold : palette.ink).withAlphaComponent(isEnabled ? 1 : 0.45)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 16), .foregroundColor: ink]
+        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? DesktopFonts.text(16), .foregroundColor: ink]
         let label = title as NSString
         let size = label.size(withAttributes: attributes)
         label.draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2),
