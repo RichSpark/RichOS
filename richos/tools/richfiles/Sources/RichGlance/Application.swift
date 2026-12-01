@@ -210,7 +210,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        capture == nil && editor == nil && pins.isEmpty
+        // Capture launches have their own shutdown after output feedback has had time to show.
+        !captureLaunch && capture == nil && captureNotice == nil && editor == nil && pins.isEmpty
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
