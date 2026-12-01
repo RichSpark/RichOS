@@ -192,15 +192,20 @@ enum CaptureFrame {
     }
 
     private static func documentAtBottom(of menu: CGRect, among parents: [WindowSurface]) -> WindowSurface? {
-        // AppKit moves a context menu upward to fit the work area. Seek the
-        // lowest document at the menu's opening-side edge.
-        parents.filter {
+        // AppKit moves a context menu upward to fit the work area. Find the
+        // documents along the menu's opening side, in WindowServer order.
+        let intersecting = parents.filter {
             let frame = $0.target.frame
             return menu.minX >= frame.minX && menu.minX < frame.maxX &&
                 frame.maxY > menu.minY && frame.minY < menu.maxY
-        }.max {
-            min($0.target.frame.maxY, menu.maxY) < min($1.target.frame.maxY, menu.maxY)
         }
+        guard let lowest = intersecting.max(by: {
+            min($0.target.frame.maxY, menu.maxY) < min($1.target.frame.maxY, menu.maxY)
+        }) else { return nil }
+        let start = max(lowest.target.frame.minY, menu.minY)
+        // In a stack of overlapping documents, prefer the front document
+        // above the lowest one. A separate window higher up stays separate.
+        return intersecting.first { max($0.target.frame.minY, menu.minY) >= start }
     }
 
     private static func overlap(_ first: CGRect, _ second: CGRect) -> CGFloat {
