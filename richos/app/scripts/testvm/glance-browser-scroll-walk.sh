@@ -468,6 +468,9 @@ REVOKE
             "$T/ax.sh" "$vm" click --app universalAccessAuthWarn --title 'Open System Settings' >/dev/null 2>&1 || true
             sleep 3
             shot settings-open
+            # The bar waits for the switch; nothing scrolls before it is on.
+            appears 'Waiting for the RichGlance switch in System Settings…' 20 || fail 'the bar did not wait for the RichGlance switch'
+            panel_words waiting
             local switch
             switch=$( { "$T/ax.sh" "$vm" find --app 'System Settings' --role AXStaticText --value RichGlance --json 2>/dev/null || true
                         "$T/ax.sh" "$vm" find --app 'System Settings' --role AXCheckBox --value 0 --json 2>/dev/null || true; } |
@@ -482,6 +485,12 @@ REVOKE
                 key "$KEY_RETURN"
                 sleep 2
                 shot switch-on
+                # The switch on RichGlance's row now reads on.
+                if ! { "$T/ax.sh" "$vm" find --app 'System Settings' --role AXStaticText --value RichGlance --json 2>/dev/null || true
+                       "$T/ax.sh" "$vm" find --app 'System Settings' --role AXCheckBox --value 1 --json 2>/dev/null || true; } |
+                     python3 "$T/glance-switch-row.py" >/dev/null 2>&1; then
+                    fail 'the RichGlance switch did not turn on'
+                fi
             else
                 fail 'no RichGlance switch in System Settings'
                 "$T/ax.sh" "$vm" tree --app 'System Settings' --depth 12 > "$evidence/$name-settings.txt" 2>&1 || true
@@ -651,7 +660,13 @@ REVOKE
                 said=$(panel_text "${stage%%:*}")
                 case "$said" in *"${stage#*:}"*) ;; *) fail "→ to ${stage%%:*} did not say: ${stage#*:}" ;; esac
             done
-            key "$KEY_LEFT" --times 3; sleep 0.3
+            # ← walks it back one button at a time, each stop checked too.
+            for stage in 'left-gold-on-save-png:Return saves it as a PNG file.' 'left-gold-on-open-in-editor:Return opens it in the editor.' \
+                         'left-gold-on-copy:Return copies it and takes you back to'; do
+                key "$KEY_LEFT"; sleep 0.5; panel_words "${stage%%:*}"
+                said=$(panel_text "${stage%%:*}")
+                case "$said" in *"${stage#*:}"*) ;; *) fail "← to ${stage%%:*} did not say: ${stage#*:}" ;; esac
+            done
             # Space moves it forward and Shift-Space back, as round 119's after-capture bar does.
             key "$KEY_SPACE"; sleep 0.5; shot space-gold-on-open-in-editor; panel_words space-gold-on-open-in-editor
             case "$(panel_text space-gold-on-open-in-editor)" in *'Return opens it in the editor.'*) ;; *) fail 'Space did not move the gold to Open in Editor' ;; esac
