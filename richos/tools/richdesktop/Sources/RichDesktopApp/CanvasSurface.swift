@@ -35,6 +35,8 @@ struct CanvasPlace {
     let detail: String
     let actions: [String]
 
+    var isPreview: Bool { label == "Preview" }
+    var isOpening: Bool { label == "Opening" }
     var needsAttention: Bool { label == "Needs you" || label == "Original unavailable" || label == "Opened in App" }
 }
 
@@ -58,8 +60,8 @@ final class CanvasSurface: NSView {
 
     var tiles: [CanvasTile] = [] { didSet { needsDisplay = true } }
     var previews: [UUID: NSImage] = [:] { didSet { needsDisplay = true } }
-    var places: [UUID: CanvasPlace] = [:] { didSet { needsDisplay = true } }
-    var pointerNotice: (CGPoint, String)? { didSet { needsDisplay = true } }
+    var places: [UUID: CanvasPlace] = [:] { didSet { updateSpinner(); needsDisplay = true } }
+    var pointerNotice: (CGPoint, String)? { didSet { updateSpinner(); needsDisplay = true } }
     var hovered: UUID? { didSet { needsDisplay = true } }
     var highlighted: Set<UUID> = [] { didSet { needsDisplay = true } }
     var title = "" { didSet { needsDisplay = true } }
@@ -84,6 +86,7 @@ final class CanvasSurface: NSView {
     var onEditDrag: ((CanvasTile, CGPoint, CGPoint) -> Void)?
 
     private var hoverArea: NSTrackingArea?
+    private var spinnerTimer: Timer?
     private var anchor: CGPoint?
     private var marquee: CGRect?
     private var dragged: CanvasTile?
@@ -257,23 +260,73 @@ final class CanvasSurface: NSView {
 
     private func placeAction(at point: CGPoint) -> (UUID, String)? {
         guard let tile = tile(at: point), let place = places[tile.id] else { return nil }
-        for (action, frame) in placeButtons(in: tile.frame, actions: place.actions) where frame.contains(point) {
+        for (action, frame) in placeButtons(in: tile.frame, place: place) where frame.contains(point) {
             return (tile.id, action)
         }
         return nil
     }
 
-    private func placeButtons(in frame: CGRect, actions: [String]) -> [(String, CGRect)] {
-        guard frame.width >= 152, frame.height >= 124 else { return [] }
-        var x = frame.minX + 10
-        return actions.compactMap { action in
-            let available = frame.maxX - 8 - x
-            let width = min(CGFloat(action.count) * 8 + 18, available)
-            guard width >= 90 else { return nil }
-            let button = CGRect(x: x, y: frame.maxY - 36, width: width, height: 25)
-            x += width + 5
-            return (action, button)
+    private func placeButtons(in frame: CGRect, place: CanvasPlace) -> [(String, CGRect)] {
+        guard frame.width >= 152, frame.height >= 124, !place.actions.isEmpty else { return [] }
+        let height: CGFloat = place.isPreview ? 40 : 34
+        let gap: CGFloat = 8
+        let available = frame.width - 20
+        let widths = place.actions.map { min(available, Self.titleWidth($0) + 28) }
+        var rows: [Range<Int>] = []
+        var start = 0
+        var rowWidth: CGFloat = 0
+        for (index, width) in widths.enumerated() {
+            if rowWidth > 0, rowWidth + gap + width > available {
+                rows.append(start..<index)
+                start = index
+                rowWidth = 0
+            }
+            rowWidth += rowWidth == 0 ? width : gap + width
         }
+        rows.append(start..<widths.count)
+        let totalHeight = CGFloat(rows.count) * height + CGFloat(rows.count - 1) * gap
+        let y = place.isPreview ? frame.midY - height / 2
+            : min(frame.maxY - totalHeight - 10, frame.midY + (frame.height >= 180 ? 30 : 20))
+        return rows.enumerated().flatMap { index, row in
+            let width = widths[row].reduce(0, +) + CGFloat(row.count - 1) * gap
+            var x = frame.midX - width / 2
+            return row.map { button in
+                let rect = CGRect(x: x, y: y + CGFloat(index) * (height + gap), width: widths[button], height: height)
+                x += widths[button] + gap
+                return (place.actions[button], rect)
+            }
+        }
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        var children = super.accessibilityChildren() ?? []
+        let covered = Set(tiles.filter { $0.kind == .coveredLabel }.map(\.id))
+        for tile in tiles {
+            if tile.kind == .window && covered.contains(tile.id) && places[tile.id] == nil { continue }
+            let detail = places[tile.id]?.label ?? tile.map?.subtitle
+            let name = detail.map { tile.title + ", " + $0 } ?? tile.title
+            children.append(accessibleButton(name, frame: tile.frame) { [weak self] in
+                self?.onKeyboardSelection?([tile.id])
+            })
+            if tile.kind == .window, let place = places[tile.id] {
+                for (action, frame) in placeButtons(in: tile.frame, place: place) {
+                    children.append(accessibleButton(action + " · " + tile.title, frame: frame) { [weak self] in
+                        self?.onPlaceAction?(tile.id, action)
+                    })
+                }
+            }
+        }
+        return children
+    }
+
+    private func accessibleButton(_ name: String, frame: CGRect, press: @escaping () -> Void) -> CanvasAccessibilityButton {
+        let item = CanvasAccessibilityButton()
+        item.setAccessibilityRole(.button)
+        item.setAccessibilityLabel(name)
+        item.setAccessibilityParent(self)
+        item.setAccessibilityFrame(window?.convertToScreen(convert(frame, to: nil)) ?? .zero)
+        item.press = press
+        return item
     }
 
     private func resetDrag() {
@@ -311,13 +364,13 @@ final class CanvasSurface: NSView {
             let outline = NSBezierPath(roundedRect: tile.frame, xRadius: 8, yRadius: 8)
             let active = tile.id == hovered || highlighted.contains(tile.id) || landed.contains(tile.id)
                 || keyboardTarget == tile.id || keyboardSelected.contains(tile.id)
+            if let place = places[tile.id], tile.kind == .window {
+                drawPlace(place, tile: tile, palette: palette, selected: active)
+                continue
+            }
             if tile.kind != .group {
                 tileFill.setFill()
                 outline.fill()
-                if places[tile.id] != nil {
-                    let dash: [CGFloat] = [5, 4]
-                    outline.setLineDash(dash, count: dash.count, phase: 0)
-                }
             } else {
                 let dash: [CGFloat] = [5, 4]
                 outline.setLineDash(dash, count: dash.count, phase: 0)
@@ -361,16 +414,6 @@ final class CanvasSurface: NSView {
                 }
                 drawLabel(label, in: frame, size: 14, color: palette.ink, alignment: centered ? .center : .left)
             }
-            if let place = places[tile.id], tile.kind == .window, tile.frame.width >= 152, tile.frame.height >= 124 {
-                let detail = covered.contains(tile.id) ? place.label + " · " + place.detail : place.detail
-                drawLabel(detail, in: CGRect(x: tile.frame.minX + 10, y: tile.frame.maxY - 61,
-                                                   width: tile.frame.width - 20, height: 20), size: 14, color: .secondaryLabelColor)
-                for (action, frame) in placeButtons(in: tile.frame, actions: place.actions) {
-                    gold.withAlphaComponent(0.18).setFill()
-                    NSBezierPath(roundedRect: frame, xRadius: 5, yRadius: 5).fill()
-                    drawLabel(action, in: frame.insetBy(dx: 5, dy: 3), size: 14, color: .labelColor)
-                }
-            }
             if editing, active, tile.kind != .coveredLabel {
                 palette.gold.setFill()
                 NSBezierPath(roundedRect: CGRect(x: tile.frame.maxX - 8, y: tile.frame.maxY - 8,
@@ -404,11 +447,10 @@ final class CanvasSurface: NSView {
             outline.stroke()
         }
         if let (point, notice) = pointerNotice {
-            let frame = CGRect(x: min(max(8, point.x + 10), bounds.width - 166),
-                               y: min(max(8, point.y - 34), bounds.height - 30), width: 154, height: 28)
-            tileFill.setFill()
-            NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
-            drawLabel(notice, in: frame.insetBy(dx: 7, dy: 4), size: 14, color: .labelColor)
+            let width = Self.titleWidth(notice) + 48
+            let frame = CGRect(x: min(max(8, point.x + 14), bounds.width - width - 8),
+                               y: min(max(50, point.y + 16), bounds.height - 44), width: width, height: 36)
+            drawPill(notice, frame: frame, palette: palette, highlighted: true, spinner: true)
         }
         let defaults = ["Drag across windows to focus", "In This View"]
         if showsChrome, !hint.isEmpty, !defaults.contains(hint), marquee == nil {
@@ -425,6 +467,113 @@ final class CanvasSurface: NSView {
         let finish = afterPaint
         afterPaint = nil
         finish?()
+    }
+
+    private func drawPlace(_ place: CanvasPlace, tile: CanvasTile, palette: DesktopDesign, selected: Bool) {
+        let frame = tile.frame
+        let border = NSBezierPath(roundedRect: frame.insetBy(dx: 0.8, dy: 0.8), xRadius: 9, yRadius: 9)
+        palette.card.setFill()
+        border.fill()
+        if place.isPreview {
+            if let preview = previews[tile.id] { drawPreview(preview, in: frame, clip: border) }
+            else { drawPlaceIcon(tile.icon, at: CGPoint(x: frame.midX, y: frame.midY - 40), width: min(42, frame.width - 8)) }
+            palette.veil.setFill()
+            border.fill()
+            if frame.height >= 112 {
+                drawWindowTag(tile, palette: palette, badge: "Preview")
+                if place.actions.isEmpty {
+                    let width = min(frame.width - 12, Self.titleWidth(place.detail) + 44)
+                    let pill = CGRect(x: frame.midX - width / 2, y: frame.midY - 20, width: width, height: 40)
+                    drawPill(place.detail, frame: pill, palette: palette, highlighted: false, spinner: false)
+                }
+            }
+        } else {
+            let actions = placeButtons(in: frame, place: place)
+            let bottom = actions.first?.1.minY ?? frame.maxY - 6
+            let expanded = frame.width >= 152 && frame.height >= 124
+            let roomForDetail = expanded && bottom - frame.minY >= 107
+            let size = min(roomForDetail ? 44 : 32, frame.width - 8, frame.height - 38)
+            let titleY = roomForDetail ? max(frame.minY + size + 10, bottom - 73)
+                : max(frame.minY + size + 4, bottom - 44)
+            if size >= 10 {
+                drawPlaceIcon(tile.icon, at: CGPoint(x: frame.midX, y: titleY - size / 2 - 5), width: size)
+            }
+            if frame.width >= 56 && frame.height >= 46 {
+                let titleRect = CGRect(x: frame.minX + 6, y: titleY, width: frame.width - 12, height: 26)
+                let stateRect = CGRect(x: titleRect.minX, y: titleY + (roomForDetail ? 27 : 18),
+                                       width: titleRect.width, height: 19)
+                drawLabel(tile.title, in: titleRect, size: roomForDetail ? 20 : 14, color: palette.ink,
+                          alignment: .center, serif: roomForDetail)
+                drawLabel(place.label, in: stateRect, size: roomForDetail ? 15 : 13,
+                          color: place.needsAttention && place.label != "Opened in App" ? palette.attention : palette.ink,
+                          alignment: .center)
+                if roomForDetail {
+                    let detailRect = CGRect(x: frame.minX + 10, y: titleY + 47, width: frame.width - 20, height: 38)
+                    drawLabel(place.detail, in: detailRect, size: 14, color: palette.soft, alignment: .center)
+                }
+                if place.isOpening, roomForDetail {
+                    drawSpinner(at: CGPoint(x: frame.midX, y: bottom - 10), palette: palette)
+                }
+            }
+        }
+        let color = place.needsAttention && place.label != "Opened in App" ? palette.attention : palette.place
+        (selected ? palette.goldText : color).setStroke()
+        let dash: [CGFloat] = [5, 4]
+        if !selected { border.setLineDash(dash, count: dash.count, phase: 0) }
+        border.lineWidth = selected ? 2.5 : 1.5
+        border.stroke()
+        for (index, button) in placeButtons(in: frame, place: place).enumerated() {
+            let path = NSBezierPath(roundedRect: button.1, xRadius: 8, yRadius: 8)
+            (index == 0 ? palette.gold : palette.ground).setFill()
+            path.fill()
+            (index == 0 ? palette.gold : palette.control).setStroke()
+            path.stroke()
+            drawLabel(button.0, in: button.1.insetBy(dx: 6, dy: (button.1.height - 18) / 2),
+                      size: 14, color: index == 0 ? palette.onGold : palette.ink, alignment: .center)
+        }
+    }
+
+    private func drawPlaceIcon(_ icon: NSImage?, at center: CGPoint, width: CGFloat) {
+        guard width > 0 else { return }
+        icon?.draw(in: CGRect(x: center.x - width / 2, y: center.y - width / 2, width: width, height: width),
+                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    private func drawPill(_ text: String, frame: CGRect, palette: DesktopDesign, highlighted: Bool, spinner: Bool) {
+        guard frame.width >= 20 else { return }
+        let path = NSBezierPath(roundedRect: frame, xRadius: frame.height / 2, yRadius: frame.height / 2)
+        palette.card.setFill()
+        path.fill()
+        (highlighted ? palette.goldText : palette.control).setStroke()
+        path.lineWidth = highlighted ? 1.5 : 1
+        path.stroke()
+        if spinner { drawSpinner(at: CGPoint(x: frame.minX + 18, y: frame.midY), palette: palette) }
+        let inset: CGFloat = spinner ? 33 : 9
+        drawLabel(text, in: CGRect(x: frame.minX + inset, y: frame.midY - 9, width: frame.width - inset - 8, height: 19),
+                  size: 14, color: palette.ink, alignment: spinner ? .left : .center)
+    }
+
+    private func drawSpinner(at point: CGPoint, palette: DesktopDesign) {
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let spin = reduced ? 0 : ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 0.8) * 450
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: point, radius: 5.5, startAngle: spin, endAngle: spin + (reduced ? 360 : 270))
+        arc.lineWidth = 2
+        palette.goldText.setStroke()
+        arc.stroke()
+    }
+
+    private func updateSpinner() {
+        let animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion &&
+            (pointerNotice != nil || places.values.contains { $0.isOpening })
+        if !animates {
+            spinnerTimer?.invalidate()
+            spinnerTimer = nil
+        } else if spinnerTimer == nil {
+            spinnerTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.needsDisplay = true }
+            }
+        }
     }
 
     private func drawPreview(_ preview: NSImage, in frame: CGRect, clip: NSBezierPath) {
@@ -566,16 +715,27 @@ final class CanvasSurface: NSView {
         }
     }
 
-    private func drawLabel(_ label: String, in frame: CGRect, size: CGFloat, color: NSColor, alignment: NSTextAlignment = .left) {
+    private func drawLabel(_ label: String, in frame: CGRect, size: CGFloat, color: NSColor, alignment: NSTextAlignment = .left, serif: Bool = false) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
         paragraph.alignment = alignment
         (label as NSString).draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [
-            .font: Self.labelFont(size: size), .foregroundColor: color, .paragraphStyle: paragraph,
+            .font: serif ? NSFont.serifWorkspaceFont(size: size) : Self.labelFont(size: size),
+            .foregroundColor: color, .paragraphStyle: paragraph,
         ])
     }
 
     private func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+}
+
+private final class CanvasAccessibilityButton: NSAccessibilityElement {
+    var press: (() -> Void)?
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let press else { return false }
+        press()
+        return true
+    }
 }
 
 func paintSchematic(_ frames: [CGRect], in area: CGRect) {

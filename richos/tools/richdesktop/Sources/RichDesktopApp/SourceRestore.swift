@@ -71,7 +71,7 @@ enum SourceRestore {
         }.value
     }
 
-    private static func resolveFile(_ source: WindowSource) -> URL? {
+    static func resolveFile(_ source: WindowSource) -> URL? {
         let url: URL
         if let bookmark = source.bookmark {
             var stale = false

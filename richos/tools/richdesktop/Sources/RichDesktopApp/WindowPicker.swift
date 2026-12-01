@@ -359,3 +359,54 @@ extension WorkspaceWindow {
     var ownerAndVisibility: String { ownerName + (visibility.map { " · " + $0.label.lowercased() } ?? "") }
     var applicationIcon: NSImage? { applicationURL.map { NSWorkspace.shared.icon(forFile: $0.path) } }
 }
+
+@MainActor
+enum ReconnectWindow {
+    static func choose(_ choices: [NativeWindow], application: String, safe: CGRect) -> NativeWindow? {
+        let modal = DesktopModal<NativeWindow>()
+        return modal.run(title: "Reconnect Window", safe: safe) {
+            ReconnectContent(choices: choices, application: application, cancel: modal.cancel, use: modal.submit)
+        }
+    }
+}
+
+private struct ReconnectContent: View {
+    @Environment(\.colorScheme) private var scheme
+    let choices: [NativeWindow]
+    let application: String
+    let cancel: () -> Void
+    let use: (NativeWindow) -> Void
+
+    var body: some View {
+        let palette = DesktopDesign(scheme)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Reconnect Window").font(.system(size: 26, design: .serif)).accessibilityAddTraits(.isHeader)
+            Text(choices.isEmpty ? "No matching windows are open on this display." : "Choose the window for this place.")
+                .foregroundStyle(Color(nsColor: palette.soft))
+            if !choices.isEmpty {
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(choices, id: \.identity) { window in
+                            HStack(spacing: 8) {
+                                DesktopSheetRow(name: window.title,
+                                    detail: "\(application) · \(Int(window.frame.width)) × \(Int(window.frame.height))",
+                                    icon: window.application.icon, outcome: "", includesCheck: false)
+                                Button("Use This Window") { use(window) }.buttonStyle(DesktopSheetButtonStyle())
+                                    .accessibilityLabel("Use This Window · " + window.title)
+                            }
+                        }
+                    }
+                }
+                .frame(height: min(312, CGFloat(choices.count) * 57))
+            }
+            HStack(spacing: 6) {
+                DesktopKeycap("Esc")
+                Text("cancels").foregroundStyle(Color(nsColor: palette.soft))
+                Spacer()
+                Button("Cancel", action: cancel).buttonStyle(DesktopSheetButtonStyle()).keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20).frame(width: 550).fixedSize(horizontal: false, vertical: true)
+        .modifier(DesktopPopoverChrome())
+    }
+}

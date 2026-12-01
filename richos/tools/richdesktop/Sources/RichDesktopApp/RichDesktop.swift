@@ -73,6 +73,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var preferredMember: UUID?
     private var placeStatuses: [UUID: CanvasPlace] = [:]
     private var pendingPlaceActions: Set<UUID> = []
+    private var openingPlaces: [UUID: String] = [:]
+    private var stagePreview = false
     private var paused: DesktopView?
     private var sweep: [CanvasGeometry.Member] = []
     private var sweepTargets = CanvasGeometry.SweepTargets(members: [])
@@ -679,7 +681,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         ordering?.cancel()
         sourceTask?.cancel()
         reopening = nil
-        restoredSources = [:]
+        if current.workspaceID != view.workspaceID { restoredSources = [:] }
+        openingPlaces = [:]
+        stagePreview = false
         liveFrames = [:]
         observedNativeFrames = [:]
         savedViewChanged = false
@@ -781,7 +785,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             let outcome: DesktopTiming.Outcome = !trusted ? .unavailable : linked.count == workspace.windows.count ? .complete : .issues
             DesktopTiming.record(.canvasLink, span: linkSpan, outcome: outcome,
                                  total: workspace.windows.count, confirmed: linked.count)
-            if !self.wheelPreview, self.pendingFocus == nil {
+            if !self.wheelPreview, !self.stagePreview, self.pendingFocus == nil {
                 self.updatePlaces(workspace, with: linked)
             }
             guard capture else { return }
@@ -1340,6 +1344,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     private func click(_ point: CGPoint) {
         if acknowledgeWheel(at: point) { return }
+        if stagePreview { return }
         if edit != nil {
             if let tile = surface.tile(at: point) {
                 if !editSelection.insert(tile.id).inserted { editSelection.remove(tile.id) }
@@ -1368,7 +1373,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func frame(_ rectangle: CGRect, commit: Bool) {
-        guard pendingFocus == nil, !wheelPreview else { return }
+        guard pendingFocus == nil, !wheelPreview, !stagePreview else { return }
         let unavailable = Set(currentWorkspace?.windows.filter { $0.visibility == .fullscreen || $0.visibility == .offSpace }.map(\.id) ?? [])
         let ids = sweepTargets.touched(by: rectangle).filter { !unavailable.contains($0) }
         if !commit {
@@ -1531,18 +1536,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func renderWheelPreviews() {
-        let caption = CanvasPlace(label: "Preview",
-            detail: wheelWaiting ? "Waiting for the wheel to stop" : "Choose a window to focus it",
-            actions: wheelWaiting ? [] : ["Focus Window"])
+        let message = stagePreview ? "Live Focus Unavailable in Current Layout" : "Waiting for the wheel to stop"
+        let caption = CanvasPlace(label: "Preview", detail: message,
+                                  actions: wheelWaiting || stagePreview ? [] : ["Focus Window"])
         placeStatuses = Dictionary(uniqueKeysWithValues: (focusedMembers(in: current) ?? []).map { ($0, caption) })
         surface.places = placeStatuses
-        surface.hint = wheelWaiting ? "Waiting for the wheel to stop" : "Choose a window to focus it"
+        surface.hint = stagePreview ? message : wheelWaiting
+            ? "The wheel kept turning for three seconds after the roll in, so these windows are previews."
+            : "The wheel has stopped. Choose a window to focus it."
+        renderCanvasActions()
         rebuildMenu()
     }
 
     private func performPlace(_ id: UUID, action: String) {
         if action == "Focus Window", wheelPreview {
-            guard !wheelWaiting else { return }
+            guard !wheelWaiting, !stagePreview else { return }
             wheelPreview = false
             preferredMember = id
             placeStatuses = [:]
@@ -1555,6 +1563,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
               let member = workspace.windows.first(where: { $0.id == id }) else { return }
         let saved = selectedSavedView(in: current)
         let source = saved?.placements.first(where: { $0.windowID == id })?.source ?? member.source
+        if action == "Keep Its Place" {
+            surface.hint = "“" + member.label + "” keeps its place in this view."
+            return
+        }
+        closeSettings()
         let token = generation
         pendingPlaceActions.insert(id)
         Task { [weak self] in
@@ -1568,7 +1581,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 let available = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
                 guard self.generation == token else { return }
                 let choices = available.filter { $0.application.bundleIdentifier == source.bundleIdentifier }
-                guard let chosen = self.chooseWindow(from: choices) else { return }
+                guard let chosen = ReconnectWindow.choose(choices, application: member.ownerName, safe: coordinates.appKitSafeFrame),
+                      self.generation == token else { return }
                 result = .linked(chosen)
             case "Show App":
                 guard let owner = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first,
@@ -1594,6 +1608,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
                 result = .openedInApp
             case "Open Chat", "Open Window":
+                self.openingPlaces[id] = self.openingText(source, member: member)
+                self.updatePlaces(workspace, with: self.nativeWindows)
                 if source.kind == .richFiles || source.kind == .richOS {
                     result = await SuiteSources.restore(id, source: source, display: coordinates.nativeFrame,
                                                         explicitChat: action == "Open Chat")
@@ -1608,32 +1624,30 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 return
             }
             guard self.generation == token else { return }
+            self.openingPlaces.removeValue(forKey: id)
             self.restoredSources[id] = result
             if case .linked(let linked, let opened) = result, self.attach(linked, member: id, workspaceID: workspace.id) {
                 let old = self.current
                 self.show(old, record: false, resize: opened ? [id] : [])
+                if action == "Reconnect Window" { self.surface.hint = "“" + member.label + "” is reconnected." }
             } else {
                 self.updatePlaces(workspace, with: self.nativeWindows)
             }
         }
     }
 
-    private func chooseWindow(from choices: [NativeWindow]) -> NativeWindow? {
-        let alert = NSAlert()
-        alert.messageText = "Reconnect Window"
-        alert.informativeText = choices.isEmpty ? "No matching windows are open on this display." : "Choose the window for this place."
-        let list = NSPopUpButton()
-        list.addItems(withTitles: choices.enumerated().map { index, window in
-            "\(index + 1). \(window.title) · \(Int(window.frame.width)) × \(Int(window.frame.height))"
-        })
-        if !choices.isEmpty {
-            list.frame = CGRect(x: 0, y: 0, width: 335, height: 30)
-            alert.accessoryView = list
+    private func openingText(_ source: WindowSource, member: WorkspaceWindow) -> String {
+        switch source.kind {
+        case .web:
+            let raw = source.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                .queryItems?.first { $0.name == "t" || $0.name == "start" }?.value
+            if let raw, let seconds = Int(raw.trimmingCharacters(in: CharacterSet(charactersIn: "s"))), seconds >= 0 {
+                return "Opening the link at " + String(format: "%d:%02d", seconds / 60, seconds % 60)
+            }
+            return "Opening the link in " + member.ownerName
+        case .document: return "Opening the original in " + member.ownerName
+        default: return "Opening in " + member.ownerName
         }
-        alert.addButton(withTitle: "Use This Window").isEnabled = !choices.isEmpty
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn, choices.indices.contains(list.indexOfSelectedItem) else { return nil }
-        return choices[list.indexOfSelectedItem]
     }
 
     private func locateOriginal(_ source: WindowSource) -> WindowSource? {
@@ -1674,24 +1688,41 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func updatePlaces(_ workspace: Workspace, with linked: [UUID: NativeWindow]) {
-        guard current.workspaceID == workspace.id, !wheelPreview, pendingFocus == nil else { return }
+        guard current.workspaceID == workspace.id, !wheelPreview, !stagePreview, pendingFocus == nil else { return }
         placeStatuses = [:]
         let saved = selectedSavedView(in: current)
         for item in workspace.windows where linked[item.id] == nil {
             let source = saved?.placements.first(where: { $0.windowID == item.id })?.source ?? item.source
             let app = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first
             let status: CanvasPlace
+            if let detail = openingPlaces[item.id] {
+                placeStatuses[item.id] = CanvasPlace(label: "Opening", detail: detail, actions: [])
+                continue
+            }
             switch restoredSources[item.id] {
             case .openedInApp:
-                status = CanvasPlace(label: "Opened in App", detail: "The app’s windows stayed where they were.", actions: ["Reconnect Window"])
+                status = CanvasPlace(label: "Opened in App",
+                    detail: "\(item.ownerName) opened the source. Its windows stayed where they were.",
+                    actions: ["Reconnect Window"])
             case .needsChat:
                 status = CanvasPlace(label: "Needs you", detail: "RichOS is in another conversation.", actions: ["Open Chat"])
             case .needsWindow:
-                status = CanvasPlace(label: "Needs you", detail: "Choose an existing window.", actions: ["Reconnect Window"])
+                status = CanvasPlace(label: "Needs you", detail: "Choose an existing window.",
+                    actions: ["Reconnect Window", source.kind == .application ? "Open App" : "Open Window"])
+            case .missing where source.kind == .document && SourceRestore.resolveFile(source) != nil:
+                status = CanvasPlace(label: "Original available", detail: source.url?.path ?? "Open the original to reconnect this place.",
+                                     actions: ["Open Window", "Keep Its Place"])
             case .missing:
-                status = CanvasPlace(label: "Original unavailable", detail: "The saved place will stay here.", actions: ["Locate", "Keep Its Place"])
+                status = CanvasPlace(label: "Original unavailable", detail: source.url?.path ?? "The saved place will stay here.",
+                                     actions: ["Locate", "Keep Its Place"])
+            case .failed:
+                status = CanvasPlace(label: "Needs you", detail: "The original could not be opened.",
+                                     actions: ["Reconnect Window", source.kind == .application ? "Open App" : "Open Window"])
             default:
-                if app?.isHidden == true {
+                if source.kind == .document, source.url?.isFileURL == true, SourceRestore.resolveFile(source) == nil {
+                    status = CanvasPlace(label: "Original unavailable", detail: source.url?.path ?? "The saved place will stay here.",
+                                         actions: ["Locate", "Keep Its Place"])
+                } else if app?.isHidden == true {
                     status = CanvasPlace(label: "Hidden", detail: "Show this app to use its windows.", actions: ["Show App"])
                 } else if app != nil, item.visibility == .minimized {
                     status = CanvasPlace(label: "Minimized", detail: "Its place is still in this view.", actions: ["Restore Window"])
@@ -1758,6 +1789,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 }
             }
             self.updatePlaces(workspace, with: self.nativeWindows)
+            let stageManagerEnabled = CFPreferencesCopyAppValue("GloballyEnabled" as CFString,
+                                                                "com.apple.WindowManager" as CFString) as? Bool == true
+            if stageManagerEnabled, canvasLeaves == nil {
+                self.stagePreview = true
+                self.loadingFocus = false
+                self.renderWheelPreviews()
+                DesktopTiming.record(.desktopHandoff, span: span, outcome: .unavailable, total: ids.count, confirmed: 0)
+                return
+            }
             let candidates = ids.compactMap { id -> WindowPlacement? in
                 guard let window = self.nativeWindows[id], let tile = canvas.first(where: { $0.id == id }),
                       saved != nil || tile.groups.count == 1 else { return nil }
@@ -1817,7 +1857,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                     self.loadingFocus = false
                     self.liveFrames = [:]
                     self.render()
-                    self.surface.hint = "Live Focus Unavailable in Current Layout"
+                    self.stagePreview = true
+                    self.renderWheelPreviews()
                     self.panel.orderFrontRegardless()
                     return
                 }
