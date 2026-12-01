@@ -112,6 +112,16 @@ private struct CatalogueContent: View {
                 CatalogueSearch(query: $query, focused: $searching, palette: palette,
                                 move: move, open: openSelected, close: close)
                     .frame(height: 24)
+                    .overlay(alignment: .leading) {
+                        if query.isEmpty {
+                            Text("Type a view’s name…")
+                                .font(DesktopFonts.swiftText(18))
+                                .foregroundStyle(Color(nsColor: palette.soft))
+                                .padding(.leading, 3)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             }
             .padding(.horizontal, 12)
             .frame(height: 42)
@@ -206,6 +216,8 @@ private struct CatalogueSearch: NSViewRepresentable {
     func makeNSView(context: Context) -> CatalogueSearchField {
         let field = CatalogueSearchField()
         field.setAccessibilityLabel("Find a saved view by name")
+        field.setAccessibilitySubrole(.searchField)
+        field.setAccessibilityHelp("Type a view’s name…")
         field.delegate = context.coordinator
         field.isBordered = false
         field.isBezeled = false
@@ -219,10 +231,7 @@ private struct CatalogueSearch: NSViewRepresentable {
     func updateNSView(_ field: CatalogueSearchField, context: Context) {
         context.coordinator.parent = self
         field.textColor = palette.ink
-        let placeholder = palette.ground.blended(withFraction: palette.soft.alphaComponent, of: palette.ink) ?? palette.soft
-        field.placeholderAttributedString = NSAttributedString(string: "Type a view’s name…", attributes: [
-            .font: DesktopFonts.text(18), .foregroundColor: placeholder,
-        ])
+        (field.currentEditor() as? NSTextView)?.insertionPointColor = palette.ink
         if field.stringValue != query { field.stringValue = query }
     }
 
