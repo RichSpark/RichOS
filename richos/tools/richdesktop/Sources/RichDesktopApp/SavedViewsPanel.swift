@@ -83,6 +83,7 @@ private struct CatalogueContent: View {
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
     @State private var index = 0
+    @State private var searching = false
     let entries: [CatalogueEntry]
     let height: CGFloat
     let close: () -> Void
@@ -103,11 +104,31 @@ private struct CatalogueContent: View {
                 DesktopKeycap("Return")
                 Text("opens").foregroundStyle(Color(nsColor: palette.soft))
             }
-            CatalogueSearch(query: $query, move: move, open: openSelected, close: close)
-                .frame(height: 39)
-                .padding(.horizontal, 8)
-                .background(Color(nsColor: palette.ground), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: palette.control)))
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 16))
+                    .foregroundStyle(Color(nsColor: palette.soft))
+                    .accessibilityHidden(true)
+                CatalogueSearch(query: $query, focused: $searching, palette: palette,
+                                move: move, open: openSelected, close: close)
+                    .frame(height: 24)
+                    .overlay(alignment: .leading) {
+                        if query.isEmpty {
+                            Text("Type a view’s name…")
+                                .font(DesktopFonts.swiftText(18))
+                                .foregroundStyle(Color(nsColor: palette.soft))
+                                .padding(.leading, 3)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 42)
+            .background(Color(nsColor: palette.ground), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color(nsColor: searching ? palette.goldText : palette.control),
+                              lineWidth: searching ? 2 : 1))
             if matches.isEmpty {
                 Text(query.isEmpty ? "Nothing is saved yet. Drag across a few windows, then press +."
                      : "No saved view is called “" + query + "”.")
@@ -186,34 +207,49 @@ private struct CatalogueContent: View {
 
 private struct CatalogueSearch: NSViewRepresentable {
     @Binding var query: String
+    @Binding var focused: Bool
+    let palette: DesktopDesign
     let move: (Int) -> Void
     let open: () -> Void
     let close: () -> Void
 
-    func makeNSView(context: Context) -> NSSearchField {
+    func makeNSView(context: Context) -> CatalogueSearchField {
         let field = CatalogueSearchField()
-        field.placeholderString = "Type a view’s name…"
         field.setAccessibilityLabel("Find a saved view by name")
+        field.setAccessibilitySubrole(.searchField)
+        field.setAccessibilityHelp("Type a view’s name…")
         field.delegate = context.coordinator
         field.isBordered = false
+        field.isBezeled = false
         field.drawsBackground = false
-        field.font = .systemFont(ofSize: 16)
+        field.focusRingType = .none
+        field.font = DesktopFonts.text(18)
+        field.reportsFocus = { [weak coordinator = context.coordinator] in coordinator?.setFocused($0) }
         return field
     }
 
-    func updateNSView(_ field: NSSearchField, context: Context) {
+    func updateNSView(_ field: CatalogueSearchField, context: Context) {
         context.coordinator.parent = self
+        field.textColor = palette.ink
+        (field.currentEditor() as? NSTextView)?.insertionPointColor = palette.ink
         if field.stringValue != query { field.stringValue = query }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    final class Coordinator: NSObject, NSSearchFieldDelegate {
+    final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: CatalogueSearch
         init(_ parent: CatalogueSearch) { self.parent = parent }
-        func controlTextDidChange(_ notice: Notification) {
-            if let field = notice.object as? NSSearchField { parent.query = field.stringValue }
+
+        func setFocused(_ focused: Bool) {
+            if parent.focused != focused { parent.focused = focused }
         }
+
+        func controlTextDidChange(_ notice: Notification) {
+            if let field = notice.object as? NSTextField { parent.query = field.stringValue }
+        }
+
+        func controlTextDidEndEditing(_ notice: Notification) { setFocused(false) }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
             switch command {
@@ -228,12 +264,23 @@ private struct CatalogueSearch: NSViewRepresentable {
     }
 }
 
-private final class CatalogueSearchField: NSSearchField {
+private final class CatalogueSearchField: NSTextField {
+    var reportsFocus: ((Bool) -> Void)?
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.window?.makeFirstResponder(self)
         }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.reportsFocus?(self.currentEditor() != nil)
+        }
+        return true
     }
 }

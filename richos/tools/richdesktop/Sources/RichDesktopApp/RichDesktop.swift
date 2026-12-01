@@ -633,6 +633,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         canvasActions.isHidden = yieldsControls && paused == nil
         surface.showsChrome = !canvasActions.isHidden
         if canvasActions.isHidden { dismissWheelHint() }
+        else if wheelHintWindow?.isVisible == true { placeWheelHint() }
     }
 
     private func desktopForegroundWindow() -> CGRect? {
@@ -694,6 +695,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func settings() {
+        dismissWheelHint()
         if let settingsWindow, settingsWindow.isVisible {
             settingsWindow.makeKey()
             settingsWindow.orderFrontRegardless()
@@ -736,7 +738,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showWheelHint() {
-        guard let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
         wheelHintWindow?.close()
         let hint = DesktopPopup(title: "Mouse wheel navigation", content: DesktopWheelHint(reverse: controls.invertsWheel,
                                                                                            close: { [weak self] in
@@ -744,15 +745,23 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }))
         wheelHintWindow = hint
         hint.onScroll = { [weak self] event in self?.scroll(event, at: CGPoint(x: -1, y: -1)) }
+        placeWheelHint()
+        hint.orderFrontRegardless()
+    }
+
+    private func placeWheelHint() {
+        guard let hint = wheelHintWindow,
+              let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
         hint.place(in: safe, above: controls.anchor(for: .overview) ?? CGRect(x: safe.midX, y: safe.minY + 2, width: 0, height: 0),
                    alignLeading: controls.anchor(for: .overview) != nil)
-        hint.orderFrontRegardless()
+        surface.wheelHintFrame = surface.convert(panel.convertFromScreen(hint.frame), from: nil)
     }
 
     private func dismissWheelHint() {
         guard wheelHintWindow != nil else { return }
         wheelHintWindow?.close()
         wheelHintWindow = nil
+        surface.wheelHintFrame = nil
         DesktopPreferences.set(.wheelHintSeen, true)
         DesktopPreferences.synchronize()
     }
@@ -927,6 +936,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false, deferFocus: Bool = false,
                       resize: Set<UUID> = [], resuming: [UUID: CGRect] = [:]) {
+        let mapSpan = view == .overview ? DesktopTiming.Span() : nil
         if edit != nil, view != current {
             doneArrange()
             guard edit == nil else { return }
@@ -938,6 +948,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let previousFrames = visibleWindowTiles()
         surface.stopTransition()
         surface.clearNotice()
+        surface.afterPaint = nil
         generation += 1
         handoff?.cancel()
         placement?.cancel()
@@ -999,11 +1010,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             restoreDesktopPlacements()
         } else {
             updateScreen()
+            if mapSpan != nil { refreshDesktopPreview() }
             render()
             if deferredCount > 0, view != .overview, focusedMembers(in: view) == nil {
                 surface.hint = deferredCount == 1
                     ? "The window you left out is still open in its app."
                     : "The \(deferredCount) windows you left out are still open in their apps."
+            }
+            if let mapSpan {
+                let count = desktopPreview.count
+                surface.afterPaint = { [weak self] in
+                    self?.trace.info("first Overview paint with \(count, privacy: .public) Desktop windows")
+                    DesktopTiming.record(.desktopPreview, span: mapSpan, outcome: .complete, total: count, confirmed: count)
+                }
             }
             panel.orderFrontRegardless()
             if view == .overview { refreshMap() }
@@ -1485,24 +1504,33 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mapTask?.cancel()
         let token = generation
         mapTask = Task { [weak self] in
-            let (windows, ordered) = await Task.detached {
-                (WindowAccessibility.snapshot(on: coordinates.nativeFrame), WindowAccessibility.order())
+            let windows = await Task.detached {
+                WindowAccessibility.snapshot(on: coordinates.nativeFrame)
             }.value
             guard let self, !Task.isCancelled, self.generation == token, self.current == .overview else { return }
             self.mapWindows = windows
-            let byNumber = Dictionary(uniqueKeysWithValues: windows.map { ($0.identity.number, $0) })
-            self.desktopPreview = ordered.compactMap { row in
-                guard row.process != ProcessInfo.processInfo.processIdentifier,
-                      row.frame.intersects(coordinates.nativeFrame),
-                      let owner = NSRunningApplication(processIdentifier: row.process),
-                      owner.activationPolicy == .regular else { return nil }
-                return CanvasMapPreview(frame: row.frame, name: byNumber[row.number]?.title ?? owner.localizedName ?? "Window",
-                                        icon: owner.icon)
-            }
+            self.refreshDesktopPreview()
             let screen = NSScreen.screens.first { $0.frame == coordinates.appKitFrame }
             self.mapWallpaper = screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
                 .flatMap { NSImage(contentsOf: $0) }
             self.renderMap()
+        }
+    }
+
+    /// WindowServer supplies the first frame without waiting for other applications to answer AX.
+    private func refreshDesktopPreview() {
+        guard let coordinates else { desktopPreview = []; return }
+        let ownProcess = ProcessInfo.processInfo.processIdentifier
+        let apps = Dictionary(uniqueKeysWithValues: NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && !$0.isHidden && !$0.isTerminated && $0.processIdentifier != ownProcess }
+            .map { ($0.processIdentifier, $0) })
+        let known = Dictionary(uniqueKeysWithValues: mapWindows.map { ($0.identity.number, $0) })
+        desktopPreview = WindowAccessibility.order().compactMap { row in
+            guard row.frame.intersects(coordinates.nativeFrame), let owner = apps[row.process] else { return nil }
+            let linked = known[row.number].flatMap {
+                $0.identity.process == row.process && $0.identity.launched == owner.launchDate ? $0 : nil
+            }
+            return CanvasMapPreview(frame: row.frame, name: linked?.title ?? owner.localizedName ?? "Window", icon: owner.icon)
         }
     }
 
@@ -1578,7 +1606,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let titleWidths = Dictionary(windows.map { ($0.id, CanvasSurface.titleWidth($0.title)) },
                                      uniquingKeysWith: { value, _ in value })
-        let labels = CanvasGeometry.coveredLabels(for: sweep, within: content, titleWidths: titleWidths) { member, cover in
+        // An uncovered window can draw either a preview tag or an icon caption.
+        let visibleLabelFrames = Dictionary(windows.map { tile in
+            (tile.id, [CanvasSurface.iconTitleFrame(in: tile.frame), CanvasSurface.windowTagFrame(for: tile)])
+        }, uniquingKeysWith: { value, _ in value })
+        let labels = CanvasGeometry.coveredLabels(for: sweep, within: content, titleWidths: titleWidths,
+                                                 visibleLabelFrames: visibleLabelFrames) { member, cover in
             let name = names[member]?.label ?? "Window"
             let text = appNames[cover].map { name + " behind " + $0 } ?? name
             return min(360, CanvasSurface.titleWidth(text) + 42)

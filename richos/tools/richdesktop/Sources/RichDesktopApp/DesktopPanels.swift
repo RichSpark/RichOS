@@ -93,8 +93,13 @@ final class DesktopPanels {
     private let secondary: [Action] = [.saved, .settings]
     private var dockFrame: CGRect?
     private var autoHides = false
-    private var dockIsVisible = true
     private var dockEdge = "bottom"
+    private var dockClearance: CGFloat = 80
+    private var dockProcess: pid_t?
+    private var dockVisible = false
+    private var globalPointerMonitor: Any?
+    private var localPointerMonitor: Any?
+    private var revealTimer: Timer?
     private var hideAfter: TimeInterval = 0
     private var lastDockFrame: CGRect?
     private var compact = false
@@ -113,6 +118,12 @@ final class DesktopPanels {
     init(onAction: @escaping (Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         self.onAction = onAction
         self.onScroll = onScroll
+    }
+
+    deinit {
+        if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
+        if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
+        revealTimer?.invalidate()
     }
 
     var invertsWheel: Bool { DesktopPreferences.enabled(.reverseWheel) }
@@ -144,6 +155,7 @@ final class DesktopPanels {
         self.foregroundWindow = foregroundWindow
         previousName = previous
         nextName = next
+        updateRevealMonitoring()
         draw()
     }
 
@@ -154,12 +166,86 @@ final class DesktopPanels {
             let info = await Task.detached { DockGeometry.read() }.value
             guard let self else { return }
             self.refreshing = false
+            if self.autoHides != info.autoHides || self.dockEdge != info.edge || self.dockProcess != info.process {
+                self.hideAfter = 0
+                self.dockVisible = false
+            }
             self.dockFrame = info.frame
             self.autoHides = info.autoHides
-            self.dockIsVisible = info.isVisible
             self.dockEdge = info.edge
+            self.dockClearance = info.clearance
+            self.dockProcess = info.process
+            self.updateRevealMonitoring()
+            self.updateDockVisibility()
             self.draw()
         }
+    }
+
+    private var monitorsDockReveal: Bool {
+        autoHides && !yielded && coordinates != nil && dockProcess != nil
+    }
+
+    private var pointerAtDockEdge: Bool {
+        guard let screen = coordinates?.appKitFrame else { return false }
+        let point = NSEvent.mouseLocation
+        guard screen.insetBy(dx: -1, dy: -1).contains(point) else { return false }
+        switch dockEdge {
+        case "left": return point.x <= screen.minX + 2
+        case "right": return point.x >= screen.maxX - 2
+        default: return point.y <= screen.minY + 2
+        }
+    }
+
+    private func updateRevealMonitoring() {
+        guard monitorsDockReveal else {
+            if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
+            if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
+            globalPointerMonitor = nil
+            localPointerMonitor = nil
+            revealTimer?.invalidate()
+            revealTimer = nil
+            dockVisible = false
+            return
+        }
+        guard globalPointerMonitor == nil else { return }
+        let movement: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        globalPointerMonitor = NSEvent.addGlobalMonitorForEvents(matching: movement) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackDockReveal() }
+        }
+        localPointerMonitor = NSEvent.addLocalMonitorForEvents(matching: movement) { [weak self] event in
+            self?.trackDockReveal()
+            return event
+        }
+        trackDockReveal()
+    }
+
+    private func trackDockReveal() {
+        guard revealTimer == nil, !dockVisible, pointerAtDockEdge else { return }
+        updateDockVisibility()
+        guard !dockVisible else { return }
+        // Mouse movement wakes the probe. Only the Dock's onscreen surface can reveal the panels.
+        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                self?.updateDockVisibility()
+                if self?.dockVisible != false || self?.pointerAtDockEdge != true {
+                    timer.invalidate()
+                    self?.revealTimer = nil
+                }
+            }
+        }
+        revealTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func updateDockVisibility() {
+        guard monitorsDockReveal, let dockProcess else { return }
+        let visible = DockGeometry.isVisible(process: dockProcess)
+        guard visible != dockVisible else { return }
+        dockVisible = visible
+        // Give the pointer time to reach an accessory panel after leaving the Dock.
+        hideAfter = ProcessInfo.processInfo.systemUptime + 0.7
+        draw()
+        if visible { refreshDock() }
     }
 
     func showBoundary(_ message: String) {
@@ -216,19 +302,15 @@ final class DesktopPanels {
             return rect
         }
         let pointer = NSEvent.mouseLocation
-        let nearEdge: Bool
-        switch dockEdge {
-        case "left": nearEdge = pointer.x <= screen.minX + 7 && pointer.x >= screen.minX - 1
-        case "right": nearEdge = pointer.x >= screen.maxX - 7 && pointer.x <= screen.maxX + 1
-        default: nearEdge = pointer.y <= screen.minY + 7 && pointer.y >= screen.minY - 1
-        }
-        let visibleDock = !autoHides || dockIsVisible || nearEdge ? dock : nil
-        if let visibleDock { lastDockFrame = visibleDock }
-        let restingLeft = sideBySide(coordinates, dock: visibleDock ?? lastDockFrame)?.0.minX ?? (safe.midX - 164)
+        if let dock { lastDockFrame = dock }
         if autoHides {
             let now = ProcessInfo.processInfo.systemUptime
-            if visibleDock != nil || nearEdge { hideAfter = now + 0.7 }
-            if !left.isKeyWindow, !right.isKeyWindow, visibleDock == nil, now >= hideAfter {
+            let pointerOnPanels = [left, right].contains { $0.isVisible && $0.frame.insetBy(dx: -14, dy: -14).contains(pointer) }
+            let pointerOnDock = dock?.insetBy(dx: -14, dy: -14).contains(pointer) == true
+            if dockVisible || (hideAfter > now && (pointerOnPanels || pointerOnDock)) { hideAfter = now + 0.7 }
+            let usingPanelKeys = hideAfter > 0 && (left.usingKeyboard || right.usingKeyboard)
+            if !dockVisible, now >= hideAfter, !usingPanelKeys {
+                let restingLeft = sideBySide(coordinates, dock: dock ?? lastDockFrame)?.0.minX ?? (safe.midX - 164)
                 left.orderOut(nil)
                 right.orderOut(nil)
                 compact = false
@@ -237,8 +319,9 @@ final class DesktopPanels {
                 return
             }
         }
+        let visibleDock = dock ?? (autoHides ? lastDockFrame : nil)
         ledge.orderOut(nil)
-        if let (leftFrame, rightFrame) = sideBySide(coordinates, dock: visibleDock ?? (autoHides ? lastDockFrame : nil)) {
+        if let (leftFrame, rightFrame) = sideBySide(coordinates, dock: visibleDock) {
             compact = false
             if let foregroundWindow, foregroundWindow.intersects(leftFrame) || foregroundWindow.intersects(rightFrame) {
                 dismiss()
@@ -251,10 +334,12 @@ final class DesktopPanels {
             right.orderOut(nil)
             let actions = primary + secondary
             let width = DockGlass.width(actions: actions, labels: false, depth: true, compact: true)
-            let bottomDock = (visibleDock ?? (autoHides ? lastDockFrame : nil)).flatMap {
+            let bottomDock = visibleDock.flatMap {
                 $0.width > $0.height ? $0 : nil
             }
-            let y = max(safe.minY, bottomDock?.maxY ?? safe.minY) + 8
+            // Auto-hide removes the Dock inset from visibleFrame, even during reveal.
+            let fallback = autoHides && dockEdge == "bottom" ? screen.minY + dockClearance : safe.minY
+            let y = max(safe.minY, bottomDock?.maxY ?? fallback) + 8
             let frame = CGRect(x: safe.midX - width / 2, y: y, width: width, height: 46).integral
             if foregroundWindow?.intersects(frame) == true {
                 dismiss()
@@ -277,6 +362,7 @@ private final class DockPanel: NSPanel {
     private let glass = DockGlass()
     private var keyboardHint: NSPanel?
     private var boundaryTimer: Timer?
+    private(set) var usingKeyboard = false
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -292,7 +378,19 @@ private final class DockPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func sendEvent(_ event: NSEvent) {
+        // A nonactivating panel can keep key status after another app has the pointer.
+        // Only actual keyboard navigation holds an auto-hidden panel open.
+        switch event.type {
+        case .keyDown: usingKeyboard = true
+        case .leftMouseDown, .rightMouseDown: usingKeyboard = false
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
     override func resignKey() {
+        usingKeyboard = false
         keyboardHint?.orderOut(nil)
         super.resignKey()
     }
@@ -355,6 +453,7 @@ private final class DockPanel: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
+        usingKeyboard = false
         boundaryTimer?.invalidate()
         boundaryTimer = nil
         keyboardHint?.orderOut(nil)
@@ -513,6 +612,7 @@ private final class DockDepth: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let palette = DesktopDesign(effectiveAppearance)
+        let activeMark = horizontal ? palette.edgeTabDepthMark : palette.goldText
         var x: CGFloat = 0
         var y = bounds.maxY - 1
         for (index, width) in [17.0, 13, 9, 5].enumerated() {
@@ -520,7 +620,7 @@ private final class DockDepth: NSView {
             let frame = horizontal
                 ? CGRect(x: x, y: bounds.midY - height / 2, width: width, height: height)
                 : CGRect(x: bounds.midX - width / 2, y: y - height, width: width, height: height)
-            (index == depth ? palette.goldText : palette.ink.withAlphaComponent(0.62)).setFill()
+            (index == depth ? activeMark : palette.ink.withAlphaComponent(0.62)).setFill()
             NSBezierPath(roundedRect: frame, xRadius: 2, yRadius: 2).fill()
             x += width + 4
             y -= height + 4
@@ -625,8 +725,19 @@ private enum DockGeometry {
     struct Snapshot: Sendable {
         let frame: CGRect?
         let autoHides: Bool
-        let isVisible: Bool
         let edge: String
+        let clearance: CGFloat
+        let process: pid_t?
+    }
+
+    static func isVisible(process: pid_t) -> Bool {
+        let level = CGWindowLevelForKey(.dockWindow)
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.contains { window in
+            window[kCGWindowOwnerPID as String] as? pid_t == process &&
+                window[kCGWindowLayer as String] as? Int32 == level &&
+                (window[kCGWindowAlpha as String] as? Double ?? 0) > 0
+        }
     }
 
     static func read() -> Snapshot {
@@ -634,24 +745,13 @@ private enum DockGeometry {
         CFPreferencesAppSynchronize(domain)
         let autoHides = CFPreferencesCopyAppValue("autohide" as CFString, domain) as? Bool ?? false
         let edge = CFPreferencesCopyAppValue("orientation" as CFString, domain) as? String ?? "bottom"
-        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first,
-              let frame = frame(process: dock.processIdentifier) else {
-            return Snapshot(frame: nil, autoHides: autoHides, isVisible: false, edge: edge)
-        }
-        let visible = !autoHides || onScreen(process: dock.processIdentifier, matching: frame)
-        return Snapshot(frame: frame, autoHides: autoHides, isVisible: visible, edge: edge)
-    }
-
-    private static func onScreen(process: pid_t, matching frame: CGRect) -> Bool {
-        let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        return rows.contains { row in
-            guard row[kCGWindowOwnerPID as String] as? pid_t == process,
-                  row[kCGWindowAlpha as String] as? Double ?? 1 > 0.05,
-                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
-            let overlap = rect.intersection(frame)
-            return !overlap.isNull && overlap.width >= frame.width * 0.6 && overlap.height >= frame.height * 0.6
-        }
+        let tileSize = CFPreferencesCopyAppValue("tilesize" as CFString, domain) as? Double ?? 64
+        let magnifies = CFPreferencesCopyAppValue("magnification" as CFString, domain) as? Bool ?? false
+        let largeSize = CFPreferencesCopyAppValue("largesize" as CFString, domain) as? Double ?? 128
+        let clearance = CGFloat(max(tileSize, magnifies ? largeSize : 0) + 16)
+        let process = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+        return Snapshot(frame: process.flatMap { frame(process: $0) }, autoHides: autoHides,
+                        edge: edge, clearance: clearance, process: process)
     }
 
     private static func frame(process: pid_t) -> CGRect? {

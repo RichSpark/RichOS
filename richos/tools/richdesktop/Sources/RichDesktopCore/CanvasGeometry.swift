@@ -58,6 +58,7 @@ public enum CanvasGeometry {
     /// A title covered by another window gets a tag near its original position.
     public static func coveredLabels(for members: [Member], within canvas: CGRect,
                                      titleWidths: [UUID: CGFloat] = [:],
+                                     visibleLabelFrames: [UUID: [CGRect]] = [:],
                                      tagWidth: (UUID, UUID) -> CGFloat = { _, _ in 240 }) -> [UUID: CoveredLabel] {
         var labels: [UUID: CoveredLabel] = [:]
         guard usable(canvas), canvas.width >= 80, canvas.height >= 24 else { return labels }
@@ -74,6 +75,7 @@ public enum CanvasGeometry {
                 obscured.append((member, cover))
             } else {
                 occupied.append(title)
+                occupied += visibleLabelFrames[member.id, default: []].filter(usable)
             }
         }
 

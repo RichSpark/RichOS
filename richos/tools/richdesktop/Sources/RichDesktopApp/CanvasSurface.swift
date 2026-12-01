@@ -74,6 +74,7 @@ final class CanvasSurface: NSView {
     var editing = false
     var showsChrome = true { didSet { needsDisplay = true } }
     var controlsInset: CGFloat = 0 { didSet { if oldValue != controlsInset { needsDisplay = true } } }
+    var wheelHintFrame: CGRect? { didSet { if oldValue != wheelHintFrame { needsDisplay = true } } }
     var isMap = false { didSet { needsDisplay = true } }
     var mapReturns = false { didSet { needsDisplay = true } }
     var sweepCount = 0 { didSet { needsDisplay = true } }
@@ -375,6 +376,11 @@ final class CanvasSurface: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        defer {
+            let finish = afterPaint
+            afterPaint = nil
+            finish?()
+        }
         let palette = DesktopDesign(effectiveAppearance)
         let tileFill = palette.card
         let gold = palette.goldText
@@ -441,10 +447,7 @@ final class CanvasSurface: NSView {
                     label += " · " + place.label
                 }
                 let centered = tile.kind == .window && places[tile.id] == nil
-                if centered {
-                    frame = CGRect(x: tile.frame.minX + 4, y: tile.frame.midY + 21,
-                                   width: tile.frame.width - 8, height: 18)
-                }
+                if centered { frame = Self.iconTitleFrame(in: tile.frame) }
                 drawLabel(label, in: frame, size: 14, color: palette.ink, alignment: centered ? .center : .left)
             }
             if editing, active, tile.kind != .coveredLabel {
@@ -503,15 +506,16 @@ final class CanvasSurface: NSView {
             if let notice { drawNotice(notice, palette: palette) }
             else if !hint.isEmpty, !defaults.contains(hint) { drawNotice(hint, palette: palette) }
         }
-        let finish = afterPaint
-        afterPaint = nil
-        finish?()
     }
 
     private func drawNotice(_ message: String, palette: DesktopDesign) {
         let width = min(bounds.width - 20,
                         ceil((message as NSString).size(withAttributes: [.font: DesktopFonts.text(16)]).width) + 32)
-        let rect = CGRect(x: bounds.midX - width / 2, y: max(48, bounds.maxY - 65 - controlsInset), width: width, height: 41)
+        var rect = CGRect(x: bounds.midX - width / 2,
+                          y: max(48, bounds.maxY - 65 - controlsInset), width: width, height: 41)
+        if let wheelHintFrame, rect.intersects(wheelHintFrame.insetBy(dx: -8, dy: -8)) {
+            rect.origin.y = max(48, wheelHintFrame.minY - rect.height - 8)
+        }
         let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
         palette.card.setFill()
         path.fill()
@@ -639,12 +643,20 @@ final class CanvasSurface: NSView {
         NSGraphicsContext.restoreGraphicsState()
     }
 
+    static func iconTitleFrame(in frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + 4, y: min(frame.midY + 21, frame.maxY - 19),
+               width: frame.width - 8, height: 18)
+    }
+
+    static func windowTagFrame(for tile: CanvasTile, badgeWidth: CGFloat = 0) -> CGRect {
+        let width = min(tile.frame.width, titleWidth(tile.title) + 37 + badgeWidth)
+        return CGRect(x: tile.frame.minX, y: tile.frame.minY, width: width, height: 31)
+    }
+
     private func drawWindowTag(_ tile: CanvasTile, palette: DesktopDesign, badge: String? = nil) {
-        let titleWidth = Self.titleWidth(tile.title)
         let badgeWidth = badge.map { Self.titleWidth($0) + 19 } ?? 0
-        let width = min(tile.frame.width, titleWidth + 37 + badgeWidth)
-        guard width >= 62 else { return }
-        let frame = CGRect(x: tile.frame.minX, y: tile.frame.minY, width: width, height: 31)
+        let frame = Self.windowTagFrame(for: tile, badgeWidth: badgeWidth)
+        guard frame.width >= 62 else { return }
         let tag = NSBezierPath(roundedRect: frame, xRadius: 8, yRadius: 8)
         palette.card.setFill()
         tag.fill()
@@ -655,7 +667,7 @@ final class CanvasSurface: NSView {
         drawLabel(tile.title, in: CGRect(x: frame.minX + 32, y: frame.minY + 6,
                                          width: max(0, frame.width - 38 - badgeWidth), height: 18),
                   size: 14, color: palette.ink)
-        if let badge, width >= badgeWidth + 45 {
+        if let badge, frame.width >= badgeWidth + 45 {
             palette.control.setFill()
             CGRect(x: frame.maxX - badgeWidth, y: frame.minY + 6, width: 1, height: 19).fill()
             drawLabel(badge, in: CGRect(x: frame.maxX - badgeWidth + 8, y: frame.minY + 6,
