@@ -50,8 +50,8 @@ enum DesktopLogin {
         if isRunning(bundle, identifier: identifier) { return true }
         let launch = Process()
         launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        // Keep the current app active while RichDesktop puts up its Dock controls.
-        launch.arguments = ["-g", "-a", bundle.path]
+        // Start the menu bar companion without taking focus from the suite's window.
+        launch.arguments = ["-g", "-a", bundle.path, "--args", "--suite-background"]
         do {
             try launch.run()
             launch.waitUntilExit()

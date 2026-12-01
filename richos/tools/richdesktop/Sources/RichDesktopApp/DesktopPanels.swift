@@ -101,6 +101,7 @@ final class DesktopPanels {
     private var coordinates: DisplayCoordinates?
     private var refreshing = false
     private var yielded = false
+    private var foregroundWindow: CGRect?
     private var disabled: Set<Action> = []
     private var selected: Action?
     private var depth = 0
@@ -128,7 +129,7 @@ final class DesktopPanels {
     }
 
     func set(coordinates: DisplayCoordinates?, enabled: Set<Action>, selected: Action?, depth: Int, yielded: Bool,
-             previous: String? = nil, next: String? = nil) {
+             previous: String? = nil, next: String? = nil, foregroundWindow: CGRect? = nil) {
         if coordinates?.id != self.coordinates?.id {
             lastDockFrame = nil
             hideAfter = 0
@@ -138,6 +139,7 @@ final class DesktopPanels {
         self.selected = selected
         self.depth = depth
         self.yielded = yielded
+        self.foregroundWindow = foregroundWindow
         previousName = previous
         nextName = next
         draw()
@@ -221,6 +223,10 @@ final class DesktopPanels {
         ledge.orderOut(nil)
         if let (leftFrame, rightFrame) = sideBySide(coordinates, dock: dock ?? (autoHides ? lastDockFrame : nil)) {
             compact = false
+            if let foregroundWindow, foregroundWindow.intersects(leftFrame) || foregroundWindow.intersects(rightFrame) {
+                dismiss()
+                return
+            }
             show(left, at: leftFrame, actions: primary, labels: showsLabels, depth: depth)
             show(right, at: rightFrame, actions: secondary, labels: showsLabels, depth: nil)
         } else {
@@ -232,8 +238,12 @@ final class DesktopPanels {
                 $0.width > $0.height ? $0 : nil
             }
             let y = max(safe.minY, bottomDock?.maxY ?? safe.minY) + 8
-            show(left, at: CGRect(x: safe.midX - width / 2, y: y, width: width, height: 46).integral,
-                 actions: actions, labels: false, depth: depth)
+            let frame = CGRect(x: safe.midX - width / 2, y: y, width: width, height: 46).integral
+            if foregroundWindow?.intersects(frame) == true {
+                dismiss()
+                return
+            }
+            show(left, at: frame, actions: actions, labels: false, depth: depth)
         }
     }
 

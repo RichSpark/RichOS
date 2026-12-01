@@ -54,6 +54,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var catalogue: SavedViewsPanel!
     private var dockMonitor: Timer?
     private var yieldsControls = false
+    private var backgroundOnly: Bool
     private var library = WorkspaceLibrary()
     private var currentPlace: UUID?
     private var storageProblem = false
@@ -113,6 +114,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var absentMembers: [UUID: NativeWindow] = [:]
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "workspace")
 
+    init(backgroundOnly: Bool) {
+        self.backgroundOnly = backgroundOnly
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         do { library = try store.load() }
         catch { storageProblem = true }
@@ -167,7 +172,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildMenu()
         controls.refreshDock()
         dockMonitor = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.controls.refreshDock() }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.current == .desktop, !self.backgroundOnly { self.updateControls() }
+                self.controls.refreshDock()
+            }
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(foregroundChanged),
                                                             name: NSWorkspace.didActivateApplicationNotification, object: nil)
@@ -184,7 +193,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(preferencesChanged(_:)),
             name: DesktopPreferences.changed, object: Bundle.main.bundleURL.standardizedFileURL.path,
             suspensionBehavior: .deliverImmediately)
-        requestPreviewPermission(ifNeeded: DesktopPreferences.takePreviewPermissionRequest())
+        if !backgroundOnly { requestPreviewPermission(ifNeeded: DesktopPreferences.takePreviewPermissionRequest()) }
         if let url = pendingURL {
             pendingURL = nil
             application(NSApp, open: [url])
@@ -200,6 +209,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pendingURL = url
             return
         }
+        revealForCommand()
         if url.host == "settings" {
             settings()
         } else if application.modalWindow == nil {
@@ -208,6 +218,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        revealForCommand()
         overview()
         return false
     }
@@ -452,7 +463,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 available = true
             case #selector(desktop):
                 item.state = current == .desktop ? .on : .off
-                available = current != .desktop || NSApp.isHidden || catalogue.window?.isVisible == true || settingsWindow?.isVisible == true
+                available = current != .desktop || backgroundOnly || NSApp.isHidden || catalogue.window?.isVisible == true || settingsWindow?.isVisible == true
             case #selector(back): available = historyIndex > 0
             case #selector(forward): available = historyIndex + 1 < history.count
             case #selector(stepInFromPointer): available = pendingFocus == nil && edit == nil
@@ -500,6 +511,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func revealForCommand() {
+        if backgroundOnly {
+            backgroundOnly = false
+            updateControls()
+        }
         guard NSApp.isHidden else { return }
         let span = DesktopTiming.Span()
         NSApp.unhideWithoutActivation()
@@ -610,10 +625,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let previous = historyIndex > 0 ? viewName(history[historyIndex - 1]) : nil
         let next = historyIndex + 1 < history.count ? viewName(history[historyIndex + 1]) : nil
         controls.set(coordinates: coordinates, enabled: enabled, selected: selected, depth: depth,
-                     yielded: yieldsControls && paused == nil, previous: previous, next: next)
+                     yielded: backgroundOnly || (yieldsControls && paused == nil), previous: previous, next: next,
+                     foregroundWindow: desktopForegroundWindow())
         canvasActions.isHidden = yieldsControls && paused == nil
         surface.showsChrome = !canvasActions.isHidden
         if canvasActions.isHidden { dismissWheelHint() }
+    }
+
+    private func desktopForegroundWindow() -> CGRect? {
+        guard current == .desktop, !backgroundOnly, let coordinates,
+              let process = NSWorkspace.shared.frontmostApplication,
+              process.activationPolicy == .regular else { return nil }
+        let order = WindowAccessibility.order()
+        guard let window = order.first(where: { $0.process == process.processIdentifier &&
+            $0.frame.intersects(coordinates.nativeFrame) }) else { return nil }
+        return coordinates.appKitRect(fromNative: window.frame)
     }
 
     private func viewName(_ view: DesktopView) -> String {
@@ -778,6 +804,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func receiveOpenView(_ event: Notification) {
         guard let raw = event.userInfo?["view"] as? String, let id = UUID(uuidString: raw) else { return }
+        revealForCommand()
         openSaved(id)
     }
 
@@ -2439,7 +2466,6 @@ enum Main {
         }
         if arguments.count == 2, arguments[1] == "--start-for-suite" {
             guard DesktopPreferences.synchronize() else { exit(1) }
-            guard DesktopPreferences.enabled(.alwaysOn) else { exit(0) }
             exit(DesktopLogin.launchQuietly(bundle) ? 0 : 1)
         }
         if arguments.dropFirst().first == "--settings" {
@@ -2462,7 +2488,7 @@ enum Main {
         }
         let app = NSApplication.shared
         _ = app.setActivationPolicy(.accessory)
-        let delegate = RichDesktop()
+        let delegate = RichDesktop(backgroundOnly: arguments.dropFirst() == ["--suite-background"])
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }
