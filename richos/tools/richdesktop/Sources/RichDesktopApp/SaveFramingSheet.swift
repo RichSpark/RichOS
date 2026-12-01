@@ -115,7 +115,13 @@ private struct FramingContent: View {
                                         icon: member.applicationIcon, outcome: on ? capability(source) : "Left out", selected: on)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityAddTraits(on ? .isSelected : [])
+                                .accessibilityRepresentation {
+                                    Toggle(member.label, isOn: Binding(get: { checked.contains(member.id) }, set: { keep in
+                                        if keep { checked.insert(member.id) } else { checked.remove(member.id) }
+                                    }))
+                                    .toggleStyle(.checkbox)
+                                    .accessibilityHint(capability(source))
+                                }
                             }
                         }
                         if !references.isEmpty {

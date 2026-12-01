@@ -3,7 +3,7 @@ import ApplicationServices
 import OSLog
 import RichDesktopCore
 
-private enum DesktopView: Equatable {
+private enum DesktopView: Hashable {
     case desktop, overview, canvas(UUID), focus(UUID, [UUID], single: Bool), saved(UUID, UUID)
 
     var workspaceID: UUID? {
@@ -96,11 +96,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var groupNameField: NSTextField?
     private var namingGroup: UUID?
     private var askedForAccessibility = false
+    private var authorizingAccessibility = false
     private var previewTask: Task<Void, Never>?
     private var sourceTask: Task<Void, Never>?
     private var reopening: DesktopView?
     private var sourceRun: UUID?
-    private var visitFrames: [UUID: CGRect] = [:]
+    private var visitFrames: [DesktopView: [UUID: CGRect]] = [:]
     private var restoredSources: [UUID: SourceRestore.Outcome] = [:]
     private var newReferences: [WindowIdentity: NativeWindow] = [:]
     private var referenceOffered: WindowIdentity?
@@ -625,8 +626,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let previous = historyIndex > 0 ? viewName(history[historyIndex - 1]) : nil
         let next = historyIndex + 1 < history.count ? viewName(history[historyIndex + 1]) : nil
         controls.set(coordinates: coordinates, enabled: enabled, selected: selected, depth: depth,
-                     yielded: backgroundOnly || (yieldsControls && paused == nil), previous: previous, next: next,
+                     yielded: backgroundOnly || authorizingAccessibility || (yieldsControls && paused == nil),
+                     previous: previous, next: next,
                      foregroundWindow: desktopForegroundWindow())
+        surface.controlsInset = controls.reservedHeight
         canvasActions.isHidden = yieldsControls && paused == nil
         surface.showsChrome = !canvasActions.isHidden
         if canvasActions.isHidden { dismissWheelHint() }
@@ -715,7 +718,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         popup.level = .normal
         if current == .overview { panel.addChildWindow(popup, ordered: .above) }
         placeSettings()
-        popup.makeKeyAndOrderFront(nil)
+        popup.makeKey()
+        popup.orderFrontRegardless()
     }
 
     private func closeSettings() {
@@ -826,7 +830,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if persist(updated) {
                 currentPlace = place.id
                 rebuildMenu()
-                surface.hint = "Saved “" + name + "”."
+                surface.showNotice("Saved “" + name + "”.")
             }
         }
     }
@@ -839,7 +843,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func putBack() {
         guard let saved = selectedSavedView(in: current) else { return }
-        visitFrames = [:]
+        visitFrames[current] = nil
         show(current, record: false, resize: Set(saved.placements.map(\.windowID)))
     }
 
@@ -903,7 +907,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self.persist(updated) {
                 self.addedMembers = []
                 self.show(.saved(workspace.id, view.id))
-                self.surface.hint = "Saved “" + view.name + "”."
+                self.surface.showNotice("Saved “" + view.name + "”.")
             }
         }
     }
@@ -933,6 +937,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clearGroupName()
         let previousFrames = visibleWindowTiles()
         surface.stopTransition()
+        surface.clearNotice()
         generation += 1
         handoff?.cancel()
         placement?.cancel()
@@ -944,6 +949,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             restoredSources = [:]
             visitFrames = [:]
         }
+        if reopenSources { visitFrames[view] = nil }
+        authorizingAccessibility = false
         openingPlaces = [:]
         stagePreview = false
         liveFrames = [:]
@@ -1143,7 +1150,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.persist(updated)
             if self.library.workspaces.contains(where: { $0.id == workspace.id }) {
                 self.show(.canvas(workspace.id))
-                self.surface.hint = "“" + name + "” is a workspace now. Drag across a few windows to work with them, or press Arrange to group them."
+                self.surface.showNotice("“" + name + "” is a workspace now. Drag across a few windows to work with them, or press Arrange to group them.", for: 6)
                 self.rememberSuiteSources(in: workspace, on: coordinates.nativeFrame)
             }
         }
@@ -1151,6 +1158,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func canArrange() -> Bool {
         if AXIsProcessTrusted() {
+            authorizingAccessibility = false
+            updateControls()
             if current != .desktop, paused == nil, !panel.isVisible {
                 panel.orderFrontRegardless()
             }
@@ -1160,6 +1169,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // own authorization surface and raise it on the user's next successful try.
         panel.orderOut(nil)
         dismissWheelHint()
+        authorizingAccessibility = true
+        updateControls()
         if !askedForAccessibility {
             askedForAccessibility = true
             _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
@@ -1840,6 +1851,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case .showPreview:
                     if !self.wheelPreview {
                         self.wheelPreview = true
+                        self.surface.pointerNotice = nil
                         self.renderWheelPreviews()
                     }
                     try? await Task.sleep(for: .milliseconds(25))
@@ -1964,7 +1976,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if case .linked(let linked, let opened) = result, self.attach(linked, member: id, workspaceID: workspace.id) {
                 let old = self.current
                 self.show(old, record: false, resize: opened ? [id] : [])
-                if action == "Reconnect Window" { self.surface.hint = "“" + member.label + "” is reconnected." }
+                if action == "Reconnect Window" { self.surface.showNotice("“" + member.label + "” is reconnected.") }
             } else {
                 self.updatePlaces(workspace, with: self.nativeWindows)
             }
@@ -2142,7 +2154,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let verified = resuming[id], verified.size == size, window.frame == verified {
                     return WindowPlacement(windowID: id, frame: verified)
                 }
-                if !resize.contains(id), let moved = self.visitFrames[id], moved.size == size {
+                if !resize.contains(id), let moved = self.visitFrames[view]?[id], moved.size == size {
                     return WindowPlacement(windowID: id, frame: moved)
                 }
                 if let origin = savedFrame?.origin {
@@ -2251,7 +2263,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if persist(updated) { liveFrames[id] = frame }
             } else {
                 liveFrames[id] = frame
-                visitFrames[id] = frame
+                visitFrames[current, default: [:]][id] = frame
                 if selectedSavedView(in: self.current) != nil { savedViewChanged = true }
                 renderCanvasActions()
                 rebuildMenu()
@@ -2337,8 +2349,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let total = saved?.placements.count ?? workspace.items.flatMap(\.windowIDs).count
             let count = max(0, total - missing.count + recovered.count)
-            self.surface.hint = "Opened \(count) of \(total) windows." +
-                (count < total ? " \(total - count) still need you." : "")
+            self.surface.showNotice("Opened \(count) of \(total) windows." +
+                (count < total ? " \(total - count) still need you." : ""))
             self.renderCanvasActions()
             self.rebuildMenu()
         }
@@ -2363,7 +2375,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func reassertOrPause() {
         guard !loadingFocus, ordering == nil, paused == nil, panel.isVisible, !focus.members.isEmpty, let coordinates,
-              !focus.isOrdered(on: panel, display: coordinates.nativeFrame) else { return }
+              NSApp.modalWindow == nil, membersPopup?.isKeyWindow != true, settingsWindow?.isKeyWindow != true,
+              catalogue.window?.isKeyWindow != true, !focus.isOrdered(on: panel, display: coordinates.nativeFrame) else { return }
         let token = generation
         let front = NSWorkspace.shared.frontmostApplication
         let selected = focus.members.first { $0.identity.process == front?.processIdentifier }

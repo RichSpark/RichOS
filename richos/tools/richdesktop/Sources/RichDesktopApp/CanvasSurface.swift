@@ -68,6 +68,7 @@ final class CanvasSurface: NSView {
     var allowsSweep = false
     var editing = false
     var showsChrome = true { didSet { needsDisplay = true } }
+    var controlsInset: CGFloat = 0 { didSet { if oldValue != controlsInset { needsDisplay = true } } }
     var isMap = false { didSet { needsDisplay = true } }
     var mapReturns = false { didSet { needsDisplay = true } }
     var sweepCount = 0 { didSet { needsDisplay = true } }
@@ -86,6 +87,8 @@ final class CanvasSurface: NSView {
 
     private var hoverArea: NSTrackingArea?
     private var spinnerTimer: Timer?
+    private var noticeTimer: Timer?
+    private var notice: String?
     private var anchor: CGPoint?
     private var marquee: CGRect?
     private var dragged: CanvasTile?
@@ -100,6 +103,22 @@ final class CanvasSurface: NSView {
     private var keyboardIndex = -1
     private var keyboardSelected: Set<UUID> = []
     private var keyboardTarget: UUID?
+
+    func showNotice(_ message: String, for duration: TimeInterval = 4) {
+        clearNotice()
+        notice = message
+        needsDisplay = true
+        noticeTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.clearNotice() }
+        }
+    }
+
+    func clearNotice() {
+        noticeTimer?.invalidate()
+        noticeTimer = nil
+        if notice != nil { needsDisplay = true }
+        notice = nil
+    }
 
     func resetKeyboardSelection() {
         keyboardSelected = []
@@ -345,6 +364,7 @@ final class CanvasSurface: NSView {
         drawGround(in: dirtyRect, palette: palette)
         if isMap {
             for tile in tiles { drawMapTile(tile, palette: palette) }
+            if let notice { drawNotice(notice, palette: palette) }
             return
         }
 
@@ -449,20 +469,25 @@ final class CanvasSurface: NSView {
             drawPill(notice, frame: frame, palette: palette, highlighted: true, spinner: true)
         }
         let defaults = ["Drag across windows to focus", "In This View"]
-        if showsChrome, !hint.isEmpty, !defaults.contains(hint), marquee == nil {
-            let message = hint
-            let width = min(bounds.width - 20, ceil((message as NSString).size(withAttributes: [.font: DesktopFonts.text(16)]).width) + 32)
-            let rect = CGRect(x: bounds.midX - width / 2, y: bounds.maxY - 65, width: width, height: 41)
-            let toast = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
-            palette.card.setFill()
-            toast.fill()
-            palette.control.setStroke()
-            toast.stroke()
-            drawLabel(message, in: rect.insetBy(dx: 15, dy: 11), size: 16, color: palette.ink)
+        if showsChrome, marquee == nil {
+            if let notice { drawNotice(notice, palette: palette) }
+            else if !hint.isEmpty, !defaults.contains(hint) { drawNotice(hint, palette: palette) }
         }
         let finish = afterPaint
         afterPaint = nil
         finish?()
+    }
+
+    private func drawNotice(_ message: String, palette: DesktopDesign) {
+        let width = min(bounds.width - 20,
+                        ceil((message as NSString).size(withAttributes: [.font: DesktopFonts.text(16)]).width) + 32)
+        let rect = CGRect(x: bounds.midX - width / 2, y: max(48, bounds.maxY - 65 - controlsInset), width: width, height: 41)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        palette.card.setFill()
+        path.fill()
+        palette.control.setStroke()
+        path.stroke()
+        drawLabel(message, in: rect.insetBy(dx: 15, dy: 11), size: 16, color: palette.ink)
     }
 
     private func drawPlace(_ place: CanvasPlace, tile: CanvasTile, palette: DesktopDesign, selected: Bool) {

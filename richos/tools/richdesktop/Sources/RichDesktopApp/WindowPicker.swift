@@ -287,7 +287,13 @@ private struct PickerContent: View {
                                                     outcome: on ? importOutcome(member.visibility) : "Left out", selected: on)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityAddTraits(on ? .isSelected : [])
+                                .accessibilityRepresentation {
+                                    Toggle(member.label, isOn: Binding(get: { selected.contains(member.id) }, set: { checked in
+                                        if checked { selected.insert(member.id) } else { selected.remove(member.id) }
+                                    }))
+                                    .toggleStyle(.checkbox)
+                                    .accessibilityHint(member.ownerAndVisibility)
+                                }
                             }
                         }
                     }
