@@ -107,6 +107,8 @@ enum CaptureFrame {
             $0.layer == popupLevel && $0.target.pid == menuOwner && !targetIDs.contains($0.target.id)
         }.map(\.target)
         let trackingPopup = popups.contains { $0.frame.contains(pointer) }
+        let menuBarLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
+        let menuBars = surfaces.filter { $0.layer == menuBarLevel }.map(\.target.frame)
         // WindowServer orders a submenu above its parent menu. Follow adjacent
         // popup frames back to the root so the whole menu uses the same anchor.
         var popupRoots: [CGWindowID: WindowTarget] = [:]
@@ -127,12 +129,22 @@ enum CaptureFrame {
             let possibleParents = documents.isEmpty ? below : documents
             let parent: WindowTarget?
             if let root = popupRoots[window.id] {
+                let anchor = root.frame.origin
+                // A menu-bar dropdown can start over a maximized background
+                // window. Its top edge is flush with the system menu bar.
+                let fromMenuBar = menuBars.contains {
+                    anchor.x >= $0.minX && anchor.x < $0.maxX && abs(anchor.y - $0.maxY) <= 2
+                }
                 // A hover card follows the document under the pointer. A
                 // context menu follows its opening position even if another
                 // window is key or a submenu has opened over that window.
-                let hovered = trackingPopup ? nil : possibleParents.first { $0.target.frame.contains(pointer) }
-                let anchored = possibleParents.first { $0.target.frame.contains(root.frame.origin) }
-                parent = (hovered ?? anchored ?? possibleParents.first)?.target
+                if fromMenuBar {
+                    parent = possibleParents.first?.target
+                } else {
+                    let hovered = trackingPopup ? nil : possibleParents.first { $0.target.frame.contains(pointer) }
+                    let anchored = possibleParents.first { $0.target.frame.contains(anchor) }
+                    parent = (hovered ?? anchored ?? possibleParents.first)?.target
+                }
             } else if surface.layer == 0, window.pid == menuOwner, let front = possibleParents.first,
                       overlap(front.target.frame, window.frame) > 0 {
                 // A popover can extend farther into a neighbor than its parent.
