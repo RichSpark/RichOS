@@ -147,12 +147,36 @@ public struct Workspace: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public struct SavedPlace: Codable, Identifiable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case desktop, overview
+
+        public var title: String { self == .desktop ? "Desktop" : "Overview" }
+    }
+
+    public let id: UUID
+    public let name: String
+    public let kind: Kind
+    public let savedAt: Date
+
+    public init(id: UUID = UUID(), name: String, kind: Kind, savedAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.savedAt = savedAt
+    }
+}
+
 public struct WorkspaceLibrary: Codable, Equatable, Sendable {
     public static let currentVersion = 1
     public var version = currentVersion
     public var workspaces: [Workspace]
+    public var savedPlaces: [SavedPlace]?
 
-    public init(workspaces: [Workspace] = []) { self.workspaces = workspaces }
+    public init(workspaces: [Workspace] = [], savedPlaces: [SavedPlace]? = nil) {
+        self.workspaces = workspaces
+        self.savedPlaces = savedPlaces
+    }
 }
 
 /// One companion owns the file. A failed write leaves the previous library intact.

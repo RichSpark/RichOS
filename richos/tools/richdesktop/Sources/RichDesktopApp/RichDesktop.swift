@@ -51,6 +51,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var dockMonitor: Timer?
     private var yieldsControls = false
     private var library = WorkspaceLibrary()
+    private var currentPlace: UUID?
     private var storageProblem = false
     private var current: DesktopView = .desktop
     private var history: [DesktopView] = [.desktop]
@@ -277,7 +278,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
         menu.addItem(.separator())
         add("Saved Views", #selector(savedCatalogue), to: menu)
-        add("Save This View…", #selector(saveView), to: menu).isEnabled = current.workspaceID != nil && !storageProblem
+        add("Save This View…", #selector(saveView), to: menu).isEnabled = !storageProblem && paused == nil
         if selectedSavedView(in: current) != nil {
             add("Update", #selector(updateSavedView), to: menu).isEnabled = !storageProblem && paused == nil
             add("Put Back", #selector(putBack), to: menu).isEnabled = paused == nil
@@ -409,7 +410,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         var enabled: Set<DesktopPanels.Action> = [.overview, .desktop, .saved, .settings]
         if historyIndex > 0 { enabled.insert(.back) }
         if historyIndex + 1 < history.count { enabled.insert(.forward) }
-        if current.workspaceID != nil, !storageProblem, paused == nil { enabled.insert(.save) }
+        if !storageProblem, paused == nil { enabled.insert(.save) }
         let depth: Int
         switch current {
         case .desktop, .overview: depth = 0
@@ -418,10 +419,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         case .focus, .saved: depth = 2
         }
         let selected: DesktopPanels.Action?
-        switch current {
-        case .overview: selected = .overview
-        case .desktop: selected = .desktop
-        default: selected = selectedSavedView(in: current) == nil ? nil : .saved
+        if currentPlace != nil { selected = .saved }
+        else {
+            switch current {
+            case .overview: selected = .overview
+            case .desktop: selected = .desktop
+            default: selected = selectedSavedView(in: current) == nil ? nil : .saved
+            }
         }
         let previous = historyIndex > 0 ? viewName(history[historyIndex - 1]) : nil
         let next = historyIndex + 1 < history.count ? viewName(history[historyIndex + 1]) : nil
@@ -444,7 +448,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     @objc private func savedCatalogue() {
         closeSettings()
-        catalogue.show(library)
+        showCatalogue()
+    }
+
+    private func showCatalogue(matching: Set<UUID>? = nil) {
+        let menu = status.button.flatMap { $0.window?.convertToScreen($0.convert($0.bounds, to: nil)) }
+        catalogue.show(library, matching: matching, active: currentPlace ?? selectedSavedView(in: current)?.id,
+                       anchor: controls.anchor(for: .saved), menu: menu, safe: coordinates?.appKitSafeFrame)
     }
 
     @objc private func preferencesChanged(_ event: Notification) {
@@ -565,6 +575,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func openSaved(_ id: UUID, reopenSources: Bool = true) {
+        if let place = library.savedPlaces?.first(where: { $0.id == id }) {
+            if place.kind == .overview { overview() } else { desktop() }
+            currentPlace = place.id
+            rebuildMenu()
+            return
+        }
+        if library.workspaces.contains(where: { $0.id == id }) {
+            enterMapTile(id)
+            return
+        }
         guard let workspace = library.workspaces.first(where: { $0.savedViews.contains(where: { $0.id == id }) }),
               let saved = workspace.savedViews.first(where: { $0.id == id }) else { return }
         let view = DesktopView.saved(workspace.id, saved.id)
@@ -579,10 +599,25 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     @objc private func saveView() {
         closeSettings()
-        guard !storageProblem, let id = current.workspaceID,
-              let index = library.workspaces.firstIndex(where: { $0.id == id }) else { return }
-        trace.info("save view requested")
-        saveFraming(at: index, replacing: nil)
+        guard !storageProblem, paused == nil else { return }
+        if let id = current.workspaceID, let index = library.workspaces.firstIndex(where: { $0.id == id }) {
+            trace.info("save view requested")
+            if let saved = selectedSavedView(in: current) {
+                if savedViewChanged || !addedMembers.isEmpty { saveFraming(at: index, replacing: saved) }
+                else { surface.hint = "“" + saved.name + "” is already saved the way it looks now." }
+            } else { saveFraming(at: index, replacing: nil) }
+        } else if let safe = coordinates?.appKitSafeFrame {
+            let kind: SavedPlace.Kind = current == .desktop ? .desktop : .overview
+            guard let name = SaveFramingSheet.choosePlace(kind, safe: safe) else { return }
+            let place = SavedPlace(name: name, kind: kind)
+            var updated = library
+            updated.savedPlaces = (updated.savedPlaces ?? []) + [place]
+            if persist(updated) {
+                currentPlace = place.id
+                rebuildMenu()
+                surface.hint = "Saved “" + name + "”."
+            }
+        }
     }
 
     @objc private func updateSavedView() {
@@ -598,6 +633,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
 
     private func saveFraming(at index: Int, replacing saved: SavedView?) {
         guard !savingFraming, let coordinates else { return }
+        closeSettings()
+        catalogue.close()
         savingFraming = true
         let workspace = currentWorkspace ?? library.workspaces[index]
         let selected = focusedMembers(in: current).map(Set.init)
@@ -622,16 +659,24 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             }
             let all = placements(CanvasGeometry.members(in: workspace.items))
             let subset = selected.map { ids in placements(scene.filter { ids.contains($0.id) }) }
-            self.trace.info("show save view sheet")
-            guard let choice = SaveFramingSheet.choose(workspace: workspace, selected: subset, all: all, existing: saved),
-                  self.generation == token, self.library.workspaces.indices.contains(index) else { return }
-            var positions = (choice.allWindows ? nil : subset) ?? all
-            for slot in positions.indices {
-                if let window = candidates[positions[slot].windowID],
-                   let fresh = await SuiteSources.capture(window, includingShelf: choice.includeShelf) {
-                    positions[slot].source = fresh
+            var snapshots: [UUID: WindowSource] = [:]
+            for placement in all {
+                if let window = candidates[placement.windowID],
+                   let fresh = await SuiteSources.capture(window, includingShelf: true) {
+                    snapshots[placement.windowID] = fresh
                 }
                 guard self.generation == token else { return }
+            }
+            self.trace.info("show save view sheet")
+            guard let choice = SaveFramingSheet.choose(workspace: workspace, selected: subset, all: all, existing: saved,
+                                                      snapshots: snapshots, safe: coordinates.appKitSafeFrame),
+                  self.generation == token, self.library.workspaces.indices.contains(index) else { return }
+            let positions = choice.placements.map { placement in
+                var selected = placement
+                if let source = snapshots[placement.windowID] ?? placement.source {
+                    selected.source = SuiteSources.selectingShelf(choice.shelf[placement.windowID] ?? [], in: source)
+                }
+                return selected
             }
             guard !positions.isEmpty else { return }
             var updated = self.library
@@ -646,6 +691,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             if self.persist(updated) {
                 self.addedMembers = []
                 self.show(.saved(workspace.id, view.id))
+                self.surface.hint = "Saved “" + view.name + "”."
             }
         }
     }
@@ -716,6 +762,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             historyIndex = history.count - 1
         }
         current = view
+        currentPlace = nil
         panel.level = view == .overview ? NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1) : .normal
         trace.info("show \(view.diagnosticName, privacy: .public)")
         if let id = view.workspaceID { lastWorkspace = id }
@@ -1417,7 +1464,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         let matches = library.workspaces.first(where: { $0.id == workspace })?.savedMatches(selection: Set(members)) ?? []
         if matches.count > 1 {
             surface.highlighted = []
-            catalogue.show(library, matching: Set(matches.map(\.id)))
+            showCatalogue(matching: Set(matches.map(\.id)))
         } else if let match = matches.first {
             show(.saved(workspace, match.id))
         } else {

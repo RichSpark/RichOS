@@ -23,6 +23,29 @@ enum SuiteSources {
         }
     }
 
+    /// Keep RichFiles' encoded reference identity and the rest of its session intact.
+    /// Only the selected Shelf rows change in the payload sent back to its owner.
+    static func shelfReferences(_ source: WindowSource) -> [(index: Int, url: URL)] {
+        guard let payload = shelfPayload(source), let entries = payload["shelf"] as? [[String: Any]] else { return [] }
+        return entries.enumerated().compactMap { index, entry in
+            guard let raw = entry["url"] as? String, let url = URL(string: raw), url.isFileURL else { return nil }
+            return (index, url)
+        }
+    }
+
+    static func selectingShelf(_ indices: Set<Int>, in source: WindowSource) -> WindowSource {
+        guard var payload = shelfPayload(source), let entries = payload["shelf"] as? [[String: Any]] else { return source }
+        payload["shelf"] = entries.enumerated().compactMap { indices.contains($0.offset) ? $0.element : nil }
+        var updated = source
+        updated.suiteState = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? source.suiteState
+        return updated
+    }
+
+    private static func shelfPayload(_ source: WindowSource) -> [String: Any]? {
+        guard source.kind == .richFiles, let bytes = source.suiteState else { return nil }
+        return (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
+    }
+
     static func restore(_ member: UUID, source: WindowSource, display: CGRect, explicitChat: Bool = false) async -> SourceRestore.Outcome {
         guard let session = source.suiteState else { return .needsWindow }
         let identifier: String

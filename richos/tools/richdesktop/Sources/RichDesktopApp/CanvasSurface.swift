@@ -10,7 +10,6 @@ struct CanvasTile {
     var frame: CGRect
     let kind: Kind
     let icon: NSImage?
-    var schematic: [CGRect] = []
     var coveringApp: String?
     var map: CanvasMapTile?
 }
@@ -378,9 +377,6 @@ final class CanvasSurface: NSView {
             (active ? gold : palette.control).setStroke()
             outline.lineWidth = active ? 2 : 1
             outline.stroke()
-            if !tile.schematic.isEmpty {
-                paintSchematic(tile.schematic, in: tile.frame.insetBy(dx: 16, dy: 29))
-            }
             if let preview = previews[tile.id], places[tile.id] == nil, tile.kind == .window, tile.frame.width >= 160, tile.frame.height >= 100 {
                 drawPreview(preview, in: tile.frame, clip: outline)
                 if !covered.contains(tile.id) { drawWindowTag(tile, palette: palette) }
@@ -735,23 +731,5 @@ private final class CanvasAccessibilityButton: NSAccessibilityElement {
         guard let press else { return false }
         press()
         return true
-    }
-}
-
-func paintSchematic(_ frames: [CGRect], in area: CGRect) {
-    guard area.width > 2, area.height > 2 else { return }
-    let bounds = frames.reduce(CGRect.null) { $0.union($1) }
-    guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return }
-    let scale = min(area.width / bounds.width, area.height / bounds.height)
-    let origin = CGPoint(x: area.midX - bounds.width * scale / 2, y: area.midY - bounds.height * scale / 2)
-    for frame in frames.reversed() {
-        let rect = CGRect(x: origin.x + (frame.minX - bounds.minX) * scale, y: origin.y + (frame.minY - bounds.minY) * scale,
-                          width: frame.width * scale, height: frame.height * scale)
-        let shape = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
-        NSColor.windowBackgroundColor.setFill()
-        shape.fill()
-        NSColor.secondaryLabelColor.withAlphaComponent(0.72).setStroke()
-        shape.lineWidth = 0.8
-        shape.stroke()
     }
 }

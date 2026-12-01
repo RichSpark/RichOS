@@ -1,77 +1,206 @@
 import AppKit
 import RichDesktopCore
+import SwiftUI
 
 @MainActor
 enum SaveFramingSheet {
     struct Choice {
         let name: String
-        let allWindows: Bool
-        let includeShelf: Bool
+        let placements: [RichDesktopCore.WindowPlacement]
+        let shelf: [UUID: Set<Int>]
     }
 
-    private final class Scope: NSPopUpButton {
-        var onChange: ((Bool) -> Void)?
-
-        @objc func changed() { onChange?(numberOfItems == 1 || indexOfSelectedItem == 1) }
+    static func choose(workspace: Workspace, selected: [RichDesktopCore.WindowPlacement]?, all: [RichDesktopCore.WindowPlacement], existing: SavedView?,
+                       snapshots: [UUID: WindowSource], safe: CGRect) -> Choice? {
+        let modal = DesktopModal<Choice>()
+        let title = existing == nil ? "Save This View" : "Update Saved View"
+        return modal.run(title: title, safe: safe) {
+            FramingContent(workspace: workspace, selected: selected, all: all, existing: existing,
+                           snapshots: snapshots, maxHeight: safe.height - 32,
+                           cancel: modal.cancel, save: modal.submit)
+        }
     }
 
-    static func choose(workspace: Workspace, selected: [WindowPlacement]?, all: [WindowPlacement], existing: SavedView?) -> Choice? {
-        let alert = NSAlert()
-        alert.messageText = existing == nil ? "Save This View" : "Update Saved View"
-        let name = NSTextField(string: existing?.name ?? workspace.name)
-        name.setAccessibilityLabel("Saved View Name")
-        name.widthAnchor.constraint(greaterThanOrEqualToConstant: 320).isActive = true
-        let scope = Scope()
-        if selected != nil { scope.addItem(withTitle: "Selected Windows") }
-        scope.addItem(withTitle: "All Workspace Windows")
-        scope.setAccessibilityLabel("Windows to Save")
-        scope.target = scope
-        scope.action = #selector(Scope.changed)
-        let preview = SchematicView(frames: [])
-        preview.widthAnchor.constraint(equalToConstant: 180).isActive = true
-        preview.heightAnchor.constraint(equalToConstant: 98).isActive = true
-        let rows = NSStackView()
-        rows.orientation = .vertical
-        rows.alignment = .leading
-        let shelf = NSButton(checkboxWithTitle: "Include RichFiles File Shelf", target: nil, action: nil)
-        let hasRichFiles = workspace.windows.contains { $0.source.bundleIdentifier == "app.richos.richfiles" }
-        scope.onChange = { [weak alert] allWindows in
-            let placements = allWindows ? all : selected ?? all
-            preview.frames = placements.map(\.frame)
-            let IDs = Set(placements.map(\.windowID))
-            let members = workspace.windows.filter { IDs.contains($0.id) }
-            shelf.isEnabled = members.contains { $0.source.bundleIdentifier == "app.richos.richfiles" }
-            for row in rows.arrangedSubviews { rows.removeArrangedSubview(row); row.removeFromSuperview() }
-            for member in members.prefix(8) {
-                let statement: String
-                switch member.source.kind {
-                case .richFiles, .richOS: statement = "Reopens"
-                case .document, .web: statement = "Opens Source"
-                case .application: statement = "Needs You"
+    static func choosePlace(_ kind: SavedPlace.Kind, safe: CGRect) -> String? {
+        let modal = DesktopModal<String>()
+        return modal.run(title: "Save This Place", safe: safe) {
+            PlaceSaveContent(kind: kind, cancel: modal.cancel, save: modal.submit)
+        }
+    }
+}
+
+private struct FramingContent: View {
+    struct Reference: Identifiable {
+        let window: UUID
+        let index: Int
+        let url: URL
+        var id: String { window.uuidString + ":" + String(index) }
+    }
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var name: String
+    @State private var checked: Set<UUID>
+    @State private var omittedReferences: Set<String> = []
+    @State private var allWindows = false
+
+    let workspace: Workspace
+    let selected: [RichDesktopCore.WindowPlacement]?
+    let all: [RichDesktopCore.WindowPlacement]
+    let existing: SavedView?
+    let snapshots: [UUID: WindowSource]
+    let maxHeight: CGFloat
+    let cancel: () -> Void
+    let save: (SaveFramingSheet.Choice) -> Void
+
+    init(workspace: Workspace, selected: [RichDesktopCore.WindowPlacement]?, all: [RichDesktopCore.WindowPlacement], existing: SavedView?,
+         snapshots: [UUID: WindowSource], maxHeight: CGFloat, cancel: @escaping () -> Void,
+         save: @escaping (SaveFramingSheet.Choice) -> Void) {
+        self.workspace = workspace
+        self.selected = selected
+        self.all = all
+        self.existing = existing
+        self.snapshots = snapshots
+        self.maxHeight = maxHeight
+        self.cancel = cancel
+        self.save = save
+        _name = State(initialValue: existing?.name ?? (selected == nil ? workspace.name + ", everything" : "Framed windows"))
+        _checked = State(initialValue: Set((selected ?? all).map(\.windowID)))
+    }
+
+    private var positions: [RichDesktopCore.WindowPlacement] { allWindows ? all : selected ?? all }
+
+    var body: some View {
+        let palette = DesktopDesign(scheme)
+        let members = Dictionary(uniqueKeysWithValues: workspace.windows.map { ($0.id, $0) })
+        let placements = positions
+        let references = placements.flatMap { placement -> [Reference] in
+            guard checked.contains(placement.windowID),
+                  let source = snapshots[placement.windowID] ?? placement.source else { return [] }
+            return SuiteSources.shelfReferences(source).map { Reference(window: placement.windowID, index: $0.index, url: $0.url) }
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        DesktopSheetColumns(title: existing == nil ? "Save This View" : "Update Saved View",
+                            primary: existing == nil ? "Save View" : "Update", verb: "saves",
+                            enabled: !trimmed.isEmpty && !checked.isEmpty,
+                            height: min(maxHeight, max(408, min(660, 277 + 57 * CGFloat(placements.count + references.count)))),
+                            cancel: cancel, submit: {
+            let kept = references.filter { !omittedReferences.contains($0.id) }
+            let shelf = Dictionary(grouping: kept, by: \.window).mapValues { Set($0.map(\.index)) }
+            save(.init(name: trimmed, placements: placements.filter { checked.contains($0.windowID) }, shelf: shelf))
+        }) {
+            VStack(alignment: .leading, spacing: 10) {
+                DesktopSheetName(name: $name, accessibilityName: "Saved View Name")
+                HStack(spacing: 8) {
+                    Text("Comes back when you open it").fontWeight(.semibold)
+                    Text(checked.count == 1 ? "1 window" : "\(checked.count) windows")
+                        .foregroundStyle(Color(nsColor: palette.soft))
+                    Spacer(minLength: 4)
+                    if let selected, selected.count < all.count {
+                        Button(allWindows ? "Use framing" : "Use all") {
+                            allWindows.toggle()
+                            checked = Set(positions.map(\.windowID))
+                        }.buttonStyle(.borderless)
+                    }
                 }
-                rows.addArrangedSubview(NSTextField(labelWithString: "\(member.label) · \(statement)"))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(placements, id: \.windowID) { placement in
+                            if let member = members[placement.windowID] {
+                                let on = checked.contains(member.id)
+                                let source = snapshots[member.id] ?? placement.source ?? member.source
+                                Button {
+                                    if on { checked.remove(member.id) } else { checked.insert(member.id) }
+                                } label: {
+                                    DesktopSheetRow(name: member.label, detail: metadata(source, member: member),
+                                        icon: member.applicationIcon, outcome: on ? capability(source) : "Left out", selected: on)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(on ? .isSelected : [])
+                            }
+                        }
+                        if !references.isEmpty {
+                            Text("Original references, from the File Shelf").fontWeight(.semibold).padding(.top, 10)
+                        }
+                        ForEach(references) { reference in
+                            let on = !omittedReferences.contains(reference.id)
+                            Button {
+                                if on { omittedReferences.insert(reference.id) } else { omittedReferences.remove(reference.id) }
+                            } label: {
+                                DesktopSheetRow(name: reference.url.lastPathComponent,
+                                                detail: "Reference · " + reference.url.deletingLastPathComponent().path,
+                                                icon: NSImage(systemSymbolName: "photo", accessibilityDescription: nil),
+                                                outcome: on ? "Opens Source" : "Left out", selected: on)
+                            }
+                            .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+                        }
+                    }
+                }
             }
-            if let alert, let accessory = alert.accessoryView {
-                accessory.setFrameSize(accessory.fittingSize)
-                alert.layout()
+        } trailing: {
+            VStack(alignment: .leading, spacing: 9) {
+                Text("The framing").fontWeight(.semibold)
+                DesktopSchematic(items: placements.map {
+                    DesktopSchematic.Item(id: $0.windowID, frame: $0.frame, icon: members[$0.windowID]?.applicationIcon,
+                                          selected: checked.contains($0.windowID))
+                }).frame(height: 164)
+                Text("Saved the way it is framed now, in \(workspace.name). On a smaller or wider screen the same windows are fitted to it.")
+                    .foregroundStyle(Color(nsColor: palette.soft)).lineSpacing(3)
             }
         }
-        scope.changed()
-        let stack = NSStackView(views: [name, scope, preview] + (hasRichFiles ? [shelf, rows] : [rows]))
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.setFrameSize(stack.fittingSize)
-        alert.accessoryView = stack
-        alert.addButton(withTitle: existing == nil ? "Save View" : "Update")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = name
-        if #available(macOS 14, *) { NSApp.activate() }
-        else { NSApp.activate(ignoringOtherApps: true) }
-        alert.window.makeKeyAndOrderFront(nil)
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? nil : Choice(name: title, allWindows: selected == nil || scope.indexOfSelectedItem == 1,
-                                           includeShelf: shelf.isEnabled && shelf.state == .on)
+    }
+
+    private func metadata(_ source: WindowSource, member: WorkspaceWindow) -> String {
+        if let url = source.url {
+            return member.ownerName + " · " + (url.isFileURL ? url.deletingLastPathComponent().path : url.host ?? url.absoluteString)
+        }
+        return member.ownerAndVisibility
+    }
+
+    private func capability(_ source: WindowSource) -> String {
+        switch source.kind {
+        case .richOS, .richFiles: return source.suiteState == nil ? "Needs You" : "Reopens"
+        case .document: return SourceRestore.resolveFile(source) == nil ? "Needs You" : "Opens Source"
+        case .web: return source.url == nil ? "Needs You" : "Opens Source"
+        case .application: return "Needs You"
+        }
+    }
+}
+
+private struct PlaceSaveContent: View {
+    @Environment(\.colorScheme) private var scheme
+    @State private var name: String
+    let kind: SavedPlace.Kind
+    let cancel: () -> Void
+    let save: (String) -> Void
+
+    init(kind: SavedPlace.Kind, cancel: @escaping () -> Void, save: @escaping (String) -> Void) {
+        self.kind = kind
+        self.cancel = cancel
+        self.save = save
+        _name = State(initialValue: kind.title)
+    }
+
+    var body: some View {
+        let palette = DesktopDesign(scheme)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Save This Place").font(.system(size: 26, design: .serif)).accessibilityAddTraits(.isHeader)
+            DesktopSheetName(name: $name, accessibilityName: "Saved Place Name")
+            Label(kind.title, systemImage: kind == .desktop ? "macwindow" : "square.grid.2x2").fontWeight(.semibold)
+            Text(kind == .desktop ? "Returns to the regular Desktop." : "Returns to Overview, the map of every workspace.")
+                .foregroundStyle(Color(nsColor: palette.soft))
+            HStack(spacing: 6) {
+                DesktopKeycap("Return")
+                Text("saves ·").foregroundStyle(Color(nsColor: palette.soft))
+                DesktopKeycap("Esc")
+                Text("cancels").foregroundStyle(Color(nsColor: palette.soft))
+                Spacer(minLength: 8)
+                Button("Cancel", action: cancel).buttonStyle(DesktopSheetButtonStyle()).keyboardShortcut(.cancelAction)
+                Button("Save Place") { save(trimmed) }.buttonStyle(DesktopSheetButtonStyle(primary: true))
+                    .keyboardShortcut(.defaultAction).disabled(trimmed.isEmpty)
+            }
+        }
+        .padding(22).frame(width: 640)
+        .modifier(DesktopPopoverChrome())
     }
 }
