@@ -30,6 +30,7 @@ struct ScrollStitcher {
         /// The bands left out of the comparison that placed this move.
         var bands = Fixed.none
         var exactTranslation = false
+        var comparesShadedPage = false
         var quality: Double { samples == 0 ? 0 : Double(matches) / Double(samples) }
     }
 
@@ -415,7 +416,9 @@ struct ScrollStitcher {
         }
         fixed = layout
         // The newest view of a place wins: a picture that finished loading replaces its placeholder.
-        keepBody(frame, in: layout.body(next, at: frame.origin), preserveOverlap: match.exactTranslation)
+        keepBody(frame, in: layout.body(next, at: frame.origin),
+                 preserveOverlap: match.exactTranslation && !match.comparesShadedPage,
+                 protectHoverOverlap: !placing)
         keep(frame)
         issue = nil
         return .moved(dx: offset.x, dy: offset.y)
@@ -843,7 +846,8 @@ struct ScrollStitcher {
 
     /// A stationary repaint only replaces the pixels that changed, away from the pointer.
     private mutating func keepBody(_ frame: Frame, in body: CGRect, changedFrom previous: Raster? = nil,
-                                   excluding repaintExclusions: [Range<Int>] = [], preserveOverlap: Bool = false) {
+                                   excluding repaintExclusions: [Range<Int>] = [], preserveOverlap: Bool = false,
+                                   protectHoverOverlap: Bool = false) {
         let (start, end) = (Int(body.minX), Int(body.maxX))
         let thumbStart = frame.origin.x + frame.raster.width - (frame.rightThumb.keys.max() ?? 0)
         let thumbOverlap = min(end, max(start, thumbStart))
@@ -857,7 +861,11 @@ struct ScrollStitcher {
                     if frame.raster.pixels[range].elementsEqual(previous.pixels[range]) { continue }
                 }
                 // A place a view showed away from the pointer is not replaced by one under it.
-                if underPointer, let kept = rows[y], !kept.underPointer, kept.x <= start, kept.x + kept.pixels.count >= end {
+                // Automatic steps first see the page at its leading edge, away from the wheel
+                // target. Preserve that overlap even if the preceding frame was also marked as
+                // potentially lit, since Chrome can repaint a hover late in the next view.
+                if underPointer, let kept = rows[y], !kept.underPointer || protectHoverOverlap,
+                   kept.x <= start, kept.x + kept.pixels.count >= end {
                     continue
                 }
                 var row = rows.removeValue(forKey: y) ?? Row(x: start, pixels: [])
@@ -1123,6 +1131,7 @@ struct ScrollStitcher {
 
     private static func registration(from old: Raster, to new: Raster, expected: Offset? = nil, stood: Bool = false,
                                      known: Fixed? = nil) -> Match? {
+        if expected == nil, let move = sparseVerticalMove(from: old, to: new) { return move }
         let stationary = score(.zero, from: old, to: new)
         let still = stood || (stationary.samples >= 6 && stationary.quality >= 0.985)
         // Each proposed move is judged without the bands that stay put while the content moves that way.
@@ -1273,6 +1282,57 @@ struct ScrollStitcher {
                sent.1 * 1.25 + 0.05 < mismatches(old, new, .zero, bands: held) { return sent.0 }
         }
         return counted[1].1 > fewest * 1.25 + 0.05 ? counted[0].0 : nil
+    }
+
+    /// A list can have the same ink in nearly every row except for a few identifier glyphs.
+    /// Compare their positions exactly before sampled registration can confuse whole entries.
+    private static func sparseVerticalMove(from old: Raster, to new: Raster) -> Match? {
+        let height = old.height
+        guard old.width >= 400, height >= 240,
+              let before = sparseStrokeRows(old), let after = sparseStrokeRows(new) else { return nil }
+        let top = 2
+        // At the bottom of a browser window the compositor can shade the page's last lines.
+        let bottom = height - min(48, height / 16)
+        guard !before[top..<bottom].elementsEqual(after[top..<bottom]) else { return nil }
+        var result: Match?
+        let reach = height * 3 / 4
+        for move in -reach...reach where move != 0 {
+            let first = max(top, top + move)
+            let last = min(bottom, bottom + move)
+            guard first < last else { continue }
+            let from = before[first..<last]
+            guard from.elementsEqual(after[(first - move)..<(last - move)]) else { continue }
+            let detail = from.count(where: { $0 != 0 })
+            guard detail >= 12 else { continue }
+            // A genuinely fixed footer has detail held in place. Let the normal band
+            // registration judge it before trusting a translation of the rest of the view.
+            if before[bottom..<(height - 2)].elementsEqual(after[bottom..<(height - 2)]),
+               before[bottom..<(height - 2)].contains(where: { $0 != 0 }) { continue }
+            guard result == nil else { return nil }
+            result = Match(offset: Offset(x: 0, y: move), matches: detail, samples: detail,
+                           exactTranslation: true, comparesShadedPage: true)
+        }
+        return result
+    }
+
+    private static func sparseStrokeRows(_ raster: Raster) -> [UInt64]? {
+        let width = raster.width
+        let right = width - indicatorReach(width)
+        var rows: [UInt64] = []
+        rows.reserveCapacity(raster.height)
+        for y in 0..<raster.height {
+            let start = y * width
+            let ground = raster.pixels[start + width / 2]
+            var hash: UInt64 = 0
+            var detail = 0
+            for x in 2..<right where distance(raster.pixels[start + x], ground) >= 80 {
+                detail += 1
+                hash = (hash ^ UInt64(x)) &* 1_099_511_628_211
+            }
+            guard detail * 4 <= width else { return nil }
+            rows.append(hash)
+        }
+        return rows
     }
 
     private static func hasStationaryBorder(_ old: Raster, _ new: Raster) -> Bool {

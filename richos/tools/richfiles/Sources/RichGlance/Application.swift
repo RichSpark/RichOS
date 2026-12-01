@@ -210,7 +210,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        capture == nil && editor == nil && pins.isEmpty
+        // Capture launches have their own shutdown after output feedback has had time to show.
+        !captureLaunch && capture == nil && captureNotice == nil && editor == nil && pins.isEmpty
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -434,7 +435,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showCaptureNotice(_ message: String, display: CGRect, retained: UUID?) {
         noticeCapture = retained
-        let width: CGFloat = retained == nil ? 285 : 348
+        let label = NSTextField(labelWithString: "✓  " + message)
+        label.font = .systemFont(ofSize: 16, weight: .semibold)
+        let labelInsets: CGFloat = retained == nil ? 16 : 91
+        let minimumWidth: CGFloat = retained == nil ? 285 : 348
+        let width = min(display.width - 24, max(minimumWidth, ceil(label.fittingSize.width) + labelInsets))
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let panel = NSPanel(contentRect: CGRect(x: display.midX - width / 2, y: display.maxY - 84, width: width, height: 38),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -442,6 +447,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.backgroundColor = .clear
         panel.level = .statusBar
         panel.hasShadow = true
+        panel.hidesOnDeactivate = false
         panel.ignoresMouseEvents = retained == nil
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         let background = NSView(frame: CGRect(x: 0, y: 0, width: width, height: 38))
@@ -449,11 +455,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         background.layer?.backgroundColor = (dark ? NSColor(red: 0.094, green: 0.141, blue: 0.251, alpha: 1)
                                                    : NSColor(red: 0.992, green: 0.988, blue: 0.973, alpha: 1)).cgColor
         background.layer?.cornerRadius = 19
-        let label = NSTextField(labelWithString: "✓  " + message)
         label.textColor = dark ? .white : .black
-        label.font = .systemFont(ofSize: 16, weight: .semibold)
         label.alignment = .center
-        label.frame = CGRect(x: 8, y: 9, width: width - (retained == nil ? 16 : 91), height: 20)
+        label.frame = CGRect(x: 8, y: 9, width: width - labelInsets, height: 20)
         background.addSubview(label)
         if retained != nil {
             let edit = NSButton(title: "Edit…", target: self, action: #selector(editFromNotice))

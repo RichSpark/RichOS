@@ -514,6 +514,37 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertTrue(pixels(picture).elementsEqual(page), "every repeated row keeps its own identifier")
     }
 
+    func testManualScrollKeepsNumberedRowsAndTheirLeadingTextAcrossAWindowShadow() throws {
+        let (width, height, viewport) = (1000, 1_200, 480)
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: colorSpace, bitmapInfo: bitmap.rawValue)!
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 20, nil)
+        for entry in 0..<(height / 40) {
+            let text = NSAttributedString(string: String(format: "Entry %04d.", entry + 1), attributes: [
+                .init(kCTFontAttributeName as String): font
+            ])
+            context.textPosition = CGPoint(x: 40, y: height - entry * 40 - 28)
+            CTLineDraw(CTLineCreateWithAttributedString(text), context)
+        }
+        let page = context.makeImage()!
+        func view(_ y: Int) -> CGImage {
+            var shown = pixels(crop(page, x: 0, y: y, w: width, h: viewport))
+            for index in ((viewport - 24) * width)..<shown.count {
+                let pixel = shown[index]
+                let shade: (Int) -> UInt32 = { shift in ((pixel >> shift) & 255) * 9 / 10 }
+                shown[index] = 0xff00_0000 | shade(16) << 16 | shade(8) << 8 | shade(0)
+            }
+            return image(width: width, height: viewport, pixels: shown)
+        }
+        let sut = scrollDown(height, viewport: viewport, step: 120, view: view)
+        let picture = try XCTUnwrap(sut.image(page: true))
+        XCTAssertEqual(picture.width, width)
+        XCTAssertEqual(picture.height, height)
+        XCTAssertEqual(wrong(picture, page, x: 0, y: 0, w: width, h: height - 24), 0)
+    }
+
     func testALastStepTheBrowserCutShortIsPlacedWhereThePageReallyWent() throws {
         // Review rv-20261130T232529Z-7e4eaf21-d4ef #1: a selection a few rows tall over rows that repeat,
         // 45 px sent and 10 px moved (the end of the page). One thing in the overlap tells the two apart.
