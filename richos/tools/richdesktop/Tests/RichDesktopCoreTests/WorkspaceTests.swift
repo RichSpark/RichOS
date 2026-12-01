@@ -67,6 +67,29 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertNil(labels[front])
     }
 
+    func testCoveredTagLeavesRoomForTheVisibleIconCaptionAndPreviewTag() throws {
+        let front = UUID(), behind = UUID()
+        let frontFrame = CGRect(x: 20, y: 12, width: 260, height: 120)
+        let rearFrame = CGRect(x: 102, y: 88, width: 210, height: 110)
+        let members = CanvasGeometry.members(in: [
+            .window(id: front, frame: frontFrame),
+            .window(id: behind, frame: rearFrame),
+        ])
+        let canvas = CGRect(x: 0, y: 0, width: 510, height: 250)
+        let occupied = [
+            CGRect(x: 25, y: 93, width: 250, height: 18),
+            CGRect(x: 20, y: 12, width: 120, height: 31),
+        ]
+        let labels = CanvasGeometry.coveredLabels(for: members, within: canvas,
+                                                   visibleLabelFrames: [front: occupied])
+        let tag = try XCTUnwrap(labels[behind])
+        XCTAssertEqual(tag.coveringWindow, front)
+        XCTAssertTrue(canvas.contains(tag.frame))
+        XCTAssertTrue(occupied.allSatisfy { !$0.intersects(tag.frame) })
+        XCTAssertTrue(CanvasGeometry.sweep(tag.frame.insetBy(dx: 4, dy: 4), members: members,
+                                           labels: labels.mapValues(\.frame)).contains(behind))
+    }
+
     func testFocusRoundsTheTargetOriginWithoutChangingNativeSize() throws {
         let native = CGRect(x: 173.5, y: 105.5, width: 720, height: 420)
         let candidate = WindowPlacement(windowID: UUID(), frame: native)

@@ -1578,7 +1578,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let titleWidths = Dictionary(windows.map { ($0.id, CanvasSurface.titleWidth($0.title)) },
                                      uniquingKeysWith: { value, _ in value })
-        let labels = CanvasGeometry.coveredLabels(for: sweep, within: content, titleWidths: titleWidths) { member, cover in
+        // An uncovered window can draw either a preview tag or an icon caption.
+        let visibleLabelFrames = Dictionary(windows.map { tile in
+            (tile.id, [CanvasSurface.iconTitleFrame(in: tile.frame), CanvasSurface.windowTagFrame(for: tile)])
+        }, uniquingKeysWith: { value, _ in value })
+        let labels = CanvasGeometry.coveredLabels(for: sweep, within: content, titleWidths: titleWidths,
+                                                 visibleLabelFrames: visibleLabelFrames) { member, cover in
             let name = names[member]?.label ?? "Window"
             let text = appNames[cover].map { name + " behind " + $0 } ?? name
             return min(360, CanvasSurface.titleWidth(text) + 42)
