@@ -326,6 +326,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for case let item as DesktopMenuItem in menu.items {
             let available: Bool
             switch item.command {
+            case #selector(settings):
+                item.isEnabled = settingsWindow != nil || NSApp.modalWindow == nil
+                continue
             case #selector(overview):
                 item.state = current == .overview ? .on : .off
                 available = true
