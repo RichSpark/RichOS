@@ -9465,7 +9465,10 @@ function searchSavedViewRow(hit) {
   row.setAttribute("role", "option");
   row.dataset.index = String(index);
   row.dataset.key = "saved-view:" + hit.id;
-  row.append(searchNode("span", "result-title", hit.name), searchNode("span", "result-meta", hit.workspace));
+  const type = hit.kind === "workspace" ? "Workspace" : hit.kind === "saved_place" ? "Saved place" : "Saved view";
+  const detail = [type, hit.workspace].filter(Boolean).join(" · ");
+  row.append(searchNode("span", "result-title", hit.name), searchNode("span", "result-meta", detail));
+  row.setAttribute("aria-label", hit.name + ", " + detail);
   row.addEventListener("click", () => activateSearchHit(index));
   searchState.items.push({ key: row.dataset.key, node: row, kind: "saved-view", hit, generation: searchState.gen });
   return row;
@@ -9605,7 +9608,7 @@ function renderSearchResults(before) {
     for (const hit of hits) frag.appendChild(searchNavRow(hit));
   }
   if (searchState.savedViews.length) {
-    frag.appendChild(searchNode("div", "result-group", "Saved Views"));
+    frag.appendChild(searchNode("div", "result-group", "Projects & Views"));
     for (const hit of searchState.savedViews) frag.appendChild(searchSavedViewRow(hit));
   }
   const group = searchNode("div", "result-group srch-group");
