@@ -52,7 +52,6 @@ struct BrowserView: View {
     @State private var rowFrames: [URL: CGRect] = [:]
     @State private var fileColumnFrame: CGRect = .null
     @State private var columnWidths: [URL: CGFloat] = [:]
-    @State private var selectionRectangle: CGRect?
     @State private var folderReveal: FolderTreeReveal?
     @State private var commandOwner = UUID()
     @State private var paletteChoice: BrowserCommand?
@@ -689,17 +688,20 @@ struct BrowserView: View {
                     .padding(7).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
                     .padding(8).allowsHitTesting(false)
             }
-            if let selectionRectangle {
-                Rectangle().fill(palette.signal.opacity(0.12))
-                    .overlay(Rectangle().stroke(palette.signal))
-                    .frame(width: selectionRectangle.width, height: selectionRectangle.height)
-                    .position(x: selectionRectangle.midX, y: selectionRectangle.midY)
-                    .allowsHitTesting(false)
-            }
         }
         .background(palette.pane)
         .coordinateSpace(name: "richfiles-items")
-        .background(BrowserDragSurface(prepare: { point in
+        .overlay { dragSurface.allowsHitTesting(false) }
+        .onPreferenceChange(RowFramesKey.self) { rowFrames = $0 }
+        .onPreferenceChange(FileColumnFrameKey.self) { fileColumnFrame = $0 }
+        .onDrop(of: [UTType.fileURL.identifier, BrowserDragSelection.type], delegate: BrowserDropTarget(
+            proposal: proposeDrop, exited: { dropOperation = nil }, receive: receiveDrop
+        ))
+        .contextMenu { folderMenu }
+    }
+
+    private var dragSurface: some View {
+        BrowserDragSurface(prepare: { point in
             guard let url = rowAt(point),
                   let entry = model.entries.first(where: { $0.url == url }) else { return nil }
             let entries = model.selected.contains(entry.url) ? model.selectedEntries : [entry]
@@ -776,34 +778,15 @@ struct BrowserView: View {
         }, anyPress: { inText in
             renaming.cancelArm()
             if renaming.item != nil && !inText { commitInlineRename(quiet: true) }
-        }))
-        .onPreferenceChange(RowFramesKey.self) { rowFrames = $0 }
-        .onPreferenceChange(FileColumnFrameKey.self) { fileColumnFrame = $0 }
-        .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("richfiles-items"))
-            .onChanged { change in
-                guard canSelectFromBlankSpace(at: change.startLocation) else { return }
-                let rect = CGRect(
-                    x: min(change.startLocation.x, change.location.x),
-                    y: min(change.startLocation.y, change.location.y),
-                    width: abs(change.startLocation.x - change.location.x),
-                    height: abs(change.startLocation.y - change.location.y)
-                )
-                selectionRectangle = rect
-                model.selected = Set(rowFrames.compactMap { item in
-                    let frame = item.value
-                    let intersects = model.viewMode == .details
-                        ? frame.minY < rect.maxY && rect.minY < frame.maxY : rect.intersects(frame)
-                    return intersects ? item.key : nil
-                })
-            }
-            .onEnded { _ in
-                if selectionRectangle != nil && model.viewMode != .details { focusItems() }
-                selectionRectangle = nil
-            })
-        .onDrop(of: [UTType.fileURL.identifier, BrowserDragSelection.type], delegate: BrowserDropTarget(
-            proposal: proposeDrop, exited: { dropOperation = nil }, receive: receiveDrop
+        }, marquee: BrowserDragSurface.Marquee(
+            scope: .init(model: ObjectIdentifier(model), folder: model.folder, tab: model.currentTabID,
+                         mode: model.viewMode, split: workspace.isSplit),
+            activePane: activePane,
+            color: NSColor(palette.signal),
+            canStart: canSelectFromBlankSpace,
+            select: selectInMarquee,
+            finish: { if model.viewMode != .details { focusItems() } }
         ))
-        .contextMenu { folderMenu }
     }
 
     /// The file pane takes keyboard focus but draws no ring or border around itself (catalog
@@ -853,6 +836,15 @@ struct BrowserView: View {
         default:
             return true
         }
+    }
+
+    private func selectInMarquee(_ rect: CGRect) {
+        model.selected = Set(rowFrames.compactMap { item in
+            let frame = item.value
+            let intersects = model.viewMode == .details
+                ? frame.minY < rect.maxY && rect.minY < frame.maxY : rect.intersects(frame)
+            return intersects ? item.key : nil
+        })
     }
 
     private var emptyItems: some View {
