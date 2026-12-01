@@ -488,6 +488,27 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(wrong, 0, "pixels of the lit row in the picture below the lit row of the first view")
     }
 
+    func testManualScrollByOneRepeatingRowUsesTheExactOverlap() throws {
+        let (width, period, height) = (300, 128, 640)
+        let tile = pixels(fixture(width: width, height: period))
+        var page = (0..<((height + period) * width)).map { tile[$0 % tile.count] }
+        for entry in 0...5 {
+            for y in (entry * period + 40)..<(entry * period + 52) {
+                for x in 20..<68 {
+                    let bit = ((entry + 1) >> ((x - 20) / 12)) & 1
+                    page[y * width + x] = bit == 0 ? 0xff00_0000 : 0xffff_ffff
+                }
+            }
+        }
+        func view(_ y: Int) -> CGImage {
+            image(width: width, height: height, pixels: Array(page[(y * width)..<((y + height) * width)]))
+        }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0)), .initial)
+        XCTAssertEqual(sut.append(view(period)), .moved(dx: 0, dy: period))
+        XCTAssertEqual(pixels(try XCTUnwrap(sut.image())), page)
+    }
+
     func testALastStepTheBrowserCutShortIsPlacedWhereThePageReallyWent() throws {
         // Review rv-20261130T232529Z-7e4eaf21-d4ef #1: a selection a few rows tall over rows that repeat,
         // 45 px sent and 10 px moved (the end of the page). One thing in the overlap tells the two apart.

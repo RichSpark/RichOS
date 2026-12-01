@@ -1031,7 +1031,7 @@ struct ScrollStitcher {
             // repeating rows account for very few changed pixels.
             guard counted[0].1 * 2 + 0.05 < inPlace else { return stationary }
             if inPlace - counted[0].1 < 100 {
-                guard counted[0].1 == 0, exactOverlap(old, new, at: counted[0].0.offset) else { return stationary }
+                guard exactOverlap(old, new, at: counted[0].0.offset) else { return stationary }
             }
             return counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 ? counted[0].0 : nil
         }
