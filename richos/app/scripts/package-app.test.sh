@@ -494,10 +494,26 @@ sign_tool_bundle "$LOGIN"; sign_tool_bundle "$TOOL"; resign
 run bash "$SBS" --verify-only "$BUNDLE" --release
 expect "I12 a newly bundled login item with no icon refuses" 1 "bundle-app-icon: Contents/Applications/FutureTool.app/Contents/Library/LoginItems/FutureLogin.app"
 
-plutil -replace CFBundleIdentifier -string app.richos.richfiles.window-gestures "$LOGIN/Contents/Info.plist"
+for identifier in app.richos.richfiles.window-gestures app.richos.richglance.capture-helper; do
+  plutil -replace CFBundleIdentifier -string "$identifier" "$LOGIN/Contents/Info.plist"
+  sign_tool_bundle "$LOGIN"; sign_tool_bundle "$TOOL"; resign
+  run bash "$SBS" --verify-only "$BUNDLE" --release
+  expect "I13 the previously exempt $identifier needs an icon" 1 "bundle-app-icon: Contents/Applications/FutureTool.app/Contents/Library/LoginItems/FutureLogin.app"
+done
+
+plutil -insert CFBundleIconFile -string Tool.icns "$LOGIN/Contents/Info.plist"
+cp "$TOOL/Contents/Resources/Tool.icns" "$LOGIN/Contents/Resources/Tool.icns"
 sign_tool_bundle "$LOGIN"; sign_tool_bundle "$TOOL"; resign
 run bash "$SBS" --verify-only "$BUNDLE" --release
-expect "I13 an extensionless icon reference and the known iconless background helper pass" 0 "OK: RichOS.app verifies"
+expect "I14 explicit and extensionless icon references pass" 0 "OK: RichOS.app verifies"
+
+RESOURCE_APP="$TOOL/Contents/Resources/OtherTool.app"
+make_tool_bundle "$RESOURCE_APP" app.richos.fixture.resource
+sign_tool_bundle "$RESOURCE_APP"; sign_tool_bundle "$TOOL"; resign
+run bash "$SBS" --verify-only "$BUNDLE" --release
+expect "I15 a nested app in Resources needs an icon" 1 "bundle-app-icon: Contents/Applications/FutureTool.app/Contents/Resources/OtherTool.app"
+rm -rf "$RESOURCE_APP"
+sign_tool_bundle "$TOOL"; resign
 
 # ---- D13-D17: THE BUNDLE HOLDS NO STATE (spec point 17) -------------------------------
 #

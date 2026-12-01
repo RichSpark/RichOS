@@ -5,6 +5,7 @@
     <key>CFBundleDisplayName</key><string>RichGlance Capture</string>
     <key>CFBundleName</key><string>RichGlance Capture</string>
     <key>CFBundleIdentifier</key><string>app.richos.richglance.capture-helper</string>
+    <key>CFBundleIconFile</key><string>RichGlance.icns</string>
     <key>CFBundleExecutable</key><string>RichGlanceCaptureHelper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>

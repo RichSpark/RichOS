@@ -14,12 +14,6 @@ sys.dont_write_bytecode = True
 from no_host_paths import DEFAULT_ALLOWED, scan_bytes
 
 
-ICONLESS_BACKGROUND_LOGIN_ITEMS = {
-    'app.richos.richfiles.window-gestures',
-    'app.richos.richglance.capture-helper',
-}
-
-
 def has_app_icon(resources, info):
     filename = info.get('CFBundleIconFile')
     if isinstance(filename, str) and filename and Path(filename).name == filename:
@@ -51,20 +45,12 @@ def has_app_icon(resources, info):
 
 def bundled_app_icon_failure(app, member):
     relative = member.relative_to(app)
-    parent = relative.parts[:-1]
-    login_item = parent[-3:] == ('Contents', 'Library', 'LoginItems')
-    if not login_item and parent[-2:] != ('Contents', 'Applications'):
-        return None
     try:
         info = plistlib.loads((member / 'Contents/Info.plist').read_bytes())
     except (OSError, ValueError, plistlib.InvalidFileException):
         return f'bundle-app-icon: {relative} has no readable Contents/Info.plist'
-    if isinstance(info, dict):
-        identifier = info.get('CFBundleIdentifier')
-        if login_item and isinstance(identifier, str) and identifier in ICONLESS_BACKGROUND_LOGIN_ITEMS:
-            return None
-        if has_app_icon(member / 'Contents/Resources', info):
-            return None
+    if isinstance(info, dict) and has_app_icon(member / 'Contents/Resources', info):
+        return None
     return f'bundle-app-icon: {relative} needs a usable CFBundleIconFile or CFBundleIconName'
 
 
@@ -112,7 +98,7 @@ def verify(app):
             failures.add('bundle-contained-paths: a member resolves outside the bundle')
         elif member.is_file():
             files.append(member)
-        elif member.suffix == '.app' and member.is_dir():
+        elif member.suffix.lower() == '.app' and member.is_dir():
             failure = bundled_app_icon_failure(app, member)
             if failure:
                 failures.add(failure)
