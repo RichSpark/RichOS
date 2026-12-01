@@ -101,8 +101,10 @@ enum CaptureFrame {
         let targets = selectable(surfaces)
         let targetIDs = Set(targets.map(\.id))
         let popupLevel = NSWindow.Level.popUpMenu.rawValue
+        let screens = NSScreen.screens
+        let desktopTop = screens.first?.frame.maxY ?? 0
         let mouse = NSEvent.mouseLocation
-        let pointer = CGPoint(x: mouse.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - mouse.y)
+        let pointer = CGPoint(x: mouse.x, y: desktopTop - mouse.y)
         let popups = surfaces.filter {
             $0.layer == popupLevel && $0.target.pid == menuOwner && !targetIDs.contains($0.target.id)
         }.map(\.target)
@@ -142,7 +144,16 @@ enum CaptureFrame {
                     parent = possibleParents.first?.target
                 } else {
                     let hovered = trackingPopup ? nil : possibleParents.first { $0.target.frame.contains(pointer) }
-                    let anchored = possibleParents.first { $0.target.frame.contains(anchor) }
+                    // AppKit leaves a small inset when it fits a menu to an edge.
+                    let fitsAtBottom = screens.contains { screen in
+                        anchor.x >= screen.frame.minX && anchor.x < screen.frame.maxX &&
+                            [screen.visibleFrame, screen.frame].contains {
+                                abs(root.frame.maxY - (desktopTop - $0.minY)) <= 8
+                            }
+                    }
+                    let anchored = fitsAtBottom
+                        ? documentAtBottom(of: root.frame, among: possibleParents)
+                        : possibleParents.first { $0.target.frame.contains(anchor) }
                     parent = (hovered ?? anchored ?? possibleParents.first)?.target
                 }
             } else if surface.layer == 0, window.pid == menuOwner, let front = possibleParents.first,
@@ -173,6 +184,18 @@ enum CaptureFrame {
             }
         }
         return WindowScene(targets: targets, groups: groups)
+    }
+
+    private static func documentAtBottom(of menu: CGRect, among parents: [WindowSurface]) -> WindowSurface? {
+        // AppKit moves a context menu upward to fit the work area. Seek the
+        // lowest document at the menu's opening-side edge.
+        parents.filter {
+            let frame = $0.target.frame
+            return menu.minX >= frame.minX && menu.minX < frame.maxX &&
+                frame.maxY > menu.minY && frame.minY < menu.maxY
+        }.max {
+            min($0.target.frame.maxY, menu.maxY) < min($1.target.frame.maxY, menu.maxY)
+        }
     }
 
     private static func overlap(_ first: CGRect, _ second: CGRect) -> CGFloat {
