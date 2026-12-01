@@ -9,6 +9,7 @@
   frame.py edges   <png> --col <x> <y0> <y1> [--tol N]
   frame.py edges   <png> --row <y> <x0> <x1> [--tol N]
   frame.py motion  <a.png> <b.png> [more...] [--tol N] [--step N]
+  frame.py lines   <png> <color> [--tol N] [--min N]
   frame.py --help
 
 Every box is half-open. `--tol` (default 10) is the per-channel difference
@@ -30,6 +31,14 @@ gap on each side between the box and the first non-ground pixel. That is
 the measurement behind "the settings button sits 18px from the top and 18px
 from the right", and doing it by eye on a scaled crop is how a 2px error
 gets signed off.
+
+`lines` answers "is there a line of this color anywhere in the picture",
+over the whole of a tall stitched capture: every band of rows, and every
+band of columns, holding an unbroken run of at least `--min` pixels
+(default 200) within `--tol` of the color. A browser's hover outline left
+behind in a scrolling capture is such a line, and the page's own text in
+that color is not, because letters never run 200 pixels unbroken. Exit 0
+names each line; exit 1 says there is none.
 """
 
 import os
@@ -244,9 +253,85 @@ def cmd_motion(args):
     return 0
 
 
+def cmd_lines(args):
+    tol = _opt_int(args, "--tol", 10)
+    least = _opt_int(args, "--min", 200)
+    if len(args) != 2:
+        qaimg.die("usage: frame.py lines <png> <color> [--tol N] [--min N]")
+    if least < 2:
+        qaimg.die("--min must be at least 2, got %d" % least)
+    img = _load(args[0])
+    try:
+        want = qaimg.parse_color(args[1])
+    except qaimg.ImageError as exc:
+        qaimg.die(str(exc))
+    near = bytes(1 if abs(v - c) <= tol else 0 for c in want for v in range(256))
+    w, h, px = img.w, img.h, img.px
+    rows = []                   # (y, start, length) of each row's longest run
+    col_run = [0] * w           # the unbroken run ending at this row, per column
+    col_start = [0] * w
+    cols = {}                   # x -> (start, length) of that column's longest run
+    for y in range(h):
+        line = px[y * w * 3:(y + 1) * w * 3]
+        rs = line[0::3].translate(near[0:256])
+        gs = line[1::3].translate(near[256:512])
+        bs = line[2::3].translate(near[512:768])
+        mask = bytes(a & b & c for a, b, c in zip(rs, gs, bs))
+        best = run = start = 0
+        best_start = 0
+        for x, m in enumerate(mask):
+            if m:
+                if run == 0:
+                    start = x
+                run += 1
+                if run > best:
+                    best, best_start = run, start
+                if col_run[x] == 0:
+                    col_start[x] = y
+                col_run[x] += 1
+            else:
+                run = 0
+                if col_run[x] >= least:
+                    prev = cols.get(x)
+                    if prev is None or col_run[x] > prev[1]:
+                        cols[x] = (col_start[x], col_run[x])
+                col_run[x] = 0
+        if best >= least:
+            rows.append((y, best_start, best))
+    for x in range(w):
+        if col_run[x] >= least:
+            prev = cols.get(x)
+            if prev is None or col_run[x] > prev[1]:
+                cols[x] = (col_start[x], col_run[x])
+
+    def bands(items):
+        out = []
+        for key, start, length in items:
+            if out and key == out[-1][1] + 1:
+                band = out[-1]
+                out[-1] = (band[0], key, min(band[2], start), max(band[3], start + length - 1), max(band[4], length))
+            else:
+                out.append((key, key, start, start + length - 1, length))
+        return out
+
+    print("%s  %dx%d  color %s +/-%d  runs of at least %d px"
+          % (os.path.basename(args[0]), w, h, qaimg.hexs(want), tol, least))
+    found = 0
+    for y0, y1, x0, x1, longest in bands(rows):
+        found += 1
+        print("row line  y %d..%d (%d px thick)  x %d..%d  longest run %d px" % (y0, y1, y1 - y0 + 1, x0, x1, longest))
+    for x0, x1, y0, y1, longest in bands(sorted((x, s, n) for x, (s, n) in cols.items())):
+        found += 1
+        print("column line  x %d..%d (%d px thick)  y %d..%d  longest run %d px" % (x0, x1, x1 - x0 + 1, y0, y1, longest))
+    if not found:
+        print("NO LINE: no row or column holds %d px in a row within %d of %s." % (least, tol, qaimg.hexs(want)))
+        return 1
+    return 0
+
+
 COMMANDS = {
     "px": cmd_px, "crop": cmd_crop, "extent": cmd_extent, "inset": cmd_inset,
-    "box": cmd_box, "edges": cmd_edges, "motion": cmd_motion,
+    "box": cmd_box, "edges": cmd_edges, "motion": cmd_motion, "lines": cmd_lines,
 }
 
 

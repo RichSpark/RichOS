@@ -348,6 +348,21 @@ expect "F5 a frame against itself shows no motion" 0 "changed 0/"
 run "$QA/frame.py" motion "$FIX/pair-pass.png" "$FIX/ocr-control.png"
 expect "F6 frames of different sizes are refused, not compared" 1 "cannot be compared"
 
+run "$QA/frame.py" lines "$FIX/pair-pass.png" '#767676' --min 160
+if [ "$CODE" = 0 ] \
+   && printf '%s' "$OUT" | grep -Fq "row line  y 20..59 (40 px thick)  x 40..199  longest run 160 px" \
+   && ! printf '%s' "$OUT" | grep -Fq "column line"; then
+  ok "F7 lines finds the rows the fixture's block runs across, and no column that short"
+else
+  bad "F7 lines reported the wrong lines" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"
+fi
+
+run "$QA/frame.py" lines "$FIX/pair-pass.png" '#767676' --min 161
+expect "F8 lines says there is no line when no run is that long" 1 "NO LINE"
+
+run "$QA/frame.py" lines "$FIX/pair-pass.png" 'not-a-color'
+expect "F9 lines refuses a color it cannot read" 1 "not a 3- or 6-digit hex value"
+
 echo ""
 echo "=== O. the OCR gate and the finder ==="
 
