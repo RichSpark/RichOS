@@ -770,6 +770,12 @@ button {
   --app-title-gap: 0.875rem;
   --app-title-lift: 0.118em;
 }
+@media (max-width: 1300px), (max-height: 700px) {
+  .app-title--page-compact {
+    --app-title-font: 400 2.5rem/1 var(--font-serif);
+    --app-title-icon: 2.75rem;
+  }
+}
 .app-title--sheet {
   --app-title-font: 400 2rem/1.1 var(--font-serif);
   --app-title-tracking: -0.01em;
@@ -15186,7 +15192,6 @@ body[data-page="richdesktop"] #rail-nav .nav-thread-row.is-active .nav-thread { 
 #richdesktop-page button:disabled { opacity: 0.7; cursor: default; }
 @media (max-width: 1300px), (max-height: 700px) {
   #richdesktop-page { padding: 0.625rem 1.5rem 0.25rem; }
-  #richdesktop-page .app-title--page { --app-title-font: 400 2.5rem/1 var(--font-serif); --app-title-icon: 2.75rem; }
   .dp-about { gap: 0.625rem; }
   .dp-lede { font-size: 1.125rem; }
   .dp-body { font-size: 0.9375rem; line-height: 1.45; }
