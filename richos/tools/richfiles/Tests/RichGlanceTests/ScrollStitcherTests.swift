@@ -501,7 +501,9 @@ final class ScrollStitcherTests: XCTestCase {
             }
         }
         func view(_ y: Int) -> CGImage {
-            image(width: width, height: height, pixels: Array(page[(y * width)..<((y + height) * width)]))
+            var shown = Array(page[(y * width)..<((y + height) * width)])
+            if y > 0 { shown.replaceSubrange(0..<width, with: repeatElement(0xffd9_d9d9, count: width)) }
+            return image(width: width, height: height, pixels: shown)
         }
         var sut = ScrollStitcher()
         XCTAssertEqual(sut.append(view(0)), .initial)

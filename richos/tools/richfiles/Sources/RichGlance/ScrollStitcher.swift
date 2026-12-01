@@ -397,7 +397,8 @@ struct ScrollStitcher {
         }
         fixed = layout
         // The newest view of a place wins: a picture that finished loading replaces its placeholder.
-        keepBody(frame, in: layout.body(next, at: frame.origin), rightThumb: rightThumb)
+        keepBody(frame, in: layout.body(next, at: frame.origin), preserveOverlap: match.exactTranslation,
+                 rightThumb: rightThumb)
         keep(frame)
         issue = nil
         return .moved(dx: offset.x, dy: offset.y)
@@ -726,7 +727,7 @@ struct ScrollStitcher {
 
     /// A stationary repaint only replaces the pixels that changed, away from the pointer.
     private mutating func keepBody(_ frame: Frame, in body: CGRect, changedFrom previous: Raster? = nil,
-                                   excluding repaintExclusions: [Range<Int>] = [],
+                                   excluding repaintExclusions: [Range<Int>] = [], preserveOverlap: Bool = false,
                                    rightThumb: [Int: Range<Int>] = [:]) {
         let (start, end) = (Int(body.minX), Int(body.maxX))
         let thumbStart = frame.origin.x + frame.raster.width - (rightThumb.keys.max() ?? 0)
@@ -759,6 +760,8 @@ struct ScrollStitcher {
                     for x in start..<end where previous.pixels[offset + x] != source[offset + x] || row.pixels[x - row.x] == 0 {
                         row.pixels[x - row.x] = source[offset + x]
                     }
+                } else if preserveOverlap {
+                    for x in start..<end where row.pixels[x - row.x] == 0 { row.pixels[x - row.x] = source[offset + x] }
                 } else {
                     for x in start..<thumbOverlap { row.pixels[x - row.x] = source[offset + x] }
                     for x in thumbOverlap..<end {
@@ -1169,9 +1172,14 @@ struct ScrollStitcher {
     }
 
     private static func exactOverlap(_ old: Raster, _ new: Raster, at offset: Offset) -> Bool {
-        let columns = max(0, offset.x)..<min(old.width, old.width + offset.x)
-        let rows = max(0, offset.y)..<min(old.height, old.height + offset.y)
-        for y in rows {
+        // The compositor can paint a one-pixel border at the viewport edge.
+        let left = max(1, 1 + offset.x)
+        let right = min(old.width - 1, old.width - 1 + offset.x)
+        let top = max(1, 1 + offset.y)
+        let bottom = min(old.height - 1, old.height - 1 + offset.y)
+        guard left < right, top < bottom else { return false }
+        let columns = left..<right
+        for y in top..<bottom {
             let from = y * old.width
             let to = (y - offset.y) * new.width - offset.x
             // Keep the identifiers that the sampled and banded comparisons may miss.
