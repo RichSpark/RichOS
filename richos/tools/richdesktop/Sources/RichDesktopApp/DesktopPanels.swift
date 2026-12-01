@@ -531,6 +531,7 @@ private final class DockDepth: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let palette = DesktopDesign(effectiveAppearance)
+        let activeMark = horizontal ? palette.edgeTabDepthMark : palette.goldText
         var x: CGFloat = 0
         var y = bounds.maxY - 1
         for (index, width) in [17.0, 13, 9, 5].enumerated() {
@@ -538,7 +539,7 @@ private final class DockDepth: NSView {
             let frame = horizontal
                 ? CGRect(x: x, y: bounds.midY - height / 2, width: width, height: height)
                 : CGRect(x: bounds.midX - width / 2, y: y - height, width: width, height: height)
-            (index == depth ? palette.goldText : palette.ink.withAlphaComponent(0.62)).setFill()
+            (index == depth ? activeMark : palette.ink.withAlphaComponent(0.62)).setFill()
             NSBezierPath(roundedRect: frame, xRadius: 2, yRadius: 2).fill()
             x += width + 4
             y -= height + 4
