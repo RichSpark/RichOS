@@ -38,6 +38,11 @@
 #                and the bar must then name that way
 #              keys: the way is chosen as a hand on the keyboard does, S then Return (manual: S, three
 #                presses of the down arrow, Return), with a screenshot of the four ways and their arrows
+#              grantlater: the first-ever automatic scroll, with RichGlance not yet allowed to scroll
+#                (its Accessibility and event-posting grants removed before the scenario): the bar must
+#                ask "Allow RichGlance to scroll for you"; Return (Open System Settings, gold) opens the
+#                list, the walk turns on RichGlance's switch there as a person does (the switch, then the
+#                guest's admin password) and the capture must carry on scrolling by itself
 #              limit=N: the debug build's picture limit is set to N pixels for this scenario
 #                (RichGlanceScrollingPictureLimitForTesting), so a page longer than that reaches it
 #              continue=auto | continue=manual: at the limit, part 1 is copied and pulled back, part 2
@@ -73,7 +78,7 @@ if [ "${1:-}" != --guest ]; then
         IFS=: read -r browser page mode ending options <<< "$scenario"
         IFS=, read -r -a chosen <<< "${options:-}"
         for option in ${chosen[@]+"${chosen[@]}"}; do
-            case "$option" in inset|middle|keys|arrow|up|toofast|switch|cancel2|area=[0-9]*x[0-9]*|limit=[0-9]*|continue=auto|continue=manual) ;;
+            case "$option" in inset|middle|keys|arrow|up|toofast|switch|cancel2|grantlater|area=[0-9]*x[0-9]*|limit=[0-9]*|continue=auto|continue=manual) ;;
                 *) echo "unknown option $option in $scenario" >&2; exit 2 ;; esac
         done
         case "$browser" in safari) ;; chrome) chrome=yes ;; *) echo "unknown browser in $scenario" >&2; exit 2 ;; esac
@@ -354,6 +359,20 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     esac
     shot page
     case "$options" in *,middle,*) page_shot="$evidence/$(printf %02d "$step")-$name-page.png" ;; esac
+    case "$options" in *,grantlater,*)
+        # Not yet allowed to scroll: RichGlance's Accessibility and event-posting grants are taken away.
+        guest /bin/bash -s -- "$viewer" <<'REVOKE'
+set -euo pipefail
+id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")
+for db in '/Library/Application Support/com.apple.TCC/TCC.db' "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+    [ -f "$db" ] || continue
+    sudo -n /usr/bin/sqlite3 -cmd ".timeout 5000" "$db" "DELETE FROM access WHERE client='$id' AND service IN ('kTCCServiceAccessibility','kTCCServicePostEvent');"
+done
+sudo -n /usr/bin/killall tccd || true
+printf 'Removed the scrolling grants for %s\n' "$id"
+REVOKE
+        sleep 2 ;;
+    esac
     local origin id
     origin=$(probe app-pid "$bundle")
     id=$(uuidgen | tr '[:upper:]' '[:lower:]')
@@ -435,6 +454,39 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
                 *) click "$title" || true ;;
             esac
             ;;
+    esac
+    case "$options" in *,grantlater,*)
+        if appears 'Allow RichGlance to scroll for you' 40; then
+            shot asking
+            panel_words asking
+            # Open System Settings is gold: Return opens the list.
+            key "$KEY_RETURN"
+            sleep 4
+            # macOS's own prompt may come up too; its Open System Settings goes to the same list.
+            "$T/ax.sh" "$vm" click --app universalAccessAuthWarn --title 'Open System Settings' >/dev/null 2>&1 || true
+            sleep 3
+            shot settings-open
+            local switch
+            switch=$( { "$T/ax.sh" "$vm" find --app 'System Settings' --role AXStaticText --value RichGlance --json 2>/dev/null || true
+                        "$T/ax.sh" "$vm" find --app 'System Settings' --role AXCheckBox --value 0 --json 2>/dev/null || true; } |
+                      python3 "$T/glance-switch-row.py" || true)
+            if [ -n "$switch" ]; then
+                printf '  RichGlance switch at %s\n' "$switch"
+                "$T/pointer-drag.sh" "$vm" "$switch" "$switch" --as-is >/dev/null 2>&1 || true
+                sleep 3
+                shot password-asked
+                "$T/ax.sh" "$vm" 'tell application "System Events" to keystroke "admin"' >/dev/null 2>&1 || true
+                sleep 0.5
+                key "$KEY_RETURN"
+                sleep 2
+                shot switch-on
+            else
+                fail 'no RichGlance switch in System Settings'
+                "$T/ax.sh" "$vm" tree --app 'System Settings' --depth 12 > "$evidence/$name-settings.txt" 2>&1 || true
+            fi
+        else
+            fail 'the first automatic scroll did not ask to be allowed'
+        fi ;;
     esac
     local started=$SECONDS begun=no
     for _ in $(seq 1 40); do
