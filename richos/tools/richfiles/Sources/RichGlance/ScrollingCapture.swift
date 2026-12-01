@@ -89,8 +89,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     /// Where the pointer was before automatic scrolling moved it onto the selected area.
     private var pointerBefore: CGPoint?
     private var pointerAtStart: CGPoint?
-    private var manualPointerMonitor: Any?
-    private var manualPointerCleared = false
     /// Automatic scrolling is posting wheel steps. When nothing scrolls by itself, the same session
     /// goes on capturing what the user scrolls.
     private var scrollingByItself = false
@@ -215,7 +213,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         installKeys()
         guide.orderFrontRegardless()
         panel.orderFrontRegardless()
-        prepareManualBaseline()
         // The frame, the bar and any mark already on the area are never part of the picture.
         excludedWindows.formUnion([guide, panel].compactMap { CGWindowID(exactly: $0.windowNumber) })
         frames = Task { [weak self] in
@@ -252,9 +249,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     }
                     if scrollingByItself {
                         latestAutomaticFrame = frame
-                    } else if firstFrameMS == nil, manualPointerMonitor != nil {
-                        guard let first = try await readManualBaseline() else { continue }
-                        _ = await verify(first)
                     } else if firstFrameMS == nil, let parked = parkPointerOutsideCapture() {
                         // The capture overlay or an app switch can leave a browser's stale hover
                         // on the page. Wait until the source is in front to clear it.
@@ -278,7 +272,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 
     private func waitForFirstFrame() {
         deadline?.cancel()
-        guard firstFrameMS == nil, phase == .running, manualPointerMonitor == nil else { return }
+        guard firstFrameMS == nil, phase == .running else { return }
         deadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard let self, !Task.isCancelled, firstFrameMS == nil, phase == .running else { return }
@@ -298,7 +292,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     func close() {
         liveKeys = nil
         recording = false
-        endManualBaseline()
         restorePointer()
         automatic?.cancel()
         frames?.cancel()
@@ -500,10 +493,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         case .running:
             // A later part says which part it is and that it carries on from the part before.
             let carriesOn = "It carries on from exactly where part \(partNumber - 1) ended."
-            if manualPointerMonitor != nil {
-                head.stringValue = "Move the pointer to the browser toolbar"
-                sub.stringValue = "Then scroll when the capture is ready."
-            } else if scrollingByItself || (!tooFast && accepted <= 1 && !fellBack && mode != .manual) {
+            if scrollingByItself || (!tooFast && accepted <= 1 && !fellBack && mode != .manual) {
                 head.stringValue = partPrefix + "Scrolling \(way) by itself…"
                 sub.stringValue = parts.isEmpty ? "Hands off. It ends by itself at the end of the page." : "Hands off. " + carriesOn
             } else if tooFast {
@@ -592,8 +582,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             mark.close()
             arrowMark = nil
         }
-        let mustScroll = phase == .running && manualPointerMonitor == nil && !scrollingByItself &&
-            (mode == .manual || fellBack) && (accepted <= 1 || tooFast)
+        let mustScroll = phase == .running && !scrollingByItself && (mode == .manual || fellBack) && (accepted <= 1 || tooFast)
         let words = tooFast ? "Too fast. Scroll back \(lastMoveDown ? "up" : "down") a little."
             : parts.isEmpty ? "Scroll the page now" : "Scroll \(way) now for part \(partNumber)"
         if mustScroll, coachMark?.window.title != words {
@@ -835,72 +824,26 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         abs(a.x - b.x) < 2 && abs(a.y - b.y) < 2
     }
 
-    private func prepareManualBaseline() {
-        guard mode == .manual, firstFrameMS == nil, manualPointerMonitor == nil, !Self.canPostScrollEvents,
-              let bundleID = source.bundleIdentifier,
-              bundleID == "com.google.Chrome" || bundleID.hasPrefix("com.google.Chrome.") else { return }
-        // Chrome can keep a page hover from before the selection overlay opened. Without permission
-        // to post a move, wait for a real mouse move to the toolbar before reading any page pixels.
-        manualPointerMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.manualPointerMonitor != nil,
-                      NSWorkspace.shared.frontmostApplication == self.source else { return }
-                self.manualPointerCleared = self.outsideManualPage()
-            }
-        }
-        renderBar()
-    }
-
-    private func outsideManualPage() -> Bool {
-        let mouse = NSEvent.mouseLocation
-        guard let point = CGEvent(source: nil)?.location else { return false }
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]]
-        let window = windows?.lazy.compactMap { info -> CGRect? in
-            guard info[kCGWindowOwnerPID as String] as? pid_t == self.source.processIdentifier,
-                  info[kCGWindowLayer as String] as? Int == 0,
-                  let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
-            return CGRect(dictionaryRepresentation: bounds as CFDictionary)
-        }.first { $0.contains(anchor) }
-        // A move above the page or outside its window sends Chrome a mouse exit. A move to
-        // another link just beside a narrow selection can light part of that link in the selection.
-        guard let window else { return mouse.y >= region.maxY }
-        return !window.contains(point) || point.y < window.minY + 60
-    }
-
-    private func readManualBaseline() async throws -> CGImage? {
-        while recording, manualPointerMonitor != nil {
-            try await Task.sleep(for: .milliseconds(40))
-            guard manualPointerCleared else { continue }
-            try await Task.sleep(for: .milliseconds(160))
-            guard recording, manualPointerCleared, NSWorkspace.shared.frontmostApplication == source,
-                  outsideManualPage() else { continue }
-            let frame = try await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop,
-                                                              excluding: excludedWindows)
-            guard recording, !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source,
-                  outsideManualPage() else { continue }
-            endManualBaseline()
-            return frame
-        }
-        return nil
-    }
-
-    private func endManualBaseline() {
-        if let manualPointerMonitor { NSEvent.removeMonitor(manualPointerMonitor) }
-        manualPointerMonitor = nil
-        manualPointerCleared = false
-    }
-
-    private func parkPointerOutsideCapture() -> CGPoint? {
+    private func parkPointerOutsideCapture() -> (point: CGPoint, posted: Bool)? {
         guard phase == .running, NSWorkspace.shared.frontmostApplication == source,
-              Self.canPostScrollEvents, let from = CGEvent(source: nil)?.location else { return nil }
-        postMouseMove(to: parkingPoint)
-        return from
+              let from = CGEvent(source: nil)?.location else { return nil }
+        if Self.canPostScrollEvents {
+            postMouseMove(to: parkingPoint)
+            return (from, true)
+        }
+        // Chrome can retain a hover from before the selection overlay opened. Quartz can
+        // move the cursor without posting an event or asking for Accessibility. This is
+        // a single attempt at a clean baseline, wherever the pointer started.
+        guard mode == .manual, let id = source.bundleIdentifier,
+              id == "com.google.Chrome" || id.hasPrefix("com.google.Chrome."),
+              CGWarpMouseCursorPosition(parkingPoint) == .success else { return nil }
+        return (from, false)
     }
 
-    private func restoreParkedPointer(_ from: CGPoint?) {
-        guard let from, let now = CGEvent(source: nil)?.location, near(now, parkingPoint) else { return }
-        postMouseMove(to: from)
+    private func restoreParkedPointer(_ from: (point: CGPoint, posted: Bool)) {
+        guard let now = CGEvent(source: nil)?.location, near(now, parkingPoint) else { return }
+        if from.posted { postMouseMove(to: from.point) }
+        else { CGWarpMouseCursorPosition(from.point) }
     }
 
     private func parkAfterWheel() {
@@ -951,7 +894,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         guard recording || completing != nil else { cancel?(); return }
         recording = false
         liveKeys = nil
-        endManualBaseline()
         restorePointer()
         automatic?.cancel()
         frames?.cancel()
@@ -1048,8 +990,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         firstFrameMS = nil
         thumbnail.image = nil
         sizeLabel.stringValue = ""
-        prepareManualBaseline()
-        waitForFirstFrame()
         renderBar()
     }
 
@@ -1093,7 +1033,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         } else {
             phase = .running
             installKeys()
-            prepareManualBaseline()
             waitForFirstFrame()
             renderBar()
         }
@@ -1122,7 +1061,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         guard recording, !Task.isCancelled else { return }
         phase = .running
         installKeys()
-        prepareManualBaseline()
         waitForFirstFrame()
         if mode != .manual, firstFrameMS != nil { startAutomatic() } else { renderBar() }
     }
@@ -1143,7 +1081,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         var lastViewLost = false
         recording = false
         liveKeys = nil
-        endManualBaseline()
         automatic?.cancel()
         deadline?.cancel()
         frames?.cancel()
