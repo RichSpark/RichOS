@@ -376,6 +376,11 @@ final class CanvasSurface: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        defer {
+            let finish = afterPaint
+            afterPaint = nil
+            finish?()
+        }
         let palette = DesktopDesign(effectiveAppearance)
         let tileFill = palette.card
         let gold = palette.goldText
@@ -501,9 +506,6 @@ final class CanvasSurface: NSView {
             if let notice { drawNotice(notice, palette: palette) }
             else if !hint.isEmpty, !defaults.contains(hint) { drawNotice(hint, palette: palette) }
         }
-        let finish = afterPaint
-        afterPaint = nil
-        finish?()
     }
 
     private func drawNotice(_ message: String, palette: DesktopDesign) {
