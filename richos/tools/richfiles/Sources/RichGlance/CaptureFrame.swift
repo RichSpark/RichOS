@@ -41,6 +41,7 @@ enum CaptureFrame {
 
     struct WindowGroup {
         fileprivate let members: [WindowTarget]
+        fileprivate let menuBarPopupIDs: Set<CGWindowID>
         let hasTransient: Bool
 
         var frame: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) }.integral }
@@ -120,6 +121,7 @@ enum CaptureFrame {
         }
         var companions: [CGWindowID: [WindowTarget]] = [:]
         var attached = Set<CGWindowID>()
+        var menuBarPopupIDs = Set<CGWindowID>()
         for (index, surface) in surfaces.enumerated() where surface.layer != 0 || !surface.hasTitle {
             let window = surface.target
             // Pins are independent capture targets even though they have an elevated level.
@@ -142,6 +144,7 @@ enum CaptureFrame {
                 // window is key or a submenu has opened over that window.
                 if fromMenuBar {
                     parent = possibleParents.first?.target
+                    menuBarPopupIDs.insert(window.id)
                 } else {
                     let hovered = trackingPopup ? nil : possibleParents.first { $0.target.frame.contains(pointer) }
                     // AppKit leaves a small inset when it fits a menu to an edge.
@@ -180,7 +183,9 @@ enum CaptureFrame {
             }
             let owned = companions[target.id] ?? []
             if !overlapping.isEmpty || !owned.isEmpty {
-                groups[target.id] = WindowGroup(members: [target] + overlapping + owned, hasTransient: !owned.isEmpty)
+                groups[target.id] = WindowGroup(members: [target] + overlapping + owned,
+                                                menuBarPopupIDs: menuBarPopupIDs.intersection(owned.map(\.id)),
+                                                hasTransient: !owned.isEmpty)
             }
         }
         return WindowScene(targets: targets, groups: groups)
@@ -298,11 +303,12 @@ enum CaptureFrame {
 
     struct PendingWindowImage {
         fileprivate let parts: [WindowPart]
+        fileprivate let menuBarParts: [WindowPart]
         fileprivate let scale: CGFloat
         var frame: CGRect { parts.reduce(CGRect.null) { $0.union($1.frame) } }
 
         func image() async throws -> WindowImage {
-            if let part = parts.first, parts.count == 1 {
+            if let part = parts.first, parts.count == 1, menuBarParts.isEmpty {
                 return WindowImage(image: try await part.image(), frame: part.frame, scale: scale)
             }
             let frame = self.frame
@@ -310,11 +316,18 @@ enum CaptureFrame {
                                        height: Int((frame.height * scale).rounded())) else {
                 throw Failure.displayUnavailable
             }
-            for part in parts {
-                let image = try await part.image()
-                context.draw(image, in: CGRect(x: ((part.frame.minX - frame.minX) * scale).rounded(),
-                                               y: ((frame.maxY - part.frame.maxY) * scale).rounded(),
+            func draw(_ image: CGImage, in partFrame: CGRect) {
+                context.draw(image, in: CGRect(x: ((partFrame.minX - frame.minX) * scale).rounded(),
+                                               y: ((frame.maxY - partFrame.maxY) * scale).rounded(),
                                                width: CGFloat(image.width), height: CGFloat(image.height)))
+            }
+            // ScreenCaptureKit can omit a detached menu-bar dropdown from the
+            // display mask. Draw its isolated window underneath that mask.
+            for part in menuBarParts {
+                if let image = try? await part.image() { draw(image, in: part.frame) }
+            }
+            for part in parts {
+                draw(try await part.image(), in: part.frame)
             }
             guard let image = context.makeImage() else { throw Failure.displayUnavailable }
             return WindowImage(image: image, frame: frame, scale: scale)
@@ -324,14 +337,14 @@ enum CaptureFrame {
     fileprivate struct WindowPart {
         let frame: CGRect
         let colors: AsyncThrowingStream<CGImage, Error>
-        let shape: AsyncThrowingStream<CGImage, Error>
+        let shape: AsyncThrowingStream<CGImage, Error>?
 
         func image() async throws -> CGImage {
             var color = colors.makeAsyncIterator()
+            guard let appearance = try await color.next() else { throw Failure.displayUnavailable }
+            guard let shape else { return appearance }
             var alpha = shape.makeAsyncIterator()
-            guard let appearance = try await color.next(), let mask = try await alpha.next() else {
-                throw Failure.displayUnavailable
-            }
+            guard let mask = try await alpha.next() else { throw Failure.displayUnavailable }
             return try applyAppearance(appearance, to: mask)
         }
     }
@@ -356,7 +369,19 @@ enum CaptureFrame {
         let requested = parts.map { display, rect in
             requestPart(display: display, rect: rect, scale: scale, windows: windows, excluded: excluded, pointer: pointer)
         }
-        return PendingWindowImage(parts: requested, scale: scale)
+        // WindowServer lists the newest submenu first. Paint the menu stack
+        // from its root forward beneath the display composite.
+        let menuBarParts = group.members.reversed().compactMap { member -> WindowPart? in
+            guard group.menuBarPopupIDs.contains(member.id),
+                  let popup = windows.first(where: { $0.windowID == member.id }) else { return nil }
+            let frame = popup.frame
+            let size = CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
+            let config = configuration(size: size, pointer: false)
+            if #available(macOS 14.0, *) { config.ignoreShadowsSingleWindow = true }
+            let filter = SCContentFilter(desktopIndependentWindow: popup)
+            return WindowPart(frame: frame, colors: submit(filter: filter, config: config), shape: nil)
+        }
+        return PendingWindowImage(parts: requested, menuBarParts: menuBarParts, scale: scale)
     }
 
     private static func requestPart(display: SCDisplay, rect: CGRect, scale: CGFloat, windows: [SCWindow],
