@@ -710,6 +710,7 @@ struct ScrollStitcher {
                                    rightThumb: [Int: Range<Int>] = [:]) {
         let (start, end) = (Int(body.minX), Int(body.maxX))
         let thumbStart = frame.origin.x + frame.raster.width - (rightThumb.keys.max() ?? 0)
+        let thumbOverlap = min(end, max(start, thumbStart))
         frame.raster.pixels.withUnsafeBufferPointer { source in
             for y in Int(body.minY)..<Int(body.maxY) {
                 let offset = (y - frame.origin.y) * frame.raster.width - frame.origin.x
@@ -739,8 +740,8 @@ struct ScrollStitcher {
                         row.pixels[x - row.x] = source[offset + x]
                     }
                 } else {
-                    for x in start..<min(end, max(start, thumbStart)) { row.pixels[x - row.x] = source[offset + x] }
-                    for x in max(start, thumbStart)..<end {
+                    for x in start..<thumbOverlap { row.pixels[x - row.x] = source[offset + x] }
+                    for x in thumbOverlap..<end {
                         let depth = frame.origin.x + frame.raster.width - x
                         if rightThumb[depth]?.contains(y - frame.origin.y) != true || row.pixels[x - row.x] == 0 {
                             row.pixels[x - row.x] = source[offset + x]
