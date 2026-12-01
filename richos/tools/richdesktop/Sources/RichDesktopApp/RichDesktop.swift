@@ -633,6 +633,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         canvasActions.isHidden = yieldsControls && paused == nil
         surface.showsChrome = !canvasActions.isHidden
         if canvasActions.isHidden { dismissWheelHint() }
+        else if wheelHintWindow?.isVisible == true { placeWheelHint() }
     }
 
     private func desktopForegroundWindow() -> CGRect? {
@@ -694,6 +695,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func settings() {
+        dismissWheelHint()
         if let settingsWindow, settingsWindow.isVisible {
             settingsWindow.makeKey()
             settingsWindow.orderFrontRegardless()
@@ -736,7 +738,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showWheelHint() {
-        guard let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
         wheelHintWindow?.close()
         let hint = DesktopPopup(title: "Mouse wheel navigation", content: DesktopWheelHint(reverse: controls.invertsWheel,
                                                                                            close: { [weak self] in
@@ -744,15 +745,23 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }))
         wheelHintWindow = hint
         hint.onScroll = { [weak self] event in self?.scroll(event, at: CGPoint(x: -1, y: -1)) }
+        placeWheelHint()
+        hint.orderFrontRegardless()
+    }
+
+    private func placeWheelHint() {
+        guard let hint = wheelHintWindow,
+              let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
         hint.place(in: safe, above: controls.anchor(for: .overview) ?? CGRect(x: safe.midX, y: safe.minY + 2, width: 0, height: 0),
                    alignLeading: controls.anchor(for: .overview) != nil)
-        hint.orderFrontRegardless()
+        surface.wheelHintFrame = surface.convert(panel.convertFromScreen(hint.frame), from: nil)
     }
 
     private func dismissWheelHint() {
         guard wheelHintWindow != nil else { return }
         wheelHintWindow?.close()
         wheelHintWindow = nil
+        surface.wheelHintFrame = nil
         DesktopPreferences.set(.wheelHintSeen, true)
         DesktopPreferences.synchronize()
     }

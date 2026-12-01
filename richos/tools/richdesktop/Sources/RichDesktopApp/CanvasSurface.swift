@@ -74,6 +74,7 @@ final class CanvasSurface: NSView {
     var editing = false
     var showsChrome = true { didSet { needsDisplay = true } }
     var controlsInset: CGFloat = 0 { didSet { if oldValue != controlsInset { needsDisplay = true } } }
+    var wheelHintFrame: CGRect? { didSet { if oldValue != wheelHintFrame { needsDisplay = true } } }
     var isMap = false { didSet { needsDisplay = true } }
     var mapReturns = false { didSet { needsDisplay = true } }
     var sweepCount = 0 { didSet { needsDisplay = true } }
@@ -508,7 +509,11 @@ final class CanvasSurface: NSView {
     private func drawNotice(_ message: String, palette: DesktopDesign) {
         let width = min(bounds.width - 20,
                         ceil((message as NSString).size(withAttributes: [.font: DesktopFonts.text(16)]).width) + 32)
-        let rect = CGRect(x: bounds.midX - width / 2, y: max(48, bounds.maxY - 65 - controlsInset), width: width, height: 41)
+        var rect = CGRect(x: bounds.midX - width / 2,
+                          y: max(48, bounds.maxY - 65 - controlsInset), width: width, height: 41)
+        if let wheelHintFrame, rect.intersects(wheelHintFrame.insetBy(dx: -8, dy: -8)) {
+            rect.origin.y = max(48, wheelHintFrame.minY - rect.height - 8)
+        }
         let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
         palette.card.setFill()
         path.fill()
