@@ -74,10 +74,13 @@ enum CaptureFrame {
             if let window { windows += [window] + window.sheets }
             let visible = Set(windows.filter { $0.isVisible && $0.isOnActiveSpace }.compactMap(windowID))
             let ids = Set(windows.compactMap(windowID))
-            let excluded = content.windows.filter {
-                ids.contains($0.windowID)
-                    // The macOS capture reminder can appear without taking foreground focus.
-                    || $0.owningApplication?.bundleIdentifier == "com.apple.UserNotificationCenter"
+            let excluded = content.windows.filter { window in
+                if ids.contains(window.windowID) { return true }
+                guard let owner = window.owningApplication else { return false }
+                // AppKit owns the File menu's popup window, which can still be closing after the action.
+                if owner.processID == getpid(), window.windowLayer == NSWindow.Level.popUpMenu.rawValue { return true }
+                // The macOS capture reminder can appear without taking foreground focus.
+                return owner.bundleIdentifier == "com.apple.UserNotificationCenter"
             }
             if visible.isSubset(of: Set(excluded.map(\.windowID))) {
                 return (SCContentFilter(display: display, excludingWindows: excluded), configuration(size: size, pointer: pointer))
