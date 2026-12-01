@@ -4,6 +4,12 @@ final class WorkspaceBar: NSView {
     let controls = NSStackView()
     var overview = false { didSet { needsDisplay = true } }
     var arranging = false { didSet { needsDisplay = true } }
+    private var addWindowsButton: NSButton?
+
+    var addWindowsAnchor: CGRect? {
+        guard let button = addWindowsButton, let window else { return nil }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
 
     init() {
         super.init(frame: .zero)
@@ -30,6 +36,7 @@ final class WorkspaceBar: NSView {
     }
 
     func clear() {
+        addWindowsButton = nil
         for view in controls.arrangedSubviews {
             controls.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -55,6 +62,7 @@ final class WorkspaceBar: NSView {
         control.toolTip = tip
         if let tip { control.setAccessibilityHelp(tip) }
         controls.addArrangedSubview(control)
+        if title == "Add Windows…" { addWindowsButton = control }
         return control
     }
 }

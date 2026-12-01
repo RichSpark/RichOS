@@ -81,6 +81,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var editSelection: Set<UUID> = []
     private var canvasScale: CGFloat = 1
     private var importLoading = false
+    private var addWindowsPopup: DesktopPopup?
+    private var groupNameField: NSTextField?
+    private var namingGroup: UUID?
     private var askedForAccessibility = false
     private var previewTask: Task<Void, Never>?
     private var sourceTask: Task<Void, Never>?
@@ -437,7 +440,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func savedCatalogue() { catalogue.show(library) }
+    @objc private func savedCatalogue() {
+        closeSettings()
+        catalogue.show(library)
+    }
 
     @objc private func preferencesChanged(_ event: Notification) {
         applyPreferences()
@@ -479,13 +485,22 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             self?.applyPreferences()
             self?.placeSettings()
         }, hint: { [weak self] in
-            self?.settingsWindow?.close()
+            self?.closeSettings()
             self?.showWheelHint()
         })
         let popup = DesktopPopup(title: "RichDesktop Settings", content: content)
         settingsWindow = popup
+        popup.level = .normal
+        if current == .overview { panel.addChildWindow(popup, ordered: .above) }
         placeSettings()
         popup.makeKeyAndOrderFront(nil)
+    }
+
+    private func closeSettings() {
+        guard let settingsWindow else { return }
+        settingsWindow.parent?.removeChildWindow(settingsWindow)
+        settingsWindow.close()
+        self.settingsWindow = nil
     }
 
     private func placeSettings() {
@@ -561,6 +576,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     @objc private func saveView() {
+        closeSettings()
         guard !storageProblem, let id = current.workspaceID,
               let index = library.workspaces.firstIndex(where: { $0.id == id }) else { return }
         trace.info("save view requested")
@@ -651,6 +667,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             doneArrange()
             guard edit == nil else { return }
         }
+        closeSettings()
+        addWindowsPopup?.close()
+        addWindowsPopup = nil
+        clearGroupName()
         let previousFrames = visibleWindowTiles()
         surface.stopTransition()
         generation += 1
@@ -798,7 +818,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func importWindows(adding: Bool = false) {
-        guard !storageProblem, !importLoading else { return }
+        guard !storageProblem, !importLoading, NSApp.modalWindow == nil else { return }
+        closeSettings()
+        if adding, addWindowsPopup?.isVisible == true {
+            addWindowsPopup?.close()
+            addWindowsPopup = nil
+            return
+        }
         guard AXIsProcessTrusted() else {
             if !askedForAccessibility {
                 askedForAccessibility = true
@@ -837,19 +863,27 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                     return WindowImport(model: previous, item: .window(id: previous.id, frame: candidate.item.frame))
                 }
             }
-            guard let (name, selected) = WindowPicker.choose(from: options, forNewWorkspace: !adding),
-                  self.generation == token else { return }
             if adding {
-                self.edit?.add(selected.map(\.model), items: selected.map(\.item))
-                self.render()
+                self.addWindowsPopup = WindowPicker.additions(options, anchor: self.canvasActions.addWindowsAnchor,
+                                                            safe: coordinates.appKitSafeFrame) { [weak self] option in
+                    guard let self, self.generation == token, self.edit != nil else { return }
+                    self.addWindowsPopup?.close()
+                    self.addWindowsPopup = nil
+                    self.edit?.add([option.model], items: [option.item])
+                    self.render()
+                    self.surface.hint = "“" + option.model.label + "” is back in this workspace."
+                }
                 return
             }
+            guard let (name, selected) = WindowPicker.choose(from: options, across: coordinates.nativeFrame,
+                                                               in: coordinates.appKitSafeFrame), self.generation == token else { return }
             let workspace = Workspace(name: name, windows: selected.map(\.model), items: selected.map(\.item))
             var updated = self.library
             updated.workspaces.append(workspace)
             self.persist(updated)
             if self.library.workspaces.contains(where: { $0.id == workspace.id }) {
                 self.show(.canvas(workspace.id))
+                self.surface.hint = "“" + name + "” is a workspace now. Drag across a few windows to work with them, or press Arrange to group them."
                 self.rememberSuiteSources(in: workspace, on: coordinates.nativeFrame)
             }
         }
@@ -882,6 +916,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         surface.resetKeyboardSelection()
         surface.highlighted = []
         surface.hovered = nil
+        clearGroupName()
         surface.editing = edit != nil
         surface.isMap = current == .overview
         surface.sweepCount = 0
@@ -894,7 +929,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             renderMap()
         } else if let workspace = edit?.workspace ?? currentWorkspace {
             surface.title = selectedSavedView(in: current)?.name ?? workspace.name
-            surface.hint = edit == nil ? "Drag across windows to focus" : "Arranging · \(editSelection.count) selected"
+            surface.hint = edit == nil ? "Drag across windows to focus" : "Click windows to select them. Drag one to move it, or its corner to resize it. A group is selected by its name."
             render(workspace)
             if edit != nil { surface.highlighted = editSelection }
         }
@@ -947,9 +982,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             button("‹  " + parent, #selector(stepOut), tip: "Step out one level · Esc")
             if members == nil {
                 label(workspace.name, style: .title)
+                let count = workspace.items.flatMap(\.windowIDs).count
                 let groupCount = groupMembers.count
                 let groupText = groupCount == 0 ? "no groups yet" : "\(groupCount) group\(groupCount == 1 ? "" : "s")"
-                label("\(workspace.windows.count) windows, " + groupText)
+                label("\(count) window\(count == 1 ? "" : "s"), " + groupText)
                 canvasActions.spacer()
                 label("▱  Drag across a few windows and release to work with them at full size.", style: .ink)
                 button("Arrange", #selector(beginArrange), enabled: !storageProblem,
@@ -1030,44 +1066,68 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     @objc private func groupSelection() {
-        guard let label = editGroupName(current: "Group \(groupMembers.count + 1)"),
-              let id = edit?.group(editSelection, named: label) else { return }
+        guard let id = edit?.group(editSelection, named: "Group \(groupMembers.count + 1)") else { return }
         editSelection = [id]
         render()
+        editGroupName(id)
     }
 
     @objc private func ungroupSelection() {
-        guard let id = editSelection.first else { return }
-        edit?.ungroup(id)
+        clearGroupName()
+        for id in editSelection { edit?.ungroup(id) }
         editSelection = []
         render()
     }
 
     @objc private func renameSelection() {
-        guard let id = editSelection.first, let current = surface.tiles.first(where: { $0.id == id }),
-              let name = editGroupName(current: current.title) else { return }
-        edit?.rename(id, to: name)
-        render()
+        if let id = editSelection.first { editGroupName(id) }
     }
 
     @objc private func removeSelection() {
+        let count = editSelection.reduce(0) { $0 + (groupMembers[$1]?.count ?? 1) }
         edit?.remove(editSelection)
         editSelection = []
         render()
+        surface.hint = count == 1
+            ? "1 window is out of this workspace. It stays open, and Add Windows brings it back."
+            : "\(count) windows are out of this workspace. They stay open, and Add Windows brings them back."
     }
 
-    private func editGroupName(current: String) -> String? {
-        let alert = NSAlert()
-        alert.messageText = "Group Name"
-        let field = NSTextField(string: current)
-        field.frame.size.width = 260
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        alert.addButton(withTitle: "Done")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? nil : name
+    private func editGroupName(_ id: UUID) {
+        clearGroupName()
+        guard let tile = surface.tiles.first(where: { $0.id == id && $0.kind == .group }) else { return }
+        let palette = DesktopDesign(surface.effectiveAppearance)
+        let field = NSTextField(string: tile.title)
+        field.font = .systemFont(ofSize: 16, weight: .medium)
+        field.textColor = palette.ink
+        field.backgroundColor = palette.card
+        field.setAccessibilityLabel("Group Name")
+        field.target = self
+        field.action = #selector(commitGroupName)
+        field.frame = CGRect(x: tile.frame.minX, y: max(46, tile.frame.minY - 31),
+                             width: max(170, min(tile.frame.width, 320)), height: 27)
+        surface.addSubview(field)
+        groupNameField = field
+        namingGroup = id
+        panel.permitsKeyboardFocus = true
+        panel.makeKey()
+        panel.makeFirstResponder(field)
+        field.selectText(nil)
+        surface.hint = "Press Return to name the group."
+    }
+
+    @objc private func commitGroupName() {
+        guard let id = namingGroup, let name = groupNameField?.stringValue else { return }
+        edit?.rename(id, to: name)
+        clearGroupName()
+        render()
+        panel.makeFirstResponder(surface)
+    }
+
+    private func clearGroupName() {
+        groupNameField?.removeFromSuperview()
+        groupNameField = nil
+        namingGroup = nil
     }
 
     private func dragArrangement(_ tile: CanvasTile, from start: CGPoint, to end: CGPoint) {
@@ -1087,7 +1147,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     private func escapeCanvas() {
-        if edit != nil { cancelArrange() }
+        if namingGroup != nil {
+            clearGroupName()
+            render()
+            panel.makeFirstResponder(surface)
+        } else if edit != nil { cancelArrange() }
         else { stepOut() }
     }
 
@@ -1121,7 +1185,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                 return CanvasMapPreview(frame: member.frame, name: window.label, icon: icon)
             }
             let open = !Self.link(workspace, to: mapWindows).isEmpty
-            let count = workspace.windows.count
+            let count = workspace.items.flatMap(\.windowIDs).count
             let status = "\(open ? "Open" : "Closed") · \(count) window\(count == 1 ? "" : "s")"
             let last = workspace.savedViews.last.map { "Saved view: " + $0.name } ?? ""
             return (workspace.id, workspace.name, previews, status, last, open)
@@ -1956,6 +2020,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     @objc private func foregroundChanged() {
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            closeSettings()
+        }
         guard panel.isVisible else { return }
         if current == .overview { refreshMap() }
         else if !focus.members.isEmpty { reassertOrPause() }

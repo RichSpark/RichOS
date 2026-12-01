@@ -412,7 +412,7 @@ final class CanvasSurface: NSView {
         }
         let defaults = ["Drag across windows to focus", "In This View"]
         if showsChrome, !hint.isEmpty, !defaults.contains(hint), marquee == nil {
-            let message = editing ? "Click windows to select them. Drag one to move it, or its corner to resize it. A group is selected by its name." : hint
+            let message = hint
             let width = min(bounds.width - 20, ceil((message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 16)]).width) + 32)
             let rect = CGRect(x: bounds.midX - width / 2, y: bounds.maxY - 65, width: width, height: 41)
             let toast = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)

@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 final class DesktopPopup: NSPanel {
     var onScroll: ((NSEvent) -> Void)?
+    var onCancel: (() -> Void)?
     init(title: String, content: some View) {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         self.title = title
@@ -20,7 +21,9 @@ final class DesktopPopup: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-    override func cancelOperation(_ sender: Any?) { close() }
+    override func cancelOperation(_ sender: Any?) {
+        if let onCancel { onCancel() } else { close() }
+    }
     override func scrollWheel(with event: NSEvent) {
         if let onScroll { onScroll(event) } else { super.scrollWheel(with: event) }
     }
@@ -29,7 +32,7 @@ final class DesktopPopup: NSPanel {
         guard let contentView else { return }
         let size = contentView.fittingSize
         let idealX = anchor.map { alignLeading ? $0.minX : $0.maxX - size.width }
-            ?? menu.map { $0.maxX - size.width } ?? (safe.midX - size.width / 2)
+            ?? menu.map { alignLeading ? $0.minX : $0.maxX - size.width } ?? (safe.midX - size.width / 2)
         let idealY = anchor.map { $0.maxY + 10 }
             ?? menu.map { $0.minY - size.height - 10 } ?? (safe.midY - size.height / 2)
         let x = max(safe.minX + 8, min(idealX, safe.maxX - size.width - 8))
