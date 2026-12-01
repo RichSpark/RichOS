@@ -36,10 +36,12 @@ enum CaptureFrame {
     private struct WindowSurface {
         let target: WindowTarget
         let layer: Int
+        let hasTitle: Bool
     }
 
     struct WindowGroup {
         fileprivate let members: [WindowTarget]
+        fileprivate let hasTransient: Bool
 
         var frame: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) }.integral }
     }
@@ -72,7 +74,7 @@ enum CaptureFrame {
             let owner = row[kCGWindowOwnerName as String] as? String
             let target = WindowTarget(id: number.uint32Value, frame: rect, pid: pid.int32Value,
                                       name: name?.isEmpty == false ? name : owner)
-            return WindowSurface(target: target, layer: layer.intValue)
+            return WindowSurface(target: target, layer: layer.intValue, hasTitle: name?.isEmpty == false)
         }
     }
 
@@ -97,26 +99,52 @@ enum CaptureFrame {
     static func windowScene(menuOwner: pid_t?) -> WindowScene {
         let surfaces = visibleWindows()
         let targets = selectable(surfaces)
-        let menuTarget = targets.first { $0.pid == menuOwner }?.id
+        let targetIDs = Set(targets.map(\.id))
+        var companions: [CGWindowID: [WindowTarget]] = [:]
+        var attached = Set<CGWindowID>()
+        for (index, surface) in surfaces.enumerated() where surface.layer != 0 || !surface.hasTitle {
+            let window = surface.target
+            // Pins are independent capture targets even though they have an elevated level.
+            guard surface.layer == 0 || !targetIDs.contains(window.id) else { continue }
+            let below = surfaces.dropFirst(index + 1).filter {
+                $0.target.pid == window.pid && targetIDs.contains($0.target.id)
+            }
+            let documents = below.filter(\.hasTitle)
+            let possibleParents = documents.isEmpty ? below : documents
+            let parent: WindowTarget?
+            if window.pid == menuOwner && surface.layer == NSWindow.Level.popUpMenu.rawValue {
+                // The active document owns the popup stack, including a submenu or a
+                // menu-bar popup whose frame does not cover that document.
+                parent = possibleParents.first?.target
+            } else {
+                parent = possibleParents.map(\.target).max {
+                    overlap($0.frame, window.frame) < overlap($1.frame, window.frame)
+                }.flatMap { overlap($0.frame, window.frame) > 0 ? $0 : nil }
+            }
+            if let parent {
+                companions[parent.id, default: []].append(window)
+                attached.insert(window.id)
+            }
+        }
+
         var groups: [CGWindowID: WindowGroup] = [:]
         for target in targets {
-            var members = [target]
-            // Quartz lists windows front to back. Walk up from the target so a
-            // submenu can join the group by touching its menu.
-            for surface in surfaces.prefix(while: { $0.target.id != target.id }).reversed() {
-                let window = surface.target
-                guard window.pid == target.pid else { continue }
-                let touchesGroup = members.contains { member in
-                    member.frame.insetBy(dx: -1, dy: -1).intersects(window.frame)
-                }
-                // A menu opened from the menu bar can be clear of the app's first window.
-                if touchesGroup || (target.id == menuTarget && surface.layer == NSWindow.Level.popUpMenu.rawValue) {
-                    members.append(window)
-                }
+            // Independent windows must cover some of the selected window. The
+            // companions of an overlapping window cannot extend this test.
+            let overlapping = surfaces.prefix(while: { $0.target.id != target.id }).map(\.target).filter {
+                $0.pid == target.pid && !attached.contains($0.id) && overlap($0.frame, target.frame) > 0
             }
-            if members.count > 1 { groups[target.id] = WindowGroup(members: members) }
+            let owned = companions[target.id] ?? []
+            if !overlapping.isEmpty || !owned.isEmpty {
+                groups[target.id] = WindowGroup(members: [target] + overlapping + owned, hasTransient: !owned.isEmpty)
+            }
         }
         return WindowScene(targets: targets, groups: groups)
+    }
+
+    private static func overlap(_ first: CGRect, _ second: CGRect) -> CGFloat {
+        let intersection = first.intersection(second)
+        return intersection.isEmpty ? 0 : intersection.width * intersection.height
     }
 
     static func read(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
