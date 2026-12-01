@@ -6,6 +6,7 @@
     <key>CFBundleDisplayName</key><string>RichFiles Window Gestures</string>
     <key>CFBundleExecutable</key><string>RichFilesWindowGestures</string>
     <key>CFBundleIdentifier</key><string>app.richos.richfiles.window-gestures</string>
+    <key>CFBundleIconFile</key><string>RichFiles.icns</string>
     <key>CFBundleName</key><string>RichFiles Window Gestures</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSUIElement</key><true/>
