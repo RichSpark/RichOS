@@ -746,9 +746,7 @@ private enum DockGeometry {
         let autoHides = CFPreferencesCopyAppValue("autohide" as CFString, domain) as? Bool ?? false
         let edge = CFPreferencesCopyAppValue("orientation" as CFString, domain) as? String ?? "bottom"
         let tileSize = CFPreferencesCopyAppValue("tilesize" as CFString, domain) as? Double ?? 64
-        let magnifies = CFPreferencesCopyAppValue("magnification" as CFString, domain) as? Bool ?? false
-        let largeSize = CFPreferencesCopyAppValue("largesize" as CFString, domain) as? Double ?? 128
-        let clearance = CGFloat(max(tileSize, magnifies ? largeSize : 0) + 16)
+        let clearance = CGFloat(tileSize + 16)
         let process = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
         return Snapshot(frame: process.flatMap { frame(process: $0) }, autoHides: autoHides,
                         edge: edge, clearance: clearance, process: process)
