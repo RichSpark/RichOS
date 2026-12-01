@@ -930,7 +930,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
                 | "windowPlacement" | "transferStall" | "transferSelection" | "cleanupScan" | "cleanupDuplicates" | "cleanupTrash" | "cleanupDelete"
                 | "openWithDiscovery" | "toolbarTooltip" | "selectionMarquee"
                 | "glanceDisplay" | "glanceDecode" | "glanceFolder" | "glancePreview" | "glanceDefaults" | "glanceMetadata" | "glanceViewerEdit"
-                | "glanceCaptureFrame" | "glanceCaptureOutput" | "glanceCaptureSession" | "glanceScrollCapture" | "glanceCompare" | "glanceOCR" | "glanceSearch" | "glancePin" | "glanceRedactedCopy" | "glanceShare"
+                | "glanceCaptureFrame" | "glanceWindowComposite" | "glanceCaptureOutput" | "glanceCaptureSession" | "glanceScrollCapture" | "glanceCompare" | "glanceOCR" | "glanceSearch" | "glancePin" | "glanceRedactedCopy" | "glanceShare"
                 | "glanceAnnotationDefaults"
                 | "glanceCaptureHelperStart" | "glanceCaptureHelperLogin" | "glanceCaptureHelperMenu" | "glanceCaptureShortcutLaunch" | "glanceCaptureMenuLaunch"),
         };
@@ -1348,6 +1348,7 @@ mod tests {
         let captures = [
             "glanceViewerEdit",
             "glanceCaptureFrame",
+            "glanceWindowComposite",
             "glanceCaptureSession",
             "glanceCaptureOutput",
             "glanceCompare",
@@ -1457,6 +1458,7 @@ mod tests {
         assert!(timing.text.contains("operation=glanceMetadata"));
         assert!(timing.text.contains("operation=glanceViewerEdit"));
         assert!(timing.text.contains("operation=glanceCaptureFrame"));
+        assert!(timing.text.contains("operation=glanceWindowComposite"));
         assert!(timing.text.contains("operation=glanceCaptureSession"));
         assert!(timing.text.contains("operation=glanceCaptureOutput"));
         assert!(timing.text.contains("operation=glanceCompare"));
