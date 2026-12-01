@@ -41,7 +41,7 @@ enum CaptureFrame {
 
     struct WindowGroup {
         fileprivate let members: [WindowTarget]
-        fileprivate let hasTransient: Bool
+        let hasTransient: Bool
 
         var frame: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) }.integral }
     }
@@ -153,9 +153,28 @@ enum CaptureFrame {
         return try await read(filter: filter, configuration: config)
     }
 
+    static func readInitialDisplay(displayID: CGDirectDisplayID, size: CGSize, groups: [CGWindowID: WindowGroup])
+        async throws -> (CGImage, [CGWindowID: PendingWindowImage]) {
+        let (filter, config, content) = try await displayRequest(displayID: displayID, size: size,
+                                                                pointer: false, excluding: nil)
+        let pending = groups.filter { $0.value.hasTransient }.compactMapValues {
+            try? request($0, displayID: displayID, pointer: false, content: content)
+        }
+        // Submit the transient frames before the display read. The selector can
+        // appear as soon as its own frame returns. Only Window output needs the
+        // pending frames or the work of compositing them.
+        return (try await read(filter: filter, configuration: config), pending)
+    }
+
     fileprivate static func configuration(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
                                           excluding window: NSWindow? = nil)
         async throws -> (SCContentFilter, SCStreamConfiguration) {
+        let (filter, config, _) = try await displayRequest(displayID: displayID, size: size, pointer: pointer, excluding: window)
+        return (filter, config)
+    }
+
+    private static func displayRequest(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool, excluding window: NSWindow?)
+        async throws -> (SCContentFilter, SCStreamConfiguration, SCShareableContent) {
         // AppKit can order a window in before ScreenCaptureKit lists it. Give the window
         // server a bounded chance to publish it before accepting any pixels.
         for attempt in 0..<5 {
@@ -176,7 +195,8 @@ enum CaptureFrame {
                 return owner.bundleIdentifier == "com.apple.UserNotificationCenter"
             }
             if visible.isSubset(of: Set(excluded.map(\.windowID))) {
-                return (SCContentFilter(display: display, excludingWindows: excluded), configuration(size: size, pointer: pointer))
+                return (SCContentFilter(display: display, excludingWindows: excluded),
+                        configuration(size: size, pointer: pointer), content)
             }
             if attempt < 4 { try await Task.sleep(for: .milliseconds(50)) }
         }
@@ -208,26 +228,53 @@ enum CaptureFrame {
         return WindowImage(image: image, frame: CGRect(origin: window.frame.origin, size: size), scale: actualScale)
     }
 
-    static func freeze(_ groups: [CGWindowID: WindowGroup], displayID: CGDirectDisplayID)
-        async -> [CGWindowID: WindowImage] {
-        guard !groups.isEmpty,
-              let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-        else { return [:] }
-        var images: [CGWindowID: WindowImage] = [:]
-        for (id, group) in groups {
-            guard !Task.isCancelled else { break }
-            images[id] = try? await read(group, displayID: displayID, pointer: false, content: content)
-        }
-        return images
-    }
-
     static func read(_ group: WindowGroup, displayID: CGDirectDisplayID, pointer: Bool) async throws -> WindowImage {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-        return try await read(group, displayID: displayID, pointer: pointer, content: content)
+        return try await request(group, displayID: displayID, pointer: pointer, content: content).image()
     }
 
-    private static func read(_ group: WindowGroup, displayID: CGDirectDisplayID, pointer: Bool,
-                             content: SCShareableContent) async throws -> WindowImage {
+    struct PendingWindowImage {
+        fileprivate let parts: [WindowPart]
+        fileprivate let scale: CGFloat
+        var frame: CGRect { parts.reduce(CGRect.null) { $0.union($1.frame) } }
+
+        func image() async throws -> WindowImage {
+            if let part = parts.first, parts.count == 1 {
+                return WindowImage(image: try await part.image(), frame: part.frame, scale: scale)
+            }
+            let frame = self.frame
+            guard let context = bitmap(width: Int((frame.width * scale).rounded()),
+                                       height: Int((frame.height * scale).rounded())) else {
+                throw Failure.displayUnavailable
+            }
+            for part in parts {
+                let image = try await part.image()
+                context.draw(image, in: CGRect(x: ((part.frame.minX - frame.minX) * scale).rounded(),
+                                               y: ((frame.maxY - part.frame.maxY) * scale).rounded(),
+                                               width: CGFloat(image.width), height: CGFloat(image.height)))
+            }
+            guard let image = context.makeImage() else { throw Failure.displayUnavailable }
+            return WindowImage(image: image, frame: frame, scale: scale)
+        }
+    }
+
+    fileprivate struct WindowPart {
+        let frame: CGRect
+        let colors: AsyncThrowingStream<CGImage, Error>
+        let shape: AsyncThrowingStream<CGImage, Error>
+
+        func image() async throws -> CGImage {
+            var color = colors.makeAsyncIterator()
+            var alpha = shape.makeAsyncIterator()
+            guard let appearance = try await color.next(), let mask = try await alpha.next() else {
+                throw Failure.displayUnavailable
+            }
+            return try applyAppearance(appearance, to: mask)
+        }
+    }
+
+    private static func request(_ group: WindowGroup, displayID: CGDirectDisplayID, pointer: Bool,
+                                content: SCShareableContent) throws -> PendingWindowImage {
         let ids = Set(group.members.map(\.id))
         let windows = content.windows.filter { ids.contains($0.windowID) && $0.isOnScreen }
         guard windows.count == ids.count else { throw Failure.windowUnavailable }
@@ -243,31 +290,14 @@ enum CaptureFrame {
         }) else { throw Failure.displayUnavailable }
         let scale = screen.backingScaleFactor
         let excluded = content.windows.filter { !ids.contains($0.windowID) && $0.isOnScreen }
-        if parts.count == 1 {
-            let image = try await readGroupPart(display: preferred.0, rect: preferred.1, scale: scale,
-                                                windows: windows, excluded: excluded, pointer: pointer)
-            return WindowImage(image: image, frame: preferred.1, scale: scale)
+        let requested = parts.map { display, rect in
+            requestPart(display: display, rect: rect, scale: scale, windows: windows, excluded: excluded, pointer: pointer)
         }
-
-        let frame = parts.reduce(CGRect.null) { $0.union($1.1) }
-        guard let context = bitmap(width: Int((frame.width * scale).rounded()),
-                                   height: Int((frame.height * scale).rounded())) else {
-            throw Failure.displayUnavailable
-        }
-        for (display, rect) in parts {
-            try Task.checkCancellation()
-            let image = try await readGroupPart(display: display, rect: rect, scale: scale,
-                                                windows: windows, excluded: excluded, pointer: pointer)
-            context.draw(image, in: CGRect(x: ((rect.minX - frame.minX) * scale).rounded(),
-                                           y: ((frame.maxY - rect.maxY) * scale).rounded(),
-                                           width: CGFloat(image.width), height: CGFloat(image.height)))
-        }
-        guard let image = context.makeImage() else { throw Failure.displayUnavailable }
-        return WindowImage(image: image, frame: frame, scale: scale)
+        return PendingWindowImage(parts: requested, scale: scale)
     }
 
-    private static func readGroupPart(display: SCDisplay, rect: CGRect, scale: CGFloat, windows: [SCWindow],
-                                      excluded: [SCWindow], pointer: Bool) async throws -> CGImage {
+    private static func requestPart(display: SCDisplay, rect: CGRect, scale: CGFloat, windows: [SCWindow],
+                                    excluded: [SCWindow], pointer: Bool) -> WindowPart {
         let size = CGSize(width: (rect.width * scale).rounded(), height: (rect.height * scale).rounded())
         let source = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
         let appearance = SCContentFilter(display: display, excludingWindows: excluded)
@@ -283,19 +313,39 @@ enum CaptureFrame {
         }
         // The display compositor supplies the backdrop for translucent AppKit menus.
         // The include-only pass supplies the alpha of just the selected windows.
-        async let colors = read(filter: appearance, configuration: colorConfig)
-        async let alpha = read(filter: shape, configuration: maskConfig)
-        return try await applyAppearance(colors, to: alpha)
+        return WindowPart(frame: rect, colors: submit(filter: appearance, config: colorConfig),
+                          shape: submit(filter: shape, config: maskConfig))
     }
 
-    private static func bitmap(width: Int, height: Int) -> CGContext? {
+    private static func submit(filter: SCContentFilter, config: SCStreamConfiguration) -> AsyncThrowingStream<CGImage, Error> {
+        let (images, result) = AsyncThrowingStream<CGImage, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        if #available(macOS 14.0, *) {
+            SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { image, error in
+                if let image { result.yield(image) }
+                result.finish(throwing: error)
+            }
+        } else {
+            let task = Task {
+                do {
+                    result.yield(try await firstCompleteFrame(filter: filter, config: config))
+                    result.finish()
+                } catch {
+                    result.finish(throwing: error)
+                }
+            }
+            result.onTermination = { _ in task.cancel() }
+        }
+        return images
+    }
+
+    nonisolated private static func bitmap(width: Int, height: Int) -> CGContext? {
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                          space: colorSpace,
                          bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
     }
 
-    private static func applyAppearance(_ appearance: CGImage, to shape: CGImage) throws -> CGImage {
+    nonisolated private static func applyAppearance(_ appearance: CGImage, to shape: CGImage) throws -> CGImage {
         let width = shape.width
         let height = shape.height
         guard appearance.width == width, appearance.height == height,

@@ -58,6 +58,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
     private var mode = CaptureMode.region
     private var candidates: [CaptureFrame.WindowTarget] = []
     private var windowGroups: [CGWindowID: CaptureFrame.WindowGroup] = [:]
+    private var pendingWindows: [CGWindowID: CaptureFrame.PendingWindowImage] = [:]
     private var frozenWindows: [CGWindowID: CaptureFrame.WindowImage] = [:]
     private var windowTarget: CaptureFrame.WindowTarget?
     private var locked = false
@@ -132,6 +133,8 @@ final class CaptureController: NSObject, NSWindowDelegate {
         }
         dismissPermissionHelp()
         acquisition?.cancel()
+        pendingWindows.removeAll()
+        frozenWindows.removeAll()
         let displays = NSScreen.screens.compactMap(Display.init)
         if repeatsRegion, repeatSeed == nil {
             beginRepeat(displays: displays)
@@ -141,24 +144,18 @@ final class CaptureController: NSObject, NSWindowDelegate {
             do {
                 let menuOwner = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 let scene = CaptureFrame.windowScene(menuOwner: menuOwner)
-                let windowStarted = ProcessInfo.processInfo.systemUptime
-                // AppKit closes menus and hides hover panels as soon as the overlay takes focus.
-                async let windowImages = CaptureFrame.freeze(scene.groups, displayID: display.id)
-                let image = try await CaptureFrame.read(displayID: display.id, size: display.size)
+                let (image, pending) = try await CaptureFrame.readInitialDisplay(displayID: display.id,
+                                                                                size: display.size, groups: scene.groups)
                 var frames = [(display, image)]
                 for other in displays where other.id != display.id {
                     if let frame = try? await CaptureFrame.read(displayID: other.id, size: other.size) {
                         frames.append((other, frame))
                     }
                 }
-                let capturedWindows = await windowImages
                 guard !Task.isCancelled, let self, !isFinished else { return }
                 candidates = scene.targets
                 windowGroups = scene.groups
-                frozenWindows = capturedWindows
-                if !scene.groups.isEmpty {
-                    recordWindowComposite(since: windowStarted, expected: scene.groups.count, actual: capturedWindows.count)
-                }
+                pendingWindows = pending
                 show(frames, on: display, point: point)
             } catch {
                 guard !Task.isCancelled, let self else { return }
@@ -483,7 +480,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
         for surface in surfaces {
             let active = surface.window === overlay
             let local = windowTarget.map {
-                let frame = frozenWindows[$0.id]?.frame ?? windowGroups[$0.id]?.frame ?? $0.frame
+                let frame = frozenWindows[$0.id]?.frame ?? pendingWindows[$0.id]?.frame ?? windowGroups[$0.id]?.frame ?? $0.frame
                 return frame.offsetBy(dx: -surface.display.frame.minX, dy: surface.display.frame.maxY - primaryTop)
             }
             let rect: CGRect?
@@ -753,19 +750,29 @@ final class CaptureController: NSObject, NSWindowDelegate {
 
     private func readWindow(_ target: CaptureFrame.WindowTarget, on display: Display,
                             fresh: Bool) async throws -> CaptureFrame.WindowImage {
-        if fresh {
-            let scene = CaptureFrame.windowScene(menuOwner: NSWorkspace.shared.frontmostApplication?.processIdentifier)
-            if let group = scene.groups[target.id] {
+        if !fresh {
+            if let image = frozenWindows[target.id] { return image }
+            if windowGroups[target.id]?.hasTransient == true {
                 let started = ProcessInfo.processInfo.systemUptime
-                var captured = false
-                defer { recordWindowComposite(since: started, expected: 1, actual: captured ? 1 : 0) }
-                let result = try await CaptureFrame.read(group, displayID: display.id, pointer: includesPointer)
-                captured = true
-                return result
+                let pending = pendingWindows.removeValue(forKey: target.id)
+                let captured = try? await pending?.image()
+                try Task.checkCancellation()
+                recordWindowComposite(since: started, expected: 1, actual: captured == nil ? 0 : 1)
+                if let captured {
+                    frozenWindows[target.id] = captured
+                    return captured
+                }
             }
-        } else if windowGroups[target.id] != nil {
-            guard let image = frozenWindows[target.id] else { throw CaptureFrame.Failure.windowUnavailable }
-            return image
+        }
+        // A transient can disappear between enumeration and the capture request.
+        // Re-read the surviving group before falling back to the selected window.
+        let scene = CaptureFrame.windowScene(menuOwner: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        if let group = scene.groups[target.id] {
+            let started = ProcessInfo.processInfo.systemUptime
+            let captured = try? await CaptureFrame.read(group, displayID: display.id, pointer: fresh && includesPointer)
+            try Task.checkCancellation()
+            recordWindowComposite(since: started, expected: 1, actual: captured == nil ? 0 : 1)
+            if let captured { return captured }
         }
         return try await CaptureFrame.read(windowID: target.id, scale: display.scale, pointer: fresh && includesPointer)
     }
@@ -1044,6 +1051,8 @@ final class CaptureController: NSObject, NSWindowDelegate {
         scrolling?.close()
         scrolling = nil
         scrollingDocument = nil
+        pendingWindows.removeAll()
+        frozenWindows.removeAll()
         clearSurfaces()
         if restoreFocus, NSApp.isActive || performedCapture { restoreOrigin() }
         record(operation, outcome, since: began)
