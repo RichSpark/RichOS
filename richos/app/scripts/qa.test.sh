@@ -307,6 +307,24 @@ printf 'this is not a PNG at all' > "$TMP/notapng.png"
 run "$QA/frame.py" px "$TMP/notapng.png" 0 0
 expect "P3 a file that is not a PNG is refused by name" 1 "could not read"
 
+if [ "$HAVE_PIL" = 1 ]; then
+  # A scrolling capture at RichGlance's limit is past Pillow's "decompression bomb" size. The
+  # guard is shrunk below this small picture's size to stand in for it, without a 222 M pixel file.
+  run python3 - "$QA/lib" "$TMP/roundtrip.png" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import qaimg
+qaimg._PILImage.MAX_IMAGE_PIXELS = 10
+back = qaimg.load(sys.argv[2])
+assert (back.w, back.h) == (37, 19), "size changed"
+assert qaimg._PILImage.MAX_IMAGE_PIXELS == 10, "the guard was not put back"
+print("read a picture past the bomb guard, guard put back")
+PY
+  expect "P4 a picture past Pillow's bomb size is read, and the guard is put back" 0 "guard put back"
+else
+  skip "P4 a picture past Pillow's bomb size is read" "Pillow is not installed, so it has no bomb guard"
+fi
+
 echo ""
 echo "=== F. frame: where things actually are ==="
 

@@ -226,11 +226,19 @@ def _decode_png(data):
 def load(path):
     """Read a PNG into an Img. Pillow when it is there, the decoder above when not."""
     if HAVE_PIL:
+        # Pillow refuses a picture over about 179 M pixels as a "decompression bomb". A walk
+        # reads only pictures it captured itself, and RichGlance's scrolling capture at its
+        # 160,000 px limit is 1387 x 159,975 = 222 M pixels, so the guard is lifted for this
+        # read only and put back after it.
+        limit = _PILImage.MAX_IMAGE_PIXELS
+        _PILImage.MAX_IMAGE_PIXELS = None
         try:
             im = _PILImage.open(path).convert("RGB")
             return Img(im.width, im.height, bytearray(im.tobytes()))
         except Exception as exc:
             raise ImageError("could not read %s: %s" % (path, exc))
+        finally:
+            _PILImage.MAX_IMAGE_PIXELS = limit
     try:
         with open(path, "rb") as fh:
             return _decode_png(fh.read())
