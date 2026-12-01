@@ -467,6 +467,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             background.addSubview(edit)
         }
         panel.contentView = background
+        CaptureFrame.excludeFromCapture(panel)
         captureNotice = panel
         panel.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak panel] in

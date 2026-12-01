@@ -70,12 +70,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private var frames: Task<Void, Never>?
     private var automatic: Task<Void, Never>?
     private var latestAutomaticFrame: CGImage?
-    private var excludedWindows: Set<CGWindowID> = []
     private var deadline: Task<Void, Never>?
     private var completing: Task<Void, Never>?
     private var accessWatch: Task<Void, Never>?
     private var exclusion: Task<Void, Never>?
-    private var excluding = 0
     private let started = ProcessInfo.processInfo.systemUptime
     private let id: UUID
     private var firstFrameMS: Int?
@@ -192,6 +190,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         super.init()
+        CaptureFrame.excludeFromCapture(guide)
+        CaptureFrame.excludeFromCapture(panel)
         panel.delegate = self
         panel.cancel = { [weak self] in self?.cancelPressed() }
         thumbnail.imageScaling = .scaleProportionallyUpOrDown
@@ -213,33 +213,21 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         installKeys()
         guide.orderFrontRegardless()
         panel.orderFrontRegardless()
-        // The frame, the bar and any mark already on the area are never part of the picture.
-        excludedWindows.formUnion([guide, panel].compactMap { CGWindowID(exactly: $0.windowNumber) })
         frames = Task { [weak self] in
             guard let self else { return }
             do {
-                let first = excludedWindows
-                let opened = try await ScrollFrameStream.open(displayID: displayID, size: displaySize,
-                                                              crop: crop, excluding: first)
+                let opened = try await ScrollFrameStream.open(displayID: displayID, size: displaySize, crop: crop)
                 guard recording, !Task.isCancelled else { await opened.stop(); return }
                 stream = opened
-                // A mark shown while the stream opened is left out before the first view is read.
-                if excludedWindows != first { try? await opened.exclude(excludedWindows) }
+                if let arrowMark { revealMark(arrowMark, in: opened) }
+                if let coachMark { revealMark(coachMark, in: opened) }
                 // The menu and capture overlay have just closed. Let the source finish repainting
                 // before locking the baseline. The stream buffers the latest complete frame.
                 try await Task.sleep(for: .milliseconds(180))
-                // The bar has been on screen for a moment now: left out once more, by the app, so the first
-                // view cannot hold it; the views composed until then are not used.
-                excluding += 1
-                try? await opened.exclude(excludedWindows)
-                try? await Task.sleep(for: .milliseconds(150))
-                excluding -= 1
                 for try await frame in opened.images {
                     guard recording, !Task.isCancelled else { break }
                     // System Settings is in front while RichGlance waits for the switch: no switch.
                     if phase == .asking || phase == .waitingForAccess { continue }
-                    // A view taken while a new mark is being left out of the stream can show it.
-                    if excluding > 0 { continue }
                     if let front = NSWorkspace.shared.frontmostApplication, front != source {
                         // Activating the source can take longer than opening the stream.
                         if front == .current, firstFrameMS == nil { continue }
@@ -255,8 +243,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                         defer { restoreParkedPointer(parked) }
                         try await Task.sleep(for: .milliseconds(160))
                         guard recording, !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source else { continue }
-                        let first = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop,
-                                                                         excluding: excludedWindows)
+                        let first = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop)
                         guard recording, !Task.isCancelled else { return }
                         _ = await verify(first ?? frame)
                     } else {
@@ -578,8 +565,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             var (dx, dy): (CGFloat, CGFloat) = switch mode { case .right: (1, 0); case .both: (1, -1); default: (0, -1) }
             if goesOn.backward, mode != .both { (dx, dy) = (-dx, -dy) }
             arrowMark = ScrollAreaMark(.arrow(dx: dx, dy: dy), in: region)
-            arrowMark?.show()
-            excludeMark(arrowMark)
+            if let arrowMark { stageMark(arrowMark) }
         } else if !going, let mark = arrowMark {
             mark.close()
             arrowMark = nil
@@ -591,33 +577,34 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             coachMark?.close()
             coachMark = ScrollAreaMark(.coach(words), in: region)
             coachMark?.window.title = words
-            coachMark?.show()
-            excludeMark(coachMark)
+            if let coachMark { stageMark(coachMark) }
         } else if !mustScroll, let mark = coachMark {
             mark.close()
             coachMark = nil
         }
     }
 
-    /// A mark on the area is never part of the picture: the live stream leaves it out from the moment it
-    /// shows, and the views taken until the stream has done so are not used.
-    private func excludeMark(_ mark: ScrollAreaMark?) {
-        guard let mark, let id = CGWindowID(exactly: mark.window.windowNumber) else { return }
-        excludedWindows.insert(id)
-        guard let stream else { return }
-        let windows = excludedWindows
+    private func stageMark(_ mark: ScrollAreaMark) {
+        mark.stage()
+        if let stream { revealMark(mark, in: stream) }
+    }
+
+    /// The mark stays transparent until the live stream excludes its window.
+    private func revealMark(_ mark: ScrollAreaMark, in stream: ScrollFrameStream) {
         let previous = exclusion
-        excluding += 1
-        exclusion = Task { [weak self] in
+        exclusion = Task { [weak self, weak mark] in
             await previous?.value
-            try? await stream.exclude(windows)
-            // The view being composed when the filter changed can still show the mark.
-            try? await Task.sleep(for: .milliseconds(150))
-            self?.excluding -= 1
+            guard let self, let mark, recording, self.stream === stream,
+                  mark === arrowMark || mark === coachMark else { return }
+            do {
+                try await stream.refreshExclusions()
+                if recording, self.stream === stream, mark === arrowMark || mark === coachMark { mark.reveal() }
+            } catch {
+                if recording, self.stream === stream { stop(.streamInterrupted) }
+            }
         }
     }
 
-    /// Waits until every mark shown so far is left out of the live views.
     private func marksExcluded() async { await exclusion?.value }
 
     private func closeMarks() {
@@ -698,8 +685,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             if let latestAutomaticFrame {
                 sampled = latestAutomaticFrame
             } else {
-                sampled = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop,
-                                                                excluding: excludedWindows)
+                sampled = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop)
             }
             if let frame = sampled, recording, !Task.isCancelled {
                 latestAutomaticFrame = nil
@@ -880,7 +866,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private func confirmBoundary(expected: (dx: Int, dy: Int)) async -> ScrollStitcher.Update? {
         for attempt in 0...1 {
             guard let image = try? await ScrollFrameStream.snapshot(
-                displayID: displayID, size: displaySize, crop: crop, excluding: excludedWindows),
+                displayID: displayID, size: displaySize, crop: crop),
                 recording, !Task.isCancelled else { return nil }
             let update = await verify(image, resampling: attempt == 0, expected: expected)
             if attempt == 1 || (update != .unmatched && update != .conflict) { return update }
@@ -952,7 +938,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         scrollingByItself = false
         reported = false
         ending = .stopped
-        excludedWindows = []
         thumbnail.image = nil
         sizeLabel.stringValue = ""
         stopButton.isEnabled = false
@@ -1114,8 +1099,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     switchedTo = NSWorkspace.shared.frontmostApplication?.localizedName
                     failure = .sourceChanged
                 } else if let final = try? await ScrollFrameStream.snapshot(
-                            displayID: displayID, size: displaySize, crop: crop,
-                            excluding: controlsCoverSelection ? [] : excludedWindows),
+                            displayID: displayID, size: displaySize, crop: crop),
                           NSWorkspace.shared.frontmostApplication == source {
                     // Read the current view again so coalesced or late delivery cannot hide a change.
                     guard !Task.isCancelled else { return }
@@ -1135,8 +1119,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 try? await Task.sleep(for: .milliseconds(850))
                 if !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source,
                    let clean = try? await ScrollFrameStream.snapshot(
-                    displayID: displayID, size: displaySize, crop: crop,
-                    excluding: controlsCoverSelection ? [] : excludedWindows),
+                    displayID: displayID, size: displaySize, crop: crop),
                    !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source {
                     let pointer = pointerRows()
                     let update = await assembler.fillBehindOverlay(clean, pointer: pointer)
@@ -1277,6 +1260,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             }
             return true
         }
+        CaptureFrame.excludeFromCapture(window)
         resultPanel = window
 
         let width = min(1180, visible.width - 80)
