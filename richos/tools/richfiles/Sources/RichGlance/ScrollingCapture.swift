@@ -1,10 +1,15 @@
 import AppKit
+import Carbon
+import ImageIO
 import RichFilesCore
 
+/// Scrolling capture as round 120 draws it: it starts the moment a way is chosen, a bar under the
+/// area says what is happening, and it always ends in a picture of the page.
 @MainActor
 final class ScrollingCapture: NSObject, NSWindowDelegate {
     enum Mode: String, CaseIterable {
-        case manual, down, right, both
+        // Round 120's order: Auto Scroll Down first (Return starts it), Scroll Manually last.
+        case down, right, both, manual
 
         var title: String {
             switch self {
@@ -14,9 +19,34 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             case .both: return "Auto Scroll Down and Right"
             }
         }
+
+        var detail: String {
+            switch self {
+            // Round 120.1: it starts from where the page is now, and says so before anything starts.
+            case .down: return "Scrolls for you, from here to the end of the page"
+            case .right: return "Scrolls for you, from here to the right end"
+            case .both: return "Scrolls for you both ways from here, for big sheets"
+            case .manual: return "You scroll, RichGlance captures what passes"
+            }
+        }
+
+        /// "Scrolling down by itself…", "This did not scroll right by itself."
+        var way: String {
+            switch self {
+            case .down, .manual: return "down"
+            case .right: return "right"
+            case .both: return "down and right"
+            }
+        }
     }
 
-    private let mode: Mode
+    /// What the bar under the area is showing.
+    private enum Phase { case asking, waitingForAccess, running, putting, failed }
+    /// Why the capture ended, for the result's first sentence.
+    private enum Ending { case end, stoppedAuto, stopped, tooFast, switched(String), limit, wide, time, nothing }
+
+    private var mode: Mode
+    private let chosen: Mode
     private let source: NSRunningApplication
     private let anchor: CGPoint
     private let displayID: CGDirectDisplayID
@@ -26,11 +56,15 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private let visible: CGRect
     private let guide: NSWindow
     private let panel: ScrollPanel
-    private let assembler = ScrollAssembly()
-    private let status = NSTextField(wrappingLabelWithString: "Preparing scrolling capture…")
-    private let sizeLabel = NSTextField(labelWithString: "")
+    private var resultPanel: ScrollPanel?
+    private var assembler = ScrollAssembly()
+    private let head = ScrollStyle.text("", size: 18, weight: .bold)
+    private let sub = ScrollStyle.text("", color: ScrollStyle.muted)
+    private let sizeLabel = ScrollStyle.text("", weight: .bold)
     private let thumbnail = NSImageView()
-    private let stopButton = NSButton(title: "Stop", target: nil, action: nil)
+    private lazy var stopButton = ScrollKeyButton("Stop", key: "↩", primary: true, target: self, action: #selector(stopPressed))
+    private lazy var startOverButton = ScrollKeyButton("Start Over", key: "R", target: self, action: #selector(startOverPressed))
+    private lazy var cancelButton = ScrollKeyButton("Cancel", key: "esc", target: self, action: #selector(cancelPressed))
     private var stream: ScrollFrameStream?
     private var frames: Task<Void, Never>?
     private var automatic: Task<Void, Never>?
@@ -38,6 +72,9 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private var excludedWindows: Set<CGWindowID> = []
     private var deadline: Task<Void, Never>?
     private var completing: Task<Void, Never>?
+    private var accessWatch: Task<Void, Never>?
+    private var exclusion: Task<Void, Never>?
+    private var excluding = 0
     private let started = ProcessInfo.processInfo.systemUptime
     private let id: UUID
     private var firstFrameMS: Int?
@@ -48,19 +85,85 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private var reported = false
     private var recording = true
     private var liveKeys: LiveCaptureKeys?
+    /// Where the pointer was before automatic scrolling moved it onto the selected area.
+    private var pointerBefore: CGPoint?
+    private var pointerAtStart: CGPoint?
+    /// Automatic scrolling is posting wheel steps. When nothing scrolls by itself, the same session
+    /// goes on capturing what the user scrolls.
+    private var scrollingByItself = false
+    /// Set when nothing scrolled with the pointer at the area's edge: what is there (a side bar beside the
+    /// page) took the wheel, so it is sent from the middle of the area, where the capture began.
+    private var restsInMiddle = false
+    /// How often auto scroll has looked at how wide the part that moved is, and whether it came to the
+    /// middle because only a strip along the right moved.
+    private var paneChecks = 0
+    private var changedFrom: Double?
+    private var leftPaneForMiddle = false
+    private var phase = Phase.running
+    /// On the question macOS asks once: 0 Open System Settings is gold, 1 Scroll It Myself.
+    private var askGold = 0
+    private var fellBack = false
+    private var tooFast = false
+    private var lastMoveDown = true
+    private var reachedEnd = false
+    private var switchedTo: String?
+    private var arrowMark: ScrollAreaMark?
+    private var coachMark: ScrollAreaMark?
+    /// One picture of the page. A page too long for one picture is captured as several parts, each
+    /// beginning at the first row below the part before it.
+    private struct Part {
+        let page: CGImage
+        let everything: CGImage
+        let stillParts: [String]
+        var did: String?
+        /// At the limit, the first rows of the next part (the page only, everything), for the preview.
+        var upcoming: (page: CGImage?, everything: CGImage?) = (nil, nil)
+    }
+    private var parts: [Part] = []
+    private var shown = 0
+    /// Where the next part begins, while the last part ended at the limit and the page goes on.
+    private var continuation: ScrollStitcher.Continuation?
+    /// The way the part being captured goes on from the part before it: down, unless the page was being
+    /// scrolled sideways, or up or to the left by hand, when the picture filled.
+    private var goesOn: (sideways: Bool, backward: Bool) = (false, false)
+    /// "Scrolling up by itself…", "Scroll the page up now.": a later part names the way it goes on.
+    private var way: String {
+        guard !parts.isEmpty, mode != .both else { return mode.way }
+        return goesOn.sideways ? (goesOn.backward ? "left" : "right") : (goesOn.backward ? "up" : "down")
+    }
+    /// Start Over was pressed since the last view was kept (for the replay of kept views).
+    private var startedOver = false
+    /// What the panel says after a later part: canceled, or nothing was below.
+    private enum After { case none, canceled(Int), nothingBelow(Int) }
+    private var after = After.none
+    /// The number of the part being captured.
+    private var partNumber: Int { parts.count + 1 }
+    private var ending = Ending.stopped
+    /// Round 120.2: which of the result's main buttons is gold; reset each time a result opens.
+    private var gold: Int?
+    private static let everythingKey = "RichGlanceScrollingPictureShowsEverything"
 
     private(set) var result: CGImage?
-    var reviewWindow: NSWindow? { result == nil ? nil : panel }
+    var reviewWindow: NSWindow? { result == nil ? nil : resultPanel }
+    /// Copy, edit and save act on the part shown and leave the panel open while there is more than one
+    /// part or the page still goes on.
+    var keepsOpen: Bool { parts.count > 1 || continuation != nil }
+    /// "part 2", for the save panel's proposed name; nil for a page in one picture.
+    var partName: String? { keepsOpen ? "part \(shown + 1)" : nil }
     var opensEditor = false
     var copy: (() -> Void)?
     var edit: (() -> Void)?
     var save: (() -> Void)?
+    /// Done in the result: leave with nothing more to say.
     var cancel: (() -> Void)?
+    /// Cancel while capturing: leave with "Scrolling capture canceled. Nothing was copied or saved."
+    var canceled: (() -> Void)?
     var retry: (() -> Void)?
 
     init(mode: Mode, source: NSRunningApplication, anchor: CGPoint, displayID: CGDirectDisplayID,
          displaySize: CGSize, crop: CGRect, region: CGRect, visible: CGRect, id: UUID) {
         self.mode = mode
+        self.chosen = mode
         self.source = source
         self.anchor = anchor
         self.displayID = displayID
@@ -80,80 +183,72 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         guide.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         guide.isReleasedWhenClosed = false
         guide.contentView = ScrollGuide()
-        panel = ScrollPanel(contentRect: CGRect(x: 0, y: 0, width: 340, height: 105),
-                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        // The bar: a floating surface that never takes the keyboard from the app being scrolled.
+        panel = ScrollPanel(contentRect: CGRect(x: 0, y: 0, width: 640, height: 130),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Scrolling Capture"
         panel.level = .floating
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
-        panel.hasShadow = false
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         super.init()
-
         panel.delegate = self
         panel.cancel = { [weak self] in self?.cancelPressed() }
         thumbnail.imageScaling = .scaleProportionallyUpOrDown
         thumbnail.setAccessibilityElement(false)
-        thumbnail.widthAnchor.constraint(equalToConstant: 58).isActive = true
-        thumbnail.heightAnchor.constraint(equalToConstant: 52).isActive = true
-        let progress = NSStackView(views: [status, sizeLabel])
-        progress.orientation = .vertical
-        progress.alignment = .leading
-        progress.spacing = 4
-        status.preferredMaxLayoutWidth = 232
-        sizeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        let row = NSStackView(views: [thumbnail, progress])
-        row.alignment = .centerY
-        row.spacing = 10
-        stopButton.target = self
-        stopButton.action = #selector(stopPressed)
+        thumbnail.wantsLayer = true
+        thumbnail.layer?.borderWidth = 1
+        thumbnail.layer?.borderColor = NSColor.separatorColor.cgColor
+        thumbnail.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        thumbnail.heightAnchor.constraint(equalToConstant: 84).isActive = true
+        sizeLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .bold)
         stopButton.isEnabled = false
-        stopButton.keyEquivalent = "\r"
-        let buttons = NSStackView(views: [
-            NSButton(title: "Cancel", target: self, action: #selector(cancelPressed)), stopButton
-        ])
-        install(rows: [row, buttons])
-        let size = panel.frame.size
-        let x = min(max(visible.minX + 12, region.midX - size.width / 2), visible.maxX - size.width - 12)
-        let y = min(max(visible.minY + 12, region.midY - size.height / 2), visible.maxY - size.height - 12)
-        let choices = [
-            CGPoint(x: x, y: region.minY - size.height - 10),
-            CGPoint(x: x, y: region.maxY + 10),
-            CGPoint(x: region.minX - size.width - 10, y: y),
-            CGPoint(x: region.maxX + 10, y: y)
-        ]
-        let position = choices.first { visible.insetBy(dx: 8, dy: 8).contains(CGRect(origin: $0, size: size)) }
-        panel.setFrameOrigin(position ?? CGPoint(x: x, y: visible.minY + 12))
+        if mode != .manual, !CGPreflightPostEventAccess() { phase = .asking }
+        renderBar()
     }
 
     func start() {
-        liveKeys = LiveCaptureKeys(escape: { [weak self] in self?.cancelPressed() },
-                                   stop: { [weak self] in
-            guard let self, stopButton.isEnabled else { return }
-            stopPressed()
-        })
+        installKeys()
         guide.orderFrontRegardless()
         panel.orderFrontRegardless()
-        excludedWindows = Set([guide, panel].compactMap { CGWindowID(exactly: $0.windowNumber) })
+        // The frame, the bar and any mark already on the area are never part of the picture.
+        excludedWindows.formUnion([guide, panel].compactMap { CGWindowID(exactly: $0.windowNumber) })
         frames = Task { [weak self] in
             guard let self else { return }
             do {
+                let first = excludedWindows
                 let opened = try await ScrollFrameStream.open(displayID: displayID, size: displaySize,
-                                                              crop: crop, excluding: excludedWindows)
+                                                              crop: crop, excluding: first)
                 guard recording, !Task.isCancelled else { await opened.stop(); return }
                 stream = opened
+                // A mark shown while the stream opened is left out before the first view is read.
+                if excludedWindows != first { try? await opened.exclude(excludedWindows) }
                 // The menu and capture overlay have just closed. Let the source finish repainting
                 // before locking the baseline. The stream buffers the latest complete frame.
                 try await Task.sleep(for: .milliseconds(180))
+                // The bar has been on screen for a moment now: left out once more, by the app, so the first
+                // view cannot hold it; the views composed until then are not used.
+                excluding += 1
+                try? await opened.exclude(excludedWindows)
+                try? await Task.sleep(for: .milliseconds(150))
+                excluding -= 1
                 for try await frame in opened.images {
                     guard recording, !Task.isCancelled else { break }
+                    // System Settings is in front while RichGlance waits for the switch: no switch.
+                    if phase == .waitingForAccess { continue }
+                    // A view taken while a new mark is being left out of the stream can show it.
+                    if excluding > 0 { continue }
                     if let front = NSWorkspace.shared.frontmostApplication, front != source {
                         // Activating the source can take longer than opening the stream.
                         if front == .current, firstFrameMS == nil { continue }
+                        switchedTo = front.localizedName
                         stop(.sourceChanged)
                         break
                     }
-                    if mode != .manual, firstFrameMS != nil {
+                    if scrollingByItself {
                         latestAutomaticFrame = frame
                     } else {
                         _ = await verify(frame)
@@ -171,7 +266,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     }
 
     func appActivated(_ app: NSRunningApplication) {
+        // System Settings comes forward while RichGlance asks for access; that is no switch.
+        if phase == .waitingForAccess { return }
         if recording, app != source, app != .current || firstFrameMS != nil {
+            switchedTo = app.localizedName
             stop(.sourceChanged)
         }
     }
@@ -183,51 +281,133 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         frames?.cancel()
         deadline?.cancel()
         completing?.cancel()
+        accessWatch?.cancel()
         if let stream { Task { await stream.stop() } }
         stream = nil
+        closeMarks()
         panel.delegate = nil
         panel.close()
+        resultPanel?.key = nil
+        resultPanel?.close()
+        resultPanel = nil
         guide.close()
         report(.cancelled)
     }
 
-    private func verify(_ frame: CGImage, resampling: Bool = false) async -> ScrollStitcher.Update {
-        let progress = await assembler.append(frame, resampling: resampling)
+    private func installKeys() {
+        // The keys before these are given up first: macOS refuses a key the app already holds, and
+        // letting the old ones go afterwards would leave Return and Esc with nobody (review
+        // rv-20261130T222435Z-258ba650-fa78 #2: dead after Scroll It Myself).
+        liveKeys = nil
+        var more: [Int: () -> Void] = [:]
+        // A later part has no Start Over: starting it again would lose where the part before ended.
+        if phase == .running, mode == .manual, parts.isEmpty { more[kVK_ANSI_R] = { [weak self] in self?.startOverPressed() } }
+        if phase == .asking {
+            more[kVK_ANSI_M] = { [weak self] in self?.scrollMyselfPressed() }
+            let move = { [weak self] in
+                guard let self, phase == .asking else { return }
+                askGold = 1 - askGold
+                renderBar()
+            }
+            for code in [kVK_LeftArrow, kVK_RightArrow, kVK_Space] { more[code] = move }
+        }
+        liveKeys = LiveCaptureKeys(escape: { [weak self] in self?.cancelPressed() }, stop: { [weak self] in
+            guard let self else { return }
+            switch phase {
+            case .asking: if askGold == 0 { openSettingsPressed() } else { scrollMyselfPressed() }
+            case .running where stopButton.isEnabled: stopPressed()
+            default: break
+            }
+        }, more: more)
+    }
+
+    private func verify(_ frame: CGImage, resampling: Bool = false, expected: (dx: Int, dy: Int)? = nil) async -> ScrollStitcher.Update {
+        let pointer = pointerRows()
+        let progress = await assembler.append(frame, resampling: resampling, expected: expected, pointer: pointer,
+                                              placing: !scrollingByItself)
+        keepForTesting(frame, progress.update, expected: expected, pointer: pointer, placing: !scrollingByItself,
+                       resampling: resampling)
         if recording, !Task.isCancelled { await updateProgress(progress) }
         return progress.update
+    }
+
+    private var keptForTesting = 0
+
+    /// The rows of the view within 130 points of the pointer, when it is over the selected area: a row,
+    /// a link or a picture under it can light up. By hand they are left out of placing a view; while it
+    /// scrolls by itself (the pointer at the area's edge, over the scroll bar or a margin) every row
+    /// places it. Either way they reach the picture only where no other view shows them.
+    private func pointerRows() -> Range<Int>? {
+        let mouse = NSEvent.mouseLocation
+        guard region.contains(mouse) else { return nil }
+        let scale = crop.height / max(1, region.height)
+        let row = Int(((region.maxY - mouse.y) * scale).rounded())
+        let reach = Int((130 * scale).rounded())
+        return (row - reach)..<(row + reach)
+    }
+
+    /// A debug build keeps every view the stitcher is given, with what the stitcher made of it, in the
+    /// folder the RichGlanceScrollingFramesForTesting default names, so a capture in the test VM can be
+    /// replayed through the stitcher on the host. A release build never does.
+    private func keepForTesting(_ frame: CGImage, _ update: ScrollStitcher.Update,
+                                expected: (dx: Int, dy: Int)? = nil, pointer: Range<Int>? = nil,
+                                placing: Bool = true, resampling: Bool = false, final: Bool = false) {
+        #if DEBUG
+        guard let folder = UserDefaults.standard.string(forKey: "RichGlanceScrollingFramesForTesting"), !folder.isEmpty else { return }
+        keptForTesting += 1
+        // The name carries everything the stitcher was given, for glance-scroll-replay.swift: the step sent
+        // (s<dx>,<dy>), the rows under the pointer (p<from>_<to>), and -auto (scrolling by itself: the pointer's
+        // rows place the view too), -again (resampling), -final and -over (Start Over came before it).
+        let sent = expected.map { "-s\($0.dx),\($0.dy)" } ?? ""
+        let rows = pointer.map { "-p\($0.lowerBound)_\($0.upperBound)" } ?? ""
+        // -over: Start Over was pressed before this view, which begins the picture again.
+        let flags = (placing ? "" : "-auto") + (resampling ? "-again" : "") + (final ? "-final" : "") + (startedOver ? "-over" : "")
+        startedOver = false
+        let url = URL(fileURLWithPath: folder).appendingPathComponent(String(format: "%04d-part%d-%@%@%@%@.png", keptForTesting, partNumber, "\(update)", sent, rows, flags))
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        if let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(destination, frame, nil)
+            CGImageDestinationFinalize(destination)
+        }
+        #endif
     }
 
     private func updateProgress(_ progress: ScrollAssembly.Progress) async {
         received += 1
         movingShare = progress.moving ?? movingShare
-        switch progress.update {
-        case .initial:
+        changedFrom = progress.changedFrom
+        // A frame arrived: the screen can be read.
+        deadline?.cancel()
+        // The first view placed starts the capture. A later part's first view is placed against the
+        // view the part before ended on, so it can come as unchanged or moved.
+        if firstFrameMS == nil, progress.update == .initial || progress.update == .unchanged || progress.update.isMove {
             accepted += 1
             firstFrameMS = RichFilesDiagnostics.milliseconds(since: started)
-            deadline?.cancel()
             stopButton.isEnabled = true
-            status.stringValue = instructions
-            if mode != .manual {
-                automatic = Task { [weak self] in await self?.driveScroll() }
+            if mode != .manual, phase == .running { startAutomatic() }
+            if case .moved(_, let dy) = progress.update, dy != 0 { lastMoveDown = dy > 0 }
+        } else {
+            switch progress.update {
+            case .moved(_, let dy):
+                accepted += 1
+                if dy != 0 { lastMoveDown = dy > 0 }
+                if tooFast { tooFast = false }
+            default: break
             }
-        case .moved:
-            accepted += 1
-            status.stringValue = instructions
-        case .unchanged:
-            status.stringValue = instructions
-        case .unmatched:
-            if mode == .manual {
-                status.stringValue = "Scroll back until the views overlap, then scroll slowly."
-            }
-        case .conflict:
-            if mode == .manual {
-                status.stringValue = "Return to the last captured view or click Stop to try again."
-            }
+        }
+        switch progress.update {
+        case .initial, .moved, .unchanged:
+            break
+        case .unmatched, .conflict:
+            // By hand, a jump of more than the view cannot be placed. Nothing is lost: scrolling
+            // back to where it was picks the capture up again.
+            if !scrollingByItself, accepted > 1 || mode == .manual || fellBack { tooFast = true }
         case .limit:
             stop(.sizeLimit)
             return
         }
         sizeLabel.stringValue = "\(Int(progress.size.width)) × \(Int(progress.size.height)) px"
+        renderBar()
         let now = ProcessInfo.processInfo.systemUptime
         if progress.update != .unchanged, now - lastPreview > 0.35 {
             lastPreview = now
@@ -236,57 +416,287 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         }
     }
 
-    private var instructions: String {
-        switch mode {
-        case .manual: "Scroll the selected area, then click Stop."
-        case .down: "Scrolling down…"
-        case .right: "Scrolling right…"
-        case .both: "Scrolling down and right…"
+    private func startAutomatic() {
+        // A pointer left where it was when scrolling started (on the arrow that was clicked, say) is not
+        // the user reaching for the bar.
+        pointerAtStart = CGEvent(source: nil)?.location
+        scrollingByItself = true
+        renderBar()
+        automatic = Task { [weak self] in
+            // The moving arrow has just shown on the area: no step is read until it is left out.
+            await self?.marksExcluded()
+            await self?.driveScroll()
         }
     }
 
+    // MARK: - The bar
+
+    /// "Part 2 · " before the bar's first line in a later part.
+    private var partPrefix: String { parts.isEmpty ? "" : "Part \(partNumber) · " }
+
+    private func renderBar() {
+        // The words, the picture and the buttons are kept from one state to the next: take them out
+        // of the old bar before they go into the new one.
+        for view in [head, sub, sizeLabel, thumbnail, stopButton, startOverButton, cancelButton] as [NSView] {
+            view.removeFromSuperview()
+        }
+        var buttons: [NSView] = []
+        switch phase {
+        case .asking:
+            // Round 120.2: ← → and Space move the gold between the two ways; Return runs the gold one.
+            head.stringValue = "Allow RichGlance to scroll for you"
+            sub.stringValue = askGold == 0
+                ? "macOS asks for this once. Return opens its list; turn on RichGlance there and scrolling starts by itself."
+                : "Return lets you scroll the page yourself. macOS does not have to allow anything for that."
+            let settings = ScrollKeyButton("Open System Settings", key: "", primary: askGold == 0, target: self, action: #selector(openSettingsPressed))
+            let myself = ScrollKeyButton("Scroll It Myself", key: "M", primary: askGold == 1, target: self, action: #selector(scrollMyselfPressed))
+            settings.showsReturn = askGold == 0
+            myself.showsReturn = askGold == 1
+            buttons = [settings, myself, cancelButton]
+        case .waitingForAccess:
+            head.stringValue = "Waiting for the RichGlance switch in System Settings…"
+            sub.stringValue = "Scrolling starts by itself as soon as it is on."
+            buttons = [ScrollKeyButton("Scroll It Myself", key: "M", target: self, action: #selector(scrollMyselfPressed)), cancelButton]
+        case .failed:
+            head.stringValue = "RichGlance could not read the screen just now."
+            sub.stringValue = "Nothing was captured. Try Again starts the same capture on the same area."
+            buttons = [ScrollKeyButton("Try Again", key: "↩", primary: true, target: self, action: #selector(tryAgainPressed)),
+                       ScrollKeyButton("Close", key: "esc", target: self, action: #selector(closePressed))]
+        case .putting:
+            head.stringValue = "Putting the picture together…"
+            sub.stringValue = ""
+            buttons = [cancelButton]
+        case .running:
+            // A later part says which part it is and that it carries on from the part before.
+            let carriesOn = "It carries on from exactly where part \(partNumber - 1) ended."
+            if scrollingByItself || (!tooFast && accepted <= 1 && !fellBack && mode != .manual) {
+                head.stringValue = partPrefix + "Scrolling \(way) by itself…"
+                sub.stringValue = parts.isEmpty ? "Hands off. It ends by itself at the end of the page." : "Hands off. " + carriesOn
+            } else if tooFast {
+                head.stringValue = "Too fast. Scroll back \(lastMoveDown ? "up" : "down") a little."
+                sub.stringValue = "When this line says Capturing again, carry on."
+            } else if accepted > 1 {
+                head.stringValue = partPrefix + "Capturing as you scroll…"
+                sub.stringValue = "Keep a steady pace. Press Stop when you have it all."
+            } else if fellBack {
+                head.stringValue = "This did not scroll \(chosen.way) by itself."
+                sub.stringValue = "Scroll it yourself now, in any direction. Stop finishes the picture."
+            } else if !parts.isEmpty {
+                head.stringValue = partPrefix + "Scroll the page \(way) now."
+                sub.stringValue = carriesOn
+            } else {
+                head.stringValue = "Scroll the page now."
+                sub.stringValue = "Everything that passes through the gold frame goes into the picture."
+            }
+            cancelButton.title = parts.isEmpty ? "Cancel" : "Cancel Part \(partNumber)"
+            cancelButton.setAccessibilityLabel(cancelButton.title)
+            // There is no Start Over in a later part.
+            buttons = mode == .manual && parts.isEmpty ? [stopButton, startOverButton, cancelButton] : [stopButton, cancelButton]
+        }
+        (guide.contentView as? ScrollGuide)?.dashed = tooFast
+        updateMarks()
+        let titleRow = NSStackView(views: [head, NSView(), sizeLabel])
+        titleRow.distribution = .fill
+        head.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        sub.preferredMaxLayoutWidth = 520
+        sub.lineBreakMode = .byWordWrapping
+        sub.maximumNumberOfLines = 2
+        let buttonRow = NSStackView(views: buttons)
+        buttonRow.spacing = 8
+        var lines: [NSView] = sub.stringValue.isEmpty ? [titleRow] : [titleRow, sub]
+        if phase == .asking { lines.append(GoldKeysLine()) }
+        let text = NSStackView(views: lines + [buttonRow])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 6
+        titleRow.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true
+        let showsPicture = phase == .running || phase == .putting
+        let row = NSStackView(views: showsPicture ? [thumbnail, text] : [text])
+        row.alignment = .top
+        row.spacing = 14
+        row.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 16)
+        let surface = ScrollSurface()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(row)
+        NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+                                     row.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+                                     row.topAnchor.constraint(equalTo: surface.topAnchor),
+                                     row.bottomAnchor.constraint(equalTo: surface.bottomAnchor)])
+        panel.contentView = surface
+        var size = surface.fittingSize
+        size.width = max(size.width, 560)
+        panel.setContentSize(size)
+        placeBar()
+    }
+
+    /// Centered under the area, 16 pt away; then above; then beside; last inside the area along its
+    /// bottom, where it is left out of the picture.
+    private func placeBar() {
+        let size = panel.frame.size
+        let x = min(max(visible.minX + 12, region.midX - size.width / 2), visible.maxX - size.width - 12)
+        let y = min(max(visible.minY + 12, region.midY - size.height / 2), visible.maxY - size.height - 12)
+        let choices = [
+            CGPoint(x: x, y: region.minY - size.height - 16),
+            CGPoint(x: x, y: region.maxY + 16),
+            CGPoint(x: region.minX - size.width - 16, y: y),
+            CGPoint(x: region.maxX + 16, y: y)
+        ]
+        let position = choices.first { visible.insetBy(dx: 8, dy: 8).contains(CGRect(origin: $0, size: size)) }
+        panel.setFrameOrigin(position ?? CGPoint(x: x, y: max(visible.minY + 12, region.minY + 16)))
+    }
+
+    /// The moving arrow while it scrolls by itself; "Scroll the page now" while the user has to act.
+    private func updateMarks() {
+        let going = phase == .running && scrollingByItself
+        if going, arrowMark == nil {
+            var (dx, dy): (CGFloat, CGFloat) = switch mode { case .right: (1, 0); case .both: (1, -1); default: (0, -1) }
+            if goesOn.backward, mode != .both { (dx, dy) = (-dx, -dy) }
+            arrowMark = ScrollAreaMark(.arrow(dx: dx, dy: dy), in: region)
+            arrowMark?.show()
+            excludeMark(arrowMark)
+        } else if !going, let mark = arrowMark {
+            mark.close()
+            arrowMark = nil
+        }
+        let mustScroll = phase == .running && !scrollingByItself && (mode == .manual || fellBack) && (accepted <= 1 || tooFast)
+        let words = tooFast ? "Too fast. Scroll back \(lastMoveDown ? "up" : "down") a little."
+            : parts.isEmpty ? "Scroll the page now" : "Scroll \(way) now for part \(partNumber)"
+        if mustScroll, coachMark?.window.title != words {
+            coachMark?.close()
+            coachMark = ScrollAreaMark(.coach(words), in: region)
+            coachMark?.window.title = words
+            coachMark?.show()
+            excludeMark(coachMark)
+        } else if !mustScroll, let mark = coachMark {
+            mark.close()
+            coachMark = nil
+        }
+    }
+
+    /// A mark on the area is never part of the picture: the live stream leaves it out from the moment it
+    /// shows, and the views taken until the stream has done so are not used.
+    private func excludeMark(_ mark: ScrollAreaMark?) {
+        guard let mark, let id = CGWindowID(exactly: mark.window.windowNumber) else { return }
+        excludedWindows.insert(id)
+        guard let stream else { return }
+        let windows = excludedWindows
+        let previous = exclusion
+        excluding += 1
+        exclusion = Task { [weak self] in
+            await previous?.value
+            try? await stream.exclude(windows)
+            // The view being composed when the filter changed can still show the mark.
+            try? await Task.sleep(for: .milliseconds(150))
+            self?.excluding -= 1
+        }
+    }
+
+    /// Waits until every mark shown so far is left out of the live views.
+    private func marksExcluded() async { await exclusion?.value }
+
+    private func closeMarks() {
+        arrowMark?.close()
+        arrowMark = nil
+        coachMark?.close()
+        coachMark = nil
+    }
+
+    // MARK: - Automatic scrolling
+
     private func driveScroll() async {
         var horizontal = mode != .down
-        var direction: Int32 = -1
+        // A later part goes on the way the capture was going: up (or left) after scrolling that way by hand.
+        let onward: Int32 = goesOn.backward && mode != .both ? 1 : -1
+        var direction = onward
         var inactive = 0
+        // A step the next view could not be placed after is undone and the steps get shorter.
+        var stepScale = 1.0
+        var lost = 0
         let until = ContinuousClock.now + .seconds(120)
         while recording, !Task.isCancelled, ContinuousClock.now < until {
             if source.isTerminated || NSWorkspace.shared.frontmostApplication != source {
+                switchedTo = NSWorkspace.shared.frontmostApplication?.localizedName
                 stop(.sourceChanged)
                 return
+            }
+            if pointerNearBar() {
+                // The user is reaching for Stop or Cancel: wait, never pull the pointer back.
+                try? await Task.sleep(for: .milliseconds(120))
+                continue
             }
             let before = accepted
             let dimension = horizontal ? region.width : region.height
             let share = movingShare.map { Double(horizontal ? $0.width : $0.height) }
-            let delta = direction * Int32(ScrollStitcher.automaticStep(along: Double(dimension), moving: share).rounded())
+            let delta = direction * Int32(max(4, (ScrollStitcher.automaticStep(along: Double(dimension), moving: share) * stepScale).rounded()))
             guard CGPreflightPostEventAccess(),
                   let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                       wheel1: horizontal ? 0 : delta, wheel2: horizontal ? delta : 0, wheel3: 0) else {
-                stop(.accessibility)
+                // Access was taken away while it scrolled: ask on the bar, keep what was captured.
+                scrollingByItself = false
+                phase = .asking
+                installKeys()
+                renderBar()
                 return
             }
             latestAutomaticFrame = nil
-            event.location = anchor
+            await pointAtSelection()
+            guard recording, !Task.isCancelled else { return }
+            event.location = restingPoint
             event.post(tap: .cghidEventTap)
-            try? await Task.sleep(for: .milliseconds(340))
+            // The move this step should make, in pixels, for a page whose rows repeat.
+            let pixels = Int((Double(-delta) * Double(crop.width / max(1, region.width))).rounded())
+            let sent = horizontal ? (dx: pixels, dy: 0) : (dx: 0, dy: pixels)
+            try? await Task.sleep(for: .milliseconds(200))
             guard recording, !Task.isCancelled else { return }
             // Take one more sample before giving up on a wheel step whose first paint has no
-            // reliable placement. A pixel conflict at a known placement still refuses export.
+            // reliable placement.
             if let frame = latestAutomaticFrame {
                 latestAutomaticFrame = nil
-                var update = await verify(frame, resampling: true)
+                var update = await verify(frame, resampling: true, expected: sent)
+                // The wheel goes to what is under the pointer, 10 points inside the area's right edge. When
+                // the first steps change nothing left of the middle of the area, that was a pane beside the
+                // page (a side bar that scrolls): the step is taken back and the capture begins again from
+                // the middle of the area, where the page is.
+                if mode == .down, paneChecks < 3, parts.isEmpty, !restsInMiddle, update != .unchanged {
+                    paneChecks += 1
+                    if let from = changedFrom, from >= 0.45 {
+                        paneChecks = 3
+                        if let back = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -delta, wheel2: 0, wheel3: 0) {
+                            back.location = restingPoint
+                            back.post(tap: .cghidEventTap)
+                        }
+                        try? await Task.sleep(for: .milliseconds(300))
+                        guard recording, !Task.isCancelled else { return }
+                        restsInMiddle = true
+                        leftPaneForMiddle = true
+                        (stepScale, lost, inactive) = (1, 0, 0)
+                        await beginPictureAgain()
+                        continue
+                    }
+                }
                 if update == .unmatched {
                     try? await Task.sleep(for: .milliseconds(240))
                     guard recording, !Task.isCancelled else { return }
                     let settled = latestAutomaticFrame ?? frame
                     latestAutomaticFrame = nil
-                    update = await verify(settled)
+                    update = await verify(settled, expected: sent)
                 }
                 guard recording, !Task.isCancelled else { return }
                 if update == .unmatched || update == .conflict {
-                    stop(update == .conflict ? .conflictingPixels : .lostOverlap)
-                    return
+                    // Scroll back to where the last view was placed and go on in shorter steps.
+                    lost += 1
+                    guard lost < 4 else { stop(.lostOverlap); return }
+                    stepScale = max(0.125, stepScale / 2)
+                    if let back = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                          wheel1: horizontal ? 0 : -delta, wheel2: horizontal ? -delta : 0, wheel3: 0) {
+                        back.location = restingPoint
+                        back.post(tap: .cghidEventTap)
+                    }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    latestAutomaticFrame = nil
+                    continue
                 }
+                lost = 0
             }
             if accepted == before {
                 inactive += 1
@@ -305,14 +715,48 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                         inactive = 0
                         continue
                     }
+                    if accepted <= 1, !restsInMiddle {
+                        // Nothing scrolled with the pointer at the area's edge, which can be over a side
+                        // bar that ignores the wheel: once more from the middle of the area.
+                        restsInMiddle = true
+                        inactive = 0
+                        horizontal = mode != .down
+                        direction = onward
+                        continue
+                    }
+                    if accepted <= 1, leftPaneForMiddle {
+                        // The middle does not scroll: the pane along the right was the one to capture.
+                        leftPaneForMiddle = false
+                        restsInMiddle = false
+                        inactive = 0
+                        await beginPictureAgain()
+                        continue
+                    }
+                    if accepted <= 1, !parts.isEmpty {
+                        // A later part that cannot scroll on: the page ended where the part before ended.
+                        reachedEnd = true
+                        stop(captureLastFrame: panel.frame.intersects(region))
+                        return
+                    }
+                    if accepted <= 1 {
+                        // Nothing scrolled by itself (the page is at its end, does not scroll this way,
+                        // or ignores the wheel). The same capture goes on with what the user scrolls.
+                        scrollingByItself = false
+                        fellBack = true
+                        latestAutomaticFrame = nil
+                        restorePointer()
+                        renderBar()
+                        return
+                    }
+                    reachedEnd = true
                     // This sample already verified the end. A panel overlapping the crop needs
                     // one more check with the controls hidden to guard against compositor leakage.
                     stop(captureLastFrame: panel.frame.intersects(region))
                     return
                 }
                 if accepted == before {
-                    stop(update == .conflict ? .conflictingPixels : .lostOverlap)
-                    return
+                    inactive = 0
+                    continue
                 }
             }
             inactive = 0
@@ -324,6 +768,64 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             }
         }
         if recording, !Task.isCancelled { stop(.timeLimit) }
+    }
+
+    /// Auto scroll begins the picture again from what is on screen now (it had scrolled the wrong pane).
+    private func beginPictureAgain() async {
+        assembler = ScrollAssembly()
+        startedOver = true
+        movingShare = nil
+        latestAutomaticFrame = nil
+        thumbnail.image = nil
+        await pointAtSelection()
+        if let image = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop, excluding: excludedWindows),
+           recording, !Task.isCancelled {
+            _ = await verify(image)
+        }
+        // The first view counts as one, as when the capture began.
+        accepted = 1
+    }
+
+    /// Whether the pointer is on the bar or on its way there from the area.
+    private func pointerNearBar() -> Bool {
+        // Where automatic scrolling itself rests the pointer is never the user reaching for the bar.
+        if let now = CGEvent(source: nil)?.location {
+            if abs(now.x - restingPoint.x) < 2, abs(now.y - restingPoint.y) < 2 { return false }
+            if let start = pointerAtStart, abs(now.x - start.x) < 2, abs(now.y - start.y) < 2 { return false }
+        }
+        let mouse = NSEvent.mouseLocation
+        return panel.isVisible && panel.frame.insetBy(dx: -24, dy: -24).union(panel.frame.insetBy(dx: -60, dy: -60)
+            .intersection(region.insetBy(dx: -60, dy: -60))).contains(mouse)
+    }
+
+    /// Where the pointer rests while it scrolls by itself: inside the area, 10 points from its right
+    /// edge, halfway down. macOS gives a wheel event to the view under the pointer (posting it to the
+    /// app's process instead does not scroll Safari, measured in the test VM), so the pointer has to
+    /// be on the page; at its edge it is over a margin or the scroll bar rather than over a row, a link
+    /// or a picture that lights up under it and changes as the page moves.
+    private var restingPoint: CGPoint {
+        restsInMiddle ? anchor : CGPoint(x: anchor.x + max(0, region.width / 2 - 10), y: anchor.y)
+    }
+
+    private func pointAtSelection() async {
+        let display = CGDisplayBounds(displayID)
+        let pointer = CGEvent(source: nil)?.location ?? .zero
+        let rest = restingPoint
+        guard abs(pointer.x - rest.x) >= 2 || abs(pointer.y - rest.y) >= 2, display.contains(rest) else { return }
+        if pointerBefore == nil { pointerBefore = pointer }
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: rest,
+                mouseButton: .left)?.post(tap: .cghidEventTap)
+        try? await Task.sleep(for: .milliseconds(60))
+    }
+
+    /// Put the pointer back where it was before automatic scrolling, unless the user moved it since.
+    private func restorePointer() {
+        guard let before = pointerBefore else { return }
+        pointerBefore = nil
+        let rest = restingPoint
+        guard let now = CGEvent(source: nil)?.location, abs(now.x - rest.x) < 2, abs(now.y - rest.y) < 2 else { return }
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: before,
+                mouseButton: .left)?.post(tap: .cghidEventTap)
     }
 
     private func confirmBoundary() async -> ScrollStitcher.Update? {
@@ -339,42 +841,185 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 
     private var nextSweep: Int32 = -1
 
+    // MARK: - The bar's buttons
+
     @objc private func stopPressed() { stop(captureLastFrame: true) }
+
     @objc private func cancelPressed() {
         guard recording || completing != nil else { cancel?(); return }
         recording = false
         liveKeys = nil
+        restorePointer()
         automatic?.cancel()
         frames?.cancel()
         deadline?.cancel()
+        accessWatch?.cancel()
         completing?.cancel()
         completing = nil
         if let stream { Task { await stream.stop() } }
         stream = nil
+        closeMarks()
         report(.cancelled)
-        showResult(nil, message: "Scrolling capture canceled.", canceled: true)
+        if !parts.isEmpty {
+            // Cancel Part 2 throws away part 2 only: the parts before it are still here.
+            after = .canceled(partNumber)
+            ending = .stopped
+            gold = nil
+            showResult()
+            return
+        }
+        (canceled ?? cancel)?()
     }
-    @objc private func retryPressed() { retry?() }
+
+    // MARK: - Parts
+
+    /// Continue with Auto Scroll (Return) or Continue Manually (M): the next part starts at once on the
+    /// same area, from exactly where the part before ended.
+    @objc private func continueAutoPressed() { continueCapture(manually: false) }
+    @objc private func continueManuallyPressed() { continueCapture(manually: true) }
+
+    private func continueCapture(manually: Bool) {
+        guard let next = continuation, !recording, completing == nil else { return }
+        continuation = nil
+        after = .none
+        gold = nil
+        shown = parts.count - 1
+        resultPanel?.orderOut(nil)
+        result = nil
+        // Auto scroll goes the way the capture was going: down after a manual capture, or the way the
+        // page was being scrolled by hand when the picture filled.
+        mode = manually ? .manual : chosen == .manual ? (next.sideways ? .right : .down) : chosen
+        goesOn = (next.sideways, next.backward)
+        assembler = ScrollAssembly(continuing: next)
+        accepted = 0
+        received = 0
+        movingShare = nil
+        firstFrameMS = nil
+        lastPreview = 0
+        fellBack = false
+        tooFast = false
+        reachedEnd = false
+        switchedTo = nil
+        scrollingByItself = false
+        reported = false
+        ending = .stopped
+        excludedWindows = []
+        thumbnail.image = nil
+        sizeLabel.stringValue = ""
+        stopButton.isEnabled = false
+        phase = mode != .manual && !CGPreflightPostEventAccess() ? .asking : .running
+        recording = true
+        renderBar()
+        if NSWorkspace.shared.frontmostApplication != source {
+            if #available(macOS 14.0, *) { _ = source.activate(from: .current, options: []) }
+            else { _ = source.activate(options: []) }
+        }
+        start()
+    }
+
+    /// Showing: Part 1 · Part 2 (click, or press 1 or 2).
+    private func show(part index: Int) {
+        guard parts.indices.contains(index), index != shown else { return }
+        shown = index
+        showResult()
+    }
+
+    /// Copy, edit or save took the part shown; the panel stays open and says so.
+    func didOutput(_ what: String) {
+        guard keepsOpen, parts.indices.contains(shown) else { return }
+        parts[shown].did = what
+        showResult()
+    }
+
+    /// Start Over (R): throw the picture away and start again from what is on screen now.
+    @objc private func startOverPressed() {
+        guard recording, phase == .running, mode == .manual || fellBack, parts.isEmpty else { return }
+        assembler = ScrollAssembly()
+        startedOver = true
+        accepted = 0
+        received = 0
+        movingShare = nil
+        tooFast = false
+        firstFrameMS = nil
+        thumbnail.image = nil
+        sizeLabel.stringValue = ""
+        renderBar()
+    }
+
+    @objc private func openSettingsPressed() {
+        guard phase == .asking else { return }
+        phase = .waitingForAccess
+        _ = CGRequestPostEventAccess()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+        installKeys()
+        renderBar()
+        // Checked once a second only while this question is on the bar.
+        accessWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, recording, phase == .waitingForAccess else { return }
+                if CGPreflightPostEventAccess() {
+                    phase = .running
+                    if #available(macOS 14.0, *) { _ = source.activate(from: .current, options: []) }
+                    else { _ = source.activate(options: []) }
+                    installKeys()
+                    if firstFrameMS != nil { startAutomatic() } else { renderBar() }
+                    return
+                }
+            }
+        }
+    }
+
+    /// Scroll It Myself (M): manual capture starts at once.
+    @objc private func scrollMyselfPressed() {
+        guard phase == .asking || phase == .waitingForAccess else { return }
+        accessWatch?.cancel()
+        phase = .running
+        mode = .manual
+        installKeys()
+        renderBar()
+        if NSWorkspace.shared.frontmostApplication != source {
+            if #available(macOS 14.0, *) { _ = source.activate(from: .current, options: []) }
+            else { _ = source.activate(options: []) }
+        }
+    }
+
+    @objc private func tryAgainPressed() { retry?() }
+    @objc private func closePressed() { cancel?() }
     @objc private func copyPressed() { copy?() }
     @objc private func editPressed() { edit?() }
     @objc private func savePressed() { save?() }
+    @objc private func captureAgainPressed() { retry?() }
+    @objc private func donePressed() { cancel?() }
 
     private typealias Failure = RichFilesDiagnostics.ScrollCaptureFailure
 
     private func stop(_ failure: Failure? = nil, captureLastFrame: Bool = false) {
         guard recording else { return }
+        let stoppedByHand = failure == nil && captureLastFrame && !reachedEnd
+        var lastViewLost = false
         recording = false
         liveKeys = nil
         automatic?.cancel()
         deadline?.cancel()
         frames?.cancel()
+        accessWatch?.cancel()
+        restorePointer()
+        let wasTooFast = tooFast
+        let byItself = scrollingByItself || (chosen != .manual && !fellBack && mode != .manual)
+        scrollingByItself = false
+        tooFast = false
+        closeMarks()
         stopButton.isEnabled = false
         let controlsCoverSelection = panel.frame.intersects(region)
         if controlsCoverSelection {
             guide.orderOut(nil)
             panel.orderOut(nil)
         } else {
-            status.stringValue = "Verifying the capture…"
+            phase = .putting
+            renderBar()
         }
         let closing = stream
         stream = nil
@@ -385,6 +1030,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             var failure = failure
             if captureLastFrame {
                 if NSWorkspace.shared.frontmostApplication != source {
+                    switchedTo = NSWorkspace.shared.frontmostApplication?.localizedName
                     failure = .sourceChanged
                 } else if let final = try? await ScrollFrameStream.snapshot(
                             displayID: displayID, size: displaySize, crop: crop,
@@ -392,139 +1038,355 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                           NSWorkspace.shared.frontmostApplication == source {
                     // Read the current view again so coalesced or late delivery cannot hide a change.
                     guard !Task.isCancelled else { return }
-                    let progress = await assembler.append(final, final: true)
+                    let pointer = pointerRows()
+                    let progress = await assembler.append(final, final: true, pointer: pointer)
+                    keepForTesting(final, progress.update, pointer: pointer, final: true)
                     received += 1
                     if case .moved = progress.update { accepted += 1 }
                     if progress.update == .limit { failure = .sizeLimit }
-                } else {
-                    failure = .finalFrameUnavailable
+                    if progress.update == .unmatched || progress.update == .conflict { lastViewLost = true }
                 }
             }
             let (image, detail) = await assembler.finish(stoppingFor: failure, requireComplete: mode != .manual)
+            let (page, still) = await assembler.takePage()
+            let next = await assembler.takeContinuation()
+            let upcoming = await assembler.takeUpcoming()
+            let nothingBelow = await assembler.endedWithNothingBelow
             guard !Task.isCancelled else { return }
             report(detail == nil ? .complete : .issues, failure: detail)
             completing = nil
-            showResult(image, message: detail.map { Self.stopMessage($0, hasImage: image != nil) })
+            if nothingBelow, !parts.isEmpty {
+                // The page ended exactly where the part before ended.
+                after = .nothingBelow(partNumber - 1)
+                ending = .end
+                showResult()
+                return
+            }
+            guard let image else {
+                // The one message with no picture.
+                phase = .failed
+                guide.orderFront(nil)
+                panel.orderFrontRegardless()
+                renderBar()
+                return
+            }
+            switch detail {
+            case .noMotion?: ending = .nothing
+            case .sourceChanged?: ending = .switched(switchedTo ?? "another app")
+            case .sizeLimit?: ending = .limit
+            case .timeLimit?: ending = .time
+            case .lostOverlap?: ending = .tooFast
+            default:
+                // After scrolling by itself, a last view that could not be placed (the pointer went back
+                // and another row lit up) takes nothing from the picture: it is the page down to there.
+                if wasTooFast || (lastViewLost && !byItself) { ending = .tooFast }
+                else if reachedEnd { ending = .end }
+                else if byItself, stoppedByHand { ending = .stoppedAuto }
+                else { ending = .stopped }
+            }
+            parts.append(Part(page: still.isEmpty ? image : page ?? image, everything: image, stillParts: still,
+                              upcoming: detail == .sizeLimit ? upcoming : (nil, nil)))
+            gold = nil
+            shown = parts.count - 1
+            // At the limit the page goes on: the panel offers the next part, from exactly here. Down and
+            // Right that filled the picture on its first sweep to the right met a sheet wider than any
+            // picture: a later part could not hold the rows below beside the columns before it, so none
+            // is offered and the panel says so.
+            let wide = mode == .both && next?.sideways == true
+            if detail == .sizeLimit, wide { ending = .wide }
+            continuation = detail == .sizeLimit && !wide ? next : nil
+            after = .none
+            showResult()
         }
     }
 
-    private static func stopMessage(_ failure: Failure, hasImage: Bool) -> String {
-        switch failure {
-        case .conflictingPixels:
-            "The selected area changed while scrolling and could not be stitched. Select just the scrolling content and try again."
-        case .lostOverlap:
-            "The views could not be stitched. Select just the scrolling content and try scrolling more slowly."
-        case .incompleteCoverage:
-            "Some of the selected area could not be stitched. Try a smaller selection or capture in one direction."
-        case .noMotion:
-            "The selected area did not scroll. Try selecting an area that can scroll."
-        case .sourceChanged:
-            hasImage ? "The source app changed. Review the area captured so far."
-                : "The source app changed during capture. Try again with the source app active."
-        case .streamInterrupted, .noFrame, .finalFrameUnavailable:
-            "RichGlance could not verify the screen capture. Try selecting the area again."
-        case .sizeLimit:
-            hasImage ? "The capture reached the image size limit. Review the area captured so far."
-                : "The capture reached the image size limit. Try selecting a smaller area."
-        case .timeLimit:
-            hasImage ? "Automatic scrolling reached its time limit. Review the area captured so far."
-                : "Automatic scrolling reached its time limit. Try selecting a smaller area."
-        case .accessibility:
-            "Automatic scrolling needs Accessibility access. Try scrolling manually."
+    func showError(_ message: String) { head.stringValue = message }
+
+    // MARK: - The result
+
+    private var sentences: (String, String) {
+        let count = parts.count
+        switch after {
+        case .canceled(let part):
+            return ("Part \(part) canceled. \(part == 2 ? "Part 1 is" : "Parts 1 to \(part - 1) are") still here.",
+                    "Capture Again starts over on the same area.")
+        case .nothingBelow(let part):
+            return ("The page ended there. Nothing was \(goesOn.backward ? "above" : "below") part \(part).", "")
+        case .none:
+            break
+        }
+        if let continuation {
+            // Scrolled up by hand until the picture filled: the rest of the page is above it.
+            let beyond = !continuation.backward ? "below" : continuation.sideways ? "to the left of" : "above"
+            return (count == 1 ? "This page is too long for one picture. This is part 1, and the page goes on \(beyond) it."
+                    : "Part \(count) is full too, and the page still goes on \(beyond) it.", "")
+        }
+        if count > 1 {
+            switch ending {
+            case .end: return ("Captured to the \(goesOn.backward ? "top" : "end") of the page, in \(count) pictures.", "")
+            case .stopped, .stoppedAuto: return ("Stopped. Part \(count) ends where you pressed Stop.", "")
+            default: break
+            }
+        }
+        switch ending {
+        case .end: return ("Captured from where the page was to the end of the page.", "")
+        case .stoppedAuto: return ("Stopped early. This is the page down to where you pressed Stop.", "")
+        case .stopped: return ("Captured everything you scrolled through.", "")
+        case .tooFast: return ("The picture ends where the scrolling got too fast to follow.", "Capture Again starts over on the same area.")
+        case .switched(let app): return ("The capture ended when you switched to \(app). This is the page up to that point.",
+                                         "Capture Again starts over on the same area.")
+        case .wide: return ("This sheet is wider than the widest picture RichGlance can make. This is it up to there.",
+                            "For the rest, start another scrolling capture from where the sheet is now.")
+        case .limit: return ("This is the longest picture RichGlance can make. The page goes on below it.",
+                             "For the rest, start another scrolling capture from where the page is now.")
+        case .time: return ("Auto scroll ends after two minutes. This is the page up to that point.",
+                            "For the rest, start another scrolling capture from where the page is now.")
+        case .nothing: return ("Nothing scrolled, so this is the area as it is on screen.",
+                               "If something here should have scrolled, choose Capture Again and drag the box on the page itself.")
         }
     }
 
-    func showError(_ message: String) { status.stringValue = message }
-
-    private func showResult(_ image: CGImage?, message: String?, canceled: Bool = false) {
+    private func showResult() {
         guide.orderOut(nil)
-        result = image
-        status.stringValue = message ?? "Scrolling capture ready."
-        var focus: NSView?
-        if let image {
-            sizeLabel.stringValue = "\(image.width) × \(image.height) px"
-            let panelSize = CGSize(width: min(700, visible.width - 28), height: min(610, visible.height - 28))
-            let preview = NSScrollView()
-            preview.hasVerticalScroller = true
-            preview.autohidesScrollers = true
-            let width = min(CGFloat(image.width), panelSize.width - 56)
-            let height = CGFloat(image.height) * width / CGFloat(image.width)
-            let document = ScrollPreview(frame: CGRect(x: 0, y: 0, width: width, height: height))
-            let imageView = NSImageView(frame: document.bounds)
-            imageView.image = NSImage(cgImage: image, size: .zero)
-            imageView.imageScaling = .scaleAxesIndependently
-            document.addSubview(imageView)
-            preview.documentView = document
-            preview.setAccessibilityLabel("Scrolling screenshot preview")
-            preview.widthAnchor.constraint(equalToConstant: panelSize.width - 32).isActive = true
-            preview.heightAnchor.constraint(equalToConstant: max(80, panelSize.height - 130)).isActive = true
-            status.preferredMaxLayoutWidth = panelSize.width - 32
-            let copy = NSButton(title: "Copy Image", target: self, action: #selector(copyPressed))
-            let edit = NSButton(title: "Open in Editor", target: self, action: #selector(editPressed))
-            if opensEditor { edit.keyEquivalent = "\r" }
-            else { copy.keyEquivalent = "\r" }
-            panel.performAction = { [weak self] key in
-                if key == "c" { self?.copyPressed(); return true }
-                if key == "e" { self?.editPressed(); return true }
+        panel.orderOut(nil)
+        guard parts.indices.contains(shown) else { cancel?(); return }
+        let part = parts[shown]
+        let everything = !part.stillParts.isEmpty && UserDefaults.standard.bool(forKey: Self.everythingKey)
+        result = everything ? part.everything : part.page
+        guard let image = result else { return }
+        let multi = parts.count > 1
+        let offer = continuation != nil
+        let number = shown + 1
+        let window = resultPanel ?? ScrollPanel(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700),
+                                                styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.title = "Scrolling Capture"
+        window.level = .floating
+        window.isReleasedWhenClosed = false
+        window.hidesOnDeactivate = false
+        window.backgroundColor = ScrollStyle.floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.cancel = { [weak self] in self?.donePressed() }
+        window.performAction = { [weak self] key in
+            guard let self else { return false }
+            switch key {
+            case "c": copyPressed()
+            case "e": editPressed()
+            case "a": captureAgainPressed()
+            case "m" where continuation != nil: continueManuallyPressed()
+            case let digit where (Int(digit) ?? 0) >= 1 && (Int(digit) ?? 0) <= parts.count:
+                show(part: (Int(digit) ?? 1) - 1)
+            default: return false
+            }
+            return true
+        }
+        resultPanel = window
+
+        let width = min(1180, visible.width - 80)
+        let height = min(860, visible.height - 80)
+        let previewWidth = width - 40
+        let (first, second) = sentences
+        let headline = ScrollStyle.text(first, size: 18, weight: .semibold, wraps: true)
+        headline.preferredMaxLayoutWidth = previewWidth
+        let still = part.stillParts
+        let list = still.count > 1 ? still.dropLast().joined(separator: ", ") + " and " + still[still.count - 1] : still.first ?? ""
+        let explanation = second.isEmpty && !still.isEmpty
+            ? "What stood still while the page scrolled (\(list)) is \(everything ? "in the picture once, where it was" : "left out")."
+            : second
+        var rows: [NSView] = [headline]
+
+        // Round 120.1: at the maximum, right under the message, the block with the two ways on.
+        var ring: [(button: ScrollKeyButton, saying: String)] = []
+        if offer {
+            let auto = ScrollKeyButton("Continue with Auto Scroll", key: "", target: self, action: #selector(continueAutoPressed))
+            let manual = ScrollKeyButton("Continue Manually", key: "M", target: self, action: #selector(continueManuallyPressed))
+            ring += [(auto, "Return scrolls on by itself for part \(parts.count + 1). M lets you scroll it yourself."),
+                     (manual, "Return lets you scroll on yourself for part \(parts.count + 1).")]
+            let block = ContinueBlock(part: parts.count, buttons: [auto, manual],
+                                      arrow: continuation?.backward == true && continuation?.sideways == false ? "arrow.up" : "arrow.down")
+            block.widthAnchor.constraint(equalToConstant: previewWidth).isActive = true
+            rows.append(block)
+        }
+
+        if !explanation.isEmpty || !still.isEmpty {
+            let line = ScrollStyle.text(explanation, wraps: true)
+            line.preferredMaxLayoutWidth = still.isEmpty ? previewWidth : previewWidth - 520
+            var items: [NSView] = [line]
+            if !still.isEmpty {
+                let picture = PictureShowsControl()
+                picture.everything = everything
+                picture.changed = { [weak self] all in
+                    UserDefaults.standard.set(all, forKey: Self.everythingKey)
+                    self?.showResult()
+                }
+                items += [NSView(), picture]
+            }
+            let row = NSStackView(views: items)
+            row.alignment = .centerY
+            row.widthAnchor.constraint(equalToConstant: previewWidth).isActive = true
+            rows.append(row)
+        }
+
+        // More than one part: Showing: Part 1 · Part 2, each its own picture.
+        if multi {
+            var tabs: [NSView] = [ScrollStyle.text("Showing", weight: .medium, color: ScrollStyle.muted)]
+            for (index, each) in parts.enumerated() {
+                let label = "Part \(index + 1)" + (each.did.map { " · \($0) ✓" } ?? "")
+                let tab = ScrollKeyButton(label, key: "\(index + 1)", primary: index == shown, target: self, action: #selector(partPressed(_:)))
+                tab.tag = index
+                tab.setAccessibilityValue(index == shown ? "shown" : "")
+                tabs.append(tab)
+            }
+            let tabRow = NSStackView(views: tabs)
+            tabRow.spacing = 6
+            let say = ScrollStyle.text("Each part is its own picture. Copy, save or open one, then show the other.", wraps: true)
+            say.preferredMaxLayoutWidth = max(240, previewWidth - tabRow.fittingSize.width - 24)
+            let row = NSStackView(views: [tabRow, say])
+            row.alignment = .centerY
+            row.spacing = 12
+            row.widthAnchor.constraint(equalToConstant: previewWidth).isActive = true
+            rows.append(row)
+        }
+
+        // The preview: as wide as the picture where it fits, scrolling.
+        let scale = NSScreen.screens.first { $0.frame.intersects(region) }?.backingScaleFactor ?? 2
+        let shownWidth = min(CGFloat(image.width) / scale, previewWidth - 40)
+        let shownHeight = CGFloat(image.height) * shownWidth / CGFloat(image.width)
+        let document = ScrollPreview(frame: CGRect(x: 0, y: 0, width: previewWidth - 2, height: shownHeight + 32))
+        let imageView = NSImageView(frame: CGRect(x: (previewWidth - 2 - shownWidth) / 2, y: 16, width: shownWidth, height: shownHeight))
+        imageView.image = NSImage(cgImage: image, size: NSSize(width: shownWidth, height: shownHeight))
+        imageView.imageScaling = .scaleAxesIndependently
+        imageView.wantsLayer = true
+        imageView.layer?.borderWidth = 1
+        imageView.layer?.borderColor = ScrollStyle.control.usingColorSpace(.sRGB)?.cgColor
+        document.addSubview(imageView)
+        let preview = NSScrollView()
+        preview.drawsBackground = true
+        preview.backgroundColor = ScrollStyle.well
+        preview.hasVerticalScroller = true
+        preview.autohidesScrollers = true
+        preview.documentView = document
+        preview.setAccessibilityLabel("Scrolling screenshot preview")
+        preview.widthAnchor.constraint(equalToConstant: previewWidth).isActive = true
+        let chrome: CGFloat = 260 + (offer ? 90 : 0) + (multi ? 50 : 0)
+        preview.heightAnchor.constraint(equalToConstant: max(120, height - chrome)).isActive = true
+
+        // At the maximum the preview ends where part 1 ends: a gold line, and the first rows of part 2
+        // dimmed under it (never in the picture). It opens there.
+        let above = continuation?.backward == true && continuation?.sideways == false
+        if offer, above {
+            // Scrolled up by hand: the page goes on above the part, so the line is over its first row.
+            let line = PartEndLine(part: number, width: shownWidth, above: true)
+            line.frame.origin = CGPoint(x: imageView.frame.minX, y: 16)
+            imageView.frame.origin.y = line.frame.maxY + 6
+            document.frame.size.height = imageView.frame.maxY + 16
+            document.addSubview(line)
+        } else if offer, let rowsImage = everything ? part.upcoming.everything : part.upcoming.page {
+            let line = PartEndLine(part: number, width: shownWidth)
+            line.frame.origin = CGPoint(x: imageView.frame.minX, y: imageView.frame.maxY + 6)
+            let nextHeight = CGFloat(rowsImage.height) * shownWidth / CGFloat(rowsImage.width)
+            let next = NSImageView(frame: CGRect(x: imageView.frame.minX, y: line.frame.maxY + 6, width: shownWidth, height: nextHeight))
+            next.image = NSImage(cgImage: rowsImage, size: NSSize(width: shownWidth, height: nextHeight))
+            next.imageScaling = .scaleAxesIndependently
+            next.alphaValue = 0.4
+            next.setAccessibilityElement(false)
+            document.frame.size.height = next.frame.maxY + 16
+            document.addSubview(line)
+            document.addSubview(next)
+        } else if offer {
+            let line = PartEndLine(part: number, width: shownWidth)
+            line.frame.origin = CGPoint(x: imageView.frame.minX, y: imageView.frame.maxY + 6)
+            document.frame.size.height = line.frame.maxY + 16
+            document.addSubview(line)
+        }
+
+        // Round 120.2: ← → and Space move the gold through the main buttons (never Done); Return runs
+        // the gold one, and the sentence says what that does.
+        let keepsOpen = offer || multi
+        let app = source.localizedName ?? "the app"
+        let copy = ScrollKeyButton("Copy Image", key: "C", target: self, action: #selector(copyPressed))
+        let edit = ScrollKeyButton("Open in Editor", key: "E", target: self, action: #selector(editPressed))
+        let save = ScrollKeyButton("Save PNG…", key: "⌘S", target: self, action: #selector(savePressed))
+        save.keyEquivalent = "s"
+        save.keyEquivalentModifierMask = .command
+        let again = ScrollKeyButton("Capture Again", key: "A", target: self, action: #selector(captureAgainPressed))
+        let tail = keepsOpen ? " This panel stays open until you press Done." : ""
+        ring += [
+            (copy, keepsOpen ? (part.did == "Copied" ? "Part \(number) is copied. Return copies it again." : "Return copies part \(number).") + tail
+                : "Return copies it and takes you back to \(app)."),
+            (edit, keepsOpen ? "Return opens part \(number) in the editor." + tail : "Return opens it in the editor."),
+            (save, keepsOpen ? "Return saves part \(number) as a PNG file." + tail : "Return saves it as a PNG file."),
+            (again, "Return starts over on the same area.")
+        ]
+        let entries = ring
+        let start = offer ? 0 : entries.firstIndex { $0.button === (opensEditor ? edit : copy) } ?? 0
+        if gold == nil || !(entries.indices.contains(gold ?? -1)) { gold = start }
+        let returnLine = ScrollStyle.text("")
+        let sizeWords = (keepsOpen ? "Part \(number) · " : "") + "\(image.width) × \(image.height) px"
+        let size = ScrollStyle.text(sizeWords, weight: .bold)
+        size.font = .monospacedDigitSystemFont(ofSize: 16, weight: .bold)
+        let sayRow = NSStackView(views: [returnLine, NSView(), size])
+        sayRow.widthAnchor.constraint(equalToConstant: previewWidth).isActive = true
+        let keysLine = GoldKeysLine()
+        // Takes the gold place as an argument: a nested function that read self.gold would hold this
+        // capture (and every stitched picture) through the result window's key handler.
+        func markGold(_ gold: Int?) {
+            for (index, entry) in entries.enumerated() {
+                entry.button.primary = index == gold
+                entry.button.showsReturn = index == gold
+            }
+            returnLine.stringValue = entries[gold ?? 0].saying
+        }
+        markGold(gold)
+        let done = ScrollKeyButton("Done", key: "esc", target: self, action: #selector(donePressed))
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        let buttons = NSStackView(views: [copy, edit, save, divider, again, NSView(), done])
+        buttons.spacing = 8
+        buttons.widthAnchor.constraint(equalToConstant: previewWidth).isActive = true
+        window.key = { [weak self, weak preview] event in
+            guard let self else { return false }
+            let flags = event.modifierFlags.intersection([.shift, .command, .control, .option])
+            switch event.keyCode {
+            case 36, 76 where flags.isEmpty:
+                if !event.isARepeat, let gold = self.gold { entries[gold].button.performClick(nil) }
+            case 124 where flags.isEmpty, 49 where flags.isEmpty:
+                self.gold = ((self.gold ?? 0) + 1) % entries.count
+                markGold(self.gold)
+            case 123 where flags.isEmpty, 49 where flags == .shift:
+                self.gold = ((self.gold ?? 0) + entries.count - 1) % entries.count
+                markGold(self.gold)
+            case 125 where flags.isEmpty, 126 where flags.isEmpty:
+                // ↑ ↓ scroll the preview, with no click in it first.
+                guard let clip = preview?.contentView else { return true }
+                let step: CGFloat = event.keyCode == 125 ? 60 : -60
+                let limit = max(0, (preview?.documentView?.frame.height ?? 0) - clip.bounds.height)
+                clip.scroll(to: CGPoint(x: 0, y: min(max(0, clip.bounds.origin.y + step), limit)))
+                preview?.reflectScrolledClipView(clip)
+            default:
                 return false
             }
-            focus = opensEditor ? edit : copy
-            let save = NSButton(title: "Save PNG…", target: self, action: #selector(savePressed))
-            save.keyEquivalent = "s"
-            save.keyEquivalentModifierMask = .command
-            install(rows: [status, sizeLabel, preview, NSStackView(views: [
-                NSButton(title: "Done", target: self, action: #selector(cancelPressed)), save, edit, copy
-            ])])
-        } else if canceled {
-            let done = NSButton(title: "Done", target: self, action: #selector(cancelPressed))
-            done.keyEquivalent = "\r"
-            focus = done
-            install(rows: [status, done])
-        } else {
-            let retry = NSButton(title: "Try Again…", target: self, action: #selector(retryPressed))
-            retry.keyEquivalent = "\r"
-            focus = retry
-            install(rows: [status, NSStackView(views: [
-                NSButton(title: "Close", target: self, action: #selector(cancelPressed)), retry
-            ])])
+            return true
         }
-        let size = panel.frame.size
-        let x = min(max(visible.minX + 12, region.midX - size.width / 2), visible.maxX - size.width - 12)
-        let y = min(max(visible.minY + 12, region.midY - size.height / 2), visible.maxY - size.height - 12)
-        let choices = [
-            CGPoint(x: x, y: region.minY - size.height - 10),
-            CGPoint(x: x, y: region.maxY + 10),
-            CGPoint(x: region.minX - size.width - 10, y: y),
-            CGPoint(x: region.maxX + 10, y: y),
-        ]
-        let origin = choices.first { visible.contains(CGRect(origin: $0, size: size)) } ??
-            CGPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
-        panel.setFrameOrigin(origin)
-        panel.makeKeyAndOrderFront(nil)
-        if let focus { panel.makeFirstResponder(focus) }
-    }
 
-    private func install(rows: [NSView]) {
-        // Existing views can move from the live toolbar into the finished preview.
-        for row in rows { row.removeFromSuperview() }
-        status.font = .systemFont(ofSize: 16)
-        sizeLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .medium)
-        for row in rows {
-            let children = (row as? NSStackView)?.arrangedSubviews ?? [row]
-            for button in children.compactMap({ $0 as? NSButton }) {
-                button.font = .systemFont(ofSize: 16, weight: .medium)
-                button.bezelStyle = .rounded
-                button.controlSize = .large
-            }
-        }
-        let stack = NSStackView(views: rows)
+        let stack = NSStackView(views: rows + [preview, sayRow, keysLine, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
-        panel.contentView = stack
-        panel.setContentSize(stack.fittingSize)
+        stack.spacing = 12
+        stack.setCustomSpacing(6, after: sayRow)
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 18, right: 20)
+        window.contentView = stack
+        window.setContentSize(stack.fittingSize)
+        let frame = window.frame
+        window.setFrameOrigin(CGPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2))
+        window.makeKeyAndOrderFront(nil)
+        // The keys are the panel's, not a focused button's: Space moves the gold.
+        window.makeFirstResponder(nil)
+        // The top of the picture first; at the maximum the end of the part, with the line under it.
+        document.scroll(offer && !above ? CGPoint(x: 0, y: max(0, document.frame.height - (preview.contentSize.height))) : .zero)
     }
+
+    @objc private func partPressed(_ sender: NSButton) { show(part: sender.tag) }
 
     private func report(_ outcome: RichFilesDiagnostics.Outcome, failure: Failure? = nil) {
         guard !reported else { return }
@@ -537,7 +1399,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 private final class ScrollPanel: NSPanel {
     var cancel: (() -> Void)?
     var performAction: ((String) -> Bool)?
+    /// Keys handled by their code first: Return, the arrows and Space on the result.
+    var key: ((NSEvent) -> Bool)?
     override func keyDown(with event: NSEvent) {
+        if key?(event) == true { return }
         let flags = event.modifierFlags.intersection([.shift, .command, .control, .option])
         if flags.isEmpty, event.keyCode == 53 {
             if !event.isARepeat { cancel?() }
@@ -550,9 +1415,12 @@ private final class ScrollPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { cancel?() }
 }
 
+/// The gold frame on the selected area; dashed while the scrolling is too fast to follow.
 private final class ScrollGuide: NSView {
+    var dashed = false { didSet { if dashed != oldValue { needsDisplay = true } } }
     override func draw(_ dirtyRect: CGRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 4, yRadius: 4)
+        if dashed { path.setLineDash([8, 6], count: 2, phase: 0) }
         NSColor(srgbRed: 0.20, green: 0.14, blue: 0.03, alpha: 1).setStroke()
         path.lineWidth = 3
         path.stroke()
@@ -571,34 +1439,87 @@ actor ScrollAssembly {
         let update: ScrollStitcher.Update
         let size: CGSize
         let moving: CGSize?
+        /// How far in from the left the view began to differ from the one before it (0 to 1).
+        let changedFrom: Double?
     }
 
-    private var stitcher = ScrollStitcher()
+    private let limit: Int
+    private var stitcher: ScrollStitcher
+    private var page: CGImage?
+    private var parts: [String] = []
+    private var next: ScrollStitcher.Continuation?
+    private var upcoming: (page: CGImage?, everything: CGImage?) = (nil, nil)
+    private var nothingBelow = false
 
-    func append(_ image: CGImage, final: Bool = false, resampling: Bool = false) -> Progress {
-        let update = stitcher.append(image, final: final, resampling: resampling)
-        let bounds = stitcher.bounds
-        return Progress(update: update, size: bounds.isNull ? .zero : bounds.size, moving: stitcher.movingShare)
+    init(dimensionLimit: Int = ScrollStitcher.dimensionLimit) {
+        limit = dimensionLimit
+        stitcher = ScrollStitcher(dimensionLimit: dimensionLimit)
     }
 
-    func preview() -> CGImage? { stitcher.image(previewLimit: 136) }
+    /// The next part of a page too long for one picture, beginning after the part before it.
+    init(continuing part: ScrollStitcher.Continuation, dimensionLimit: Int = ScrollStitcher.dimensionLimit) {
+        limit = dimensionLimit
+        stitcher = ScrollStitcher(continuing: part, dimensionLimit: dimensionLimit)
+    }
 
+    func append(_ image: CGImage, final: Bool = false, resampling: Bool = false,
+                expected: (dx: Int, dy: Int)? = nil, pointer: Range<Int>? = nil, placing: Bool = true) -> Progress {
+        let update = stitcher.append(image, final: final, resampling: resampling, expected: expected, pointer: pointer,
+                                     placing: placing)
+        return Progress(update: update, size: stitcher.size, moving: stitcher.movingShare, changedFrom: stitcher.changedFrom)
+    }
+
+    func preview() -> CGImage? { stitcher.image(previewLimit: 136, page: true) }
+
+    /// The picture with every still part once, and the reason the capture ended. `takePage()` then
+    /// gives the page only, where the still parts were and, after the limit, where the next part
+    /// begins.
     func finish(stoppingFor stop: RichFilesDiagnostics.ScrollCaptureFailure?, requireComplete: Bool)
         -> (CGImage?, RichFilesDiagnostics.ScrollCaptureFailure?) {
-        defer { stitcher = ScrollStitcher() }
-        switch stop {
-        case nil, .sizeLimit, .timeLimit, .sourceChanged: break
-        default: return (nil, stop)
+        defer { stitcher = ScrollStitcher(dimensionLimit: limit) }
+        page = nil
+        parts = []
+        next = stop == .sizeLimit ? stitcher.continuation : nil
+        upcoming = stop == .sizeLimit ? (stitcher.nextRows(192, page: true), stitcher.nextRows(192, page: false)) : (nil, nil)
+        // A later part that holds nothing new: the page ended where the part before ended.
+        nothingBelow = stitcher.addsNothing
+        if nothingBelow { return (nil, stop ?? .noMotion) }
+        // Whatever was stitched before the capture ended is offered, with the reason it ended.
+        if stop == .accessibility { return (nil, stop) }
+        guard stitcher.movingShare != nil else {
+            // Nothing scrolled: the visible area is the capture.
+            guard let image = stitcher.image() else { return (nil, stop ?? .noFrame) }
+            return (image, stop ?? .noMotion)
         }
-        switch stitcher.issue {
-        case .conflict: return (nil, .conflictingPixels)
-        case .unmatched: return (nil, .lostOverlap)
-        default: break
+        parts = stitcher.stillParts
+        var (image, reason) = (stitcher.image(requireComplete: requireComplete), stop)
+        if image == nil {
+            image = stitcher.image()
+            reason = stop ?? .incompleteCoverage
         }
-        guard stitcher.movingShare != nil else { return (nil, stop ?? .noMotion) }
-        guard let image = stitcher.image(requireComplete: requireComplete) else {
-            return (nil, stop ?? .incompleteCoverage)
-        }
-        return (image, stop)
+        guard let image else { return (nil, stop ?? .noFrame) }
+        // The page only is the same picture without its still parts: a crop, not a second copy.
+        if !parts.isEmpty, let rect = stitcher.pageRect(in: image) { page = image.cropping(to: rect) }
+        return (image, reason)
+    }
+
+    /// The first rows of the next part, for the preview at the limit (the page only, everything).
+    func takeUpcoming() -> (page: CGImage?, everything: CGImage?) {
+        defer { upcoming = (nil, nil) }
+        return upcoming
+    }
+
+    /// Where the next part begins, when this one ended at the limit.
+    func takeContinuation() -> ScrollStitcher.Continuation? {
+        defer { next = nil }
+        return next
+    }
+
+    /// The part just finished held nothing beyond the part before it.
+    var endedWithNothingBelow: Bool { nothingBelow }
+
+    func takePage() -> (CGImage?, [String]) {
+        defer { page = nil }
+        return (page, parts)
     }
 }

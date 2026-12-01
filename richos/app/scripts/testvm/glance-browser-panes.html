@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- glance-browser-panes.html — a window with two panes that each scroll by themselves, for
+     glance-browser-scroll-walk.sh (PAGE file, GLANCE_PAGE_FILE=this file): the page in the middle, whose
+     paragraphs start with "Paragraph N." (1 to 60, in order, as in glance-browser-article.html), and a
+     side bar along the right with its own long list of notes. The window itself does not scroll. Auto
+     Scroll Down on the whole window must capture the page, not the side bar: the wheel goes to what is
+     under the pointer, and the pointer rests near the selection's right edge. Nothing moves by itself. -->
+<html lang="en"><head><meta charset="utf-8"><title>Two panes</title>
+<style>
+html,body{height:100%;margin:0;overflow:hidden;background:#fff}
+body{display:flex;font:17px/1.6 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;color:#1d1d1f}
+main{flex:1;overflow-y:auto;padding:28px 40px 60px}
+aside{width:300px;overflow-y:auto;background:#eef1f7;border-left:1px solid #c7ccd6;padding:18px 20px;font-size:15px}
+h1{font-size:34px;line-height:1.15;margin:4px 0 16px}
+p{margin:0 0 16px}
+p b{color:#0b57d0}
+aside div{padding:7px 0;border-bottom:1px solid #d5dae4}
+</style></head><body>
+<main id="main"><h1>A page beside a side bar</h1></main>
+<aside id="side"></aside>
+<script>
+const words = ('the river bends past the old mill where morning light falls on stone walls and quiet fields ' +
+  'a traveler counts the bridges between towns and writes each name in a small notebook kept dry ' +
+  'markets open early with bread fruit and coffee while bells ring from a tower above the square').split(' ');
+let seed = 23;
+const next = n => { seed = seed * 48271 % 2147483647; return seed % n; };
+const main = document.getElementById('main');
+for (let n = 1; n <= 60; n++) {
+  const p = document.createElement('p');
+  const text = Array.from({ length: 38 + next(46) }, () => words[next(words.length)]).join(' ');
+  p.innerHTML = '<b>Paragraph ' + n + '.</b> ' + text.charAt(0).toUpperCase() + text.slice(1) + '.';
+  main.appendChild(p);
+}
+const side = document.getElementById('side');
+for (let n = 1; n <= 120; n++) {
+  const d = document.createElement('div');
+  d.textContent = 'Note ' + n + ': ' + Array.from({ length: 3 + next(4) }, () => words[next(words.length)]).join(' ');
+  side.appendChild(d);
+}
+</script></body></html>

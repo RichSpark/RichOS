@@ -60,6 +60,7 @@ final class CaptureCanvas: NSView {
     private let controls = CaptureControls()
     private let actions = CaptureActionBar()
     private var wasReady = false
+    private var ways: ScrollWays?
     private var pointerTracking: NSTrackingArea?
     private var regionDrag: (anchor: CGPoint, initial: GlanceCaptureSelection, handle: Int)?
     private var failure: String?
@@ -88,7 +89,6 @@ final class CaptureCanvas: NSView {
         for element in [lensElement, readoutElement] { element.setAccessibilityParent(self) }
         actions.run = { [weak self] in self?.perform($0) }
         actions.back = { [weak self] in self?.startOver() }
-        actions.scroll = { [weak self] in self?.scroll?($0) }
         actions.changeAction = { [weak self] in self?.changeAction?($0) }
         actions.nextDelay = { [weak self] in self?.nextDelay() }
         actions.changePointer = { [weak self] in self?.changePointer?($0) }
@@ -227,6 +227,8 @@ final class CaptureCanvas: NSView {
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
+        // While the four ways are open, the keys are theirs.
+        if let ways, ways.handleKey(event) { return true }
         let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         defer { needsDisplay = true }
@@ -294,7 +296,7 @@ final class CaptureCanvas: NSView {
         case .edit: edit?()
         case .save: save?()
         case .pin: pin?()
-        case .scroll: if scroll != nil { actions.showScrollMenu() }
+        case .scroll: showScrollWays()
         }
     }
 
@@ -369,6 +371,17 @@ final class CaptureCanvas: NSView {
     }
 
     private func startOver() { if ready { escape?() } }
+
+    /// Round 120's four ways, under Scrolling Capture… and as arrows on the selected area, with Auto
+    /// Scroll Down gold, so S, Return captures a whole page.
+    private func showScrollWays() {
+        guard scroll != nil, ways == nil, let crop = visibleCrop, let button = actions.scrollButton else { return }
+        let list = ScrollWays(frame: bounds, area: geometry.viewRect(crop), under: convert(button.bounds, from: button))
+        list.pick = { [weak self] index in self?.scroll?(index) }
+        list.closed = { [weak self] in self?.ways = nil; self?.focusAction() }
+        ways = list
+        addSubview(list)
+    }
 
     func resetSelection() -> Bool {
         fixedRepeat = false

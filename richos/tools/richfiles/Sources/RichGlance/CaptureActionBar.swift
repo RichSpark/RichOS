@@ -36,12 +36,10 @@ enum CaptureAction: Int, CaseIterable {
 final class CaptureActionBar: NSView {
     var run: ((CaptureAction) -> Void)?
     var back: (() -> Void)?
-    var scroll: ((Int) -> Void)?
     var changeAction: ((ScreenshotStore.Action) -> Void)?
     var nextDelay: (() -> Void)?
     var changePointer: ((Bool) -> Void)?
 
-    static let scrollModes = ["Scroll Manually", "Auto Scroll Down", "Auto Scroll Right", "Auto Scroll Down and Right"]
     private static let topHeight: CGFloat = 32
     private let buttons = CaptureAction.allCases.map { CaptureActionButton(title: $0.title, key: $0.key) }
     private let copyText = CaptureActionButton(title: "Copy Text", key: "↩")
@@ -269,19 +267,10 @@ final class CaptureActionBar: NSView {
                                width: max(0, room), height: 22), options: [.truncatesLastVisibleLine])
     }
 
-    // MARK: - The two menus (opened 6 pt under their control)
+    // MARK: - The Starts on menu (opened 6 pt under its control), and where the four ways open
 
-    func showScrollMenu() {
-        guard !copiesText else { return }
-        let menu = NSMenu()
-        for (index, title) in Self.scrollModes.enumerated() {
-            let item = NSMenuItem(title: title, action: #selector(pickScroll(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = index
-            menu.addItem(item)
-        }
-        pop(menu, under: buttons[CaptureAction.scroll.rawValue])
-    }
+    /// Scrolling Capture…, under which round 120's four ways open (ScrollWays); nil in the Copy Text bar.
+    var scrollButton: NSView? { copiesText ? nil : buttons[CaptureAction.scroll.rawValue] }
 
     private func showStartsOnMenu() {
         let menu = NSMenu()
@@ -305,7 +294,6 @@ final class CaptureActionBar: NSView {
         }
     }
 
-    @objc private func pickScroll(_ item: NSMenuItem) { scroll?(item.tag) }
     @objc private func pickStart(_ item: NSMenuItem) { changeAction?(item.tag == 0 ? .copy : .editor) }
 }
 

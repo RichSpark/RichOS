@@ -18,7 +18,11 @@ let package = Package(
         .target(name: "RichFilesCore"),
         .target(name: "RichFiles", dependencies: ["RichFilesCore", .product(name: "RichDesktopCore", package: "richdesktop")]),
         .executableTarget(name: "RichFilesApp", dependencies: ["RichFiles"]),
-        .executableTarget(name: "RichGlance", dependencies: ["RichFilesCore"]),
+        // RichGlance's scrolling capture compares every pixel of each view while the page scrolls; at -Onone
+        // that takes over a second a view and auto scroll falls behind, so even a development build of
+        // it is optimized.
+        .executableTarget(name: "RichGlance", dependencies: ["RichFilesCore"],
+                          swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         .executableTarget(name: "RichGlanceCaptureHelper", dependencies: ["RichFilesCore"]),
         .executableTarget(name: "RichFilesWindowGestures", dependencies: ["RichFilesCore"]),
         .target(name: "RichFilesIntegration", dependencies: ["RichFiles", "RichFilesCore"]),

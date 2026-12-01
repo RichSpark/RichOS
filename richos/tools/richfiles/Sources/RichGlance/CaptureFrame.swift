@@ -41,11 +41,29 @@ enum CaptureFrame {
     }
 
     fileprivate static func configuration(displayID: CGDirectDisplayID, size: CGSize, excluding windows: Set<CGWindowID>,
-                                          excludingOwnWindows: Bool = false, pointer: Bool = false) async throws
+                                          excludingOwnWindows: Bool = false, excludingThisApp: Bool = false,
+                                          pointer: Bool = false) async throws
         -> (SCContentFilter, SCStreamConfiguration) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw Failure.displayUnavailable
+        }
+        // Every window of RichGlance, one opened later included, left out by the app rather than by a
+        // list of windows read at one moment: a scrolling capture's own bar once came into the views
+        // (Chrome in the test VM) after a list read while a mark appeared did not name it.
+        if excludingThisApp {
+            // RichGlance is not among the apps with windows on screen in the moment its bar is first
+            // shown, and the bar was then in the first view of every scrolling capture whose bar sits on
+            // the area (seen in the kept views of the test VM walks). It is looked up among all apps then.
+            var app = content.applications.first(where: { $0.processID == getpid() })
+            if app == nil {
+                app = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                    .applications.first(where: { $0.processID == getpid() })
+            }
+            if let app {
+                return (SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: []),
+                        configuration(size: size, pointer: pointer))
+            }
         }
         let excluded = content.windows.filter {
             if windows.contains($0.windowID) { return true }
@@ -153,14 +171,29 @@ final class ScrollFrameStream {
 
     static func open(displayID: CGDirectDisplayID, size: CGSize, crop: CGRect,
                      excluding windows: Set<CGWindowID>) async throws -> ScrollFrameStream {
-        let (filter, config) = try await CaptureFrame.configuration(displayID: displayID, size: size, excluding: windows)
+        let (filter, config) = try await CaptureFrame.configuration(displayID: displayID, size: size, excluding: windows,
+                                                                    excludingThisApp: !windows.isEmpty)
         try Task.checkCancellation()
         config.minimumFrameInterval = CMTime(value: 1, timescale: 10)
         let output = ScrollFrameOutput(crop: crop, displaySize: size)
         let stream = SCStream(filter: filter, configuration: config, delegate: output)
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
         try await stream.startCapture()
-        return ScrollFrameStream(stream: stream, output: output)
+        let opened = ScrollFrameStream(stream: stream, output: output)
+        opened.displayID = displayID
+        opened.size = size
+        return opened
+    }
+
+    private var displayID: CGDirectDisplayID = 0
+    private var size = CGSize.zero
+
+    /// Leaves these windows out of the frames from now on, as a mark shown on the area after the
+    /// stream opened.
+    func exclude(_ windows: Set<CGWindowID>) async throws {
+        let (filter, _) = try await CaptureFrame.configuration(displayID: displayID, size: size, excluding: windows,
+                                                               excludingThisApp: !windows.isEmpty)
+        try await stream.updateContentFilter(filter)
     }
 
     /// A fresh viewport through the same pixel pipeline as the frames used for stitching.

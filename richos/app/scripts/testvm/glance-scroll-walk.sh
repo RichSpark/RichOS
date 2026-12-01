@@ -3,10 +3,11 @@
 #
 #   glance-scroll-walk.sh <RichFiles.app> <out-dir> [down|right|both|manual] [copy|save] [opaque|grid|sticky|inset]
 #
-# The opaque header and footer page and the plain two-axis grid require a complete PNG, checked
-# pixel by pixel. The translucent header and inset bar pages must show the retry, with no Copy or
-# Save action. This also checks that retry opens a new selection. The test checks local timing
-# records, quits both guest apps and removes the muted disposable clone even after a failure.
+# Every page requires a complete PNG, checked pixel by pixel: the opaque header and footer page,
+# the translucent header page, the inset bar page and the plain two-axis grid. A header or bar that
+# stays put while the page scrolls is in the image once; the page is whole between them. The test
+# checks local timing records, quits both guest apps and removes the muted disposable clone even
+# after a failure.
 set -euo pipefail
 T="$(cd "$(dirname "$0")" && pwd)"
 
@@ -223,8 +224,6 @@ for attempt in 1 2; do
                 printf 'PASS selected mode %s\n' "$title"
                 break
             fi
-            if { [ "$page" = sticky ] || [ "$page" = inset ]; } &&
-               [ "$(probe glance-has 'Try Again…' 2>/dev/null || true)" = yes ]; then break; fi
             if [ "$i" -eq 12 ]; then
                 shot failed-mode
                 "$T/ax.sh" "$vm" tree --app RichGlance --depth 7 || true
@@ -261,15 +260,7 @@ for attempt in 1 2; do
 done
 shot 05-preview
 printf 'capture ended: image offered %s, retry offered %s\n' "$ready" "$refused"
-if [ "$page" = sticky ] || [ "$page" = inset ]; then
-    test "$refused" = yes
-    test "$ready" = no
-    wait_for no glance-has 'Save PNG…'
-    probe glance-press 'Try Again…'
-    wait_for 'Crop 576 × 362 px' selection
-    shot 06-retry
-    printf 'PASS retry restored the same selection and the rejected stitch offered no export\n'
-elif [ "$ready" != yes ]; then
+if [ "$ready" != yes ]; then
     "$T/ax.sh" "$vm" tree --app RichGlance --depth 7 || true
     guest --pull /Users/admin/Library/Logs/RichOS/richfiles-timing.jsonl "$evidence/$vm-incomplete-timing.jsonl" || true
     exit 1

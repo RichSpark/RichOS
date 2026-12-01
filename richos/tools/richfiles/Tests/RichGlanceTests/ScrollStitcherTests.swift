@@ -77,17 +77,29 @@ final class ScrollStitcherTests: XCTestCase {
         try check(sut, against: document)
     }
 
-    func testDuplicateAndUnrelatedFramesCannotCreateFalseSeams() throws {
+    func testDuplicateAndUnrelatedFramesAddNothing() throws {
         let document = fixture(width: 156, height: 220)
         let first = crop(document, x: 0, y: 0, w: 156, h: 120)
         var sut = ScrollStitcher()
         XCTAssertEqual(sut.append(first), .initial)
         XCTAssertEqual(sut.append(first), .unchanged)
         XCTAssertEqual(sut.append(fixture(width: 156, height: 120, salt: 111)), .unmatched)
-        XCTAssertNil(sut.image())
+        XCTAssertTrue(pixels(try XCTUnwrap(sut.image())) == pixels(first), "an unplaced view adds nothing")
         let next = crop(document, x: 0, y: 61, w: 156, h: 120)
         XCTAssertEqual(sut.append(next), .moved(dx: 0, dy: 61))
         try check(sut, against: crop(document, x: 0, y: 0, w: 156, h: 181))
+    }
+
+    func testAShortSelectionScrolledByHandWithThePointerInTheMiddleIsStitched() throws {
+        // 240 points tall with the pointer in the middle: the 130 points on either side of it are every row.
+        let document = fixture(width: 200, height: 384)
+        func view(_ y: Int) -> CGImage { crop(document, x: 0, y: y, w: 200, h: 240) }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0), pointer: -10..<250), .initial)
+        for y in [48, 96, 144] {
+            XCTAssertEqual(sut.append(view(y), pointer: -10..<250), .moved(dx: 0, dy: 48))
+        }
+        try check(sut, against: document)
     }
 
     func testManualCaptureResumesAfterReturningToAnOverlappingView() throws {
@@ -99,7 +111,7 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(sut.append(view(200)), .moved(dx: 0, dy: 100))
         for y in [560, 660, 760, 860] {
             XCTAssertEqual(sut.append(view(y)), .unmatched)
-            XCTAssertNil(sut.image())
+            XCTAssertEqual(sut.image()?.height, 600, "what was stitched before stays")
         }
         XCTAssertEqual(sut.append(view(360)), .moved(dx: 0, dy: 160))
         XCTAssertEqual(sut.append(view(460), final: true), .moved(dx: 0, dy: 100))
@@ -107,12 +119,12 @@ final class ScrollStitcherTests: XCTestCase {
     }
 
     @MainActor
-    func testSizeLimitKeepsVerifiedImageAndStillChecksTheIncomingOverlap() async throws {
+    func testSizeLimitKeepsTheImageStitchedSoFar() async throws {
         let width = 72
-        let limit = ScrollStitcher.dimensionLimit
+        let limit = 32_000
         let document = fixture(width: width, height: limit + 2_000)
         func view(_ y: Int) -> CGImage { crop(document, x: 0, y: y, w: width, h: 4_000) }
-        let assembly = ScrollAssembly()
+        let assembly = ScrollAssembly(dimensionLimit: limit)
         let initial = await assembly.append(view(0))
         XCTAssertEqual(initial.update, .initial)
         for y in stride(from: 2_000, through: limit - 4_000, by: 2_000) {
@@ -124,19 +136,448 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(capped.update, .limit)
         XCTAssertEqual(capped.size, CGSize(width: width, height: limit))
         let changed = withBox(beyond, x: 28, y: 71, w: 3, h: 7)
-        let conflict = await assembly.append(changed)
-        XCTAssertEqual(conflict.update, .conflict)
+        let capped2 = await assembly.append(changed)
+        XCTAssertEqual(capped2.update, .limit)
         let restored = await assembly.append(view(limit - 4_000))
         XCTAssertEqual(restored.update, .unchanged)
         let (result, reason) = await assembly.finish(stoppingFor: .sizeLimit, requireComplete: true)
         XCTAssertEqual(reason, .sizeLimit)
+        // The picture keeps every view placed before the limit; the next part begins after them.
         let actual = try XCTUnwrap(result)
         XCTAssertEqual(actual.height, limit)
         XCTAssertTrue(pixels(actual) == pixels(crop(document, x: 0, y: 0, w: width, h: limit)))
+        let next = await assembly.takeContinuation()
+        XCTAssertNotNil(next)
+    }
+
+    func testBlankMarginsUnderAPlainLineAcrossTheTopArePage() throws {
+        // A browser's page area: a plain line along its top that never moves, and a page column with
+        // blank margins either side. The margins are page, never side bars to leave out.
+        let page = textPage(width: 400, height: 1_400)
+        func view(_ y: Int) -> CGImage {
+            let context = CGContext(data: nil, width: 700, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: colorSpace, bitmapInfo: bitmap.rawValue)!
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 700, height: 300))
+            context.draw(crop(page, x: 0, y: y, w: 400, h: 300), in: CGRect(x: 150, y: 0, width: 400, height: 300))
+            context.setFillColor(CGColor(red: 0.6, green: 0.6, blue: 0.6, alpha: 1))
+            context.fill(CGRect(x: 0, y: 299, width: 700, height: 1))
+            return context.makeImage()!
+        }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0)), .initial)
+        for y in stride(from: 80, through: 640, by: 80) { XCTAssertEqual(sut.append(view(y)), .moved(dx: 0, dy: 80)) }
+        XCTAssertFalse(sut.stillParts.contains("on the left"), "\(sut.stillParts)")
+        XCTAssertFalse(sut.stillParts.contains("on the right"), "\(sut.stillParts)")
+        XCTAssertEqual(try XCTUnwrap(sut.image(page: true)).width, 700)
+    }
+
+    func testAListWhoseRowsDifferOnlyInANumberIsStitchedAtTheStepAutoScrollSent() throws {
+        // The CEO's page of design rounds: rows of one height whose words are the same but for the
+        // round's number, scrolled by itself in steps a little shorter than a row.
+        let page = numberedRows(width: 600, rows: 40, pitch: 116)
+        let viewport = 500
+        func view(_ y: Int) -> CGImage { crop(page, x: 0, y: y, w: 600, h: viewport) }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0)), .initial)
+        var y = 0
+        while y + viewport < page.height {
+            let next = min(page.height - viewport, y + 110)
+            XCTAssertEqual(sut.append(view(next), resampling: true, expected: (dx: 0, dy: next - y)), .moved(dx: 0, dy: next - y),
+                           "step to y=\(next)")
+            y = next
+        }
+        try check(sut, against: page)
+        // By hand, with no step known, a close call between rows is never placed one row off.
+        var hand = ScrollStitcher()
+        XCTAssertEqual(hand.append(view(0)), .initial)
+        y = 0
+        for next in stride(from: 116, through: page.height - viewport, by: 116) {
+            let update = hand.append(view(next))
+            XCTAssertTrue(update == .moved(dx: 0, dy: next - y) || update == .unmatched, "step to y=\(next): \(update)")
+            if update != .unmatched { y = next }
+        }
+    }
+
+    func testTheRowLitUnderThePointerIsNeverInThePicture() throws {
+        // Scrolled by hand with the pointer resting on the list: the row under it lights up (a white
+        // ground and a gold outline) and a different row lights up in every view.
+        // The view is as tall as Safari's page area in the test VM.
+        let page = numberedRows(width: 600, rows: 40, pitch: 116)
+        let (viewport, pointer) = (855, 427)
+        func view(_ y: Int) -> CGImage {
+            let plain = crop(page, x: 0, y: y, w: 600, h: viewport)
+            let context = CGContext(data: nil, width: 600, height: viewport, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: colorSpace, bitmapInfo: bitmap.rawValue)!
+            context.draw(plain, in: CGRect(x: 0, y: 0, width: 600, height: viewport))
+            let top = (y + pointer) / 116 * 116 - y
+            let lit = CGRect(x: 12, y: CGFloat(viewport - top - 116), width: 576, height: 116)
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.6))
+            context.fill(lit)
+            context.setStrokeColor(CGColor(red: 0.42, green: 0.31, blue: 0.06, alpha: 1))
+            context.setLineWidth(2)
+            context.stroke(lit.insetBy(dx: 1, dy: 1))
+            return context.makeImage()!
+        }
+        let rows = (pointer - 130)..<(pointer + 130)
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0), pointer: rows), .initial)
+        var y = 0
+        for next in stride(from: 120, through: page.height - viewport, by: 120) {
+            let update = sut.append(view(next), pointer: rows)
+            XCTAssertTrue(update == .moved(dx: 0, dy: next - y) || update == .unmatched, "step to y=\(next): \(update)")
+            if update != .unmatched { y = next }
+        }
+        let actual = try XCTUnwrap(sut.image())
+        let expected = crop(page, x: 0, y: 0, w: 600, h: y + viewport)
+        XCTAssertEqual(actual.height, expected.height)
+        let bad = (0..<min(actual.height, expected.height)).filter { wrong(actual, expected, x: 0, y: $0, w: 600, h: 1) > 0 }
+        XCTAssertEqual(bad.count, 0, "rows with wrong pixels: \(bad.first ?? -1)…\(bad.last ?? -1), stitched to y=\(y), still \(sut.stillParts), first row \(bad.first.map { wrong(actual, expected, x: 0, y: $0, w: 600, h: 1) } ?? 0) px")
+    }
+
+    func testASheetThatFillsThePictureOnItsWayRightGoesOnSideways() {
+        // Down and Right ends there rather than offer a part 2: no later picture could hold the rows below
+        // beside the columns before (ScrollingCapture's .wide ending).
+        let document = fixture(width: 400, height: 100)
+        var sut = ScrollStitcher(dimensionLimit: 250)
+        XCTAssertEqual(sut.append(crop(document, x: 0, y: 0, w: 120, h: 100)), .initial)
+        var reached = false
+        for x in stride(from: 40, through: 280, by: 40) where !reached {
+            reached = sut.append(crop(document, x: x, y: 0, w: 120, h: 100)) == .limit
+        }
+        XCTAssertTrue(reached)
+        XCTAssertEqual(sut.continuation?.sideways, true)
+    }
+
+    func testTheLimitIsTheMeasuredCeiling() {
+        // glance-image-limits.swift in the test VM: 2880 × 160,000 px saved, copied and drew; 240,000 px
+        // failed to copy.
+        XCTAssertEqual(ScrollStitcher.measuredDimensionLimit, 160_000)
+        XCTAssertEqual(ScrollStitcher.pixelLimit, 2_880 * 160_000)
     }
 
     @MainActor
-    func testInterruptedCaptureOffersOnlyVerifiedPixels() async throws {
+    func testAPageLongerThanThePictureContinuesAsPartTwoWithNothingTwiceAndNothingMissing() async throws {
+        // A sticky header over a page longer than the limit, scrolled down by itself as the capture does:
+        // part 1 ends at the limit, part 2 continues from the view left on screen.
+        let page = textPage(width: 400, height: 3_000)
+        let (viewport, header, limit) = (500, 48, 1_800)
+        func view(_ y: Int) -> CGImage { withHeader(crop(page, x: 0, y: y, w: 400, h: viewport), rows: header) }
+        let first = ScrollAssembly(dimensionLimit: limit)
+        var y = 0
+        _ = await first.append(view(0))
+        var stopped = false
+        while y + viewport < page.height {
+            let next = min(page.height - viewport, y + 140)
+            let update = await first.append(view(next)).update
+            y = next
+            if update == .limit { stopped = true; break }
+            XCTAssertNotEqual(update, .unmatched)
+        }
+        XCTAssertTrue(stopped, "the page reached the limit")
+        let (one, _) = await first.finish(stoppingFor: .sizeLimit, requireComplete: true)
+        let (pageOne, stillOne) = await first.takePage()
+        let taken = await first.takeContinuation()
+        let continuation = try XCTUnwrap(taken)
+        XCTAssertEqual(stillOne, ["at the top"])
+        let partOne = try XCTUnwrap(pageOne)
+        let wholeOne = try XCTUnwrap(one)
+        XCTAssertLessThanOrEqual(wholeOne.height, limit)
+
+        // Part 2 starts on the view left on screen when part 1 stopped, then runs to the end.
+        let second = ScrollAssembly(continuing: continuation, dimensionLimit: limit)
+        let resumed = await second.append(view(y)).update
+        XCTAssertNotEqual(resumed, .unmatched)
+        while y + viewport < page.height {
+            let next = min(page.height - viewport, y + 140)
+            let update = await second.append(view(next)).update
+            XCTAssertEqual(update, .moved(dx: 0, dy: next - y))
+            y = next
+        }
+        let (two, _) = await second.finish(stoppingFor: nil, requireComplete: true)
+        let (pageTwo, _) = await second.takePage()
+        let partTwo = try XCTUnwrap(pageTwo)
+        let wholeTwo = try XCTUnwrap(two)
+        // The page only: part 1 then part 2 is the page below the header, every row once.
+        XCTAssertEqual(partOne.height + partTwo.height, page.height - header)
+        XCTAssertTrue(pixels(partOne) == pixels(crop(page, x: 0, y: header, w: 400, h: partOne.height)))
+        XCTAssertTrue(pixels(partTwo) == pixels(crop(page, x: 0, y: header + partOne.height, w: 400, h: partTwo.height)))
+        // Everything selected: each part has the header once, at its top.
+        XCTAssertEqual(wholeTwo.height, partTwo.height + header)
+        XCTAssertTrue(pixels(crop(wholeTwo, x: 0, y: 0, w: 400, h: header))
+                      == pixels(crop(view(0), x: 0, y: 0, w: 400, h: header)))
+        XCTAssertTrue(pixels(crop(wholeTwo, x: 0, y: header, w: 400, h: partTwo.height)) == pixels(partTwo))
+    }
+
+    func testScrollingUpByHandUntilThePictureFillsGoesOnUpwardAsPartTwo() throws {
+        // Started low on a long page and scrolled up by hand (review rv-20261130T210730Z-8db51aa5-8c0f
+        // #2): part 2 holds what is above part 1, nothing twice and nothing missing.
+        let page = fixture(width: 200, height: 960)
+        func view(_ y: Int) -> CGImage { crop(page, x: 0, y: y, w: 200, h: 240) }
+        var first = ScrollStitcher(dimensionLimit: 420)
+        XCTAssertEqual(first.append(view(480)), .initial)
+        for y in [420, 360, 300] { XCTAssertEqual(first.append(view(y)), .moved(dx: 0, dy: -60)) }
+        XCTAssertEqual(first.append(view(240)), .limit)
+        let partOne = try XCTUnwrap(first.image(page: true) ?? first.image())
+        XCTAssertEqual(partOne.height, 420)
+        XCTAssertTrue(pixels(partOne) == pixels(crop(page, x: 0, y: 300, w: 200, h: 420)))
+        let next = try XCTUnwrap(first.continuation)
+        XCTAssertTrue(next.backward)
+        XCTAssertFalse(next.sideways)
+        XCTAssertNil(first.nextRows(96, page: true), "the rows that come next are above the part, not under it")
+
+        var second = ScrollStitcher(continuing: next, dimensionLimit: 420)
+        XCTAssertEqual(second.append(view(300)), .unchanged)
+        XCTAssertTrue(second.addsNothing, "nothing above part 1 yet")
+        // Back down into part 1, then up past its top: part 1's rows are in part 2 never.
+        XCTAssertEqual(second.append(view(360)), .moved(dx: 0, dy: 60))
+        XCTAssertTrue(second.addsNothing)
+        XCTAssertEqual(second.append(view(300)), .moved(dx: 0, dy: -60))
+        for y in [240, 180, 120, 60, 0] { XCTAssertEqual(second.append(view(y)), .moved(dx: 0, dy: -60)) }
+        XCTAssertFalse(second.addsNothing)
+        let partTwo = try XCTUnwrap(second.image())
+        XCTAssertEqual(partTwo.height, 300)
+        XCTAssertEqual(Int(second.size.height), 300)
+        XCTAssertTrue(pixels(partTwo) == pixels(crop(page, x: 0, y: 0, w: 200, h: 300)))
+    }
+
+    func testScrollingUpUnderAHeaderGoesOnUpwardWithTheHeaderOnceInEachPart() throws {
+        let page = textPage(width: 400, height: 2_400)
+        let (viewport, header) = (500, 48)
+        func view(_ y: Int) -> CGImage { withHeader(crop(page, x: 0, y: y, w: 400, h: viewport), rows: header) }
+        var first = ScrollStitcher(dimensionLimit: 1_200)
+        var y = 1_900
+        XCTAssertEqual(first.append(view(y)), .initial)
+        var update = ScrollStitcher.Update.initial
+        while y > 0, update != .limit {
+            y -= 140
+            update = first.append(view(y))
+            XCTAssertTrue(update == .limit || update == .moved(dx: 0, dy: -140), "\(update) at \(y)")
+        }
+        XCTAssertEqual(update, .limit)
+        let pageOne = try XCTUnwrap(first.image(page: true))
+        var second = ScrollStitcher(continuing: try XCTUnwrap(first.continuation), dimensionLimit: 2_000)
+        // The view left on screen when part 1 stopped (the one that did not fit), then up to the top.
+        XCTAssertNotEqual(second.append(view(y)), .unmatched)
+        while y > 0 {
+            let next = max(0, y - 140)
+            XCTAssertEqual(second.append(view(next)), .moved(dx: 0, dy: next - y))
+            y = next
+        }
+        let pageTwo = try XCTUnwrap(second.image(page: true))
+        let wholeTwo = try XCTUnwrap(second.image())
+        // The page only: part 2 then part 1 is the page from below the header at its top to where the
+        // capture began, every row once.
+        XCTAssertEqual(pageOne.height + pageTwo.height, 1_900 + viewport - header)
+        XCTAssertTrue(pixels(pageTwo) == pixels(crop(page, x: 0, y: header, w: 400, h: pageTwo.height)))
+        XCTAssertTrue(pixels(pageOne) == pixels(crop(page, x: 0, y: header + pageTwo.height, w: 400, h: pageOne.height)))
+        // Everything selected: the header once, at the top.
+        XCTAssertEqual(wholeTwo.height, pageTwo.height + header)
+        XCTAssertTrue(pixels(crop(wholeTwo, x: 0, y: header, w: 400, h: pageTwo.height)) == pixels(pageTwo))
+    }
+
+    func testPageBesideAnOverlayScrollBarThumbIsThePageAsCaptured() throws {
+        // An overlay thumb a little inside the right edge, with page on both sides of it (review
+        // rv-20261130T174227Z-948176a6-be93 #2): the columns beside the thumb, mostly plain with a mark
+        // now and then, are the page, never the first view's last row continued down the picture.
+        let (width, height, viewport) = (300, 720, 240)
+        var body = pixels(fixture(width: width, height: height))
+        for y in 0..<height {
+            for x in 294..<300 where y % 11 != 0 { body[y * width + x] = 0xfffa_fafa }
+        }
+        var sut = ScrollStitcher()
+        for y in stride(from: 0, through: 480, by: 48) {
+            var frame = Array(body[(y * width)..<((y + viewport) * width)])
+            if y != 0 {
+                for row in (y / 6)..<(y / 6 + 35) {
+                    for x in 288..<294 { frame[row * width + x] = 0xff77_7777 }
+                }
+            }
+            XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: frame)), y == 0 ? .initial : .moved(dx: 0, dy: 48))
+        }
+        _ = sut.append(image(width: width, height: viewport, pixels: Array(body[(480 * width)...])), final: true)
+        let actual = pixels(try XCTUnwrap(sut.image()))
+        var wrong = 0
+        for row in viewport..<height {
+            for x in 294..<300 where actual[row * width + x] != body[row * width + x] { wrong += 1 }
+        }
+        XCTAssertEqual(wrong, 0, "page beside the thumb")
+    }
+
+    func testPageBesideAnOverlayThumbOnAPlainGroundStaysInThePageOnly() throws {
+        // Review rv-20261130T222435Z-258ba650-fa78 #4: the thumb floats over the page's plain ground a
+        // little inside the edge, and rules of the page run under it to the edge. Nothing is cut off the
+        // page only, nothing is said to be left out, and no piece of the thumb is in the picture.
+        let (width, height, viewport) = (300, 720, 240)
+        var body = pixels(fixture(width: width, height: height))
+        for y in 0..<height {
+            for x in 280..<300 where y % 11 != 0 { body[y * width + x] = 0xfffa_fafa }
+        }
+        var sut = ScrollStitcher()
+        for y in stride(from: 0, through: 480, by: 48) {
+            var frame = Array(body[(y * width)..<((y + viewport) * width)])
+            if y != 0 {
+                for row in (y / 6)..<(y / 6 + 35) {
+                    for x in 288..<294 { frame[row * width + x] = 0xff77_7777 }
+                }
+            }
+            XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: frame)), y == 0 ? .initial : .moved(dx: 0, dy: 48))
+        }
+        let pageOnly = try XCTUnwrap(sut.image(page: true))
+        XCTAssertEqual(pageOnly.width, width)
+        XCTAssertEqual(sut.stillParts, [])
+        let only = pixels(pageOnly)
+        var wrong = 0
+        for row in 0..<height {
+            for x in 294..<300 where only[row * width + x] != body[row * width + x] { wrong += 1 }
+        }
+        XCTAssertEqual(wrong, 0, "page beside the thumb, in the page only")
+        XCTAssertFalse(only.contains(0xff77_7777), "a piece of the thumb in the page only")
+    }
+
+    func testAPictureThatFinishesLoadingAheadOfThePointerWhileThePageStandsStillIsInThePicture() throws {
+        // Scrolled by hand with the pointer on the page (review rv-20261130T222435Z-258ba650-fa78 #3): a
+        // block below the pointer changes while the page stands still, and the capture ends there.
+        let (width, height, viewport) = (300, 1_600, 800)
+        let page = pixels(fixture(width: width, height: height))
+        let pointer = 300..<420
+        var sut = ScrollStitcher()
+        for y in stride(from: 0, through: 400, by: 80) {
+            let frame = Array(page[(y * width)..<((y + viewport) * width)])
+            XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: frame), pointer: pointer),
+                           y == 0 ? .initial : .moved(dx: 0, dy: 80))
+        }
+        var loaded = Array(page[(400 * width)..<((400 + viewport) * width)])
+        for row in 600..<700 {
+            for x in 40..<260 { loaded[row * width + x] = 0xff20_60a0 }
+        }
+        XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: loaded), pointer: pointer), .unchanged)
+        XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: loaded), final: true, pointer: pointer), .unchanged)
+        let actual = pixels(try XCTUnwrap(sut.image()))
+        let shown = pixels(image(width: width, height: viewport, pixels: loaded))
+        var stale = 0
+        for row in 600..<700 {
+            for x in 40..<260 where actual[(400 + row) * width + x] != shown[row * width + x] { stale += 1 }
+        }
+        XCTAssertEqual(stale, 0, "pixels of the block as it was before it changed")
+    }
+
+    func testARowLeftLitAfterThePageTookItPastThePointerIsNotInThePicture() throws {
+        // Chrome leaves a row lit until the pointer moves: scrolled by hand, the lit row is one the page
+        // has already taken past the pointer, outside the rows around it. Every row of the picture comes
+        // from a view in which it had not reached the pointer yet.
+        let (width, height, viewport, step) = (300, 2_400, 800, 80)
+        let page = pixels(fixture(width: width, height: height))
+        let pointer = 400..<520
+        var sut = ScrollStitcher()
+        for y in stride(from: 0, through: height - viewport, by: step) {
+            var frame = Array(page[(y * width)..<((y + viewport) * width)])
+            for row in 200..<300 {
+                for x in 20..<280 { frame[row * width + x] = 0xffff_ffff }
+            }
+            XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: frame), pointer: pointer),
+                           y == 0 ? .initial : .moved(dx: 0, dy: step))
+        }
+        let actual = pixels(try XCTUnwrap(sut.image()))
+        XCTAssertEqual(actual.count, page.count)
+        var wrong = 0
+        for index in (300 * width)..<page.count where actual[index] != page[index] { wrong += 1 }
+        XCTAssertEqual(wrong, 0, "pixels of the lit row in the picture below the lit row of the first view")
+    }
+
+    func testALastStepTheBrowserCutShortIsPlacedWhereThePageReallyWent() throws {
+        // Review rv-20261130T232529Z-7e4eaf21-d4ef #1: a selection a few rows tall over rows that repeat,
+        // 45 px sent and 10 px moved (the end of the page). One thing in the overlap tells the two apart.
+        let (width, height, actual, sent) = (170, 130, 10, 45)
+        let tile = pixels(fixture(width: width, height: sent - actual))
+        var page = (0..<((height + actual) * width)).map { tile[$0 % tile.count] }
+        for y in 80..<84 {
+            for x in 20..<32 { page[y * width + x] = 0xffe3_921b }
+        }
+        func view(_ y: Int) -> CGImage { image(width: width, height: height, pixels: Array(page[(y * width)..<((y + height) * width)])) }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0), pointer: -65..<195, placing: false), .initial)
+        XCTAssertEqual(sut.append(view(actual), expected: (dx: 0, dy: sent), pointer: -65..<195, placing: false), .moved(dx: 0, dy: actual))
+        XCTAssertEqual(try XCTUnwrap(sut.image()).height, height + actual)
+    }
+
+    func testSomethingRepaintingAtTheEndOfThePageIsNotCountedAsSteps() throws {
+        // Review rv-20261130T232529Z-7e4eaf21-d4ef #2: the page is at its end and a video in it goes on
+        // playing; the sent steps did not happen and the picture stays as tall as the view.
+        let (width, height) = (170, 130)
+        let base = pixels(fixture(width: width, height: height))
+        func frame(_ n: Int) -> CGImage {
+            let values = base.enumerated().map { index, value -> UInt32 in
+                let (x, y) = (index % width, index / width)
+                return x < 12 || x >= 158 || y < 8 || y >= 122
+                    ? 0xfff0_f0f0 : 0xff00_0000 | ((value &* UInt32(n * 2 + 1) &+ UInt32(n * 0x81e35)) & 0x00ff_ffff)
+            }
+            return image(width: width, height: height, pixels: values)
+        }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(frame(0), pointer: -65..<195, placing: false), .initial)
+        for n in 1...5 {
+            XCTAssertFalse(sut.append(frame(n), expected: (dx: 0, dy: 13), pointer: -65..<195, placing: false).isMove, "repaint \(n)")
+        }
+        XCTAssertEqual(try XCTUnwrap(sut.image()).height, height)
+    }
+
+    func testARowLitAtTheEdgeOfAShortSelectionLeavesNoHolesInThePicture() throws {
+        // A row lit under the pointer near the top of a short selection, then near its bottom (review
+        // rv-20261130T174227Z-948176a6-be93 #1): it stays put for a few views and looks like a bar, but
+        // once the pointer has moved on those rows move with the page, and are page again.
+        let (width, height, viewport) = (300, 720, 240)
+        let body = pixels(fixture(width: width, height: height))
+        var sut = ScrollStitcher()
+        var moves = 0
+        for y in stride(from: 0, through: 480, by: 48) {
+            var frame = Array(body[(y * width)..<((y + viewport) * width)])
+            let atTop = y < 140
+            let band = atTop ? 0..<107 : 133..<240
+            for row in band {
+                let tint: UInt32 = row == band.lowerBound || row == band.upperBound - 1 ? 0xffd9_8e00 : 0xffa2_7935
+                for x in 0..<width { frame[row * width + x] = tint }
+            }
+            if sut.append(image(width: width, height: viewport, pixels: frame), pointer: atTop ? -105..<155 : 85..<345).isMove { moves += 1 }
+        }
+        XCTAssertEqual(moves, 10)
+        let picture = try XCTUnwrap(sut.image())
+        XCTAssertEqual(picture.height, height)
+        XCTAssertEqual(pixels(picture).filter { $0 == 0 }.count, 0, "places no view gave the picture")
+        // The page between the two lit rows is the page.
+        let actual = pixels(picture)
+        var wrong = 0
+        for row in 107..<613 {
+            for x in 0..<width where actual[row * width + x] != body[row * width + x] { wrong += 1 }
+        }
+        XCTAssertEqual(wrong, 0)
+    }
+
+    @MainActor
+    func testAPartTwoThatFindsNothingBelowSaysThePageEndedThere() async throws {
+        let page = fixture(width: 120, height: 900)
+        func view(_ y: Int) -> CGImage { crop(page, x: 0, y: y, w: 120, h: 300) }
+        let first = ScrollAssembly(dimensionLimit: 1_000)
+        _ = await first.append(view(0))
+        _ = await first.append(view(200))
+        _ = await first.append(view(400))
+        _ = await first.append(view(600))
+        let again = await first.append(view(600)).update
+        XCTAssertEqual(again, .unchanged)
+        _ = await first.finish(stoppingFor: .sizeLimit, requireComplete: true)
+        let taken = await first.takeContinuation()
+        let continuation = try XCTUnwrap(taken)
+        let second = ScrollAssembly(continuing: continuation, dimensionLimit: 1_000)
+        let same = await second.append(view(600)).update
+        XCTAssertEqual(same, .unchanged)
+        let (image, _) = await second.finish(stoppingFor: nil, requireComplete: true)
+        XCTAssertNil(image)
+        let nothing = await second.endedWithNothingBelow
+        XCTAssertTrue(nothing)
+    }
+
+    @MainActor
+    func testInterruptedCaptureOffersWhatWasStitched() async throws {
         let document = fixture(width: 100, height: 250)
         let first = crop(document, x: 0, y: 0, w: 100, h: 120)
         let next = crop(document, x: 0, y: 60, w: 100, h: 120)
@@ -151,10 +592,17 @@ final class ScrollStitcherTests: XCTestCase {
         }
         _ = await assembly.append(first)
         _ = await assembly.append(next)
-        _ = await assembly.append(withBox(next, x: 28, y: 71, w: 3, h: 7))
+        // A highlight that appears in place is shown as the last view had it.
+        let highlighted = withBox(next, x: 28, y: 71, w: 3, h: 7)
+        _ = await assembly.append(highlighted)
         let (result, reason) = await assembly.finish(stoppingFor: .sourceChanged, requireComplete: true)
-        XCTAssertNil(result)
-        XCTAssertEqual(reason, .conflictingPixels)
+        XCTAssertEqual(reason, .sourceChanged)
+        XCTAssertTrue(pixels(try XCTUnwrap(result)) == pixels(withBox(expected, x: 28, y: 131, w: 3, h: 7)))
+        // Nothing scrolled: the visible area is offered.
+        _ = await assembly.append(first)
+        let (still, why) = await assembly.finish(stoppingFor: nil, requireComplete: true)
+        XCTAssertEqual(why, .noMotion)
+        XCTAssertTrue(pixels(try XCTUnwrap(still)) == pixels(first))
     }
 
     func testAutomaticStepCanResampleBeforeRejectingUnplacedFrame() throws {
@@ -169,7 +617,8 @@ final class ScrollStitcherTests: XCTestCase {
         try check(sut, against: crop(document, x: 0, y: 0, w: 156, h: 181))
         XCTAssertEqual(sut.append(unrelated, resampling: true), .unmatched)
         XCTAssertEqual(sut.append(unrelated), .unmatched)
-        XCTAssertNil(sut.image())
+        XCTAssertEqual(sut.issue, .unmatched)
+        try check(sut, against: crop(document, x: 0, y: 0, w: 156, h: 181))
     }
 
     func testFixedHeaderDoesNotStopAutomaticScrollAndAppearsOnce() throws {
@@ -195,25 +644,6 @@ final class ScrollStitcherTests: XCTestCase {
                       == pixels(withHeader(crop(page, x: 0, y: 0, w: 800, h: viewport), rows: 64)))
         XCTAssertTrue(pixels(crop(actual, x: 0, y: viewport, w: 800, h: page.height - viewport))
                       == pixels(crop(page, x: 0, y: viewport, w: 800, h: page.height - viewport)))
-    }
-
-    func testTranslucentHeaderBesideAMovingScrollBarCannotExport() throws {
-        let page = textPage(width: 800, height: 2000)
-        let viewport = 500
-        func view(_ y: Int) -> CGImage {
-            withScrollBar(withHeader(crop(page, x: 0, y: y, w: 800, h: viewport), rows: 64, opacity: 0.9),
-                          at: y, of: page.height)
-        }
-        assertRefused([view(0), view(140), view(280), view(280)])
-    }
-
-    func testEightyPercentOpaqueHeaderCannotExport() throws {
-        let page = textPage(width: 800, height: 2000)
-        func view(_ y: Int) -> CGImage {
-            withScrollBar(withHeader(crop(page, x: 0, y: y, w: 800, h: 500), rows: 64, opacity: 0.8),
-                          at: y, of: page.height)
-        }
-        assertRefused([view(0), view(140), view(280), view(280)])
     }
 
     func testHeaderFillingMostOfTheTopHalfDoesNotStopAutomaticScroll() throws {
@@ -366,29 +796,6 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(wrong(actual, page, x: 0, y: 64, w: 768, h: 660), 0, "wrong pixels between the header and the bar")
     }
 
-    func testSweepsWithTranslucentHeaderAndRightToolbarCannotExport() throws {
-        let page = textPage(width: 1000, height: 1000)
-        func view(_ at: (x: Int, y: Int)) -> CGImage {
-            withRightBar(withWhiteBar(withHeader(crop(page, x: at.x, y: at.y, w: 600, h: 500), rows: 64, opacity: 0.8),
-                                      rows: 56, divider: false), columns: 72)
-        }
-        let path = [(0, 0), (168, 0), (336, 0), (400, 0), (400, 140), (232, 140), (64, 140), (0, 140), (0, 280), (168, 280),
-                    (336, 280), (400, 280), (400, 420), (232, 420), (64, 420), (0, 420), (0, 500), (168, 500), (336, 500),
-                    (400, 500)].map { (x: $0.0, y: $0.1) }
-        assertRefused(path.map(view))
-    }
-
-    func testReverseSweepsUnderTranslucentHeaderCannotExport() throws {
-        let page = textPage(width: 1000, height: 1000)
-        func view(_ at: (x: Int, y: Int)) -> CGImage {
-            withWhiteBar(withHeader(crop(page, x: at.x, y: at.y, w: 600, h: 500), rows: 64, opacity: 0.8), rows: 56, divider: false)
-        }
-        let path = [(400, 500), (336, 500), (168, 500), (0, 500), (0, 420), (64, 420), (232, 420), (400, 420), (400, 280),
-                    (336, 280), (168, 280), (0, 280), (0, 140), (64, 140), (232, 140), (400, 140), (400, 0), (336, 0), (168, 0),
-                    (0, 0)].map { (x: $0.0, y: $0.1) }
-        assertRefused(path.map(view))
-    }
-
     func testFixedHeaderOverAListOfShortNamesDoesNotStopAutomaticScroll() throws {
         // Short file names on a white page change only a few pixels in each row, yet they scroll.
         let width = 800
@@ -429,106 +836,125 @@ final class ScrollStitcherTests: XCTestCase {
         }
     }
 
-    // MARK: - The image agrees with every frame it is made from, or the frame is not stitched
+    // MARK: - Pixels that do not follow the page never refuse a capture
 
-    func testInsetCookieBarCannotEraseVisiblePagePixels() {
+    func testScrollBarBesideTranslucentHeaderIsLeftOutOfTheWholePage() throws {
+        // A see-through sticky header and a scroll bar whose thumb moves less than the page, as in a
+        // browser with scroll bars always shown. The capture runs to the end; the scroll bar is not in it.
         let page = textPage(width: 800, height: 2000)
-        for header in [64, 0] {
+        for opacity in [0.9, 0.8] as [CGFloat] {
             func view(_ y: Int) -> CGImage {
-                let frame = crop(page, x: 0, y: y, w: 800, h: 500)
-                return withCookieBar(header > 0 ? withHeader(frame, rows: header) : frame, rows: 56, inset: 50)
+                withScrollBar(withHeader(crop(page, x: 0, y: y, w: 800, h: 500), rows: 64, opacity: opacity),
+                              at: y, of: page.height)
             }
-            assertRefused([view(0), view(50), view(190), view(330), view(330)])
+            let (sut, reached) = automaticDown(to: 1500, viewport: 500, view: view)
+            XCTAssertEqual(reached, 1500, "captured to the end, header \(opacity)")
+            XCTAssertEqual(sut.stillParts, ["at the top", "on the right"])
+            // The page only: no header, no scroll bar.
+            let actual = try XCTUnwrap(sut.image(page: true))
+            XCTAssertEqual(actual.height, 1936)
+            XCTAssertTrue((752...788).contains(actual.width), "the scroll bar left out: width \(actual.width)")
+            guard actual.height == 1936, actual.width >= 752 else { continue }
+            XCTAssertEqual(wrong(actual, crop(page, x: 0, y: 64, w: 800, h: 1936), x: 0, y: 0, w: 752, h: 1936), 0,
+                           "wrong pixels in the page, header \(opacity)")
+            // Everything selected: the header once at the top, the scroll bar of the first view continued.
+            let everything = try XCTUnwrap(sut.image())
+            XCTAssertEqual(everything.width, 800)
+            XCTAssertEqual(everything.height, 2000)
+            XCTAssertTrue(pixels(crop(everything, x: 0, y: 0, w: 752, h: 64)) == pixels(crop(view(0), x: 0, y: 0, w: 752, h: 64)),
+                          "the header once, at the top")
+            XCTAssertEqual(wrong(everything, page, x: 0, y: 64, w: 752, h: 1936), 0)
         }
     }
 
-    func testTranslucentBottomBarCannotEraseVisiblePagePixels() {
-        let page = textPage(width: 800, height: 2000)
-        for opacity in [0.8, 0.6] {
+    func testOverlayScrollBarShownWhileScrollingIsLeftOut() throws {
+        // A trackpad's overlay thumb: absent before scrolling, drawn over the page's right edge while it
+        // scrolls. No piece of it stays in the image.
+        let page = fixture(width: 600, height: 1600)
+        func view(_ y: Int) -> CGImage {
+            let frame = crop(page, x: 0, y: y, w: 600, h: 400)
+            return y == 0 ? frame : withBox(frame, x: 589, y: y * 400 / 1600, w: 7, h: 100, gray: 0.45)
+        }
+        let sut = scrollDown(1600, viewport: 400, step: 112, view: view)
+        let actual = try XCTUnwrap(sut.image(page: true))
+        XCTAssertEqual(actual.height, 1600)
+        XCTAssertTrue((552...589).contains(actual.width), "the thumb's strip left out: width \(actual.width)")
+        guard actual.height == 1600, actual.width <= 589 else { return }
+        XCTAssertEqual(wrong(actual, page, x: 0, y: 0, w: actual.width, h: 1600), 0, "wrong pixels in the page")
+    }
+
+    func testHighlightUnderTheRestingPointerDoesNotStopTheCapture() throws {
+        // The pointer rests over the page while it scrolls: whatever passes under it is highlighted,
+        // a box that stays put. Every step is stitched, and the box is nowhere in the picture. The view
+        // is as tall as Safari's page area in the test VM.
+        let page = textPage(width: 800, height: 3000)
+        let viewport = 855
+        for (top, height) in [(380, 100), (320, 220), (700, 56)] {
             func view(_ y: Int) -> CGImage {
-                withCookieBar(crop(page, x: 0, y: y, w: 800, h: 500), rows: 56, inset: 0, opacity: opacity)
+                withBox(crop(page, x: 0, y: y, w: 800, h: viewport), x: 300, y: top, w: 200, h: height, gray: 0.9)
             }
-            assertRefused([view(0), view(50), view(190), view(330), view(330)])
+            // The capture knows where its pointer rests: the rows within 130 of it.
+            let middle = top + height / 2
+            let end = page.height - viewport
+            let (sut, reached) = automaticDown(to: end, viewport: viewport, view: view, pointer: (middle - 130)..<(middle + 130))
+            XCTAssertEqual(reached, end, "captured to the end, box at \(top)")
+            let actual = try XCTUnwrap(sut.image())
+            XCTAssertEqual(actual.height, page.height)
+            guard actual.height == page.height else { continue }
+            XCTAssertEqual(wrong(actual, page, x: 0, y: 0, w: 800, h: end + top), 0, "wrong pixels, box at \(top)")
         }
     }
 
-    func testHeaderExpandingOnReversalCannotHideAConflict() {
-        let page = textPage(width: 800, height: 2000)
-        func view(_ y: Int, header: Int) -> CGImage {
-            withHeader(crop(page, x: 0, y: y, w: 800, h: 500), rows: header)
-        }
-        var sut = ScrollStitcher()
-        XCTAssertEqual(sut.append(view(500, header: 32)), .initial)
-        XCTAssertEqual(sut.append(view(550, header: 32)), .moved(dx: 0, dy: 50))
-        XCTAssertNil(sut.issue)
-        XCTAssertEqual(sut.append(view(500, header: 64)), .conflict)
-        XCTAssertEqual(sut.append(view(360, header: 64)), .conflict)
-        XCTAssertNil(sut.image())
-    }
-
-    func testFloatingButtonCannotTurnThePageMarginIntoASidebar() {
-        let page = textPage(width: 800, height: 2000)
-        func view(_ y: Int) -> CGImage {
-            withBox(crop(page, x: 0, y: y, w: 800, h: 500), x: 724, y: 424, w: 56, h: 56)
-        }
-        let (sut, _) = automaticDown(to: 1500, viewport: 500, view: view)
-        XCTAssertNotNil(sut.issue)
-        XCTAssertNil(sut.image())
-    }
-
-    func testFixedPanelInTheMiddleCannotExport() throws {
-        let page = textPage(width: 800, height: 2000)
-        func view(_ y: Int) -> CGImage {
-            withBox(crop(page, x: 0, y: y, w: 800, h: 500), x: 300, y: 200, w: 200, h: 100)
-        }
-        assertRefused([view(0), view(50), view(160), view(270), view(270)])
-    }
-
-    func testTallFixedPanelCannotExport() throws {
-        let page = textPage(width: 800, height: 2000)
-        func view(_ y: Int) -> CGImage { withBox(crop(page, x: 0, y: y, w: 800, h: 500), x: 300, y: 140, w: 200, h: 220) }
-        assertRefused([view(0), view(50), view(160), view(270), view(270)])
-    }
-
-    func testShortPageWithFixedPanelCannotExportAfterStopping() {
+    func testShortPageWithAHighlightIsStitchedAfterStopping() throws {
         for scale in [1, 2] as [CGFloat] {
             let page = textPage(width: 800, height: 550, scale: scale)
             func view(_ y: Int) -> CGImage {
                 withBox(crop(page, x: 0, y: y, w: 800, h: 500), x: 300, y: 140, w: 200, h: 220)
             }
-            assertRefused([view(0), view(50), view(50), view(50)])
+            var sut = ScrollStitcher()
+            XCTAssertEqual(sut.append(view(0)), .initial)
+            XCTAssertEqual(sut.append(view(50)), .moved(dx: 0, dy: 50))
+            XCTAssertEqual(sut.append(view(50), final: true), .unchanged)
+            let actual = try XCTUnwrap(sut.image())
+            XCTAssertEqual(actual.height, 550)
+            guard actual.height == 550 else { continue }
+            XCTAssertEqual(wrong(actual, page, x: 0, y: 0, w: 800, h: 190), 0)
         }
     }
 
-    func testPictureThatLoadsAfterTheFirstViewIsNeverKeptAsItsPlaceholder() throws {
+    func testPageThatChangesWhileItScrollsKeepsItsNewestView() throws {
+        // A picture that loads, or a block that appears, after the first view: the image shows it as
+        // the last view of that place did.
+        let page = textPage(width: 800, height: 2000)
+        let loaded = withBox(page, x: 100, y: 220, w: 600, h: 120)
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(crop(page, x: 0, y: 0, w: 800, h: 500)), .initial)
+        XCTAssertEqual(sut.append(crop(loaded, x: 0, y: 50, w: 800, h: 500)), .moved(dx: 0, dy: 50))
+        XCTAssertEqual(sut.append(crop(loaded, x: 0, y: 150, w: 800, h: 500)), .moved(dx: 0, dy: 100))
+        try check(sut, against: crop(loaded, x: 0, y: 0, w: 800, h: 650))
+
         let text = textPage(width: 800, height: 562, scale: 1.5)
         let loading = withBox(text, x: 250, y: 68, w: 300, h: 38, gray: 0.88)
         for shade in [0.1, 0.82] {
-            let loaded = withBox(text, x: 250, y: 68, w: 300, h: 38, gray: shade)
+            let picture = withBox(text, x: 250, y: 68, w: 300, h: 38, gray: shade)
             func view(_ page: CGImage, _ y: Int) -> CGImage { crop(page, x: 0, y: y, w: 800, h: 500) }
-            assertRefused([view(loading, 0), view(loaded, 50), view(loaded, 62), view(loaded, 62)])
-            let steady = scrollDown(562, viewport: 500, step: 50) { view(loaded, $0) }
-            try check(steady, against: loaded)
+            var placeholder = ScrollStitcher()
+            for frame in [view(loading, 0), view(picture, 50), view(picture, 62), view(picture, 62)] { _ = placeholder.append(frame) }
+            try check(placeholder, against: picture)
         }
     }
 
-    func testChangedStationaryFrameCannotExportAStaleBadge() throws {
+    func testStillViewThatChangesInPlaceShowsTheChange() throws {
+        // A badge that updates while the view stands still, at the end of the page.
         let original = withBox(textPage(width: 800, height: 600), x: 250, y: 300, w: 84, h: 24, gray: 0.88)
         let updated = withBox(original, x: 250, y: 300, w: 84, h: 24, gray: 0.78)
-        func view(_ y: Int) -> CGImage { crop(original, x: 0, y: y, w: 800, h: 500) }
-        var sut = scrollDown(600, viewport: 500, step: 50, view: view)
+        var sut = scrollDown(600, viewport: 500, step: 50) { self.crop(original, x: 0, y: $0, w: 800, h: 500) }
         try check(sut, against: original)
-        let changed = crop(updated, x: 0, y: 100, w: 800, h: 500)
-        for _ in 0..<3 {
-            XCTAssertEqual(sut.append(changed, final: true), .conflict)
-            XCTAssertNil(sut.image())
-        }
-        // Returning to the exact last verified frame is a safe manual recovery.
-        XCTAssertEqual(sut.append(view(100)), .unchanged)
-        try check(sut, against: original)
+        XCTAssertEqual(sut.append(crop(updated, x: 0, y: 100, w: 800, h: 500), final: true), .unchanged)
+        try check(sut, against: updated)
     }
 
-    func testFinalRepaintOfVerifiedFooterUsesFreshEdgePixels() throws {
+    func testFinalRepaintOfFooterUsesFreshEdgePixels() throws {
         let page = fixture(width: 160, height: 240)
         func view(_ y: Int) -> CGImage {
             withBottomBar(crop(page, x: 0, y: y, w: 160, h: 140), rows: 28)
@@ -543,15 +969,68 @@ final class ScrollStitcherTests: XCTestCase {
                       pixels(crop(fresh, x: 0, y: 112, w: 160, h: 28)))
     }
 
-    func testFinalRepaintCannotDiscardAChangeInAnEdgeFromAnotherViewport() {
-        let page = fixture(width: 160, height: 240)
-        func view(_ y: Int) -> CGImage {
-            withHeader(crop(page, x: 0, y: y, w: 160, h: 140), rows: 28)
+    func testCookieBarsAreDrawnOnceAndThePageAboveThemIsWhole() throws {
+        // An inset bar beside which the page shows, and see-through bars over the page.
+        let page = textPage(width: 800, height: 2000)
+        let bars: [(name: String, view: (CGImage) -> CGImage, header: Int)] = [
+            ("inset bar under a header", { self.withCookieBar(self.withHeader($0, rows: 64), rows: 56, inset: 50) }, 64),
+            ("inset bar", { self.withCookieBar($0, rows: 56, inset: 50) }, 0),
+            ("80% bar", { self.withCookieBar($0, rows: 56, inset: 0, opacity: 0.8) }, 0),
+            ("60% bar", { self.withCookieBar($0, rows: 56, inset: 0, opacity: 0.6) }, 0)
+        ]
+        for bar in bars {
+            let (sut, reached) = automaticDown(to: 1500, viewport: 500) { bar.view(self.crop(page, x: 0, y: $0, w: 800, h: 500)) }
+            XCTAssertEqual(reached, 1500, "captured to the end: \(bar.name)")
+            let actual = try XCTUnwrap(sut.image())
+            XCTAssertEqual(actual.height, 2000, bar.name)
+            guard actual.height == 2000 else { continue }
+            XCTAssertEqual(wrong(actual, page, x: 0, y: bar.header, w: 800, h: 1944 - bar.header), 0, "wrong pixels: \(bar.name)")
         }
-        var sut = scrollDown(240, viewport: 140, step: 50, view: view)
-        let changed = withBox(view(100), x: 80, y: 10, w: 1, h: 1, gray: 0.7)
-        XCTAssertEqual(sut.append(changed, final: true), .conflict)
-        XCTAssertNil(sut.image())
+    }
+
+    func testHeaderThatAppearsLaterIsShownOnlyAtTheTop() throws {
+        // The page's own top, then a sticky header that appears once the page has scrolled.
+        let page = textPage(width: 800, height: 2000)
+        func view(_ y: Int) -> CGImage {
+            let view = crop(page, x: 0, y: y, w: 800, h: 500)
+            return y == 0 ? view : withHeader(view, rows: 64)
+        }
+        var sut = ScrollStitcher()
+        for (y, update) in [(0, ScrollStitcher.Update.initial), (50, .moved(dx: 0, dy: 50)), (150, .moved(dx: 0, dy: 100)),
+                            (290, .moved(dx: 0, dy: 140))] {
+            XCTAssertEqual(sut.append(view(y)), update, "step to \(y)")
+        }
+        try check(sut, against: crop(page, x: 0, y: 0, w: 800, h: 790))
+    }
+
+    func testBarsThatAppearLateAreDrawnOnceAtTheirEdge() throws {
+        let page = textPage(width: 800, height: 2000)
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(crop(page, x: 0, y: 0, w: 800, h: 500)), .initial)
+        for y in [240, 480, 720] {
+            XCTAssertEqual(sut.append(crop(page, x: 0, y: y, w: 800, h: 500)), .moved(dx: 0, dy: 240))
+        }
+        XCTAssertEqual(sut.append(withBottomBar(withHeader(crop(page, x: 0, y: 760, w: 800, h: 500), rows: 140), rows: 80)),
+                       .moved(dx: 0, dy: 40))
+        let actual = try XCTUnwrap(sut.image())
+        XCTAssertEqual(actual.height, 1260)
+        guard actual.height == 1260 else { return }
+        XCTAssertEqual(wrong(actual, page, x: 0, y: 0, w: 800, h: 1180), 0, "the page, with no header in it")
+    }
+
+    func testStepPastThePageBetweenTheBarsKeepsWhatWasStitched() throws {
+        // Under a 128-pixel header and over an 88-pixel bar, 84 rows of a 300-pixel view move. A step of
+        // 100 shares no page with the last view: it is not placed, and what came before is kept.
+        let page = textPage(width: 800, height: 2000)
+        func view(_ y: Int) -> CGImage {
+            withBottomBar(withHeader(crop(page, x: 0, y: y, w: 800, h: 300), rows: 128), rows: 88)
+        }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0)), .initial)
+        XCTAssertEqual(sut.append(view(30)), .moved(dx: 0, dy: 30))
+        XCTAssertEqual(sut.append(view(130)), .unmatched)
+        XCTAssertEqual(sut.issue, .unmatched)
+        XCTAssertEqual(try XCTUnwrap(sut.image()).height, 330)
     }
 
     func testSideBarBesideAPageThatScrollsDownAppearsOnce() throws {
@@ -574,52 +1053,14 @@ final class ScrollStitcherTests: XCTestCase {
                       "the bar, beside the first view")
         let button = pixels(crop(view(0), x: 740, y: 440, w: 1, h: 1))[0]
         XCTAssertEqual(pixels(crop(actual, x: 728, y: 0, w: 72, h: 2000)).filter { $0 == button }.count, 48 * 28, "the button once")
-        XCTAssertTrue(pixels(crop(actual, x: 740, y: 500, w: 60, h: 1500)).allSatisfy { $0 == 0 }, "nothing of the bar below the first view")
-    }
-
-    func testLaterOpaqueHeaderCannotRemovePreviouslyVerifiedPagePixels() throws {
-        let page = textPage(width: 800, height: 2000)
-        func view(_ y: Int) -> CGImage {
-            let view = crop(page, x: 0, y: y, w: 800, h: 500)
-            return y == 0 ? view : withHeader(view, rows: 64)
-        }
-        assertRefused([view(0), view(50), view(150), view(150)])
-    }
-
-    func testPageThatChangesWhileItScrollsIsNotStitched() {
-        let page = textPage(width: 800, height: 2000)
-        let loaded = withBox(page, x: 100, y: 220, w: 600, h: 120)
-        assertRefused([crop(page, x: 0, y: 0, w: 800, h: 500),
-                       crop(loaded, x: 0, y: 50, w: 800, h: 500),
-                       crop(loaded, x: 0, y: 150, w: 800, h: 500)])
-    }
-
-    func testStepPastThePageBetweenTheBarsIsNotStitched() throws {
-        // Under a 128-pixel header and over an 88-pixel bar, 84 rows of a 300-pixel view move. A step
-        // of 100 would leave 16 rows of the page that no view showed clear of a bar.
-        let page = textPage(width: 800, height: 2000)
-        func view(_ y: Int) -> CGImage {
-            withBottomBar(withHeader(crop(page, x: 0, y: y, w: 800, h: 300), rows: 128), rows: 88)
-        }
-        var sut = ScrollStitcher()
-        XCTAssertEqual(sut.append(view(0)), .initial)
-        XCTAssertEqual(sut.append(view(30)), .moved(dx: 0, dy: 30))
-        XCTAssertEqual(sut.append(view(130)), .unmatched)
-        XCTAssertNil(sut.image())
-    }
-
-    func testBarsThatAppearLateOverPlacesNoOtherViewShowedAreNotStitched() throws {
-        // Four views 240 pixels apart with nothing fixed in them, then a 240-pixel header and a bar
-        // appear. With bars that size, 40 rows between each pair of the earlier views were only ever
-        // seen where a bar now is, so no image of the page can include that view.
-        let page = textPage(width: 800, height: 2000)
-        var sut = ScrollStitcher()
-        XCTAssertEqual(sut.append(crop(page, x: 0, y: 0, w: 800, h: 500)), .initial)
-        for y in [240, 480, 720] {
-            XCTAssertEqual(sut.append(crop(page, x: 0, y: y, w: 800, h: 500)), .moved(dx: 0, dy: 240))
-        }
-        _ = sut.append(withBottomBar(withHeader(crop(page, x: 0, y: 760, w: 800, h: 500), rows: 240), rows: 100))
-        XCTAssertNil(sut.image())
+        // Below the first view the bar's last line continues down the picture.
+        let lastLine = pixels(crop(view(0), x: 728, y: 499, w: 72, h: 1))
+        XCTAssertTrue(pixels(crop(actual, x: 728, y: 500, w: 72, h: 1500)) == Array((0..<1500).map { _ in lastLine }.joined()),
+                      "the bar's last line continued below the first view")
+        XCTAssertEqual(sut.stillParts, ["on the right"])
+        let pageOnly = try XCTUnwrap(sut.image(page: true))
+        XCTAssertEqual(pageOnly.width, 728)
+        XCTAssertEqual(wrong(pageOnly, page, x: 0, y: 0, w: 728, h: 2000), 0, "the page only")
     }
 
     func testPlaceSeenOnlyUnderAHeaderStaysEmptyInsideThePage() throws {
@@ -651,24 +1092,18 @@ final class ScrollStitcherTests: XCTestCase {
 
     /// Automatic downward scrolling to `end`, with steps sized as the capture sizes them, stopping at
     /// the first step that is not stitched, as the capture does. Returns how far it got.
-    private func automaticDown(to end: Int, viewport: Int, view: (Int) -> CGImage) -> (ScrollStitcher, reached: Int) {
+    private func automaticDown(to end: Int, viewport: Int, view: (Int) -> CGImage,
+                               pointer: Range<Int>? = nil) -> (ScrollStitcher, reached: Int) {
         var sut = ScrollStitcher()
-        XCTAssertEqual(sut.append(view(0)), .initial)
+        XCTAssertEqual(sut.append(view(0), pointer: pointer, placing: false), .initial)
         var y = 0
         while y < end {
             let step = Int(ScrollStitcher.automaticStep(along: Double(viewport), moving: sut.movingShare.map { Double($0.height) }).rounded())
             let next = min(end, y + step)
-            guard sut.append(view(next)) == .moved(dx: 0, dy: next - y) else { break }
+            guard sut.append(view(next), expected: (dx: 0, dy: next - y), pointer: pointer, placing: false) == .moved(dx: 0, dy: next - y) else { break }
             y = next
         }
         return (sut, y)
-    }
-
-    private func assertRefused(_ frames: [CGImage], file: StaticString = #filePath, line: UInt = #line) {
-        var sut = ScrollStitcher()
-        for frame in frames { _ = sut.append(frame) }
-        XCTAssertNotNil(sut.issue, file: file, line: line)
-        XCTAssertNil(sut.image(), file: file, line: line)
     }
 
     /// Automatic downward scrolling: steps of `step` pixels to the end of a page `height` pixels tall,
@@ -741,6 +1176,33 @@ final class ScrollStitcherTests: XCTestCase {
         let path = CGPath(rect: CGRect(x: 20 * scale, y: 0, width: CGFloat(width) - 40 * scale, height: CGFloat(height)),
                           transform: nil)
         CTFrameDraw(CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), path, nil), context)
+        return context.makeImage()!
+    }
+
+    /// Rows of one height, each a bold name "round-N", the same sentence and a divider: a list whose
+    /// rows differ only in their number.
+    private func numberedRows(width: Int, rows: Int, pitch: Int) -> CGImage {
+        let height = rows * pitch
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: colorSpace, bitmapInfo: bitmap.rawValue)!
+        context.setFillColor(CGColor(red: 0.98, green: 0.97, blue: 0.94, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        func draw(_ words: String, at y: CGFloat, size: CGFloat, bold: Bool) {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: words, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName((bold ? "Helvetica-Bold" : "Helvetica") as CFString, size, nil),
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1)
+            ]))
+            context.textPosition = CGPoint(x: 24, y: y)
+            CTLineDraw(line, context)
+        }
+        for row in 0..<rows {
+            let top = CGFloat(height - row * pitch)
+            draw("round-6.\(row)", at: top - 30, size: 17, bold: true)
+            draw("Six versions each, loro in the brain's shape and size.", at: top - 58, size: 14, bold: false)
+            draw("opens round-6.\(row)/index.html", at: top - 86, size: 14, bold: false)
+            context.setFillColor(CGColor(red: 0.55, green: 0.52, blue: 0.47, alpha: 1))
+            context.fill(CGRect(x: 12, y: top - CGFloat(pitch), width: CGFloat(width - 24), height: 1))
+        }
         return context.makeImage()!
     }
 
@@ -877,24 +1339,5 @@ final class ScrollStitcherTests: XCTestCase {
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         }
         return bytes
-    }
-}
-
-final class ScrollAccessPromptTests: XCTestCase {
-    func testRequestAccessKeepsTheCaptureUntilAccessIsGranted() {
-        var prompt = ScrollAccessPrompt()
-        var trusted = false
-        XCTAssertEqual(prompt.allowTitle, "Request Access")
-        // macOS answers the request at once, before the user can turn access on.
-        XCTAssertEqual(prompt.next(after: .allow, mode: .down, isTrusted: { trusted }, request: { false }), .ask)
-        XCTAssertEqual(prompt.allowTitle, "Try Again")
-        XCTAssertTrue(prompt.message.contains("Try Again"))
-        XCTAssertEqual(prompt.next(after: .allow, mode: .down, isTrusted: { trusted },
-                                   request: { XCTFail("asked macOS twice"); return false }), .ask)
-        trusted = true
-        XCTAssertEqual(prompt.next(after: .allow, mode: .down, isTrusted: { trusted }, request: { false }), .scroll(.down))
-        XCTAssertEqual(prompt.next(after: .scrollManually, mode: .down, isTrusted: { false }, request: { false }),
-                       .scroll(.manual))
-        XCTAssertEqual(prompt.next(after: .cancel, mode: .down, isTrusted: { false }, request: { false }), .cancel)
     }
 }
