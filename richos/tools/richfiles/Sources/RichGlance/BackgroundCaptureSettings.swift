@@ -31,7 +31,8 @@ private struct BackgroundCaptureSettingsView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Toggle("Capture when RichOS is quit", isOn: Binding(get: { status?.background == true },
                     set: { value in update { try GlanceHelperControl.setBackground(value) } }))
-                Text("Start at login and capture from any app.")
+                    .disabled(status?.service == .approval)
+                Text(backgroundSummary)
                     .foregroundStyle(.secondary)
             }
             Toggle("Show RichGlance in the menu bar", isOn: Binding(get: { status?.background == true && status?.menuBar == true },
@@ -45,12 +46,8 @@ private struct BackgroundCaptureSettingsView: View {
             shortcutRow("Capture Region", action: .capture, shortcut: status?.shortcut)
             shortcutRow("Capture Again", action: .captureAgain, shortcut: status?.againShortcut)
             shortcutRow("Copy Text", action: .copyText, shortcut: status?.textShortcut)
-            if status?.service == "approval" || status?.service == "unavailable" {
-                Text("Allow RichGlance Capture in Login Items to use it when RichOS is quit.")
+            if status?.service == .approval {
                 Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
-            } else if status?.background == true && status?.running != true && feedback.isEmpty {
-                Text("RichGlance Capture is stopped. Turn it off and on again.")
-                    .foregroundStyle(.secondary)
             } else if status?.enabled == true && status?.registered != true && status?.background == true && feedback.isEmpty {
                 Text("Shortcut unavailable. Choose another combination.")
                     .foregroundStyle(.secondary)
@@ -67,8 +64,18 @@ private struct BackgroundCaptureSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in stopRecording() }
     }
 
+    private var backgroundSummary: String {
+        switch status?.service {
+        case .approval: return "Allow RichGlance Capture in Login Items to use it when RichOS is quit."
+        case .unavailable: return "RichGlance Capture could not be registered. Turn it on to try again."
+        case .stopped: return "RichGlance Capture could not start. Turn it on to try again."
+        case .on, .off: return "Start at login and capture from any app."
+        case nil: return feedback.isEmpty ? "Checking Login Items…" : "Could not check Login Items."
+        }
+    }
+
     private func refresh() {
-        if !busy { update { try GlanceHelperControl.status() } }
+        if !busy { update { try GlanceHelperControl.restore() } }
     }
 
     private func update(_ work: @escaping @Sendable () throws -> GlanceHelperControl.Status) {
@@ -77,7 +84,10 @@ private struct BackgroundCaptureSettingsView: View {
         feedback = ""
         Task { @MainActor in
             do { status = try await Task.detached(priority: .userInitiated, operation: work).value }
-            catch { feedback = error.localizedDescription }
+            catch {
+                feedback = error.localizedDescription
+                status = await Task.detached(priority: .userInitiated) { try? GlanceHelperControl.status() }.value
+            }
             busy = false
         }
     }

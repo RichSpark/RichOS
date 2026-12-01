@@ -13,6 +13,12 @@
   let workflowRead = 0;
   let shortcutRead = 0;
 
+  const backgroundMessages = {
+    approval: "Allow RichGlance Capture in Login Items to use it when RichOS is quit.",
+    unavailable: "RichGlance Capture could not be registered. Turn it on to try again.",
+    stopped: "RichGlance Capture could not start. Turn it on to try again.",
+  };
+
   function shortcutLabel(shortcut) {
     return (shortcut.control ? "⌃" : "") + (shortcut.option ? "⌥" : "") +
       (shortcut.shift ? "⇧" : "") + (shortcut.command ? "⌘" : "") +
@@ -79,6 +85,7 @@
     const confirmation = el("confirmation"), cancel = el("cancel"), remove = el("remove");
     const message = el("message"), shortcut = el("shortcut");
     const background = el("background"), menuBar = el("menuBar"), backgroundSummary = el("backgroundSummary");
+    const loginItems = el("loginItems");
     let listening = false;
 
     function paintSurface() {
@@ -99,13 +106,13 @@
       toggle.disabled = record.disabled = !view || shortcutBusy;
       if (onPage) {
         const backgroundOn = view?.background === true;
-        background.disabled = toggle.disabled;
+        const approval = view?.service === "approval";
+        background.disabled = toggle.disabled || approval;
         menuBar.disabled = toggle.disabled || !backgroundOn;
         background.setAttribute("aria-checked", String(backgroundOn));
         menuBar.setAttribute("aria-checked", String(backgroundOn && view?.menuBar === true));
-        backgroundSummary.textContent = backgroundOn && ["approval", "unavailable"].includes(view.service)
-          ? "Allow RichGlance Capture in Login Items to use it when RichOS is quit."
-          : "Start at login and capture from any app.";
+        loginItems.hidden = !approval;
+        backgroundSummary.textContent = backgroundMessages[view?.service] ?? "Start at login and capture from any app.";
       }
       if (!view) return;
       toggle.setAttribute("aria-checked", String(view.enabled));
@@ -163,11 +170,14 @@
       paint();
       try {
         view = await call(command, args);
-        setText(saved, "Saved.");
+        setText(saved, args.setting === "background" && args.enabled !== view.background ? "" : "Saved.");
       } catch (error) {
         setText(saved, "");
         setText(feedback, String(error));
         listening = replacing && !root.hidden;
+        try {
+          view = await call("glance_capture_status");
+        } catch {}
       } finally {
         shortcutBusy = false;
         paint();
@@ -369,7 +379,7 @@
     const surface = bind(page, {
       toggle: "gp-shortcut", record: "gp-change", feedback: "gp-key-error", saved: "gp-saved",
       keycaps: "gp-keys", keyHint: "gp-key-hint", summary: "gp-shortcut-summary", shortcut: "gp-cap",
-      background: "gp-background", menuBar: "gp-menu-bar", backgroundSummary: "gp-background-summary",
+      background: "gp-background", menuBar: "gp-menu-bar", backgroundSummary: "gp-background-summary", loginItems: "gp-login-items",
       open: "gp-after-edit", copy: "gp-after-copy", history: "gp-history", historySummary: "gp-history-summary",
       confirmation: "gp-history-confirm", cancel: "gp-history-keep", remove: "gp-history-remove", message: "gp-workflow-status",
     });
@@ -421,6 +431,7 @@
       });
     }
     bindBackgroundSettings($("gp-background-settings"), surface.message);
+    external($("gp-login-items"), "glance_capture_open", { loginItems: true }, "Opening Login Items Settings…");
     external($("gp-capture"), "glance_capture_open", {}, "Opening capture…");
     external($("gp-richfiles"), "richfiles_open", { imageViewerSettings: true }, "Opening RichFiles Settings…");
 

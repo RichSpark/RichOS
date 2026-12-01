@@ -25,6 +25,10 @@ async function open(browser, theme, available = true, delayTools = false, shortc
       state.shortcut.registered = true;
       return shortcutListener?.({ payload: null });
     };
+    window.setGlanceLoginState = service => {
+      Object.assign(state.shortcut, { service, background: service === "on" });
+      return shortcutListener?.({ payload: null });
+    };
     let bridge;
     Object.defineProperty(window, "RichBridge", {
       configurable: true,
@@ -48,6 +52,7 @@ async function open(browser, theme, available = true, delayTools = false, shortc
               return structuredClone(state.shortcut);
             case "glance_capture_set":
               state.shortcut[args.setting] = args.enabled;
+              if (args.setting === "background") state.shortcut.service = args.enabled ? "on" : "off";
               return structuredClone(state.shortcut);
             case "glance_workflow_status": return structuredClone(state.workflow);
             case "glance_workflow_configure":
@@ -345,6 +350,24 @@ async function main() {
       await background.click();
       await page.locator("#gp-background[aria-checked=true]:enabled").waitFor();
       assertEqual(await menuBar.getAttribute("aria-checked"), "false", "turning background capture on preserves the menu bar choice");
+      const loginItems = page.getByRole("button", { name: "Open Login Items Settings" });
+      for (const [service, message] of [
+        ["unavailable", "RichGlance Capture could not be registered."],
+        ["stopped", "RichGlance Capture could not start."],
+      ]) {
+        await page.evaluate(service => window.setGlanceLoginState(service), service);
+        await page.getByText(message, { exact: false }).waitFor();
+        assertEqual(await background.getAttribute("aria-checked"), "false");
+        assert(await background.isEnabled(), "the switch can retry a failed launch or registration");
+        assert(await loginItems.isHidden(), "an absent or stopped item needs no consent");
+      }
+      await page.evaluate(() => window.setGlanceLoginState("approval"));
+      await loginItems.waitFor();
+      assertEqual(await background.getAttribute("aria-checked"), "false");
+      assert(await background.isDisabled(), "approval can only be granted in Login Items");
+      await loginItems.click();
+      await page.evaluate(() => window.setGlanceLoginState("on"));
+      await page.locator("#gp-background[aria-checked=true]:enabled").waitFor();
 
       await page.click("#gp-after-edit");
       await page.locator("#gp-after-edit[aria-pressed=true]:enabled").waitFor();
@@ -364,7 +387,8 @@ async function main() {
       await page.locator("#gp-viewer[aria-checked=true]:enabled").waitFor();
       await page.click("#gp-richfiles");
       const calls = await page.evaluate(() => window.glanceCalls);
-      assertEqual(calls.filter(call => call.command === "glance_capture_open").length, 1);
+      assertEqual(calls.filter(call => call.command === "glance_capture_open" && call.args.loginItems).length, 1);
+      assertEqual(calls.filter(call => call.command === "glance_capture_open" && !call.args.loginItems).length, 1);
       assertEqual(calls.filter(call => call.command === "glance_capture_set").map(call => call.args), [
         { setting: "menuBar", enabled: false }, { setting: "background", enabled: false }, { setting: "background", enabled: true },
       ]);
