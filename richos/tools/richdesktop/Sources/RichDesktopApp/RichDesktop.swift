@@ -93,7 +93,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var addWindowsPopup: DesktopPopup?
     private var membersPopup: DesktopPopup?
     private var memberOrder: [UUID] = []
-    private var groupNameField: NSTextField?
+    private var groupNameEditor: DesktopGroupNameEditor?
     private var namingGroup: UUID?
     private var askedForAccessibility = false
     private var authorizingAccessibility = false
@@ -1215,7 +1215,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.resetKeyboardSelection()
         surface.highlighted = []
         surface.hovered = nil
-        clearGroupName()
+        if let namingGroup, editSelection != [namingGroup] { clearGroupName() }
         surface.editing = edit != nil
         surface.isMap = current == .overview
         surface.sweepCount = 0
@@ -1233,6 +1233,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if edit != nil { surface.highlighted = editSelection }
         }
         renderCanvasActions()
+        placeGroupNameEditor()
     }
 
     private func renderCanvasActions() {
@@ -1416,36 +1417,39 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clearGroupName()
         guard let tile = surface.tiles.first(where: { $0.id == id && $0.kind == .group }) else { return }
         let palette = DesktopDesign(surface.effectiveAppearance)
-        let field = NSTextField(string: tile.title)
-        field.font = .systemFont(ofSize: 16, weight: .medium)
-        field.textColor = palette.ink
-        field.backgroundColor = palette.card
-        field.setAccessibilityLabel("Group Name")
-        field.target = self
-        field.action = #selector(commitGroupName)
-        field.frame = CGRect(x: tile.frame.minX, y: max(46, tile.frame.minY - 31),
-                             width: max(170, min(tile.frame.width, 320)), height: 27)
-        surface.addSubview(field)
-        groupNameField = field
+        let editor = DesktopGroupNameEditor(name: tile.title, palette: palette,
+                                            target: self, action: #selector(commitGroupName))
+        groupNameEditor = editor
         namingGroup = id
+        placeGroupNameEditor()
+        surface.addSubview(editor, positioned: .above, relativeTo: nil)
         panel.permitsKeyboardFocus = true
-        panel.makeKey()
-        panel.makeFirstResponder(field)
-        field.selectText(nil)
-        surface.hint = "Press Return to name the group."
+        Task { @MainActor [weak self, weak editor] in
+            guard let self, let editor, self.groupNameEditor === editor else { return }
+            self.panel.makeKeyAndOrderFront(nil)
+            self.panel.makeFirstResponder(editor.field)
+            editor.field.selectText(nil)
+        }
     }
 
     @objc private func commitGroupName() {
-        guard let id = namingGroup, let name = groupNameField?.stringValue else { return }
+        guard let id = namingGroup, let name = groupNameEditor?.field.stringValue else { return }
         edit?.rename(id, to: name)
         clearGroupName()
         render()
         panel.makeFirstResponder(surface)
     }
 
+    private func placeGroupNameEditor() {
+        guard let editor = groupNameEditor, let id = namingGroup,
+              let tile = surface.tiles.first(where: { $0.id == id && $0.kind == .group }) else { return }
+        editor.setFrameOrigin(CGPoint(x: max(8, min(surface.bounds.maxX - editor.frame.width - 8, tile.frame.minX - 4)),
+                                      y: max(46, tile.frame.minY - editor.frame.height)))
+    }
+
     private func clearGroupName() {
-        groupNameField?.removeFromSuperview()
-        groupNameField = nil
+        groupNameEditor?.removeFromSuperview()
+        groupNameEditor = nil
         namingGroup = nil
     }
 
@@ -1600,7 +1604,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard case .group(let id, let name, _, let children) = item else { return [] }
             groupMembers[id] = item.windowIDs
             let bounds = CanvasGeometry.enclosingFrame(sweep.filter { $0.groups.contains(id) }.map(\.frame))
-            return [CanvasTile(id: id, title: name, frame: bounds.insetBy(dx: -5, dy: -5), kind: .group, icon: nil)]
+            return [CanvasTile(id: id, title: name, frame: bounds.insetBy(dx: -5, dy: -5), kind: .group, icon: nil,
+                               memberCount: item.windowIDs.count)]
                 + groupTiles(for: children)
         }
     }

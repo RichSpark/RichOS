@@ -2,6 +2,17 @@ import AppKit
 import SwiftUI
 
 @MainActor
+extension NSWindow {
+    func selectTextForKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              event.charactersIgnoringModifiers?.lowercased() == "a",
+              let editor = firstResponder as? NSTextView, editor.isEditable else { return false }
+        editor.selectAll(nil)
+        return true
+    }
+}
+
+@MainActor
 final class DesktopPopup: NSPanel {
     var onScroll: ((NSEvent) -> Void)?
     var onCancel: (() -> Void)?
@@ -21,6 +32,9 @@ final class DesktopPopup: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        selectTextForKeyEquivalent(event) || super.performKeyEquivalent(with: event)
+    }
     override func cancelOperation(_ sender: Any?) {
         if let onCancel { onCancel() } else { close() }
     }
@@ -63,6 +77,39 @@ struct DesktopKeycap: View {
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: palette.control)))
             .fixedSize()
     }
+}
+
+@MainActor
+final class DesktopGroupNameEditor: NSView {
+    let field: NSTextField
+
+    init(name: String, palette: DesktopDesign, target: AnyObject, action: Selector) {
+        field = NSTextField(string: name)
+        super.init(frame: CGRect(x: 0, y: 0, width: 386, height: 48))
+        wantsLayer = true
+        layer?.backgroundColor = palette.card.cgColor
+        layer?.borderColor = palette.control.cgColor
+        layer?.borderWidth = 1
+        layer?.cornerRadius = 11
+        field.font = DesktopFonts.text(16, weight: .semibold)
+        field.textColor = palette.ink
+        field.backgroundColor = palette.ground
+        field.focusRingType = .exterior
+        field.setAccessibilityLabel("Group Name")
+        field.target = target
+        field.action = action
+        field.frame = CGRect(x: 7, y: 7, width: 230, height: 34)
+        addSubview(field)
+
+        let hint = NSHostingView(rootView: HStack(spacing: 5) {
+            DesktopKeycap("Return")
+            Text("names it").font(DesktopFonts.swiftText(16)).foregroundStyle(Color(nsColor: palette.soft))
+        })
+        hint.frame = CGRect(x: 242, y: 7, width: 137, height: 34)
+        addSubview(hint)
+    }
+
+    required init?(coder: NSCoder) { nil }
 }
 
 extension DesktopDesign {

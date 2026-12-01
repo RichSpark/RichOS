@@ -12,6 +12,7 @@ struct CanvasTile {
     let icon: NSImage?
     var coveringApp: String?
     var map: CanvasMapTile?
+    var memberCount: Int? = nil
 }
 
 struct CanvasMapPreview {
@@ -43,6 +44,10 @@ final class CanvasPanel: NSPanel {
     var permitsKeyboardFocus = false
     override var canBecomeMain: Bool { false }
     override var canBecomeKey: Bool { permitsKeyboardFocus }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        selectTextForKeyEquivalent(event) || super.performKeyEquivalent(with: event)
+    }
 }
 
 final class CanvasSurface: NSView {
@@ -166,7 +171,10 @@ final class CanvasSurface: NSView {
     }
 
     func tile(at point: CGPoint) -> CanvasTile? {
-        tiles.first {
+        if let group = tiles.first(where: { $0.kind == .group && groupLabelFrame(for: $0).contains(point) }) {
+            return group
+        }
+        return tiles.first {
             if $0.kind == .workspace {
                 return CGRect(x: $0.frame.minX, y: $0.frame.minY,
                               width: $0.frame.width, height: $0.frame.height + 70).contains(point)
@@ -183,6 +191,12 @@ final class CanvasSurface: NSView {
     private func groupBorder(_ tile: CanvasTile, contains point: CGPoint) -> Bool {
         tile.frame.insetBy(dx: -4, dy: -4).contains(point)
             && !tile.frame.insetBy(dx: 8, dy: 22).contains(point)
+    }
+
+    private func groupLabelFrame(for tile: CanvasTile) -> CGRect {
+        let count = tile.memberCount.map { "\($0) windows" } ?? ""
+        let width = min(310, Self.titleWidth(tile.title) + Self.titleWidth(count) + 32)
+        return CGRect(x: tile.frame.minX, y: max(46, tile.frame.minY - 28), width: width, height: 27)
     }
 
     override func mouseMoved(with event: NSEvent) { onHover?(point(event)) }
@@ -323,8 +337,11 @@ final class CanvasSurface: NSView {
             if tile.kind == .window && covered.contains(tile.id) && places[tile.id] == nil { continue }
             let detail = places[tile.id]?.label ?? tile.map?.subtitle
             let name = detail.map { tile.title + ", " + $0 } ?? tile.title
-            children.append(accessibleButton(name, frame: tile.frame) { [weak self] in
-                self?.onKeyboardSelection?([tile.id])
+            let frame = tile.kind == .group ? groupLabelFrame(for: tile) : tile.frame
+            children.append(accessibleButton(name, frame: frame) { [weak self] in
+                guard let self else { return }
+                if self.editing { self.onClick?(CGPoint(x: frame.midX, y: frame.midY)) }
+                else { self.onKeyboardSelection?([tile.id]) }
             })
             if tile.kind == .window, let place = places[tile.id] {
                 for (action, frame) in placeButtons(in: tile.frame, place: place) {
@@ -390,7 +407,7 @@ final class CanvasSurface: NSView {
             if tile.kind != .group {
                 tileFill.setFill()
                 outline.fill()
-            } else {
+            } else if !active {
                 let dash: [CGFloat] = [5, 4]
                 outline.setLineDash(dash, count: dash.count, phase: 0)
             }
@@ -409,7 +426,7 @@ final class CanvasSurface: NSView {
                 icon.draw(in: CGRect(x: tile.frame.midX - side / 2, y: center - side / 2, width: side, height: side),
                           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
-            if tile.frame.width >= 60, tile.frame.height >= 22,
+            if tile.kind != .group, tile.frame.width >= 60, tile.frame.height >= 22,
                tile.kind != .window || (!covered.contains(tile.id) &&
                  (places[tile.id] != nil || previews[tile.id] == nil || tile.frame.width < 160 || tile.frame.height < 100)) {
                 var frame = CanvasGeometry.titleFrame(in: tile.frame)
@@ -435,6 +452,19 @@ final class CanvasSurface: NSView {
                 NSBezierPath(roundedRect: CGRect(x: tile.frame.maxX - 8, y: tile.frame.maxY - 8,
                                                 width: 16, height: 16), xRadius: 4, yRadius: 4).fill()
             }
+        }
+
+        for tile in tiles.reversed() where tile.kind == .group {
+            let frame = groupLabelFrame(for: tile)
+            let outline = NSBezierPath(roundedRect: frame, xRadius: 7, yRadius: 7)
+            let active = highlighted.contains(tile.id) || hovered == tile.id
+            palette.ground.setFill()
+            outline.fill()
+            (active ? gold : palette.control).setStroke()
+            outline.stroke()
+            var title = tile.title
+            if let count = tile.memberCount { title += "  \(count) windows" }
+            drawLabel(title, in: frame.insetBy(dx: 8, dy: 5), size: 14, color: palette.ink)
         }
 
         if let marquee {
