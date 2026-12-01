@@ -13,6 +13,7 @@ enum DesktopPreferences {
         case reverseWheel = "InvertWheel"
         case showButtonNames = "ShowPanelLabels"
         case seeThroughPanels = "SeeThroughPanels"
+        case wheelHintSeen = "WheelHintSeen"
     }
 
     enum Sensitivity: String, Encodable, CaseIterable {

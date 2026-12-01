@@ -40,7 +40,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     private var controls: DesktopPanels!
     private var appliedPreviews = false
     private var pendingURL: URL?
-    private var settingsWindow: NSWindow?
+    private var settingsWindow: DesktopPopup?
+    private var wheelHintWindow: DesktopPopup?
+    private let wheelStatus = DesktopWheelStatus()
+    private var wheelSettled: Timer?
     private var catalogue: SavedViewsPanel!
     private var dockMonitor: Timer?
     private var yieldsControls = false
@@ -330,6 +333,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         panel.permitsKeyboardFocus = true
         panel.makeKey()
         panel.makeFirstResponder(surface)
+        if !DesktopPreferences.enabled(.wheelHintSeen), wheelHintWindow == nil { showWheelHint() }
     }
     @objc private func desktop() { show(.desktop) }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -416,6 +420,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
                      yielded: yieldsControls && paused == nil, previous: previous, next: next)
         canvasActions.isHidden = yieldsControls && paused == nil
         surface.showsChrome = !canvasActions.isHidden
+        if canvasActions.isHidden { dismissWheelHint() }
     }
 
     private func viewName(_ view: DesktopView) -> String {
@@ -458,57 +463,53 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
     }
 
     @objc private func settings() {
-        if let settingsWindow {
-            NSApp.activate(ignoringOtherApps: true)
+        if let settingsWindow, settingsWindow.isVisible {
             settingsWindow.makeKeyAndOrderFront(nil)
             return
         }
-        guard NSApp.modalWindow == nil else { return }
-        NSApp.activate(ignoringOtherApps: true)
+        guard NSApp.modalWindow == nil, let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
         DesktopPreferences.synchronize()
-        let alert = NSAlert()
-        alert.messageText = "RichDesktop Settings"
-        let direction = NSButton(checkboxWithTitle: "Reverse wheel direction", target: nil, action: nil)
-        let labels = NSButton(checkboxWithTitle: "Show button names", target: nil, action: nil)
-        let transparency = NSButton(checkboxWithTitle: "See-through panels", target: nil, action: nil)
-        let previews = NSButton(checkboxWithTitle: "Window previews", target: nil, action: nil)
-        let switches: [(DesktopPreferences.Key, NSButton, Bool)] = [
-            (.reverseWheel, direction, controls.invertsWheel),
-            (.showButtonNames, labels, controls.showsLabels),
-            (.seeThroughPanels, transparency, controls.seeThrough),
-            (.windowPreviews, previews, controls.previewsEnabled),
-        ]
-        for (_, button, enabled) in switches { button.state = enabled ? .on : .off }
-        let sensitivity = NSPopUpButton()
-        let levels = DesktopPreferences.Sensitivity.allCases
-        let initialLevel = DesktopPreferences.Sensitivity(threshold: controls.sensitivity)
-        sensitivity.addItems(withTitles: levels.map { $0.rawValue.capitalized })
-        sensitivity.selectItem(withTitle: initialLevel.rawValue.capitalized)
-        sensitivity.setAccessibilityLabel("Wheel Sensitivity")
-        let choices = NSStackView(views: [NSTextField(labelWithString: "Wheel sensitivity"), sensitivity])
-        let bindings = DesktopShortcuts.Command.allCases.map { command in
-            let status = shortcuts?.isRegistered(command) == true ? "" : " · unavailable"
-            return NSTextField(labelWithString: "\(command.title)   \(command.chord.label)\(status)")
-        }
-        let stack = NSStackView(views: [direction, choices, transparency, labels, previews, NSBox()] + bindings)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.setFrameSize(stack.fittingSize)
-        alert.accessoryView = stack
-        alert.addButton(withTitle: "Done")
-        alert.addButton(withTitle: "Cancel")
-        settingsWindow = alert.window
-        defer { settingsWindow = nil }
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        for (key, button, wasEnabled) in switches where (button.state == .on) != wasEnabled {
-            DesktopPreferences.set(key, NSNumber(value: button.state == .on))
-        }
-        if levels.indices.contains(sensitivity.indexOfSelectedItem) {
-            let level = levels[sensitivity.indexOfSelectedItem]
-            if level != initialLevel { DesktopPreferences.set(.wheelSensitivity, NSNumber(value: level.threshold)) }
-        }
-        applyPreferences()
+        let content = DesktopSettings(wheel: wheelStatus, width: min(840, safe.width - 16),
+                                      maxHeight: safe.height - 16,
+                                      apply: { [weak self] in
+            self?.applyPreferences()
+            self?.placeSettings()
+        }, hint: { [weak self] in
+            self?.settingsWindow?.close()
+            self?.showWheelHint()
+        })
+        let popup = DesktopPopup(title: "RichDesktop Settings", content: content)
+        settingsWindow = popup
+        placeSettings()
+        popup.makeKeyAndOrderFront(nil)
+    }
+
+    private func placeSettings() {
+        guard let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
+        let menu = status.button.flatMap { $0.window?.convertToScreen($0.convert($0.bounds, to: nil)) }
+        settingsWindow?.place(in: safe, above: controls.anchor(for: .settings), below: menu)
+    }
+
+    private func showWheelHint() {
+        guard let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
+        wheelHintWindow?.close()
+        let hint = DesktopPopup(title: "Mouse wheel navigation", content: DesktopWheelHint(reverse: controls.invertsWheel,
+                                                                                           close: { [weak self] in
+            self?.dismissWheelHint()
+        }))
+        wheelHintWindow = hint
+        hint.onScroll = { [weak self] event in self?.scroll(event, at: CGPoint(x: -1, y: -1)) }
+        hint.place(in: safe, above: controls.anchor(for: .overview) ?? CGRect(x: safe.midX, y: safe.minY + 2, width: 0, height: 0),
+                   alignLeading: controls.anchor(for: .overview) != nil)
+        hint.orderFrontRegardless()
+    }
+
+    private func dismissWheelHint() {
+        guard wheelHintWindow != nil else { return }
+        wheelHintWindow?.close()
+        wheelHintWindow = nil
+        DesktopPreferences.set(.wheelHintSeen, true)
+        DesktopPreferences.synchronize()
     }
 
     @objc private func stepOut() {
@@ -1248,10 +1249,23 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
             : event.momentumPhase.isEmpty ? .direct : .momentum
         let now = ProcessInfo.processInfo.systemUptime
         let delta = controls.invertsWheel ? -event.scrollingDeltaY : event.scrollingDeltaY
-        guard let step = wheel.scroll(Double(delta), units: event.hasPreciseScrollingDeltas ? .points : .lines,
-                                      phase: phase, at: now) else { return }
-        if step == .up { stepOut(); return }
-        stepIn(at: point, wheelDriven: true)
+        guard phase == .momentumEnded || (delta != 0 && abs(delta) >= abs(event.scrollingDeltaX)) else { return }
+        let step = wheel.scroll(Double(delta), units: event.hasPreciseScrollingDeltas ? .points : .lines,
+                                phase: phase, at: now)
+        wheelSettled?.invalidate()
+        if phase == .momentumEnded { wheelStatus.text = "settled" }
+        else {
+            wheelSettled = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
+                Task { @MainActor in self?.wheelStatus.text = "settled" }
+            }
+        }
+        guard let step else { return }
+        dismissWheelHint()
+        let start = current
+        if step == .up { stepOut() }
+        else { stepIn(at: point, wheelDriven: true) }
+        let direction = step == .up ? "out" : "in"
+        wheelStatus.text = start == current ? "at the end, coasting" : "1 step \(direction), coasting"
     }
 
     private func stepIn(at point: CGPoint, wheelDriven: Bool) {
