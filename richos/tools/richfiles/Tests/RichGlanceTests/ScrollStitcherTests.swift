@@ -903,7 +903,8 @@ final class ScrollStitcherTests: XCTestCase {
             let frame = crop(page, x: 0, y: y, w: 600, h: 400)
             return y == 0 ? frame : withBox(frame, x: 589, y: y * 400 / 1600, w: 7, h: 100, gray: 0.45)
         }
-        var sut = scrollDown(1600, viewport: 400, step: 112, view: view)
+        // The last thumb starts beyond the final pair's overlap.
+        var sut = scrollDown(1600, viewport: 400, step: 220, view: view)
         let actual = try XCTUnwrap(sut.image(page: true))
         XCTAssertEqual(actual.height, 1600)
         XCTAssertEqual(actual.width, 600)

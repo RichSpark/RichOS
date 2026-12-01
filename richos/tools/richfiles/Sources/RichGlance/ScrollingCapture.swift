@@ -1199,8 +1199,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     displayID: displayID, size: displaySize, crop: crop,
                     excluding: controlsCoverSelection ? [] : excludedWindows),
                    !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source {
-                    let update = await assembler.fillBehindOverlay(clean, pointer: pointerRows())
-                    keepForTesting(clean, update, pointer: pointerRows(), final: true)
+                    let pointer = pointerRows()
+                    let update = await assembler.fillBehindOverlay(clean, pointer: pointer)
+                    received += 1
+                    if update == .unchanged { keepForTesting(clean, update, pointer: pointer, final: true) }
                 }
             }
             restorePointer()

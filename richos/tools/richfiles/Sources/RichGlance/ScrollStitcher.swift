@@ -382,7 +382,10 @@ struct ScrollStitcher {
             let bar = Self.indicator(last.raster, next, offset, vertical: true, outside: layout)
             indicatorRight = max(indicatorRight, bar.depth)
             thumbRight.formUnion(bar.thumb)
-            frame.rightThumb = bar.occluded
+            frame.rightThumb = bar.occluded.filter { last.rightThumb[$0.key] == nil }
+            for (depth, span) in Self.followedThumb(last, in: next, shift: offset.y) {
+                frame.rightThumb[depth] = span
+            }
             if fixed == nil, !bar.previous.isEmpty {
                 var initial = last
                 initial.rightThumb = bar.previous
@@ -655,12 +658,14 @@ struct ScrollStitcher {
         func pixel(_ raster: Raster, at line: Int, _ position: Int) -> UInt32 {
             raster.pixels[vertical ? position * raster.width + line : line * raster.width + position]
         }
-        func extent(_ raster: Raster, at line: Int, end: Int, color: UInt32) -> Range<Int> {
+        func extent(_ raster: Raster, at line: Int, end: Int, color: UInt32) -> Range<Int>? {
             var start = end - minimumRun
             var stop = end
             while start > 0, near(pixel(raster, at: line, start - 1), color) { start -= 1 }
             while stop < along, near(pixel(raster, at: line, stop), color) { stop += 1 }
-            return start..<stop
+            // A plain page margin can differ from every thumb pixel in the other
+            // view. A nearly full column of that margin is no thumb.
+            return stop - start <= along - minimumRun ? start..<stop : nil
         }
         for depth in 1...reach {
             let line = length - depth
@@ -728,7 +733,37 @@ struct ScrollStitcher {
             }
         }
         while depth < reach, flat(old, length - depth - 1), flat(new, length - depth - 1) { depth += 1 }
+        previous = previous.filter { line, before in
+            guard let after = occluded[line], before.count <= 2 * after.count, after.count <= 2 * before.count
+            else { return false }
+            return near(pixel(old, at: length - line, before.lowerBound + before.count / 2),
+                        pixel(new, at: length - line, after.lowerBound + after.count / 2))
+        }
         return (depth, thumb, occluded.filter { thumb.contains($0.key) }, previous.filter { thumb.contains($0.key) })
+    }
+
+    /// Find a thumb already detected by registration after it moves out of the shared
+    /// part of the views. This happens when the last wheel step takes it to the end.
+    private static func followedThumb(_ last: Frame, in raster: Raster, shift: Int) -> [Int: Range<Int>] {
+        var mask: [Int: Range<Int>] = [:]
+        for (depth, span) in last.rightThumb {
+            let x = raster.width - depth
+            let color = last.raster.pixels[(span.lowerBound + span.count / 2) * raster.width + x]
+            let minimumRun = max(6, span.count / 4)
+            let first = shift > 0 ? max(0, span.lowerBound - minimumRun) : 0
+            let end = shift < 0 ? min(raster.height, span.upperBound + minimumRun) : raster.height
+            func pixel(_ y: Int) -> UInt32 { raster.pixels[y * raster.width + x] }
+            var start = first
+            for y in first..<end {
+                guard near(pixel(y), color) else { start = y + 1; continue }
+                guard y - start + 1 == minimumRun else { continue }
+                var stop = y + 1
+                while stop < end, near(pixel(stop), pixel(stop - 1)) { stop += 1 }
+                if stop - start <= span.count * 2 { mask[depth] = start..<stop }
+                break
+            }
+        }
+        return mask
     }
 
     /// Keep the mask across stationary repaints while the same thumb is visible, including during
