@@ -396,12 +396,15 @@ final class ScrollStitcherTests: XCTestCase {
             XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: frame)), y == 0 ? .initial : .moved(dx: 0, dy: 48))
         }
         _ = sut.append(image(width: width, height: viewport, pixels: Array(body[(480 * width)...])), final: true)
-        let actual = pixels(try XCTUnwrap(sut.image()))
+        let full = try XCTUnwrap(sut.image())
+        let page = try XCTUnwrap(full.cropping(to: try XCTUnwrap(sut.pageRect(in: full))))
+        XCTAssertEqual(page.width, width)
+        let actual = pixels(page)
         var wrong = 0
         for row in viewport..<height {
             for x in 294..<300 where actual[row * width + x] != body[row * width + x] { wrong += 1 }
         }
-        XCTAssertEqual(wrong, 0, "page beside the thumb")
+        XCTAssertEqual(wrong, 0, "page beside the thumb in the default export")
     }
 
     func testPageBesideAnOverlayThumbOnAPlainGroundStaysInThePageOnly() throws {
@@ -867,9 +870,7 @@ final class ScrollStitcherTests: XCTestCase {
         }
     }
 
-    func testOverlayScrollBarShownWhileScrollingIsLeftOut() throws {
-        // A trackpad's overlay thumb: absent before scrolling, drawn over the page's right edge while it
-        // scrolls. No piece of it stays in the image.
+    func testOverlayScrollBarKeepsThePageOnBothSides() throws {
         let page = fixture(width: 600, height: 1600)
         func view(_ y: Int) -> CGImage {
             let frame = crop(page, x: 0, y: y, w: 600, h: 400)
@@ -878,9 +879,14 @@ final class ScrollStitcherTests: XCTestCase {
         let sut = scrollDown(1600, viewport: 400, step: 112, view: view)
         let actual = try XCTUnwrap(sut.image(page: true))
         XCTAssertEqual(actual.height, 1600)
-        XCTAssertTrue((552...589).contains(actual.width), "the thumb's strip left out: width \(actual.width)")
-        guard actual.height == 1600, actual.width <= 589 else { return }
-        XCTAssertEqual(wrong(actual, page, x: 0, y: 0, w: actual.width, h: 1600), 0, "wrong pixels in the page")
+        XCTAssertEqual(actual.width, 600)
+        guard actual.width == 600, actual.height == 1600 else { return }
+        let expected = pixels(page)
+        let found = pixels(actual)
+        for y in 0..<1600 {
+            XCTAssertEqual(found[(y * 600 + 596)..<((y + 1) * 600)],
+                           expected[(y * 600 + 596)..<((y + 1) * 600)], "page to the right of the thumb, row \(y)")
+        }
     }
 
     func testHighlightUnderTheRestingPointerDoesNotStopTheCapture() throws {
