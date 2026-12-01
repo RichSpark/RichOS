@@ -85,6 +85,7 @@
     const confirmation = el("confirmation"), cancel = el("cancel"), remove = el("remove");
     const message = el("message"), shortcut = el("shortcut");
     const background = el("background"), menuBar = el("menuBar"), backgroundSummary = el("backgroundSummary");
+    const backgroundRow = background?.parentElement;
     const loginActions = el("loginActions"), backgroundOff = el("backgroundOff");
     let listening = false;
 
@@ -107,7 +108,9 @@
       if (onPage) {
         const backgroundOn = view?.background === true;
         const approval = view?.service === "approval";
-        background.hidden = approval;
+        // WebKit can retain a hidden switch in its accessibility tree.
+        if (approval) background.remove();
+        else if (!background.isConnected) backgroundRow.append(background);
         background.disabled = toggle.disabled || approval;
         menuBar.disabled = toggle.disabled || !backgroundOn;
         background.setAttribute("aria-checked", String(backgroundOn));
