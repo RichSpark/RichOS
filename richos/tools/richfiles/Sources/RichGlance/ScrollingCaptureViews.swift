@@ -277,6 +277,7 @@ final class ScrollAreaMark {
     enum Kind { case arrow(dx: CGFloat, dy: CGFloat), coach(String) }
     let window: NSWindow
     private let content: NSView
+    private let preferredFrame: CGRect
 
     init(_ kind: Kind, in region: CGRect) {
         let size: CGSize
@@ -292,7 +293,8 @@ final class ScrollAreaMark {
             origin.x = dx > 0 ? region.maxX - 40 - size.width / 2 : dx < 0 ? region.minX + 40 - size.width / 2 : region.midX - size.width / 2
             origin.y = dy < 0 ? region.minY + 40 - size.height / 2 : dy > 0 ? region.maxY - 40 - size.height / 2 : region.midY - size.height / 2
         }
-        window = NSWindow(contentRect: CGRect(origin: origin, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        preferredFrame = CGRect(origin: origin, size: size)
+        window = NSWindow(contentRect: preferredFrame, styleMask: .borderless, backing: .buffered, defer: false)
         window.backgroundColor = .clear
         window.isOpaque = false
         window.hasShadow = false
@@ -314,6 +316,27 @@ final class ScrollAreaMark {
         // Bounded to the capture: the motion stops when the mark closes.
         if let disc = content as? ArrowDisc { disc.startMoving() }
         if let coach = content as? Coach { coach.startMoving() }
+    }
+
+    func place(in region: CGRect, clearOf controls: CGRect) {
+        let clearance = controls.insetBy(dx: -8, dy: -8)
+        var frame = preferredFrame
+        if frame.intersects(clearance) {
+            let (x, y) = (frame.minX, frame.minY)
+            let origins = [
+                CGPoint(x: x, y: clearance.maxY),
+                CGPoint(x: clearance.minX - frame.width, y: y),
+                CGPoint(x: clearance.maxX, y: y),
+                CGPoint(x: x, y: clearance.minY - frame.height)
+            ]
+            guard let clear = origins.map({ CGRect(origin: $0, size: frame.size) }).first(where: region.contains) else {
+                window.orderOut(nil)
+                return
+            }
+            frame = clear
+        }
+        window.setFrameOrigin(frame.origin)
+        if !window.isVisible { window.orderFrontRegardless() }
     }
 
     func close() { window.orderOut(nil); window.close() }

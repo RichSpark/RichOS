@@ -551,6 +551,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         size.width = max(size.width, 560)
         panel.setContentSize(size)
         placeBar()
+        arrowMark?.place(in: region, clearOf: panel.frame)
+        coachMark?.place(in: region, clearOf: panel.frame)
     }
 
     /// Centered under the area, 16 pt away; then above; then beside; last inside the area along its
