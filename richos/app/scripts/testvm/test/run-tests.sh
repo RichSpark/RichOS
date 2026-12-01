@@ -2107,6 +2107,10 @@ t "hid-move: a move as a hardware mouse reports it (reports at a rate, deltas ad
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/hid-move.test.py" >"$TMP/hid-move.log" 2>&1; ok $? "$(cat "$TMP/hid-move.log")"
 t_done
 
+t "glance-switch-row: the switch on a label's row in System Settings' list, and each refusal with a sentence"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/glance-switch-row.test.py" >"$TMP/glance-switch-row.log" 2>&1; ok $? "$(cat "$TMP/glance-switch-row.log")"
+t_done
+
 t "frame-probe: an all-black frame measures black, a lit one lit, an undecodable one refuses (shot.sh's black-frame gate)"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/frame-probe.test.py" >"$TMP/frame-probe.log" 2>&1; ok $? "$(cat "$TMP/frame-probe.log")"
 t_done

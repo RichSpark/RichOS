@@ -37,7 +37,14 @@
 #              arrow: the way is chosen by a click on its arrow on the area, in the middle of the arrow,
 #                and the bar must then name that way
 #              keys: the way is chosen as a hand on the keyboard does, S then Return (manual: S, three
-#                presses of the down arrow, Return), with a screenshot of the four ways and their arrows
+#                presses of the down arrow, Return), with a screenshot of the four ways and their arrows;
+#                on the result → walks the gold to each button, ← back, then Space forward and
+#                Shift-Space back, each stop checked against the sentence round 120.2 gives that button
+#              grantlater: the first-ever automatic scroll, with RichGlance not yet allowed to scroll
+#                (its Accessibility and event-posting grants removed before the scenario): the bar must
+#                ask "Allow RichGlance to scroll for you"; Return (Open System Settings, gold) opens the
+#                list, the walk turns on RichGlance's switch there as a person does (the switch, then the
+#                guest's admin password) and the capture must carry on scrolling by itself
 #              limit=N: the debug build's picture limit is set to N pixels for this scenario
 #                (RichGlanceScrollingPictureLimitForTesting), so a page longer than that reaches it
 #              continue=auto | continue=manual: at the limit, part 1 is copied and pulled back, part 2
@@ -73,7 +80,7 @@ if [ "${1:-}" != --guest ]; then
         IFS=: read -r browser page mode ending options <<< "$scenario"
         IFS=, read -r -a chosen <<< "${options:-}"
         for option in ${chosen[@]+"${chosen[@]}"}; do
-            case "$option" in inset|middle|keys|arrow|up|toofast|switch|cancel2|area=[0-9]*x[0-9]*|limit=[0-9]*|continue=auto|continue=manual) ;;
+            case "$option" in inset|middle|keys|arrow|up|toofast|switch|cancel2|grantlater|area=[0-9]*x[0-9]*|limit=[0-9]*|continue=auto|continue=manual) ;;
                 *) echo "unknown option $option in $scenario" >&2; exit 2 ;; esac
         done
         case "$browser" in safari) ;; chrome) chrome=yes ;; *) echo "unknown browser in $scenario" >&2; exit 2 ;; esac
@@ -267,7 +274,7 @@ chrome_app='/Applications/Google Chrome.app'
 guest --push "$T/hid-key.py" /Users/admin/hid-key.py
 # A key pressed the way a hardware keyboard presses it (hid-key.py, key codes as macOS numbers them).
 key() { guest /usr/bin/python3 /Users/admin/hid-key.py "$@" >/dev/null; }
-KEY_S=1 KEY_M=46 KEY_1=18 KEY_ESC=53 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126 KEY_LEFT=123 KEY_RIGHT=124
+KEY_S=1 KEY_M=46 KEY_1=18 KEY_ESC=53 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126 KEY_LEFT=123 KEY_RIGHT=124 KEY_SPACE=49
 # Read one picture (or parts joined by +) back against the page's lines; prints the checker's last line.
 read_back() {
     local pictures="$1" how="$2" out="$3"
@@ -354,6 +361,20 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     esac
     shot page
     case "$options" in *,middle,*) page_shot="$evidence/$(printf %02d "$step")-$name-page.png" ;; esac
+    case "$options" in *,grantlater,*)
+        # Not yet allowed to scroll: RichGlance's Accessibility and event-posting grants are taken away.
+        guest /bin/bash -s -- "$viewer" <<'REVOKE'
+set -euo pipefail
+id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")
+for db in '/Library/Application Support/com.apple.TCC/TCC.db' "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+    [ -f "$db" ] || continue
+    sudo -n /usr/bin/sqlite3 -cmd ".timeout 5000" "$db" "DELETE FROM access WHERE client='$id' AND service IN ('kTCCServiceAccessibility','kTCCServicePostEvent');"
+done
+sudo -n /usr/bin/killall tccd || true
+printf 'Removed the scrolling grants for %s\n' "$id"
+REVOKE
+        sleep 2 ;;
+    esac
     local origin id
     origin=$(probe app-pid "$bundle")
     id=$(uuidgen | tr '[:upper:]' '[:lower:]')
@@ -435,6 +456,48 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
                 *) click "$title" || true ;;
             esac
             ;;
+    esac
+    case "$options" in *,grantlater,*)
+        if appears 'Allow RichGlance to scroll for you' 40; then
+            shot asking
+            panel_words asking
+            # Open System Settings is gold: Return opens the list.
+            key "$KEY_RETURN"
+            sleep 4
+            # macOS's own prompt may come up too; its Open System Settings goes to the same list.
+            "$T/ax.sh" "$vm" click --app universalAccessAuthWarn --title 'Open System Settings' >/dev/null 2>&1 || true
+            sleep 3
+            shot settings-open
+            # The bar waits for the switch; nothing scrolls before it is on.
+            appears 'Waiting for the RichGlance switch in System Settings…' 20 || fail 'the bar did not wait for the RichGlance switch'
+            panel_words waiting
+            local switch
+            switch=$( { "$T/ax.sh" "$vm" find --app 'System Settings' --role AXStaticText --value RichGlance --json 2>/dev/null || true
+                        "$T/ax.sh" "$vm" find --app 'System Settings' --role AXCheckBox --value 0 --json 2>/dev/null || true; } |
+                      python3 "$T/glance-switch-row.py" || true)
+            if [ -n "$switch" ]; then
+                printf '  RichGlance switch at %s\n' "$switch"
+                "$T/pointer-drag.sh" "$vm" "$switch" "$switch" --as-is >/dev/null 2>&1 || true
+                sleep 3
+                shot password-asked
+                "$T/ax.sh" "$vm" 'tell application "System Events" to keystroke "admin"' >/dev/null 2>&1 || true
+                sleep 0.5
+                key "$KEY_RETURN"
+                sleep 2
+                shot switch-on
+                # The switch on RichGlance's row now reads on.
+                if ! { "$T/ax.sh" "$vm" find --app 'System Settings' --role AXStaticText --value RichGlance --json 2>/dev/null || true
+                       "$T/ax.sh" "$vm" find --app 'System Settings' --role AXCheckBox --value 1 --json 2>/dev/null || true; } |
+                     python3 "$T/glance-switch-row.py" >/dev/null 2>&1; then
+                    fail 'the RichGlance switch did not turn on'
+                fi
+            else
+                fail 'no RichGlance switch in System Settings'
+                "$T/ax.sh" "$vm" tree --app 'System Settings' --depth 12 > "$evidence/$name-settings.txt" 2>&1 || true
+            fi
+        else
+            fail 'the first automatic scroll did not ask to be allowed'
+        fi ;;
     esac
     local started=$SECONDS begun=no
     for _ in $(seq 1 40); do
@@ -589,10 +652,26 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     else
         case "$options" in *,keys,*)
             # Round 120.2: → walks the gold through Open in Editor, Save PNG… and Capture Again; ← back.
-            for stage in gold-on-open-in-editor gold-on-save-png gold-on-capture-again; do
-                key "$KEY_RIGHT"; sleep 0.5; shot "$stage"; panel_words "$stage"
+            # Each stop is checked against the sentence round 120.2 gives that gold button.
+            local said
+            for stage in 'gold-on-open-in-editor:Return opens it in the editor.' 'gold-on-save-png:Return saves it as a PNG file.' \
+                         'gold-on-capture-again:Return starts over on the same area.'; do
+                key "$KEY_RIGHT"; sleep 0.5; shot "${stage%%:*}"; panel_words "${stage%%:*}"
+                said=$(panel_text "${stage%%:*}")
+                case "$said" in *"${stage#*:}"*) ;; *) fail "→ to ${stage%%:*} did not say: ${stage#*:}" ;; esac
             done
-            key "$KEY_LEFT" --times 3; sleep 0.3
+            # ← walks it back one button at a time, each stop checked too.
+            for stage in 'left-gold-on-save-png:Return saves it as a PNG file.' 'left-gold-on-open-in-editor:Return opens it in the editor.' \
+                         'left-gold-on-copy:Return copies it and takes you back to'; do
+                key "$KEY_LEFT"; sleep 0.5; panel_words "${stage%%:*}"
+                said=$(panel_text "${stage%%:*}")
+                case "$said" in *"${stage#*:}"*) ;; *) fail "← to ${stage%%:*} did not say: ${stage#*:}" ;; esac
+            done
+            # Space moves it forward and Shift-Space back, as round 119's after-capture bar does.
+            key "$KEY_SPACE"; sleep 0.5; shot space-gold-on-open-in-editor; panel_words space-gold-on-open-in-editor
+            case "$(panel_text space-gold-on-open-in-editor)" in *'Return opens it in the editor.'*) ;; *) fail 'Space did not move the gold to Open in Editor' ;; esac
+            key "$KEY_SPACE" --shift; sleep 0.5; shot shift-space-gold-on-copy; panel_words shift-space-gold-on-copy
+            case "$(panel_text shift-space-gold-on-copy)" in *'Return copies it and takes you back to'*) ;; *) fail 'Shift-Space did not move the gold back to Copy Image' ;; esac
             # Round 120: Picture shows: The page only · Everything selected.
             if click 'Everything selected'; then
                 sleep 0.8; shot parts-everything-selected; panel_words everything-selected
