@@ -103,8 +103,16 @@ enum CaptureFrame {
         let popupLevel = NSWindow.Level.popUpMenu.rawValue
         let mouse = NSEvent.mouseLocation
         let pointer = CGPoint(x: mouse.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - mouse.y)
-        let trackingPopup = surfaces.contains {
-            $0.layer == popupLevel && $0.target.pid == menuOwner && $0.target.frame.contains(pointer)
+        let popups = surfaces.filter {
+            $0.layer == popupLevel && $0.target.pid == menuOwner && !targetIDs.contains($0.target.id)
+        }.map(\.target)
+        let trackingPopup = popups.contains { $0.frame.contains(pointer) }
+        // WindowServer orders a submenu above its parent menu. Follow adjacent
+        // popup frames back to the root so the whole menu uses the same anchor.
+        var popupRoots: [CGWindowID: WindowTarget] = [:]
+        for (index, popup) in popups.enumerated().reversed() {
+            let parent = popups.dropFirst(index + 1).first { popup.frame.intersects($0.frame) }
+            popupRoots[popup.id] = parent.flatMap { popupRoots[$0.id] } ?? popup
         }
         var companions: [CGWindowID: [WindowTarget]] = [:]
         var attached = Set<CGWindowID>()
@@ -118,12 +126,13 @@ enum CaptureFrame {
             let documents = below.filter(\.hasTitle)
             let possibleParents = documents.isEmpty ? below : documents
             let parent: WindowTarget?
-            if window.pid == menuOwner && surface.layer == popupLevel {
-                // A hover card follows the document under the pointer. While a
-                // menu tracks the pointer, its whole stack follows the active
-                // document even if a submenu opens over another window.
+            if let root = popupRoots[window.id] {
+                // A hover card follows the document under the pointer. A
+                // context menu follows its opening position even if another
+                // window is key or a submenu has opened over that window.
                 let hovered = trackingPopup ? nil : possibleParents.first { $0.target.frame.contains(pointer) }
-                parent = (hovered ?? possibleParents.first)?.target
+                let anchored = possibleParents.first { $0.target.frame.contains(root.frame.origin) }
+                parent = (hovered ?? anchored ?? possibleParents.first)?.target
             } else if surface.layer == 0, window.pid == menuOwner, let front = possibleParents.first,
                       overlap(front.target.frame, window.frame) > 0 {
                 // A popover can extend farther into a neighbor than its parent.
