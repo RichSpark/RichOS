@@ -173,13 +173,15 @@ enum CaptureFrame {
         let (filter, config, content) = try await displayRequest(displayID: displayID, size: size,
                                                                 pointer: false, excluding: nil,
                                                                 withoutDesktopWindows: !transient.isEmpty)
+        guard !transient.isEmpty else { return (try await read(filter: filter, configuration: config), [:]) }
+        // Give the selector frame priority in ScreenCaptureKit. Queue the
+        // transient requests before the selector can take focus.
+        var initial = submit(filter: filter, config: config).makeAsyncIterator()
         let pending = transient.compactMapValues {
             try? request($0, displayID: displayID, pointer: false, content: content)
         }
-        // Submit the transient frames before the display read. The selector can
-        // appear as soon as its own frame returns. Only Window output needs the
-        // pending frames or the work of compositing them.
-        return (try await read(filter: filter, configuration: config), pending)
+        guard let image = try await initial.next() else { throw Failure.displayUnavailable }
+        return (image, pending)
     }
 
     fileprivate static func configuration(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
