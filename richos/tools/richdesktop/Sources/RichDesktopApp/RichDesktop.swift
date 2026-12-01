@@ -44,7 +44,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var controls: DesktopPanels!
     private var appliedPreviews = false
     private var pendingURL: URL?
-    private var settingsWindow: NSWindow?
+    private var settingsAlert: NSAlert?
+    private var applySettingsSelection: (() -> Void)?
     private var catalogue: SavedViewsPanel!
     private var dockMonitor: Timer?
     private var yieldsControls = false
@@ -232,7 +233,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pendingUpdate = Task { [weak self] in
             while let self, !Task.isCancelled {
                 guard DesktopUpdate.version(in: bundle) == version else { return }
-                if self.edit == nil, NSApp.modalWindow == nil, self.reopening == nil {
+                if self.edit == nil, self.settingsAlert == nil, NSApp.modalWindow == nil, self.reopening == nil {
                     if DesktopUpdate.launchHelper(bundle: bundle, version: version) { NSApp.terminate(nil) }
                     return
                 }
@@ -327,7 +328,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let available: Bool
             switch item.command {
             case #selector(settings):
-                item.isEnabled = settingsWindow != nil || NSApp.modalWindow == nil
+                item.isEnabled = settingsAlert != nil || NSApp.modalWindow == nil
                 continue
             case #selector(overview):
                 item.state = current == .overview ? .on : .off
@@ -501,7 +502,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func settings() {
-        if let settingsWindow {
+        if let settingsWindow = settingsAlert?.window {
             NSApp.activate(ignoringOtherApps: true)
             settingsWindow.makeKey()
             settingsWindow.orderFrontRegardless()
@@ -541,19 +542,39 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stack.spacing = 8
         stack.setFrameSize(stack.fittingSize)
         alert.accessoryView = stack
-        alert.addButton(withTitle: "Done")
-        alert.addButton(withTitle: "Cancel")
-        settingsWindow = alert.window
-        defer { settingsWindow = nil }
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        for (key, button, wasEnabled) in switches where (button.state == .on) != wasEnabled {
-            DesktopPreferences.set(key, NSNumber(value: button.state == .on))
+        let done = alert.addButton(withTitle: "Done")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        cancel.keyEquivalent = "\u{1b}"
+        for button in [done, cancel] {
+            button.target = self
+            button.action = #selector(finishSettings(_:))
         }
-        if levels.indices.contains(sensitivity.indexOfSelectedItem) {
-            let level = levels[sensitivity.indexOfSelectedItem]
-            if level != initialLevel { DesktopPreferences.set(.wheelSensitivity, NSNumber(value: level.threshold)) }
+
+        // A modal run loop drops the status item's action even when the row is enabled.
+        settingsAlert = alert
+        applySettingsSelection = { [weak self] in
+            for (key, button, wasEnabled) in switches where (button.state == .on) != wasEnabled {
+                DesktopPreferences.set(key, NSNumber(value: button.state == .on))
+            }
+            if levels.indices.contains(sensitivity.indexOfSelectedItem) {
+                let level = levels[sensitivity.indexOfSelectedItem]
+                if level != initialLevel { DesktopPreferences.set(.wheelSensitivity, NSNumber(value: level.threshold)) }
+            }
+            self?.applyPreferences()
         }
-        applyPreferences()
+        alert.layout()
+        alert.window.level = .modalPanel
+        alert.window.center()
+        alert.window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func finishSettings(_ button: NSButton) {
+        guard let alert = settingsAlert else { return }
+        let apply = applySettingsSelection
+        alert.window.orderOut(nil)
+        settingsAlert = nil
+        applySettingsSelection = nil
+        if button === alert.buttons.first { apply?() }
     }
 
     @objc private func stepOut() {
