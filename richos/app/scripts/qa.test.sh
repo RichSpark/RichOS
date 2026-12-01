@@ -307,6 +307,24 @@ printf 'this is not a PNG at all' > "$TMP/notapng.png"
 run "$QA/frame.py" px "$TMP/notapng.png" 0 0
 expect "P3 a file that is not a PNG is refused by name" 1 "could not read"
 
+if [ "$HAVE_PIL" = 1 ]; then
+  # A scrolling capture at RichGlance's limit is past Pillow's "decompression bomb" size. The
+  # guard is shrunk below this small picture's size to stand in for it, without a 222 M pixel file.
+  run python3 - "$QA/lib" "$TMP/roundtrip.png" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import qaimg
+qaimg._PILImage.MAX_IMAGE_PIXELS = 10
+back = qaimg.load(sys.argv[2])
+assert (back.w, back.h) == (37, 19), "size changed"
+assert qaimg._PILImage.MAX_IMAGE_PIXELS == 10, "the guard was not put back"
+print("read a picture past the bomb guard, guard put back")
+PY
+  expect "P4 a picture past Pillow's bomb size is read, and the guard is put back" 0 "guard put back"
+else
+  skip "P4 a picture past Pillow's bomb size is read" "Pillow is not installed, so it has no bomb guard"
+fi
+
 echo ""
 echo "=== F. frame: where things actually are ==="
 
@@ -347,6 +365,21 @@ expect "F5 a frame against itself shows no motion" 0 "changed 0/"
 
 run "$QA/frame.py" motion "$FIX/pair-pass.png" "$FIX/ocr-control.png"
 expect "F6 frames of different sizes are refused, not compared" 1 "cannot be compared"
+
+run "$QA/frame.py" lines "$FIX/pair-pass.png" '#767676' --min 160
+if [ "$CODE" = 0 ] \
+   && printf '%s' "$OUT" | grep -Fq "row line  y 20..59 (40 px thick)  x 40..199  longest run 160 px" \
+   && ! printf '%s' "$OUT" | grep -Fq "column line"; then
+  ok "F7 lines finds the rows the fixture's block runs across, and no column that short"
+else
+  bad "F7 lines reported the wrong lines" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"
+fi
+
+run "$QA/frame.py" lines "$FIX/pair-pass.png" '#767676' --min 161
+expect "F8 lines says there is no line when no run is that long" 1 "NO LINE"
+
+run "$QA/frame.py" lines "$FIX/pair-pass.png" 'not-a-color'
+expect "F9 lines refuses a color it cannot read" 1 "not a 3- or 6-digit hex value"
 
 echo ""
 echo "=== O. the OCR gate and the finder ==="
