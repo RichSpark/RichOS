@@ -1019,12 +1019,19 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     }
 
     private func resumeAfterPermissionPrompt() async {
-        if NSWorkspace.shared.frontmostApplication != source {
-            if #available(macOS 14.0, *) { _ = source.activate(from: .current, options: []) }
-            else { _ = source.activate(options: []) }
+        let workspace = NSWorkspace.shared
+        if let settings = workspace.frontmostApplication, settings.bundleIdentifier == "com.apple.systempreferences" {
+            // Settings did not yield activation to RichGlance. Put it away after the grant so
+            // it cannot obscure the selected window behind it.
+            _ = settings.hide()
         }
-        // Settings can stay in front briefly after activation is requested. Keep ignoring its
-        // frames and app activation notifications until the captured app is actually back.
+        if workspace.frontmostApplication != source, let appURL = source.bundleURL {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            configuration.addsToRecentItems = false
+            _ = try? await workspace.openApplication(at: appURL, configuration: configuration)
+        }
+        // Keep ignoring Settings frames until the original source is actually back.
         let until = ContinuousClock.now + .seconds(5)
         while NSWorkspace.shared.frontmostApplication != source {
             guard recording, !Task.isCancelled else { return }
