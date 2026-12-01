@@ -229,7 +229,7 @@ final class DesktopPanels {
             let pointerOnPanels = [left, right].contains { $0.isVisible && $0.frame.insetBy(dx: -14, dy: -14).contains(pointer) }
             let pointerOnDock = dock?.insetBy(dx: -14, dy: -14).contains(pointer) == true
             if nearEdge || (hideAfter > now && (pointerOnPanels || pointerOnDock)) { hideAfter = now + 0.7 }
-            let usingPanelKeys = hideAfter > 0 && (left.isKeyWindow || right.isKeyWindow)
+            let usingPanelKeys = hideAfter > 0 && (left.usingKeyboard || right.usingKeyboard)
             if now >= hideAfter, !usingPanelKeys {
                 let restingLeft = sideBySide(coordinates, dock: dock ?? lastDockFrame)?.0.minX ?? (safe.midX - 164)
                 left.orderOut(nil)
@@ -281,6 +281,7 @@ private final class DockPanel: NSPanel {
     private let glass = DockGlass()
     private var keyboardHint: NSPanel?
     private var boundaryTimer: Timer?
+    private(set) var usingKeyboard = false
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -296,7 +297,19 @@ private final class DockPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func sendEvent(_ event: NSEvent) {
+        // A nonactivating panel can keep key status after another app has the pointer.
+        // Only actual keyboard navigation holds an auto-hidden panel open.
+        switch event.type {
+        case .keyDown: usingKeyboard = true
+        case .leftMouseDown, .rightMouseDown: usingKeyboard = false
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
     override func resignKey() {
+        usingKeyboard = false
         keyboardHint?.orderOut(nil)
         super.resignKey()
     }
@@ -359,6 +372,7 @@ private final class DockPanel: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
+        usingKeyboard = false
         boundaryTimer?.invalidate()
         boundaryTimer = nil
         keyboardHint?.orderOut(nil)
