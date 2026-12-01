@@ -367,7 +367,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private func automaticHoverRows(after step: (dx: Int, dy: Int)?) -> Range<Int>? {
         // The browser can paint a highlight at the wheel target or leave it on the row
         // that just moved past it. Give the clean pixels already captured there priority.
-        guard scrollingByItself, accepted > 1, let step else { return nil }
+        guard scrollingByItself, let step else { return nil }
         let center = Int(crop.height / 2)
         let projected = center - step.dy
         let reach = Int((130 * crop.height / max(1, region.height)).rounded())

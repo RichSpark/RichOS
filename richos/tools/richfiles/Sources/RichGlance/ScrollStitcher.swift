@@ -415,7 +415,8 @@ struct ScrollStitcher {
         }
         fixed = layout
         // The newest view of a place wins: a picture that finished loading replaces its placeholder.
-        keepBody(frame, in: layout.body(next, at: frame.origin), preserveOverlap: match.exactTranslation)
+        keepBody(frame, in: layout.body(next, at: frame.origin), preserveOverlap: match.exactTranslation,
+                 protectHoverOverlap: !placing)
         keep(frame)
         issue = nil
         return .moved(dx: offset.x, dy: offset.y)
@@ -843,7 +844,8 @@ struct ScrollStitcher {
 
     /// A stationary repaint only replaces the pixels that changed, away from the pointer.
     private mutating func keepBody(_ frame: Frame, in body: CGRect, changedFrom previous: Raster? = nil,
-                                   excluding repaintExclusions: [Range<Int>] = [], preserveOverlap: Bool = false) {
+                                   excluding repaintExclusions: [Range<Int>] = [], preserveOverlap: Bool = false,
+                                   protectHoverOverlap: Bool = false) {
         let (start, end) = (Int(body.minX), Int(body.maxX))
         let thumbStart = frame.origin.x + frame.raster.width - (frame.rightThumb.keys.max() ?? 0)
         let thumbOverlap = min(end, max(start, thumbStart))
@@ -857,7 +859,11 @@ struct ScrollStitcher {
                     if frame.raster.pixels[range].elementsEqual(previous.pixels[range]) { continue }
                 }
                 // A place a view showed away from the pointer is not replaced by one under it.
-                if underPointer, let kept = rows[y], !kept.underPointer, kept.x <= start, kept.x + kept.pixels.count >= end {
+                // Automatic steps first see the page at its leading edge, away from the wheel
+                // target. Preserve that overlap even if the preceding frame was also marked as
+                // potentially lit, since Chrome can repaint a hover late in the next view.
+                if underPointer, let kept = rows[y], !kept.underPointer || protectHoverOverlap,
+                   kept.x <= start, kept.x + kept.pixels.count >= end {
                     continue
                 }
                 var row = rows.removeValue(forKey: y) ?? Row(x: start, pixels: [])
