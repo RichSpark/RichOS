@@ -158,6 +158,11 @@ final class DesktopPanels {
         }
     }
 
+    func showBoundary(_ message: String) {
+        if left.isVisible { left.showBoundary(message) }
+        else if ledge.isVisible { ledge.showBoundary(message) }
+    }
+
     func dismiss() {
         left.orderOut(nil)
         right.orderOut(nil)
@@ -259,6 +264,7 @@ final class DesktopPanels {
 private final class DockPanel: NSPanel {
     private let glass = DockGlass()
     private var keyboardHint: NSPanel?
+    private var boundaryTimer: Timer?
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -291,7 +297,21 @@ private final class DockPanel: NSPanel {
     }
 
     private func showKeyboardHint(for button: DockButton) {
-        guard let text = button.toolTip, let screen else { return }
+        guard let text = button.toolTip else { return }
+        let bounds = convertToScreen(button.convert(button.bounds, to: nil))
+        showHint(text, centeredAt: bounds.midX)
+    }
+
+    func showBoundary(_ text: String) {
+        showHint(text, centeredAt: frame.midX)
+        boundaryTimer?.invalidate()
+        boundaryTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.keyboardHint?.orderOut(nil) }
+        }
+    }
+
+    private func showHint(_ text: String, centeredAt x: CGFloat) {
+        guard let screen else { return }
         let hint = keyboardHint ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                           backing: .buffered, defer: false)
         keyboardHint = hint
@@ -301,8 +321,7 @@ private final class DockPanel: NSPanel {
         label.font = DesktopFonts.text(16, weight: .medium)
         label.textColor = colors.ink
         let width = min(screen.visibleFrame.width - 16, label.fittingSize.width + 22)
-        let bounds = convertToScreen(button.convert(button.bounds, to: nil))
-        let rect = CGRect(x: max(screen.visibleFrame.minX + 8, min(bounds.midX - width / 2,
+        let rect = CGRect(x: max(screen.visibleFrame.minX + 8, min(x - width / 2,
                                                                  screen.visibleFrame.maxX - width - 8)),
                           y: frame.maxY + 10, width: width, height: 29).integral
         let container = NSView(frame: CGRect(origin: .zero, size: rect.size))
@@ -324,6 +343,8 @@ private final class DockPanel: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
+        boundaryTimer?.invalidate()
+        boundaryTimer = nil
         keyboardHint?.orderOut(nil)
         super.orderOut(sender)
     }
@@ -346,6 +367,7 @@ private final class DockGlass: NSVisualEffectView {
     private var buttons: [DesktopPanels.Action: DockButton] = [:]
     private let depthMarks = DockDepth()
     private var showDepth = false
+    private var glassRadius: CGFloat = 0
     private var seenActions: [DesktopPanels.Action]?
     private var seeThrough = false
     private var hovering = false
@@ -421,7 +443,19 @@ private final class DockGlass: NSVisualEffectView {
             }
             button.update(labels: labels, selected: action == selected, available: !disabled.contains(action), hint: hint)
         }
-        layer?.cornerRadius = ledge ? 6 : compact ? 14 : 16
+        let radius: CGFloat = ledge ? 6 : compact ? 14 : 16
+        if glassRadius != radius {
+            glassRadius = radius
+            layer?.cornerRadius = radius
+            let mask = NSImage(size: NSSize(width: radius * 2 + 1, height: radius * 2 + 1), flipped: false) { bounds in
+                NSColor.black.setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+                return true
+            }
+            mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+            mask.resizingMode = .stretch
+            maskImage = mask
+        }
         self.seeThrough = seeThrough
         handleScroll = depth == nil ? nil : onScroll
         applyMaterial()

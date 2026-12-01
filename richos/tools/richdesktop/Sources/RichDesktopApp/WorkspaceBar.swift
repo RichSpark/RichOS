@@ -5,6 +5,7 @@ final class WorkspaceBar: NSView {
     var overview = false { didSet { needsDisplay = true } }
     var arranging = false { didSet { needsDisplay = true } }
     private var addWindowsButton: NSButton?
+    private var mapCaption: WorkspaceBarLabel?
 
     var addWindowsAnchor: CGRect? {
         guard let button = addWindowsButton, let window else { return nil }
@@ -35,7 +36,22 @@ final class WorkspaceBar: NSView {
         CGRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
     }
 
+    func setMapCaption(_ title: String) {
+        let label = WorkspaceBarLabel(title, style: .secondary)
+        label.alignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -360),
+        ])
+        mapCaption = label
+    }
+
     func clear() {
+        mapCaption?.removeFromSuperview()
+        mapCaption = nil
         addWindowsButton = nil
         for view in controls.arrangedSubviews {
             controls.removeArrangedSubview(view)
@@ -135,7 +151,7 @@ final class WorkspaceBarButton: NSButton {
     required init?(coder: NSCoder) { nil }
     override var intrinsicContentSize: NSSize {
         let textWidth = (title as NSString).size(withAttributes: [.font: font ?? DesktopFonts.text(16)]).width
-        return NSSize(width: ceil(textWidth) + 22, height: 30)
+        return NSSize(width: min(245, ceil(textWidth) + 22), height: 30)
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -163,10 +179,14 @@ final class WorkspaceBarButton: NSButton {
             path.stroke()
         }
         let ink = (primary ? palette.onGold : palette.ink).withAlphaComponent(isEnabled ? 1 : 0.45)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? DesktopFonts.text(16), .foregroundColor: ink]
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingTail
+        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? DesktopFonts.text(16),
+                                                         .foregroundColor: ink, .paragraphStyle: paragraph]
         let label = title as NSString
-        let size = label.size(withAttributes: attributes)
-        label.draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2),
-                   withAttributes: attributes)
+        let height = label.size(withAttributes: attributes).height
+        let area = CGRect(x: 7, y: (bounds.height - height) / 2, width: bounds.width - 14, height: height + 1)
+        label.draw(with: area, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
     }
 }
