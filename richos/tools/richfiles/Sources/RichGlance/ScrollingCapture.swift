@@ -1189,6 +1189,20 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     if progress.update == .unmatched || progress.update == .conflict { lastViewLost = true }
                 }
             }
+            if failure == nil, await assembler.hasVisibleOverlayThumb,
+               NSWorkspace.shared.frontmostApplication == source {
+                // A transient scrollbar can still cover the last view when Stop is pressed.
+                // Give it time to fade, then take only a repaint of that same viewport.
+                try? await Task.sleep(for: .milliseconds(850))
+                if !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source,
+                   let clean = try? await ScrollFrameStream.snapshot(
+                    displayID: displayID, size: displaySize, crop: crop,
+                    excluding: controlsCoverSelection ? [] : excludedWindows),
+                   !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source {
+                    let update = await assembler.fillBehindOverlay(clean, pointer: pointerRows())
+                    keepForTesting(clean, update, pointer: pointerRows(), final: true)
+                }
+            }
             restorePointer()
             let (image, detail) = await assembler.finish(stoppingFor: failure, requireComplete: mode != .manual)
             let (page, still) = await assembler.takePage()
@@ -1611,6 +1625,12 @@ actor ScrollAssembly {
     }
 
     func preview() -> CGImage? { stitcher.image(previewLimit: 136, page: true) }
+
+    var hasVisibleOverlayThumb: Bool { stitcher.hasVisibleOverlayThumb }
+
+    func fillBehindOverlay(_ image: CGImage, pointer: Range<Int>?) -> ScrollStitcher.Update {
+        stitcher.append(image, pointer: pointer, stationaryOnly: true)
+    }
 
     /// The picture with every still part once, and the reason the capture ended. `takePage()` then
     /// gives the page only, where the still parts were and, after the limit, where the next part

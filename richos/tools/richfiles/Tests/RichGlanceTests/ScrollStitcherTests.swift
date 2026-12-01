@@ -903,17 +903,24 @@ final class ScrollStitcherTests: XCTestCase {
             let frame = crop(page, x: 0, y: y, w: 600, h: 400)
             return y == 0 ? frame : withBox(frame, x: 589, y: y * 400 / 1600, w: 7, h: 100, gray: 0.45)
         }
-        let sut = scrollDown(1600, viewport: 400, step: 112, view: view)
+        var sut = scrollDown(1600, viewport: 400, step: 112, view: view)
         let actual = try XCTUnwrap(sut.image(page: true))
         XCTAssertEqual(actual.height, 1600)
         XCTAssertEqual(actual.width, 600)
         guard actual.width == 600, actual.height == 1600 else { return }
         let expected = pixels(page)
         let found = pixels(actual)
+        let thumb = pixels(view(1_200))[300 * 600 + 589]
+        XCTAssertFalse(found.contains(thumb), "no scrollbar in Page Only, even when it is still visible at Stop")
+        XCTAssertFalse(pixels(try XCTUnwrap(sut.image())).contains(thumb), "no scrollbar in Everything")
         for y in 0..<1600 {
             XCTAssertEqual(found[(y * 600 + 596)..<((y + 1) * 600)],
                            expected[(y * 600 + 596)..<((y + 1) * 600)], "page to the right of the thumb, row \(y)")
         }
+        XCTAssertEqual(sut.append(crop(page, x: 0, y: 1130, w: 600, h: 400), stationaryOnly: true), .unmatched)
+        XCTAssertEqual(sut.append(crop(page, x: 0, y: 1200, w: 600, h: 400), stationaryOnly: true), .unchanged)
+        let clean = pixels(try XCTUnwrap(sut.image(requireComplete: true, page: true)))
+        XCTAssertEqual(clean[(1200 * 600)...], expected[(1200 * 600)...], "a calm last view supplies the obscured page")
     }
 
     func testHighlightUnderTheRestingPointerDoesNotStopTheCapture() throws {
