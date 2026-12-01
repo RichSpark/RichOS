@@ -37,7 +37,9 @@
 #              arrow: the way is chosen by a click on its arrow on the area, in the middle of the arrow,
 #                and the bar must then name that way
 #              keys: the way is chosen as a hand on the keyboard does, S then Return (manual: S, three
-#                presses of the down arrow, Return), with a screenshot of the four ways and their arrows
+#                presses of the down arrow, Return), with a screenshot of the four ways and their arrows;
+#                on the result → walks the gold to each button, ← back, then Space forward and
+#                Shift-Space back, each stop checked against the sentence round 120.2 gives that button
 #              grantlater: the first-ever automatic scroll, with RichGlance not yet allowed to scroll
 #                (its Accessibility and event-posting grants removed before the scenario): the bar must
 #                ask "Allow RichGlance to scroll for you"; Return (Open System Settings, gold) opens the
@@ -272,7 +274,7 @@ chrome_app='/Applications/Google Chrome.app'
 guest --push "$T/hid-key.py" /Users/admin/hid-key.py
 # A key pressed the way a hardware keyboard presses it (hid-key.py, key codes as macOS numbers them).
 key() { guest /usr/bin/python3 /Users/admin/hid-key.py "$@" >/dev/null; }
-KEY_S=1 KEY_M=46 KEY_1=18 KEY_ESC=53 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126 KEY_LEFT=123 KEY_RIGHT=124
+KEY_S=1 KEY_M=46 KEY_1=18 KEY_ESC=53 KEY_RETURN=36 KEY_DOWN=125 KEY_UP=126 KEY_LEFT=123 KEY_RIGHT=124 KEY_SPACE=49
 # Read one picture (or parts joined by +) back against the page's lines; prints the checker's last line.
 read_back() {
     local pictures="$1" how="$2" out="$3"
@@ -641,10 +643,20 @@ REVOKE
     else
         case "$options" in *,keys,*)
             # Round 120.2: → walks the gold through Open in Editor, Save PNG… and Capture Again; ← back.
-            for stage in gold-on-open-in-editor gold-on-save-png gold-on-capture-again; do
-                key "$KEY_RIGHT"; sleep 0.5; shot "$stage"; panel_words "$stage"
+            # Each stop is checked against the sentence round 120.2 gives that gold button.
+            local said
+            for stage in 'gold-on-open-in-editor:Return opens it in the editor.' 'gold-on-save-png:Return saves it as a PNG file.' \
+                         'gold-on-capture-again:Return starts over on the same area.'; do
+                key "$KEY_RIGHT"; sleep 0.5; shot "${stage%%:*}"; panel_words "${stage%%:*}"
+                said=$(panel_text "${stage%%:*}")
+                case "$said" in *"${stage#*:}"*) ;; *) fail "→ to ${stage%%:*} did not say: ${stage#*:}" ;; esac
             done
             key "$KEY_LEFT" --times 3; sleep 0.3
+            # Space moves it forward and Shift-Space back, as round 119's after-capture bar does.
+            key "$KEY_SPACE"; sleep 0.5; shot space-gold-on-open-in-editor; panel_words space-gold-on-open-in-editor
+            case "$(panel_text space-gold-on-open-in-editor)" in *'Return opens it in the editor.'*) ;; *) fail 'Space did not move the gold to Open in Editor' ;; esac
+            key "$KEY_SPACE" --shift; sleep 0.5; shot shift-space-gold-on-copy; panel_words shift-space-gold-on-copy
+            case "$(panel_text shift-space-gold-on-copy)" in *'Return copies it and takes you back to'*) ;; *) fail 'Shift-Space did not move the gold back to Copy Image' ;; esac
             # Round 120: Picture shows: The page only · Everything selected.
             if click 'Everything selected'; then
                 sleep 0.8; shot parts-everything-selected; panel_words everything-selected
