@@ -12,12 +12,30 @@ struct CanvasTile {
     let icon: NSImage?
     var schematic: [CGRect] = []
     var coveringApp: String?
+    var map: CanvasMapTile?
+}
+
+struct CanvasMapPreview {
+    let frame: CGRect
+    let name: String
+    let icon: NSImage?
+}
+
+struct CanvasMapTile {
+    let previews: [CanvasMapPreview]
+    let subtitle: String
+    let context: String
+    let open: Bool
+    let wallpaper: NSImage?
+    let display: CGRect?
 }
 
 struct CanvasPlace {
     let label: String
     let detail: String
     let actions: [String]
+
+    var needsAttention: Bool { label == "Needs you" || label == "Original unavailable" || label == "Opened in App" }
 }
 
 final class CanvasPanel: NSPanel {
@@ -49,6 +67,9 @@ final class CanvasSurface: NSView {
     var allowsSweep = false
     var editing = false
     var showsChrome = true { didSet { needsDisplay = true } }
+    var isMap = false { didSet { needsDisplay = true } }
+    var mapReturns = false { didSet { needsDisplay = true } }
+    var sweepCount = 0 { didSet { needsDisplay = true } }
     var onPress: (() -> Void)?
     var onHover: ((CGPoint?) -> Void)?
     var onScroll: ((NSEvent, CGPoint) -> Void)?
@@ -124,7 +145,13 @@ final class CanvasSurface: NSView {
     }
 
     func tile(at point: CGPoint) -> CanvasTile? {
-        tiles.first { $0.kind != .group && $0.frame.contains(point) }
+        tiles.first {
+            if $0.kind == .workspace {
+                return CGRect(x: $0.frame.minX, y: $0.frame.minY,
+                              width: $0.frame.width, height: $0.frame.height + 70).contains(point)
+            }
+            return $0.kind != .group && $0.frame.contains(point)
+        }
             ?? tiles.first { $0.kind == .group && groupBorder($0, contains: point) }
     }
 
@@ -251,6 +278,7 @@ final class CanvasSurface: NSView {
 
     private func resetDrag() {
         marquee = nil
+        sweepCount = 0
         anchor = nil
         dragged = nil
         dragOffset = .zero
@@ -259,12 +287,14 @@ final class CanvasSurface: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let light = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
-        let background = light ? NSColor(srgbRed: 0.95, green: 0.94, blue: 0.91, alpha: 1) : NSColor(srgbRed: 0.047, green: 0.075, blue: 0.133, alpha: 1)
-        let tileFill = light ? NSColor(srgbRed: 0.99, green: 0.98, blue: 0.96, alpha: 1) : NSColor(srgbRed: 0.08, green: 0.12, blue: 0.20, alpha: 1)
-        let gold = light ? NSColor(srgbRed: 0.44, green: 0.34, blue: 0.08, alpha: 1) : NSColor(srgbRed: 0.85, green: 0.70, blue: 0.36, alpha: 1)
-        background.setFill()
-        dirtyRect.fill()
+        let palette = DesktopDesign(effectiveAppearance)
+        let tileFill = palette.card
+        let gold = palette.goldText
+        drawGround(in: dirtyRect, palette: palette)
+        if isMap {
+            for tile in tiles { drawMapTile(tile, palette: palette) }
+            return
+        }
 
         let covered = Set(tiles.lazy.filter { $0.kind == .coveredLabel }.map(\.id))
         for original in tiles.reversed() {
@@ -292,32 +322,27 @@ final class CanvasSurface: NSView {
                 let dash: [CGFloat] = [5, 4]
                 outline.setLineDash(dash, count: dash.count, phase: 0)
             }
-            (active ? gold : NSColor.separatorColor).setStroke()
+            (active ? gold : palette.control).setStroke()
             outline.lineWidth = active ? 2 : 1
             outline.stroke()
             if !tile.schematic.isEmpty {
                 paintSchematic(tile.schematic, in: tile.frame.insetBy(dx: 16, dy: 29))
             }
             if let preview = previews[tile.id], places[tile.id] == nil, tile.kind == .window, tile.frame.width >= 160, tile.frame.height >= 100 {
-                let available = tile.frame.insetBy(dx: 7, dy: 7)
-                let scale = min(available.width / preview.size.width, (available.height - 23) / preview.size.height)
-                let size = CGSize(width: preview.size.width * scale, height: preview.size.height * scale)
-                let rect = CGRect(x: available.midX - size.width / 2, y: available.midY - size.height / 2 + 10,
-                                  width: size.width, height: size.height)
-                NSGraphicsContext.saveGraphicsState()
-                outline.addClip()
-                preview.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                NSGraphicsContext.restoreGraphicsState()
+                drawPreview(preview, in: tile.frame, clip: outline)
+                if !covered.contains(tile.id) { drawWindowTag(tile, palette: palette) }
             } else if tile.kind == .coveredLabel, let icon = tile.icon {
                 icon.draw(in: CGRect(x: tile.frame.minX + 6, y: tile.frame.midY - 7, width: 14, height: 14),
                           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             } else if let icon = tile.icon, tile.frame.width >= 12, tile.frame.height >= 12 {
-                let side = min(46, min(tile.frame.width - 4, tile.frame.height - 4))
-                icon.draw(in: CGRect(x: tile.frame.midX - side / 2, y: tile.frame.midY - side / 2, width: side, height: side),
+                let side = min(46, tile.frame.width - 6, tile.frame.height - 6)
+                let center = tile.frame.height > 62 && tile.frame.width > 60 ? tile.frame.midY - 9 : tile.frame.midY
+                icon.draw(in: CGRect(x: tile.frame.midX - side / 2, y: center - side / 2, width: side, height: side),
                           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
             if tile.frame.width >= 60, tile.frame.height >= 22,
-               tile.kind != .window || !covered.contains(tile.id) {
+               tile.kind != .window || (!covered.contains(tile.id) &&
+                 (places[tile.id] != nil || previews[tile.id] == nil || tile.frame.width < 160 || tile.frame.height < 100)) {
                 var frame = CanvasGeometry.titleFrame(in: tile.frame)
                 var label = tile.title
                 if tile.kind == .coveredLabel {
@@ -329,7 +354,12 @@ final class CanvasSurface: NSView {
                 } else if let place = places[tile.id] {
                     label += " · " + place.label
                 }
-                drawLabel(label, in: frame, size: 14, color: .labelColor)
+                let centered = tile.kind == .window && places[tile.id] == nil
+                if centered {
+                    frame = CGRect(x: tile.frame.minX + 4, y: tile.frame.midY + 21,
+                                   width: tile.frame.width - 8, height: 18)
+                }
+                drawLabel(label, in: frame, size: 14, color: palette.ink, alignment: centered ? .center : .left)
             }
             if let place = places[tile.id], tile.kind == .window, tile.frame.width >= 152, tile.frame.height >= 124 {
                 let detail = covered.contains(tile.id) ? place.label + " · " + place.detail : place.detail
@@ -342,9 +372,9 @@ final class CanvasSurface: NSView {
                 }
             }
             if editing, active, tile.kind != .coveredLabel {
-                gold.setFill()
+                palette.gold.setFill()
                 NSBezierPath(roundedRect: CGRect(x: tile.frame.maxX - 8, y: tile.frame.maxY - 8,
-                                                width: 8, height: 8), xRadius: 2, yRadius: 2).fill()
+                                                width: 16, height: 16), xRadius: 4, yRadius: 4).fill()
             }
         }
 
@@ -354,7 +384,16 @@ final class CanvasSurface: NSView {
             outline.fill()
             gold.setStroke()
             outline.lineWidth = 2
+            let dash: [CGFloat] = [5, 4]
+            outline.setLineDash(dash, count: dash.count, phase: 0)
             outline.stroke()
+            let count = "\(sweepCount) window\(sweepCount == 1 ? "" : "s")"
+            let width = CanvasSurface.titleWidth(count) + 22
+            let badge = CGRect(x: max(6, min(bounds.maxX - width - 8, marquee.minX)),
+                               y: max(49, marquee.minY - 32), width: width, height: 27)
+            palette.gold.setFill()
+            NSBezierPath(roundedRect: badge, xRadius: 7, yRadius: 7).fill()
+            drawLabel(count, in: badge.insetBy(dx: 10, dy: 5), size: 14, color: palette.onGold)
         }
         if let dragged, dragOffset != .zero {
             let outline = NSBezierPath(roundedRect: dragged.frame.offsetBy(dx: dragOffset.dx, dy: dragOffset.dy), xRadius: 8, yRadius: 8)
@@ -371,18 +410,166 @@ final class CanvasSurface: NSView {
             NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
             drawLabel(notice, in: frame.insetBy(dx: 7, dy: 4), size: 14, color: .labelColor)
         }
-        if showsChrome {
-            drawLabel(title, in: CGRect(x: 20, y: 14, width: max(0, bounds.width - 40), height: 26), size: 19, color: .labelColor)
-            drawLabel(hint, in: CGRect(x: 20, y: 42, width: max(0, bounds.width - 40), height: 22), size: 14, color: .secondaryLabelColor)
+        let defaults = ["Drag across windows to focus", "In This View"]
+        if showsChrome, !hint.isEmpty, !defaults.contains(hint), marquee == nil {
+            let message = editing ? "Click windows to select them. Drag one to move it, or its corner to resize it. A group is selected by its name." : hint
+            let width = min(bounds.width - 20, ceil((message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 16)]).width) + 32)
+            let rect = CGRect(x: bounds.midX - width / 2, y: bounds.maxY - 65, width: width, height: 41)
+            let toast = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+            palette.card.setFill()
+            toast.fill()
+            palette.control.setStroke()
+            toast.stroke()
+            drawLabel(message, in: rect.insetBy(dx: 15, dy: 11), size: 16, color: palette.ink)
         }
         let finish = afterPaint
         afterPaint = nil
         finish?()
     }
 
-    private func drawLabel(_ label: String, in frame: CGRect, size: CGFloat, color: NSColor) {
+    private func drawPreview(_ preview: NSImage, in frame: CGRect, clip: NSBezierPath) {
+        guard preview.size.width > 0, preview.size.height > 0 else { return }
+        let scale = min(frame.width / preview.size.width, frame.height / preview.size.height)
+        let size = CGSize(width: preview.size.width * scale, height: preview.size.height * scale)
+        let rect = CGRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2,
+                          width: size.width, height: size.height)
+        NSGraphicsContext.saveGraphicsState()
+        clip.addClip()
+        preview.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private func drawWindowTag(_ tile: CanvasTile, palette: DesktopDesign, badge: String? = nil) {
+        let titleWidth = Self.titleWidth(tile.title)
+        let badgeWidth = badge.map { Self.titleWidth($0) + 19 } ?? 0
+        let width = min(tile.frame.width, titleWidth + 37 + badgeWidth)
+        guard width >= 62 else { return }
+        let frame = CGRect(x: tile.frame.minX, y: tile.frame.minY, width: width, height: 31)
+        let tag = NSBezierPath(roundedRect: frame, xRadius: 8, yRadius: 8)
+        palette.card.setFill()
+        tag.fill()
+        palette.line.setStroke()
+        tag.stroke()
+        tile.icon?.draw(in: CGRect(x: frame.minX + 6, y: frame.minY + 6, width: 19, height: 19),
+                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        drawLabel(tile.title, in: CGRect(x: frame.minX + 32, y: frame.minY + 6,
+                                         width: max(0, frame.width - 38 - badgeWidth), height: 18),
+                  size: 14, color: palette.ink)
+        if let badge, width >= badgeWidth + 45 {
+            palette.control.setFill()
+            CGRect(x: frame.maxX - badgeWidth, y: frame.minY + 6, width: 1, height: 19).fill()
+            drawLabel(badge, in: CGRect(x: frame.maxX - badgeWidth + 8, y: frame.minY + 6,
+                                         width: badgeWidth - 12, height: 18), size: 14, color: palette.ink)
+        }
+    }
+
+    private func drawGround(in dirty: CGRect, palette: DesktopDesign) {
+        (isMap ? palette.world : palette.ground).setFill()
+        dirty.fill()
+        if isMap {
+            palette.goldText.withAlphaComponent(0.10).setStroke()
+            let center = CGPoint(x: bounds.midX, y: bounds.maxY * 1.20)
+            for radius in stride(from: 80.0, through: hypot(bounds.width, bounds.height), by: 80) {
+                let ring = NSBezierPath(ovalIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                                       width: radius * 2, height: radius * 2))
+                ring.lineWidth = 0.65
+                ring.stroke()
+            }
+        } else {
+            palette.control.withAlphaComponent(0.32).setFill()
+            let dots = NSBezierPath()
+            var y = floor(dirty.minY / 28) * 28
+            while y < dirty.maxY {
+                var x = floor(dirty.minX / 28) * 28
+                while x < dirty.maxX {
+                    dots.appendOval(in: CGRect(x: x - 1, y: y + 10, width: 2, height: 2))
+                    x += 28
+                }
+                y += 28
+            }
+            dots.fill()
+        }
+    }
+
+    private func drawMapTile(_ tile: CanvasTile, palette: DesktopDesign) {
+        guard let map = tile.map else { return }
+        let frame = tile.frame
+        let active = tile.id == hovered || tile.id == keyboardTarget
+        let card = NSBezierPath(roundedRect: frame, xRadius: 9, yRadius: 9)
+        palette.ground.setFill()
+        card.fill()
+        NSGraphicsContext.saveGraphicsState()
+        card.addClip()
+        if let wallpaper = map.wallpaper {
+            wallpaper.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 0.65, respectFlipped: true, hints: nil)
+        }
+        let source = map.display ?? CanvasGeometry.enclosingFrame(map.previews.map(\.frame))
+        let inner = CanvasGeometry.fitted(source, within: frame.insetBy(dx: 10, dy: 10), maximumScale: 1)
+        if !inner.isNull, source.width > 0 {
+            let scale = inner.width / source.width
+            for preview in map.previews.reversed() {
+                let rect = CGRect(x: inner.minX + (preview.frame.minX - source.minX) * scale,
+                                  y: inner.minY + (preview.frame.minY - source.minY) * scale,
+                                  width: preview.frame.width * scale, height: preview.frame.height * scale)
+                let outline = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+                palette.card.setFill()
+                outline.fill()
+                palette.control.setStroke()
+                outline.stroke()
+                let side = min(40, rect.width - 6, rect.height - 6)
+                if let icon = preview.icon, side > 4 {
+                    let roomForTitle = rect.height > 58 && rect.width >= 66
+                    let centerY = roomForTitle ? rect.midY - 8 : rect.midY
+                    icon.draw(in: CGRect(x: rect.midX - side / 2, y: centerY - side / 2, width: side, height: side),
+                              from: .zero, operation: .sourceOver, fraction: map.open ? 1 : 0.58,
+                              respectFlipped: true, hints: nil)
+                    if roomForTitle {
+                        drawLabel(preview.name, in: CGRect(x: rect.minX + 6, y: centerY + side / 2 + 4,
+                                                           width: rect.width - 12, height: 18),
+                                  size: 14, color: palette.ink, alignment: .center)
+                    }
+                }
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        (active ? palette.goldText : palette.control).setStroke()
+        if !map.open && !active {
+            let dash: [CGFloat] = [4, 4]
+            card.setLineDash(dash, count: dash.count, phase: 0)
+        }
+        card.lineWidth = active ? 1.5 : 1
+        card.stroke()
+        let title = tile.title as NSString
+        let font = NSFont.serifWorkspaceFont(size: 21)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        title.draw(in: CGRect(x: frame.minX + 7, y: frame.maxY + 6, width: frame.width - 14, height: 28),
+                   withAttributes: [.font: font, .foregroundColor: palette.ink, .paragraphStyle: style,
+                                    .underlineStyle: active ? NSUnderlineStyle.single.rawValue : 0])
+        let dot = map.display == nil
+        if dot {
+            (map.open ? NSColor.systemGreen : palette.control).setFill()
+            NSBezierPath(ovalIn: CGRect(x: frame.minX + 7, y: frame.maxY + 39, width: 8, height: 8)).fill()
+        }
+        drawLabel(map.subtitle, in: CGRect(x: frame.minX + (dot ? 23 : 7), y: frame.maxY + 34,
+                                          width: frame.width - (dot ? 30 : 14), height: 21),
+                  size: 16, color: palette.soft)
+        drawLabel(map.context, in: CGRect(x: frame.minX + 7, y: frame.maxY + 57, width: frame.width - 14, height: 21),
+                  size: 16, color: palette.soft)
+        if tile.id == hovered {
+            let cue = mapReturns ? "Roll in returns here" : "Roll in to enter"
+            let width = CanvasSurface.titleWidth(cue) + 26
+            let badge = CGRect(x: frame.maxX - width - 10, y: frame.maxY - 38, width: width, height: 28)
+            palette.gold.setFill()
+            NSBezierPath(roundedRect: badge, xRadius: 8, yRadius: 8).fill()
+            drawLabel(cue, in: badge.insetBy(dx: 11, dy: 5), size: 14, color: palette.onGold, alignment: .center)
+        }
+    }
+
+    private func drawLabel(_ label: String, in frame: CGRect, size: CGFloat, color: NSColor, alignment: NSTextAlignment = .left) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.alignment = alignment
         (label as NSString).draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [
             .font: Self.labelFont(size: size), .foregroundColor: color, .paragraphStyle: paragraph,
         ])

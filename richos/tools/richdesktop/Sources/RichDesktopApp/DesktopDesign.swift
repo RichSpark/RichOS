@@ -7,6 +7,7 @@ struct DesktopDesign {
         light = appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
     }
 
+    var world: NSColor { color(0xDDD8CA, 0x060A13) }
     var ground: NSColor { color(0xEAE6DD, 0x0C1322) }
     var card: NSColor { color(0xFDFCF8, 0x182440) }
     var ink: NSColor { color(0x0C1322, 0xDFE4EE) }

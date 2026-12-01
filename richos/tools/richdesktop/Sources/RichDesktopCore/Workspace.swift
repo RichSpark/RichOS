@@ -113,11 +113,13 @@ public struct SavedView: Codable, Identifiable, Equatable, Sendable {
     public let id: UUID
     public var name: String
     public var placements: [WindowPlacement]
+    public var savedAt: Date?
 
-    public init(id: UUID = UUID(), name: String, placements: [WindowPlacement]) {
+    public init(id: UUID = UUID(), name: String, placements: [WindowPlacement], savedAt: Date? = nil) {
         self.id = id
         self.name = name
         self.placements = placements
+        self.savedAt = savedAt
     }
 }
 
