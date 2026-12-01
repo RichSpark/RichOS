@@ -924,6 +924,22 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(clean[(1200 * 600)...], expected[(1200 * 600)...], "a calm last view supplies the obscured page")
     }
 
+    func testAFadingThumbDoesNotReplacePreviouslyCapturedPagePixels() throws {
+        let page = fixture(width: 600, height: 1600)
+        func view(_ y: Int) -> CGImage {
+            let frame = crop(page, x: 0, y: y, w: 600, h: 400)
+            return y == 0 ? frame : withBox(frame, x: 589, y: y / 4, w: 7, h: 100, gray: 0.45)
+        }
+        var sut = scrollDown(1600, viewport: 400, step: 112, view: view)
+        let beforeFade = pixels(try XCTUnwrap(sut.image(page: true)))
+        let last = crop(page, x: 0, y: 1200, w: 600, h: 400)
+        let fading = withBox(last, x: 589, y: 300, w: 7, h: 100, gray: 0.45, alpha: 0.35)
+        XCTAssertEqual(sut.append(fading, stationaryOnly: true), .unchanged)
+        XCTAssertTrue(pixels(try XCTUnwrap(sut.image(page: true))) == beforeFade)
+        XCTAssertEqual(sut.append(last, stationaryOnly: true), .unchanged)
+        XCTAssertTrue(pixels(try XCTUnwrap(sut.image(page: true))) == pixels(page))
+    }
+
     func testHighlightUnderTheRestingPointerDoesNotStopTheCapture() throws {
         // The pointer rests over the page while it scrolls: whatever passes under it is highlighted,
         // a box that stays put. Every step is stitched, and the box is nowhere in the picture. The view
@@ -1320,11 +1336,11 @@ final class ScrollStitcherTests: XCTestCase {
     }
 
     /// A box over a view, its top-left corner at (`x`, `y`) from the view's top left: blue, or of a `gray`.
-    private func withBox(_ view: CGImage, x: Int, y: Int, w: Int, h: Int, gray: CGFloat? = nil) -> CGImage {
+    private func withBox(_ view: CGImage, x: Int, y: Int, w: Int, h: Int, gray: CGFloat? = nil, alpha: CGFloat = 1) -> CGImage {
         let context = CGContext(data: nil, width: view.width, height: view.height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: colorSpace, bitmapInfo: bitmap.rawValue)!
         context.draw(view, in: CGRect(x: 0, y: 0, width: view.width, height: view.height))
-        context.setFillColor(gray.map { CGColor(gray: $0, alpha: 1) } ?? CGColor(red: 0.12, green: 0.35, blue: 0.8, alpha: 1))
+        context.setFillColor(gray.map { CGColor(gray: $0, alpha: alpha) } ?? CGColor(red: 0.12, green: 0.35, blue: 0.8, alpha: 1))
         context.fill(CGRect(x: x, y: view.height - y - h, width: w, height: h))
         return context.makeImage()!
     }

@@ -308,7 +308,7 @@ struct ScrollStitcher {
             // the page has taken past the pointer: not taken. What changes ahead of the pointer (a picture
             // that finished loading) is: round 120 shows changing content as it last looked.
             next.kept = next.lit
-            let rightThumb = Self.repaintedThumb(last, in: next)
+            let rightThumb = repaintedThumb(last, in: next)
             let frame = Frame(raster: next, origin: last.origin, rightThumb: rightThumb)
             let body = fixed?.body(next, at: frame.origin) ?? frame.viewport
             let hover = Self.hoverRepaintRows(from: last.raster, to: next)
@@ -768,20 +768,49 @@ struct ScrollStitcher {
 
     /// Keep the mask across stationary repaints while the same thumb is visible, including during
     /// its fade. Once its long edge disappears, the new view can fill the covered pixels.
-    private static func repaintedThumb(_ last: Frame, in raster: Raster) -> [Int: Range<Int>] {
+    private func repaintedThumb(_ last: Frame, in raster: Raster) -> [Int: Range<Int>] {
         let width = raster.width
-        let reach = indicatorReach(width)
+        let reach = Self.indicatorReach(width)
         return last.rightThumb.filter { depth, span in
             let x = width - depth
             let middle = (span.lowerBound + span.upperBound) / 2
             let color = raster.pixels[middle * width + x]
             let matches = span.count(where: { y in
                 let i = y * width + x
-                return near(raster.pixels[i], color) && !near(raster.pixels[i], raster.pixels[i - reach]) &&
-                    !near(raster.pixels[i], raster.pixels[i - 2 * reach])
+                return Self.near(raster.pixels[i], color) && !Self.near(raster.pixels[i], raster.pixels[i - reach]) &&
+                    !Self.near(raster.pixels[i], raster.pixels[i - 2 * reach])
             })
-            return matches * 3 >= span.count * 2
+            return matches * 3 >= span.count * 2 || showsFadingThumb(last, in: raster, column: x, span: span)
         }
+    }
+
+    /// A translucent thumb takes on the texture beneath it. Where earlier views showed
+    /// the page, test for the same amount of fade over those known pixels.
+    private func showsFadingThumb(_ last: Frame, in raster: Raster, column x: Int, span: Range<Int>) -> Bool {
+        var samples = 0
+        var oldEnergy = 0.0
+        var newEnergy = 0.0
+        var dot = 0.0
+        for y in span {
+            guard let row = rows[last.origin.y + y] else { continue }
+            let column = last.origin.x + x - row.x
+            guard row.pixels.indices.contains(column), row.pixels[column] > Self.behindThumb else { continue }
+            let clean = row.pixels[column]
+            let index = y * raster.width + x
+            for shift in [0, 8, 16] {
+                let base = Int((clean >> shift) & 255)
+                let old = Double(Int((last.raster.pixels[index] >> shift) & 255) - base)
+                let new = Double(Int((raster.pixels[index] >> shift) & 255) - base)
+                samples += 1
+                oldEnergy += old * old
+                newEnergy += new * new
+                dot += old * new
+            }
+        }
+        guard samples >= 12, oldEnergy > Double(samples * 16) else { return false }
+        let remaining = dot / oldEnergy
+        let squaredError = newEnergy - dot * remaining
+        return (0.03...1.05).contains(remaining) && squaredError <= Double(samples * 16)
     }
 
     private mutating func discardInitialThumb(_ frame: Frame) {
