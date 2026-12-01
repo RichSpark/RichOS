@@ -1088,7 +1088,9 @@ struct ScrollStitcher {
             if moved * 1.25 + 0.05 < inPlace { return sent }
             // A changing region inside a stable viewport can be an animation at the
             // boundary. In the absence of a translation, keep it at its screen position.
-            if inPlace <= 50, inPlace * 2 + 0.05 < moved { return stationary }
+            // A hover outline can repaint several strips even though nearly all of the
+            // foreground stays in place. Require a clear advantage over the sent offset.
+            if inPlace <= 150, inPlace * 3 + 0.05 < moved { return stationary }
             return hasStationaryBorder(old, new) ? stationary : nil
         }
         // Moves whose scan lines line up, however their sampled pixels judged them: a highlight that
