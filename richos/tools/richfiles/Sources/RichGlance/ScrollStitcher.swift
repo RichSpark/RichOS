@@ -1061,7 +1061,9 @@ struct ScrollStitcher {
             // agrees with it clearly better than with no move at all.
             let (moved, inPlace) = (mismatches(old, new, expected, bands: .none), mismatches(old, new, .zero, bands: .none))
             if moved * 1.25 + 0.05 < inPlace { return sent }
-            return nil
+            // A changing region inside a stable viewport can be an animation at the
+            // boundary. In the absence of a translation, keep it at its screen position.
+            return hasStationaryBorder(old, new) ? stationary : nil
         }
         // Moves whose scan lines line up, however their sampled pixels judged them: a highlight that
         // followed the user's pointer, or a link's address shown over the page, can spoil the sample of
@@ -1115,6 +1117,25 @@ struct ScrollStitcher {
                sent.1 * 1.25 + 0.05 < mismatches(old, new, .zero, bands: held) { return sent.0 }
         }
         return counted[1].1 > fewest * 1.25 + 0.05 ? counted[0].0 : nil
+    }
+
+    private static func hasStationaryBorder(_ old: Raster, _ new: Raster) -> Bool {
+        let horizontal = max(2, old.width / 32)
+        let vertical = max(2, old.height / 32)
+        for y in 0..<old.height {
+            let row = y * old.width
+            if y < vertical || y >= old.height - vertical {
+                let range = row..<(row + old.width)
+                if !old.pixels[range].elementsEqual(new.pixels[range]) { return false }
+            } else {
+                for x in 0..<horizontal {
+                    let left = row + x
+                    let right = row + old.width - x - 1
+                    if old.pixels[left] != new.pixels[left] || old.pixels[right] != new.pixels[right] { return false }
+                }
+            }
+        }
+        return true
     }
 
     private static func exactOverlap(_ old: Raster, _ new: Raster, at offset: Offset) -> Bool {

@@ -520,7 +520,8 @@ final class ScrollStitcherTests: XCTestCase {
         var sut = ScrollStitcher()
         XCTAssertEqual(sut.append(frame(0), pointer: -65..<195, placing: false), .initial)
         for n in 1...5 {
-            XCTAssertFalse(sut.append(frame(n), expected: (dx: 0, dy: 13), pointer: -65..<195, placing: false).isMove, "repaint \(n)")
+            XCTAssertEqual(sut.append(frame(n), expected: (dx: 0, dy: 13), pointer: -65..<195, placing: false),
+                           .unchanged, "repaint \(n)")
         }
         XCTAssertEqual(try XCTUnwrap(sut.image()).height, height)
     }
