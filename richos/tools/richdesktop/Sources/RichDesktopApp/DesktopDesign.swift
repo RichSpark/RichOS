@@ -22,6 +22,7 @@ struct DesktopDesign {
     var place: NSColor { color(0x5A6173, 0x6B7EA8) }
     var gold: NSColor { color(0x9C7C34, 0xC2A35C) }
     var goldText: NSColor { color(0x715715, 0xC2A35C) }
+    var edgeTabDepthMark: NSColor { light ? Self.rgb(0x685013) : goldText }
     var onGold: NSColor { Self.rgb(0x0C1322) }
     var selection: NSColor { color(0xF3ECDA, 0x1B2335) }
     var attention: NSColor { color(0x8C4A1B, 0xE09A55) }
