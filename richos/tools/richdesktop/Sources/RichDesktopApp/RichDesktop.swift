@@ -503,7 +503,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func settings() {
         if let settingsWindow {
             NSApp.activate(ignoringOtherApps: true)
-            settingsWindow.makeKeyAndOrderFront(nil)
+            settingsWindow.makeKey()
+            settingsWindow.orderFrontRegardless()
+            trace.info("raised existing Settings dialog")
             return
         }
         guard NSApp.modalWindow == nil else { return }
