@@ -1952,8 +1952,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             case "Open App":
                 guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: source.bundleIdentifier) else { return }
-                NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
-                result = .openedInApp
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = false
+                configuration.addsToRecentItems = false
+                do {
+                    _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+                    result = .openedInApp
+                } catch {
+                    result = .failed
+                }
             case "Open Chat", "Open Window":
                 self.openingPlaces[id] = self.openingText(source, member: member)
                 self.updatePlaces(workspace, with: self.nativeWindows)
