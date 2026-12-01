@@ -30,7 +30,7 @@ private struct BackgroundCaptureSettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
                 Toggle("Capture when RichOS is quit", isOn: Binding(get: { status?.background == true },
-                    set: { value in update { try GlanceHelperControl.setBackground(value) } }))
+                    set: { value in update(openLoginItems: value) { try GlanceHelperControl.setBackground(value) } }))
                     .disabled(status?.service == .approval)
                 Text(backgroundSummary)
                     .foregroundStyle(.secondary)
@@ -47,7 +47,10 @@ private struct BackgroundCaptureSettingsView: View {
             shortcutRow("Capture Again", action: .captureAgain, shortcut: status?.againShortcut)
             shortcutRow("Copy Text", action: .copyText, shortcut: status?.textShortcut)
             if status?.service == .approval {
-                Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
+                HStack {
+                    Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
+                    Button("Turn Off Background Capture") { update { try GlanceHelperControl.setBackground(false) } }
+                }
             } else if status?.enabled == true && status?.registered != true && status?.background == true && feedback.isEmpty {
                 Text("Shortcut unavailable. Choose another combination.")
                     .foregroundStyle(.secondary)
@@ -78,13 +81,15 @@ private struct BackgroundCaptureSettingsView: View {
         if !busy { update { try GlanceHelperControl.restore() } }
     }
 
-    private func update(_ work: @escaping @Sendable () throws -> GlanceHelperControl.Status) {
+    private func update(openLoginItems: Bool = false, _ work: @escaping @Sendable () throws -> GlanceHelperControl.Status) {
         guard !busy else { return }
         busy = true
         feedback = ""
         Task { @MainActor in
-            do { status = try await Task.detached(priority: .userInitiated, operation: work).value }
-            catch {
+            do {
+                status = try await Task.detached(priority: .userInitiated, operation: work).value
+                if openLoginItems && status?.service == .approval { SMAppService.openSystemSettingsLoginItems() }
+            } catch {
                 feedback = error.localizedDescription
                 status = await Task.detached(priority: .userInitiated) { try? GlanceHelperControl.status() }.value
             }
