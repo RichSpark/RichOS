@@ -275,7 +275,9 @@ struct ScrollStitcher {
         // For the picture the rows around the pointer reach half as far again: an entry of a list can be
         // taller than the pointer's rows (the CEO's page: the bottom 20 rows of a lit entry four lines
         // tall were in every picture from the top).
-        next.kept = pointer.map { ($0.lowerBound - $0.count / 2)..<($0.upperBound + $0.count / 2) }?.clamped(to: 0..<image.height)
+        next.kept = placing
+            ? pointer.map { ($0.lowerBound - $0.count / 2)..<($0.upperBound + $0.count / 2) }?.clamped(to: 0..<image.height)
+            : next.lit
         guard let last else {
             let first = Frame(raster: next, origin: .zero)
             keepBody(first, in: first.viewport)

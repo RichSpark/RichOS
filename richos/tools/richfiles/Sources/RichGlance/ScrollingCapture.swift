@@ -340,7 +340,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     }
 
     private func verify(_ frame: CGImage, resampling: Bool = false, expected: (dx: Int, dy: Int)? = nil) async -> ScrollStitcher.Update {
-        let pointer = pointerRows()
+        let pointer = pointerRows() ?? automaticHoverRows(after: expected)
         let progress = await assembler.append(frame, resampling: resampling, expected: expected, pointer: pointer,
                                               placing: !scrollingByItself)
         keepForTesting(frame, progress.update, expected: expected, pointer: pointer, placing: !scrollingByItself,
@@ -362,6 +362,16 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         let row = Int(((region.maxY - mouse.y) * scale).rounded())
         let reach = Int((130 * scale).rounded())
         return (row - reach)..<(row + reach)
+    }
+
+    private func automaticHoverRows(after step: (dx: Int, dy: Int)?) -> Range<Int>? {
+        // The browser can paint a highlight at the wheel target or leave it on the row
+        // that just moved past it. Give the clean pixels already captured there priority.
+        guard scrollingByItself, accepted > 1, let step else { return nil }
+        let center = Int(crop.height / 2)
+        let projected = center - step.dy
+        let reach = Int((130 * crop.height / max(1, region.height)).rounded())
+        return (min(projected, center) - reach)..<(max(projected, center) + reach)
     }
 
     /// A debug build keeps every view the stitcher is given, with what the stitcher made of it, in the
