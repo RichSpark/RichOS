@@ -16,11 +16,11 @@ struct BrowserDragSurface: NSViewRepresentable {
             let folder: URL
             let tab: UUID
             let mode: BrowserViewMode
-            let activePane: Bool
             let split: Bool
         }
 
         let scope: Scope
+        let activePane: Bool
         let color: NSColor
         let canStart: (CGPoint) -> Bool
         let select: (CGRect) -> Void
@@ -99,7 +99,10 @@ struct BrowserDragSurface: NSViewRepresentable {
         private var marqueeTiming: (id: UUID, started: TimeInterval)?
 
         fileprivate func configureMarquee(_ newValue: Marquee) {
-            if marquee?.scope != newValue.scope { endMarquee() }
+            // The press that starts the drag also activates an inactive pane.
+            // Switching away interrupts it, but gaining activation is part of the press.
+            let lostActivation = marquee?.activePane == true && !newValue.activePane
+            if marquee?.scope != newValue.scope || lostActivation { endMarquee() }
             if marquee?.color != newValue.color {
                 outline.borderColor = newValue.color.cgColor
                 outline.backgroundColor = newValue.color.withAlphaComponent(0.12).cgColor

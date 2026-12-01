@@ -780,7 +780,8 @@ struct BrowserView: View {
             if renaming.item != nil && !inText { commitInlineRename(quiet: true) }
         }, marquee: BrowserDragSurface.Marquee(
             scope: .init(model: ObjectIdentifier(model), folder: model.folder, tab: model.currentTabID,
-                         mode: model.viewMode, activePane: activePane, split: workspace.isSplit),
+                         mode: model.viewMode, split: workspace.isSplit),
+            activePane: activePane,
             color: NSColor(palette.signal),
             canStart: canSelectFromBlankSpace,
             select: selectInMarquee,
