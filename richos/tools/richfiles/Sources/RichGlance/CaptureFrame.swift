@@ -167,9 +167,13 @@ enum CaptureFrame {
 
     static func readInitialDisplay(displayID: CGDirectDisplayID, size: CGSize, groups: [CGWindowID: WindowGroup])
         async throws -> (CGImage, [CGWindowID: PendingWindowImage]) {
+        let transient = groups.filter { $0.value.hasTransient }
+        // Keep desktop surfaces in the display compositor's backdrop. The
+        // group filter only needs the windows it can remove from that backdrop.
         let (filter, config, content) = try await displayRequest(displayID: displayID, size: size,
-                                                                pointer: false, excluding: nil)
-        let pending = groups.filter { $0.value.hasTransient }.compactMapValues {
+                                                                pointer: false, excluding: nil,
+                                                                withoutDesktopWindows: !transient.isEmpty)
+        let pending = transient.compactMapValues {
             try? request($0, displayID: displayID, pointer: false, content: content)
         }
         // Submit the transient frames before the display read. The selector can
@@ -185,12 +189,13 @@ enum CaptureFrame {
         return (filter, config)
     }
 
-    private static func displayRequest(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool, excluding window: NSWindow?)
+    private static func displayRequest(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool,
+                                       excluding window: NSWindow?, withoutDesktopWindows: Bool = false)
         async throws -> (SCContentFilter, SCStreamConfiguration, SCShareableContent) {
         // AppKit can order a window in before ScreenCaptureKit lists it. Give the window
         // server a bounded chance to publish it before accepting any pixels.
         for attempt in 0..<5 {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let content = try await SCShareableContent.excludingDesktopWindows(withoutDesktopWindows, onScreenWindowsOnly: false)
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 throw Failure.displayUnavailable
             }
