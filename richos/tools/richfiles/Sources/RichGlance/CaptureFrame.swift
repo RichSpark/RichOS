@@ -100,6 +100,12 @@ enum CaptureFrame {
         let surfaces = visibleWindows()
         let targets = selectable(surfaces)
         let targetIDs = Set(targets.map(\.id))
+        let popupLevel = NSWindow.Level.popUpMenu.rawValue
+        let mouse = NSEvent.mouseLocation
+        let pointer = CGPoint(x: mouse.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - mouse.y)
+        let trackingPopup = surfaces.contains {
+            $0.layer == popupLevel && $0.target.pid == menuOwner && $0.target.frame.contains(pointer)
+        }
         var companions: [CGWindowID: [WindowTarget]] = [:]
         var attached = Set<CGWindowID>()
         for (index, surface) in surfaces.enumerated() where surface.layer != 0 || !surface.hasTitle {
@@ -112,10 +118,16 @@ enum CaptureFrame {
             let documents = below.filter(\.hasTitle)
             let possibleParents = documents.isEmpty ? below : documents
             let parent: WindowTarget?
-            if window.pid == menuOwner && surface.layer == NSWindow.Level.popUpMenu.rawValue {
-                // The active document owns the popup stack, including a submenu or a
-                // menu-bar popup whose frame does not cover that document.
-                parent = possibleParents.first?.target
+            if window.pid == menuOwner && surface.layer == popupLevel {
+                // A hover card follows the document under the pointer. While a
+                // menu tracks the pointer, its whole stack follows the active
+                // document even if a submenu opens over another window.
+                let hovered = trackingPopup ? nil : possibleParents.first { $0.target.frame.contains(pointer) }
+                parent = (hovered ?? possibleParents.first)?.target
+            } else if surface.layer == 0, window.pid == menuOwner, let front = possibleParents.first,
+                      overlap(front.target.frame, window.frame) > 0 {
+                // A popover can extend farther into a neighbor than its parent.
+                parent = front.target
             } else {
                 parent = possibleParents.map(\.target).max {
                     overlap($0.frame, window.frame) < overlap($1.frame, window.frame)
