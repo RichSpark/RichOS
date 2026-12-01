@@ -29,6 +29,7 @@ struct ScrollStitcher {
         let samples: Int
         /// The bands left out of the comparison that placed this move.
         var bands = Fixed.none
+        var exactTranslation = false
         var quality: Double { samples == 0 ? 0 : Double(matches) / Double(samples) }
     }
 
@@ -54,6 +55,7 @@ struct ScrollStitcher {
     fileprivate struct Frame {
         let raster: Raster
         let origin: Offset
+        var rightThumb: [Int: Range<Int>] = [:]
 
         var viewport: CGRect { Fixed.none.body(raster, at: origin) }
     }
@@ -66,6 +68,10 @@ struct ScrollStitcher {
         /// The row came from a view that had the pointer over it, where a row or a link can light up.
         var underPointer = false
     }
+
+    // A known overlay hid the page here. This cannot be a premultiplied source pixel:
+    // it has zero alpha and a nonzero blue component.
+    private static let behindThumb: UInt32 = 1
 
     /// The largest picture, measured in the test VM with glance-image-limits.swift (2026-11-30): at
     /// 2880 px wide, pictures 40,000 to 160,000 px tall (115 M to 460.8 M px) were all made, encoded to
@@ -130,31 +136,14 @@ struct ScrollStitcher {
     /// The last view that could not be placed, until a later view is placed again.
     private(set) var issue: Update?
     private(set) var bounds = CGRect.null
-    /// The last view was placed at the step automatic scrolling sent, on what the views showed.
-    private var madeSentStep = false
-    /// How far in from the left the last view began to differ from the one before it (0 to 1): close
-    /// to 1 when only a strip along the right changed, as when a side bar scrolls and the page does not.
-    private(set) var changedFrom: Double?
-    private var seen: [UInt32]?
-
     init(dimensionLimit: Int = ScrollStitcher.dimensionLimit) {
         limit = dimensionLimit
     }
 
-    /// How much of the scroll bar's strip along the right is left out of the page only: all of it, unless
-    /// page lies between the thumb and the edge (an overlay thumb a little inside the edge, with marks
-    /// of the page beside it) and the thumb floats over a plain ground, so that its own columns can be
-    /// the first view's. Then nothing is cut off. Over a ground with detail the strip is left out as
-    /// before: pieces of the thumb down the picture would be worse than a strip missing under it.
+    /// Keep the full width when the scrollbar floats between two areas of page content.
     private var leftOutRight: Int {
         guard indicatorRight > 0, let top, let outermost = thumbRight.min(), outermost > 1 else { return indicatorRight }
         let (width, height) = (top.raster.width, top.raster.height)
-        // The thumb's columns: mostly one color down the first view.
-        for depth in thumbRight {
-            var counts: [UInt32: Int] = [:]
-            for y in 0..<height { counts[top.raster.pixels[y * width + width - depth], default: 0] += 1 }
-            if (counts.values.max() ?? 0) * 3 < height * 2 { return indicatorRight }
-        }
         // Page beside the thumb: a column with marks down it, above the view's last rows (the corner and
         // the shadow of a window's edge are no page).
         let judged = max(1, height - min(60, height / 8))
@@ -265,6 +254,8 @@ struct ScrollStitcher {
         return CGSize(width: body.width / last.viewport.width, height: body.height / last.viewport.height)
     }
 
+    var hasVisibleOverlayThumb: Bool { leftOutRight == 0 && last?.rightThumb.isEmpty == false }
+
     /// How far automatic scrolling moves in one step, in points: at most a little over a third of the
     /// view and 300 points, so every place is seen in two or three views and one with something
     /// lit over it is seen in another without (round 120: faster is better; at 220 points a step
@@ -278,7 +269,8 @@ struct ScrollStitcher {
     /// (a row, a link, a picture), so those rows are left out of placing the view and give the picture
     /// a place only when no view without the pointer over it showed that place.
     mutating func append(_ image: CGImage, final: Bool = false, resampling: Bool = false,
-                         expected: (dx: Int, dy: Int)? = nil, pointer: Range<Int>? = nil, placing: Bool = true) -> Update {
+                         expected: (dx: Int, dy: Int)? = nil, pointer: Range<Int>? = nil, placing: Bool = true,
+                         stationaryOnly: Bool = false) -> Update {
         guard image.width >= 24, image.height >= 24 else { return refuse(.conflict) }
         guard fits(CGRect(x: 0, y: 0, width: image.width, height: image.height)) else { return .limit }
         guard var next = Raster(image) else { return refuse(.conflict) }
@@ -291,43 +283,22 @@ struct ScrollStitcher {
         // For the picture the rows around the pointer reach half as far again: an entry of a list can be
         // taller than the pointer's rows (the CEO's page: the bottom 20 rows of a lit entry four lines
         // tall were in every picture from the top).
-        next.kept = pointer.map { ($0.lowerBound - $0.count / 2)..<($0.upperBound + $0.count / 2) }?.clamped(to: 0..<image.height)
+        next.kept = placing
+            ? pointer.map { ($0.lowerBound - $0.count / 2)..<($0.upperBound + $0.count / 2) }?.clamped(to: 0..<image.height)
+            : next.lit
         guard let last else {
-            keep(Frame(raster: next, origin: .zero))
+            let first = Frame(raster: next, origin: .zero)
+            keepBody(first, in: first.viewport)
+            keep(first)
             return .initial
         }
         guard next.width == last.raster.width, next.height == last.raster.height else { return refuse(.conflict) }
         if next.pixels == last.raster.pixels { return .unchanged }
-        // The first column where this view differs from the one before it, as a share of the width.
-        // Against the view before it, placed or not.
-        let earlier = seen ?? last.raster.pixels
-        var firstChanged = next.width
-        if earlier.count == next.pixels.count {
-            for y in 0..<next.height {
-                let row = y * next.width
-                for x in 0..<firstChanged where next.pixels[row + x] != earlier[row + x] { firstChanged = x; break }
-            }
-            if firstChanged < next.width { changedFrom = Double(firstChanged) / Double(next.width) }
-        }
-        seen = next.pixels
-        // Most rows with detail exactly as they were: the page likely stood still while something
-        // changed in place (a row lit under the user's pointer, which can lag a scroll behind it, a caret,
-        // a badge). Registration then takes a move only when every pixel says so: a list whose rows repeat
-        // can keep its rows' words in place when it moves by exactly one row.
-        let stood = Self.stoodStill(last.raster, next)        // A view that cannot be placed adds nothing. A later view rejoins the page through overlap
-        // with the last placed view.
+        let stood = Self.stoodStill(last.raster, next)
         let sent = expected.map { Offset(x: $0.dx, y: $0.dy) }
-        let before = madeSentStep
-        madeSentStep = false
-        guard let match = Self.registration(from: last.raster, to: next, expected: sent, stood: stood, known: fixed,
-                                            madeSentStep: before) else {
-            // The same view is asked about once more (resampling): the step before it still counts.
-            madeSentStep = before && resampling
-            return resampling ? .unmatched : refuse(.unmatched)
+        guard let match = Self.registration(from: last.raster, to: next, expected: sent, stood: stood, known: fixed) else {
+            return resampling || stationaryOnly ? .unmatched : refuse(.unmatched)
         }
-        // A step the views themselves showed (some of their sampled places match at it): the next view may
-        // lean on the sent step once when it shows next to nothing.
-        madeSentStep = sent != nil && match.offset == sent && match.matches >= 9
         let offset = match.offset
         guard offset != .zero else {
             // Something changed in place (a highlight under the pointer, a caret, a scroll bar fading).
@@ -336,15 +307,17 @@ struct ScrollStitcher {
             // Under the user's pointer a change in place is most likely a lit row, and so is one in the rows
             // the page has taken past the pointer: not taken. What changes ahead of the pointer (a picture
             // that finished loading) is: round 120 shows changing content as it last looked.
-            if next.pointer != nil, let before = last.raster.kept, let around = next.kept {
-                next.kept = min(before.lowerBound, around.lowerBound)..<max(before.upperBound, around.upperBound)
-            }
-            let frame = Frame(raster: next, origin: last.origin)
-            if let fixed { keepBody(frame, in: fixed.body(next, at: frame.origin), aheadOnly: next.pointer != nil) }
+            next.kept = next.lit
+            let rightThumb = repaintedThumb(last, in: next)
+            let frame = Frame(raster: next, origin: last.origin, rightThumb: rightThumb)
+            let body = fixed?.body(next, at: frame.origin) ?? frame.viewport
+            let hover = Self.hoverRepaintRows(from: last.raster, to: next)
+            keepBody(frame, in: body, changedFrom: last.raster, excluding: hover)
             keep(frame)
             issue = nil
             return .unchanged
         }
+        if stationaryOnly { return .unmatched }
         // Scrolled by hand, the row lit under the pointer can be one the page has already taken past it:
         // Chrome leaves a row lit until the pointer moves, for as many scrolls as it takes (the CEO's page:
         // lit rows in 2,378 of the picture's 19,892 rows). So for the picture, everything from the
@@ -353,7 +326,7 @@ struct ScrollStitcher {
         if next.pointer != nil, let around = next.kept, offset.y != 0 {
             next.kept = offset.y > 0 ? 0..<around.upperBound : around.lowerBound..<next.height
         }
-        let frame = Frame(raster: next, origin: Offset(x: last.origin.x + offset.x, y: last.origin.y + offset.y))
+        var frame = Frame(raster: next, origin: Offset(x: last.origin.x + offset.x, y: last.origin.y + offset.y))
         // At the limit the picture keeps every view placed so far; the next part begins after them.
         guard fits(bounds.union(frame.viewport)) else {
             beyond = (next.original, frame.origin)
@@ -364,7 +337,7 @@ struct ScrollStitcher {
         // Along the move, a band is what the registration left out (a see-through header) or what is
         // the same in both views (an opaque bar). Beside the move only an unchanged bar with detail
         // counts: a side bar, never a blank page margin.
-        var besides = Self.stationaryEdges(last.raster, next, moved: offset, known: .none)
+        var besides = match.exactTranslation ? .none : Self.stationaryEdges(last.raster, next, moved: offset, known: .none)
         if offset.x == 0 { (besides.top, besides.bottom) = (0, 0) }
         if offset.y == 0 { (besides.left, besides.right) = (0, 0) }
         var moving = match.bands == .none ? Fixed.none : Self.fixedEdges(last.raster, next, moved: offset, beside: besides)
@@ -376,13 +349,13 @@ struct ScrollStitcher {
         moving = Self.clearOfPointer(moving, last.raster.lit, next.lit)
         if offset.y == 0 { (moving.top, moving.bottom) = (0, 0) }
         if offset.x == 0 { (moving.left, moving.right) = (0, 0) }
-        let still = Self.stationaryEdges(last.raster, next, moved: offset, known: moving)
+        let still = match.exactTranslation ? .none : Self.stationaryEdges(last.raster, next, moved: offset, known: moving)
         var layout = fixed ?? Fixed(width: next.width, height: next.height)
         // A band along the top or bottom whose rows now move with the page was never a bar: a row lit
         // under the pointer near the edge of a short selection stays put for a few views, then the
         // pointer moves on. It is page again, and the rows of the view at that end, kept out of the page
         // while it looked like a bar, are given back where no other view shows them.
-        if let known = fixed, offset.y != 0 {
+        if let known = fixed, offset.y != 0, !match.exactTranslation {
             let found = Fixed(top: max(moving.top, still.top), bottom: max(moving.bottom, still.bottom))
             let bands = Fixed(top: max(known.top, found.top), bottom: max(known.bottom, found.bottom),
                               width: next.width, height: next.height)
@@ -409,16 +382,40 @@ struct ScrollStitcher {
             let bar = Self.indicator(last.raster, next, offset, vertical: true, outside: layout)
             indicatorRight = max(indicatorRight, bar.depth)
             thumbRight.formUnion(bar.thumb)
+            frame.rightThumb = bar.occluded.filter { last.rightThumb[$0.key] == nil }
+            for (depth, span) in Self.followedThumb(last, in: next, shift: offset.y) {
+                frame.rightThumb[depth] = span
+            }
+            if fixed == nil, !bar.previous.isEmpty {
+                var initial = last
+                initial.rightThumb = bar.previous
+                discardInitialThumb(initial)
+                keep(initial)
+            }
         }
         if offset.y == 0 {
             let bar = Self.indicator(last.raster, next, offset, vertical: false, outside: layout)
             indicatorBottom = max(indicatorBottom, bar.depth)
             thumbBottom.formUnion(bar.thumb)
         }
-        if fixed == nil { keepBody(last, in: layout.body(last.raster, at: last.origin)) }
+        if fixed == nil {
+            // The baseline collected stationary repaints before the first move revealed the fixed
+            // bands. Keep only its page pixels so a header cannot appear inside a later sweep.
+            let body = layout.body(last.raster, at: last.origin)
+            let left = Int(body.minX)
+            let right = Int(body.maxX)
+            for (y, row) in rows {
+                if y < Int(body.minY) || y >= Int(body.maxY) {
+                    rows.removeValue(forKey: y)
+                } else if left != row.x || right != row.x + row.pixels.count {
+                    rows[y] = Row(x: left, pixels: ContiguousArray(row.pixels[(left - row.x)..<(right - row.x)]),
+                                  underPointer: row.underPointer)
+                }
+            }
+        }
         fixed = layout
         // The newest view of a place wins: a picture that finished loading replaces its placeholder.
-        keepBody(frame, in: layout.body(next, at: frame.origin))
+        keepBody(frame, in: layout.body(next, at: frame.origin), preserveOverlap: match.exactTranslation)
         keep(frame)
         issue = nil
         return .moved(dx: offset.x, dy: offset.y)
@@ -630,14 +627,13 @@ struct ScrollStitcher {
     /// `thumb` is how far in from the edge the thumb itself was seen: an overlay thumb can sit a little
     /// inside the edge, with page on both sides of it.
     private static func indicator(_ old: Raster, _ new: Raster, _ moved: Offset, vertical: Bool, outside bands: Fixed)
-        -> (depth: Int, thumb: Set<Int>) {
+        -> (depth: Int, thumb: Set<Int>, occluded: [Int: Range<Int>], previous: [Int: Range<Int>]) {
         let length = vertical ? old.width : old.height
         let reach = indicatorReach(length)
         let shift = vertical ? moved.y : moved.x
         let along = vertical ? old.height : old.width
         let span = max(0, shift)..<min(along, along + shift)
-        guard reach > 0, span.count >= 6 else { return (0, []) }
-        var innermost: Int?
+        guard reach > 0, span.count >= 6 else { return (0, [], [:], [:]) }
         var differing = [Int](repeating: 0, count: reach + 1)
         // Only where both views show page: a header moving over the page is no scroll bar.
         let band: (Int) -> Bool = { vertical ? bands.row($0) : ($0 < bands.left || (bands.right > 0 && $0 >= bands.width - bands.right)) }
@@ -647,37 +643,87 @@ struct ScrollStitcher {
         let positions = span.filter {
             !band($0) && !band($0 - shift) && oldPointer?.contains($0) != true && newPointer?.contains($0 - shift) != true
         }
-        guard positions.count >= 6 else { return (0, []) }
+        guard positions.count >= 6 else { return (0, [], [:], [:]) }
         func stationary(_ line: Int) -> Bool {
             (0..<along).allSatisfy {
                 let index = vertical ? $0 * old.width + line : line * old.width + $0
                 return old.pixels[index] == new.pixels[index]
             }
         }
+        // The thumb has a run of nearly the same color down its length. A few
+        // unrelated pixels at a text edge do not establish a scrollbar.
+        let minimumRun = max(6, min(12, along / 12))
+        var occluded: [Int: Range<Int>] = [:]
+        var previous: [Int: Range<Int>] = [:]
+        func pixel(_ raster: Raster, at line: Int, _ position: Int) -> UInt32 {
+            raster.pixels[vertical ? position * raster.width + line : line * raster.width + position]
+        }
+        func extent(_ raster: Raster, at line: Int, end: Int, color: UInt32) -> Range<Int>? {
+            var start = end - minimumRun
+            var stop = end
+            while start > 0, near(pixel(raster, at: line, start - 1), color) { start -= 1 }
+            while stop < along, near(pixel(raster, at: line, stop), color) { stop += 1 }
+            // A plain page margin can differ from every thumb pixel in the other
+            // view. A nearly full column of that margin is no thumb.
+            return stop - start <= along - minimumRun ? start..<stop : nil
+        }
         for depth in 1...reach {
             let line = length - depth
             if stationary(line) { continue }
-            var mismatched = 0
+            var previousPosition = Int.min
+            var firstRun = 0
+            var secondRun = 0
+            var firstColor: UInt32 = 0
+            var secondColor: UInt32 = 0
             for position in positions {
                 let (ox, oy) = vertical ? (line, position) : (position, line)
                 let (nx, ny) = vertical ? (line, position - shift) : (position - shift, line)
-                if !near(old.pixels[oy * old.width + ox], new.pixels[ny * new.width + nx]) {
-                    mismatched += 1
-                    if mismatched >= 3 { break }
+                let first = old.pixels[oy * old.width + ox]
+                let second = new.pixels[ny * new.width + nx]
+                let interior = vertical ? reach : reach * old.width
+                let oldIndex = oy * old.width + ox
+                let newIndex = ny * new.width + nx
+                // A highlight or repaint across the page can also have a flat color.
+                // The thumb must differ from the page beside the edge in the same view.
+                let firstEdge = !near(first, old.pixels[oldIndex - interior]) &&
+                    !near(first, old.pixels[oldIndex - 2 * interior])
+                let secondEdge = !near(second, new.pixels[newIndex - interior]) &&
+                    !near(second, new.pixels[newIndex - 2 * interior])
+                guard !near(first, second) else {
+                    firstRun = 0
+                    secondRun = 0
+                    continue
+                }
+                if firstRun == 0 || previousPosition != position - 1 || !near(firstColor, first) {
+                    firstRun = 0
+                    firstColor = first
+                }
+                if secondRun == 0 || previousPosition != position - 1 || !near(secondColor, second) {
+                    secondRun = 0
+                    secondColor = second
+                }
+                previousPosition = position
+                firstRun = firstEdge ? firstRun + 1 : 0
+                secondRun = secondEdge ? secondRun + 1 : 0
+                differing[depth] = max(differing[depth], firstRun, secondRun)
+                if firstRun == minimumRun, previous[depth] == nil {
+                    previous[depth] = extent(old, at: line, end: position + 1, color: firstColor)
+                }
+                if secondRun == minimumRun, occluded[depth] == nil {
+                    // The comparison found part of the new thumb. Follow its color beyond
+                    // the shared part of the two views so it cannot cover real page pixels.
+                    occluded[depth] = extent(new, at: line, end: position - shift + 1, color: secondColor)
                 }
             }
-            differing[depth] = mismatched
-            if mismatched >= 3 { innermost = depth }
         }
-        guard var depth = innermost else { return (0, []) }
-        // The thumb: where pixels clearly do not follow the page, and the soft edge beside it.
         var thumb: Set<Int> = []
-        for at in 1...reach where differing[at] >= 3 {
-            thumb.insert(at)
-            for beside in [at - 2, at - 1, at + 1, at + 2] where beside >= 1 && beside <= reach && differing[beside] >= 1 {
-                thumb.insert(beside)
+        for depth in 1...reach where differing[depth] >= minimumRun {
+            // Adjacent columns need the same evidence; an isolated vertical stroke is page content.
+            if (depth > 1 && differing[depth - 1] >= minimumRun) || (depth < reach && differing[depth + 1] >= minimumRun) {
+                thumb.insert(depth)
             }
         }
+        guard var depth = thumb.max() else { return (0, [], [:], [:]) }
         // The rest of the scroll bar's track inside the thumb, and any blank margin beside it, is one
         // flat color the length of the view in both views: nothing of the page is lost with it.
         func flat(_ raster: Raster, _ line: Int) -> Bool {
@@ -687,17 +733,129 @@ struct ScrollStitcher {
             }
         }
         while depth < reach, flat(old, length - depth - 1), flat(new, length - depth - 1) { depth += 1 }
-        return (depth, thumb)
+        previous = previous.filter { line, before in
+            guard let after = occluded[line], before.count <= 2 * after.count, after.count <= 2 * before.count
+            else { return false }
+            return near(pixel(old, at: length - line, before.lowerBound + before.count / 2),
+                        pixel(new, at: length - line, after.lowerBound + after.count / 2))
+        }
+        return (depth, thumb, occluded.filter { thumb.contains($0.key) }, previous.filter { thumb.contains($0.key) })
     }
 
-    /// `aheadOnly`: nothing is taken from the rows around the pointer and those the page has taken past it.
-    private mutating func keepBody(_ frame: Frame, in body: CGRect, aheadOnly: Bool = false) {
+    /// Find a thumb already detected by registration after it moves out of the shared
+    /// part of the views. This happens when the last wheel step takes it to the end.
+    private static func followedThumb(_ last: Frame, in raster: Raster, shift: Int) -> [Int: Range<Int>] {
+        var mask: [Int: Range<Int>] = [:]
+        for (depth, span) in last.rightThumb {
+            let x = raster.width - depth
+            let color = last.raster.pixels[(span.lowerBound + span.count / 2) * raster.width + x]
+            let minimumRun = max(6, span.count / 4)
+            let first = shift > 0 ? max(0, span.lowerBound - minimumRun) : 0
+            let end = shift < 0 ? min(raster.height, span.upperBound + minimumRun) : raster.height
+            func pixel(_ y: Int) -> UInt32 { raster.pixels[y * raster.width + x] }
+            var start = first
+            for y in first..<end {
+                guard near(pixel(y), color) else { start = y + 1; continue }
+                guard y - start + 1 == minimumRun else { continue }
+                var stop = y + 1
+                while stop < end, near(pixel(stop), pixel(stop - 1)) { stop += 1 }
+                if stop - start <= span.count * 2 { mask[depth] = start..<stop }
+                break
+            }
+        }
+        return mask
+    }
+
+    /// Keep the mask across stationary repaints while the same thumb is visible, including during
+    /// its fade. Once its long edge disappears, the new view can fill the covered pixels.
+    private func repaintedThumb(_ last: Frame, in raster: Raster) -> [Int: Range<Int>] {
+        let width = raster.width
+        let reach = Self.indicatorReach(width)
+        return last.rightThumb.filter { depth, span in
+            let x = width - depth
+            let middle = (span.lowerBound + span.upperBound) / 2
+            let color = raster.pixels[middle * width + x]
+            let matches = span.count(where: { y in
+                let i = y * width + x
+                return Self.near(raster.pixels[i], color) && !Self.near(raster.pixels[i], raster.pixels[i - reach]) &&
+                    !Self.near(raster.pixels[i], raster.pixels[i - 2 * reach])
+            })
+            return matches * 3 >= span.count * 2 || showsFadingThumb(last, in: raster, column: x, span: span)
+        }
+    }
+
+    /// A translucent thumb takes on the texture beneath it. Where earlier views showed
+    /// the page, test for the same amount of fade over those known pixels.
+    private func showsFadingThumb(_ last: Frame, in raster: Raster, column x: Int, span: Range<Int>) -> Bool {
+        var samples = 0
+        var oldEnergy = 0.0
+        var newEnergy = 0.0
+        var dot = 0.0
+        for y in span {
+            guard let row = rows[last.origin.y + y] else { continue }
+            let column = last.origin.x + x - row.x
+            guard row.pixels.indices.contains(column), row.pixels[column] > Self.behindThumb else { continue }
+            let clean = row.pixels[column]
+            let index = y * raster.width + x
+            for shift in [0, 8, 16] {
+                let base = Int((clean >> shift) & 255)
+                let old = Double(Int((last.raster.pixels[index] >> shift) & 255) - base)
+                let new = Double(Int((raster.pixels[index] >> shift) & 255) - base)
+                samples += 1
+                oldEnergy += old * old
+                newEnergy += new * new
+                dot += old * new
+            }
+        }
+        guard samples >= 12, oldEnergy > Double(samples * 16) else { return false }
+        let remaining = dot / oldEnergy
+        let squaredError = newEnergy - dot * remaining
+        return (0.03...1.05).contains(remaining) && squaredError <= Double(samples * 16)
+    }
+
+    private mutating func discardInitialThumb(_ frame: Frame) {
+        for (depth, span) in frame.rightThumb {
+            let column = frame.origin.x + frame.raster.width - depth
+            for line in span {
+                let y = frame.origin.y + line
+                guard var row = rows.removeValue(forKey: y) else { continue }
+                let index = column - row.x
+                if row.pixels.indices.contains(index) { row.pixels[index] = Self.behindThumb }
+                rows[y] = row
+            }
+        }
+    }
+
+    /// A hover repaint can extend past the rows around the pointer (for example, a tall
+    /// link highlighted from its first line). Keep a separate repaint across unchanged rows.
+    private static func hoverRepaintRows(from old: Raster, to new: Raster) -> [Range<Int>] {
+        func changed(_ y: Int) -> Bool {
+            let row = (y * old.width)..<((y + 1) * old.width)
+            return !old.pixels[row].elementsEqual(new.pixels[row])
+        }
+        guard let pointer = new.lit, !pointer.isEmpty else { return [] }
+        var first = pointer.lowerBound
+        var end = pointer.upperBound
+        while first > 0, changed(first), changed(first - 1) { first -= 1 }
+        while end < new.height, changed(end - 1), changed(end) { end += 1 }
+        return [first..<end]
+    }
+
+    /// A stationary repaint only replaces the pixels that changed, away from the pointer.
+    private mutating func keepBody(_ frame: Frame, in body: CGRect, changedFrom previous: Raster? = nil,
+                                   excluding repaintExclusions: [Range<Int>] = [], preserveOverlap: Bool = false) {
         let (start, end) = (Int(body.minX), Int(body.maxX))
+        let thumbStart = frame.origin.x + frame.raster.width - (frame.rightThumb.keys.max() ?? 0)
+        let thumbOverlap = min(end, max(start, thumbStart))
         frame.raster.pixels.withUnsafeBufferPointer { source in
             for y in Int(body.minY)..<Int(body.maxY) {
                 let offset = (y - frame.origin.y) * frame.raster.width - frame.origin.x
                 let underPointer = frame.raster.kept?.contains(y - frame.origin.y) ?? false
-                if aheadOnly, underPointer { continue }
+                if let previous {
+                    if repaintExclusions.contains(where: { $0.contains(y - frame.origin.y) }) { continue }
+                    let range = (offset + start)..<(offset + end)
+                    if frame.raster.pixels[range].elementsEqual(previous.pixels[range]) { continue }
+                }
                 // A place a view showed away from the pointer is not replaced by one under it.
                 if underPointer, let kept = rows[y], !kept.underPointer, kept.x <= start, kept.x + kept.pixels.count >= end {
                     continue
@@ -713,8 +871,26 @@ struct ScrollStitcher {
                     grown.replaceSubrange((row.x - low)..<(rowEnd - low), with: row.pixels)
                     row = Row(x: low, pixels: grown)
                 }
-                for x in start..<end { row.pixels[x - row.x] = source[offset + x] }
-                row.underPointer = underPointer
+                if previous == nil, !preserveOverlap {
+                    for x in start..<thumbOverlap { row.pixels[x - row.x] = source[offset + x] }
+                    row.underPointer = underPointer
+                } else {
+                    for x in start..<thumbOverlap {
+                        if row.pixels[x - row.x] <= Self.behindThumb || previous.map({ $0.pixels[offset + x] != source[offset + x] }) == true {
+                            row.pixels[x - row.x] = source[offset + x]
+                        }
+                    }
+                }
+                for x in thumbOverlap..<end {
+                    let depth = frame.origin.x + frame.raster.width - x
+                    let column = x - row.x
+                    if frame.rightThumb[depth]?.contains(y - frame.origin.y) == true {
+                        if row.pixels[column] == 0 { row.pixels[column] = Self.behindThumb }
+                    } else if row.pixels[column] <= Self.behindThumb ||
+                                (previous.map { $0.pixels[offset + x] != source[offset + x] } ?? !preserveOverlap) {
+                        row.pixels[column] = source[offset + x]
+                    }
+                }
                 rows[y] = row
             }
         }
@@ -779,14 +955,15 @@ struct ScrollStitcher {
     /// was, a strip beside the move continued down (or across) the picture from its last line.
     func image(previewLimit: Int? = nil, requireComplete: Bool = false, page pageOnly: Bool = false) -> CGImage? {
         guard let last else { return nil }
-        guard let fixed else { return previewLimit == nil ? last.raster.original : nil }
+        if fixed == nil, previewLimit != nil { return nil }
+        let fixed = fixed ?? Fixed(width: last.raster.width, height: last.raster.height)
         let vertical = Int(bounds.width) == last.raster.width
         let horizontal = Int(bounds.height) == last.raster.height
         // A scroll bar along the trailing edge of a capture that scrolled one way.
-        let barRight = vertical ? indicatorRight : 0
-        let barBottom = horizontal ? indicatorBottom : 0
         // What the page only leaves out on the right: not the strip when page lies beside the thumb.
         let cutRight = vertical ? leftOutRight : 0
+        let barRight = cutRight
+        let barBottom = horizontal ? indicatorBottom : 0
         var outer = pageOnly
             ? CGRect(x: Int(bounds.minX) + fixed.left, y: Int(bounds.minY) + fixed.top,
                      width: Int(bounds.width) - fixed.left - max(fixed.right, cutRight),
@@ -839,6 +1016,7 @@ struct ScrollStitcher {
                 if beside, rect.height == CGFloat(owner.raster.height) { row = min(max(row, 0), owner.raster.height - 1) }
                 if beside, rect.width == CGFloat(owner.raster.width) { column = min(max(column, 0), owner.raster.width - 1) }
                 if rect.contains(CGPoint(x: column, y: row)) {
+                    if owner.rightThumb[owner.raster.width - column]?.contains(row) == true { return nil }
                     return owner.raster.pixels[row * owner.raster.width + column]
                 }
             }
@@ -914,6 +1092,9 @@ struct ScrollStitcher {
                         if !pageOnly, let value = edgePixel(x: column, y: row) { pixels[out + x] = value }
                     }
                 }
+                if !thumbRight.isEmpty {
+                    for i in pixels.indices where pixels[i] == Self.behindThumb { pixels[i] = 0 }
+                }
                 return true
             }
             for y in 0..<outHeight {
@@ -926,7 +1107,7 @@ struct ScrollStitcher {
                        let value = edgePixel(x: column, y: row) {
                         pixels[y * outWidth + x] = value
                     } else if let body, body.pixels.indices.contains(column - body.x), case let value = body.pixels[column - body.x], value != 0 {
-                        pixels[y * outWidth + x] = value
+                        pixels[y * outWidth + x] = value == Self.behindThumb ? 0 : value
                     } else if requireComplete, page.contains(CGPoint(x: column, y: row)) {
                         return false
                     } else if !pageOnly, let value = edgePixel(x: column, y: row) {
@@ -941,7 +1122,7 @@ struct ScrollStitcher {
 
 
     private static func registration(from old: Raster, to new: Raster, expected: Offset? = nil, stood: Bool = false,
-                                     known: Fixed? = nil, madeSentStep: Bool = false) -> Match? {
+                                     known: Fixed? = nil) -> Match? {
         let stationary = score(.zero, from: old, to: new)
         let still = stood || (stationary.samples >= 6 && stationary.quality >= 0.985)
         // Each proposed move is judged without the bands that stay put while the content moves that way.
@@ -958,12 +1139,21 @@ struct ScrollStitcher {
             return kept && banded.quality > whole.quality + 0.05 ? banded : whole
         }
 
+        // A wheel step can be shortened at the scroll boundary. It cannot move the page
+        // backward or along the other axis.
+        func followsWheel(_ offset: Offset) -> Bool {
+            guard let expected else { return true }
+            if expected.x != 0 { return offset.y == 0 && (offset.x > 0) == (expected.x > 0) }
+            return offset.x == 0 && (offset.y > 0) == (expected.y > 0)
+        }
+
         var candidates = [stationary]
         if let expected, expected != .zero { candidates.append(scored(expected)) }
         // Matching scan lines make short stops at a scroll boundary precise, even
         // with long flat runs or repeating rows. Check every proposed overlap.
         for horizontal in [false, true] {
-            for offset in offsets(from: old, to: new, horizontal: horizontal) where !candidates.contains(where: { $0.offset == offset }) {
+            for offset in offsets(from: old, to: new, horizontal: horizontal)
+                where followsWheel(offset) && !candidates.contains(where: { $0.offset == offset }) {
                 candidates.append(scored(offset))
             }
         }
@@ -983,13 +1173,20 @@ struct ScrollStitcher {
             if let expected, let sent = counted.first(where: { $0.0.offset == expected }), sent.1 <= counted[0].1 * 1.15 + 0.05, sent.1 * 1.25 + 0.05 < inPlace {
                 return sent.0
             }
-            // Only a move that explains nearly every difference: a highlight or a caret changing in place
-            // leaves a little difference, which a move by one row of a repeating list must not beat.
-            // And by a tenth of the strips at least: where the entries of a list say the same words but
-            // for one digit, a row lit in another place between two views of a page that stood still must
-            // not make it a move two entries back (the CEO's page in Chrome, rounds 6.5 to 6.7).
-            guard counted[0].1 * 2 + 0.05 < inPlace, inPlace - counted[0].1 >= 100 else { return stationary }
-            return counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 ? counted[0].0 : nil
+            // A real one-row move can be exact even though the identifiers that distinguish
+            // repeating rows account for very few changed pixels.
+            guard counted[0].1 * 2 + 0.05 < inPlace else { return stationary }
+            var best = counted[0].0
+            let exact = exactOverlap(old, new, at: best.offset)
+            if inPlace - counted[0].1 < 100, !exact { return stationary }
+            guard counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 else { return nil }
+            // Repeating detail can be identical in place and in translation. In an exact
+            // translation, that detail belongs to the page instead of a fixed header or sidebar.
+            if exact {
+                best.bands = .none
+                best.exactTranslation = true
+            }
+            return best
         }
         if candidates.dropFirst().allSatisfy({ $0.quality < 0.97 || $0.matches < 26 }) {
             // Vision handles simultaneous panning and cases where exact scan line
@@ -1002,7 +1199,7 @@ struct ScrollStitcher {
                 let x = Int(transform.tx.rounded())
                 let y = Int(transform.ty.rounded())
                 for offset in [Offset(x: x, y: -y), Offset(x: -x, y: y),
-                               Offset(x: x, y: y), Offset(x: -x, y: -y)] where offset != .zero {
+                               Offset(x: x, y: y), Offset(x: -x, y: -y)] where offset != .zero && followsWheel(offset) {
                     if !candidates.contains(where: { $0.offset == offset }) {
                         candidates.append(scored(offset))
                     }
@@ -1017,13 +1214,12 @@ struct ScrollStitcher {
             // agrees with it clearly better than with no move at all.
             let (moved, inPlace) = (mismatches(old, new, expected, bands: .none), mismatches(old, new, .zero, bands: .none))
             if moved * 1.25 + 0.05 < inPlace { return sent }
-            // A view a few rows tall can hold one line of words and the edge of the row lit under the
-            // pointer, and nothing of either after a step. When the view clearly changed and the sent
-            // step explains it about as well as standing still, the page made the step.
-            // Only right after a step the page made in full, and not twice in a row: at the end of a page
-            // the step before was cut short, and something repainting there (a video) must not go on
-            // counting as steps.
-            return madeSentStep && stationary.samples >= 9 && stationary.quality < 0.5 && moved <= inPlace * 1.25 ? sent : nil
+            // A changing region inside a stable viewport can be an animation at the
+            // boundary. In the absence of a translation, keep it at its screen position.
+            // A hover outline can repaint several strips even though nearly all of the
+            // foreground stays in place. Require a clear advantage over the sent offset.
+            if inPlace <= 150, inPlace * 3 + 0.05 < moved { return stationary }
+            return hasStationaryBorder(old, new) ? stationary : nil
         }
         // Moves whose scan lines line up, however their sampled pixels judged them: a highlight that
         // followed the user's pointer, or a link's address shown over the page, can spoil the sample of
@@ -1073,9 +1269,47 @@ struct ScrollStitcher {
             // not taken over it while the sent step fits half its strips: on a selection a few rows tall,
             // an entry further on can show the same words in the little that overlaps.
             func overlap(_ offset: Offset) -> Int { max(0, old.height - abs(offset.y)) * max(0, old.width - abs(offset.x)) }
-            if overlap(counted[0].0.offset) * 2 < overlap(expected), sent.1 < 500 { return sent.0 }
+            if fewest > 0, overlap(counted[0].0.offset) * 2 < overlap(expected), sent.1 < 500,
+               sent.1 * 1.25 + 0.05 < mismatches(old, new, .zero, bands: held) { return sent.0 }
         }
         return counted[1].1 > fewest * 1.25 + 0.05 ? counted[0].0 : nil
+    }
+
+    private static func hasStationaryBorder(_ old: Raster, _ new: Raster) -> Bool {
+        let horizontal = max(2, old.width / 32)
+        let vertical = max(2, old.height / 32)
+        for y in 0..<old.height {
+            let row = y * old.width
+            if y < vertical || y >= old.height - vertical {
+                let range = row..<(row + old.width)
+                if !old.pixels[range].elementsEqual(new.pixels[range]) { return false }
+            } else {
+                for x in 0..<horizontal {
+                    let left = row + x
+                    let right = row + old.width - x - 1
+                    if old.pixels[left] != new.pixels[left] || old.pixels[right] != new.pixels[right] { return false }
+                }
+            }
+        }
+        return true
+    }
+
+    private static func exactOverlap(_ old: Raster, _ new: Raster, at offset: Offset) -> Bool {
+        // The compositor can paint a one-pixel border at the viewport edge.
+        let left = max(1, 1 + offset.x)
+        let right = min(old.width - 1, old.width - 1 + offset.x)
+        let top = max(1, 1 + offset.y)
+        let bottom = min(old.height - 1, old.height - 1 + offset.y)
+        guard left < right, top < bottom else { return false }
+        let columns = left..<right
+        for y in top..<bottom {
+            let from = y * old.width
+            let to = (y - offset.y) * new.width - offset.x
+            // Keep the identifiers that the sampled and banded comparisons may miss.
+            if !old.pixels[(from + columns.lowerBound)..<(from + columns.upperBound)]
+                .elementsEqual(new.pixels[(to + columns.lowerBound)..<(to + columns.upperBound)]) { return false }
+        }
+        return true
     }
 
     /// The pixels with detail that do not match when `new` is placed at `offset` from `old`, leaving

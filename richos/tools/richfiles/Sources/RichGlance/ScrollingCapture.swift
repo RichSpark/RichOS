@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Carbon
 import ImageIO
 import RichFilesCore
@@ -91,14 +92,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     /// Automatic scrolling is posting wheel steps. When nothing scrolls by itself, the same session
     /// goes on capturing what the user scrolls.
     private var scrollingByItself = false
-    /// Set when nothing scrolled with the pointer at the area's edge: what is there (a side bar beside the
-    /// page) took the wheel, so it is sent from the middle of the area, where the capture began.
-    private var restsInMiddle = false
-    /// How often auto scroll has looked at how wide the part that moved is, and whether it came to the
-    /// middle because only a strip along the right moved.
-    private var paneChecks = 0
-    private var changedFrom: Double?
-    private var leftPaneForMiddle = false
+    /// Try the edge only when there is no scrolling pane under the middle of the selection.
+    private var tryEdge = false
+    private var sweepColumn = 0
+    private var sweepRightEdge: Int?
     private var phase = Phase.running
     /// On the question macOS asks once: 0 Open System Settings is gold, 1 Scroll It Myself.
     private var askGold = 0
@@ -206,11 +203,13 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         thumbnail.heightAnchor.constraint(equalToConstant: 84).isActive = true
         sizeLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .bold)
         stopButton.isEnabled = false
-        if mode != .manual, !CGPreflightPostEventAccess() { phase = .asking }
+        if mode != .manual, !Self.canPostScrollEvents { phase = .asking }
         renderBar()
     }
 
     func start() {
+        // Preserve the user's starting point before preparing a hover-free first frame.
+        pointerAtStart = CGEvent(source: nil)?.location
         installKeys()
         guide.orderFrontRegardless()
         panel.orderFrontRegardless()
@@ -238,7 +237,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 for try await frame in opened.images {
                     guard recording, !Task.isCancelled else { break }
                     // System Settings is in front while RichGlance waits for the switch: no switch.
-                    if phase == .waitingForAccess { continue }
+                    if phase == .asking || phase == .waitingForAccess { continue }
                     // A view taken while a new mark is being left out of the stream can show it.
                     if excluding > 0 { continue }
                     if let front = NSWorkspace.shared.frontmostApplication, front != source {
@@ -250,6 +249,16 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     }
                     if scrollingByItself {
                         latestAutomaticFrame = frame
+                    } else if firstFrameMS == nil, let parked = parkPointerOutsideCapture() {
+                        // The capture overlay or an app switch can leave a browser's stale hover
+                        // on the page. Wait until the source is in front to clear it.
+                        defer { restoreParkedPointer(parked) }
+                        try await Task.sleep(for: .milliseconds(160))
+                        guard recording, !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source else { continue }
+                        let first = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop,
+                                                                         excluding: excludedWindows)
+                        guard recording, !Task.isCancelled else { return }
+                        _ = await verify(first ?? frame)
                     } else {
                         _ = await verify(frame)
                     }
@@ -258,9 +267,15 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 if recording { stop(.streamInterrupted) }
             }
         }
+        waitForFirstFrame()
+    }
+
+    private func waitForFirstFrame() {
+        deadline?.cancel()
+        guard firstFrameMS == nil, phase == .running else { return }
         deadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
-            guard let self, !Task.isCancelled, firstFrameMS == nil else { return }
+            guard let self, !Task.isCancelled, firstFrameMS == nil, phase == .running else { return }
             stop(.noFrame)
         }
     }
@@ -277,6 +292,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     func close() {
         liveKeys = nil
         recording = false
+        restorePointer()
         automatic?.cancel()
         frames?.cancel()
         deadline?.cancel()
@@ -299,6 +315,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         // letting the old ones go afterwards would leave Return and Esc with nobody (review
         // rv-20261130T222435Z-258ba650-fa78 #2: dead after Scroll It Myself).
         liveKeys = nil
+        // System Settings owns the keyboard while showing the authorization sheet.
+        guard phase != .waitingForAccess else { return }
         var more: [Int: () -> Void] = [:]
         // A later part has no Start Over: starting it again would lose where the part before ended.
         if phase == .running, mode == .manual, parts.isEmpty { more[kVK_ANSI_R] = { [weak self] in self?.startOverPressed() } }
@@ -322,7 +340,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     }
 
     private func verify(_ frame: CGImage, resampling: Bool = false, expected: (dx: Int, dy: Int)? = nil) async -> ScrollStitcher.Update {
-        let pointer = pointerRows()
+        let pointer = pointerRows() ?? automaticHoverRows(after: expected)
         let progress = await assembler.append(frame, resampling: resampling, expected: expected, pointer: pointer,
                                               placing: !scrollingByItself)
         keepForTesting(frame, progress.update, expected: expected, pointer: pointer, placing: !scrollingByItself,
@@ -344,6 +362,16 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         let row = Int(((region.maxY - mouse.y) * scale).rounded())
         let reach = Int((130 * scale).rounded())
         return (row - reach)..<(row + reach)
+    }
+
+    private func automaticHoverRows(after step: (dx: Int, dy: Int)?) -> Range<Int>? {
+        // The browser can paint a highlight at the wheel target or leave it on the row
+        // that just moved past it. Give the clean pixels already captured there priority.
+        guard scrollingByItself, accepted > 1, let step else { return nil }
+        let center = Int(crop.height / 2)
+        let projected = center - step.dy
+        let reach = Int((130 * crop.height / max(1, region.height)).rounded())
+        return (min(projected, center) - reach)..<(max(projected, center) + reach)
     }
 
     /// A debug build keeps every view the stitcher is given, with what the stitcher made of it, in the
@@ -375,7 +403,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     private func updateProgress(_ progress: ScrollAssembly.Progress) async {
         received += 1
         movingShare = progress.moving ?? movingShare
-        changedFrom = progress.changedFrom
         // A frame arrived: the screen can be read.
         deadline?.cancel()
         // The first view placed starts the capture. A later part's first view is placed against the
@@ -417,9 +444,6 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     }
 
     private func startAutomatic() {
-        // A pointer left where it was when scrolling started (on the arrow that was clicked, say) is not
-        // the user reaching for the bar.
-        pointerAtStart = CGEvent(source: nil)?.location
         scrollingByItself = true
         renderBar()
         automatic = Task { [weak self] in
@@ -604,7 +628,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     // MARK: - Automatic scrolling
 
     private func driveScroll() async {
-        var horizontal = mode != .down
+        var horizontal = mode == .right || (mode == .both && sweepRightEdge == nil)
+        let scale = Double(crop.width / max(1, region.width))
         // A later part goes on the way the capture was going: up (or left) after scrolling that way by hand.
         let onward: Int32 = goesOn.backward && mode != .both ? 1 : -1
         var direction = onward
@@ -627,8 +652,19 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             let before = accepted
             let dimension = horizontal ? region.width : region.height
             let share = movingShare.map { Double(horizontal ? $0.width : $0.height) }
-            let delta = direction * Int32(max(4, (ScrollStitcher.automaticStep(along: Double(dimension), moving: share) * stepScale).rounded()))
-            guard CGPreflightPostEventAccess(),
+            var step = max(4, (ScrollStitcher.automaticStep(along: Double(dimension), moving: share) * stepScale).rounded())
+            if mode == .both, horizontal, let sweepRightEdge {
+                let remaining = direction > 0 ? sweepColumn : sweepRightEdge - sweepColumn
+                if remaining <= 0 {
+                    horizontal = false
+                    direction = -1
+                    (inactive, lost, stepScale) = (0, 0, 1)
+                    continue
+                }
+                step = min(step, max(1, (Double(remaining) / scale).rounded(.down)))
+            }
+            let delta = direction * Int32(step)
+            guard Self.canPostScrollEvents,
                   let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                       wheel1: horizontal ? 0 : delta, wheel2: horizontal ? delta : 0, wheel3: 0) else {
                 // Access was taken away while it scrolled: ask on the bar, keep what was captured.
@@ -644,36 +680,28 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             event.location = restingPoint
             event.post(tap: .cghidEventTap)
             // The move this step should make, in pixels, for a page whose rows repeat.
-            let pixels = Int((Double(-delta) * Double(crop.width / max(1, region.width))).rounded())
+            let pixels = Int((Double(-delta) * scale).rounded())
             let sent = horizontal ? (dx: pixels, dy: 0) : (dx: 0, dy: pixels)
-            try? await Task.sleep(for: .milliseconds(200))
+            // The wheel goes to the selected pane. Sample after the mouse leaves the page,
+            // so browser hover outlines never become part of the stitched content.
+            try? await Task.sleep(for: .milliseconds(65))
+            guard recording, !Task.isCancelled else { return }
+            parkAfterWheel()
+            latestAutomaticFrame = nil
+            try? await Task.sleep(for: .milliseconds(135))
             guard recording, !Task.isCancelled else { return }
             // Take one more sample before giving up on a wheel step whose first paint has no
             // reliable placement.
-            if let frame = latestAutomaticFrame {
+            let sampled: CGImage?
+            if let latestAutomaticFrame {
+                sampled = latestAutomaticFrame
+            } else {
+                sampled = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop,
+                                                                excluding: excludedWindows)
+            }
+            if let frame = sampled, recording, !Task.isCancelled {
                 latestAutomaticFrame = nil
                 var update = await verify(frame, resampling: true, expected: sent)
-                // The wheel goes to what is under the pointer, 10 points inside the area's right edge. When
-                // the first steps change nothing left of the middle of the area, that was a pane beside the
-                // page (a side bar that scrolls): the step is taken back and the capture begins again from
-                // the middle of the area, where the page is.
-                if mode == .down, paneChecks < 3, parts.isEmpty, !restsInMiddle, update != .unchanged {
-                    paneChecks += 1
-                    if let from = changedFrom, from >= 0.45 {
-                        paneChecks = 3
-                        if let back = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -delta, wheel2: 0, wheel3: 0) {
-                            back.location = restingPoint
-                            back.post(tap: .cghidEventTap)
-                        }
-                        try? await Task.sleep(for: .milliseconds(300))
-                        guard recording, !Task.isCancelled else { return }
-                        restsInMiddle = true
-                        leftPaneForMiddle = true
-                        (stepScale, lost, inactive) = (1, 0, 0)
-                        await beginPictureAgain()
-                        continue
-                    }
-                }
                 if update == .unmatched {
                     try? await Task.sleep(for: .milliseconds(240))
                     guard recording, !Task.isCancelled else { return }
@@ -682,6 +710,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     update = await verify(settled, expected: sent)
                 }
                 guard recording, !Task.isCancelled else { return }
+                if case .moved(let dx, _) = update { sweepColumn += dx }
                 if update == .unmatched || update == .conflict {
                     // Scroll back to where the last view was placed and go on in shorter steps.
                     lost += 1
@@ -689,6 +718,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     stepScale = max(0.125, stepScale / 2)
                     if let back = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                           wheel1: horizontal ? 0 : -delta, wheel2: horizontal ? -delta : 0, wheel3: 0) {
+                        await pointAtSelection()
+                        guard recording, !Task.isCancelled else { return }
                         back.location = restingPoint
                         back.post(tap: .cghidEventTap)
                     }
@@ -703,33 +734,27 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 guard inactive == 2 else { continue }
                 // Silence from the live stream does not establish a scroll boundary. Its last
                 // paint may still be queued. Verify a fresh view before switching axes or ending.
-                guard let update = await confirmBoundary() else {
+                guard let update = await confirmBoundary(expected: sent) else {
                     if recording { stop(.finalFrameUnavailable) }
                     return
                 }
                 guard recording, !Task.isCancelled else { return }
+                if case .moved(let dx, _) = update { sweepColumn += dx }
                 if update == .unchanged {
                     if mode == .both, horizontal {
+                        if sweepRightEdge == nil { sweepRightEdge = sweepColumn }
                         horizontal = false
                         direction = -1
-                        inactive = 0
+                        (inactive, lost, stepScale) = (0, 0, 1)
                         continue
                     }
-                    if accepted <= 1, !restsInMiddle {
-                        // Nothing scrolled with the pointer at the area's edge, which can be over a side
-                        // bar that ignores the wheel: once more from the middle of the area.
-                        restsInMiddle = true
-                        inactive = 0
+                    if accepted <= 1, !tryEdge {
+                        tryEdge = true
+                        (inactive, lost, stepScale) = (0, 0, 1)
+                        sweepColumn = 0
+                        sweepRightEdge = nil
                         horizontal = mode != .down
                         direction = onward
-                        continue
-                    }
-                    if accepted <= 1, leftPaneForMiddle {
-                        // The middle does not scroll: the pane along the right was the one to capture.
-                        leftPaneForMiddle = false
-                        restsInMiddle = false
-                        inactive = 0
-                        await beginPictureAgain()
                         continue
                     }
                     if accepted <= 1, !parts.isEmpty {
@@ -760,62 +785,85 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 }
             }
             inactive = 0
-            if mode == .both, !horizontal {
+            if mode == .both, !horizontal, let sweepRightEdge, sweepRightEdge > 0 {
                 horizontal = true
-                // Alternate horizontal sweeps at successive vertical positions.
-                nextSweep *= -1
-                direction = nextSweep
+                // Once the first sweep establishes the right edge, every band covers the same
+                // columns, even when the sheet can scroll to the left of the start.
+                direction = sweepColumn > 0 ? 1 : -1
             }
         }
         if recording, !Task.isCancelled { stop(.timeLimit) }
-    }
-
-    /// Auto scroll begins the picture again from what is on screen now (it had scrolled the wrong pane).
-    private func beginPictureAgain() async {
-        assembler = ScrollAssembly()
-        startedOver = true
-        movingShare = nil
-        latestAutomaticFrame = nil
-        thumbnail.image = nil
-        await pointAtSelection()
-        if let image = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop, excluding: excludedWindows),
-           recording, !Task.isCancelled {
-            _ = await verify(image)
-        }
-        // The first view counts as one, as when the capture began.
-        accepted = 1
     }
 
     /// Whether the pointer is on the bar or on its way there from the area.
     private func pointerNearBar() -> Bool {
         // Where automatic scrolling itself rests the pointer is never the user reaching for the bar.
         if let now = CGEvent(source: nil)?.location {
-            if abs(now.x - restingPoint.x) < 2, abs(now.y - restingPoint.y) < 2 { return false }
-            if let start = pointerAtStart, abs(now.x - start.x) < 2, abs(now.y - start.y) < 2 { return false }
+            if near(now, restingPoint) || near(now, parkingPoint) { return false }
+            if let start = pointerAtStart, near(now, start) { return false }
         }
         let mouse = NSEvent.mouseLocation
         return panel.isVisible && panel.frame.insetBy(dx: -24, dy: -24).union(panel.frame.insetBy(dx: -60, dy: -60)
             .intersection(region.insetBy(dx: -60, dy: -60))).contains(mouse)
     }
 
-    /// Where the pointer rests while it scrolls by itself: inside the area, 10 points from its right
-    /// edge, halfway down. macOS gives a wheel event to the view under the pointer (posting it to the
-    /// app's process instead does not scroll Safari, measured in the test VM), so the pointer has to
-    /// be on the page; at its edge it is over a margin or the scroll bar rather than over a row, a link
-    /// or a picture that lights up under it and changes as the page moves.
+    // macOS gives the wheel to the view under the pointer. Start with the pane the user selected.
     private var restingPoint: CGPoint {
-        restsInMiddle ? anchor : CGPoint(x: anchor.x + max(0, region.width / 2 - 10), y: anchor.y)
+        tryEdge ? CGPoint(x: anchor.x + max(0, region.width / 2 - 10), y: anchor.y) : anchor
+    }
+
+    private var parkingPoint: CGPoint {
+        let display = CGDisplayBounds(displayID)
+        let top = display.minY + 12
+        let bottom = display.maxY - 12
+        let y = top < anchor.y - region.height / 2 ? top : bottom
+        return CGPoint(x: min(max(anchor.x, display.minX + 12), display.maxX - 12), y: y)
+    }
+
+    private func near(_ a: CGPoint, _ b: CGPoint) -> Bool {
+        abs(a.x - b.x) < 2 && abs(a.y - b.y) < 2
+    }
+
+    private func parkPointerOutsideCapture() -> (point: CGPoint, posted: Bool)? {
+        guard phase == .running, NSWorkspace.shared.frontmostApplication == source,
+              let from = CGEvent(source: nil)?.location else { return nil }
+        if Self.canPostScrollEvents {
+            postMouseMove(to: parkingPoint)
+            return (from, true)
+        }
+        // Chrome can retain a hover from before the selection overlay opened. Quartz can
+        // move the cursor without posting an event or asking for Accessibility. This is
+        // a single attempt at a clean baseline, wherever the pointer started.
+        guard mode == .manual, let id = source.bundleIdentifier,
+              id == "com.google.Chrome" || id.hasPrefix("com.google.Chrome."),
+              CGWarpMouseCursorPosition(parkingPoint) == .success else { return nil }
+        return (from, false)
+    }
+
+    private func restoreParkedPointer(_ from: (point: CGPoint, posted: Bool)) {
+        guard let now = CGEvent(source: nil)?.location, near(now, parkingPoint) else { return }
+        if from.posted { postMouseMove(to: from.point) }
+        else { CGWarpMouseCursorPosition(from.point) }
+    }
+
+    private func parkAfterWheel() {
+        guard let now = CGEvent(source: nil)?.location, near(now, restingPoint) else { return }
+        postMouseMove(to: parkingPoint)
+    }
+
+    private func postMouseMove(to point: CGPoint) {
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point,
+                mouseButton: .left)?.post(tap: .cghidEventTap)
     }
 
     private func pointAtSelection() async {
         let display = CGDisplayBounds(displayID)
         let pointer = CGEvent(source: nil)?.location ?? .zero
         let rest = restingPoint
-        guard abs(pointer.x - rest.x) >= 2 || abs(pointer.y - rest.y) >= 2, display.contains(rest) else { return }
+        guard !near(pointer, rest), display.contains(rest) else { return }
         if pointerBefore == nil { pointerBefore = pointer }
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: rest,
-                mouseButton: .left)?.post(tap: .cghidEventTap)
-        try? await Task.sleep(for: .milliseconds(60))
+        postMouseMove(to: rest)
+        try? await Task.sleep(for: .milliseconds(40))
     }
 
     /// Put the pointer back where it was before automatic scrolling, unless the user moved it since.
@@ -823,23 +871,20 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         guard let before = pointerBefore else { return }
         pointerBefore = nil
         let rest = restingPoint
-        guard let now = CGEvent(source: nil)?.location, abs(now.x - rest.x) < 2, abs(now.y - rest.y) < 2 else { return }
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: before,
-                mouseButton: .left)?.post(tap: .cghidEventTap)
+        guard let now = CGEvent(source: nil)?.location, near(now, rest) || near(now, parkingPoint) else { return }
+        postMouseMove(to: before)
     }
 
-    private func confirmBoundary() async -> ScrollStitcher.Update? {
+    private func confirmBoundary(expected: (dx: Int, dy: Int)) async -> ScrollStitcher.Update? {
         for attempt in 0...1 {
             guard let image = try? await ScrollFrameStream.snapshot(
                 displayID: displayID, size: displaySize, crop: crop, excluding: excludedWindows),
                 recording, !Task.isCancelled else { return nil }
-            let update = await verify(image, resampling: attempt == 0)
+            let update = await verify(image, resampling: attempt == 0, expected: expected)
             if attempt == 1 || (update != .unmatched && update != .conflict) { return update }
         }
         return nil
     }
-
-    private var nextSweep: Int32 = -1
 
     // MARK: - The bar's buttons
 
@@ -888,7 +933,9 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         result = nil
         // Auto scroll goes the way the capture was going: down after a manual capture, or the way the
         // page was being scrolled by hand when the picture filled.
-        mode = manually ? .manual : chosen == .manual ? (next.sideways ? .right : .down) : chosen
+        let sweep = mode == .both && sweepRightEdge != nil && !fellBack && !next.sideways && !next.backward
+        mode = manually ? .manual : sweep ? .both : next.sideways ? .right : .down
+        if !sweep { tryEdge = false }
         goesOn = (next.sideways, next.backward)
         assembler = ScrollAssembly(continuing: next)
         accepted = 0
@@ -907,7 +954,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         thumbnail.image = nil
         sizeLabel.stringValue = ""
         stopButton.isEnabled = false
-        phase = mode != .manual && !CGPreflightPostEventAccess() ? .asking : .running
+        phase = mode != .manual && !Self.canPostScrollEvents ? .asking : .running
         recording = true
         renderBar()
         if NSWorkspace.shared.frontmostApplication != source {
@@ -946,10 +993,18 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         renderBar()
     }
 
+    private static var canPostScrollEvents: Bool {
+        // The Accessibility switch can become trusted during this process. Quartz's
+        // event preflight alone can keep the earlier denial until the next launch.
+        AXIsProcessTrusted() || CGPreflightPostEventAccess()
+    }
+
     @objc private func openSettingsPressed() {
         guard phase == .asking else { return }
         phase = .waitingForAccess
-        _ = CGRequestPostEventAccess()
+        deadline?.cancel()
+        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
@@ -960,12 +1015,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, recording, phase == .waitingForAccess else { return }
-                if CGPreflightPostEventAccess() {
-                    phase = .running
-                    if #available(macOS 14.0, *) { _ = source.activate(from: .current, options: []) }
-                    else { _ = source.activate(options: []) }
-                    installKeys()
-                    if firstFrameMS != nil { startAutomatic() } else { renderBar() }
+                if Self.canPostScrollEvents {
+                    await resumeAfterPermissionPrompt()
                     return
                 }
             }
@@ -976,14 +1027,42 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     @objc private func scrollMyselfPressed() {
         guard phase == .asking || phase == .waitingForAccess else { return }
         accessWatch?.cancel()
-        phase = .running
         mode = .manual
-        installKeys()
-        renderBar()
-        if NSWorkspace.shared.frontmostApplication != source {
-            if #available(macOS 14.0, *) { _ = source.activate(from: .current, options: []) }
-            else { _ = source.activate(options: []) }
+        if phase == .waitingForAccess {
+            accessWatch = Task { [weak self] in await self?.resumeAfterPermissionPrompt() }
+        } else {
+            phase = .running
+            installKeys()
+            waitForFirstFrame()
+            renderBar()
         }
+    }
+
+    private func resumeAfterPermissionPrompt() async {
+        let workspace = NSWorkspace.shared
+        if let settings = workspace.frontmostApplication, settings.bundleIdentifier == "com.apple.systempreferences" {
+            // Settings did not yield activation to RichGlance. Put it away after the grant so
+            // it cannot obscure the selected window behind it.
+            _ = settings.hide()
+        }
+        if workspace.frontmostApplication != source, let appURL = source.bundleURL {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            configuration.addsToRecentItems = false
+            _ = try? await workspace.openApplication(at: appURL, configuration: configuration)
+        }
+        // Keep ignoring Settings frames until the original source is actually back.
+        let until = ContinuousClock.now + .seconds(5)
+        while NSWorkspace.shared.frontmostApplication != source {
+            guard recording, !Task.isCancelled else { return }
+            if ContinuousClock.now >= until { stop(.sourceChanged); return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard recording, !Task.isCancelled else { return }
+        phase = .running
+        installKeys()
+        waitForFirstFrame()
+        if mode != .manual, firstFrameMS != nil { startAutomatic() } else { renderBar() }
     }
 
     @objc private func tryAgainPressed() { retry?() }
@@ -1006,7 +1085,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         deadline?.cancel()
         frames?.cancel()
         accessWatch?.cancel()
-        restorePointer()
+        if !captureLastFrame { restorePointer() }
         let wasTooFast = tooFast
         let byItself = scrollingByItself || (chosen != .manual && !fellBack && mode != .manual)
         scrollingByItself = false
@@ -1047,6 +1126,23 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     if progress.update == .unmatched || progress.update == .conflict { lastViewLost = true }
                 }
             }
+            if failure == nil, await assembler.hasVisibleOverlayThumb,
+               NSWorkspace.shared.frontmostApplication == source {
+                // A transient scrollbar can still cover the last view when Stop is pressed.
+                // Give it time to fade, then take only a repaint of that same viewport.
+                try? await Task.sleep(for: .milliseconds(850))
+                if !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source,
+                   let clean = try? await ScrollFrameStream.snapshot(
+                    displayID: displayID, size: displaySize, crop: crop,
+                    excluding: controlsCoverSelection ? [] : excludedWindows),
+                   !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source {
+                    let pointer = pointerRows()
+                    let update = await assembler.fillBehindOverlay(clean, pointer: pointer)
+                    received += 1
+                    if update == .unchanged { keepForTesting(clean, update, pointer: pointer, final: true) }
+                }
+            }
+            restorePointer()
             let (image, detail) = await assembler.finish(stoppingFor: failure, requireComplete: mode != .manual)
             let (page, still) = await assembler.takePage()
             let next = await assembler.takeContinuation()
@@ -1439,8 +1535,6 @@ actor ScrollAssembly {
         let update: ScrollStitcher.Update
         let size: CGSize
         let moving: CGSize?
-        /// How far in from the left the view began to differ from the one before it (0 to 1).
-        let changedFrom: Double?
     }
 
     private let limit: Int
@@ -1466,10 +1560,16 @@ actor ScrollAssembly {
                 expected: (dx: Int, dy: Int)? = nil, pointer: Range<Int>? = nil, placing: Bool = true) -> Progress {
         let update = stitcher.append(image, final: final, resampling: resampling, expected: expected, pointer: pointer,
                                      placing: placing)
-        return Progress(update: update, size: stitcher.size, moving: stitcher.movingShare, changedFrom: stitcher.changedFrom)
+        return Progress(update: update, size: stitcher.size, moving: stitcher.movingShare)
     }
 
     func preview() -> CGImage? { stitcher.image(previewLimit: 136, page: true) }
+
+    var hasVisibleOverlayThumb: Bool { stitcher.hasVisibleOverlayThumb }
+
+    func fillBehindOverlay(_ image: CGImage, pointer: Range<Int>?) -> ScrollStitcher.Update {
+        stitcher.append(image, pointer: pointer, stationaryOnly: true)
+    }
 
     /// The picture with every still part once, and the reason the capture ended. `takePage()` then
     /// gives the page only, where the still parts were and, after the limit, where the next part

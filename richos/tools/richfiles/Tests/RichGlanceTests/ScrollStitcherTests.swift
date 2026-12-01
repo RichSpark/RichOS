@@ -396,12 +396,15 @@ final class ScrollStitcherTests: XCTestCase {
             XCTAssertEqual(sut.append(image(width: width, height: viewport, pixels: frame)), y == 0 ? .initial : .moved(dx: 0, dy: 48))
         }
         _ = sut.append(image(width: width, height: viewport, pixels: Array(body[(480 * width)...])), final: true)
-        let actual = pixels(try XCTUnwrap(sut.image()))
+        let full = try XCTUnwrap(sut.image())
+        let page = try XCTUnwrap(full.cropping(to: try XCTUnwrap(sut.pageRect(in: full))))
+        XCTAssertEqual(page.width, width)
+        let actual = pixels(page)
         var wrong = 0
         for row in viewport..<height {
             for x in 294..<300 where actual[row * width + x] != body[row * width + x] { wrong += 1 }
         }
-        XCTAssertEqual(wrong, 0, "page beside the thumb")
+        XCTAssertEqual(wrong, 0, "page beside the thumb in the default export")
     }
 
     func testPageBesideAnOverlayThumbOnAPlainGroundStaysInThePageOnly() throws {
@@ -485,6 +488,32 @@ final class ScrollStitcherTests: XCTestCase {
         XCTAssertEqual(wrong, 0, "pixels of the lit row in the picture below the lit row of the first view")
     }
 
+    func testManualScrollByOneRepeatingRowUsesTheExactOverlap() throws {
+        let (width, period, height) = (300, 128, 640)
+        let tile = pixels(fixture(width: width, height: period))
+        var page = (0..<((height + period) * width)).map { tile[$0 % tile.count] }
+        for entry in 0...5 {
+            for y in (entry * period + 40)..<(entry * period + 52) {
+                for x in 20..<68 {
+                    let bit = ((entry + 1) >> ((x - 20) / 12)) & 1
+                    page[y * width + x] = bit == 0 ? 0xff00_0000 : 0xffff_ffff
+                }
+            }
+        }
+        func view(_ y: Int) -> CGImage {
+            var shown = Array(page[(y * width)..<((y + height) * width)])
+            if y > 0 { shown.replaceSubrange(0..<width, with: repeatElement(0xffd9_d9d9, count: width)) }
+            return image(width: width, height: height, pixels: shown)
+        }
+        var sut = ScrollStitcher()
+        XCTAssertEqual(sut.append(view(0)), .initial)
+        XCTAssertEqual(sut.append(view(period)), .moved(dx: 0, dy: period))
+        let picture = try XCTUnwrap(sut.image(page: true))
+        XCTAssertEqual(picture.width, width)
+        XCTAssertEqual(picture.height, height + period)
+        XCTAssertTrue(pixels(picture).elementsEqual(page), "every repeated row keeps its own identifier")
+    }
+
     func testALastStepTheBrowserCutShortIsPlacedWhereThePageReallyWent() throws {
         // Review rv-20261130T232529Z-7e4eaf21-d4ef #1: a selection a few rows tall over rows that repeat,
         // 45 px sent and 10 px moved (the end of the page). One thing in the overlap tells the two apart.
@@ -517,7 +546,8 @@ final class ScrollStitcherTests: XCTestCase {
         var sut = ScrollStitcher()
         XCTAssertEqual(sut.append(frame(0), pointer: -65..<195, placing: false), .initial)
         for n in 1...5 {
-            XCTAssertFalse(sut.append(frame(n), expected: (dx: 0, dy: 13), pointer: -65..<195, placing: false).isMove, "repaint \(n)")
+            XCTAssertEqual(sut.append(frame(n), expected: (dx: 0, dy: 13), pointer: -65..<195, placing: false),
+                           .unchanged, "repaint \(n)")
         }
         XCTAssertEqual(try XCTUnwrap(sut.image()).height, height)
     }
@@ -867,20 +897,47 @@ final class ScrollStitcherTests: XCTestCase {
         }
     }
 
-    func testOverlayScrollBarShownWhileScrollingIsLeftOut() throws {
-        // A trackpad's overlay thumb: absent before scrolling, drawn over the page's right edge while it
-        // scrolls. No piece of it stays in the image.
+    func testOverlayScrollBarKeepsThePageOnBothSides() throws {
         let page = fixture(width: 600, height: 1600)
         func view(_ y: Int) -> CGImage {
             let frame = crop(page, x: 0, y: y, w: 600, h: 400)
             return y == 0 ? frame : withBox(frame, x: 589, y: y * 400 / 1600, w: 7, h: 100, gray: 0.45)
         }
-        let sut = scrollDown(1600, viewport: 400, step: 112, view: view)
+        // The last thumb starts beyond the final pair's overlap.
+        var sut = scrollDown(1600, viewport: 400, step: 220, view: view)
         let actual = try XCTUnwrap(sut.image(page: true))
         XCTAssertEqual(actual.height, 1600)
-        XCTAssertTrue((552...589).contains(actual.width), "the thumb's strip left out: width \(actual.width)")
-        guard actual.height == 1600, actual.width <= 589 else { return }
-        XCTAssertEqual(wrong(actual, page, x: 0, y: 0, w: actual.width, h: 1600), 0, "wrong pixels in the page")
+        XCTAssertEqual(actual.width, 600)
+        guard actual.width == 600, actual.height == 1600 else { return }
+        let expected = pixels(page)
+        let found = pixels(actual)
+        let thumb = pixels(view(1_200))[300 * 600 + 589]
+        XCTAssertFalse(found.contains(thumb), "no scrollbar in Page Only, even when it is still visible at Stop")
+        XCTAssertFalse(pixels(try XCTUnwrap(sut.image())).contains(thumb), "no scrollbar in Everything")
+        for y in 0..<1600 {
+            XCTAssertEqual(found[(y * 600 + 596)..<((y + 1) * 600)],
+                           expected[(y * 600 + 596)..<((y + 1) * 600)], "page to the right of the thumb, row \(y)")
+        }
+        XCTAssertEqual(sut.append(crop(page, x: 0, y: 1130, w: 600, h: 400), stationaryOnly: true), .unmatched)
+        XCTAssertEqual(sut.append(crop(page, x: 0, y: 1200, w: 600, h: 400), stationaryOnly: true), .unchanged)
+        let clean = pixels(try XCTUnwrap(sut.image(requireComplete: true, page: true)))
+        XCTAssertEqual(clean[(1200 * 600)...], expected[(1200 * 600)...], "a calm last view supplies the obscured page")
+    }
+
+    func testAFadingThumbDoesNotReplacePreviouslyCapturedPagePixels() throws {
+        let page = fixture(width: 600, height: 1600)
+        func view(_ y: Int) -> CGImage {
+            let frame = crop(page, x: 0, y: y, w: 600, h: 400)
+            return y == 0 ? frame : withBox(frame, x: 589, y: y / 4, w: 7, h: 100, gray: 0.45)
+        }
+        var sut = scrollDown(1600, viewport: 400, step: 112, view: view)
+        let beforeFade = pixels(try XCTUnwrap(sut.image(page: true)))
+        let last = crop(page, x: 0, y: 1200, w: 600, h: 400)
+        let fading = withBox(last, x: 589, y: 300, w: 7, h: 100, gray: 0.45, alpha: 0.35)
+        XCTAssertEqual(sut.append(fading, stationaryOnly: true), .unchanged)
+        XCTAssertTrue(pixels(try XCTUnwrap(sut.image(page: true))) == beforeFade)
+        XCTAssertEqual(sut.append(last, stationaryOnly: true), .unchanged)
+        XCTAssertTrue(pixels(try XCTUnwrap(sut.image(page: true))) == pixels(page))
     }
 
     func testHighlightUnderTheRestingPointerDoesNotStopTheCapture() throws {
@@ -1279,11 +1336,11 @@ final class ScrollStitcherTests: XCTestCase {
     }
 
     /// A box over a view, its top-left corner at (`x`, `y`) from the view's top left: blue, or of a `gray`.
-    private func withBox(_ view: CGImage, x: Int, y: Int, w: Int, h: Int, gray: CGFloat? = nil) -> CGImage {
+    private func withBox(_ view: CGImage, x: Int, y: Int, w: Int, h: Int, gray: CGFloat? = nil, alpha: CGFloat = 1) -> CGImage {
         let context = CGContext(data: nil, width: view.width, height: view.height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: colorSpace, bitmapInfo: bitmap.rawValue)!
         context.draw(view, in: CGRect(x: 0, y: 0, width: view.width, height: view.height))
-        context.setFillColor(gray.map { CGColor(gray: $0, alpha: 1) } ?? CGColor(red: 0.12, green: 0.35, blue: 0.8, alpha: 1))
+        context.setFillColor(gray.map { CGColor(gray: $0, alpha: alpha) } ?? CGColor(red: 0.12, green: 0.35, blue: 0.8, alpha: 1))
         context.fill(CGRect(x: x, y: view.height - y - h, width: w, height: h))
         return context.makeImage()!
     }
