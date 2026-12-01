@@ -714,13 +714,12 @@ struct ScrollStitcher {
             let row = (y * old.width)..<((y + 1) * old.width)
             return !old.pixels[row].elementsEqual(new.pixels[row])
         }
-        return [old.lit, new.lit].compactMap { $0 }.filter { !$0.isEmpty }.map { pointer in
-            var first = pointer.lowerBound
-            var end = pointer.upperBound
-            while first > 0, changed(first), changed(first - 1) { first -= 1 }
-            while end < new.height, changed(end - 1), changed(end) { end += 1 }
-            return first..<end
-        }
+        guard let pointer = new.lit, !pointer.isEmpty else { return [] }
+        var first = pointer.lowerBound
+        var end = pointer.upperBound
+        while first > 0, changed(first), changed(first - 1) { first -= 1 }
+        while end < new.height, changed(end - 1), changed(end) { end += 1 }
+        return [first..<end]
     }
 
     /// A stationary repaint only replaces the pixels that changed, away from the pointer.
@@ -1089,6 +1088,7 @@ struct ScrollStitcher {
             if moved * 1.25 + 0.05 < inPlace { return sent }
             // A changing region inside a stable viewport can be an animation at the
             // boundary. In the absence of a translation, keep it at its screen position.
+            if inPlace <= 50, inPlace * 2 + 0.05 < moved { return stationary }
             return hasStationaryBorder(old, new) ? stationary : nil
         }
         // Moves whose scan lines line up, however their sampled pixels judged them: a highlight that

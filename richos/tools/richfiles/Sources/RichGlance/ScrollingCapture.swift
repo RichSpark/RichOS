@@ -234,15 +234,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 try? await opened.exclude(excludedWindows)
                 try? await Task.sleep(for: .milliseconds(150))
                 excluding -= 1
-                // Chromium can retain hover from before the selection overlay took the mouse.
-                // Make the reference view with the mouse outside the crop, then give it back.
-                var parked = parkPointerOutsideCapture()
-                defer { restoreParkedPointer(parked) }
-                if parked != nil { try await Task.sleep(for: .milliseconds(160)) }
                 for try await frame in opened.images {
                     guard recording, !Task.isCancelled else { break }
                     // System Settings is in front while RichGlance waits for the switch: no switch.
-                    if phase == .waitingForAccess { continue }
+                    if phase == .asking || phase == .waitingForAccess { continue }
                     // A view taken while a new mark is being left out of the stream can show it.
                     if excluding > 0 { continue }
                     if let front = NSWorkspace.shared.frontmostApplication, front != source {
@@ -254,10 +249,18 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                     }
                     if scrollingByItself {
                         latestAutomaticFrame = frame
+                    } else if firstFrameMS == nil, let parked = parkPointerOutsideCapture() {
+                        // The capture overlay or an app switch can leave a browser's stale hover
+                        // on the page. Wait until the source is in front to clear it.
+                        defer { restoreParkedPointer(parked) }
+                        try await Task.sleep(for: .milliseconds(160))
+                        guard recording, !Task.isCancelled, NSWorkspace.shared.frontmostApplication == source else { continue }
+                        let first = try? await ScrollFrameStream.snapshot(displayID: displayID, size: displaySize, crop: crop,
+                                                                         excluding: excludedWindows)
+                        guard recording, !Task.isCancelled else { return }
+                        _ = await verify(first ?? frame)
                     } else {
                         _ = await verify(frame)
-                        restoreParkedPointer(parked)
-                        parked = nil
                     }
                 }
             } catch {
@@ -269,10 +272,10 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 
     private func waitForFirstFrame() {
         deadline?.cancel()
-        guard firstFrameMS == nil, phase != .waitingForAccess else { return }
+        guard firstFrameMS == nil, phase == .running else { return }
         deadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
-            guard let self, !Task.isCancelled, firstFrameMS == nil, phase != .waitingForAccess else { return }
+            guard let self, !Task.isCancelled, firstFrameMS == nil, phase == .running else { return }
             stop(.noFrame)
         }
     }
@@ -1010,6 +1013,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         } else {
             phase = .running
             installKeys()
+            waitForFirstFrame()
             renderBar()
         }
     }
