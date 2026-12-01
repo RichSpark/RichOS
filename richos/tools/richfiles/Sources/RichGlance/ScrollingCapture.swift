@@ -311,6 +311,8 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         // letting the old ones go afterwards would leave Return and Esc with nobody (review
         // rv-20261130T222435Z-258ba650-fa78 #2: dead after Scroll It Myself).
         liveKeys = nil
+        // System Settings owns the keyboard while showing the authorization sheet.
+        guard phase != .waitingForAccess else { return }
         var more: [Int: () -> Void] = [:]
         // A later part has no Start Over: starting it again would lose where the part before ended.
         if phase == .running, mode == .manual, parts.isEmpty { more[kVK_ANSI_R] = { [weak self] in self?.startOverPressed() } }
