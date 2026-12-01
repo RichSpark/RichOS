@@ -463,12 +463,16 @@ final class ScrollWays: NSView {
         list.frame.origin = Self.place(list.frame.size, under: anchor, beside: area, in: frame)
         // The arrows on the area, when it is large enough to hold them (round 120: 170 × 130 pt).
         if area.width >= 170, area.height >= 130 {
+            let right = area.maxX - 34
+            let bottom = area.maxY - 34
+            // A gold disc and a plain disc need 58 points between their centers.
+            let gap: CGFloat = 60
             for (index, mode) in modes.enumerated() {
                 let at: CGPoint
                 switch mode {
-                case .down: at = CGPoint(x: area.midX, y: area.maxY - 40)
-                case .right: at = CGPoint(x: area.maxX - 40, y: area.midY)
-                case .both: at = CGPoint(x: area.maxX - 40, y: area.maxY - 40)
+                case .down: at = CGPoint(x: min(area.midX, right - gap), y: bottom)
+                case .right: at = CGPoint(x: right, y: min(area.midY, bottom - gap))
+                case .both: at = CGPoint(x: right, y: bottom)
                 case .manual: continue
                 }
                 let disc = WayDisc(mode: mode, center: at)

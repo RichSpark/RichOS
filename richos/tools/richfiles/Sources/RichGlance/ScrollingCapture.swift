@@ -258,9 +258,15 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 if recording { stop(.streamInterrupted) }
             }
         }
+        waitForFirstFrame()
+    }
+
+    private func waitForFirstFrame() {
+        deadline?.cancel()
+        guard firstFrameMS == nil, phase != .waitingForAccess else { return }
         deadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
-            guard let self, !Task.isCancelled, firstFrameMS == nil else { return }
+            guard let self, !Task.isCancelled, firstFrameMS == nil, phase != .waitingForAccess else { return }
             stop(.noFrame)
         }
     }
@@ -949,6 +955,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     @objc private func openSettingsPressed() {
         guard phase == .asking else { return }
         phase = .waitingForAccess
+        deadline?.cancel()
         _ = CGRequestPostEventAccess()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
@@ -961,11 +968,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, recording, phase == .waitingForAccess else { return }
                 if CGPreflightPostEventAccess() {
-                    phase = .running
-                    if #available(macOS 14.0, *) { _ = source.activate(from: .current, options: []) }
-                    else { _ = source.activate(options: []) }
-                    installKeys()
-                    if firstFrameMS != nil { startAutomatic() } else { renderBar() }
+                    await resumeAfterPermissionPrompt()
                     return
                 }
             }
@@ -976,14 +979,34 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
     @objc private func scrollMyselfPressed() {
         guard phase == .asking || phase == .waitingForAccess else { return }
         accessWatch?.cancel()
-        phase = .running
         mode = .manual
-        installKeys()
-        renderBar()
+        if phase == .waitingForAccess {
+            accessWatch = Task { [weak self] in await self?.resumeAfterPermissionPrompt() }
+        } else {
+            phase = .running
+            installKeys()
+            renderBar()
+        }
+    }
+
+    private func resumeAfterPermissionPrompt() async {
         if NSWorkspace.shared.frontmostApplication != source {
             if #available(macOS 14.0, *) { _ = source.activate(from: .current, options: []) }
             else { _ = source.activate(options: []) }
         }
+        // Settings can stay in front briefly after activation is requested. Keep ignoring its
+        // frames and app activation notifications until the captured app is actually back.
+        let until = ContinuousClock.now + .seconds(5)
+        while NSWorkspace.shared.frontmostApplication != source {
+            guard recording, !Task.isCancelled else { return }
+            if ContinuousClock.now >= until { stop(.sourceChanged); return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard recording, !Task.isCancelled else { return }
+        phase = .running
+        installKeys()
+        waitForFirstFrame()
+        if mode != .manual, firstFrameMS != nil { startAutomatic() } else { renderBar() }
     }
 
     @objc private func tryAgainPressed() { retry?() }
