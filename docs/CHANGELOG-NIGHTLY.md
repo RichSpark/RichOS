@@ -2,6 +2,21 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.11-nightly.20261201.130
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.11-nightly.20261201.130)
+
+- Added a pointer that tours the tools on a new user's first screen, resting on each so the line under them says what it does, to show that pointing at a tool tells you about it; a click or a key ends it at once, as does moving the mouse once it has passed the first two tools
+- Added parts to RichGlance's Scrolling Capture for a page too long for one picture: Continue carries on as part 2 from exactly where part 1 ended and you copy, save or edit each part on its own; one picture can also be several times longer than before
+- Added a choice in RichGlance's Scrolling Capture result between The page only and Everything selected when part of the area, such as a side bar, stood still while the page scrolled
+- Changed a new user's first screen to show the eight tools that come with RichOS instead of five, adding RichDesktop, RichGlance and RichPass with new descriptions; Rich's card about them while he reads up on you lists the new ones too, where pointing at one shows where it lives on the bar on the left with its shortcut
+- Changed RichGlance's capture bar to show its keys: Space for Region, Window or Display, T for the delay, P for the pointer and esc to cancel, with the delay as buttons instead of a menu; the bar goes away once you start selecting
+- Changed the bar after you select an area in RichGlance: its top line says what Return will do, with Starts on, Delay and Pointer beside it; Copy Image, Open in Editor, Save PNG…, Pin to Screen and Scrolling Capture… show their keys, Space moves the gold highlight to the next button and Return runs it
+- Changed Scrolling Capture… in RichGlance: the four ways open as a list that says what each does, with arrows on the selected area to start one; while it runs, a bar by the area says what is happening, with Stop and Cancel beside it; macOS's permission to scroll is asked on that bar too, carrying on by itself once you allow it; the result opens with a preview, Copy Image, Open in Editor, Save PNG… and Capture Again
+- Fixed RichGlance's Scrolling Capture ending on ordinary web pages in Safari and Chrome with "could not be stitched" and no picture; Auto Scroll now scrolls the page, a capture starts on any area you select and it always ends in a picture, without the row lit up under the pointer or bits of the scroll bar
+- Fixed RichDesktop showing a generic app icon instead of its own in Login Items and Finder
+- [technical] Added to RichDoctor's reports how the pointer tour on a new user's first screen ended, without anything you typed
+
 ## 1.3.10-nightly.20261129.126
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.10-nightly.20261129.126)
