@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Carbon
 import ImageIO
 import RichFilesCore
@@ -202,7 +203,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         thumbnail.heightAnchor.constraint(equalToConstant: 84).isActive = true
         sizeLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .bold)
         stopButton.isEnabled = false
-        if mode != .manual, !CGPreflightPostEventAccess() { phase = .asking }
+        if mode != .manual, !Self.canPostScrollEvents { phase = .asking }
         renderBar()
     }
 
@@ -650,7 +651,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
                 step = min(step, max(1, (Double(remaining) / scale).rounded(.down)))
             }
             let delta = direction * Int32(step)
-            guard CGPreflightPostEventAccess(),
+            guard Self.canPostScrollEvents,
                   let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                       wheel1: horizontal ? 0 : delta, wheel2: horizontal ? delta : 0, wheel3: 0) else {
                 // Access was taken away while it scrolled: ask on the bar, keep what was captured.
@@ -812,7 +813,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
 
     private func parkPointerOutsideCapture() -> CGPoint? {
         guard phase == .running, NSWorkspace.shared.frontmostApplication == source,
-              CGPreflightPostEventAccess(), let from = CGEvent(source: nil)?.location else { return nil }
+              Self.canPostScrollEvents, let from = CGEvent(source: nil)?.location else { return nil }
         postMouseMove(to: parkingPoint)
         return from
     }
@@ -930,7 +931,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         thumbnail.image = nil
         sizeLabel.stringValue = ""
         stopButton.isEnabled = false
-        phase = mode != .manual && !CGPreflightPostEventAccess() ? .asking : .running
+        phase = mode != .manual && !Self.canPostScrollEvents ? .asking : .running
         recording = true
         renderBar()
         if NSWorkspace.shared.frontmostApplication != source {
@@ -969,11 +970,18 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
         renderBar()
     }
 
+    private static var canPostScrollEvents: Bool {
+        // The Accessibility switch can become trusted during this process. Quartz's
+        // event preflight alone can keep the earlier denial until the next launch.
+        AXIsProcessTrusted() || CGPreflightPostEventAccess()
+    }
+
     @objc private func openSettingsPressed() {
         guard phase == .asking else { return }
         phase = .waitingForAccess
         deadline?.cancel()
-        _ = CGRequestPostEventAccess()
+        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
@@ -984,7 +992,7 @@ final class ScrollingCapture: NSObject, NSWindowDelegate {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, recording, phase == .waitingForAccess else { return }
-                if CGPreflightPostEventAccess() {
+                if Self.canPostScrollEvents {
                     await resumeAfterPermissionPrompt()
                     return
                 }
