@@ -29,6 +29,7 @@ struct ScrollStitcher {
         let samples: Int
         /// The bands left out of the comparison that placed this move.
         var bands = Fixed.none
+        var exactTranslation = false
         var quality: Double { samples == 0 ? 0 : Double(matches) / Double(samples) }
     }
 
@@ -324,7 +325,7 @@ struct ScrollStitcher {
         // Along the move, a band is what the registration left out (a see-through header) or what is
         // the same in both views (an opaque bar). Beside the move only an unchanged bar with detail
         // counts: a side bar, never a blank page margin.
-        var besides = Self.stationaryEdges(last.raster, next, moved: offset, known: .none)
+        var besides = match.exactTranslation ? .none : Self.stationaryEdges(last.raster, next, moved: offset, known: .none)
         if offset.x == 0 { (besides.top, besides.bottom) = (0, 0) }
         if offset.y == 0 { (besides.left, besides.right) = (0, 0) }
         var moving = match.bands == .none ? Fixed.none : Self.fixedEdges(last.raster, next, moved: offset, beside: besides)
@@ -336,13 +337,13 @@ struct ScrollStitcher {
         moving = Self.clearOfPointer(moving, last.raster.lit, next.lit)
         if offset.y == 0 { (moving.top, moving.bottom) = (0, 0) }
         if offset.x == 0 { (moving.left, moving.right) = (0, 0) }
-        let still = Self.stationaryEdges(last.raster, next, moved: offset, known: moving)
+        let still = match.exactTranslation ? .none : Self.stationaryEdges(last.raster, next, moved: offset, known: moving)
         var layout = fixed ?? Fixed(width: next.width, height: next.height)
         // A band along the top or bottom whose rows now move with the page was never a bar: a row lit
         // under the pointer near the edge of a short selection stays put for a few views, then the
         // pointer moves on. It is page again, and the rows of the view at that end, kept out of the page
         // while it looked like a bar, are given back where no other view shows them.
-        if let known = fixed, offset.y != 0 {
+        if let known = fixed, offset.y != 0, !match.exactTranslation {
             let found = Fixed(top: max(moving.top, still.top), bottom: max(moving.bottom, still.bottom))
             let bands = Fixed(top: max(known.top, found.top), bottom: max(known.bottom, found.bottom),
                               width: next.width, height: next.height)
@@ -1048,10 +1049,17 @@ struct ScrollStitcher {
             // A real one-row move can be exact even though the identifiers that distinguish
             // repeating rows account for very few changed pixels.
             guard counted[0].1 * 2 + 0.05 < inPlace else { return stationary }
-            if inPlace - counted[0].1 < 100 {
-                guard exactOverlap(old, new, at: counted[0].0.offset) else { return stationary }
+            var best = counted[0].0
+            let exact = exactOverlap(old, new, at: best.offset)
+            if inPlace - counted[0].1 < 100, !exact { return stationary }
+            guard counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 else { return nil }
+            // Repeating detail can be identical in place and in translation. In an exact
+            // translation, that detail belongs to the page instead of a fixed header or sidebar.
+            if exact {
+                best.bands = .none
+                best.exactTranslation = true
             }
-            return counted.count == 1 || counted[1].1 > counted[0].1 * 1.25 + 0.05 ? counted[0].0 : nil
+            return best
         }
         if candidates.dropFirst().allSatisfy({ $0.quality < 0.97 || $0.matches < 26 }) {
             // Vision handles simultaneous panning and cases where exact scan line

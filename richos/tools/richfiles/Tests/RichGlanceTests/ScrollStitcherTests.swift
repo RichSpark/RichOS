@@ -506,7 +506,10 @@ final class ScrollStitcherTests: XCTestCase {
         var sut = ScrollStitcher()
         XCTAssertEqual(sut.append(view(0)), .initial)
         XCTAssertEqual(sut.append(view(period)), .moved(dx: 0, dy: period))
-        XCTAssertEqual(pixels(try XCTUnwrap(sut.image())), page)
+        let picture = try XCTUnwrap(sut.image(page: true))
+        XCTAssertEqual(picture.width, width)
+        XCTAssertEqual(picture.height, height + period)
+        XCTAssertTrue(pixels(picture).elementsEqual(page), "every repeated row keeps its own identifier")
     }
 
     func testALastStepTheBrowserCutShortIsPlacedWhereThePageReallyWent() throws {
