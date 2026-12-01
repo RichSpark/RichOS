@@ -299,7 +299,8 @@ struct ScrollStitcher {
             next.kept = next.lit
             let frame = Frame(raster: next, origin: last.origin)
             let body = fixed?.body(next, at: frame.origin) ?? frame.viewport
-            keepBody(frame, in: body, changedFrom: last.raster)
+            let hover = Self.hoverRepaintRows(from: last.raster, to: next)
+            keepBody(frame, in: body, changedFrom: last.raster, excluding: hover)
             keep(frame)
             issue = nil
             return .unchanged
@@ -705,8 +706,25 @@ struct ScrollStitcher {
         return (depth, thumb, occluded.filter { thumb.contains($0.key) })
     }
 
+    /// A hover repaint can extend past the rows around the pointer (for example, a tall
+    /// link highlighted from its first line). Keep a separate repaint across unchanged rows.
+    private static func hoverRepaintRows(from old: Raster, to new: Raster) -> [Range<Int>] {
+        func changed(_ y: Int) -> Bool {
+            let row = (y * old.width)..<((y + 1) * old.width)
+            return !old.pixels[row].elementsEqual(new.pixels[row])
+        }
+        return [old.lit, new.lit].compactMap { $0 }.filter { !$0.isEmpty }.map { pointer in
+            var first = pointer.lowerBound
+            var end = pointer.upperBound
+            while first > 0, changed(first), changed(first - 1) { first -= 1 }
+            while end < new.height, changed(end - 1), changed(end) { end += 1 }
+            return first..<end
+        }
+    }
+
     /// A stationary repaint only replaces the pixels that changed, away from the pointer.
     private mutating func keepBody(_ frame: Frame, in body: CGRect, changedFrom previous: Raster? = nil,
+                                   excluding repaintExclusions: [Range<Int>] = [],
                                    rightThumb: [Int: Range<Int>] = [:]) {
         let (start, end) = (Int(body.minX), Int(body.maxX))
         let thumbStart = frame.origin.x + frame.raster.width - (rightThumb.keys.max() ?? 0)
@@ -716,7 +734,7 @@ struct ScrollStitcher {
                 let offset = (y - frame.origin.y) * frame.raster.width - frame.origin.x
                 let underPointer = frame.raster.kept?.contains(y - frame.origin.y) ?? false
                 if let previous {
-                    if underPointer { continue }
+                    if repaintExclusions.contains(where: { $0.contains(y - frame.origin.y) }) { continue }
                     let range = (offset + start)..<(offset + end)
                     if frame.raster.pixels[range].elementsEqual(previous.pixels[range]) { continue }
                 }
