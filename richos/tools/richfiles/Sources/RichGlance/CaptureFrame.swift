@@ -42,6 +42,7 @@ enum CaptureFrame {
     struct WindowGroup {
         fileprivate let members: [WindowTarget]
         fileprivate let menuBarPopupIDs: Set<CGWindowID>
+        fileprivate let unobscuredMenuBarPopupIDs: Set<CGWindowID>
         let hasTransient: Bool
 
         var frame: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) }.integral }
@@ -56,6 +57,19 @@ enum CaptureFrame {
         let image: CGImage
         let frame: CGRect
         let scale: CGFloat
+    }
+
+    struct DisplayImage {
+        let frame: CGRect
+        let image: CGImage
+
+        func crop(_ rect: CGRect) -> CGImage? {
+            guard frame.contains(rect) else { return nil }
+            let local = rect.offsetBy(dx: -frame.minX, dy: -frame.minY)
+            let pixels = local.applying(CGAffineTransform(scaleX: CGFloat(image.width) / frame.width,
+                                                         y: CGFloat(image.height) / frame.height))
+            return image.cropping(to: pixels.integral)
+        }
     }
 
     private static func visibleWindows() -> [WindowSurface] {
@@ -111,6 +125,7 @@ enum CaptureFrame {
         }.map(\.target)
         let trackingPopup = popups.contains { $0.frame.contains(pointer) }
         let menuBarLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
+        let cursorLevel = Int(CGWindowLevelForKey(.cursorWindow))
         let menuBars = surfaces.filter { $0.layer == menuBarLevel }.map(\.target.frame)
         // WindowServer orders a submenu above its parent menu. Follow adjacent
         // popup frames back to the root so the whole menu uses the same anchor.
@@ -122,6 +137,7 @@ enum CaptureFrame {
         var companions: [CGWindowID: [WindowTarget]] = [:]
         var attached = Set<CGWindowID>()
         var menuBarPopupIDs = Set<CGWindowID>()
+        var unobscuredMenuBarPopupIDs = Set<CGWindowID>()
         for (index, surface) in surfaces.enumerated() where surface.layer != 0 || !surface.hasTitle {
             let window = surface.target
             // Pins are independent capture targets even though they have an elevated level.
@@ -145,6 +161,14 @@ enum CaptureFrame {
                 if fromMenuBar {
                     parent = possibleParents.first?.target
                     menuBarPopupIDs.insert(window.id)
+                    // Only sample display colors where this menu stack is
+                    // visible. The display capture already omits the cursor.
+                    if !surfaces.prefix(index).contains(where: {
+                        $0.layer != cursorLevel && popupRoots[$0.target.id]?.id != root.id &&
+                            overlap($0.target.frame, window.frame) > 0
+                    }) {
+                        unobscuredMenuBarPopupIDs.insert(window.id)
+                    }
                 } else {
                     let hovered = trackingPopup ? nil : possibleParents.first { $0.target.frame.contains(pointer) }
                     // AppKit leaves a small inset when it fits a menu to an edge.
@@ -185,6 +209,7 @@ enum CaptureFrame {
             if !overlapping.isEmpty || !owned.isEmpty {
                 groups[target.id] = WindowGroup(members: [target] + overlapping + owned,
                                                 menuBarPopupIDs: menuBarPopupIDs.intersection(owned.map(\.id)),
+                                                unobscuredMenuBarPopupIDs: unobscuredMenuBarPopupIDs.intersection(owned.map(\.id)),
                                                 hasTransient: !owned.isEmpty)
             }
         }
@@ -308,11 +333,11 @@ enum CaptureFrame {
 
     struct PendingWindowImage {
         fileprivate let parts: [WindowPart]
-        fileprivate let menuBarParts: [WindowPart]
+        fileprivate let menuBarParts: [(snapshot: WindowPart, useDisplayColors: Bool)]
         fileprivate let scale: CGFloat
         var frame: CGRect { parts.reduce(CGRect.null) { $0.union($1.frame) } }
 
-        func image() async throws -> WindowImage {
+        func image(displays: [DisplayImage] = []) async throws -> WindowImage {
             if let part = parts.first, parts.count == 1, menuBarParts.isEmpty {
                 return WindowImage(image: try await part.image(), frame: part.frame, scale: scale)
             }
@@ -328,12 +353,22 @@ enum CaptureFrame {
             }
             // ScreenCaptureKit can omit a detached menu-bar dropdown from the
             // display mask. Draw its isolated window underneath that mask.
-            for part in menuBarParts {
-                if let image = try? await part.image() { draw(image, in: part.frame) }
+            var menuColors: [(image: CGImage, frame: CGRect)] = []
+            for (part, useDisplayColors) in menuBarParts {
+                guard let image = try? await part.image() else { continue }
+                draw(image, in: part.frame)
+                if useDisplayColors,
+                   let backdrop = displays.lazy.compactMap({ $0.crop(part.frame) }).first,
+                   let colors = try? applyAppearance(backdrop, to: image, opaqueOnly: true) {
+                    menuColors.append((colors, part.frame))
+                }
             }
             for part in parts {
                 draw(try await part.image(), in: part.frame)
             }
+            // Restore the visible menu material within the isolated window's
+            // opaque pixels. Its translucent outer edges keep their alpha.
+            for (image, frame) in menuColors { draw(image, in: frame) }
             guard let image = context.makeImage() else { throw Failure.displayUnavailable }
             return WindowImage(image: image, frame: frame, scale: scale)
         }
@@ -376,7 +411,7 @@ enum CaptureFrame {
         }
         // WindowServer lists the newest submenu first. Paint the menu stack
         // from its root forward beneath the display composite.
-        let menuBarParts = group.members.reversed().compactMap { member -> WindowPart? in
+        let menuBarParts = group.members.reversed().compactMap { member -> (WindowPart, Bool)? in
             guard group.menuBarPopupIDs.contains(member.id),
                   let popup = windows.first(where: { $0.windowID == member.id }) else { return nil }
             let frame = popup.frame
@@ -384,7 +419,8 @@ enum CaptureFrame {
             let config = configuration(size: size, pointer: false)
             if #available(macOS 14.0, *) { config.ignoreShadowsSingleWindow = true }
             let filter = SCContentFilter(desktopIndependentWindow: popup)
-            return WindowPart(frame: frame, colors: submit(filter: filter, config: config), shape: nil)
+            return (WindowPart(frame: frame, colors: submit(filter: filter, config: config), shape: nil),
+                    group.unobscuredMenuBarPopupIDs.contains(member.id))
         }
         return PendingWindowImage(parts: requested, menuBarParts: menuBarParts, scale: scale)
     }
@@ -438,10 +474,11 @@ enum CaptureFrame {
                          bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
     }
 
-    nonisolated private static func applyAppearance(_ appearance: CGImage, to shape: CGImage) throws -> CGImage {
+    nonisolated private static func applyAppearance(_ appearance: CGImage, to shape: CGImage,
+                                                    opaqueOnly: Bool = false) throws -> CGImage {
         let width = shape.width
         let height = shape.height
-        guard appearance.width == width, appearance.height == height,
+        guard opaqueOnly || (appearance.width == width && appearance.height == height),
               let colors = bitmap(width: width, height: height),
               let result = bitmap(width: width, height: height),
               let source = colors.data?.assumingMemoryBound(to: UInt32.self),
@@ -456,6 +493,11 @@ enum CaptureFrame {
         let opaqueAlpha: UInt32 = 0xff00_0000
         for index in 0..<(width * height) where pixels[index] & opaqueAlpha == opaqueAlpha {
             pixels[index] = source[index]
+        }
+        if opaqueOnly {
+            for index in 0..<(width * height) where pixels[index] & opaqueAlpha != opaqueAlpha {
+                pixels[index] = 0
+            }
         }
         guard let image = result.makeImage() else { throw Failure.displayUnavailable }
         return image

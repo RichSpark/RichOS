@@ -755,7 +755,15 @@ final class CaptureController: NSObject, NSWindowDelegate {
             if windowGroups[target.id]?.hasTransient == true {
                 let started = ProcessInfo.processInfo.systemUptime
                 let pending = pendingWindows.removeValue(forKey: target.id)
-                let captured = try? await pending?.image()
+                let desktopTop = primaryTop
+                let displays = surfaces.map { surface in
+                    let frame = surface.display.frame
+                    return CaptureFrame.DisplayImage(
+                        frame: CGRect(x: frame.minX, y: desktopTop - frame.maxY, width: frame.width, height: frame.height),
+                        image: surface.canvas.image
+                    )
+                }
+                let captured = try? await pending?.image(displays: displays)
                 try Task.checkCancellation()
                 recordWindowComposite(since: started, expected: 1, actual: captured == nil ? 0 : 1)
                 if let captured {
