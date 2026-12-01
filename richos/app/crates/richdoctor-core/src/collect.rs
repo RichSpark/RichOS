@@ -924,7 +924,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
                 | "windowGestureTile" | "windowGestureTileRestore" | "windowSwitcherList" | "windowSwitcherActivate"),
             CompanionTiming::Desktop => matches!(operation, "canvasLink" | "windowImport" | "windowImportRetry" | "desktopPreview" | "sweepFeedback" | "sweepTransition"
                 | "desktopHandoff" | "wheelSettle" | "desktopReopen"
-                | "settingsRead" | "settingsWrite" | "settingsApply" | "menuReveal"),
+                | "settingsRead" | "settingsWrite" | "settingsApply" | "menuReveal" | "commandReveal"),
             CompanionTiming::Files => matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
                 | "suiteRestartRunning" | "richFilesSuiteRestart" | "richGlanceSuiteRestart" | "captureHelperSuiteRestart" | "gesturesSuiteRestart"
                 | "windowPlacement" | "transferStall" | "transferSelection" | "cleanupScan" | "cleanupDuplicates" | "cleanupTrash" | "cleanupDelete"
@@ -1433,7 +1433,7 @@ mod tests {
         settings["operation"] = serde_json::json!("settingsWrite");
         settings["outcome"] = serde_json::json!("complete");
         let mut reveal = settings.clone();
-        reveal["operation"] = serde_json::json!("menuReveal");
+        reveal["operation"] = serde_json::json!("commandReveal");
         reveal["total"] = serde_json::json!(1);
         reveal["confirmed"] = serde_json::json!(1);
         write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{inventory}\n{retry}\n{settings}\n{reveal}\n{record}"));
@@ -1444,7 +1444,7 @@ mod tests {
         assert!(desktop.text.contains("operation=windowImport outcome=issues worker=145ms first_rows=32ms confirmed=3/5"));
         assert!(desktop.text.contains("operation=windowImportRetry outcome=complete worker=145ms first_rows=32ms confirmed=2/2"));
         assert!(desktop.text.contains("operation=settingsWrite outcome=complete"));
-        assert!(desktop.text.contains("operation=menuReveal outcome=complete worker=145ms first_rows=32ms confirmed=1/1"));
+        assert!(desktop.text.contains("operation=commandReveal outcome=complete worker=145ms first_rows=32ms confirmed=1/1"));
         assert!(!desktop.text.contains("Private workspace window title"));
         assert!(!desktop.text.contains("operation=copy"));
         let timing = items.iter().find(|item| item.source == "RichFiles timing log").unwrap();

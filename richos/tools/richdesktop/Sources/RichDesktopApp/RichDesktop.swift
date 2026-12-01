@@ -364,15 +364,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func performMenuCommand(_ item: DesktopMenuItem) {
         guard let command = item.command else { return }
-        if NSApp.isHidden {
-            // Always on starts with open -g -j. Ordering a panel leaves the app hidden.
-            let span = DesktopTiming.Span()
-            NSApp.unhideWithoutActivation()
-            let revealed = !NSApp.isHidden
-            DesktopTiming.record(.menuReveal, span: span, outcome: revealed ? .complete : .issues,
-                                 total: 1, confirmed: revealed ? 1 : 0)
-        }
+        revealForCommand()
         NSApp.sendAction(command, to: self, from: item)
+    }
+
+    private func revealForCommand() {
+        guard NSApp.isHidden else { return }
+        let span = DesktopTiming.Span()
+        NSApp.unhideWithoutActivation()
+        let revealed = !NSApp.isHidden
+        DesktopTiming.record(.commandReveal, span: span, outcome: revealed ? .complete : .issues,
+                             total: 1, confirmed: revealed ? 1 : 0)
     }
 
     @objc private func overview() {
@@ -421,6 +423,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func perform(_ command: DesktopShortcuts.Command) {
+        revealForCommand()
         switch command {
         case .overview: overview()
         case .desktop: desktop()
@@ -434,6 +437,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func perform(_ action: DesktopPanels.Action) {
+        revealForCommand()
         switch action {
         case .overview: overview()
         case .desktop: desktop()
