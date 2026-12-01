@@ -78,11 +78,18 @@ pub async fn glance_capture_set(setting: CaptureSetting, enabled: bool) -> Resul
 
 /// Settings uses the same native window as the RichGlance menu bar.
 #[richos_command::command]
-pub async fn glance_capture_open(window: WebviewWindow, settings: Option<bool>) -> Result<(), String> {
+pub async fn glance_capture_open(window: WebviewWindow, settings: Option<bool>, login_items: Option<bool>) -> Result<(), String> {
     if window.label() != "main" {
         return Err("RichGlance could not reach the window.".into());
     }
     let show_settings = settings.unwrap_or(false);
+    if login_items.unwrap_or(false) {
+        #[cfg(target_os = "macos")]
+        return tauri::async_runtime::spawn_blocking(mac::open_login_items)
+            .await.map_err(|error| error.to_string())?;
+        #[cfg(not(target_os = "macos"))]
+        return Err("Login Items settings are available on macOS.".into());
+    }
     #[cfg(target_os = "macos")]
     {
         let result = tauri::async_runtime::spawn_blocking(move || {
@@ -297,9 +304,14 @@ mod mac {
 
     pub(super) fn status() -> Result<ShortcutStatus, String> {
         match application() {
-            Some(app) => command(&app, &["status"]),
+            Some(app) => command(&app, &["restore"]),
             None => Ok(ShortcutStatus::default()),
         }
+    }
+
+    pub(super) fn open_login_items() -> Result<(), String> {
+        let app = application().ok_or("The RichGlance app could not be found in this installation.")?;
+        command(&app, &["login-items"]).map(|_| ())
     }
 
     pub(super) fn configure(preference: Preference) -> Result<ShortcutStatus, String> {

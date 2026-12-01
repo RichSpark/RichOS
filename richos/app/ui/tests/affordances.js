@@ -602,19 +602,30 @@ async function openSwearMeterFailure(browser, mode) {
   return page;
 }
 
+async function openGlanceRail(browser, service) {
+  const page = await openApp(browser, undefined, undefined, {
+    glance_capture_status: { value: { available: true, enabled: false, registered: false,
+      background: false, menuBar: true, service,
+      shortcut: { code: "KeyC", control: true, option: false, shift: true, command: false } } },
+    glance_workflow_status: { value: { opensEditor: false, keepsHistory: false } },
+    glance_capture_open: { reject: true, value: "RichGlance could not start a capture." },
+  });
+  await page.click("#nr-glance");
+  return page;
+}
+
 const FIXTURES = {
   async "richglance-rail-page"(browser) {
-    const page = await openApp(browser, undefined, undefined, {
-      glance_capture_status: { value: { available: true, enabled: false, registered: false,
-        background: true, menuBar: true, service: "approval",
-        shortcut: { code: "KeyC", control: true, option: false, shift: true, command: false } } },
-      glance_workflow_status: { value: { opensEditor: false, keepsHistory: false } },
-      glance_capture_open: { reject: true, value: "RichGlance could not start a capture." },
-    });
-    await page.click("#nr-glance");
+    const page = await openGlanceRail(browser, "approval");
     await page.click("#gp-capture");
     await page.waitForSelector("#gp-workflow-status:not([hidden])");
     return page;
+  },
+  async "richglance-rail-unregistered"(browser) {
+    return openGlanceRail(browser, "unavailable");
+  },
+  async "richglance-rail-stopped"(browser) {
+    return openGlanceRail(browser, "stopped");
   },
   async "richglance-rail-delete"(browser) {
     const page = await openApp(browser, undefined, undefined, {
@@ -1634,7 +1645,8 @@ const FIXTURES = {
 /// names is present and usable on the screen the sentence appears on. Said here rather than
 /// left as an unexplained asymmetry.
 const TEXT_RENDERING_FIXTURES = new Set([
-  "richglance-rail-page", "richglance-rail-delete", "richbrief-rail-notes",
+  "richglance-rail-page", "richglance-rail-unregistered", "richglance-rail-stopped",
+  "richglance-rail-delete", "richbrief-rail-notes",
   "richglance-shortcut-collision",
   "swearmeter-preference-refused", "swearmeter-retry-refused", "swearmeter-card-unavailable",
   "context-meter-refused", "richos-monitor-refused", "keep-alive-refused",
