@@ -1,4 +1,6 @@
 import AppKit
+import QuartzCore
+import RichFilesCore
 import SwiftUI
 
 @MainActor
@@ -6,6 +8,23 @@ struct BrowserDragSurface: NSViewRepresentable {
     struct Payload {
         let token: UUID
         let urls: [URL]
+    }
+
+    struct Marquee {
+        struct Scope: Equatable {
+            let model: ObjectIdentifier
+            let folder: URL
+            let tab: UUID
+            let mode: BrowserViewMode
+            let activePane: Bool
+            let split: Bool
+        }
+
+        let scope: Scope
+        let color: NSColor
+        let canStart: (CGPoint) -> Bool
+        let select: (CGRect) -> Void
+        let finish: () -> Void
     }
 
     let prepare: (CGPoint) -> (() -> Payload?)?
@@ -20,11 +39,19 @@ struct BrowserDragSurface: NSViewRepresentable {
     /// Every press anywhere in the window, with whether it landed in a text box.
     var anyPress: (_ inText: Bool) -> Void = { _ in }
 
+    let marquee: Marquee
+
     static var pasteboardToken: UUID? {
         NSPasteboard(name: .drag).string(forType: Source.tokenType).flatMap(BrowserDragSelection.localToken(from:))
     }
 
-    func makeNSView(context: Context) -> Source { Source() }
+    func makeNSView(context: Context) -> Source {
+        let view = Source()
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        view.layer?.addSublayer(view.outline)
+        return view
+    }
 
     func updateNSView(_ view: Source, context: Context) {
         view.prepare = prepare
@@ -34,6 +61,7 @@ struct BrowserDragSurface: NSViewRepresentable {
         view.blankClick = blankClick
         view.secondaryPress = secondaryPress
         view.anyPress = anyPress
+        view.configureMarquee(marquee)
     }
 
     final class Source: NSView, NSDraggingSource {
@@ -57,6 +85,60 @@ struct BrowserDragSurface: NSViewRepresentable {
         private var blankDown: NSEvent?
         private var consumedClick = false
 
+        // AppKit can interrupt the SwiftUI gesture when it starts menu or window
+        // tracking. Keep the outline with the surface that owns the mouse sequence.
+        fileprivate let outline: CALayer = {
+            let layer = CALayer()
+            layer.borderWidth = 1
+            layer.isHidden = true
+            layer.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
+            return layer
+        }()
+        private var marquee: Marquee?
+        private var marqueeOrigin: CGPoint?
+        private var marqueeTiming: (id: UUID, started: TimeInterval)?
+
+        fileprivate func configureMarquee(_ newValue: Marquee) {
+            if marquee?.scope != newValue.scope { endMarquee() }
+            if marquee?.color != newValue.color {
+                outline.borderColor = newValue.color.cgColor
+                outline.backgroundColor = newValue.color.withAlphaComponent(0.12).cgColor
+            }
+            marquee = newValue
+        }
+
+        private func endMarquee(_ outcome: RichFilesDiagnostics.Outcome = .interrupted) {
+            marqueeOrigin = nil
+            guard let timing = marqueeTiming else { return }
+            marqueeTiming = nil
+            outline.isHidden = true
+            if outcome == .complete { marquee?.finish() }
+            RichFilesDiagnostics.record(.selectionMarquee, id: timing.id, outcome: outcome,
+                                        started: timing.started, total: 1, confirmed: 1)
+        }
+
+        @objc private func interruptMarquee(_ notification: Notification) {
+            endMarquee(notification.name == NSMenu.didBeginTrackingNotification ? .cancelled : .interrupted)
+        }
+
+        override func viewDidHide() {
+            super.viewDidHide()
+            endMarquee()
+        }
+
+        private func drawMarquee(to point: CGPoint) {
+            guard let origin = marqueeOrigin,
+                  !outline.isHidden || hypot(point.x - origin.x, point.y - origin.y) >= 5 else { return }
+            let rect = CGRect(x: min(origin.x, point.x), y: min(origin.y, point.y),
+                              width: abs(point.x - origin.x), height: abs(point.y - origin.y))
+            outline.frame = rect
+            if marqueeTiming == nil {
+                marqueeTiming = (UUID(), ProcessInfo.processInfo.systemUptime)
+                outline.isHidden = false
+            }
+            marquee?.select(rect)
+        }
+
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -65,10 +147,23 @@ struct BrowserDragSurface: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             down = nil
+            blankDown = nil
+            textAnchor = nil
             consumedClick = false
-            guard window != nil else { return }
+            endMarquee()
+            let notifications = NotificationCenter.default
+            notifications.removeObserver(self)
+            guard let window else { return }
+            for name in [NSWindow.didResignKeyNotification, NSWindow.didMiniaturizeNotification,
+                         NSWindow.willBeginSheetNotification] {
+                notifications.addObserver(self, selector: #selector(interruptMarquee), name: name, object: window)
+            }
+            for name in [NSApplication.didResignActiveNotification, NSMenu.didBeginTrackingNotification] {
+                notifications.addObserver(self, selector: #selector(interruptMarquee), name: name, object: nil)
+            }
             monitor = NSEvent.addLocalMonitorForEvents(
-                matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]
+                matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
+                           .otherMouseDown, .keyDown, .mouseMoved]
             ) { [weak self] event in
                 self?.track(event) == true ? nil : event
             }
@@ -100,11 +195,29 @@ struct BrowserDragSurface: NSViewRepresentable {
         }
 
         private func track(_ event: NSEvent) -> Bool {
+            switch event.type {
+            case .leftMouseUp:
+                endMarquee(event.window === window && window?.isKeyWindow == true ? .complete : .interrupted)
+            case .leftMouseDown, .rightMouseDown:
+                endMarquee(.cancelled)
+            case .otherMouseDown:
+                endMarquee(.cancelled)
+                return false
+            case .keyDown:
+                if event.keyCode == 53 { endMarquee(.cancelled) }
+                return false
+            case .mouseMoved:
+                // Recover if native tracking took the button-up from the local monitor.
+                if marqueeOrigin != nil && NSEvent.pressedMouseButtons & 1 == 0 { endMarquee() }
+                return false
+            default: break
+            }
             guard !isHiddenOrHasHiddenAncestor, let window, event.window === window, window.attachedSheet == nil else {
                 down = nil
                 blankDown = nil
                 textAnchor = nil
                 consumedClick = false
+                endMarquee()
                 return false
             }
             if event.type == .rightMouseDown {
@@ -168,8 +281,9 @@ struct BrowserDragSurface: NSViewRepresentable {
                     let selected = wasKey && event.clickCount == 1 && press?(point, event) == true
                     down = (event, start, selected, wasKey)
                     if selected { return true }
-                } else if inside && !consumedClick && modifiers.isEmpty && !target.control {
-                    blankDown = event
+                } else if inside && !consumedClick && !target.control {
+                    if modifiers.isEmpty { blankDown = event }
+                    if !modifiers.contains(.control), marquee?.canStart(point) == true { marqueeOrigin = point }
                 }
                 return consumedClick
             }
@@ -199,6 +313,7 @@ struct BrowserDragSurface: NSViewRepresentable {
                      event.locationInWindow.y - blank.locationInWindow.y) >= 5 {
                 blankDown = nil
             }
+            drawMarquee(to: convert(event.locationInWindow, from: nil))
             guard let down,
                   hypot(event.locationInWindow.x - down.event.locationInWindow.x,
                         event.locationInWindow.y - down.event.locationInWindow.y) >= 5 else { return false }
