@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreFoundation
 
 @MainActor
 final class DesktopPanels {
@@ -18,24 +19,85 @@ final class DesktopPanels {
             }
         }
 
-        var symbol: String {
+        var hasName: Bool { self == .overview || self == .desktop || self == .saved }
+
+        var shortcut: String? {
             switch self {
-            case .overview: return "square.grid.2x2"
-            case .desktop: return "macwindow"
-            case .save: return "plus"
-            case .back: return "chevron.left"
-            case .forward: return "chevron.right"
-            case .saved: return "bookmark"
-            case .settings: return "gearshape"
+            case .overview: return "⌃⌥Space"
+            case .desktop: return "⌃⌥D"
+            case .save: return "⌥⌘S"
+            case .back: return "⌃⌥["
+            case .forward: return "⌃⌥]"
+            case .saved: return "⌥Space"
+            case .settings: return nil
             }
+        }
+
+        func icon() -> NSBezierPath {
+            let path = NSBezierPath()
+            func line(_ points: [CGPoint]) {
+                path.move(to: points[0])
+                for point in points.dropFirst() { path.line(to: point) }
+            }
+            func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ radius: CGFloat) {
+                path.appendRoundedRect(CGRect(x: x, y: y, width: w, height: h), xRadius: radius, yRadius: radius)
+            }
+            switch self {
+            case .overview:
+                rect(2.4, 3, 6.2, 5.2, 1.1)
+                rect(10.2, 3, 5.4, 5.2, 1.1)
+                rect(2.4, 9.8, 4.2, 5.2, 1.1)
+                rect(8.2, 9.8, 7.4, 5.2, 1.1)
+            case .desktop:
+                rect(2.2, 3.4, 13.6, 9.4, 1.5)
+                line([CGPoint(x: 6.6, y: 15.4), CGPoint(x: 11.4, y: 15.4)])
+                line([CGPoint(x: 9, y: 12.8), CGPoint(x: 9, y: 15.4)])
+            case .save:
+                line([CGPoint(x: 9, y: 3.6), CGPoint(x: 9, y: 14.4)])
+                line([CGPoint(x: 3.6, y: 9), CGPoint(x: 14.4, y: 9)])
+            case .back:
+                line([CGPoint(x: 11, y: 3.8), CGPoint(x: 5.8, y: 9), CGPoint(x: 11, y: 14.2)])
+            case .forward:
+                line([CGPoint(x: 7, y: 3.8), CGPoint(x: 12.2, y: 9), CGPoint(x: 7, y: 14.2)])
+            case .saved:
+                path.move(to: CGPoint(x: 5, y: 2.6))
+                path.line(to: CGPoint(x: 13, y: 2.6))
+                path.curve(to: CGPoint(x: 14, y: 3.6), controlPoint1: CGPoint(x: 13.6, y: 2.6),
+                           controlPoint2: CGPoint(x: 14, y: 3))
+                path.line(to: CGPoint(x: 14, y: 15.4))
+                path.line(to: CGPoint(x: 9, y: 12.2))
+                path.line(to: CGPoint(x: 4, y: 15.4))
+                path.line(to: CGPoint(x: 4, y: 3.6))
+                path.curve(to: CGPoint(x: 5, y: 2.6), controlPoint1: CGPoint(x: 4, y: 3),
+                           controlPoint2: CGPoint(x: 4.4, y: 2.6))
+                path.close()
+            case .settings:
+                path.appendOval(in: CGRect(x: 6.6, y: 6.6, width: 4.8, height: 4.8))
+                for ray in 0..<8 {
+                    let angle = CGFloat(ray) * .pi / 4
+                    line([CGPoint(x: 9 + 4.9 * cos(angle), y: 9 + 4.9 * sin(angle)),
+                          CGPoint(x: 9 + 7.1 * cos(angle), y: 9 + 7.1 * sin(angle))])
+                }
+            }
+            path.lineWidth = 1.6
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            return path
         }
     }
 
     private let left = DockPanel()
     private let right = DockPanel()
+    private let ledge = DockPanel()
     private let primary: [Action] = [.overview, .desktop, .save, .back, .forward]
     private let secondary: [Action] = [.saved, .settings]
     private var dockFrame: CGRect?
+    private var autoHides = false
+    private var hideAfter: TimeInterval = 0
+    private var lastDockFrame: CGRect?
+    private var compact = false
+    private var previousName: String?
+    private var nextName: String?
     private var coordinates: DisplayCoordinates?
     private var refreshing = false
     private var yielded = false
@@ -56,17 +118,28 @@ final class DesktopPanels {
     var seeThrough: Bool { DesktopPreferences.enabled(.seeThroughPanels) }
     var previewsEnabled: Bool { DesktopPreferences.enabled(.windowPreviews) }
 
-    var reservedHeight: CGFloat {
-        guard let coordinates, sideBySide(coordinates) == nil else { return 0 }
-        return 52
+    var reservedHeight: CGFloat { compact && !yielded ? 58 : 0 }
+
+    func anchor(for action: Action) -> CGRect? {
+        for panel in [right, left] where panel.isVisible {
+            if let frame = panel.anchor(for: action) { return frame }
+        }
+        return nil
     }
 
-    func set(coordinates: DisplayCoordinates?, enabled: Set<Action>, selected: Action?, depth: Int, yielded: Bool) {
+    func set(coordinates: DisplayCoordinates?, enabled: Set<Action>, selected: Action?, depth: Int, yielded: Bool,
+             previous: String? = nil, next: String? = nil) {
+        if coordinates?.id != self.coordinates?.id {
+            lastDockFrame = nil
+            hideAfter = 0
+        }
         self.coordinates = coordinates
         disabled = Set(primary + secondary).subtracting(enabled)
         self.selected = selected
         self.depth = depth
         self.yielded = yielded
+        previousName = previous
+        nextName = next
         draw()
     }
 
@@ -74,55 +147,100 @@ final class DesktopPanels {
         guard !refreshing else { return }
         refreshing = true
         Task { [weak self] in
-            let bounds = await Task.detached { DockGeometry.frame() }.value
+            let info = await Task.detached { DockGeometry.read() }.value
             guard let self else { return }
             self.refreshing = false
-            if self.dockFrame != bounds {
-                self.dockFrame = bounds
-                self.draw()
-            }
+            self.dockFrame = info.frame
+            self.autoHides = info.autoHides
+            self.draw()
         }
     }
 
     func dismiss() {
         left.orderOut(nil)
         right.orderOut(nil)
+        ledge.orderOut(nil)
     }
 
-    private func sideBySide(_ display: DisplayCoordinates) -> (CGRect, CGRect)? {
-        guard let dockFrame, dockFrame.intersects(display.nativeFrame) else { return nil }
-        let dock = display.appKitRect(fromNative: dockFrame)
+    private func sideBySide(_ display: DisplayCoordinates, dock: CGRect?) -> (CGRect, CGRect)? {
+        guard let dock else { return nil }
         let screen = display.appKitFrame
         let safe = display.appKitSafeFrame
-        let restingHeight = safe.minY - screen.minY
-        guard restingHeight >= 18, dock.width > dock.height, abs(dock.minY - screen.minY) < 60 else { return nil }
-        let leftWidth: CGFloat = showsLabels ? 340 : 236
-        let rightWidth: CGFloat = showsLabels ? 168 : 92
-        let leftX = dock.minX - leftWidth - 8
-        let rightX = dock.maxX + 8
-        let y = max(screen.minY + 6, dock.midY - 23)
-        guard leftX >= screen.minX + 6, rightX + rightWidth <= screen.maxX - 6 else { return nil }
-        return (CGRect(x: leftX, y: y, width: leftWidth, height: 46),
-                CGRect(x: rightX, y: y, width: rightWidth, height: 46))
+        let leftWidth = DockGlass.width(actions: primary, labels: showsLabels, depth: true, compact: false)
+        let rightWidth = DockGlass.width(actions: secondary, labels: showsLabels, depth: false, compact: false)
+        let height: CGFloat = 52
+        let gap: CGFloat = 10
+        let leftX: CGFloat
+        let rightX: CGFloat
+        let y: CGFloat
+        if dock.height > dock.width {
+            let onLeft = dock.midX < screen.midX
+            let low = onLeft ? max(safe.minX, dock.maxX + gap) : safe.minX
+            let high = onLeft ? safe.maxX : min(safe.maxX, dock.minX - gap)
+            let total = leftWidth + gap + rightWidth
+            guard high - low >= total + 16 else { return nil }
+            leftX = (low + high - total) / 2
+            rightX = leftX + leftWidth + gap
+            y = screen.minY + 8
+        } else {
+            guard dock.minY < screen.minY + 60 else { return nil }
+            leftX = dock.minX - leftWidth - gap
+            rightX = dock.maxX + gap
+            y = max(screen.minY + 6, dock.midY - height / 2)
+            guard leftX >= screen.minX + 8, rightX + rightWidth <= screen.maxX - 8 else { return nil }
+        }
+        return (CGRect(x: leftX, y: y, width: leftWidth, height: height).integral,
+                CGRect(x: rightX, y: y, width: rightWidth, height: height).integral)
     }
 
     private func draw() {
         guard !yielded, let coordinates else { dismiss(); return }
-        if let (leftFrame, rightFrame) = sideBySide(coordinates) {
+        let screen = coordinates.appKitFrame
+        let safe = coordinates.appKitSafeFrame
+        let dock = dockFrame.flatMap { frame -> CGRect? in
+            let rect = coordinates.appKitRect(fromNative: frame)
+            let intersection = rect.intersection(screen)
+            guard !intersection.isNull, intersection.width >= 18, intersection.height >= 18,
+                  screen.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return nil }
+            return rect
+        }
+        if let dock { lastDockFrame = dock }
+        let restingLeft = sideBySide(coordinates, dock: dock ?? lastDockFrame)?.0.minX ?? (safe.midX - 164)
+        if autoHides {
+            let now = ProcessInfo.processInfo.systemUptime
+            if dock != nil { hideAfter = now + 0.7 }
+            if !left.isKeyWindow, !right.isKeyWindow, dock == nil, now >= hideAfter {
+                left.orderOut(nil)
+                right.orderOut(nil)
+                compact = false
+                show(ledge, at: CGRect(x: restingLeft + 4, y: screen.minY + 2, width: 76, height: 13).integral,
+                     actions: [], labels: false, depth: depth)
+                return
+            }
+        }
+        ledge.orderOut(nil)
+        if let (leftFrame, rightFrame) = sideBySide(coordinates, dock: dock ?? (autoHides ? lastDockFrame : nil)) {
+            compact = false
             show(left, at: leftFrame, actions: primary, labels: showsLabels, depth: depth)
             show(right, at: rightFrame, actions: secondary, labels: showsLabels, depth: nil)
         } else {
+            compact = true
             right.orderOut(nil)
-            let safe = coordinates.appKitSafeFrame
-            let width: CGFloat = 310
-            show(left, at: CGRect(x: safe.midX - width / 2, y: safe.minY + 6, width: width, height: 44),
-                 actions: primary + secondary, labels: false, depth: depth)
+            let actions = primary + secondary
+            let width = DockGlass.width(actions: actions, labels: false, depth: true, compact: true)
+            let bottomDock = (dock ?? (autoHides ? lastDockFrame : nil)).flatMap {
+                $0.width > $0.height ? $0 : nil
+            }
+            let y = max(safe.minY, bottomDock?.maxY ?? safe.minY) + 8
+            show(left, at: CGRect(x: safe.midX - width / 2, y: y, width: width, height: 46).integral,
+                 actions: actions, labels: false, depth: depth)
         }
     }
 
     private func show(_ panel: DockPanel, at frame: CGRect, actions: [Action], labels: Bool, depth: Int?) {
-        panel.update(actions: actions, labels: labels, depth: depth, seeThrough: seeThrough, selected: selected,
-                     disabled: disabled, onAction: onAction, onScroll: onScroll)
+        panel.update(actions: actions, labels: labels, depth: depth, seeThrough: seeThrough,
+                     selected: selected, disabled: disabled, previous: previousName, next: nextName,
+                     onAction: onAction, onScroll: onScroll)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
@@ -130,6 +248,7 @@ final class DesktopPanels {
 
 private final class DockPanel: NSPanel {
     private let glass = DockGlass()
+    private var keyboardHint: NSPanel?
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -145,43 +264,108 @@ private final class DockPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func resignKey() {
+        keyboardHint?.orderOut(nil)
+        super.resignKey()
+    }
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        guard super.makeFirstResponder(responder) else { return false }
+        keyboardHint?.orderOut(nil)
+        guard let button = responder as? DockButton else { return true }
+        DispatchQueue.main.async { [weak self, weak button] in
+            guard let self, let button, self.isKeyWindow, self.firstResponder === button else { return }
+            self.showKeyboardHint(for: button)
+        }
+        return true
+    }
+
+    private func showKeyboardHint(for button: DockButton) {
+        guard let text = button.toolTip, let screen else { return }
+        let hint = keyboardHint ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                          backing: .buffered, defer: false)
+        keyboardHint = hint
+        let colors = DesktopDesign(effectiveAppearance)
+        let label = NSTextField(labelWithString: text)
+        label.alignment = .center
+        label.font = .systemFont(ofSize: 16, weight: .medium)
+        label.textColor = colors.ink
+        let width = min(screen.visibleFrame.width - 16, label.fittingSize.width + 22)
+        let bounds = convertToScreen(button.convert(button.bounds, to: nil))
+        let rect = CGRect(x: max(screen.visibleFrame.minX + 8, min(bounds.midX - width / 2,
+                                                                 screen.visibleFrame.maxX - width - 8)),
+                          y: frame.maxY + 10, width: width, height: 29).integral
+        let container = NSView(frame: CGRect(origin: .zero, size: rect.size))
+        label.frame = CGRect(x: 5, y: 4, width: rect.width - 10, height: 21)
+        container.addSubview(label)
+        container.wantsLayer = true
+        container.layer?.backgroundColor = colors.card.cgColor
+        container.layer?.borderColor = colors.control.cgColor
+        container.layer?.borderWidth = 1
+        container.layer?.cornerRadius = 8
+        hint.contentView = container
+        hint.isOpaque = false
+        hint.backgroundColor = .clear
+        hint.hasShadow = true
+        hint.level = .floating
+        hint.ignoresMouseEvents = true
+        hint.setFrame(rect, display: true)
+        hint.orderFrontRegardless()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        keyboardHint?.orderOut(nil)
+        super.orderOut(sender)
+    }
+
+    func anchor(for action: DesktopPanels.Action) -> CGRect? {
+        guard let button = glass.button(for: action) else { return nil }
+        return convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
     func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, seeThrough: Bool,
-                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>,
+                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, previous: String?, next: String?,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         glass.update(actions: actions, labels: labels, depth: depth, seeThrough: seeThrough, selected: selected,
-                     disabled: disabled, onAction: onAction, onScroll: onScroll)
+                     disabled: disabled, previous: previous, next: next, onAction: onAction, onScroll: onScroll)
     }
 }
 
 private final class DockGlass: NSVisualEffectView {
     private let controls = NSStackView()
     private var buttons: [DesktopPanels.Action: DockButton] = [:]
-    private var depthLabel = NSTextField(labelWithString: "")
+    private let depthMarks = DockDepth()
     private var showDepth = false
-    private var seenActions: [DesktopPanels.Action] = []
+    private var seenActions: [DesktopPanels.Action]?
     private var seeThrough = false
     private var hovering = false
     private var hoverTracking: NSTrackingArea?
     private var handleScroll: ((NSEvent) -> Void)?
 
+    static func width(actions: [DesktopPanels.Action], labels: Bool, depth: Bool, compact: Bool) -> CGFloat {
+        let dividers = (actions.contains(.save) ? 1 : 0) + (compact ? 1 : 0)
+        let items = actions.count + dividers + (depth ? 1 : 0)
+        return (compact ? 12 : 18) + CGFloat(dividers * 9 + max(0, items - 1) * 4)
+            + (depth ? 22 : 0) + actions.reduce(0) { $0 + DockButton.width(for: $1, labels: labels) }
+    }
+
     init() {
         super.init(frame: .zero)
-        material = .hudWindow
+        material = .popover
         blendingMode = .behindWindow
         state = .active
         wantsLayer = true
-        layer?.cornerRadius = 14
         layer?.masksToBounds = true
         controls.spacing = 4
         controls.translatesAutoresizingMaskIntoConstraints = false
         addSubview(controls)
         NSLayoutConstraint.activate([controls.centerXAnchor.constraint(equalTo: centerXAnchor),
                                      controls.centerYAnchor.constraint(equalTo: centerYAnchor)])
-        depthLabel.setAccessibilityLabel("Workspace Depth")
-        depthLabel.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func button(for action: DesktopPanels.Action) -> NSButton? { buttons[action] }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func scrollWheel(with event: NSEvent) { handleScroll?(event) }
@@ -199,13 +383,17 @@ private final class DockGlass: NSVisualEffectView {
     override func updateLayer() { super.updateLayer(); applyMaterial() }
 
     func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, seeThrough: Bool,
-                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>,
+                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, previous: String?, next: String?,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
+        let ledge = actions.isEmpty
+        let compact = actions.count == 7
         if seenActions != actions || showDepth != (depth != nil) {
             for arranged in controls.arrangedSubviews { controls.removeArrangedSubview(arranged); arranged.removeFromSuperview() }
             buttons = [:]
-            if depth != nil { controls.addArrangedSubview(depthLabel) }
+            depthMarks.horizontal = ledge
+            if depth != nil { controls.addArrangedSubview(depthMarks) }
             for action in actions {
+                if action == .save || (compact && action == .saved) { controls.addArrangedSubview(DockDivider()) }
                 let button = DockButton(action: action, perform: onAction)
                 controls.addArrangedSubview(button)
                 buttons[action] = button
@@ -213,58 +401,182 @@ private final class DockGlass: NSVisualEffectView {
             seenActions = actions
             showDepth = depth != nil
         }
-        if let depth {
-            depthLabel.stringValue = (0..<4).map { $0 == depth ? "▰" : "·" }.joined()
-            depthLabel.setAccessibilityValue("\(depth + 1) of 4")
-        }
+        if let depth { depthMarks.depth = depth }
         for (action, button) in buttons {
-            let namesShown = labels && [.overview, .desktop, .saved].contains(action)
-            button.title = namesShown ? action.title : ""
-            button.imagePosition = namesShown ? .imageLeading : .imageOnly
-            button.contentTintColor = action == selected ? .systemYellow : .labelColor
-            button.isEnabled = !disabled.contains(action)
+            let hint: String
+            switch action {
+            case .back: hint = previous.map { "Back to " + $0 } ?? "Back: nothing earlier"
+            case .forward: hint = next.map { "Forward to " + $0 } ?? "Forward: nothing later"
+            default: hint = action.title
+            }
+            button.update(labels: labels, selected: action == selected, available: !disabled.contains(action), hint: hint)
         }
+        layer?.cornerRadius = ledge ? 6 : compact ? 14 : 16
         self.seeThrough = seeThrough
         handleScroll = onScroll
         applyMaterial()
     }
 
     private func applyMaterial() {
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let solid = reduce || !seeThrough || hovering || window?.isKeyWindow == true
-        let color = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? NSColor.white : NSColor.black
-        layer?.backgroundColor = color.withAlphaComponent(reduce ? 1 : solid ? 0.80 : 0.18).cgColor
-        layer?.borderColor = NSColor.separatorColor.cgColor
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let solid = reduced || !seeThrough || hovering || window?.isKeyWindow == true
+        let palette = DesktopDesign(effectiveAppearance)
+        layer?.backgroundColor = palette.glass(solid: solid, reduceTransparency: reduced).cgColor
+        layer?.borderColor = palette.glassEdge(solid: solid).cgColor
         layer?.borderWidth = 1
+        window?.hasShadow = solid
+    }
+}
+
+private final class DockDivider: NSView {
+    override var intrinsicContentSize: NSSize { NSSize(width: 9, height: 24) }
+    override func draw(_ dirtyRect: NSRect) {
+        DesktopDesign(effectiveAppearance).glassEdge(solid: true).setFill()
+        CGRect(x: 4, y: 0, width: 1, height: 24).fill()
+    }
+}
+
+private final class DockDepth: NSView {
+    var depth = 0 {
+        didSet {
+            setAccessibilityValue("\(depth + 1) of 4")
+            needsDisplay = true
+        }
+    }
+    var horizontal = false { didSet { invalidateIntrinsicContentSize() } }
+    override var intrinsicContentSize: NSSize { horizontal ? NSSize(width: 56, height: 7) : NSSize(width: 22, height: 29) }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("Workspace Depth")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let palette = DesktopDesign(effectiveAppearance)
+        var x: CGFloat = 0
+        var y = bounds.maxY - 1
+        for (index, width) in [17.0, 13, 9, 5].enumerated() {
+            let height: CGFloat = index == depth ? 5 : 3
+            let frame = horizontal
+                ? CGRect(x: x, y: bounds.midY - height / 2, width: width, height: height)
+                : CGRect(x: bounds.midX - width / 2, y: y - height, width: width, height: height)
+            (index == depth ? palette.goldText : palette.ink.withAlphaComponent(0.62)).setFill()
+            NSBezierPath(roundedRect: frame, xRadius: 2, yRadius: 2).fill()
+            x += width + 4
+            y -= height + 4
+        }
     }
 }
 
 private final class DockButton: NSButton {
     private let command: DesktopPanels.Action
     private let perform: (DesktopPanels.Action) -> Void
+    private var showsName = false
+    private var isSelected = false
+    private var hovering = false
+    private var tracking: NSTrackingArea?
+    private static let font = NSFont.systemFont(ofSize: 16, weight: .medium)
+
+    static func width(for action: DesktopPanels.Action, labels: Bool) -> CGFloat {
+        guard labels, action.hasName else { return 38 }
+        let textWidth = (action.title as NSString).size(withAttributes: [.font: font]).width
+        return ceil(textWidth) + 52 + (action == .saved ? 12 : 0)
+    }
 
     init(action: DesktopPanels.Action, perform: @escaping (DesktopPanels.Action) -> Void) {
         self.command = action
         self.perform = perform
         super.init(frame: .zero)
-        bezelStyle = .texturedRounded
         isBordered = false
-        image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: action.title)
-        toolTip = action.title
         setAccessibilityLabel(action.title)
         target = self
         self.action = #selector(invoke)
-        widthAnchor.constraint(greaterThanOrEqualToConstant: 33).isActive = true
-        heightAnchor.constraint(equalToConstant: 34).isActive = true
     }
 
     required init?(coder: NSCoder) { nil }
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: Self.width(for: command, labels: showsName), height: 38) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func update(labels: Bool, selected: Bool, available: Bool, hint: String) {
+        if showsName != labels {
+            showsName = labels
+            invalidateIntrinsicContentSize()
+        }
+        isSelected = selected
+        isEnabled = available
+        let key = available ? command.shortcut.map { "  " + $0 } ?? "" : ""
+        if toolTip != hint + key { toolTip = hint + key }
+        setAccessibilityHelp(hint + key)
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited], owner: self)
+        tracking = area
+        addTrackingArea(area)
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let palette = DesktopDesign(effectiveAppearance)
+        let named = command.hasName && showsName
+        let button = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        if isSelected {
+            palette.selection.setFill()
+            button.fill()
+            palette.glassEdge(solid: true).setStroke()
+            button.stroke()
+        } else if (hovering || isHighlighted) && isEnabled {
+            palette.hover.setFill()
+            button.fill()
+        }
+        let focused = window?.isKeyWindow == true && window?.firstResponder === self
+        if focused {
+            palette.goldText.setStroke()
+            button.lineWidth = 2
+            button.stroke()
+        }
+        let icon = command.icon()
+        let transform = AffineTransform(translationByX: named ? 13 : (bounds.width - 18) / 2,
+                                       byY: (bounds.height - 18) / 2)
+        icon.transform(using: transform)
+        (isSelected ? palette.goldText : palette.ink.withAlphaComponent(isEnabled ? 1 : 0.36)).setStroke()
+        icon.stroke()
+        if named {
+            (command.title as NSString).draw(at: CGPoint(x: 38, y: 9), withAttributes: [.font: Self.font, .foregroundColor: palette.ink])
+        }
+        if command == .saved && isSelected {
+            palette.gold.setFill()
+            let frame = named ? CGRect(x: bounds.maxX - 19, y: 15, width: 8, height: 8)
+                              : CGRect(x: bounds.maxX - 10, y: 3, width: 7, height: 7)
+            NSBezierPath(ovalIn: frame).fill()
+        }
+    }
+
     @objc private func invoke() { perform(command) }
 }
 
 private enum DockGeometry {
-    static func frame() -> CGRect? {
+    struct Snapshot: Sendable {
+        let frame: CGRect?
+        let autoHides: Bool
+    }
+
+    static func read() -> Snapshot {
+        let autoHides = CFPreferencesCopyAppValue("autohide" as CFString, "com.apple.dock" as CFString) as? Bool ?? false
+        return Snapshot(frame: frame(), autoHides: autoHides)
+    }
+
+    private static func frame() -> CGRect? {
         guard AXIsProcessTrusted(),
               let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return nil }
         let root = AXUIElementCreateApplication(dock.processIdentifier)

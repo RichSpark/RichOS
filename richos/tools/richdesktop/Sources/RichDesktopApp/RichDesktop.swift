@@ -404,11 +404,28 @@ final class RichDesktop: NSObject, NSApplicationDelegate {
         case .focus(_, _, true): depth = 3
         case .focus, .saved: depth = 2
         }
-        controls.set(coordinates: coordinates, enabled: enabled,
-                     selected: current == .overview ? .overview : current == .desktop ? .desktop : nil,
-                     depth: depth, yielded: yieldsControls && paused == nil)
+        let selected: DesktopPanels.Action?
+        switch current {
+        case .overview: selected = .overview
+        case .desktop: selected = .desktop
+        default: selected = selectedSavedView(in: current) == nil ? nil : .saved
+        }
+        let previous = historyIndex > 0 ? viewName(history[historyIndex - 1]) : nil
+        let next = historyIndex + 1 < history.count ? viewName(history[historyIndex + 1]) : nil
+        controls.set(coordinates: coordinates, enabled: enabled, selected: selected, depth: depth,
+                     yielded: yieldsControls && paused == nil, previous: previous, next: next)
         canvasActions.isHidden = yieldsControls && paused == nil
         surface.showsChrome = !canvasActions.isHidden
+    }
+
+    private func viewName(_ view: DesktopView) -> String {
+        switch view {
+        case .desktop: return "Desktop"
+        case .overview: return "Overview"
+        default:
+            if let name = selectedSavedView(in: view)?.name { return name }
+            return library.workspaces.first { $0.id == view.workspaceID }?.name ?? "Workspace"
+        }
     }
 
     @objc private func savedCatalogue() { catalogue.show(library) }
