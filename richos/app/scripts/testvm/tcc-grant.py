@@ -20,7 +20,8 @@ that judges the prompt and the switch themselves still walks them in System Sett
 It refuses to write anywhere but a virtual machine (kern.hv_vmm_present), because a host's privacy
 database is a person's. --dry-run reads the app and prints what would be written, writing nothing.
 Exit 2 with a sentence for a missing app, an unsigned app, an unknown service or a host; exit 1 when
-a write was refused (sudo or the database).
+a write was refused (sudo or the database), when tccd could not be restarted after the write, or when
+the microphone is asked for and the user's database (where macOS reads it) does not exist.
 """
 import argparse
 import json
@@ -32,6 +33,9 @@ import tempfile
 
 SERVICES = ('ScreenCapture', 'Accessibility', 'PostEvent', 'ListenEvent', 'Microphone')
 SYSTEM_DB = '/Library/Application Support/com.apple.TCC/TCC.db'
+USER_DB = os.path.expanduser('~/Library/Application Support/com.apple.TCC/TCC.db')
+# Services macOS reads from the user's own database (voice-walk.py writes the microphone there).
+USER_SERVICES = ('Microphone',)
 
 
 def say(text):
@@ -82,7 +86,10 @@ def main(argv=None):
     if vm != '1':
         say('this is not a virtual machine (kern.hv_vmm_present is %r): a host privacy database is a person\'s, nothing was written' % vm)
         return 2
-    databases = [SYSTEM_DB] + [d for d in [os.path.expanduser('~/Library/Application Support/com.apple.TCC/TCC.db')] if os.path.isfile(d)]
+    if any(s in USER_SERVICES for s in a.service) and not os.path.isfile(USER_DB):
+        say('%s is read from the user database and %s does not exist, so no grant was written' % (', '.join(USER_SERVICES), USER_DB))
+        return 1
+    databases = [SYSTEM_DB] + ([USER_DB] if os.path.isfile(USER_DB) else [])
     for service in a.service:
         sql = ("INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,"
                "indirect_object_identifier_type,indirect_object_identifier,flags,last_modified) VALUES "
@@ -92,7 +99,11 @@ def main(argv=None):
             if r.returncode:
                 say('writing %s to %s was refused: %s' % (service, db, (r.stderr or r.stdout).strip()[:300]))
                 return 1
-    subprocess.run(['sudo', '-n', '/usr/bin/killall', 'tccd'], capture_output=True)
+    r = subprocess.run(['sudo', '-n', '/usr/bin/killall', 'tccd'], capture_output=True, text=True)
+    if r.returncode:
+        say('the rows were written but tccd could not be restarted, so it may still hold its previous decision: %s'
+            % ((r.stderr or r.stdout).strip()[:300] or 'killall exit %d' % r.returncode))
+        return 1
     print(json.dumps(said))
     return 0
 
