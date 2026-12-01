@@ -33,25 +33,130 @@ enum CaptureFrame {
         let name: String?
     }
 
-    static func targets() -> [WindowTarget] {
+    private struct WindowSurface {
+        let target: WindowTarget
+        let layer: Int
+        let hasTitle: Bool
+    }
+
+    struct WindowGroup {
+        fileprivate let members: [WindowTarget]
+        let hasTransient: Bool
+
+        var frame: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) }.integral }
+    }
+
+    struct WindowScene {
+        let targets: [WindowTarget]
+        let groups: [CGWindowID: WindowGroup]
+    }
+
+    struct WindowImage {
+        let image: CGImage
+        let frame: CGRect
+        let scale: CGFloat
+    }
+
+    private static func visibleWindows() -> [WindowSurface] {
         let excluded = Set(captureWindows.compactMap(windowID))
-        let pins = Set(NSApp.windows.compactMap { ($0 as? ScreenshotPin).flatMap(windowID) })
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
         return rows.compactMap { row in
             guard let number = row[kCGWindowNumber as String] as? NSNumber, !excluded.contains(number.uint32Value),
                   let pid = row[kCGWindowOwnerPID as String] as? NSNumber,
                   let layer = row[kCGWindowLayer as String] as? NSNumber,
-                  layer.intValue == 0 || pins.contains(number.uint32Value),
+                  !isOwnMenu(pid: pid.int32Value, layer: layer.intValue),
                   let bounds = row[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                  rect.width >= 24, rect.height >= 24,
+                  !rect.isEmpty,
                   (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0 else { return nil }
             let name = (row[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let owner = row[kCGWindowOwnerName as String] as? String
-            return WindowTarget(id: number.uint32Value, frame: rect, pid: pid.int32Value,
-                                name: name?.isEmpty == false ? name : owner)
+            let target = WindowTarget(id: number.uint32Value, frame: rect, pid: pid.int32Value,
+                                      name: name?.isEmpty == false ? name : owner)
+            return WindowSurface(target: target, layer: layer.intValue, hasTitle: name?.isEmpty == false)
         }
+    }
+
+    private static func isOwnMenu(pid: pid_t, layer: Int) -> Bool {
+        pid == getpid() && layer == NSWindow.Level.popUpMenu.rawValue
+    }
+
+    private static func selectable(_ windows: [WindowSurface]) -> [WindowTarget] {
+        let pins = Set(NSApp.windows.compactMap { ($0 as? ScreenshotPin).flatMap(windowID) })
+        return windows.compactMap { surface in
+            let target = surface.target
+            guard surface.layer == 0 || pins.contains(target.id),
+                  target.frame.width >= 24, target.frame.height >= 24 else { return nil }
+            return target
+        }
+    }
+
+    static func targets() -> [WindowTarget] {
+        selectable(visibleWindows())
+    }
+
+    static func windowScene(menuOwner: pid_t?) -> WindowScene {
+        let surfaces = visibleWindows()
+        let targets = selectable(surfaces)
+        let targetIDs = Set(targets.map(\.id))
+        let popupLevel = NSWindow.Level.popUpMenu.rawValue
+        let mouse = NSEvent.mouseLocation
+        let pointer = CGPoint(x: mouse.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - mouse.y)
+        let trackingPopup = surfaces.contains {
+            $0.layer == popupLevel && $0.target.pid == menuOwner && $0.target.frame.contains(pointer)
+        }
+        var companions: [CGWindowID: [WindowTarget]] = [:]
+        var attached = Set<CGWindowID>()
+        for (index, surface) in surfaces.enumerated() where surface.layer != 0 || !surface.hasTitle {
+            let window = surface.target
+            // Pins are independent capture targets even though they have an elevated level.
+            guard surface.layer == 0 || !targetIDs.contains(window.id) else { continue }
+            let below = surfaces.dropFirst(index + 1).filter {
+                $0.target.pid == window.pid && targetIDs.contains($0.target.id)
+            }
+            let documents = below.filter(\.hasTitle)
+            let possibleParents = documents.isEmpty ? below : documents
+            let parent: WindowTarget?
+            if window.pid == menuOwner && surface.layer == popupLevel {
+                // A hover card follows the document under the pointer. While a
+                // menu tracks the pointer, its whole stack follows the active
+                // document even if a submenu opens over another window.
+                let hovered = trackingPopup ? nil : possibleParents.first { $0.target.frame.contains(pointer) }
+                parent = (hovered ?? possibleParents.first)?.target
+            } else if surface.layer == 0, window.pid == menuOwner, let front = possibleParents.first,
+                      overlap(front.target.frame, window.frame) > 0 {
+                // A popover can extend farther into a neighbor than its parent.
+                parent = front.target
+            } else {
+                parent = possibleParents.map(\.target).max {
+                    overlap($0.frame, window.frame) < overlap($1.frame, window.frame)
+                }.flatMap { overlap($0.frame, window.frame) > 0 ? $0 : nil }
+            }
+            if let parent {
+                companions[parent.id, default: []].append(window)
+                attached.insert(window.id)
+            }
+        }
+
+        var groups: [CGWindowID: WindowGroup] = [:]
+        for target in targets {
+            // Independent windows must cover some of the selected window. The
+            // companions of an overlapping window cannot extend this test.
+            let overlapping = surfaces.prefix(while: { $0.target.id != target.id }).map(\.target).filter {
+                $0.pid == target.pid && !attached.contains($0.id) && overlap($0.frame, target.frame) > 0
+            }
+            let owned = companions[target.id] ?? []
+            if !overlapping.isEmpty || !owned.isEmpty {
+                groups[target.id] = WindowGroup(members: [target] + overlapping + owned, hasTransient: !owned.isEmpty)
+            }
+        }
+        return WindowScene(targets: targets, groups: groups)
+    }
+
+    private static func overlap(_ first: CGRect, _ second: CGRect) -> CGFloat {
+        let intersection = first.intersection(second)
+        return intersection.isEmpty ? 0 : intersection.width * intersection.height
     }
 
     static func read(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
@@ -60,13 +165,39 @@ enum CaptureFrame {
         return try await read(filter: filter, configuration: config)
     }
 
+    static func readInitialDisplay(displayID: CGDirectDisplayID, size: CGSize, groups: [CGWindowID: WindowGroup])
+        async throws -> (CGImage, [CGWindowID: PendingWindowImage]) {
+        let transient = groups.filter { $0.value.hasTransient }
+        // Keep desktop surfaces in the display compositor's backdrop. The
+        // group filter only needs the windows it can remove from that backdrop.
+        let (filter, config, content) = try await displayRequest(displayID: displayID, size: size,
+                                                                pointer: false, excluding: nil,
+                                                                withoutDesktopWindows: !transient.isEmpty)
+        guard !transient.isEmpty else { return (try await read(filter: filter, configuration: config), [:]) }
+        // Give the selector frame priority in ScreenCaptureKit. Queue the
+        // transient requests before the selector can take focus.
+        var initial = submit(filter: filter, config: config).makeAsyncIterator()
+        let pending = transient.compactMapValues {
+            try? request($0, displayID: displayID, pointer: false, content: content)
+        }
+        guard let image = try await initial.next() else { throw Failure.displayUnavailable }
+        return (image, pending)
+    }
+
     fileprivate static func configuration(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
                                           excluding window: NSWindow? = nil)
         async throws -> (SCContentFilter, SCStreamConfiguration) {
+        let (filter, config, _) = try await displayRequest(displayID: displayID, size: size, pointer: pointer, excluding: window)
+        return (filter, config)
+    }
+
+    private static func displayRequest(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool,
+                                       excluding window: NSWindow?, withoutDesktopWindows: Bool = false)
+        async throws -> (SCContentFilter, SCStreamConfiguration, SCShareableContent) {
         // AppKit can order a window in before ScreenCaptureKit lists it. Give the window
         // server a bounded chance to publish it before accepting any pixels.
         for attempt in 0..<5 {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let content = try await SCShareableContent.excludingDesktopWindows(withoutDesktopWindows, onScreenWindowsOnly: false)
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 throw Failure.displayUnavailable
             }
@@ -78,19 +209,20 @@ enum CaptureFrame {
                 if ids.contains(window.windowID) { return true }
                 guard let owner = window.owningApplication else { return false }
                 // AppKit owns the File menu's popup window, which can still be closing after the action.
-                if owner.processID == getpid(), window.windowLayer == NSWindow.Level.popUpMenu.rawValue { return true }
+                if isOwnMenu(pid: owner.processID, layer: window.windowLayer) { return true }
                 // The macOS capture reminder can appear without taking foreground focus.
                 return owner.bundleIdentifier == "com.apple.UserNotificationCenter"
             }
             if visible.isSubset(of: Set(excluded.map(\.windowID))) {
-                return (SCContentFilter(display: display, excludingWindows: excluded), configuration(size: size, pointer: pointer))
+                return (SCContentFilter(display: display, excludingWindows: excluded),
+                        configuration(size: size, pointer: pointer), content)
             }
             if attempt < 4 { try await Task.sleep(for: .milliseconds(50)) }
         }
         throw Failure.captureUIUnavailable
     }
 
-    static func read(windowID: CGWindowID, scale: CGFloat, pointer: Bool) async throws -> (CGImage, CGFloat) {
+    static func read(windowID: CGWindowID, scale: CGFloat, pointer: Bool) async throws -> WindowImage {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
         guard !captureWindows.contains(where: { Self.windowID($0) == windowID }),
               let window = content.windows.first(where: { $0.windowID == windowID && $0.isOnScreen }) else {
@@ -111,7 +243,148 @@ enum CaptureFrame {
             config.ignoreGlobalClipSingleWindow = true
         }
         if #available(macOS 14.2, *) { config.includeChildWindows = false }
-        return (try await read(filter: filter, configuration: config), actualScale)
+        let image = try await read(filter: filter, configuration: config)
+        return WindowImage(image: image, frame: CGRect(origin: window.frame.origin, size: size), scale: actualScale)
+    }
+
+    static func read(_ group: WindowGroup, displayID: CGDirectDisplayID, pointer: Bool) async throws -> WindowImage {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        return try await request(group, displayID: displayID, pointer: pointer, content: content).image()
+    }
+
+    struct PendingWindowImage {
+        fileprivate let parts: [WindowPart]
+        fileprivate let scale: CGFloat
+        var frame: CGRect { parts.reduce(CGRect.null) { $0.union($1.frame) } }
+
+        func image() async throws -> WindowImage {
+            if let part = parts.first, parts.count == 1 {
+                return WindowImage(image: try await part.image(), frame: part.frame, scale: scale)
+            }
+            let frame = self.frame
+            guard let context = bitmap(width: Int((frame.width * scale).rounded()),
+                                       height: Int((frame.height * scale).rounded())) else {
+                throw Failure.displayUnavailable
+            }
+            for part in parts {
+                let image = try await part.image()
+                context.draw(image, in: CGRect(x: ((part.frame.minX - frame.minX) * scale).rounded(),
+                                               y: ((frame.maxY - part.frame.maxY) * scale).rounded(),
+                                               width: CGFloat(image.width), height: CGFloat(image.height)))
+            }
+            guard let image = context.makeImage() else { throw Failure.displayUnavailable }
+            return WindowImage(image: image, frame: frame, scale: scale)
+        }
+    }
+
+    fileprivate struct WindowPart {
+        let frame: CGRect
+        let colors: AsyncThrowingStream<CGImage, Error>
+        let shape: AsyncThrowingStream<CGImage, Error>
+
+        func image() async throws -> CGImage {
+            var color = colors.makeAsyncIterator()
+            var alpha = shape.makeAsyncIterator()
+            guard let appearance = try await color.next(), let mask = try await alpha.next() else {
+                throw Failure.displayUnavailable
+            }
+            return try applyAppearance(appearance, to: mask)
+        }
+    }
+
+    private static func request(_ group: WindowGroup, displayID: CGDirectDisplayID, pointer: Bool,
+                                content: SCShareableContent) throws -> PendingWindowImage {
+        let ids = Set(group.members.map(\.id))
+        let windows = content.windows.filter { ids.contains($0.windowID) && $0.isOnScreen }
+        guard windows.count == ids.count else { throw Failure.windowUnavailable }
+        let parts = content.displays.compactMap { display -> (SCDisplay, CGRect)? in
+            let rect = group.frame.intersection(display.frame)
+            return rect.isEmpty ? nil : (display, rect)
+        }
+        guard let preferred = parts.first(where: { $0.0.displayID == displayID }) ?? parts.first else {
+            throw Failure.displayUnavailable
+        }
+        guard let screen = NSScreen.screens.first(where: {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == preferred.0.displayID
+        }) else { throw Failure.displayUnavailable }
+        let scale = screen.backingScaleFactor
+        let excluded = content.windows.filter { !ids.contains($0.windowID) && $0.isOnScreen }
+        let requested = parts.map { display, rect in
+            requestPart(display: display, rect: rect, scale: scale, windows: windows, excluded: excluded, pointer: pointer)
+        }
+        return PendingWindowImage(parts: requested, scale: scale)
+    }
+
+    private static func requestPart(display: SCDisplay, rect: CGRect, scale: CGFloat, windows: [SCWindow],
+                                    excluded: [SCWindow], pointer: Bool) -> WindowPart {
+        let size = CGSize(width: (rect.width * scale).rounded(), height: (rect.height * scale).rounded())
+        let source = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+        let appearance = SCContentFilter(display: display, excludingWindows: excluded)
+        let shape = SCContentFilter(display: display, including: windows)
+        let colorConfig = configuration(size: size, pointer: pointer)
+        let maskConfig = configuration(size: size, pointer: false)
+        colorConfig.sourceRect = source
+        maskConfig.sourceRect = source
+        if #available(macOS 14.2, *) {
+            appearance.includeMenuBar = false
+            colorConfig.includeChildWindows = false
+            maskConfig.includeChildWindows = false
+        }
+        // The display compositor supplies the backdrop for translucent AppKit menus.
+        // The include-only pass supplies the alpha of just the selected windows.
+        return WindowPart(frame: rect, colors: submit(filter: appearance, config: colorConfig),
+                          shape: submit(filter: shape, config: maskConfig))
+    }
+
+    private static func submit(filter: SCContentFilter, config: SCStreamConfiguration) -> AsyncThrowingStream<CGImage, Error> {
+        let (images, result) = AsyncThrowingStream<CGImage, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        if #available(macOS 14.0, *) {
+            SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { image, error in
+                if let image { result.yield(image) }
+                result.finish(throwing: error)
+            }
+        } else {
+            let task = Task {
+                do {
+                    result.yield(try await firstCompleteFrame(filter: filter, config: config))
+                    result.finish()
+                } catch {
+                    result.finish(throwing: error)
+                }
+            }
+            result.onTermination = { _ in task.cancel() }
+        }
+        return images
+    }
+
+    nonisolated private static func bitmap(width: Int, height: Int) -> CGContext? {
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                         space: colorSpace,
+                         bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+    }
+
+    nonisolated private static func applyAppearance(_ appearance: CGImage, to shape: CGImage) throws -> CGImage {
+        let width = shape.width
+        let height = shape.height
+        guard appearance.width == width, appearance.height == height,
+              let colors = bitmap(width: width, height: height),
+              let result = bitmap(width: width, height: height),
+              let source = colors.data?.assumingMemoryBound(to: UInt32.self),
+              let pixels = result.data?.assumingMemoryBound(to: UInt32.self) else { throw Failure.displayUnavailable }
+        let area = CGRect(x: 0, y: 0, width: width, height: height)
+        colors.setBlendMode(.copy)
+        colors.draw(appearance, in: area)
+        result.setBlendMode(.copy)
+        result.draw(shape, in: area)
+        // Preserve the isolated shadows and rounded edges. Copy the display's
+        // composited colors verbatim where a selected window covers the pixel.
+        let opaqueAlpha: UInt32 = 0xff00_0000
+        for index in 0..<(width * height) where pixels[index] & opaqueAlpha == opaqueAlpha {
+            pixels[index] = source[index]
+        }
+        guard let image = result.makeImage() else { throw Failure.displayUnavailable }
+        return image
     }
 
     private static func configuration(size: CGSize, pointer: Bool) -> SCStreamConfiguration {

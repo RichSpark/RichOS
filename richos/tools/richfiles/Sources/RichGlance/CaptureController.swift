@@ -57,6 +57,9 @@ final class CaptureController: NSObject, NSWindowDelegate {
     private var surfaces: [Surface] = []
     private var mode = CaptureMode.region
     private var candidates: [CaptureFrame.WindowTarget] = []
+    private var windowGroups: [CGWindowID: CaptureFrame.WindowGroup] = [:]
+    private var pendingWindows: [CGWindowID: CaptureFrame.PendingWindowImage] = [:]
+    private var frozenWindows: [CGWindowID: CaptureFrame.WindowImage] = [:]
     private var windowTarget: CaptureFrame.WindowTarget?
     private var locked = false
     private var countdown: CaptureCountdown?
@@ -130,6 +133,8 @@ final class CaptureController: NSObject, NSWindowDelegate {
         }
         dismissPermissionHelp()
         acquisition?.cancel()
+        pendingWindows.removeAll()
+        frozenWindows.removeAll()
         let displays = NSScreen.screens.compactMap(Display.init)
         if repeatsRegion, repeatSeed == nil {
             beginRepeat(displays: displays)
@@ -137,7 +142,10 @@ final class CaptureController: NSObject, NSWindowDelegate {
         }
         acquisition = Task { [weak self] in
             do {
-                let image = try await CaptureFrame.read(displayID: display.id, size: display.size)
+                let menuOwner = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                let scene = CaptureFrame.windowScene(menuOwner: menuOwner)
+                let (image, pending) = try await CaptureFrame.readInitialDisplay(displayID: display.id,
+                                                                                size: display.size, groups: scene.groups)
                 var frames = [(display, image)]
                 for other in displays where other.id != display.id {
                     if let frame = try? await CaptureFrame.read(displayID: other.id, size: other.size) {
@@ -145,7 +153,9 @@ final class CaptureController: NSObject, NSWindowDelegate {
                     }
                 }
                 guard !Task.isCancelled, let self, !isFinished else { return }
-                candidates = CaptureFrame.targets()
+                candidates = scene.targets
+                windowGroups = scene.groups
+                pendingWindows = pending
                 show(frames, on: display, point: point)
             } catch {
                 guard !Task.isCancelled, let self else { return }
@@ -470,16 +480,20 @@ final class CaptureController: NSObject, NSWindowDelegate {
         for surface in surfaces {
             let active = surface.window === overlay
             let local = windowTarget.map {
-                CGRect(x: $0.frame.minX - surface.display.frame.minX,
-                       y: $0.frame.minY - (primaryTop - surface.display.frame.maxY),
-                       width: $0.frame.width, height: $0.frame.height)
+                let frame = frozenWindows[$0.id]?.frame ?? pendingWindows[$0.id]?.frame ?? windowGroups[$0.id]?.frame ?? $0.frame
+                return frame.offsetBy(dx: -surface.display.frame.minX, dy: surface.display.frame.maxY - primaryTop)
             }
             let rect: CGRect?
             let size: CGSize
             switch mode {
             case .window:
                 rect = local
-                size = local.map { CGSize(width: $0.width * (display?.scale ?? 1), height: $0.height * (display?.scale ?? 1)) } ?? .zero
+                if let image = windowTarget.flatMap({ frozenWindows[$0.id]?.image }) {
+                    size = CGSize(width: image.width, height: image.height)
+                } else {
+                    let scale = display?.scale ?? 1
+                    size = local.map { CGSize(width: $0.width * scale, height: $0.height * scale) } ?? .zero
+                }
             case .display:
                 rect = active ? surface.canvas.bounds : nil
                 size = surface.display.size
@@ -707,9 +721,11 @@ final class CaptureController: NSObject, NSWindowDelegate {
         case .window(let target, let display):
             kind = .window
             name = target.name
-            (source, scale) = try await CaptureFrame.read(windowID: target.id, scale: display.scale, pointer: fresh && includesPointer)
+            let captured = try await readWindow(target, on: display, fresh: fresh)
+            source = captured.image
+            scale = captured.scale
             crop = nil
-            pointerOrigin = CGPoint(x: target.frame.minX, y: primaryTop - target.frame.minY)
+            pointerOrigin = CGPoint(x: captured.frame.minX, y: primaryTop - captured.frame.minY)
         }
         let image = !fresh && includesPointer
             ? drawPointer(on: source, at: CGPoint(x: (pointerPosition.x - pointerOrigin.x) * scale,
@@ -730,6 +746,35 @@ final class CaptureController: NSObject, NSWindowDelegate {
         document.screenRect = CGRect(x: pointerOrigin.x, y: pointerOrigin.y - CGFloat(image.height) / scale,
                                      width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         return document
+    }
+
+    private func readWindow(_ target: CaptureFrame.WindowTarget, on display: Display,
+                            fresh: Bool) async throws -> CaptureFrame.WindowImage {
+        if !fresh {
+            if let image = frozenWindows[target.id] { return image }
+            if windowGroups[target.id]?.hasTransient == true {
+                let started = ProcessInfo.processInfo.systemUptime
+                let pending = pendingWindows.removeValue(forKey: target.id)
+                let captured = try? await pending?.image()
+                try Task.checkCancellation()
+                recordWindowComposite(since: started, expected: 1, actual: captured == nil ? 0 : 1)
+                if let captured {
+                    frozenWindows[target.id] = captured
+                    return captured
+                }
+            }
+        }
+        // A transient can disappear between enumeration and the capture request.
+        // Re-read the surviving group before falling back to the selected window.
+        let scene = CaptureFrame.windowScene(menuOwner: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        if let group = scene.groups[target.id] {
+            let started = ProcessInfo.processInfo.systemUptime
+            let captured = try? await CaptureFrame.read(group, displayID: display.id, pointer: fresh && includesPointer)
+            try Task.checkCancellation()
+            recordWindowComposite(since: started, expected: 1, actual: captured == nil ? 0 : 1)
+            if let captured { return captured }
+        }
+        return try await CaptureFrame.read(windowID: target.id, scale: display.scale, pointer: fresh && includesPointer)
     }
 
     private func drawPointer(on image: CGImage, at point: CGPoint, scale: CGFloat) -> CGImage {
@@ -1006,6 +1051,8 @@ final class CaptureController: NSObject, NSWindowDelegate {
         scrolling?.close()
         scrolling = nil
         scrollingDocument = nil
+        pendingWindows.removeAll()
+        frozenWindows.removeAll()
         clearSurfaces()
         if restoreFocus, NSApp.isActive || performedCapture { restoreOrigin() }
         record(operation, outcome, since: began)
@@ -1016,6 +1063,11 @@ final class CaptureController: NSObject, NSWindowDelegate {
     private func record(_ operation: RichFilesDiagnostics.Operation, _ outcome: RichFilesDiagnostics.Outcome, since: TimeInterval) {
         RichFilesDiagnostics.record(operation, id: id, outcome: outcome, started: since,
                                     total: 1, confirmed: outcome == .complete ? 1 : 0)
+    }
+
+    private func recordWindowComposite(since started: TimeInterval, expected: Int, actual: Int) {
+        RichFilesDiagnostics.record(.glanceWindowComposite, id: id, outcome: expected == actual ? .complete : .issues,
+                                    started: started, total: expected, confirmed: actual)
     }
 }
 
