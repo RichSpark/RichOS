@@ -34,6 +34,7 @@ private struct BackgroundCaptureSettingsView: View {
                     .disabled(status?.service == .approval)
                 Text(backgroundSummary)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Toggle("Show RichGlance in the menu bar", isOn: Binding(get: { status?.background == true && status?.menuBar == true },
                     set: { value in update { try GlanceHelperControl.setMenuBar(value) } }))
