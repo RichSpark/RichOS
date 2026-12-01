@@ -54,12 +54,14 @@ enum CaptureFrame {
         }
     }
 
-    static func read(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false) async throws -> CGImage {
-        let (filter, config) = try await configuration(displayID: displayID, size: size, pointer: pointer)
+    static func read(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
+                     excluding window: NSWindow? = nil) async throws -> CGImage {
+        let (filter, config) = try await configuration(displayID: displayID, size: size, pointer: pointer, excluding: window)
         return try await read(filter: filter, configuration: config)
     }
 
-    fileprivate static func configuration(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false)
+    fileprivate static func configuration(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
+                                          excluding window: NSWindow? = nil)
         async throws -> (SCContentFilter, SCStreamConfiguration) {
         // AppKit can order a window in before ScreenCaptureKit lists it. Give the window
         // server a bounded chance to publish it before accepting any pixels.
@@ -68,7 +70,8 @@ enum CaptureFrame {
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 throw Failure.displayUnavailable
             }
-            let windows = captureWindows
+            var windows = captureWindows
+            if let window { windows += [window] + window.sheets }
             let visible = Set(windows.filter { $0.isVisible && $0.isOnActiveSpace }.compactMap(windowID))
             let ids = Set(windows.compactMap(windowID))
             let excluded = content.windows.filter {

@@ -202,8 +202,10 @@ final class CaptureController: NSObject, NSWindowDelegate {
         acquisition = Task { [weak self] in
             guard let self else { return }
             do {
+                // Capture Again from the editor reads the saved area behind its controls.
                 let frame = try await CaptureFrame.read(displayID: display.id, size: display.size,
-                                                        pointer: includesPointer)
+                                                        pointer: includesPointer,
+                                                        excluding: previousWindow as? ScreenshotEditorWindow)
                 guard !Task.isCancelled, !isFinished else { return }
                 guard let cropped = frame.cropping(to: crop),
                       cropped.width == Int(crop.width), cropped.height == Int(crop.height) else {
