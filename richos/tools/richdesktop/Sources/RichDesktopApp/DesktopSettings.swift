@@ -79,37 +79,35 @@ struct DesktopKeycap: View {
     }
 }
 
-@MainActor
-final class DesktopGroupNameEditor: NSView {
-    let field: NSTextField
+struct DesktopGroupNameEditor: View {
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var focused: Bool
+    @State private var name = ""
+    let original: String
+    let commit: (String) -> Void
 
-    init(name: String, palette: DesktopDesign, target: AnyObject, action: Selector) {
-        field = NSTextField(string: name)
-        super.init(frame: CGRect(x: 0, y: 0, width: 386, height: 48))
-        wantsLayer = true
-        layer?.backgroundColor = palette.card.cgColor
-        layer?.borderColor = palette.control.cgColor
-        layer?.borderWidth = 1
-        layer?.cornerRadius = 11
-        field.font = DesktopFonts.text(16, weight: .semibold)
-        field.textColor = palette.ink
-        field.backgroundColor = palette.ground
-        field.focusRingType = .exterior
-        field.setAccessibilityLabel("Group Name")
-        field.target = target
-        field.action = action
-        field.frame = CGRect(x: 7, y: 7, width: 230, height: 34)
-        addSubview(field)
-
-        let hint = NSHostingView(rootView: HStack(spacing: 5) {
+    var body: some View {
+        let palette = DesktopDesign(scheme)
+        let fieldShape = RoundedRectangle(cornerRadius: 8)
+        HStack(spacing: 8) {
+            TextField("Group Name", text: $name, prompt: Text(original))
+                .textFieldStyle(.plain)
+                .font(DesktopFonts.swiftText(16, weight: .semibold))
+                .frame(width: 210)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(Color(nsColor: palette.ground), in: fieldShape)
+                .overlay(fieldShape.strokeBorder(Color(nsColor: focused ? palette.goldText : palette.control),
+                                                 lineWidth: focused ? 2 : 1).allowsHitTesting(false))
+                .focused($focused)
+                .onSubmit { commit(name) }
             DesktopKeycap("Return")
-            Text("names it").font(DesktopFonts.swiftText(16)).foregroundStyle(Color(nsColor: palette.soft))
-        })
-        hint.frame = CGRect(x: 242, y: 7, width: 137, height: 34)
-        addSubview(hint)
+            Text("names it").foregroundStyle(Color(nsColor: palette.soft))
+        }
+        .frame(width: 386, height: 48)
+        .modifier(DesktopPopoverChrome())
+        .onAppear { focused = true }
     }
-
-    required init?(coder: NSCoder) { nil }
 }
 
 extension DesktopDesign {

@@ -93,7 +93,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var addWindowsPopup: DesktopPopup?
     private var membersPopup: DesktopPopup?
     private var memberOrder: [UUID] = []
-    private var groupNameEditor: DesktopGroupNameEditor?
+    private var groupNameEditor: DesktopPopup?
     private var namingGroup: UUID?
     private var askedForAccessibility = false
     private var authorizingAccessibility = false
@@ -1416,39 +1416,41 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func editGroupName(_ id: UUID) {
         clearGroupName()
         guard let tile = surface.tiles.first(where: { $0.id == id && $0.kind == .group }) else { return }
-        let palette = DesktopDesign(surface.effectiveAppearance)
-        let editor = DesktopGroupNameEditor(name: tile.title, palette: palette,
-                                            target: self, action: #selector(commitGroupName))
+        let editor = DesktopPopup(title: "Group Name", content: DesktopGroupNameEditor(original: tile.title) { [weak self] name in
+            self?.commitGroupName(name)
+        })
+        editor.onCancel = { [weak self] in self?.escapeCanvas() }
         groupNameEditor = editor
         namingGroup = id
         placeGroupNameEditor()
-        surface.addSubview(editor, positioned: .above, relativeTo: nil)
-        panel.permitsKeyboardFocus = true
-        Task { @MainActor [weak self, weak editor] in
-            guard let self, let editor, self.groupNameEditor === editor else { return }
-            self.panel.makeKeyAndOrderFront(nil)
-            self.panel.makeFirstResponder(editor.field)
-            editor.field.selectText(nil)
-        }
+        panel.addChildWindow(editor, ordered: .above)
+        editor.makeKey()
+        editor.orderFrontRegardless()
     }
 
-    @objc private func commitGroupName() {
-        guard let id = namingGroup, let name = groupNameEditor?.field.stringValue else { return }
+    private func commitGroupName(_ name: String) {
+        guard let id = namingGroup else { return }
         edit?.rename(id, to: name)
         clearGroupName()
         render()
+        panel.makeKey()
         panel.makeFirstResponder(surface)
     }
 
     private func placeGroupNameEditor() {
         guard let editor = groupNameEditor, let id = namingGroup,
               let tile = surface.tiles.first(where: { $0.id == id && $0.kind == .group }) else { return }
-        editor.setFrameOrigin(CGPoint(x: max(8, min(surface.bounds.maxX - editor.frame.width - 8, tile.frame.minX - 4)),
-                                      y: max(46, tile.frame.minY - editor.frame.height)))
+        let size = editor.contentView?.fittingSize ?? CGSize(width: 386, height: 48)
+        let rect = CGRect(x: max(8, min(surface.bounds.maxX - size.width - 8, tile.frame.minX - 4)),
+                          y: max(46, tile.frame.minY - size.height), width: size.width, height: size.height)
+        editor.setFrame(panel.convertToScreen(surface.convert(rect, to: nil)), display: true)
     }
 
     private func clearGroupName() {
-        groupNameEditor?.removeFromSuperview()
+        if let groupNameEditor {
+            panel.removeChildWindow(groupNameEditor)
+            groupNameEditor.close()
+        }
         groupNameEditor = nil
         namingGroup = nil
     }
