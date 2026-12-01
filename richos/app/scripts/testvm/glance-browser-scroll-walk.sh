@@ -30,7 +30,10 @@
 #                capture must end with the picture so far and say which app
 #              cancel2: with limit=N and continue=…, part 2 is canceled with Esc: part 1 must still be there
 #              area=WxH: the selection is W × H points in the middle of the page area instead of the
-#                whole of it (170x130 is the smallest that shows the arrows); the picture is not read back
+#                whole of it (170x130 is the smallest that shows the arrows); the picture is not read back.
+#                area=WxH+X+Y puts its top left corner X, Y points inside the page area's (over the names
+#                of the entries of GLANCE_PAGE_FILE, say): that picture is read back, every entry it
+#                holds once and in order, and must have grown past the selection
 #              arrow: the way is chosen by a click on its arrow on the area, in the middle of the arrow,
 #                and the bar must then name that way
 #              keys: the way is chosen as a hand on the keyboard does, S then Return (manual: S, three
@@ -302,7 +305,9 @@ run_scenario() {
     esac
     case "$options" in *,limit=*) limit="${options#*,limit=}"; limit="${limit%%,*}" ;; esac
     case "$options" in *,continue=auto,*) continuing=auto ;; *,continue=manual,*) continuing=manual ;; esac
-    case "$options" in *,area=*) box="${options#*,area=}"; box="${box%%,*}"; expect='' ;; esac
+    local corner=''
+    case "$options" in *,area=*) box="${options#*,area=}"; box="${box%%,*}" ;; esac
+    case "$box" in *+*+*) corner="${box#*+}"; box="${box%%+*}" ;; ?*) expect='' ;; esac
     fail() { verdict=FAIL; reasons="$reasons $1;"; }
     printf '\n=== %s\n' "$name"
     quit_bundle app.richos.richglance || true
@@ -375,7 +380,10 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
     # The whole page area, scroll bar included, dragged from its top left to its bottom right; or a box
     # of the size asked for in its middle.
     local from="$((x+2)),$((y+2))" to="$((x+w-right)),$((y+h-2))"
-    if [ -n "$box" ]; then
+    if [ -n "$corner" ]; then
+        from="$((x + ${corner%+*})),$((y + ${corner#*+}))"
+        to="$((x + ${corner%+*} + ${box%x*})),$((y + ${corner#*+} + ${box#*x}))"
+    elif [ -n "$box" ]; then
         from="$((cx - ${box%x*} / 2)),$((cy - ${box#*x} / 2))"
         to="$((cx - ${box%x*} / 2 + ${box%x*})),$((cy - ${box#*x} / 2 + ${box#*x}))"
     fi
@@ -601,6 +609,12 @@ end tell' 2>&1 | grep -E '^-?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+$' | tail -1 || true)
         click Done || true
     fi
     case "$check" in PASS*|'not checked') ;; *) fail "read back: $check" ;; esac
+    if [ -n "$corner" ] && [ -f "$evidence/$name-result.png" ]; then
+        # A small selection that scrolled: the picture is taller than twice the selection.
+        local tall
+        tall=$(sips -g pixelHeight "$evidence/$name-result.png" | awk '/pixelHeight/ {print $2}')
+        [ "${tall:-0}" -gt $((2 * ${box#*x})) ] || fail "the picture did not grow (${tall:-0} px tall)"
+    fi
     if [ "$outcome" = refused ]; then click Close || true; fi
     sleep 0.5
     local left
@@ -623,6 +637,7 @@ for scenario in "$@"; do
     name="${scenario//:/-}"
     name="${name//,/-}"
     name="${name//=/-}"
+    name="${name//+/-}"
     IFS=: read -r -a fields <<< "$scenario"
     run_scenario "${fields[@]}" || printf 'FAIL %s: walk error\n' "$name" >> "$evidence/summary.txt"
 done
