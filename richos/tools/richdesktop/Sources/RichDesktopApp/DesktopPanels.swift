@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreFoundation
+import OSLog
 
 @MainActor
 final class DesktopPanels {
@@ -95,11 +96,14 @@ final class DesktopPanels {
     private var autoHides = false
     private var dockEdge = "bottom"
     private var dockClearance: CGFloat = 80
+    private var dockRevealDelay: TimeInterval = 0
     private var dockProcess: pid_t?
     private var dockVisible = false
     private var globalPointerMonitor: Any?
     private var localPointerMonitor: Any?
     private var revealTimer: Timer?
+    private var attemptedRevealAtEdge = false
+    private let dockLog = Logger(subsystem: "app.richos.richdesktop", category: "dock")
     private var hideAfter: TimeInterval = 0
     private var lastDockFrame: CGRect?
     private var compact = false
@@ -166,17 +170,23 @@ final class DesktopPanels {
             let info = await Task.detached { DockGeometry.read() }.value
             guard let self else { return }
             self.refreshing = false
-            if self.autoHides != info.autoHides || self.dockEdge != info.edge || self.dockProcess != info.process {
+            let dockChanged = self.autoHides != info.autoHides || self.dockEdge != info.edge ||
+                self.dockProcess != info.process || self.dockRevealDelay != info.revealDelay
+            if dockChanged {
                 self.hideAfter = 0
                 self.dockVisible = false
+                self.attemptedRevealAtEdge = false
+                self.stopRevealProbe()
             }
             self.dockFrame = info.frame
             self.autoHides = info.autoHides
             self.dockEdge = info.edge
             self.dockClearance = info.clearance
+            self.dockRevealDelay = info.revealDelay
             self.dockProcess = info.process
             self.updateRevealMonitoring()
             self.updateDockVisibility()
+            if dockChanged { self.trackDockReveal() }
             self.draw()
         }
     }
@@ -202,8 +212,8 @@ final class DesktopPanels {
             if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
             globalPointerMonitor = nil
             localPointerMonitor = nil
-            revealTimer?.invalidate()
-            revealTimer = nil
+            stopRevealProbe()
+            attemptedRevealAtEdge = false
             dockVisible = false
             return
         }
@@ -220,21 +230,46 @@ final class DesktopPanels {
     }
 
     private func trackDockReveal() {
-        guard revealTimer == nil, !dockVisible, pointerAtDockEdge else { return }
+        guard monitorsDockReveal else { return }
+        guard pointerAtDockEdge else {
+            attemptedRevealAtEdge = false
+            stopRevealProbe()
+            return
+        }
+        guard !attemptedRevealAtEdge, !dockVisible else { return }
+        attemptedRevealAtEdge = true
         updateDockVisibility()
         guard !dockVisible else { return }
-        // Mouse movement wakes the probe. Only the Dock's onscreen surface can reveal the panels.
+
+        // One brief, display-rate burst per edge visit. A custom long Dock delay
+        // moves the burst closer to the expected reveal without polling through the wait.
+        let wait = dockRevealDelay > 0.35 ? dockRevealDelay - 0.1 : 0
+        let deadline = ProcessInfo.processInfo.systemUptime + wait + 0.5
         let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
-                self?.updateDockVisibility()
-                if self?.dockVisible != false || self?.pointerAtDockEdge != true {
-                    timer.invalidate()
-                    self?.revealTimer = nil
-                }
+                guard let self else { timer.invalidate(); return }
+                self.sampleDockReveal(until: deadline)
             }
         }
+        if wait > 0 { timer.fireDate = Date(timeIntervalSinceNow: wait) }
         revealTimer = timer
         RunLoop.main.add(timer, forMode: .common)
+        dockLog.debug("Dock edge probe scheduled after \(wait, privacy: .public) seconds")
+    }
+
+    private func sampleDockReveal(until deadline: TimeInterval) {
+        guard pointerAtDockEdge else { trackDockReveal(); return }
+        guard ProcessInfo.processInfo.systemUptime < deadline else {
+            stopRevealProbe()
+            dockLog.debug("Dock edge probe expired")
+            return
+        }
+        updateDockVisibility()
+    }
+
+    private func stopRevealProbe() {
+        revealTimer?.invalidate()
+        revealTimer = nil
     }
 
     private func updateDockVisibility() {
@@ -245,7 +280,13 @@ final class DesktopPanels {
         // Give the pointer time to reach an accessory panel after leaving the Dock.
         hideAfter = ProcessInfo.processInfo.systemUptime + 0.7
         draw()
-        if visible { refreshDock() }
+        if visible {
+            if revealTimer != nil {
+                stopRevealProbe()
+                dockLog.debug("Dock edge probe observed reveal")
+            }
+            refreshDock()
+        }
     }
 
     func showBoundary(_ message: String) {
@@ -727,6 +768,7 @@ private enum DockGeometry {
         let autoHides: Bool
         let edge: String
         let clearance: CGFloat
+        let revealDelay: TimeInterval
         let process: pid_t?
     }
 
@@ -746,12 +788,12 @@ private enum DockGeometry {
         let autoHides = CFPreferencesCopyAppValue("autohide" as CFString, domain) as? Bool ?? false
         let edge = CFPreferencesCopyAppValue("orientation" as CFString, domain) as? String ?? "bottom"
         let tileSize = CFPreferencesCopyAppValue("tilesize" as CFString, domain) as? Double ?? 64
-        let magnifies = CFPreferencesCopyAppValue("magnification" as CFString, domain) as? Bool ?? false
-        let largeSize = CFPreferencesCopyAppValue("largesize" as CFString, domain) as? Double ?? 128
-        let clearance = CGFloat(max(tileSize, magnifies ? largeSize : 0) + 16)
+        let clearance = CGFloat(tileSize + 16)
+        let delay = CFPreferencesCopyAppValue("autohide-delay" as CFString, domain) as? Double ?? 0
         let process = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
         return Snapshot(frame: process.flatMap { frame(process: $0) }, autoHides: autoHides,
-                        edge: edge, clearance: clearance, process: process)
+                        edge: edge, clearance: clearance, revealDelay: delay.isFinite ? max(0, delay) : 0,
+                        process: process)
     }
 
     private static func frame(process: pid_t) -> CGRect? {
