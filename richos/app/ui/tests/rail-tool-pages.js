@@ -370,16 +370,15 @@ async function main() {
       }
       await page.evaluate(() => window.setGlanceLoginState("approval"));
       await loginItems.waitFor();
-      assertEqual(await background.getAttribute("aria-checked"), "false");
-      assert(await background.isDisabled(), "approval can only be granted in Login Items");
+      assert(await background.isHidden(), "pending approval is shown in place of the switch");
       await loginItems.click();
-      await page.getByRole("button", { name: "Turn Off Background Capture" }).click();
+      await page.getByRole("button", { name: "Cancel Capture Request", exact: true }).click();
       await loginItems.waitFor({ state: "hidden" });
       await page.locator("#gp-background[aria-checked=false]:enabled").waitFor();
       await page.evaluate(() => { window.glanceNeedsApproval = true; });
       await background.click();
       await loginItems.waitFor();
-      assertEqual(await background.getAttribute("aria-checked"), "false");
+      assert(await background.isHidden(), "the switch returns after approval or cancellation");
       await page.waitForFunction(() => window.glanceCalls.filter(call =>
         call.command === "glance_capture_open" && call.args.loginItems).length === 2);
       await page.evaluate(() => window.setGlanceLoginState("on"));

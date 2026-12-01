@@ -107,6 +107,7 @@
       if (onPage) {
         const backgroundOn = view?.background === true;
         const approval = view?.service === "approval";
+        background.hidden = approval;
         background.disabled = toggle.disabled || approval;
         menuBar.disabled = toggle.disabled || !backgroundOn;
         background.setAttribute("aria-checked", String(backgroundOn));
