@@ -10,6 +10,7 @@ final class CaptureCountdown: NSObject {
     init(display: CGRect) {
         let frame = CGRect(x: display.midX - 238, y: display.midY - 53, width: 476, height: 106)
         window = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        CaptureFrame.excludeFromCapture(window)
         super.init()
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = false

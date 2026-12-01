@@ -6,7 +6,25 @@ import ScreenCaptureKit
 
 @MainActor
 enum CaptureFrame {
-    enum Failure: Error { case displayUnavailable, windowUnavailable }
+    enum Failure: Error { case displayUnavailable, windowUnavailable, captureUIUnavailable }
+
+    private static let captureUI = NSHashTable<NSWindow>.weakObjects()
+
+    /// Keep transient capture surfaces out of display reads and window targeting.
+    static func excludeFromCapture(_ window: NSWindow) {
+        captureUI.add(window)
+    }
+
+    private static var captureWindows: [NSWindow] {
+        captureUI.allObjects.flatMap { window in
+            [window] + window.sheets
+        }
+    }
+
+    private static func windowID(_ window: NSWindow) -> CGWindowID? {
+        guard window.windowNumber > 0 else { return nil }
+        return CGWindowID(exactly: window.windowNumber)
+    }
 
     struct WindowTarget {
         let id: CGWindowID
@@ -16,12 +34,15 @@ enum CaptureFrame {
     }
 
     static func targets() -> [WindowTarget] {
+        let excluded = Set(captureWindows.compactMap(windowID))
+        let pins = Set(NSApp.windows.compactMap { ($0 as? ScreenshotPin).flatMap(windowID) })
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
         return rows.compactMap { row in
-            guard let number = row[kCGWindowNumber as String] as? NSNumber,
-                  let pid = row[kCGWindowOwnerPID as String] as? NSNumber, pid.int32Value != getpid(),
-                  let layer = row[kCGWindowLayer as String] as? NSNumber, layer.intValue == 0,
+            guard let number = row[kCGWindowNumber as String] as? NSNumber, !excluded.contains(number.uint32Value),
+                  let pid = row[kCGWindowOwnerPID as String] as? NSNumber,
+                  let layer = row[kCGWindowLayer as String] as? NSNumber,
+                  layer.intValue == 0 || pins.contains(number.uint32Value),
                   let bounds = row[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
                   rect.width >= 24, rect.height >= 24,
@@ -33,50 +54,40 @@ enum CaptureFrame {
         }
     }
 
-    static func read(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false,
-                     excludingOwnWindows: Bool = false, excluding windows: Set<CGWindowID> = []) async throws -> CGImage {
-        let (filter, config) = try await configuration(displayID: displayID, size: size, excluding: windows,
-                                                       excludingOwnWindows: excludingOwnWindows, pointer: pointer)
+    static func read(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false) async throws -> CGImage {
+        let (filter, config) = try await configuration(displayID: displayID, size: size, pointer: pointer)
         return try await read(filter: filter, configuration: config)
     }
 
-    fileprivate static func configuration(displayID: CGDirectDisplayID, size: CGSize, excluding windows: Set<CGWindowID>,
-                                          excludingOwnWindows: Bool = false, excludingThisApp: Bool = false,
-                                          pointer: Bool = false) async throws
-        -> (SCContentFilter, SCStreamConfiguration) {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-            throw Failure.displayUnavailable
-        }
-        // Every window of RichGlance, one opened later included, left out by the app rather than by a
-        // list of windows read at one moment: a scrolling capture's own bar once came into the views
-        // (Chrome in the test VM) after a list read while a mark appeared did not name it.
-        if excludingThisApp {
-            // RichGlance is not among the apps with windows on screen in the moment its bar is first
-            // shown, and the bar was then in the first view of every scrolling capture whose bar sits on
-            // the area (seen in the kept views of the test VM walks). It is looked up among all apps then.
-            var app = content.applications.first(where: { $0.processID == getpid() })
-            if app == nil {
-                app = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                    .applications.first(where: { $0.processID == getpid() })
+    fileprivate static func configuration(displayID: CGDirectDisplayID, size: CGSize, pointer: Bool = false)
+        async throws -> (SCContentFilter, SCStreamConfiguration) {
+        // AppKit can order a window in before ScreenCaptureKit lists it. Give the window
+        // server a bounded chance to publish it before accepting any pixels.
+        for attempt in 0..<5 {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                throw Failure.displayUnavailable
             }
-            if let app {
-                return (SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: []),
-                        configuration(size: size, pointer: pointer))
+            let windows = captureWindows
+            let visible = Set(windows.filter { $0.isVisible && $0.isOnActiveSpace }.compactMap(windowID))
+            let ids = Set(windows.compactMap(windowID))
+            let excluded = content.windows.filter {
+                ids.contains($0.windowID)
+                    // The macOS capture reminder can appear without taking foreground focus.
+                    || $0.owningApplication?.bundleIdentifier == "com.apple.UserNotificationCenter"
             }
+            if visible.isSubset(of: Set(excluded.map(\.windowID))) {
+                return (SCContentFilter(display: display, excludingWindows: excluded), configuration(size: size, pointer: pointer))
+            }
+            if attempt < 4 { try await Task.sleep(for: .milliseconds(50)) }
         }
-        let excluded = content.windows.filter {
-            if windows.contains($0.windowID) { return true }
-            guard excludingOwnWindows, let owner = $0.owningApplication else { return false }
-            // A first-time Screen Recording prompt can float without owning foreground focus.
-            return owner.processID == getpid() || owner.bundleIdentifier == "com.apple.UserNotificationCenter"
-        }
-        return (SCContentFilter(display: display, excludingWindows: excluded), configuration(size: size, pointer: pointer))
+        throw Failure.captureUIUnavailable
     }
 
     static func read(windowID: CGWindowID, scale: CGFloat, pointer: Bool) async throws -> (CGImage, CGFloat) {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-        guard let window = content.windows.first(where: { $0.windowID == windowID && $0.isOnScreen }) else {
+        guard !captureWindows.contains(where: { Self.windowID($0) == windowID }),
+              let window = content.windows.first(where: { $0.windowID == windowID && $0.isOnScreen }) else {
             throw Failure.windowUnavailable
         }
         let filter = SCContentFilter(desktopIndependentWindow: window)
@@ -169,10 +180,8 @@ final class ScrollFrameStream {
         self.output = output
     }
 
-    static func open(displayID: CGDirectDisplayID, size: CGSize, crop: CGRect,
-                     excluding windows: Set<CGWindowID>) async throws -> ScrollFrameStream {
-        let (filter, config) = try await CaptureFrame.configuration(displayID: displayID, size: size, excluding: windows,
-                                                                    excludingThisApp: !windows.isEmpty)
+    static func open(displayID: CGDirectDisplayID, size: CGSize, crop: CGRect) async throws -> ScrollFrameStream {
+        let (filter, config) = try await CaptureFrame.configuration(displayID: displayID, size: size)
         try Task.checkCancellation()
         config.minimumFrameInterval = CMTime(value: 1, timescale: 10)
         let output = ScrollFrameOutput(crop: crop, displaySize: size)
@@ -188,18 +197,16 @@ final class ScrollFrameStream {
     private var displayID: CGDirectDisplayID = 0
     private var size = CGSize.zero
 
-    /// Leaves these windows out of the frames from now on, as a mark shown on the area after the
-    /// stream opened.
-    func exclude(_ windows: Set<CGWindowID>) async throws {
-        let (filter, _) = try await CaptureFrame.configuration(displayID: displayID, size: size, excluding: windows,
-                                                               excludingThisApp: !windows.isEmpty)
+    /// Refresh the filter before revealing a mark created after the stream opened.
+    func refreshExclusions() async throws {
+        let (filter, _) = try await CaptureFrame.configuration(displayID: displayID, size: size)
+        try Task.checkCancellation()
         try await stream.updateContentFilter(filter)
     }
 
     /// A fresh viewport through the same pixel pipeline as the frames used for stitching.
-    static func snapshot(displayID: CGDirectDisplayID, size: CGSize, crop: CGRect,
-                         excluding windows: Set<CGWindowID>) async throws -> CGImage {
-        let captured = try await open(displayID: displayID, size: size, crop: crop, excluding: windows)
+    static func snapshot(displayID: CGDirectDisplayID, size: CGSize, crop: CGRect) async throws -> CGImage {
+        let captured = try await open(displayID: displayID, size: size, crop: crop)
         let timeout = Task {
             try? await Task.sleep(for: .seconds(3))
             if !Task.isCancelled { captured.output.continuation.finish() }

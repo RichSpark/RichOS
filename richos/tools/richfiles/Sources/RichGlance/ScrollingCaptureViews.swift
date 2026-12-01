@@ -295,6 +295,7 @@ final class ScrollAreaMark {
         }
         preferredFrame = CGRect(origin: origin, size: size)
         window = NSWindow(contentRect: preferredFrame, styleMask: .borderless, backing: .buffered, defer: false)
+        CaptureFrame.excludeFromCapture(window)
         window.backgroundColor = .clear
         window.isOpaque = false
         window.hasShadow = false
@@ -311,8 +312,13 @@ final class ScrollAreaMark {
         window.contentView = content
     }
 
-    func show() {
+    func stage() {
+        window.alphaValue = 0
         window.orderFrontRegardless()
+    }
+
+    func reveal() {
+        window.alphaValue = 1
         // Bounded to the capture: the motion stops when the mark closes.
         if let disc = content as? ArrowDisc { disc.startMoving() }
         if let coach = content as? Coach { coach.startMoving() }

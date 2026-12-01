@@ -137,10 +137,10 @@ final class CaptureController: NSObject, NSWindowDelegate {
         }
         acquisition = Task { [weak self] in
             do {
-                let image = try await CaptureFrame.read(displayID: display.id, size: display.size, excludingOwnWindows: true)
+                let image = try await CaptureFrame.read(displayID: display.id, size: display.size)
                 var frames = [(display, image)]
                 for other in displays where other.id != display.id {
-                    if let frame = try? await CaptureFrame.read(displayID: other.id, size: other.size, excludingOwnWindows: true) {
+                    if let frame = try? await CaptureFrame.read(displayID: other.id, size: other.size) {
                         frames.append((other, frame))
                     }
                 }
@@ -178,6 +178,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
         let rescaled = alert.buttons.count == 1
         alert.addButton(withTitle: last == nil ? "Capture Region…" : "Select Area Again")
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        CaptureFrame.excludeFromCapture(alert.window)
         let response = alert.runModal()
         if rescaled, response == .alertFirstButtonReturn, let last, let matching, let box {
             captureAgain(last, display: matching, crop: box)
@@ -202,7 +203,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
             guard let self else { return }
             do {
                 let frame = try await CaptureFrame.read(displayID: display.id, size: display.size,
-                                                        pointer: includesPointer, excludingOwnWindows: true)
+                                                        pointer: includesPointer)
                 guard !Task.isCancelled, !isFinished else { return }
                 guard let cropped = frame.cropping(to: crop),
                       cropped.width == Int(crop.width), cropped.height == Int(crop.height) else {
@@ -238,6 +239,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
             view.layer?.borderColor = NSColor.systemYellow.cgColor
             view.layer?.borderWidth = 2
         }
+        CaptureFrame.excludeFromCapture(flash)
         repeatFlash = flash
         flash.orderFrontRegardless()
         try? await Task.sleep(for: .milliseconds(130))
@@ -313,6 +315,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
         clearSurfaces()
         for (screen, image) in frames {
             let window = CaptureWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            CaptureFrame.excludeFromCapture(window)
             window.setFrame(screen.frame, display: false)
             window.level = .screenSaver
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -688,16 +691,14 @@ final class CaptureController: NSObject, NSWindowDelegate {
         switch shot {
         case .region(let display, let box, let frozen):
             kind = .region
-            source = fresh ? try await CaptureFrame.read(displayID: display.id, size: display.size, pointer: includesPointer,
-                                                        excludingOwnWindows: true) : frozen
+            source = fresh ? try await CaptureFrame.read(displayID: display.id, size: display.size, pointer: includesPointer) : frozen
             scale = CGFloat(source.width) / display.frame.width
             crop = box
             regionDisplay = display.identifier
             pointerOrigin = CGPoint(x: display.frame.minX, y: display.frame.maxY)
         case .display(let display, let frozen):
             kind = .display
-            source = fresh ? try await CaptureFrame.read(displayID: display.id, size: display.size, pointer: includesPointer,
-                                                        excludingOwnWindows: true) : frozen
+            source = fresh ? try await CaptureFrame.read(displayID: display.id, size: display.size, pointer: includesPointer) : frozen
             scale = CGFloat(source.width) / display.frame.width
             crop = nil
             pointerOrigin = CGPoint(x: display.frame.minX, y: display.frame.maxY)
@@ -795,6 +796,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
         let part = scrolling?.partName.map { " \($0)" } ?? ""
         panel.nameFieldStringValue = "RichGlance Capture \(stamp.string(from: Date()))\(part).png"
         panel.canCreateDirectories = true
+        CaptureFrame.excludeFromCapture(panel)
         savePanel = panel
         panel.level = window.level
         panel.beginSheetModal(for: window) { [weak self, weak panel] outcome in
@@ -902,6 +904,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
         panel.hidesOnDeactivate = false
         panel.contentView = content
         panel.delegate = self
+        CaptureFrame.excludeFromCapture(panel)
         permissionPanel = panel
         // The first system request can still be visible after CGRequest returns.
         // Keep recovery controls below the system dialog without taking its focus.
@@ -939,6 +942,7 @@ final class CaptureController: NSObject, NSWindowDelegate {
         alert.messageText = "Could not capture this display"
         alert.informativeText = "Try the capture again with your pointer on the display you want to use."
         alert.addButton(withTitle: "OK")
+        CaptureFrame.excludeFromCapture(alert.window)
         alert.runModal()
         stop(.issues)
     }
