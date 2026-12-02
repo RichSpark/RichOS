@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -26,49 +26,37 @@ fn companion(action: &str) -> Option<Command> {
 
 #[derive(Default)]
 pub struct Models {
-    download: Option<Child>,
+    standby: Option<(Stream, SyncSender<Vec<f32>>)>,
     retry_at: Option<Instant>,
-    ready: bool,
 }
 
 impl Models {
-    pub fn prepare(&mut self) -> bool {
-        if self.ready {
-            return true;
-        }
-        if let Some(child) = self.download.as_mut() {
-            match child.try_wait() {
-                Ok(None) => return false,
-                Ok(Some(status)) => self.ready = status.success(),
-                Err(_) => {
-                    child.kill().ok();
-                    child.wait().ok();
-                }
+    pub fn prepare(&mut self) {
+        if let Some((stream, _)) = self.standby.as_mut() {
+            if matches!(stream.child.try_wait(), Ok(None)) {
+                return;
             }
-            self.download = None;
-            if self.ready {
-                return true;
-            }
-        }
-        if self.retry_at.is_none_or(|at| Instant::now() >= at) {
+            self.standby.take();
             self.retry_at = Some(Instant::now() + Duration::from_secs(60));
-            self.download = companion("dictation-prepare").and_then(|mut command| {
-                command
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .spawn()
-                    .ok()
-            });
         }
-        false
+        if self.retry_at.is_some_and(|at| at > Instant::now()) {
+            return;
+        }
+        self.standby = companion("dictation-stream").and_then(|mut command| {
+            command.arg("--standby");
+            Stream::spawn(command)
+        });
+        if self.standby.is_none() {
+            self.retry_at = Some(Instant::now() + Duration::from_secs(60));
+        }
     }
-}
 
-impl Drop for Models {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.download {
-            child.kill().ok();
-            child.wait().ok();
+    pub fn take(&mut self) -> Option<(Stream, SyncSender<Vec<f32>>)> {
+        self.prepare();
+        if self.standby.as_ref()?.0.cached.load(Ordering::Acquire) {
+            self.standby.take()
+        } else {
+            None
         }
     }
 }
@@ -76,11 +64,17 @@ impl Drop for Models {
 #[derive(Deserialize)]
 struct Transcript {
     samples: Option<usize>,
+    #[serde(default)]
     text: String,
+    #[serde(default)]
+    cached: bool,
 }
 
 pub struct Stream {
     child: Child,
+    cached: Arc<AtomicBool>,
+    progress: Arc<AtomicBool>,
+    drafts: Arc<OnceLock<SyncSender<String>>>,
     stop: Arc<AtomicBool>,
     writer: Option<JoinHandle<()>>,
     reader: Option<JoinHandle<()>>,
@@ -88,18 +82,11 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn start(drafts: Option<SyncSender<String>>) -> Option<(Self, SyncSender<Vec<f32>>)> {
-        let mut command = companion("dictation-stream")?;
-        if drafts.is_some() {
-            command.arg("--updates");
-        }
-        Self::spawn(command, drafts)
+    pub fn attach(&self, sender: SyncSender<String>) {
+        self.drafts.set(sender).ok();
     }
 
-    fn spawn(
-        mut command: Command,
-        drafts: Option<SyncSender<String>>,
-    ) -> Option<(Self, SyncSender<Vec<f32>>)> {
+    fn spawn(mut command: Command) -> Option<(Self, SyncSender<Vec<f32>>)> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -108,12 +95,18 @@ impl Stream {
         let mut input = child.stdin.take()?;
         let output = child.stdout.take()?;
         // A slow or unavailable helper cannot backpressure microphone capture.
-        let (feed, frames) = mpsc::sync_channel::<Vec<f32>>(128);
+        let (feed, frames) = mpsc::sync_channel::<Vec<f32>>(1024);
         let (reply, result) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let canceled = stop.clone();
+        let cached = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicBool::new(false));
+        let drafts = Arc::new(OnceLock::<SyncSender<String>>::new());
         let mut stream = Self {
             child,
+            cached: cached.clone(),
+            progress: progress.clone(),
+            drafts: drafts.clone(),
             stop,
             writer: None,
             reader: None,
@@ -153,10 +146,18 @@ impl Stream {
                         let Ok(packet) = serde_json::from_slice::<Transcript>(&frame) else {
                             break None;
                         };
+                        if packet.cached {
+                            cached.store(true, Ordering::Release);
+                            continue;
+                        }
                         if packet.samples.is_some() {
                             break Some(packet);
                         }
-                        if let Some(feed) = &drafts {
+                        if packet.text.is_empty() {
+                            break None;
+                        }
+                        progress.store(true, Ordering::Release);
+                        if let Some(feed) = drafts.get() {
                             feed.try_send(packet.text).ok();
                         }
                     };
@@ -169,7 +170,15 @@ impl Stream {
 
     pub fn finish(self, samples: usize, stop: &AtomicBool) -> Option<String> {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(650) && !stop.load(Ordering::Acquire) {
+        // A virtual or CPU-bound Mac can take longer to flush its final windows.
+        // A recognizer already returning words stays faster than decoding the
+        // entire recording a second time. A silent helper gets a shorter bound.
+        let deadline = if self.progress.load(Ordering::Acquire) {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_millis(650)
+        };
+        while start.elapsed() < deadline && !stop.load(Ordering::Acquire) {
             match self.result.recv_timeout(Duration::from_millis(20)) {
                 Ok(Some(result)) if result.samples == Some(samples) => return Some(result.text),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -201,7 +210,24 @@ mod tests {
     fn helper(script: &str) -> (Stream, SyncSender<Vec<f32>>) {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]);
-        Stream::spawn(command, None).unwrap()
+        Stream::spawn(command).unwrap()
+    }
+
+    #[test]
+    fn a_prepared_helper_accepts_its_grant_only_when_capture_claims_it() {
+        let (stream, input) = helper(
+            r#"printf '{"cached":true}\n'; bytes=$(wc -c); printf '{"text":"partial"}\n{"samples":%s,"text":"final"}' "$((bytes / 4))""#,
+        );
+        let (feed, received) = mpsc::sync_channel(1);
+        stream.attach(feed);
+        input.send(vec![0.0]).unwrap();
+        drop(input);
+        assert_eq!(received.recv().unwrap(), "partial");
+        assert!(stream.cached.load(Ordering::Acquire));
+        assert_eq!(
+            stream.finish(1, &AtomicBool::new(false)).as_deref(),
+            Some("final")
+        );
     }
 
     #[test]

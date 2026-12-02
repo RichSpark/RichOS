@@ -1088,6 +1088,7 @@ impl Tool {
                         w.stop_and_join();
                     }
                     self.end_navigation();
+                    self.prepare_stream_models();
                     if self.instruction_recording() {
                         self.instruction_done(result.instruction.take(),result.outcome);continue;
                     }
@@ -1714,7 +1715,7 @@ impl Tool {
     fn prepare_stream_models(&mut self) {
         if self.settings.on && self.settings.automatic_cleanup_consent.is_some()
             && self.settings.model == richos_voice::dictation::MORE_ACCURATE {
-            self.stream_models.prepare();
+            if self.streaming.is_none() && self.writing.is_none() { self.stream_models.prepare(); }
         } else {
             self.stream_models = Default::default();
         }
@@ -1768,11 +1769,12 @@ impl Tool {
         let mut feed = None;
         if self.settings.automatic_cleanup_consent.is_some() && self.cleaner_target.is_none()
             && !self.instruction_recording() && self.recording_model == richos_voice::dictation::MORE_ACCURATE
-            && self.stream_models.prepare()
         {
-            let (early, drafts) = self.prepare_early_cleanup().unzip();
-            if let Some((stream, sender)) = super::streaming::Stream::start(drafts) {
-                self.early = early;
+            if let Some((stream, sender)) = self.stream_models.take() {
+                if let Some((early, drafts)) = self.prepare_early_cleanup() {
+                    stream.attach(drafts);
+                    self.early = Some(early);
+                }
                 self.streaming = Some(stream);
                 feed = Some(sender);
             }
@@ -1918,6 +1920,7 @@ impl Tool {
         self.live_preview_paused = false;
         self.notice = None;
         self.session.reset();
+        self.prepare_stream_models();
     }
 
     fn secure_notice(&mut self, captured: bool) {

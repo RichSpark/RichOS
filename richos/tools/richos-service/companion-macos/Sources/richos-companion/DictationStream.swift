@@ -4,26 +4,40 @@ import Foundation
 
 private let dictationModel = AsrModelVersion.ultra
 
+private let dictationRevision = "95eaa59a39d4394f047a4dc5cce480388a60d1b6"
+
+private func dictationModelDirectory() -> URL {
+    ModelRegistry.revisionOverrides = ["FluidInference/parakeet-ultra-coreml": dictationRevision]
+    return FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/richos/models/parakeet")
+        .appendingPathComponent(dictationRevision)
+        .appendingPathComponent(AsrModels.defaultCacheDirectory(for: dictationModel).lastPathComponent)
+}
+
 func prepareDictationModels() async throws {
     if ProcessInfo.processInfo.environment["RICHOS_DICTATION_PARAKEET_DIR"] != nil { return }
-    let directory = AsrModels.defaultCacheDirectory(for: dictationModel)
+    let directory = dictationModelDirectory()
     if !AsrModels.modelsExist(at: directory, version: dictationModel) {
-        _ = try await AsrModels.download(version: dictationModel)
+        _ = try await AsrModels.download(to: directory, version: dictationModel)
     }
 }
 
 /// Read 16 kHz mono Float32 PCM. Only a successful finish emits text. The
 /// caller checks the consumed sample count against the recording before use.
-func transcribeDictationStream(updates: Bool) async throws {
+func transcribeDictationStream(updates: Bool, standby: Bool) async throws {
+    if standby {
+        try await prepareDictationModels()
+        try FileHandle.standardOutput.write(contentsOf: Data("{\"cached\":true}\n".utf8))
+    }
     let models: AsrModels
     if let path = ProcessInfo.processInfo.environment["RICHOS_DICTATION_PARAKEET_DIR"] {
         models = try AsrModels.loadLocal(from: URL(fileURLWithPath: path), version: dictationModel)
     } else {
-        let directory = AsrModels.defaultCacheDirectory(for: dictationModel)
+        let directory = dictationModelDirectory()
         guard AsrModels.modelsExist(at: directory, version: dictationModel) else {
             throw CocoaError(.fileNoSuchFile)
         }
-        models = try await AsrModels.loadFromCache(version: dictationModel)
+        models = try await AsrModels.load(from: directory, version: dictationModel)
     }
     let manager = SlidingWindowAsrManager(config: SlidingWindowAsrConfig(
         chunkSeconds: 2, hypothesisChunkSeconds: 1, leftContextSeconds: 2,
