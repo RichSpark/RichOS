@@ -184,9 +184,17 @@ final class WorkspaceTests: XCTestCase {
         edit.ungroup(id)
         XCTAssertEqual(edit.workspace, original)
         edit.undo()
-        edit.moveWindow(second, into: nil)
-        XCTAssertTrue(edit.workspace.items.contains { $0.id == second })
-        XCTAssertEqual(edit.workspace.items.first?.frame.size, children[1].frame.size)
+        let before = CanvasGeometry.members(in: grouped.items)
+        let moved = try XCTUnwrap(before.first { $0.id == second })
+        let destination = moved.frame.offsetBy(dx: 105, dy: 28)
+        edit.moveWindow(second, into: nil, by: CGVector(dx: 105, dy: 28))
+        XCTAssertEqual(edit.workspace.items.first?.id, second)
+        XCTAssertEqual(edit.workspace.items.first?.frame, destination)
+        XCTAssertEqual(CanvasGeometry.members(in: edit.workspace.items).first { $0.id == first },
+                       before.first { $0.id == first })
+        edit.moveWindow(second, into: id, by: CGVector(dx: -105, dy: -28))
+        XCTAssertEqual(CanvasGeometry.members(in: edit.workspace.items).sorted { $0.id.uuidString < $1.id.uuidString },
+                       before.sorted { $0.id.uuidString < $1.id.uuidString })
     }
 
     func testLongCoastKeepsPreviewUntilQuietAndTrackpadMomentumCannotStep() {

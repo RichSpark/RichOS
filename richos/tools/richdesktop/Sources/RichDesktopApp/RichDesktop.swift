@@ -89,6 +89,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var edit: CanvasArrangement?
     private var editSelection: Set<UUID> = []
     private var canvasScale: CGFloat = 1
+    private var arrangeViewport: (bounds: CGRect, scale: CGFloat)?
     private var importLoading = false
     private var addWindowsPopup: DesktopPopup?
     private var membersPopup: DesktopPopup?
@@ -146,7 +147,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.onKeyboardSelection = { [weak self] selection in self?.openViaKeyboard(selection) }
         surface.onPrimaryKey = { [weak self] in self?.acknowledgeWheel(at: nil) ?? false }
         surface.onPlaceAction = { [weak self] id, action in self?.performPlace(id, action: action) }
-        surface.onEditDrag = { [weak self] tile, start, end in self?.dragArrangement(tile, from: start, to: end) }
+        surface.onEditDrag = { [weak self] tile, start, end, resize in
+            self?.dragArrangement(tile, from: start, to: end, resize: resize)
+        }
         controls = DesktopPanels(onAction: { [weak self] action in self?.perform(action) }, onScroll: { [weak self] event in
             self?.scroll(event, at: CGPoint(x: -1, y: -1))
         })
@@ -1380,11 +1383,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         closeSettings()
         guard NSApp.modalWindow == nil, let workspace = currentWorkspace, canArrange() else { return }
         edit = CanvasArrangement(workspace)
+        let bounds = CanvasGeometry.enclosingFrame(workspace.items.map(\.frame))
+        if !bounds.isNull { arrangeViewport = (bounds, canvasScale) }
         editSelection = []
         show(current, record: false)
     }
 
     @objc private func cancelArrange() {
+        arrangeViewport = nil
         edit = nil
         editSelection = []
         show(current, record: false)
@@ -1474,19 +1480,30 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         namingGroup = nil
     }
 
-    private func dragArrangement(_ tile: CanvasTile, from start: CGPoint, to end: CGPoint) {
+    private func dragArrangement(_ tile: CanvasTile, from start: CGPoint, to end: CGPoint, resize: Bool) {
         let member = sweep.first { $0.id == tile.id }
-        let dx = (end.x - start.x) / canvasScale, dy = (end.y - start.y) / canvasScale
-        if tile.frame.maxX - start.x <= 13, tile.frame.maxY - start.y <= 13 {
-            edit?.resize(tile.id, to: CGSize(width: tile.frame.width / canvasScale + dx, height: tile.frame.height / canvasScale + dy))
-        } else if let group = surface.group(at: end), !groupMembers[group.id, default: []].contains(tile.id), tile.kind == .window {
-            edit?.moveWindow(tile.id, into: group.id)
-        } else if (member?.groups.count ?? 0) > 1, surface.group(at: end) == nil, tile.kind == .window {
-            edit?.moveWindow(tile.id, into: nil)
+        let movement = CGVector(dx: (end.x - start.x) / canvasScale, dy: (end.y - start.y) / canvasScale)
+        if resize {
+            let size = surface.arrangedSize(of: tile, from: start, to: end)
+            edit?.resize(tile.id, to: CGSize(width: size.width / canvasScale, height: size.height / canvasScale))
+            editSelection = [tile.id]
         } else {
-            edit?.move(tile.id, by: CGVector(dx: dx, dy: dy))
+            if !editSelection.contains(tile.id) { editSelection = [tile.id] }
+            let frame = member?.frame ?? tile.frame
+            let centre = CGPoint(x: frame.midX + end.x - start.x, y: frame.midY + end.y - start.y)
+            let destination = surface.tiles.reversed().first { group in
+                guard group.kind == .group else { return false }
+                let others = sweep.filter { $0.id != tile.id && $0.groups.contains(group.id) }
+                let bounds = CanvasGeometry.enclosingFrame(others.map(\.frame))
+                return !bounds.isNull && bounds.insetBy(dx: -5, dy: -5).contains(centre)
+            }?.id
+            let parent = (member?.groups.count ?? 0) > 1 ? member?.groups.last : nil
+            if editSelection.count == 1, let member, member.id == tile.id, parent != destination {
+                edit?.moveWindow(tile.id, into: destination, by: movement)
+            } else {
+                edit?.move(editSelection, by: movement)
+            }
         }
-        editSelection = [tile.id]
         render()
     }
 
@@ -1582,9 +1599,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             presented = workspace.items
         }
         let content = CGRect(x: 22, y: 82, width: max(1, surface.bounds.width - 44), height: max(1, surface.bounds.height - 106))
-        let bounds = CanvasGeometry.enclosingFrame(presented.map(\.frame))
+        let bounds = arrangeViewport?.bounds ?? CanvasGeometry.enclosingFrame(presented.map(\.frame))
         let miniature = focusedMembers(in: current) == nil && workspace.arranged != true && edit == nil
-        let fit = CanvasGeometry.fitted(bounds, within: content, maximumScale: miniature ? 0.72 : 1)
+        let fit = CanvasGeometry.fitted(bounds, within: content, maximumScale: arrangeViewport?.scale ?? (miniature ? 0.72 : 1))
         groupMembers = [:]
         guard !fit.isNull else {
             surface.tiles = []
@@ -1593,8 +1610,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         canvasScale = fit.width / bounds.width
-        let outer = CanvasItem.group(id: workspace.id, name: workspace.name, frame: fit, items: presented)
-        sweep = CanvasGeometry.members(in: [outer])
+        sweep = CanvasGeometry.members(in: presented).map { member in
+            let frame = member.frame
+            return CanvasGeometry.Member(id: member.id,
+                frame: CGRect(x: fit.minX + (frame.minX - bounds.minX) * canvasScale,
+                              y: fit.minY + (frame.minY - bounds.minY) * canvasScale,
+                              width: frame.width * canvasScale, height: frame.height * canvasScale),
+                groups: [workspace.id] + member.groups)
+        }
         let names = Dictionary(workspace.windows.map { ($0.id, $0) }, uniquingKeysWith: { value, _ in value })
         var appNames: [UUID: String] = [:]
         let windows: [CanvasTile] = sweep.compactMap { member in
@@ -1631,6 +1654,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               icon: window.icon, coveringApp: label.coveringWindow.flatMap { appNames[$0] })
         }
         surface.tiles = covered + windows + groupTiles(for: presented)
+        surface.arrangeGroups = edit == nil ? [:] : groupMembers
     }
 
     private func actualSizeLeaves(in workspace: Workspace) -> [UUID] {

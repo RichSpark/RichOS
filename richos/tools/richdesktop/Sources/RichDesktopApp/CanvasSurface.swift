@@ -72,6 +72,7 @@ final class CanvasSurface: NSView {
     var hint = "" { didSet { needsDisplay = true } }
     var allowsSweep = false
     var editing = false
+    var arrangeGroups: [UUID: [UUID]] = [:]
     var showsChrome = true { didSet { needsDisplay = true } }
     var controlsInset: CGFloat = 0 { didSet { if oldValue != controlsInset { needsDisplay = true } } }
     var wheelHintFrame: CGRect? { didSet { if oldValue != wheelHintFrame { needsDisplay = true } } }
@@ -89,7 +90,7 @@ final class CanvasSurface: NSView {
     var onPrimaryKey: (() -> Bool)?
     var onPlaceAction: ((UUID, String) -> Void)?
     var afterPaint: (() -> Void)?
-    var onEditDrag: ((CanvasTile, CGPoint, CGPoint) -> Void)?
+    var onEditDrag: ((CanvasTile, CGPoint, CGPoint, Bool) -> Void)?
 
     private var hoverArea: NSTrackingArea?
     private var spinnerTimer: Timer?
@@ -99,6 +100,8 @@ final class CanvasSurface: NSView {
     private var marquee: CGRect?
     private var dragged: CanvasTile?
     private var dragOffset: CGVector = .zero
+    private var dragMembers: Set<UUID> = []
+    private var resizing = false
     private var transitionStart: TimeInterval = 0
     private var transitionFrom: [UUID: CGRect] = [:]
     private var transitionTo: [UUID: CGRect] = [:]
@@ -207,7 +210,10 @@ final class CanvasSurface: NSView {
     override func mouseDown(with event: NSEvent) {
         NSApp.preventWindowOrdering()
         anchor = point(event)
-        if editing, let anchor { dragged = tile(at: anchor) }
+        if editing, let anchor, let tile = tile(at: anchor) {
+            dragged = tile
+            resizing = isResizeHandle(tile, at: anchor)
+        }
         onPress?()
     }
 
@@ -216,8 +222,11 @@ final class CanvasSurface: NSView {
         let current = point(event)
         if let dragged {
             if hypot(current.x - anchor.x, current.y - anchor.y) >= 4 {
+                if dragMembers.isEmpty {
+                    if resizing || !highlighted.contains(dragged.id) { highlighted = [dragged.id] }
+                    dragMembers = highlighted.union(highlighted.flatMap { arrangeGroups[$0] ?? [] })
+                }
                 dragOffset = CGVector(dx: current.x - anchor.x, dy: current.y - anchor.y)
-                highlighted = [dragged.id]
                 needsDisplay = true
             }
             return
@@ -231,6 +240,33 @@ final class CanvasSurface: NSView {
         needsDisplay = true
     }
 
+    func isResizeHandle(_ tile: CanvasTile, at point: CGPoint) -> Bool {
+        tile.kind != .coveredLabel && highlighted.contains(tile.id) &&
+        CGRect(x: tile.frame.maxX - 10, y: tile.frame.maxY - 10, width: 20, height: 20).contains(point)
+    }
+
+    func arrangedSize(of tile: CanvasTile, from start: CGPoint, to end: CGPoint) -> CGSize {
+        let frame = tile.frame
+        let factor = max(24 / min(frame.width, frame.height),
+                         max(1 + (end.x - start.x) / frame.width, 1 + (end.y - start.y) / frame.height))
+        return CGSize(width: frame.width * factor, height: frame.height * factor)
+    }
+
+    private func drawnTile(_ original: CanvasTile) -> CanvasTile {
+        guard dragOffset != .zero, dragMembers.contains(original.id) else { return original }
+        var tile = original
+        if resizing, let dragged, let start = anchor {
+            let end = CGPoint(x: start.x + dragOffset.dx, y: start.y + dragOffset.dy)
+            let factor = arrangedSize(of: dragged, from: start, to: end).width / dragged.frame.width
+            tile.frame = CGRect(x: dragged.frame.minX + (tile.frame.minX - dragged.frame.minX) * factor,
+                                y: dragged.frame.minY + (tile.frame.minY - dragged.frame.minY) * factor,
+                                width: tile.frame.width * factor, height: tile.frame.height * factor)
+        } else {
+            tile.frame = tile.frame.offsetBy(dx: dragOffset.dx, dy: dragOffset.dy)
+        }
+        return tile
+    }
+
     override func mouseUp(with event: NSEvent) {
         guard let anchor else { return }
         let end = point(event)
@@ -240,8 +276,9 @@ final class CanvasSurface: NSView {
         }
         let edit = dragged
         let didDrag = dragOffset != .zero
+        let didResize = resizing
         resetDrag()
-        if let edit, didDrag { onEditDrag?(edit, anchor, end) }
+        if let edit, didDrag { onEditDrag?(edit, anchor, end, didResize) }
         else if let area { onFrame?(area, true) }
         else if let (id, action) = placeAction(at: end) { onPlaceAction?(id, action) }
         else { onClick?(end) }
@@ -371,6 +408,8 @@ final class CanvasSurface: NSView {
         anchor = nil
         dragged = nil
         dragOffset = .zero
+        dragMembers = []
+        resizing = false
         if !editing { highlighted = [] }
         needsDisplay = true
     }
@@ -393,7 +432,7 @@ final class CanvasSurface: NSView {
 
         let covered = Set(tiles.lazy.filter { $0.kind == .coveredLabel }.map(\.id))
         for original in tiles.reversed() {
-            var tile = original
+            var tile = drawnTile(original)
             if tile.kind == .window, let start = transitionFrom[tile.id], let end = transitionTo[tile.id] {
                 let elapsed = ProcessInfo.processInfo.systemUptime - transitionStart
                 let fraction = transitionDuration <= 0 ? 1 : CGFloat(min(1, elapsed / transitionDuration))
@@ -457,7 +496,8 @@ final class CanvasSurface: NSView {
             }
         }
 
-        for tile in tiles.reversed() where tile.kind == .group {
+        for original in tiles.reversed() where original.kind == .group {
+            let tile = drawnTile(original)
             let frame = groupLabelFrame(for: tile)
             let outline = NSBezierPath(roundedRect: frame, xRadius: 7, yRadius: 7)
             let active = highlighted.contains(tile.id) || hovered == tile.id
@@ -486,14 +526,6 @@ final class CanvasSurface: NSView {
             palette.gold.setFill()
             NSBezierPath(roundedRect: badge, xRadius: 7, yRadius: 7).fill()
             drawLabel(count, in: badge.insetBy(dx: 10, dy: 5), size: 14, color: palette.onGold)
-        }
-        if let dragged, dragOffset != .zero {
-            let outline = NSBezierPath(roundedRect: dragged.frame.offsetBy(dx: dragOffset.dx, dy: dragOffset.dy), xRadius: 8, yRadius: 8)
-            gold.withAlphaComponent(0.19).setFill()
-            outline.fill()
-            gold.setStroke()
-            outline.lineWidth = 2
-            outline.stroke()
         }
         if let (point, notice) = pointerNotice {
             let width = Self.titleWidth(notice) + 48
