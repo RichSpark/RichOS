@@ -88,6 +88,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var stagePreview = false
     private var paused: DesktopView?
     private var sweep: [CanvasGeometry.Member] = []
+    private var canvasOwners: [UUID: String] = [:]
     private var sweepTargets = CanvasGeometry.SweepTargets(members: [])
     private var groupMembers: [UUID: [UUID]] = [:]
     private var edit: CanvasArrangement?
@@ -1698,10 +1699,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             presented = workspace.items
         }
-        let content = CGRect(x: 22, y: 82, width: max(1, surface.bounds.width - 44), height: max(1, surface.bounds.height - 106))
         let bounds = arrangeViewport?.bounds ?? CanvasGeometry.enclosingFrame(presented.map(\.frame))
         let miniature = focusedMembers(in: current) == nil && workspace.arranged != true && edit == nil
-        let fit = CanvasGeometry.fitted(bounds, within: content, maximumScale: arrangeViewport?.scale ?? (miniature ? 0.72 : 1))
+        let fit = CanvasGeometry.fitted(bounds, within: canvasContent, maximumScale: arrangeViewport?.scale ?? (miniature ? 0.72 : 1))
         groupMembers = [:]
         guard !fit.isNull else {
             surface.tiles = []
@@ -1719,14 +1719,27 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 groups: [workspace.id] + member.groups)
         }
         let names = Dictionary(workspace.windows.map { ($0.id, $0) }, uniquingKeysWith: { value, _ in value })
-        var appNames: [UUID: String] = [:]
+        canvasOwners = [:]
         let windows: [CanvasTile] = sweep.compactMap { member in
             guard let entry = names[member.id] else { return nil }
             let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: entry.source.bundleIdentifier)
             let icon = appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
-            appNames[member.id] = appURL.map { $0.deletingPathExtension().lastPathComponent } ?? entry.label
+            canvasOwners[member.id] = appURL.map { $0.deletingPathExtension().lastPathComponent } ?? entry.label
             return CanvasTile(id: member.id, title: entry.label, frame: member.frame, kind: .window, icon: icon)
         }
+        surface.tiles = windows + groupTiles(for: presented)
+        surface.arrangeGroups = edit == nil ? [:] : groupMembers
+        refreshWindowTags(in: workspace)
+    }
+
+    private var canvasContent: CGRect {
+        CGRect(x: 22, y: 82, width: max(1, surface.bounds.width - 44), height: max(1, surface.bounds.height - 106))
+    }
+
+    private func refreshWindowTags(in workspace: Workspace) {
+        let tiles = surface.tiles.filter { $0.kind != .coveredLabel }
+        let windows = tiles.filter { $0.kind == .window }
+        let names = Dictionary(workspace.windows.map { ($0.id, $0) }, uniquingKeysWith: { value, _ in value })
         let titleWidths = Dictionary(windows.map { ($0.id, CanvasSurface.titleWidth($0.title)) },
                                      uniquingKeysWith: { value, _ in value })
         // Previews can arrive after layout. Reserve both possible name positions
@@ -1737,15 +1750,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               CanvasSurface.windowTagFrame(for: tile)])
         }, uniquingKeysWith: { value, _ in value })
         let titlesNeedingTags = Set(windows.filter { tile in
-            if names[tile.id]?.visibility != nil, tile.frame.height < 46 { return true }
+            if (placeStatuses[tile.id] != nil || names[tile.id]?.visibility != nil), tile.frame.height < 46 { return true }
             return tile.frame.width < 60 || tile.frame.height < 22 ||
                 CanvasSurface.iconTitleFrame(in: tile.frame).width < titleWidths[tile.id, default: 0]
         }.map(\.id))
-        let labels = CanvasGeometry.coveredLabels(for: sweep, within: content, titleWidths: titleWidths,
+        let labels = CanvasGeometry.coveredLabels(for: sweep, within: canvasContent, titleWidths: titleWidths,
                                                  visibleLabelFrames: visibleLabelFrames,
                                                  titlesNeedingTags: titlesNeedingTags) { member, cover in
             let name = names[member]?.label ?? "Window"
-            let text = cover.flatMap { appNames[$0] }.map { name + " behind " + $0 } ?? name
+            let text = cover.flatMap { canvasOwners[$0] }.map { name + " behind " + $0 } ?? name
             let state = placeStatuses[member]?.label ?? names[member]?.visibility?.label
             return CanvasSurface.titleWidth(state.map { text + " · " + $0 } ?? text) + 42
         }
@@ -1753,10 +1766,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let covered = windows.compactMap { window -> CanvasTile? in
             guard let label = labels[window.id] else { return nil }
             return CanvasTile(id: window.id, title: window.title, frame: label.frame, kind: .coveredLabel,
-                              icon: window.icon, coveringApp: label.coveringWindow.flatMap { appNames[$0] })
+                              icon: window.icon, coveringApp: label.coveringWindow.flatMap { canvasOwners[$0] })
         }
-        surface.tiles = covered + windows + groupTiles(for: presented)
-        surface.arrangeGroups = edit == nil ? [:] : groupMembers
+        surface.tiles = covered + tiles
     }
 
     private func actualSizeLeaves(in workspace: Workspace) -> [UUID] {
@@ -2073,6 +2085,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             placeStatuses = Dictionary(uniqueKeysWithValues: affected.map { ($0, caption) })
         }
         surface.places = placeStatuses
+        if let workspace = currentWorkspace { refreshWindowTags(in: workspace) }
         surface.hint = stagePreview ? message : wheelWaiting
             ? "The wheel kept turning for three seconds after the roll in, so these windows are previews."
             : "The wheel has stopped. Choose a window to focus it."
@@ -2321,6 +2334,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             placeStatuses[item.id] = status
         }
         surface.places = placeStatuses
+        refreshWindowTags(in: workspace)
         renderCanvasActions()
         rebuildMenu()
     }
