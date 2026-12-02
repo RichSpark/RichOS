@@ -62,7 +62,7 @@ EXECUTION_MARKER_ENV = "RICHOS_EXECUTION_STARTS_MARKER"
 
 
 def owned_run(args, *, library, finish, timeout=None, groups=None, cleanup=False, release_build=False,
-              nested_wait=None, **kwargs):
+              nested_wait=None, wall_deadline=None, **kwargs):
     """subprocess.run's result shape with bounded, owned-group cleanup on all exits.
 
     `groups`, when given, is the run's OwnedGroups: the command is registered there for as
@@ -88,7 +88,12 @@ def owned_run(args, *, library, finish, timeout=None, groups=None, cleanup=False
     the token (proof-run.py's slot and first check) and bounds that wait in seconds: the clock starts
     when the command creates the file named in EXECUTION_MARKER_ENV, and that wait counts as
     admission. A command that never creates it is refused after `nested_wait` seconds;
-    an absent marker never invents an execution start or a successful verdict."""
+    an absent marker never invents an execution start or a successful verdict.
+
+    A coordinator can also supply an absolute monotonic `wall_deadline` shared by
+    several commands. It bounds the entire phase, including admission. Its
+    TimeoutExpired carries `phase_deadline` so the caller can distinguish it
+    from a command's own execution or nested admission timeout."""
     worker = library / "worker_tokens.py"
     # The worker wrapper owns its command, but does not watch this coordinator.
     # Keep an independent supervisor tied to our identity around the entire
@@ -114,6 +119,14 @@ def owned_run(args, *, library, finish, timeout=None, groups=None, cleanup=False
                 admitted_at = time.monotonic()
         return admitted_at is not None
 
+    def phase_expired(now):
+        expired = subprocess.TimeoutExpired(args, max(0, wall_deadline - started))
+        expired.phase_deadline = True
+        expired.admitted = admitted_at is not None
+        expired.admission_seconds = (admitted_at or now) - started
+        expired.execution_seconds = now - admitted_at if admitted_at is not None else 0.0
+        return expired
+
     process = None
     try:
         process = subprocess.Popen([sys.executable, str(supervisor), "run", str(os.getpid()), *role, "--",
@@ -125,7 +138,12 @@ def owned_run(args, *, library, finish, timeout=None, groups=None, cleanup=False
         while True:
             # Queued: look for the admission marker every ADMISSION_POLL seconds (communicate()
             # keeps draining the pipes meanwhile). Admitted: the rest of the budget, once.
-            if not admitted():
+            running = admitted()
+            now = time.monotonic()
+            remaining = wall_deadline - now if wall_deadline is not None else None
+            if remaining is not None and remaining <= 0:
+                raise phase_expired(now)
+            if not running:
                 if token_at is not None and nested_wait is not None and \
                         time.monotonic() >= token_at + nested_wait:
                     expired = subprocess.TimeoutExpired(args, nested_wait)
@@ -138,11 +156,16 @@ def owned_run(args, *, library, finish, timeout=None, groups=None, cleanup=False
                 wait = None
             else:
                 wait = max(0.0, admitted_at + timeout - time.monotonic())
+            if remaining is not None:
+                wait = remaining if wait is None else min(wait, remaining)
             try:
                 stdout, stderr = process.communicate(timeout=wait)
                 break
             except subprocess.TimeoutExpired:
                 # Retrying communicate() after its timeout loses no output (subprocess docs).
+                now = time.monotonic()
+                if wall_deadline is not None and now >= wall_deadline:
+                    raise phase_expired(now) from None
                 if admitted_at is not None and timeout is not None and \
                         time.monotonic() >= admitted_at + timeout:
                     expired = subprocess.TimeoutExpired(args, timeout)
@@ -178,9 +201,15 @@ def owned_run(args, *, library, finish, timeout=None, groups=None, cleanup=False
                 result.returncode = 75
         return result
     finally:
+        failure = sys.exc_info()[1]
         try:
             if process is not None:
-                finish(process)
+                try:
+                    finish(process)
+                except Exception as cleanup_error:
+                    if not getattr(failure, "phase_deadline", False):
+                        raise
+                    failure.cleanup_error = cleanup_error
         finally:
             if groups is not None and process is not None:
                 groups.discard(process)
