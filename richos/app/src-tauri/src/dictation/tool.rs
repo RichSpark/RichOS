@@ -2012,8 +2012,10 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                     "cleanup_ms": started.elapsed().as_millis(),
                     "context_ms": result.as_ref().ok().and_then(|r| r.context_ms),
                     "spelling_hints": result.as_ref().ok().and_then(|r| r.spelling_hints),
+                    "locally_corrected": result.as_ref().is_ok_and(|r| r.locally_corrected),
                     "provider_ms": result.as_ref().ok().and_then(|r| r.provider_ms),
                     "outcome": match &result {
+                        Ok(revision) if revision.provider_failure.is_some() => serde_json::json!(revision.provider_failure),
                         Ok(revision) if revision.text == words => serde_json::json!("unchanged"),
                         Ok(_) => serde_json::json!("revised"),
                         Err(reason) => serde_json::json!(reason),

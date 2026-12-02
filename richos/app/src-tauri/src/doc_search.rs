@@ -908,6 +908,10 @@ pub fn search(service: &DocumentSearch, request: SearchRequest) -> SearchRespons
     search_palette(service, request, None, None).unwrap()
 }
 
+pub fn dictation_folder_revision(search: &DocumentSearch) -> Option<u64> {
+    Some(search.folder_controls.as_ref()?.access_revision.load(Ordering::SeqCst))
+}
+
 /// Read relevant names from already indexed documents inside the current
 /// company's RichFinder scope. A changed grant invalidates all returned names.
 pub fn dictation_names(

@@ -193,7 +193,9 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
     }
     let received=Instant::now();
     let prepared=(|| {
-        if let Some(failure)=availability(app,&current) {return Err(failure)}
+        if !operation.automatic {
+            if let Some(failure)=availability(app,&current) {return Err(failure)}
+        }
         let mode: Mode = if operation.automatic { Mode::Cleanup } else {
             serde_json::from_value(payload["mode"].clone()).map_err(|_| Failure::Invalid)?
         };
@@ -224,22 +226,23 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let began=Instant::now();
         // Engine/profile setup must not occupy the dictation link reader:
         // WillListen and cancellation stay immediately available to local capture.
+        let state = worker_app.state::<AppState>();
+        let context_started = Instant::now();
+        let context = if operation.automatic && !flag.load(Ordering::Acquire) {
+            crate::writing_context::resolve(&state, &original, richos_target, selected_company.as_deref())
+        } else {
+            None
+        };
+        let context_ms = context_started.elapsed().as_millis() as u64;
+        let spelling_hints = context.as_ref().map_or(&[][..], |context| context.hints.as_slice());
         let result = (|| {
             if flag.load(Ordering::Acquire) { return Err(Failure::Canceled); }
+            if let Some(failure) = availability(&worker_app, &operation.binding) { return Err(failure); }
             let (bin, profile) = profile(&worker_app, &operation.binding)?;
-            let context_started = Instant::now();
-            let spelling_hints = if operation.automatic {
-                crate::writing_context::spellings(&worker_app.state::<AppState>(), &original,
-                    richos_target, selected_company.as_deref())
-            } else {
-                Vec::new()
-            };
-            let context_ms = context_started.elapsed().as_millis() as u64;
             let request = writing::Request {
-                mode, original: &original, instruction: &instruction, spelling_hints: &spelling_hints,
+                mode, original: &original, instruction: &instruction, spelling_hints,
             };
-            let revision = writing::revise(&bin, &profile, request, &flag, budget.saturating_sub(began.elapsed()))?;
-            Ok((revision, context_ms, spelling_hints.len()))
+            writing::revise(&bin, &profile, request, &flag, budget.saturating_sub(began.elapsed()))
         })();
         let valid=!flag.load(Ordering::Acquire) && owner.operation.lock().unwrap_or_else(|p|p.into_inner()).as_ref()
             .is_some_and(|op|op.permits(&worker_id,&binding(&worker_app),operation_allowed(&worker_app,op)));
@@ -250,11 +253,32 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
             return;
         }
         match result {
-            Ok((result, context_ms, spelling_hints))=>operation.reply(&worker_app,"proposal",json!({
-                "contextMs": context_ms, "spellingHints": spelling_hints,
-                "text": if operation.automatic { writing::format_automatic(result.text) } else { result.text },"spawnMs":result.spawn_ms,
-                "initFrameMs":result.init_frame_ms,"initToResultMs":result.init_to_result_ms,"readyToResultMs":result.ready_to_result_ms})),
-            Err(reason)=>operation.reply(&worker_app,"failure",json!({"reason":reason,"readyToResultMs":began.elapsed().as_millis() as u64})),
+            Ok(result) => {
+                let corrected = context.as_ref().map(|context| context.correct(&state, &result.text));
+                let locally_corrected = corrected.as_ref().is_some_and(|text| text != &result.text);
+                let text = corrected.unwrap_or(result.text);
+                operation.reply(&worker_app, "proposal", json!({
+                    "contextMs": context_ms, "spellingHints": spelling_hints.len(), "locallyCorrected": locally_corrected,
+                    "text": if operation.automatic { writing::format_automatic(text) } else { text },
+                    "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,
+                    "initToResultMs": result.init_to_result_ms, "readyToResultMs": result.ready_to_result_ms,
+                }));
+            }
+            Err(reason) => {
+                let mut payload = json!({"reason": reason, "readyToResultMs": began.elapsed().as_millis() as u64});
+                if reason != Failure::Canceled {
+                    if let Some(context) = &context {
+                        let text = context.correct(&state, &original);
+                        payload["contextMs"] = json!(context_ms);
+                        payload["spellingHints"] = json!(spelling_hints.len());
+                        if text != original {
+                            payload["text"] = json!(text);
+                            payload["locallyCorrected"] = json!(true);
+                        }
+                    }
+                }
+                operation.reply(&worker_app, "failure", payload);
+            }
         }
     });
     match join {Ok(join)=>*worker=Some(Worker {stop,join}),Err(_)=>operation.reply(app,"failure",json!({"reason":Failure::Unavailable}))}

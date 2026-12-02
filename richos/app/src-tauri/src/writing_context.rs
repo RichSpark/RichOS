@@ -3,50 +3,76 @@ use crate::{
     dictation::{store, vocabulary},
     doc_search, AppState,
 };
-use richos_core::{entity::EntityId, read_view::SpineView, spoken::levenshtein};
+use richos_core::{entity::{Entity, EntityId, ThreadBinding}, read_view::SpineView, spoken::levenshtein};
+use richos_voice::dictation_vocabulary::{Rule, Rules};
 use std::{
     cmp::Reverse,
+    collections::BTreeMap,
     time::{Duration, Instant},
 };
 
 const LOOKUP_BUDGET: Duration = Duration::from_millis(35);
 const MAX_HINTS: usize = 8;
 
-pub fn spellings(
+pub struct Context {
+    pub hints: Vec<String>,
+    rules: Rules,
+    company: Entity,
+    binding: Option<ThreadBinding>,
+    folder_revision: Option<u64>,
+    vocabulary: vocabulary::Saved,
+}
+
+impl Context {
+    pub fn correct(&self, state: &AppState, text: &str) -> String {
+        let view = state.reader.snapshot();
+        let binding_current = self.binding.as_ref().is_none_or(|binding| {
+            view.active_binding() == Some(binding) && view.ledger().verify_binding(binding).is_ok()
+        });
+        if !binding_current || view.entity_registry().get(&self.company.id) != Some(&self.company)
+            || doc_search::dictation_folder_revision(&state.search) != self.folder_revision
+            || saved_vocabulary(state).as_ref() != Some(&self.vocabulary)
+        {
+            return text.to_owned();
+        }
+        self.rules.apply(text)
+    }
+}
+
+fn saved_vocabulary(state: &AppState) -> Option<vocabulary::Saved> {
+    let settings = store::read(&state.data_dir).ok()?;
+    vocabulary::Saved::read(&settings.vocabulary).ok()
+}
+
+pub fn resolve(
     state: &AppState,
     dictation: &str,
     richos_target: bool,
     selected: Option<&str>,
-) -> Vec<String> {
+) -> Option<Context> {
     let begun = Instant::now();
     let view = state.reader.snapshot();
     let bound = richos_target
         .then(|| view.active_binding())
         .flatten()
         .filter(|binding| view.ledger().verify_binding(binding).is_ok());
+    let saved = saved_vocabulary(state)?;
     let explicit = selected.and_then(|id| {
-        let settings = store::read(&state.data_dir).ok()?;
-        let saved = vocabulary::Saved::read(&settings.vocabulary).ok()?;
         (saved.selected_company.as_deref() == Some(id))
             .then(|| EntityId::parse(id).ok())
             .flatten()
     });
-    let Some(id) = bound
+    let id = bound
         .map(|binding| binding.entity_id())
-        .or(explicit.as_ref())
-    else {
-        return Vec::new();
-    };
+        .or(explicit.as_ref())?;
     let registry = view.entity_registry();
-    let Some(company) = registry
+    let company = registry
         .get(id)
-        .filter(|entity| entity.status == richos_core::entity::EntityStatus::Active)
-    else {
-        return Vec::new();
-    };
+        .filter(|entity| entity.status == richos_core::entity::EntityStatus::Active)?;
 
     let spoken = spans(dictation);
     let mut sources = vec![company.display_name.clone()];
+    let folder_revision = doc_search::dictation_folder_revision(&state.search);
     sources.extend(doc_search::dictation_names(
         &state.search,
         registry,
@@ -64,25 +90,54 @@ pub fn spellings(
     }
     let current = state.reader.snapshot();
     let company_current = current.entity_registry().get(id) == Some(company);
-    let selection_current = match bound {
-        Some(binding) => {
+    let selection_current = bound.is_none_or(|binding| {
             current.active_binding() == Some(binding)
                 && current.ledger().verify_binding(binding).is_ok()
-        }
-        None => store::read(&state.data_dir)
-            .ok()
-            .and_then(|settings| vocabulary::Saved::read(&settings.vocabulary).ok())
-            .is_some_and(|saved| saved.selected_company.as_deref() == Some(id.as_str())),
-    };
-    if !company_current || !selection_current {
-        return Vec::new();
+    });
+    if !company_current || !selection_current || saved_vocabulary(state).as_ref() != Some(&saved)
+        || doc_search::dictation_folder_revision(&state.search) != folder_revision
+    {
+        return None;
     }
     hints.sort_unstable();
-    hints
+    let hints = hints
         .into_iter()
         .take(MAX_HINTS)
         .map(|(_, word)| word)
-        .collect()
+        .collect();
+    let explicit_rules = selected.and_then(|id| saved.by_company.get(id)).map_or(&[][..], Vec::as_slice);
+    let rules = canonical_rules(&sources, &spoken, explicit_rules);
+    Some(Context { hints, rules, company: company.clone(), binding: bound.cloned(), folder_revision, vocabulary: saved })
+}
+
+/// Mechanical changes are limited to recognizable name spellings and the same
+/// letters. Near matches still require the cleanup model. If the sources differ
+/// over a canonical spelling, leave the transcript as heard.
+fn canonical_rules(sources: &[String], spoken: &[(String, String)], explicit: &[Rule]) -> Rules {
+    let mut names: BTreeMap<String, Option<&str>> = BTreeMap::new();
+    for name in sources.iter().flat_map(|source| words(source)).filter(|word| distinctive(word)) {
+        let key = normalized(name);
+        names.entry(key).and_modify(|known| {
+            if *known != Some(name) { *known = None; }
+        }).or_insert(Some(name));
+    }
+    let mut rules = Vec::new();
+    for (key, heard) in spoken {
+        let Some(Some(name)) = names.get(key) else { continue };
+        if *name == heard || !heard.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | ' '))
+            || explicit.iter().any(|rule| normalized(&rule.spelling) == *key || normalized(rule.trigger()) == *key)
+        {
+            continue;
+        }
+        rules.push(Rule { spelling: (*name).to_owned(), heard_as: heard.clone() });
+    }
+    Rules::checked(&rules, |_| Some(false)).unwrap_or_default()
+}
+
+fn distinctive(word: &str) -> bool {
+    (5..=48).contains(&word.len()) && word.chars().any(char::is_lowercase)
+        && word.chars().skip(1).any(char::is_uppercase)
+        && word.chars().all(|ch| ch.is_alphabetic() || ch == '-')
 }
 
 type Score = (usize, Reverse<usize>);
@@ -171,6 +226,26 @@ fn candidates<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_spelling_keeps_words_and_protected_spans() {
+        let input = "Ask Kestrelops about North Wind and KestralOps. Keep `Kestrelops` and kestrelops.example.";
+        let sources = ["KestrelOps and North-Wind".to_owned()];
+        let rules = canonical_rules(&sources, &spans(input), &[]);
+        assert_eq!(rules.apply(input), "Ask KestrelOps about North-Wind and KestralOps. Keep `Kestrelops` and kestrelops.example.");
+        assert_eq!(rules.apply("Move North Wind to June."), "Move North-Wind to June.");
+        assert_eq!(rules.apply("Move North to June."), "Move North to June.");
+    }
+
+    #[test]
+    fn canonical_spelling_yields_to_conflicting_and_explicit_spellings() {
+        let text = "Ask Kestrelops and mind the art.";
+        let spoken = spans(text);
+        let sources = ["KestrelOps ART".to_owned(), "KestRelops".to_owned()];
+        assert_eq!(canonical_rules(&sources, &spoken, &[]).apply(text), text);
+        let explicit = [Rule { spelling: "Kestrelops".into(), heard_as: "".into() }];
+        assert_eq!(canonical_rules(&sources[..1], &spoken, &explicit).apply(text), text);
+    }
 
     #[test]
     fn context_offers_only_close_spellings_from_a_relevant_title() {
