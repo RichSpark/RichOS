@@ -1,6 +1,23 @@
 import AppKit
 import SwiftUI
 
+struct DesktopNotice: View {
+    @Environment(\.colorScheme) private var scheme
+    let message: String
+
+    var body: some View {
+        Text(message)
+            .font(DesktopFonts.swiftText(16))
+            .foregroundStyle(Color(nsColor: DesktopDesign(scheme).ink))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 480)
+            .fixedSize(horizontal: false, vertical: true)
+            .modifier(DesktopPopoverChrome())
+    }
+}
+
 @MainActor
 extension NSWindow {
     func selectTextForKeyEquivalent(_ event: NSEvent) -> Bool {
