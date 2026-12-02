@@ -17,18 +17,20 @@ only the next-version bump remains. This command never commits to or pushes main
 import argparse
 import base64
 from contextlib import contextmanager
+from collections import defaultdict
 from datetime import datetime, timezone
 import fcntl
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import machine_storage as M
 import github_access
-from owned_command import EXECUTION_MARKER_ENV
+from owned_command import EXTERNAL_WAIT_ENV
 from source_status import STATUS_ARGS, has_source_changes, is_finder_metadata
 import platform
 import pwd
@@ -45,67 +47,44 @@ import threading
 import time
 import uuid
 
-# Gate ceilings generally include rebuilds. The core gate bounds compilation
-# separately. The updater uses fivefold cold/warm Cargo headroom. The script envelope
-# adds cold Cargo runs and the generated-command integration to a full no-reuse
-# reference before doubling it. Script/UI ceilings round up to five minutes.
-# Measurements and model assumptions are recorded in the private handoff.
-# Gates skipped by a land proof do not spawn a command or spend a deadline.
-# Every ceiling here, and CLEANUP_TIMEOUT, is spent on EXECUTION only: owned_run() starts it
-# when the command is admitted to a machine worker token, never while it queues for one.
+# The floors leave room for cold caches and predate any individual run's history.
+# In particular the core gate's floor covers a cold compile and the full test run.
 GATE_BUDGETS = {
-    "gates/release-smoke": 60,   # One-minute startup floor for fixture-only Python work.
-    # First test executable through doctests. Measured 278 seconds of tests
-    # during nightly 118 contention, after 109 seconds of compilation.
-    "gates/core-tests": 420,    # 1.5x observed test execution, rounded up.
-    "gates/updater-tests": 360, # At least 5x its separate workspace's cold/warm sample.
-    # UNVERIFIED SINCE 2026-09-26: this envelope was derived WITH the iPhone simulator suites,
-    # which `run-tests.sh --for desktop` no longer runs here (phone-app-suites.tsv), and every
-    # simulator figure below is theirs. The ceiling is left where it was rather than cut to a
-    # number nobody has measured (the 1800 s it replaced killed a run that was passing). One
-    # full no-reuse run of the desktop-only gate is what would settle it. The derivation as
-    # it stood:
-    # At least 2x the full-execution envelope, without reuse. Re-derived 2026-09-25 when the
-    # nightly-only A8 case made the simulator suites the long pole: the machine admits one
-    # prepared-simulator lease at a time, so native-ios-app (1572 s alone with A8, measured
-    # 2026-09-25) and native-ios-ui (two devices at 787-884 s each, measured 2026-09-24) run one
-    # after the other -- native-ios-ui sat waiting for 16 minutes in run 20260925T173516Z-218870fc
-    # -- while every other suite finishes in parallel inside the first 7.3 minutes. Envelope
-    # about 3340 s; 2x is 6680 s, rounded up to five minutes. The 1800 s it replaces predates A8
-    # (the whole gate took 413 s on 2026-09-22) and killed that run with the suite still passing.
-    "gates/script-suites": 6900,
-    # A hang guard over `lint.sh --all`, whose own caps decide its verdict: Tauri Clippy's
-    # 180 s of work (lint/driver.py TAURI_CAP) plus up to 1800 s waiting for Cargo's lock
-    # (lint/rust.py LOCK_WAIT_GUARD, not counted in that cap since 2026-09-29, audit R12),
-    # plus 120 s for the static checks and tool versions (measured whole gate: 5-11 s). The
-    # 300 s this replaces sat INSIDE the lock-wait guard and would have refused a Clippy
-    # queued behind another build for two minutes before it compiled a line.
-    "gates/lint-tauri": 2100,
-    # The deadline is per COMMAND: the fourteen-point unit is one command, the four workspace
-    # units' passes the second (each gets the whole deadline). Re-derived 2026-10-11, when the
-    # 3600 s below killed a passing build: in run 20261011T213131Z-6a01bbe6 the fourteen-point
-    # unit alone was still running at 3600 s of execution with nothing failed, beside a
-    # script-suites gate that took 2818 s and a UI suite that took 1985 s. Its passing runs from
-    # gate-evidence/*/gates-workspace-mutants.log rose from 1443 s and 2068 s (2026-10-07) to
-    # 2198-2620 s (2026-10-08) and 2347-2974 s (2026-10-10); the 2974 s one ran beside a
-    # 2193 s script-suites gate, the 2121 s one (2026-10-11) beside a 361 s one. The contended
-    # envelope is therefore at least 3600 s; 2x is 7200 s. The workspace half took 475-488 s.
-    # Earlier derivation (2026-09-25, 1291 s alone in run 20260925T201442Z-f9f0f9b9) is stale.
-    # A gate that passes past half its deadline says so in the run log (command()).
-    "gates/workspace-mutants": 7200,
-    # Re-derived 2026-09-29, when each UI shard started holding a machine worker token of its own
-    # (ui/tests/run.js): beside a mutation pool the shards now wait for tokens instead of running
-    # uncounted, and the progress guarantee is ONE shard at a time on the gate's own token, i.e.
-    # the inventory's serial cost -- 1512 s by the committed suite-weights.tsv. 2x is 3024 s,
-    # rounded up to five minutes. The 1200 s it replaces was 2x the four-shard reference on an
-    # otherwise free Mac, which the gate never gets beside workspace-mutants.
-    "gates/ui-suite": 3300,
-    # A full public-tree scan exceeded 120 s of execution in three contended builds.
-    # Use the normal focused-check hang guard; admission still has its separate clock.
-    "gates/privacy-sweep": 600,
+    "gates/release-smoke": 60,
+    "gates/core-tests": 2400,
+    "gates/updater-tests": 480,
+    "gates/script-suites": 4800,
+    "gates/lint-tauri": 500,
+    "gates/workspace-mutants": 8000,
+    "gates/ui-suite": 4800,
+    "gates/privacy-sweep": 300,
 }
-# How long a mutation batch's proof-run may wait for a proof-run slot, as admission and outside
-# the gate's deadline: proof_slots.DEFAULT_WAIT_SECONDS, the line behind two full runs.
+PHASE_HEADROOM = 2
+PHASE_FLOOR = 60
+GATE_ADMISSION_FLOOR = 120
+GATE_ADMISSION_FLOORS = {"gates/updater-tests": 240, "gates/privacy-sweep": 480,
+                         "gates/lint-tauri": 800, "gates/workspace-mutants": 2100,
+                         "gates/ui-suite": 900}
+PHASE_FLOORS = {"build": 1200, "publish": 300, "runtime-verify": 180,
+                "vm-boot-proof": 1300, "launch-speed": 2800, "new-user-walk": 900}
+PHASE_BOOTSTRAP = {"build": 1800, "publish": 600, "runtime-verify": 600,
+                   "launch-predecessor": 180, "preflight": 120}
+
+# A service envelope grows with recorded wait time. Its floor allows the full
+# built-in GitHub retry budget per read and room for cold transfers or notarization.
+GITHUB_READ_WAIT = github_access.RETRY_BUDGET + 5
+PHASE_SERVICE_FLOORS = {
+    "fetch": GITHUB_READ_WAIT, "source": GITHUB_READ_WAIT,
+    "plan": 4 * GITHUB_READ_WAIT, "plan-recheck": 4 * GITHUB_READ_WAIT,
+    "stable-plan": 5 * GITHUB_READ_WAIT, "changelog-request": 2 * GITHUB_READ_WAIT,
+    "proof-checkout": GITHUB_READ_WAIT, "publish-checkout": GITHUB_READ_WAIT,
+    "preflight": 600, "launch-predecessor": 2 * GITHUB_READ_WAIT + 600,
+    "build": 900, "publish": 3 * GITHUB_READ_WAIT + 600,
+}
+
+# The nested runner's own admission guards remain distinct from phase elapsed
+# time. The coordinator's deadline can stop a phase while either guard is waiting.
+SCRIPT_IOS_POOL_WAIT = 6900
 MUTATION_SLOT_WAIT = 3 * 3600
 CLEANUP_TIMEOUT = 30
 TERM_GRACE = 15
@@ -174,6 +153,10 @@ class OwnedGroups:
 
 class GateTimedOut(RuntimeError):
     pass
+
+
+class PhaseTimedOut(GateTimedOut):
+    """The whole phase used its deadline and this build must end."""
 
 
 class GateNotAdmitted(RuntimeError):
@@ -259,9 +242,6 @@ DECLARED_GAPS = (
 # `build-info.json` (through the plan, which nightly.py copies into the candidate's
 # provenance), so a candidate can never quietly claim a gate it did not run.
 LAND_PROVEN_GATE = "gates/core-tests"
-# Cargo's lock wait and compilation have their own hang guard, of the same size as
-# the Cargo lock wait guard in lint/rust.py. Neither spends the test execution budget.
-CORE_TEST_START_WAIT = 1800
 # The line proof-for.sh writes, and autocheck.py records in a land receipt's `commands`, when
 # a land runs the whole richos-core crate; any filter after it (`--test`, `--lib m::`) is a
 # subset and does not count. The receipt lives where autocheck.py's `land_receipt` puts it.
@@ -307,11 +287,6 @@ NO_HOST_SCREEN_COMMANDS = ("build", "stable")
 # candidates require both verdicts at publication, so an older window-only proof cannot cover
 # this requirement. Candidates built before this addition retain their original proof contract.
 VM_PROOF_PHASE = "vm-boot-proof"
-# gui-proof-in-vm.sh waits up to 3600 s for one of the two guest slots (its --wait default,
-# chosen so a build that is walked away from still gets its proof), then boots, watches and
-# cleans up a guest; a measured boot-to-verdict is minutes. The budget is the wait plus 20
-# minutes, so the one thing that can end it is a guest that never answers.
-VM_PROOF_BUDGET = 3600 + 1200
 
 # THE NEW-USER WALK, A GATE OF ITS OWN (2026-10-21). A new user's first run of stable 1.2.1 hit
 # dead ends no gate could see, because every guest walk and the boot proof above launch the app
@@ -320,15 +295,12 @@ VM_PROOF_BUDGET = 3600 + 1200
 # nothing else, the app installing Claude Code and its engine itself, a message sent signed out
 # (twice), an update check, then a sign-in and Rich's answer, every frame read for the dead ends
 # (docs/development/failure-classes/). It takes its own guest slot after the boot proof's is
-# released, never two at once. Its budget is the slot wait plus a measured run: the guest walk
-# of 2026-10-21 took 595 s from slot to clean (setup 253 s, of which the app's own download of
-# Claude Code and the 178 MB engine is most), so 40 minutes covers a slow network twice over.
+# released, never two at once.
 NEW_USER_WALK_PHASE = "new-user-walk"
 # The whole walk, in its order: testvm/new-user-walk.py STEPS (nightly-local.test.py asserts the
 # two are the same list). A report is accepted only when it walked exactly these, to its end.
 NEW_USER_WALK_STEPS = ("identity", "setup", "signed-out", "accounts", "update", "signed-in")
 NEW_USER_WALK_WAIT = 3600
-NEW_USER_WALK_BUDGET = NEW_USER_WALK_WAIT + 2400
 
 # THE LAUNCH-SPEED GATE (Sage's plan 2026-11-14, section 6). Every candidate that takes the
 # new-user walk is also timed, in its own guest, from the launch request to its splash playing
@@ -345,8 +317,8 @@ NEW_USER_WALK_BUDGET = NEW_USER_WALK_WAIT + 2400
 # taken once from the Dictionary measurements on record, and Dictionary is never launched (the CEO,
 # 2026-11-14: "Stop all that retarded "launch-speed walk beside Dictionary" fuckshit!"; 2026-11-15:
 # "What the fuck did I say about that????"). The nightly states the p95 and every route's and every
-# splash's own numbers either way. A refusal, or a walk that could not run, is taken once more
-# before the candidate is refused (verification-retries.md).
+# splash's own numbers either way. An ordinary red verdict gets one fresh attempt.
+# A deadline or admission refusal ends the build.
 LAUNCH_SPEED_PHASE = "launch-speed"
 LAUNCH_SPEED_LIMIT_MS = 500
 # The fixed ratios (testvm/launch-speed-walk.py WARM_RATIO and COLD_RATIO, from the newest
@@ -355,15 +327,7 @@ LAUNCH_SPEED_LIMIT_MS = 500
 # 506 ms for warm routes and 3920 ms for the cold route.
 LAUNCH_SPEED_WARM_RATIO = 1.013
 LAUNCH_SPEED_COLD_RATIO = 7.84
-LAUNCH_PREDECESSOR_BUDGET = 720
 LAUNCH_SPEED_WAIT = 3600
-# Launches (testvm/launch-speed-walk.py): with every route passing at 5 starts, 42 (1 + 5 cold + 5
-# ordinary + 2; 3 + 5 for the rule switch, three fresh homes; 2 + 5 for the day change; 2 + 10
-# after an update; 2 for the install path). With every route taken on to 20, at most 140 (15 more cold, 15 more ordinary,
-# 8 + 15 for the rule switch in eight more homes, 15 more day changes, 30 more after an update).
-# The 90 minutes this budget had covered 165 launches, Dictionary's 20 among them (5400 s / 165 =
-# 32.7 s a launch); 140 x 32.7 s = 4578 s, within the 80 minutes after the slot wait.
-LAUNCH_SPEED_BUDGET = LAUNCH_SPEED_WAIT + 4800
 
 # GUEST MEMORY, ASKED AT ONCE. A build that passed every gate could wait the full hour for a
 # guest slot and end "a guest needs N MB: M MB available ... (floor F MB)": memory no slot wait
@@ -646,6 +610,7 @@ class TimestampedLog:
         self._lock = threading.Lock()
         self._file_lock = threading.Lock()
         self._synced = threading.Event()
+        self.guest_admitted = threading.Event()
         self.seen = []
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
@@ -670,6 +635,8 @@ class TimestampedLog:
     def _take(self, raw):
         now = time.time()
         line = raw.decode("utf-8", "replace")
+        if line.startswith("slot held: "):
+            self.guest_admitted.set()
         with self._lock:
             if line == self._awaited:
                 self._synced.set()
@@ -1159,7 +1126,7 @@ def script_suites_environment(simulated_phones, skip_unchanged=False):
              # that someday does lease one queues for this gate's own deadline (run
              # 20260925T190759Z-2b4b0a7e: two suites gave up at the CLI's 300 s
              # default) and gets the operator's number, never the shell's.
-             "RICHOS_IOS_POOL_WAIT": str(GATE_BUDGETS["gates/script-suites"]),
+             "RICHOS_IOS_POOL_WAIT": str(SCRIPT_IOS_POOL_WAIT),
              # The operator's own number, from the command line (never the shell).
              SIMULATED_PHONES_ENV: str(simulated_phones)}
     if skip_unchanged:
@@ -1286,6 +1253,239 @@ def bound_git_config(listing):
     return b"\0".join(kept)
 
 
+LOG_EVENT = re.compile(
+    r"^\[[^\]\n]+\] (?:\[gates/[^\]\n]+\] )?"
+    r"(=== phase [^\n]+| +PASSED gates/[^\n]+|Candidate built: [^\n]+|"
+    r"VM boot proof PASSED: [^\n]+|New-user walk PASSED: [^\n]+|Launch speed, [^\n]+|"
+    r" +[\w/-]+: (?:admission|external-service time) [^\n]+)$",
+    re.M)
+PHASE_EVENT = re.compile(r"=== phase ([\w/-]+) (begins|ends: (\d+(?:\.\d+)?)s|passed|failed) ===")
+PHASE_CLOCK = re.compile(r" +([\w/-]+): admission (\d+(?:\.\d+)?)s waiting for "
+                         r"(admission|machine worker tokens), execution (\d+(?:\.\d+)?)s "
+                         r"over \d+ command\(s\); (.*)")
+SERVICE_CLOCK = re.compile(r" +([\w/-]+): external-service time (\d+(?:\.\d+)?)s")
+LEGACY_SERVICE_EVENT = re.compile(
+    r"^\[([\dTZ:.-]+)\] (submitting to Apple's notary service.*|The staple and validate action worked!|"
+    r"v\S+: \d+ assets in place in ([\d.]+)s,.*)$")
+CORE_EXECUTION_CLOCK = "execution includes Cargo compilation and excludes worker admission"
+VM_PHASES = (VM_PROOF_PHASE, NEW_USER_WALK_PHASE, LAUNCH_SPEED_PHASE)
+RUN_ID_PATTERN = r"\d{8}T\d{6}Z-[0-9a-f]{8}"
+
+
+def parse_phase_clock(match):
+    _, admission, wait, execution, basis = match.groups()
+    return float(admission), float(execution), basis if wait == "admission" else wait
+
+
+def recorded_gate_clock(name, clock):
+    admit, execute, basis = clock
+    # Old core receipts combined worker admission and Cargo work in one number.
+    # Use their sum as a conservative execution estimate. There is no separate
+    # worker wait sample to learn from in that format.
+    if name == LAND_PROVEN_GATE and basis not in (CORE_EXECUTION_CLOCK, "machine worker tokens"):
+        return 0, admit + execute
+    return admit, execute
+
+
+def recorded_phase_times(log_path, gate_clocks=None, wait_clocks=None):
+    """Longest successful observation of each phase in one coordinator log."""
+    ended, fresh, passed = {}, set(), set()
+    times = {}
+    clocks, services = {}, {}
+    completed_gates = False
+    last = None
+    notary_start = None
+    try:
+        with log_path.open(encoding="utf-8", errors="replace") as log:
+            events = []
+            for line in log:
+                if match := LOG_EVENT.match(line):
+                    events.append(match[1])
+                elif wait_clocks is not None and (match := LEGACY_SERVICE_EVENT.match(line)):
+                    events.append(match)
+    except OSError:
+        return {}
+
+    def retain(name, seconds):
+        # Older serial runs began packaging only after every gate passed.
+        if 0 < seconds < math.inf and (
+                name in passed or (completed_gates and name in GATE_NAMES and name not in fresh)):
+            admit, execute, clock_type = clocks.get(name, (0, seconds, "elapsed"))
+            time_sample = execute if clock_type == "execution excludes waits" else seconds
+            times[name] = max(times.get(name, 0), time_sample)
+            if gate_clocks is not None and name in GATE_NAMES and name in clocks:
+                prior_admit, prior_execute = gate_clocks.get(name, (0, 0))
+                admit, execute = recorded_gate_clock(name, clocks[name])
+                gate_clocks[name] = max(admit, prior_admit), max(execute, prior_execute)
+            if wait_clocks is not None and name not in GATE_NAMES:
+                prior_admit, prior_service = wait_clocks.get(name, (0, 0))
+                wait_clocks[name] = max(admit, prior_admit), max(services.get(name, 0), prior_service)
+
+    for event in events:
+        if not isinstance(event, str):
+            # Older successful release logs expose some network segments.
+            # Prefer the complete service clock when a footer is present.
+            at, message, transfer = event.groups()
+            if last == "build":
+                try:
+                    instant = datetime.fromisoformat(at)
+                except ValueError:
+                    continue
+                if message.startswith("submitting"):
+                    notary_start = instant
+                elif notary_start is not None and message.startswith("The staple"):
+                    services[last] = (instant - notary_start).total_seconds()
+                    notary_start = None
+            elif last == "publish" and transfer:
+                services[last] = float(transfer)
+            continue
+        match = PHASE_EVENT.fullmatch(event)
+        if match:
+            name, action, seconds = match.groups()
+            if action == "begins":
+                retain(name, ended.pop(name, 0))
+                clocks.pop(name, None)
+                services.pop(name, None)
+                fresh.discard(name)
+                passed.discard(name)
+                if not name.startswith("gates/"):
+                    if last in {"fetch", "plan", "preflight", "runtime-verify",
+                                "stable-plan", "source", "plan-recheck"}:
+                        passed.add(last)
+                    last = name
+                if name in {"plan-recheck", "build"}:
+                    completed_gates = True
+            elif seconds:
+                ended[name] = float(seconds)
+            else:
+                fresh.add(name)
+                if action == "passed":
+                    passed.add(name)
+                else:
+                    passed.discard(name)
+            continue
+        if service := SERVICE_CLOCK.fullmatch(event):
+            services[service[1]] = float(service[2])
+            continue
+        clock = PHASE_CLOCK.fullmatch(event)
+        if clock:
+            clocks[clock[1]] = parse_phase_clock(clock)
+            continue
+        if event.lstrip().startswith("PASSED gates/"):
+            passed.add(event.split()[1])
+        elif event.startswith("Candidate built:"):
+            passed.add("build")
+        elif event.startswith("VM boot proof PASSED:"):
+            passed.add(VM_PROOF_PHASE)
+        elif event.startswith("New-user walk PASSED:"):
+            passed.add(NEW_USER_WALK_PHASE)
+        elif ", within it." in event and " Evidence: " in event:
+            passed.add(LAUNCH_SPEED_PHASE)
+    for name, seconds in ended.items():
+        retain(name, seconds)
+    return times
+
+
+def walk_duration(receipt, phase):
+    """Use a finished walk's elapsed time, including completed launch verdicts that are red."""
+    try:
+        run = json.loads(receipt.read_text())
+        seconds, status = run["elapsed_seconds"], run["scenario_exit"]
+        if (run["execution"] != "completed" or run["cleanup_complete"] is not True
+                or type(seconds) not in (int, float) or not 0 < seconds < math.inf):
+            return None
+        if phase == LAUNCH_SPEED_PHASE and status == 1:
+            # Five samples can extend to twenty on several routes. A complete
+            # measurement still counts as normal work if its timings fail the gate.
+            if receipt.name.endswith(".run.json"):
+                report = receipt.with_name(receipt.name.removesuffix(".run.json")) / "report.json"
+            else:
+                report = receipt.parent / "walk/report.json"
+            summary = json.loads(report.read_text())["summary"]
+            if summary["incomplete"] is False and summary["refused"] is True:
+                return seconds
+        return seconds if status == 0 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def gate_receipt_clock(receipt):
+    """Read the execution and admission footer of an archived passing gate."""
+    try:
+        row = json.loads(receipt.read_text())
+        name = row["gate"]
+        if (row["status"] != "passed" or row["run_id"] != receipt.parent.name
+                or name not in GATE_NAMES or receipt.stem != name.replace("/", "-")):
+            return None
+        with receipt.with_suffix(".log").open("rb") as log:
+            log.seek(max(0, log.seek(0, os.SEEK_END) - 8192))
+            lines = log.read().decode("utf-8", errors="replace").splitlines()
+        for line in reversed(lines):
+            event = LOG_EVENT.match(line)
+            clock = PHASE_CLOCK.fullmatch(event[1]) if event else None
+            if clock and clock[1] == name:
+                return name, recorded_gate_clock(name, parse_phase_clock(clock))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
+def phase_history(state, current_log):
+    samples = defaultdict(dict)
+    gates = defaultdict(dict)
+    waits = defaultdict(dict)
+    current_run = current_log.stem if current_log is not None else None
+
+    def remember(name, run, seconds):
+        samples[name][run] = max(samples[name].get(run, 0), seconds)
+
+    def remember_gate(name, run, clock):
+        admit, execute = clock
+        if math.isfinite(admit) and math.isfinite(execute):
+            prior_admit, prior_execute = gates[name].get(run, (0, 0))
+            gates[name][run] = max(admit, prior_admit), max(execute, prior_execute)
+
+    logs = sorted((state / "logs").glob("*.log"), reverse=True)
+    logs = [path for path in logs
+            if path != current_log and re.fullmatch(RUN_ID_PATTERN, path.stem)]
+    for path in logs:
+        clocks, wait_clocks = {}, {}
+        for name, seconds in recorded_phase_times(path, clocks, wait_clocks).items():
+            if name not in GATE_NAMES:
+                remember(name, path.stem, seconds)
+        for name, clock in clocks.items():
+            remember_gate(name, path.stem, clock)
+        for name, (admit, service) in wait_clocks.items():
+            if math.isfinite(admit) and math.isfinite(service):
+                waits[name][path.stem] = admit, service
+    for receipt in (state / "gate-evidence").glob("*/gates-*.json"):
+        run = receipt.parent.name
+        if run == current_run or not re.fullmatch(RUN_ID_PATTERN, run):
+            continue
+        recorded = gate_receipt_clock(receipt)
+        if recorded:
+            name, clock = recorded
+            remember_gate(name, run, clock)
+    # A run can include a short attempt and a much longer one. Compare all
+    # completed receipts with the coordinator log and keep the longest per run.
+    for name, folder in ((LAUNCH_SPEED_PHASE, "launch-speed"),
+                         (NEW_USER_WALK_PHASE, "new-user-walks")):
+        root = state / folder
+        for path in root.glob("*"):
+            match = re.match(RUN_ID_PATTERN, path.name)
+            if not match:
+                continue
+            if match[0] == current_run:
+                continue
+            candidates = ([path] if path.name.endswith(".run.json") else
+                          sorted(path.glob("attempt-*/run.json"), reverse=True) + [path / "run.json"])
+            for receipt in candidates:
+                seconds = walk_duration(receipt, name)
+                if seconds is not None:
+                    remember(name, match[0], seconds)
+    return samples, gates, waits
+
+
 class Runner:
     def __init__(self, repo, state, env, log, credentials=None, gates_at_once=1,
                  simulated_phones=1, chosen_by=None, gui_host=None, vm_settings=None):
@@ -1315,6 +1515,11 @@ class Runner:
         self.gui_host = gui_host
         self.vm_settings = dict(vm_settings or {})
         self.groups = OwnedGroups()
+        self._history = None
+        self._gate_history = None
+        self._wait_history = {}
+        self._deadline_lock = threading.Lock()
+        self.deadline_failure = None
         self.gate_evidence = None
         self.reused_gates = set()
 
@@ -1362,18 +1567,128 @@ class Runner:
         if arm:
             arm(armed)
 
+    def phase_limit(self, name):
+        with self._deadline_lock:
+            if self._history is None:
+                self._history, self._gate_history, self._wait_history = phase_history(
+                    self.state, getattr(self._log, "path", None))
+        gate = name in GATE_NAMES
+        samples = ([execution for _, execution in self._gate_history.get(name, {}).values()]
+                   if gate else self._history.get(name, {}).values())
+        floor = PHASE_FLOORS.get(name, GATE_BUDGETS.get(name, PHASE_FLOOR))
+        if samples:
+            longest = max(samples)
+            seconds = max(floor, math.ceil(PHASE_HEADROOM * longest))
+            clock = "execution" if gate else "duration"
+            return seconds, (f"{len(samples)} recorded runs, longest {clock} {longest:.1f}s "
+                             "times two, with floor")
+        bootstrap = PHASE_BOOTSTRAP.get(name, floor)
+        return max(floor, bootstrap), "no completed history"
+
+    def gate_admission_limit(self, name):
+        longest = max((admission for admission, _ in self._gate_history.get(name, {}).values()),
+                      default=0)
+        floor = GATE_ADMISSION_FLOORS.get(name, GATE_ADMISSION_FLOOR)
+        return max(floor, math.ceil(PHASE_HEADROOM * longest))
+
+    def phase_wait_limits(self, name):
+        observations = self._wait_history.get(name, {}).values()
+        service_floor = PHASE_SERVICE_FLOORS.get(name)
+        vm_phase = name in VM_PHASES
+        if service_floor is None and not vm_phase:
+            return None, None
+        # The guest runner offers an hour to acquire a slot before its own
+        # refusal. Give that allowance plus worker admission its separate floor.
+        floor = GATE_ADMISSION_FLOOR + (3600 if vm_phase else 0)
+        admission = max((a for a, _ in observations), default=0)
+        service = max((s for _, s in observations), default=0)
+        return (max(floor, math.ceil(PHASE_HEADROOM * admission)),
+                max(service_floor, math.ceil(PHASE_HEADROOM * service)) if service_floor is not None else None)
+
+    def deadline_exceeded(self, name, limit, evidence=None, detail=None, clock=None):
+        where = getattr(self._log, "path", "the run log")
+        reason = f"{name} exceeded its {limit}s phase deadline"
+        if clock:
+            scope = "gate" if name in GATE_NAMES else "phase"
+            reason = f"{name} timed out after {limit}s of {scope} {clock}"
+        if detail:
+            reason += f" ({detail})"
+        reason += f". Evidence: {where}" + (f" and {evidence}" if evidence else "")
+        with self._deadline_lock:
+            if self.deadline_failure is not None:
+                return self.deadline_failure
+            failure = self.deadline_failure = PhaseTimedOut(reason)
+        self.groups.stop()
+        run = self.env.get("RICHOS_NIGHTLY_RUN_ID", "manual")
+        self.announce(f"FAILED nightly {run}: {reason}")
+        try:
+            self.raise_release_job(
+                f"Nightly {run} stopped in {name}",
+                f"{reason}. Diagnose the stopped phase before authorizing a fresh attempt.",
+                "The build is failed and its evidence is retained.", state="stopped")
+        except RuntimeError as error:
+            self.announce(f"Could not raise the nightly deadline escalation: {error}")
+        return failure
+
+    def probe(self, args, *, timeout, **kwargs):
+        """A short coordinator query that does not need a machine worker token."""
+        phase = getattr(self._local, "deadline", None)
+        remaining = phase[0] - time.monotonic() if phase and phase[0] is not None else None
+        if remaining is None or timeout < remaining:
+            return subprocess.run(args, timeout=timeout, **kwargs)
+        if remaining > 0:
+            try:
+                return subprocess.run(args, timeout=remaining, **kwargs)
+            except subprocess.TimeoutExpired:
+                pass
+        raise self.deadline_exceeded(self.active_phase, phase[1], phase[2]) from None
+
     @contextmanager
-    def phase(self, name):
-        """One named, wall-clocked step. Nested phases are named `parent/child`."""
+    def phase(self, name, evidence=None):
+        """One named step, with separate execution and admission clocks for gates."""
+        limit, basis = self.phase_limit(name)
+        admission_limit, service_limit = self.phase_wait_limits(name)
+        if name in GATE_NAMES:
+            admission_limit = self.gate_admission_limit(name)
+        if service_limit is not None and name in {"build", "plan", "plan-recheck", "preflight", "publish"}:
+            # Stable may run the tooling from an older candidate. Its waits
+            # cannot be measured separately without the reporting protocol.
+            library = self.source / SCRIPTS / "lib/owned_command.py"
+            if self.source.is_dir() and (not library.is_file() or EXTERNAL_WAIT_ENV not in library.read_text()):
+                limit += service_limit + admission_limit
+                service_limit = admission_limit = None
+                basis += ", including separate allowances for older release tooling"
         self.log.write(f"=== phase {name} begins ===\n")
+        if admission_limit is None:
+            self.log.write(f"  {name}: {limit}s phase deadline ({basis})\n")
+        else:
+            extra = f", {service_limit}s external-service deadline" if service_limit else ""
+            self.log.write(f"  {name}: {limit}s execution deadline ({basis}), "
+                           f"{admission_limit}s admission deadline{extra}\n")
         self.watch_child_milestones(name == "build")
         start = time.time()
         previous_phase, self.active_phase = self.active_phase, name
         previous_clock = getattr(self._local, "clock", None)
-        self._local.clock = [0.0, 0.0, 0]
+        previous_deadline = getattr(self._local, "deadline", None)
+        wall_deadline = time.monotonic() + limit if admission_limit is None else None
+        self._local.deadline = (wall_deadline, limit, evidence, admission_limit, service_limit)
+        self._local.clock = [0.0, 0.0, 0, 0.0]
+        passed = False
         try:
             yield
+            if wall_deadline is not None and time.monotonic() >= wall_deadline:
+                raise self.deadline_exceeded(name, limit, evidence)
+            if admission_limit is not None:
+                admitted, executed, _, external = self._local.clock
+                if executed > limit:
+                    raise self.deadline_exceeded(name, limit, evidence, clock="execution")
+                if admitted > admission_limit:
+                    raise self.deadline_exceeded(name, admission_limit, evidence, clock="admission")
+                if service_limit is not None and external > service_limit:
+                    raise self.deadline_exceeded(name, service_limit, evidence, clock="external service")
+            passed = True
         finally:
+            self._local.deadline = previous_deadline
             clock, self._local.clock = self._local.clock, previous_clock
             self.active_phase = previous_phase
             end = time.time()
@@ -1382,12 +1697,18 @@ class Runner:
             if clock[2]:
                 self.clocks[name] = (clock[0], clock[1])
                 # Inside the section, so `--gates-passed-in` never reads it as the coordinator's.
+                basis = "execution excludes waits" if admission_limit is not None else (
+                    "command execution and phase elapsed use separate clocks")
+                if name == LAND_PROVEN_GATE:
+                    basis = CORE_EXECUTION_CLOCK
                 self.log.write(f"  {name}: admission {clock[0]:.1f}s waiting for admission, "
-                               f"execution {clock[1]:.1f}s over {clock[2]} command(s); "
-                               "a deadline counts execution only\n")
+                               f"execution {clock[1]:.1f}s over {clock[2]} command(s); {basis}\n")
+                if service_limit is not None:
+                    self.log.write(f"  {name}: external-service time {clock[3]:.1f}s\n")
             self.log.write(f"=== phase {name} ends: {end - start:.1f}s ===\n")
+            self.log.write(f"=== phase {name} {'passed' if passed else 'failed'} ===\n")
 
-    def _count_clock(self, admission, execution):
+    def _count_clock(self, admission, execution, external=0):
         """Add one command's queueing and running time to the phase it ran in."""
         clock = getattr(self._local, "clock", None)
         if clock is None or admission is None:
@@ -1395,6 +1716,7 @@ class Runner:
         clock[0] += admission
         clock[1] += execution or 0.0
         clock[2] += 1
+        clock[3] += external
 
     def clock_note(self, name):
         """` (admission A s, execution E s)` for a gate that ran commands, else nothing."""
@@ -1448,10 +1770,53 @@ class Runner:
         self.announce(f"  {'total'.ljust(width)} : {time.time() - self.started:7.1f}s")
 
     def command(self, *args, cwd=None, capture=False, timeout=None, credentials=False,
-                env_extra=None, cleanup=False, release_build=False, nested_wait=None, stderr=None):
+                env_extra=None, cleanup=False, release_build=False, nested_wait=None, stderr=None,
+                external=False, guest_admission=False):
         if self.groups.stopping and not cleanup:
+            if self.deadline_failure is not None:
+                raise GateStopped(f"{self.active_phase or Path(str(args[0])).name} was stopped "
+                                  "after the nightly phase deadline")
             raise GateStopped(f"{self.active_phase or Path(str(args[0])).name} was stopped: "
                               "another gate already refused this build")
+        phase = None if cleanup else getattr(self._local, "deadline", None)
+        wall_deadline = phase[0] if phase else None
+        if wall_deadline is not None and time.monotonic() >= wall_deadline:
+            raise self.deadline_exceeded(self.active_phase, phase[1], phase[2])
+        if not phase and timeout is None:
+            timeout = PHASE_FLOOR
+        if cleanup:
+            wall_deadline = time.monotonic() + timeout
+        execution_deadline = service_deadline = False
+        admission_timeout = None
+        service_timeout = None
+        nested_start = None
+        if phase and phase[3] is not None:
+            admitted, executed, _, service = self._local.clock
+            admission_timeout = phase[3] - admitted
+            execution_left = phase[1] - executed
+            if admission_timeout <= 0:
+                raise self.deadline_exceeded(self.active_phase, phase[3], phase[2], clock="admission")
+            if execution_left <= 0:
+                raise self.deadline_exceeded(self.active_phase, phase[1], phase[2], clock="execution")
+            if phase[4] is not None:
+                service_timeout = phase[4] - service
+                if service_timeout <= 0:
+                    raise self.deadline_exceeded(self.active_phase, phase[4], phase[2], clock="external service")
+                service_deadline = True
+            if external and service_timeout is not None:
+                if timeout is not None and timeout < service_timeout:
+                    service_timeout, service_deadline = timeout, False
+                timeout = None
+            else:
+                if timeout is None or timeout > execution_left:
+                    timeout = execution_left
+                execution_deadline = timeout == execution_left
+            reuses_vm_slot = self.active_phase == VM_PROOF_PHASE and (env_extra or {}).get("TESTVM_SLOT")
+            if (self.active_phase in VM_PHASES and isinstance(self.log, TimestampedLog)
+                    and not reuses_vm_slot):
+                self.log.guest_admitted.clear()
+                nested_start = self.log.guest_admitted.is_set
+                nested_wait = admission_timeout
         env = {**self.env, **self.credentials} if credentials else self.env
         # A value this build states about ONE step, never a channel for the operator's
         # shell: everything in `env_extra` is written literally at the call site.
@@ -1463,6 +1828,11 @@ class Runner:
                                stdout=subprocess.PIPE if capture else self.log,
                                stderr=stderr or self.log, timeout=timeout,
                                groups=self.groups, cleanup=cleanup,
+                               wall_deadline=wall_deadline,
+                               **({"admission_timeout": admission_timeout} if admission_timeout is not None else {}),
+                               **({"external_timeout": service_timeout, "external_only": external}
+                                  if service_timeout is not None else {}),
+                               **({"nested_start": nested_start} if nested_start is not None else {}),
                                **({"release_build": True} if release_build else {}),
                                **({"nested_wait": nested_wait} if nested_wait is not None else {}))
         except CommandCleanupError as error:
@@ -1472,7 +1842,26 @@ class Runner:
             # TimeoutExpired's default message includes argv, potentially a password.
             label = self.active_phase or Path(str(args[0])).name
             queued = getattr(expired, "admission_seconds", None)
-            self._count_clock(queued, getattr(expired, "execution_seconds", None))
+            self._count_clock(queued, getattr(expired, "execution_seconds", None),
+                              getattr(expired, "external_seconds", 0))
+            cleanup_error = getattr(expired, "cleanup_error", None)
+            detail = f"owned group cleanup failed: {cleanup_error}" if cleanup_error else None
+            if phase and getattr(expired, "admission_deadline", False):
+                raise self.deadline_exceeded(label, phase[3], phase[2], detail, clock="admission") from None
+            if getattr(expired, "external_deadline", False):
+                if service_deadline:
+                    raise self.deadline_exceeded(label, phase[4], phase[2], detail,
+                                                 clock="external service") from None
+                raise GateTimedOut(f"{label} external service attempt timed out after {service_timeout}s") from None
+            if execution_deadline and getattr(expired, "admitted", True):
+                raise self.deadline_exceeded(label, phase[1], phase[2], detail, clock="execution") from None
+            if phase and getattr(expired, "phase_deadline", False):
+                if detail is None and not expired.admitted:
+                    detail = "while waiting for admission"
+                raise self.deadline_exceeded(label, phase[1], phase[2], detail) from None
+            if cleanup and getattr(expired, "phase_deadline", False):
+                raise CommandCleanupError(f"{label}: cleanup exceeded {timeout}s elapsed; "
+                                          "see the run log") from None
             if getattr(expired, "admitted", True) is False:
                 raise GateNotAdmitted(f"{label}: nested execution admission was not confirmed "
                                       f"after {queued:.1f}s; owned group stopped; see the run log") from None
@@ -1481,7 +1870,8 @@ class Runner:
             raise GateTimedOut(f"{label} timed out after {timeout}s{after}; owned group stopped; "
                                "see the run log") from None
         self._count_clock(getattr(result, "admission_seconds", None),
-                          getattr(result, "execution_seconds", None))
+                          getattr(result, "execution_seconds", None),
+                          getattr(result, "external_seconds", 0))
         if result.returncode == 75 and getattr(result, "admitted", None) is False:
             label = self.active_phase or Path(str(args[0])).name
             if getattr(result, "admission_reason", None):
@@ -1490,6 +1880,8 @@ class Runner:
             # worker_tokens.py gave up waiting for a machine token: nothing ran.
             raise GateNotAdmitted(f"{label} was never admitted: waited {result.admission_seconds:.0f}s "
                                "for a machine worker token and nothing ran; see the run log")
+        if result.returncode == 75 and guest_admission:
+            raise GateNotAdmitted(f"{self.active_phase} was refused a test VM guest; see the run log")
         if result.returncode:
             # Do not echo argv: signing commands can carry a password.
             raise RuntimeError(f"{Path(str(args[0])).name} failed (exit {result.returncode}); see the run log")
@@ -1526,8 +1918,13 @@ class Runner:
         def once():
             with tempfile.TemporaryFile("w+") as errors:
                 try:
-                    self.command(*argv, cwd=self.repo, timeout=github_access.TIMEOUT, stderr=errors)
+                    self.command(*argv, cwd=self.repo, timeout=github_access.TIMEOUT, stderr=errors,
+                                 external=True)
                     failure = None
+                except PhaseTimedOut:
+                    errors.seek(0)
+                    self.log.write(errors.read())
+                    raise
                 except GateTimedOut as error:
                     failure = error
                 except RuntimeError as error:
@@ -1597,6 +1994,8 @@ class Runner:
     def _has_commit(self, commit):
         try:
             self.command("git", "cat-file", "-e", f"{commit}^{{commit}}", cwd=self.repo)
+        except PhaseTimedOut:
+            raise
         except RuntimeError:
             return False
         return True
@@ -1613,9 +2012,9 @@ class Runner:
         """
         idents = {}
         for var in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
-            result = subprocess.run(["git", "-c", "user.useConfigOnly=true", "var", var],
-                                    cwd=self.source, env=self.env, stdin=subprocess.DEVNULL,
-                                    text=True, capture_output=True, timeout=30)
+            result = self.probe(["git", "-c", "user.useConfigOnly=true", "var", var],
+                                cwd=self.source, env=self.env, stdin=subprocess.DEVNULL,
+                                text=True, capture_output=True, timeout=30)
             if result.returncode or "<" not in result.stdout:
                 raise ValueError(
                     "this Mac has no configured git identity, so the release commit could "
@@ -1634,7 +2033,8 @@ class Runner:
         # 2026-09-17 attempt discovered after passing every gate.
         print(f"Release commits will be authored as {self.identity()}.", flush=True)
         print("Checking GitHub access, local signing and notarization credentials...", flush=True)
-        if self.command("gh", "api", f"repos/{REPO}", "--jq", ".permissions.push", capture=True, timeout=60) != "true":
+        if self.command("gh", "api", f"repos/{REPO}", "--jq", ".permissions.push",
+                        capture=True, external=True) != "true":
             raise ValueError("GitHub credentials cannot publish to this repository")
         # Until 2026-09-17 this asserted the OPPOSITE: that the `main-only` ruleset had
         # been given an exception for `refs/heads/nightly-channel`, and it refused to
@@ -1644,9 +2044,8 @@ class Runner:
         # is refused while any branch but `main` is exempt. `nightly.py` owns the rule
         # and re-checks it immediately before the channel moves; this is the fail-fast
         # copy, ahead of forty minutes of gates.
-        self.command(sys.executable, self.source / SCRIPTS / "nightly.py", "check-rules",
-                     timeout=120)
-        self.command("cargo", "tauri", "--version", timeout=30)
+        self.command(sys.executable, self.source / SCRIPTS / "nightly.py", "check-rules")
+        self.command("cargo", "tauri", "--version")
         if self.credentials.get("RICHOS_NOTARY_PROFILE") and not self.credentials.get("RICHOS_NOTARY_KEY"):
             auth = ["--keychain-profile", self.credentials["RICHOS_NOTARY_PROFILE"]]
         else:
@@ -1654,7 +2053,7 @@ class Runner:
                     "--key-id", self.credentials["RICHOS_NOTARY_KEY_ID"],
                     "--issuer", self.credentials["RICHOS_NOTARY_ISSUER"]]
         self.command("xcrun", "notarytool", "history", *auth, "--output-format", "json",
-                     capture=True, timeout=90, credentials=True)
+                     capture=True, credentials=True, external=True)
         identities = self.command("security", "find-identity", "-v", "-p", "codesigning", capture=True)
         found = re.findall(r'\b([0-9A-F]{40}) "Developer ID Application:[^"]+"', identities)
         wanted = self.credentials.get("RICHOS_SIGNING_IDENTITY")
@@ -1671,12 +2070,12 @@ class Runner:
             shutil.copyfile("/usr/bin/true", probe)
             probe.chmod(0o755)
             self.command("codesign", "--force", "--sign", wanted, "--timestamp", "--options", "runtime",
-                         probe, timeout=90, credentials=True)
-            self.command("codesign", "--verify", "--strict", probe, timeout=30)
+                         probe, credentials=True, external=True)
+            self.command("codesign", "--verify", "--strict", probe)
             self.command("cargo", "tauri", "signer", "sign",
                          "-f", self.credentials["TAURI_SIGNING_PRIVATE_KEY_PATH"],
                          "-p", self.credentials["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"],
-                         probe, timeout=30, credentials=True)
+                         probe, credentials=True)
             # Public key configuration must match the existing local key pair. The
             # release pipeline also verifies the actual artifact signature before publishing.
             public = Path(self.credentials["TAURI_SIGNING_PRIVATE_KEY_PATH"] + ".pub").read_text().strip()
@@ -1705,11 +2104,11 @@ class Runner:
         self.command(sys.executable, self.source / SCRIPTS / "nightly.py", "stable-plan",
                      "--from-nightly", nightly_tag,
                      *(["--ceo-words", ceo_words] if ceo_words is not None else []),
-                     "--output", path, timeout=300)
+                     "--output", path)
         return path, json.loads(path.read_text())
 
-    def raise_release_job(self, title, question, meanwhile):
-        argv = [str(ESCALATE), "raise", "--title", title, "--state", "work-complete",
+    def raise_release_job(self, title, question, meanwhile, *, state="work-complete"):
+        argv = [str(ESCALATE), "raise", "--title", title, "--state", state,
                 "--for", "lead", "--question", question,
                 "--meanwhile", meanwhile,
                 "--teammate", ESCALATION_TEAMMATE, "--worktree", str(self.repo), "--no-record"]
@@ -2043,11 +2442,13 @@ class Runner:
             for suite in UI_QUARANTINE:
                 args.append(f"--quarantine={suite}")
             try:
-                self.command(*args, cwd=tests, timeout=GATE_BUDGETS[UI_SUITE_GATE])
+                self.command(*args, cwd=tests, timeout=self.phase_limit(UI_SUITE_GATE)[0])
                 self.restore_source_tree("the UI suite", tree)
             except RuntimeError as error:
                 if not isinstance(error, CommandCleanupError):
                     self.restore_source_tree("the UI suite", tree)
+                if isinstance(error, PhaseTimedOut):
+                    raise
                 # NAME THE SUITE AND ITS LOG. A gate that refuses a build and leaves the
                 # reader to find out which of 55 suites did it is a gate people learn to
                 # re-run rather than read.
@@ -2080,21 +2481,21 @@ class Runner:
         """
         path = self.state / self.UI_CHECKOUT
         sha = self.command("git", "rev-parse", "HEAD", cwd=self.source, capture=True,
-                           timeout=GATE_BUDGETS[UI_SUITE_GATE])
+                           timeout=self.phase_limit(UI_SUITE_GATE)[0])
         if path.exists():
             common = self.command("git", "rev-parse", "--path-format=absolute", "--git-common-dir",
-                                  cwd=path, capture=True, timeout=GATE_BUDGETS[UI_SUITE_GATE])
+                                  cwd=path, capture=True, timeout=self.phase_limit(UI_SUITE_GATE)[0])
             expected = self.command("git", "rev-parse", "--path-format=absolute", "--git-common-dir",
-                                    cwd=self.repo, capture=True, timeout=GATE_BUDGETS[UI_SUITE_GATE])
+                                    cwd=self.repo, capture=True, timeout=self.phase_limit(UI_SUITE_GATE)[0])
             top = self.command("git", "rev-parse", "--show-toplevel", cwd=path, capture=True,
-                               timeout=GATE_BUDGETS[UI_SUITE_GATE])
+                               timeout=self.phase_limit(UI_SUITE_GATE)[0])
             if common != expected or Path(top).resolve() != path.resolve():
                 raise ValueError(f"{path} is not the UI suite's worktree of this repository")
             self.command("git", "checkout", "--force", "--detach", sha, cwd=path,
-                         timeout=GATE_BUDGETS[UI_SUITE_GATE])
+                         timeout=self.phase_limit(UI_SUITE_GATE)[0])
         else:
             self.command("git", "worktree", "add", "--detach", path, sha, cwd=self.repo,
-                         timeout=GATE_BUDGETS[UI_SUITE_GATE])
+                         timeout=self.phase_limit(UI_SUITE_GATE)[0])
         return path
 
     def restore_source_tree(self, who, tree=None):
@@ -2208,9 +2609,9 @@ class Runner:
         evidence = self.state / "mutation-proof"
         evidence.mkdir(parents=True, exist_ok=True)
         logdir = Path(tempfile.mkdtemp(prefix=label + "-", dir=evidence))
-        budget = GATE_BUDGETS[WORKSPACE_MUTANTS_GATE]
+        budget = self.phase_limit(WORKSPACE_MUTANTS_GATE)[0]
         # proof-run waits for a proof-run slot after the machine token; that wait is bounded by
-        # its own --slot-wait and never counts toward the deadline (nested_wait, owned_command;
+        # its own --slot-wait and never counts as command execution (nested_wait, owned_command;
         # review rv-20261011T232800Z-6d2774ef-374f P1).
         self.command(sys.executable, self.source / SCRIPTS / "proof-run.py",
                      "--commands", selection, "--log-dir", logdir,
@@ -2252,7 +2653,7 @@ class Runner:
                if suite not in UI_QUARANTINE]
         if not red:
             return False
-        budget = GATE_BUDGETS[UI_SUITE_GATE]
+        budget = self.phase_limit(UI_SUITE_GATE)[0]
         failed_again = None
         try:
             for suite, text in red:
@@ -2304,7 +2705,7 @@ class Runner:
         with self.phase("gates/release-smoke"):
             self.command(sys.executable, self.source / SCRIPTS / "nightly.py",
                          "release-smoke", "--out", self.state / "release-smoke",
-                         timeout=GATE_BUDGETS["gates/release-smoke"])
+                         timeout=self.phase_limit("gates/release-smoke")[0])
 
     def gates(self, checks_done_at_land=None, no_host_screen=False, skip_unchanged=False):
         # Deliberately without `credentials=True`: a gate that can see the operator's
@@ -2337,32 +2738,17 @@ class Runner:
                 # RICHOS_CARGO_CACHE_ROOT and no CARGO_TARGET_DIR, which raw cargo ignores, so a
                 # raw `cargo test` here recreated <source>/richos/app/target on the internal disk
                 # (2026-11-10: 40 GB). The dispatcher puts the output in the shared cache.
-                # Cargo calls its target runner after building the test binaries. Keep Cargo
-                # in charge of the complete test selection, including examples and doctests.
-                # The existing nested-start supervisor keeps the same token and process group
-                # through both stages. Only the first test binary opens the execution clock.
-                marker = f"${EXECUTION_MARKER_ENV}"
-                start_test = (
-                    f'if [ ! -e "{marker}" ]; then '
-                    f': > "{marker}" || exit 1; '
-                    'echo "Core test execution started." >&2; fi; '
-                    f'unset {EXECUTION_MARKER_ENV}; exec "$@"'
-                )
-                runner = json.dumps(["/bin/sh", "-c", start_test, "core-test-runner"])
-                budget = GATE_BUDGETS[LAND_PROVEN_GATE]
-                self.announce(f"  {LAND_PROVEN_GATE}: up to {CORE_TEST_START_WAIT}s for Cargo "
-                              f"to start the first test (including lock wait and compilation), "
-                              f"then {budget}s for test execution.")
+                # Once the worker admits Cargo, compilation and tests both
+                # spend the gate's execution budget. Keep Cargo's full selection.
                 self.command(self.source / SCRIPTS / "bin" / "cargo", "test", "--locked", "--manifest-path",
                              "richos/app/Cargo.toml", "-p", "richos-core",
-                             "--config", f'target."cfg(all())".runner={runner}',
-                             timeout=budget, nested_wait=CORE_TEST_START_WAIT)
+                             timeout=self.phase_limit(LAND_PROVEN_GATE)[0])
 
         def updater_tests():
             with self.phase("gates/updater-tests"):
                 self.command(self.source / SCRIPTS / "bin" / "cargo", "test", "--locked", "--manifest-path",
                              "richos/app/crates/richos-user-update/Cargo.toml",
-                             timeout=GATE_BUDGETS["gates/updater-tests"])
+                             timeout=self.phase_limit("gates/updater-tests")[0])
 
         def script_suites():
             with self.phase("gates/script-suites"):
@@ -2374,7 +2760,7 @@ class Runner:
                         "--results-out", results]
                 if no_host_screen:
                     args.append("--no-host-screen")
-                self.command(*args, env_extra=extra, timeout=GATE_BUDGETS["gates/script-suites"])
+                self.command(*args, env_extra=extra, timeout=self.phase_limit("gates/script-suites")[0])
 
         def lint_tauri():
             with self.phase("gates/lint-tauri"):
@@ -2384,7 +2770,7 @@ class Runner:
                                   self.gate_evidence.selected["gates/script-suites"]["run_id"]]
                 self.command("bash", self.source / SCRIPTS / "lint.sh", "--all",
                              "--suite-results", results, *suite_args,
-                             timeout=GATE_BUDGETS["gates/lint-tauri"])
+                             timeout=self.phase_limit("gates/lint-tauri")[0])
 
         # The workspace-spec mutation pass: 86 deliberately broken copies of the workspace code,
         # each of which one of the suite's checks must catch. OFF every land and ON before
@@ -2409,7 +2795,7 @@ class Runner:
         def privacy_sweep():
             with self.phase("gates/privacy-sweep"):
                 self.command("bash", "richos/engine/scripts/named-persons.sh", "--tree",
-                             "--repo", self.source, timeout=GATE_BUDGETS["gates/privacy-sweep"])
+                             "--repo", self.source, timeout=self.phase_limit("gates/privacy-sweep")[0])
 
         # GATE ORDER: the old one-after-another order, which `--gates-at-once 1` runs exactly
         # and which is also the order a limited number of slots is filled in. The cheap
@@ -2434,7 +2820,8 @@ class Runner:
         # that publish still run every gate fresh. Smoke always runs. Reused UI
         # evidence is reconciled again by run.js's own coverage verifier.
         if skip_unchanged:
-            gates = self.reconcile_gates(gates, checks_done_at_land, no_host_screen)
+            with self.phase("gate-reconciliation"):
+                gates = self.reconcile_gates(gates, checks_done_at_land, no_host_screen)
         self.run_gates(gates)
         try:
             return json.loads(results.read_text())
@@ -2478,8 +2865,8 @@ class Runner:
         for tool in ("cargo", "cc", "xcrun", "codesign"):
             resolved = shutil.which(tool, path=env.get("PATH"))
             inputs["other_tools"][tool] = proof_evidence.path_identity(resolved) if resolved else {"absent": True}
-        tracked = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-                                 cwd=self.source, env=env, capture_output=True, timeout=15, check=True).stdout
+        tracked = self.probe(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+                             cwd=self.source, env=env, capture_output=True, timeout=15, check=True).stdout
         inputs["linked_inputs"] = {os.fsdecode(p): proof_evidence.path_identity(self.source / os.fsdecode(p))
                                    for p in tracked.split(b"\0") if p and (self.source / os.fsdecode(p)).is_symlink()}
         ui_tree = self.state / self.UI_CHECKOUT
@@ -2488,19 +2875,19 @@ class Runner:
         # untracked fixtures and local installs. Those are additional inputs.
         inputs["ui_untracked"] = {}
         if ui_tree.exists():
-            names = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z"],
-                                   cwd=ui_tree, env=env, capture_output=True, timeout=15, check=True).stdout
+            names = self.probe(["git", "ls-files", "--others", "--exclude-standard", "-z"],
+                               cwd=ui_tree, env=env, capture_output=True, timeout=15, check=True).stdout
             inputs["ui_untracked"] = {os.fsdecode(p): proof_evidence.path_identity(ui_tree / os.fsdecode(p))
                                       for p in names.split(b"\0") if p and
                                       not is_finder_metadata(ui_tree / os.fsdecode(p))}
         inputs["environment"] = {k: proof_evidence.digest(v) for k, v in env.items()}
         inputs["settings"] = [checks_done_at_land, bool(no_host_screen), self.gates_at_once,
                               self.simulated_phones, GATE_BUDGETS, GATE_AFTER]
-        inputs["git_config"] = proof_evidence.digest(bound_git_config(subprocess.run(
+        inputs["git_config"] = proof_evidence.digest(bound_git_config(self.probe(
             ["git", "config", "--null", "--list", "--show-origin"], cwd=self.source,
             env=env, capture_output=True, timeout=15, check=True).stdout).hex())
-        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.source, env=env,
-                             capture_output=True, text=True, timeout=15, check=True).stdout.strip()
+        sha = self.probe(["git", "rev-parse", "HEAD"], cwd=self.source, env=env,
+                         capture_output=True, text=True, timeout=15, check=True).stdout.strip()
         return {"source_commit": sha, "inputs_sha256": proof_evidence.digest(inputs)}
 
     def reconcile_gates(self, gates, checks_done_at_land, no_host_screen):
@@ -2598,7 +2985,9 @@ class Runner:
         args = ["node", "run.js", f"--coverage={folder}"]
         args += [f"--quarantine={suite}" for suite in UI_QUARANTINE]
         try:
-            self.command(*args, cwd=self.source / UI_TESTS, timeout=GATE_BUDGETS[UI_SUITE_GATE])
+            self.command(*args, cwd=self.source / UI_TESTS, timeout=self.phase_limit(UI_SUITE_GATE)[0])
+        except PhaseTimedOut:
+            raise
         except RuntimeError:
             self.announce("Saved UI receipts did not verify; the UI gate runs again")
             return False
@@ -2655,20 +3044,20 @@ class Runner:
             return TimestampedLog(path, echo=(main, name)), path
         return _BufferedGateLog(), None
 
-    def _merge_gate_log(self, log, path, verdict):
-        """A finished gate's verdict, and its own log dropped.
+    def _merge_gate_log(self, log, path, verdict, keep=False):
+        """A finished gate's verdict, keeping its separate log on a timeout.
 
         Every line of a stamped gate log is already in the run log, labeled, written as it
         happened (TimestampedLog echo), so nothing is copied again. A gate log beside a plain
         stream (tests only; main() always writes a TimestampedLog) is copied in whole here.
         """
-        if path is not None:
+        if path is not None and not keep:
             try:
                 path.unlink()
                 path.parent.rmdir()  # Succeeds only once the last gate's file is gone.
             except OSError:
                 pass
-        else:
+        elif path is None:
             text = log.read()
             if text:
                 self._log.write(text if text.endswith("\n") else text + "\n")
@@ -2698,7 +3087,7 @@ class Runner:
 
         try:
             while pending or running:
-                if first is None:
+                if first is None and self.deadline_failure is None:
                     for gate in list(pending):
                         if len(running) >= limit:
                             break
@@ -2721,8 +3110,7 @@ class Runner:
                 thread, log, path, began = running.pop(name)
                 thread.join()
                 took = time.time() - began
-                # The gate line says how much of its wall clock was queueing for machine worker
-                # tokens and how much was its own work; only the second spends its budget.
+                # Keep the separate admission and execution clocks visible in the verdict.
                 note = self.clock_note(name)
                 if error is None:
                     passed.add(name)
@@ -2735,7 +3123,7 @@ class Runner:
                 else:
                     verdict = (f"STOPPED {name} after {took:.1f}s{note}, because {first[0]} failed "
                                f"first ({error})")
-                self._merge_gate_log(log, path, verdict)
+                self._merge_gate_log(log, path, verdict, keep=isinstance(error, GateTimedOut))
                 if first is not None and first[0] == name and running:
                     self.announce(f"  stopping {', '.join(running)}: {name} refused this build")
         except BaseException:
@@ -2747,7 +3135,7 @@ class Runner:
         if first is not None:
             if pending:
                 self.announce(f"  never started: {', '.join(name for name, _ in pending)}")
-            raise first[1]
+            raise self.deadline_failure or first[1]
         if pending:
             # Reachable only if GATE_AFTER could never be satisfied: say so, never pass.
             raise RuntimeError(f"gates never started: {', '.join(n for n, _ in pending)}")
@@ -2928,9 +3316,9 @@ class Runner:
         """`testvm/slots.py fits`'s answer ({'fits', 'reason', 'waitable', 'running'}), or
         {'error': why} when it could not be asked. Read-only: one memory reading, no slot."""
         try:
-            done = subprocess.run([sys.executable, str(GUEST_FIT_SCRIPT), "fits"],
-                                  env={**self.env, **self.vm_settings}, stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, timeout=GUEST_FIT_TIMEOUT)
+            done = self.probe([sys.executable, str(GUEST_FIT_SCRIPT), "fits"],
+                              env={**self.env, **self.vm_settings}, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=GUEST_FIT_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as error:
             return {"error": str(error)}
         try:
@@ -3036,10 +3424,12 @@ class Runner:
         self.announce(f"Booting the candidate's own bundle in {guest} on the test VM "
                       "(nothing is put on this Mac's screen)...")
         try:
-            with self.phase(VM_PROOF_PHASE):
-                self.command(*args, env_extra=extra, timeout=VM_PROOF_BUDGET)
+            with self.phase(VM_PROOF_PHASE, evidence=attempt):
+                self.command(*args, env_extra=extra)
         except RuntimeError as error:
             (attempt / "error.txt").write_text(f"{error}\n")
+            if isinstance(error, PhaseTimedOut):
+                raise
             leftover = self.proven_boot_leftover(proof)
             if leftover is not None:
                 # gui-proof-in-vm.sh exits 1 over a passing proof only when it could not stop its
@@ -3079,12 +3469,13 @@ class Runner:
         self.announce("Walking the candidate as a new user in a fresh guest on the test VM "
                       "(first install, signed out, update check, signed in)...")
         try:
-            with self.phase(NEW_USER_WALK_PHASE):
+            with self.phase(NEW_USER_WALK_PHASE, evidence=attempt):
                 self.command(*args, env_extra={**self.vm_settings,
-                                               NIGHTLY_WAIT_ENV: f"{NEW_USER_WALK_PHASE} (run {run_id})"},
-                             timeout=NEW_USER_WALK_BUDGET)
+                                               NIGHTLY_WAIT_ENV: f"{NEW_USER_WALK_PHASE} (run {run_id})"})
         except RuntimeError as error:
             (attempt / "error.txt").write_text(f"{error}\n")
+            if isinstance(error, PhaseTimedOut):
+                raise
             return (f"THE CANDIDATE IS BUILT, AND A NEW USER'S FIRST RUN OF IT FAILED: {error}. "
                     f"Each step's verdict is in {walk / 'report.json'}, with its frames and app.log "
                     "beside it.")
@@ -3103,15 +3494,18 @@ class Runner:
         if info.get("install_path_required"):
             channel = info.get("channel", "nightly")
             try:
-                predecessor = json.loads(self.command(
-                    sys.executable, ROOT / SCRIPTS / "nightly.py", "launch-predecessor",
-                    "--channel", channel, "--version", info["version"], "--state-dir", self.state,
-                    cwd=self.repo, capture=True, timeout=LAUNCH_PREDECESSOR_BUDGET))
+                with self.phase("launch-predecessor"):
+                    predecessor = json.loads(self.command(
+                        sys.executable, ROOT / SCRIPTS / "nightly.py", "launch-predecessor",
+                        "--channel", channel, "--version", info["version"], "--state-dir", self.state,
+                        cwd=self.repo, capture=True))
                 if predecessor is None:
                     raise ValueError(f"no published earlier {channel} build for {info['version']}")
                 older = Path(predecessor["archive"])
                 if not older.is_file():
                     raise ValueError(f"the published archive is missing at {older}")
+            except PhaseTimedOut:
+                raise
             except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
                 return f"THE INSTALL PATH WAS NOT PROVEN: {error}. No launch-speed guest was requested."
             self.announce(f"Install-path predecessor: {predecessor['tag']} ({older}).")
@@ -3132,27 +3526,66 @@ class Runner:
             self.announce("Timing the candidate from the launch request to its splash showing, a p95 against "
                           f"{LAUNCH_SPEED_LIMIT_MS} ms, in a fresh guest on the test VM (attempt {number})...")
             failed = None
+            retryable_exit = False
             try:
-                with self.phase(LAUNCH_SPEED_PHASE):
+                with self.phase(LAUNCH_SPEED_PHASE, evidence=attempt):
                     self.command(*args, env_extra={**self.vm_settings,
                                                    NIGHTLY_WAIT_ENV: f"{LAUNCH_SPEED_PHASE} (run {run_id})"},
-                                 timeout=LAUNCH_SPEED_BUDGET)
+                                 guest_admission=True)
             except RuntimeError as error:
                 failed = str(error)
-                (attempt / "error.txt").write_text(f"{error}\n")
+                try:
+                    result = json.loads((attempt / "run.json").read_text())
+                    if isinstance(result, dict):
+                        if result.get("cleanup_complete") is False:
+                            failed += ". Test VM cleanup failed: " + str(result.get("cleanup_error", "see run.json"))
+                        retryable_exit = (
+                            result.get("execution") == "completed" and result.get("scenario_exit") == 1
+                            and result.get("cleanup_complete") is True
+                            and not isinstance(error, (GateTimedOut, GateStopped, GateNotAdmitted, CommandCleanupError))
+                        )
+                except (OSError, ValueError):
+                    pass
+                (attempt / "error.txt").write_text(f"{failed}\n")
+                if isinstance(error, PhaseTimedOut):
+                    raise
             finally:
                 shutil.rmtree(home, ignore_errors=True)
+            launch_failure = None
+            speed_refused = False
             try:
                 walked = json.loads((walk / "report.json").read_text())
                 said = walked["sentence"]
-                for check in walked.get("checks", []):
-                    if check.get("id") == "install-path" and check.get("pass") is not True:
-                        said += " Install path failed. " + check.get("detail", "")
-            except (OSError, ValueError, KeyError):
+                launch_failure = walked.get("failure")
+                summary = walked.get("summary")
+                checks = walked.get("checks", [])
+                install_passed = predecessor is None
+                for check in checks:
+                    if check.get("id") == "install-path":
+                        install_passed = check.get("pass") is True
+                        if not install_passed:
+                            said += " Install path failed. " + (check.get("detail") or "")
+                if isinstance(summary, dict):
+                    over = summary.get("routes_over", [])
+                    facts = walked.get("facts")
+                    full = facts.get("taken_to_full", []) if isinstance(facts, dict) else ()
+                    # A route can be listed as over after five starts if its extension failed.
+                    speed_refused = (
+                        summary.get("incomplete") is False and summary.get("refused") is True
+                        and bool(over) and all(route in full for route in over)
+                        and install_passed and all(check.get("pass") is True for check in checks)
+                    )
+            except (OSError, ValueError, KeyError, TypeError):
                 said = None
             self.announce(f"{said or failed or 'Launch speed not measured.'} Evidence: {attempt}.")
+            if (launch_failure or {}).get("kind") in ("crash", "crash-recovery", "modal-alert", "no-log"):
+                return f"THE CANDIDATE IS BUILT, AND ITS LAUNCH FAILED: {said} The evidence is in {attempt}."
             if failed is None:
                 return None
+            if not (retryable_exit and speed_refused) or self.groups.stopping:
+                detail = f"{said} {failed}" if said else failed
+                return (f"THE CANDIDATE IS BUILT, AND ITS LAUNCH SPEED WAS REFUSED OR COULD NOT BE PROVEN: "
+                        f"{detail}. The evidence is in {attempt}.")
         return (f"THE CANDIDATE IS BUILT, AND ITS LAUNCH SPEED WAS REFUSED OR COULD NOT BE PROVEN, twice: "
                 f"{said or failed}. The evidence is in {root}.")
 
@@ -3382,13 +3815,16 @@ class Runner:
                         raise ValueError(f"the candidate archive is missing at {bundle}")
                     if not self.source.is_dir():
                         raise ValueError(f"the dedicated nightly source worktree is missing at {self.source}")
-                    self.require_clean_dedicated_source()
-                    self.restore_build_commit(info)
+                    with self.phase("proof-checkout"):
+                        self.require_clean_dedicated_source()
+                        self.restore_build_commit(info)
                     needs_checkout = False
                 failure = run()
                 if failure:
                     raise RuntimeError(failure)
                 validate()
+            except PhaseTimedOut:
+                raise
             except (OSError, ValueError, RuntimeError) as error:
                 raise RuntimeError(f"{phase}: {error}\nResume with {resume_line}") from error
         return ready
@@ -3739,7 +4175,8 @@ class Runner:
             # named with --gates-passed-in) already passed every gate on this same source
             # commit against the dependencies installed now (both checked above), so nothing
             # already proven is redone (CEO, 2026-10-19).
-            self.guest_memory_before_gates()
+            with self.phase("guest-preflight"):
+                self.guest_memory_before_gates()
             if passed:
                 for name in GATE_NAMES:
                     self.skip(name, f"passed in run {passed['run_id']} on {passed['source_commit']}")
@@ -3776,7 +4213,8 @@ class Runner:
             # nightly's boot proof saw the nightly's bundle, so the bundle every stable user
             # installs is booted in the test VM before it is published, never after.
             info = self.completed_build(out)
-            self.prepare_changelog(info, out)
+            with self.phase("changelog-request"):
+                self.prepare_changelog(info, out)
             run = info["run_id"]
             proof_error = self.candidate_boot_proof(run, info)
             if not proof_error and info.get("new_user_walk_required"):
@@ -3804,7 +4242,8 @@ class Runner:
                                  f"built run {run_id} is gone, so it cannot be published from here")
             # Recover a crash between completing the build and dispatching its notes job.
             # The immutable request's dispatch is reused, including after a completed publish.
-            self.prepare_changelog(info, out)
+            with self.phase("changelog-request"):
+                self.prepare_changelog(info, out)
             # BEFORE the upload and the channel move: this is a refusal about
             # what was never checked, and it costs nothing to make it first.
             try:
@@ -3821,11 +4260,13 @@ class Runner:
                 raise ValueError(f"{error}\nResume with {self.resume_proofs_line(run_id)}") from error
             # A `check` or another `build` since this candidate was built moved the worktree
             # that `finish` runs from; put its build commit back rather than refuse.
-            self.restore_build_commit(info)
+            with self.phase("publish-checkout"):
+                self.restore_build_commit(info)
             print(f"Publishing {info['tag']} from run {run_id}...", flush=True)
             # finish() only uploads, verifies and promotes -- no signing identity or
             # notarization credential is needed here, unlike the build step below.
-            self.finish_candidate(info, out)
+            with self.phase("publish"):
+                self.finish_candidate(info, out)
             print(f"Published https://github.com/{REPO}/releases/tag/{info['tag']}", flush=True)
             with self.phase("report"):
                 self.report_published(info["tag"], stable=info.get("channel") == "stable")
@@ -3837,6 +4278,8 @@ class Runner:
                 # checkout() fetched main; the resumed commit must still be on it.
                 try:
                     self.command("git", "merge-base", "--is-ancestor", source, "FETCH_HEAD", cwd=self.repo)
+                except PhaseTimedOut:
+                    raise
                 except RuntimeError:
                     raise ValueError(f"{source} is no longer on main, so its gates prove nothing "
                                      "about what main is; run the gates again") from None
@@ -3862,7 +4305,8 @@ class Runner:
             raise ValueError("only build, release or publish may build or publish")
         with self.phase("runtime-verify"):
             self.runtime(runtime)
-        self.guest_memory_before_gates()
+        with self.phase("guest-preflight"):
+            self.guest_memory_before_gates()
         # SKIPPING IS FOR CANDIDATES, NEVER FOR THE COMMAND THAT PUBLISHES. `release` runs
         # every suite every time, whatever a proof file on this host remembers.
         digest = None
@@ -3875,7 +4319,8 @@ class Runner:
                                 skip_unchanged=(command == "build"))
             # What these gates ran against, so `--gates-passed-in` can tell whether a later
             # run has the same installed dependencies. Read after the gates: they may install.
-            digest = self.installed_dependencies_digest()
+            with self.phase("gate-dependencies"):
+                digest = self.installed_dependencies_digest()
             if digest:
                 self.announce(f"Installed dependencies: {digest}")
         # Capture the UTC date at allocation, even if checks crossed midnight.
@@ -3954,14 +4399,16 @@ class Runner:
                                     if command == "build" else None),
                          release_build=True)
         candidate_info = self.completed_build(out)
-        self.prepare_changelog(candidate_info, out)
+        with self.phase("changelog-request"):
+            self.prepare_changelog(candidate_info, out)
         proofs_ready = False
         try:
             proofs_ready = self.post_build_proofs(candidate_info["run_id"], out, candidate_info)
         finally:
-            self.summary()
-            print("", flush=True)
-            self.print_candidate(candidate_info, out, proofs_ready=proofs_ready)
+            if self.deadline_failure is None:
+                self.summary()
+                print("", flush=True)
+                self.print_candidate(candidate_info, out, proofs_ready=proofs_ready)
 
 
 def gates_at_once_value(text):

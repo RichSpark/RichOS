@@ -55,7 +55,7 @@ MUTANTS = (
      "a refused build would keep simulators and cores busy until its slowest gate finished."),
     ("a-failure-does-not-refuse-the-build",
      "test_one_failing_gate_refuses_the_build_and_stops_the_rest",
-     'raise first[1]',
+     'raise self.deadline_failure or first[1]',
      'pass',
      "a build with a red gate would go on to sign, notarize and publish."),
     ("the-phone-count-never-reaches-the-suites",
@@ -70,8 +70,8 @@ MUTANTS = (
      "every phone-app suite, simulators included, would run inside the desktop nightly again."),
     ("the-desktop-build-asks-for-the-iphone-middle-size",
      "test_the_desktop_build_runs_only_the_desktop_apps_suites",
-     '"RICHOS_IOS_POOL_WAIT": str(GATE_BUDGETS["gates/script-suites"]),',
-     '"RICHOS_NATIVE_IOS_APP_A8": "1", "RICHOS_IOS_POOL_WAIT": str(GATE_BUDGETS["gates/script-suites"]),',
+     '"RICHOS_IOS_POOL_WAIT": str(SCRIPT_IOS_POOL_WAIT),',
+     '"RICHOS_NATIVE_IOS_APP_A8": "1", "RICHOS_IOS_POOL_WAIT": str(SCRIPT_IOS_POOL_WAIT),',
      "the desktop build would ask for A8, a phone-app case, the moment native-ios-app ran in it."),
     # Since 419e71e71 (hunt part 2 v3, R48) only --gates-at-once is required; a desktop build
     # is no longer made to name a simulated-phone count none of its gates uses.

@@ -49,8 +49,8 @@ const APP = "file://" + path.join(UI_DIR, "index.html");
 const SHOTS = path.join(__dirname, "shots-phone");
 
 /// The two modules whose agreement check 1 is about. `ui/qr.js` ships; the probe's does not.
-const SHIPPED_QR = require(path.join(UI_DIR, "qr.js"));
-const PROBE_QR = require(path.resolve(UI_DIR, "..", "..", "tools", "phone-probe", "lib", "qr.js"));
+const SHIPPED_QR = require("../qr.js");
+const PROBE_QR = require("../../../tools/phone-probe/lib/qr.js");
 
 /// The strings the pairing screen actually encodes, plus the two edges of the version table. A
 /// cross-check over one happy string would not notice a version boundary handled differently.

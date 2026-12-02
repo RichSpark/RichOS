@@ -2425,7 +2425,8 @@ printf '%s\\n' '{"event":"finished","agent_id":"fixture"}' > "$RC_LEDGER"
         writer = runner.Item("writer", str(self.root), ["true"])
         writer.started = items[0].started = 1.0
         with patch.object(runner, "ROOT", str(self.root)):
-            record.explain = lambda item: getattr(runner, "describe_input_change", lambda *a: "")(item, baseline, items + [writer])
+            record.explain = lambda item: getattr(runner, "describe_input_change", lambda *a: "")(
+                item, baseline, items + [writer], record.logdir)
             record.current_identity = lambda item: evidence.recipe_identity(self.root, recipe, {})
             (crate / "target" / "product.bin").write_text("a build beside the check")
             self.passed(items, record)

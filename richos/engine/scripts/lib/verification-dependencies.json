@@ -14696,7 +14696,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_slots.py",
-          "sha256": "3bef712eb4f11f97a257faff9c29d49a730dcc793e0bc43061a54e69ff30b6e6",
+          "sha256": "a213f8699794e29ff095092cdcb551210da0a032e90d5d7b05515e5be0e8c905",
           "evidence": "Sources() loads it by fixed path beside the engine (module level: standard-library imports and constants); review_watch.py never calls it. Bind against the current repository, never another worktree."
         }
       ]
@@ -15481,7 +15481,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/nightly-local.py",
-          "sha256": "be9252877ee8ad2f6d68c68acb1d2938ab8de0abc480bb3d4d0ecec62bcc7702",
+          "sha256": "5c9db59bb0225deed11dbcc3a6e608ff47724bd7292508d1ce769fb7fa826bbb",
           "evidence": "Launcher inventory hashes fixed source bytes as opaque identity data in cpu_guard policy fixtures. nightly-local.py is never imported or executed by this fixture path; no configuration keys or execution edges are read."
         },
         {
@@ -15571,7 +15571,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
-          "sha256": "c751a832c7c50a8c492958ab43c585b7508b324f6ccbc1a5e62cedaaf168d18e",
+          "sha256": "05e3a7ff4b653031834f6772f8479e8a5184e8ca0761b4722bb2787c6bab2d31",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
         },
         {
@@ -15607,7 +15607,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/nightly-local.py",
-          "sha256": "be9252877ee8ad2f6d68c68acb1d2938ab8de0abc480bb3d4d0ecec62bcc7702",
+          "sha256": "5c9db59bb0225deed11dbcc3a6e608ff47724bd7292508d1ce769fb7fa826bbb",
           "evidence": "Launcher inventory hashes fixed source bytes as opaque identity data in cpu_guard policy fixtures. nightly-local.py is never imported or executed by this fixture path; no configuration keys or execution edges are read."
         },
         {
@@ -15619,7 +15619,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/proof-run.py",
-          "sha256": "54247003902d34f61b1a6ae2b05b17ecf3b1bed1463bb13abacc93c4bb3d8394",
+          "sha256": "710301a9a000e1ec59e3d5b250d6aa93adb3e749611c5f1271c628d6beda132b",
           "evidence": "Reviewed runner import for controlled admission/pressure fixture items. The native-ios-ui-only toolchain reader is not entered by these fixtures; no new configuration or external dependency is read in this node."
         }
       ]
@@ -15724,7 +15724,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_slots.py",
-          "sha256": "3bef712eb4f11f97a257faff9c29d49a730dcc793e0bc43061a54e69ff30b6e6",
+          "sha256": "a213f8699794e29ff095092cdcb551210da0a032e90d5d7b05515e5be0e8c905",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
         },
         {
@@ -15742,13 +15742,13 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/proof-run.py",
-          "sha256": "54247003902d34f61b1a6ae2b05b17ecf3b1bed1463bb13abacc93c4bb3d8394",
+          "sha256": "710301a9a000e1ec59e3d5b250d6aa93adb3e749611c5f1271c628d6beda132b",
           "evidence": "Reviewed runner import for controlled admission/pressure fixture items. The native-ios-ui-only toolchain reader is not entered by these fixtures; no new configuration or external dependency is read in this node."
         },
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
-          "sha256": "c751a832c7c50a8c492958ab43c585b7508b324f6ccbc1a5e62cedaaf168d18e",
+          "sha256": "05e3a7ff4b653031834f6772f8479e8a5184e8ca0761b4722bb2787c6bab2d31",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
         },
         {

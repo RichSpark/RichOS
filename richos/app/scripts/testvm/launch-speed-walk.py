@@ -457,10 +457,12 @@ def check_results(results):
     """The --checks launches: what each was required to show, and whether it did."""
     out = []
     for r in results:
-        said = [e['what'] for e in r.get('events', [])]
+        events = r.get('events', [])
+        said = [e['what'] for e in events]
         text = '\n'.join(e['text'] for e in r.get('lines', []))
         if r['label'] == 'checks:failing-step':
-            ok = 'alert frame' in said and 'exited after the alert' in said and 'application startup:' in text
+            dismissed = any(e['what'] == 'alert dismissed' and e.get('osascript') == 0 for e in events)
+            ok = 'alert frame' in said and dismissed and 'exited after the alert' in said and 'application startup:' in text
             out.append({'check': 'a start-up step made to fail ends in the alert and the exit', 'pass': ok,
                         'events': said, 'reported': [l for l in text.splitlines() if 'application startup' in l][:3]})
         elif r['label'] == 'checks:quit-during-startup':
@@ -472,6 +474,10 @@ def check_results(results):
         elif r['label'] == 'checks:after':
             out.append({'check': 'the next launch of the same home starts', 'pass': 'boot complete' in text})
     return out
+
+
+class LaunchFailure(Exception):
+    """A broken launch ends the walk, including preparation and extended rounds."""
 
 
 def main():
@@ -497,6 +503,14 @@ def main():
     a = p.parse_args()
     if a.only_install_path and not a.previous_app:
         p.error('--only-install-path requires an earlier bundle in the guest')
+    try:
+        return walk(a)
+    except LaunchFailure as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+def walk(a):
     sys.path.insert(0, str(HERE))
     from relaunch import guest  # the committed helper
 
@@ -515,7 +529,7 @@ def main():
 
     work = payload + '/launch-speed'
     g('mkdir -p ' + shlex.quote(work + '/candidate'))
-    for tool in ('launch-speed-guest.py', 'launch-speed-walk.py'):
+    for tool in ('launch-speed-guest.py', 'launch-speed-walk.py', 'ax.py'):
         push(HERE / tool, work + '/' + tool)
     push(a.candidate, work + '/candidate/' + a.candidate.name)
     g('cd ' + shlex.quote(work + '/candidate') + ' && ditto -x -k ' + shlex.quote(a.candidate.name)
@@ -553,16 +567,68 @@ def main():
         return {'label': label, 'app': INSTALLED, 'owns': owns, 'env': env(home), 'menu_quit': 'Quit RichOS',
                 'done': LAUNCH_LINE, 'settle': 90, **extra}
 
+    probe_script = 'python3 ' + shlex.quote(work + '/launch-speed-guest.py')
+
     def run_plan(name, plan):
         """Run one plan in the guest and pull its results back; the probe quits what it starts."""
         plan_file = work + '/' + name + '.json'
         local = a.out / (name + '.json')
         local.write_text(json.dumps(plan, indent=1))
         push(local, plan_file)
-        said = g('python3 ' + shlex.quote(work + '/launch-speed-guest.py') + ' --plan ' + shlex.quote(plan_file)
-                 + ' --out ' + shlex.quote(work + '/' + name) + ' ; echo "probe exit $?"', 3600)
+        said = g(probe_script + ' --plan ' + shlex.quote(plan_file)
+                 + ' --out ' + shlex.quote(work + '/' + name) + ' 2>&1; echo "probe exit $?"', 3600)
         (a.out / (name + '.probe.txt')).write_text(said + '\n')
+        for line in said.splitlines():
+            if line.startswith('probe failure '):
+                fail_launch(name, json.loads(line.removeprefix('probe failure ')))
+        if not said.endswith('probe exit 0'):
+            fail_launch(name, {'kind': 'probe-error', 'reason': 'guest probe failed, see ' + name + '.probe.txt',
+                               'crash_report': None, 'label': name, 'pid': None})
         return said
+
+    def fail_launch(name, failure):
+        failure['plan'] = name
+        crash = failure['crash_report']
+        sentence = 'FAILED %s (pid %s): %s.' % (failure['label'], failure['pid'], failure['reason'])
+        report = {'facts': facts, 'summary': {'incomplete': True, 'refused': True},
+                  'sentence': sentence, 'failure': failure, 'launches': [], 'checks': [], 'refusing': True}
+        report_path = a.out / 'report.json'
+        remote = work + '/' + name
+        wait_for_report = failure['kind'] == 'crash' and failure['pid'] is not None and not crash
+        if wait_for_report:
+            failure['crash_report_pending'] = True
+        # Publish the failure before collecting evidence. No further launch can start from here.
+        report_path.write_text(json.dumps(report, indent=1) + '\n')
+        if wait_for_report:
+            print(sentence + ' Collecting the macOS crash report.', file=sys.stderr, flush=True)
+            try:
+                crash = g(probe_script + ' --wait-for-crash ' + shlex.quote(remote + '/probe.json'), 125) or None
+                failure['crash_report'] = crash
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                failure.setdefault('collection_errors', []).append(str(error))
+            finally:
+                del failure['crash_report_pending']
+        if crash:
+            sentence += ' Crash report (guest): ' + crash
+        elif failure['kind'] in ('crash', 'crash-recovery'):
+            sentence += ' No new crash report was available in the guest.'
+        report['sentence'] = sentence
+        local = a.out / 'launch-speed' / name
+        local.mkdir(parents=True, exist_ok=True)
+        files = [(remote + '/probe.json', local / 'probe.json')]
+        if crash:
+            files.append((crash, a.out / Path(crash).name))
+        for source, destination in files:
+            try:
+                subprocess.run([str(HERE / 'guest.sh'), a.vm, '--pull', source, str(destination)],
+                               check=True, timeout=5)
+            except (OSError, subprocess.SubprocessError) as error:
+                failure.setdefault('collection_errors', []).append(str(error))
+            else:
+                if source == crash:
+                    failure['saved_crash_report'] = destination.name
+        report_path.write_text(json.dumps(report, indent=1) + '\n')
+        raise LaunchFailure(sentence)
 
     def tree_of(app):
         return g('python3 -c ' + shlex.quote(
@@ -618,6 +684,8 @@ def main():
     def install_path_result():
         try:
             check_install_path()
+        except LaunchFailure:
+            raise
         except Exception as error:
             return {'id': 'install-path', 'check': 'the original Applications location opens the update directly',
                     'pass': False, 'detail': str(error)[:500]}
@@ -702,6 +770,8 @@ def main():
         try:
             said.append(run_plan('switch', switch_starts(a.runs)))
             more['rule-switch'] = switch_starts
+        except LaunchFailure:
+            raise
         except Exception as error:
             route_error('rule-switch', error)
         try:
@@ -709,6 +779,8 @@ def main():
               + ' && rm -f ' + q(day_home + '/' + launches_json))
             said.append(run_plan('daily', day_change_plan(richos, day_home, fresh, a.runs, day_config)))
             more['day-change'] = lambda n: day_change_plan(richos, day_home, fresh, n, day_config, start=a.runs)
+        except LaunchFailure:
+            raise
         except Exception as error:
             route_error('day-change', error)
     if a.checks or a.only_checks:
@@ -766,6 +838,8 @@ def main():
             said.append(run_plan('after', [at_home('after-update:warm', before=older_in_place),
                                            at_home('after-update:warm')] + after_rounds(a.runs)))
             more['after-update'] = after_rounds
+        except LaunchFailure:
+            raise
         except Exception as error:
             route_error('after-update', error)
 
@@ -815,6 +889,8 @@ def main():
             try:
                 said.append(run_plan('more-' + route, more[route](a.full_runs - a.runs)))
                 extended.append(route)
+            except LaunchFailure:
+                raise
             except Exception as error:
                 route_error(route, error)
     if not a.only_checks:

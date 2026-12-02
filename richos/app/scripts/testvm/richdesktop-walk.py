@@ -207,8 +207,8 @@ class Walk:
         if not found:
             return False
         n = found[0]
-        self.click(round(n["x"] + n["w"] / 2), round(n["y"] + n["h"] / 2), app=app)
-        return True
+        code, _ = self.click(round(n["x"] + n["w"] / 2), round(n["y"] + n["h"] / 2), app=app)
+        return code == 0
 
     def key(self, code, modifiers=""):
         using = f" using {{{modifiers}}}" if modifiers else ""
@@ -226,7 +226,9 @@ class Walk:
                   'repeat with w in (every window of p)\ntry\nset {px, py} to position of w\nset {sw, sh} to size of w\n'
                   'set out to out & (name of p) & "|" & (name of w) & "|" & px & "|" & py & "|" & sw & "|" & sh & linefeed\n'
                   'end try\nend repeat\nend repeat\nend tell\nreturn out')
-        _, text = self.guest("osascript -e " + shlex.quote(script))
+        code, text = self.guest("osascript -e " + shlex.quote(script))
+        if code:
+            return {}
         found = {}
         for line in text.splitlines():
             parts = line.split("|")
@@ -504,38 +506,7 @@ class Walk:
         # save, Desktop, move, reopen, step out
         swept = self.sweep(pair_a, "20-sweep-a-save")
         if swept:
-            self.status_menu("Save This View…")
-            time.sleep(2)
-            self.shot("21-save-sheet")
-            self.tree("21-save-sheet")
-            self.press(RD, "Save View")
-            time.sleep(3)
-            ws = self.workspace()
-            views = ws.get("savedViews", []) if ws else []
-            self.record("Save This View writes a saved view", bool(views), json.dumps([v.get("name") for v in views]))
-            self.status_menu("Desktop")
-            self.shot("22-desktop")
-            keys = [k for k in swept["after"] if k[1] in swept["titles"]]
-            for n, k in enumerate(keys):
-                self.osa(f'tell application "System Events" to tell process "{k[0]}" to set position of window "{k[1]}" to {{{500 + n * 80}, {520 + n * 60}}}')
-            time.sleep(1)
-            self.shot("23-moved")
-            self.status_menu("Saved Views")
-            time.sleep(1)
-            self.shot("24-saved-views")
-            self.tree("24-saved-views")
-            self.press(RD, "Open View")
-            time.sleep(5)
-            self.shot("25-reopened")
-            now = self.frames()
-            back = all(now.get(k) == swept["after"][k] for k in keys)
-            self.record("Saved Views -> Open View puts the saved windows back where the view had them", back,
-                        json.dumps({"|".join(k): [swept["after"][k], now.get(k)] for k in keys}))
-            self.status_menu("Step Out")
-            time.sleep(2)
-            self.shot("26-out-of-saved")
-            self.record("Step Out from a reopened saved view returns to its workspace's canvas",
-                        self.ocr("26-out-of-saved", "Drag across windows to focus"))
+            self.saved_view(swept)
         # Arrange, Group, Done; Arrange, Ungroup, Done
         self.arrange()
         self.status_menu("Settings…")
@@ -543,6 +514,55 @@ class Walk:
         self.shot("38-settings")
         self.tree("38-settings")
         self.press(RD, "Done")
+
+    def saved_view(self, swept):
+        self.status_menu("Save This View…")
+        time.sleep(2)
+        self.shot("21-save-sheet")
+        self.tree("21-save-sheet")
+        self.press(RD, "Save View")
+        time.sleep(3)
+        ws = self.workspace()
+        views = ws.get("savedViews", []) if ws else []
+        self.record("Save This View writes a saved view", bool(views), json.dumps([v.get("name") for v in views]))
+        self.status_menu("Desktop")
+        self.shot("22-desktop")
+        saved = swept["after"]
+        titles = swept["titles"]
+        keys = [k for k in saved if k[1] in titles]
+        before_move = self.frames()
+        move_codes = {}
+        for n, k in enumerate(keys):
+            x, y = 500 + n * 80, 520 + n * 60
+            move_codes[k], _ = self.osa(
+                f'tell application "System Events" to tell process "{k[0]}" to set position of window "{k[1]}" to {{{x}, {y}}}'
+            )
+        time.sleep(1)
+        self.shot("23-moved")
+        moved = self.frames()
+        verified_move = bool(keys) and len(keys) == len(titles) and {k[1] for k in keys} == set(titles) and all(
+            move_codes[k] == 0 and k in before_move and k in moved
+            and moved[k][:2] != before_move[k][:2] and moved[k][:2] != saved[k][:2]
+            for k in keys
+        )
+        self.status_menu("Saved Views")
+        time.sleep(1)
+        self.shot("24-saved-views")
+        self.tree("24-saved-views")
+        opened = self.press(RD, "Open View")
+        time.sleep(5)
+        self.shot("25-reopened")
+        now = self.frames() if verified_move and opened else {}
+        back = verified_move and opened and all(now.get(k) == saved[k] for k in keys)
+        windows = {"|".join(k): {"move_exit": move_codes[k], "saved": saved[k], "before_move": before_move.get(k),
+                                  "moved": moved.get(k), "reopened": now.get(k)} for k in keys}
+        self.record("Saved Views -> Open View puts the saved windows back where the view had them", back,
+                    json.dumps({"verified_move": verified_move, "open_pressed": opened, "windows": windows}))
+        self.status_menu("Step Out")
+        time.sleep(2)
+        self.shot("26-out-of-saved")
+        self.record("Step Out from a reopened saved view returns to its workspace's canvas",
+                    back and self.ocr("26-out-of-saved", "Drag across windows to focus"))
 
     def arrange(self):
         if not self.press(RD, "Arrange"):
@@ -760,9 +780,15 @@ class Walk:
         self.status_menu("Quit RichDesktop")
         time.sleep(3)
         for _ in range(10):
-            if self.guest("pgrep -f 'RichDesktop[.]app/Contents/MacOS/RichDesktop'")[0] != 0:
+            code, reply = self.guest(
+                "pgrep -f 'RichDesktop[.]app/Contents/MacOS/RichDesktop' >/dev/null; pgrep_exit=$?; "
+                "if [ \"$pgrep_exit\" -eq 1 ]; then echo absent; else exit \"$pgrep_exit\"; fi"
+            )
+            if code == 0 and reply == "absent":
                 return True
             time.sleep(1)
+        if code:
+            print(f"quit probe: guest exit {code}: {reply[-300:]}", flush=True)
         return False
 
 
