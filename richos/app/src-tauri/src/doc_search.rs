@@ -21,12 +21,12 @@ use richos_search::corpus::{FolderScope, MetadataSource};
 use richos_search::embed::Embedder;
 use richos_core::config::{SearchFolderMode, SearchFolderPreferences};
 use richos_core::machine_settings::Settings;
-use richos_core::{entity::PersonId, ledger::{Ledger, Message}, read_view::{ReadView, SpineReader, SpineView}, timeline::Timeline};
+use richos_core::{entity::{EntityId, PersonId}, ledger::{Ledger, Message}, read_view::{ReadView, SpineReader, SpineView}, timeline::Timeline};
 use richos_search::service::{Busy, Config, FolderSetConfig, Grant, Reranker, SearchRequest, SearchResponse, SearchService, Status, Tuning};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod folder_map;
 pub use folder_map::{FolderPage, FolderRow};
@@ -657,9 +657,26 @@ pub fn search_conversations(
 
 const LORO_READ: &str = r#"
 import { pathToFileURL } from 'node:url';
-const [module, kind, directory, scope] = process.argv.slice(1);
+const [module, kind, directory, scope, mode] = process.argv.slice(1);
 const { loadSearchProjection } = await import(pathToFileURL(module).href);
-const projection = loadSearchProjection({ [kind]: directory, grant: JSON.parse(scope) });
+const grant = JSON.parse(scope);
+const projection = loadSearchProjection({ [kind]: directory, grant });
+if (mode === 'dictation') {
+    if (!grant.includeCeo) projection.records = projection.records.filter(record => record.scope !== 'ceo-private');
+    for (const record of projection.records) {
+        const expires = Date.parse(record.validUntil);
+        if (Number.isFinite(expires) && (projection.expiresAtMs === undefined || expires < projection.expiresAtMs)) {
+            projection.expiresAtMs = expires;
+        }
+    }
+}
+if (mode === 'dictation' && grant.includeCeo) {
+    const { loadCorpus } = await import(new URL('./store.js', pathToFileURL(module)));
+    const { resolveCorpusRoot } = await import(new URL('./layout.js', pathToFileURL(module)));
+    const location = resolveCorpusRoot({ corpus: kind === 'corpusRoot' ? directory : undefined,
+                                         root: kind === 'root' ? directory : undefined });
+    projection.entities = loadCorpus({ ...location, now: Date.now(), sources: ['entities'] }).entities;
+}
 process.stdout.write(JSON.stringify(projection));
 "#;
 
@@ -696,17 +713,22 @@ impl MemoryGrant {
     }
 
     fn read(&self, obsolete: &dyn Fn() -> bool) -> Option<MemoryProjection> {
+        self.read_projection(true, false, obsolete)
+    }
+
+    fn read_projection(&self, include_ceo: bool, dictation: bool, obsolete: &dyn Fn() -> bool) -> Option<MemoryProjection> {
         use richos_core::owned_process::OwnedChild;
         use std::{io::Read, process::{Command, Stdio}, time::{Duration, Instant}};
         const OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;
         let (flag, directory) = self.root.args();
-        let mut grant = serde_json::json!({"audience": "rich", "includeCeo": true, "companyIds": self.companies});
+        let mut grant = serde_json::json!({"audience": "rich", "includeCeo": include_ceo, "companyIds": self.companies});
         if let Some(owner) = &self.repo_owner { grant["repoOwner"] = serde_json::json!(owner); }
         let mut command = Command::new(self.tools.node());
         command.args(["--input-type=module", "-e", LORO_READ, "--"])
             .arg(self.tools.dir().join("lib/search.js"))
             .arg(if flag == "--corpus" { "corpusRoot" } else { "root" }).arg(directory)
             .arg(grant.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if dictation { command.arg("dictation"); }
         OwnedChild::configure(&mut command);
         let mut child = command.spawn().ok()?;
         let stdout = child.stdout.take().expect("piped Loro output");
@@ -738,6 +760,85 @@ impl MemoryGrant {
 struct MemoryProjection {
     schema_version: u32,
     records: Vec<MemoryRecord>,
+    #[serde(default)]
+    entities: Vec<serde_json::Value>,
+    expires_at_ms: Option<u64>,
+}
+
+/// Holds the same Loro installation and read fence used to prepare a single
+/// dictation. A corpus edit invalidates the spelling data before use.
+pub struct DictationMemory {
+    grant: MemoryGrant,
+    changed: Arc<AtomicBool>,
+    _watcher: Mutex<notify::RecommendedWatcher>,
+    expires_at_ms: Option<u64>,
+    pub names: std::collections::BTreeSet<String>,
+    pub corrections: Vec<richos_voice::dictation_vocabulary::Rule>,
+}
+
+impl DictationMemory {
+    pub fn current(&self, install: &Mutex<Option<richos_core::loro::LoroInstall>>) -> bool {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        !self.changed.load(Ordering::Acquire)
+            && self.expires_at_ms.is_none_or(|expires| {
+                SystemTime::now().duration_since(UNIX_EPOCH).is_ok_and(|now| now < Duration::from_millis(expires))
+            })
+            && install.try_lock().ok().and_then(|guard| guard.as_ref().map(|install| {
+                install.root() == &self.grant.root && install.tools() == &self.grant.tools
+            })) == Some(true)
+    }
+}
+
+pub fn prepare_dictation_memory(
+    reader: &SpineReader,
+    install: &Mutex<Option<richos_core::loro::LoroInstall>>,
+    company: &EntityId,
+    include_ceo: bool,
+    obsolete: &dyn Fn() -> bool,
+) -> Option<DictationMemory> {
+    use notify::Watcher;
+    let mut grant = MemoryGrant::current(reader, install)?;
+    let view = reader.snapshot();
+    let lanes = richos_core::loro::LaneMap::from_env(view.entity_registry()).ok()?;
+    let lane = lanes.lane_for(company.as_str());
+    grant.companies.retain(|company| Some(company.as_str()) == lane);
+    if grant.companies.is_empty() && !include_ceo { return None; }
+    let changed = Arc::new(AtomicBool::new(false));
+    let invalidate = changed.clone();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_err() || event.is_ok_and(|event| event.need_rescan() || matches!(event.kind,
+            notify::EventKind::Create(_) | notify::EventKind::Modify(_) | notify::EventKind::Remove(_)))
+        {
+            invalidate.store(true, Ordering::Release);
+        }
+    }).ok()?;
+    watcher.watch(&grant.root.path().canonicalize().ok()?, notify::RecursiveMode::Recursive).ok()?;
+    let projection = grant.read_projection(include_ceo, true, &|| obsolete() || changed.load(Ordering::Acquire))?;
+    let mut names = std::collections::BTreeSet::new();
+    for record in projection.records {
+        if !include_ceo && record.scope == "ceo-private" { continue; }
+        crate::writing_context::extend_names(&mut names, &record.title);
+        crate::writing_context::extend_names(&mut names, &record.text);
+    }
+    let corrections = memory_corrections(&projection.entities);
+    let context = DictationMemory { grant, changed, _watcher: Mutex::new(watcher),
+        expires_at_ms: projection.expires_at_ms, names, corrections };
+    (!obsolete() && context.current(install)).then_some(context)
+}
+
+fn memory_corrections(entities: &[serde_json::Value]) -> Vec<richos_voice::dictation_vocabulary::Rule> {
+    use richos_voice::dictation_vocabulary::{Rule, Rules};
+    entities.iter().filter_map(|entity| {
+        let spelling = entity["canonical"].as_str()?.trim();
+        (spelling.len() <= 80).then(|| (spelling, entity["mangled"].as_array()))
+    }).flat_map(|(spelling, forms)| forms.into_iter().flatten().filter_map(move |form| {
+        let heard_as = form.as_str()?.trim();
+        // An explicit mangling is a spelling correction. Ordinary aliases can
+        // be intentional abbreviations or distinct names and keep their wording.
+        if !(5..=80).contains(&heard_as.len()) || !heard_as.contains(' ') { return None; }
+        let rule = Rule { spelling: spelling.to_owned(), heard_as: heard_as.to_owned() };
+        Rules::checked(std::slice::from_ref(&rule), |_| None).ok().map(|_| rule)
+    })).take(4_096).collect()
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1525,6 +1626,9 @@ mod tests {
         let base = std::env::temp_dir().join(richos_core::util::new_id("search-company-memory"));
         let corpus = base.join("corpus");
         std::fs::create_dir_all(corpus.join("ceo")).unwrap();
+        std::fs::write(corpus.join("ceo/entities.json"), br#"{"entities":[{
+          "canonical":"Cobalt Harbor", "mangled":["co bolt harbor", "harbor"], "aliases":["Cobalt"]
+        }]}"#).unwrap();
         let write_company = |company: &str, body: &str| {
             let path = corpus.join("companies").join(company);
             std::fs::create_dir_all(path.join("records")).unwrap();
@@ -1565,6 +1669,19 @@ mod tests {
         write_company("northwind", "---\nkind: decision\nscope: org-shared\nsupersededBy: rec:companies/northwind/records/replacement\n---\n\nA member asked for a refund.\n");
         assert!(resolve_search_memory(&reader, &install, &hit.source_id).is_none());
         assert!(search_company_memory(&service, &reader, &install, query, 3).unwrap().unwrap().hits.is_empty());
+        write_company("northwind", "---\nkind: decision\nscope: org-shared\n---\n\nNorthWind reviewed a refund.\n");
+        write_company("rival", "---\nkind: decision\nscope: org-shared\n---\n\nRivalCompany reviewed a refund.\n");
+        let company = EntityId::parse("northwind").unwrap();
+        let external = prepare_dictation_memory(&reader, &install, &company, false, &|| false).unwrap();
+        assert!(external.names.contains("NorthWind"));
+        assert!(!external.names.contains("RivalCompany"));
+        assert!(external.corrections.is_empty());
+        let native = prepare_dictation_memory(&reader, &install, &company, true, &|| false).unwrap();
+        assert_eq!(native.corrections.len(), 1);
+        assert_eq!(native.corrections[0].trigger(), "co bolt harbor");
+        assert!(native.current(&install));
+        *install.lock().unwrap() = None;
+        assert!(!native.current(&install));
         service.shutdown();
         drop(spine);
         std::fs::remove_dir_all(base).unwrap();

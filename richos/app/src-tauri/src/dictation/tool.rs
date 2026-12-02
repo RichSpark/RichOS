@@ -1655,6 +1655,18 @@ impl Tool {
         self.handovers += 1;
         let seq = self.handovers;
         let told = self.hub.broadcast_to(&ToolMessage::WillListen { seq });
+        if let (Some(client), Some(consent), Some(destination)) = (self.writing_client,
+            &self.settings.automatic_cleanup_consent, &self.destination)
+        {
+            if !self.instruction_recording() {
+                self.hub.send_to(client, &ToolMessage::Writing {
+                    id: self.capture_seq.to_string(), action: "automatic-context".into(),
+                    payload: serde_json::json!({"dataDir": self.data_dir, "account": consent.account,
+                        "destination": consent.destination, "richosTarget": destination.is_richos(),
+                        "company": self.recording_vocabulary.as_ref().map(|v| &v.company.id)}),
+                });
+            }
+        }
         let handover = Handover::new(seq, told);
         if handover.complete() {
             self.open_microphone();
@@ -1789,6 +1801,7 @@ impl Tool {
             let mut timings = timings;
             let automatic = automatic_consent.as_ref().map(|consent| automatic::Cleanup {
                 hub: &hub, client: automatic_client, replies: &automatic_replies, consent,
+                capture_seq,
                 company: vocabulary.as_ref().map(|v| v.company.id.as_str()),
                 richos_target: destination.as_ref().is_some_and(insert::Destination::is_richos),
             });
@@ -2013,6 +2026,7 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                     "context_ms": result.as_ref().ok().and_then(|r| r.context_ms),
                     "spelling_hints": result.as_ref().ok().and_then(|r| r.spelling_hints),
                     "locally_corrected": result.as_ref().is_ok_and(|r| r.locally_corrected),
+                    "memory_ready": result.as_ref().is_ok_and(|r| r.memory_ready),
                     "provider_ms": result.as_ref().ok().and_then(|r| r.provider_ms),
                     "outcome": match &result {
                         Ok(revision) if revision.provider_failure.is_some() => serde_json::json!(revision.provider_failure),

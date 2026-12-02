@@ -1,12 +1,19 @@
 //! The app owns consent and one short text-provider worker. The dictation tool
 //! owns native targets and proposal UI. No conversation or provider stays warm.
-use crate::{AppState, dictation::{ipc::{AppMessage,ToolMessage},store::{self,WritingConsent}}};
+use crate::{AppState, dictation::{ipc::{AppMessage,ToolMessage},store::{self,WritingConsent}}, writing_context};
 use richos_core::{engine_profile::EngineProfile, writing::{self,Failure,Mode}};
 use serde_json::{json,Value};
-use std::{path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},thread::JoinHandle,time::Instant};
+use std::{path::PathBuf,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,Ordering}},thread::JoinHandle,time::Instant};
 use tauri::{AppHandle,Manager,Emitter};
 
 struct Worker { stop:Arc<AtomicBool>, join:JoinHandle<()> }
+struct ContextWorker {
+    sequence: Option<u64>,
+    scope: Arc<writing_context::Scope>,
+    consent: WritingConsent,
+    worker: Worker,
+    prepared: Arc<OnceLock<Arc<crate::doc_search::DictationMemory>>>,
+}
 #[derive(Clone)]
 struct Operation { id:String, binding:WritingConsent, consented:bool, automatic:bool }
 impl Operation {
@@ -19,7 +26,12 @@ impl Operation {
     }
 }
 #[derive(Default)]
-pub struct Host { revoked:AtomicBool, operation:Mutex<Option<Operation>>, worker:Mutex<Option<Worker>> }
+pub struct Host {
+    revoked:AtomicBool,
+    operation:Mutex<Option<Operation>>,
+    worker:Mutex<Option<Worker>>,
+    context: Mutex<Option<ContextWorker>>,
+}
 
 impl Host {
     pub fn cancel(&self) {
@@ -32,6 +44,71 @@ impl Host {
         self.cancel();
         let worker=self.worker.lock().unwrap_or_else(|p|p.into_inner()).take();
         if let Some(worker)=worker {worker.join.join().ok();}
+        let context = self.context.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(context) = context {
+            context.worker.stop.store(true, Ordering::Release);
+            context.worker.join.join().ok();
+        }
+    }
+
+    fn stop_context(&self) {
+        let mut context = self.context.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(active) = context.as_ref() {
+            active.worker.stop.store(true, Ordering::Release);
+            if active.worker.join.is_finished() {
+                if let Some(active) = context.take() { active.worker.join.join().ok(); }
+            }
+        }
+    }
+
+    fn take_context(&self, sequence: u64, consent: &WritingConsent) -> Option<CapturedContext> {
+        let mut context = self.context.try_lock().ok()?;
+        let worker = context.as_mut().filter(|worker| worker.sequence == Some(sequence) && &worker.consent == consent
+            && !worker.worker.stop.load(Ordering::Acquire))?;
+        worker.sequence = None;
+        Some(CapturedContext { scope: worker.scope.clone(), memory: worker.prepared.get().cloned() })
+    }
+}
+
+struct CapturedContext {
+    scope: Arc<writing_context::Scope>,
+    memory: Option<Arc<crate::doc_search::DictationMemory>>,
+}
+
+fn prepare_context(app: &AppHandle, host: &Host, sequence: u64, payload: &Value) {
+    let state = app.state::<AppState>();
+    let consent = binding(app);
+    if !automatic_payload(&state.data_dir, &consent, payload) || !automatic_allowed(app, &consent) { return; }
+    let scope = writing_context::scope(&state, payload["richosTarget"].as_bool() == Some(true), payload["company"].as_str());
+    let mut context = host.context.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(previous) = context.as_mut() {
+        if !previous.worker.stop.load(Ordering::Acquire) && previous.consent == consent
+            && scope.as_ref() == Some(previous.scope.as_ref())
+            && previous.prepared.get().is_some_and(|memory| memory.current(&state.loro_install))
+        {
+            previous.sequence = Some(sequence);
+            return;
+        }
+        previous.worker.stop.store(true, Ordering::Release);
+        if !previous.worker.join.is_finished() { return; }
+    }
+    if let Some(previous) = context.take() { previous.worker.join.join().ok(); }
+    let Some(scope) = scope.map(Arc::new) else { return; };
+    let stop = Arc::new(AtomicBool::new(false));
+    let prepared = Arc::new(OnceLock::new());
+    let flag = stop.clone();
+    let result = prepared.clone();
+    let app = app.clone();
+    let captured = scope.clone();
+    let expected = consent.clone();
+    if let Ok(join) = std::thread::Builder::new().name("dictation-context".into()).spawn(move || {
+        let state = app.state::<AppState>();
+        let obsolete = || flag.load(Ordering::Acquire);
+        if let Some(context) = writing_context::prepare(&state, &captured, &obsolete) {
+            if !obsolete() && automatic_allowed(&app, &expected) { result.set(Arc::new(context)).ok(); }
+        }
+    }) {
+        *context = Some(ContextWorker { sequence: Some(sequence), scope, consent, worker: Worker { stop, join }, prepared });
     }
 }
 
@@ -46,6 +123,11 @@ fn allowed(app:&AppHandle, expected:&WritingConsent)->bool {
 fn automatic_allowed(app: &AppHandle, expected: &WritingConsent) -> bool {
     store::read(&app.state::<AppState>().data_dir).is_ok_and(|s|
         s.automatic_cleanup_consent.as_ref() == Some(expected))
+}
+
+fn automatic_payload(data_dir: &std::path::Path, consent: &WritingConsent, payload: &Value) -> bool {
+    payload["dataDir"].as_str().map(std::path::Path::new) == Some(data_dir)
+        && payload["account"] == consent.account && payload["destination"] == consent.destination
 }
 
 fn operation_allowed(app: &AppHandle, op: &Operation) -> bool {
@@ -112,6 +194,7 @@ pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<V
                 let automatic = host.operation.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
                     .is_some_and(|op| op.automatic);
                 if automatic { host.cancel(); }
+                host.stop_context();
             }
         }
         if let Some(link) = app.try_state::<Arc<crate::dictation_app::Link>>() {
@@ -123,7 +206,7 @@ pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<V
 
 pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
     let Some(host)=host(app) else{return};
-    let Some(message)=message else {host.cancel();return};
+    let Some(message)=message else {host.cancel();host.stop_context();return};
     if let ToolMessage::State {data_dir,..}=message {
         if std::path::Path::new(data_dir)!=app.state::<AppState>().data_dir {return}
         let changed=host.operation.lock().unwrap_or_else(|p|p.into_inner()).as_ref()
@@ -156,12 +239,13 @@ pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
             crate::reopen_window(app);
             app.emit("rich://cleaner-settings",json!({"surface":"accounts"})).ok();
         }
+        "automatic-context" => {
+            if let Ok(sequence) = id.parse() { prepare_context(app, &host, sequence, payload); }
+        }
         "automatic" => {
             let current = binding(app);
             let data_dir = &app.state::<AppState>().data_dir;
-            if payload["dataDir"].as_str().map(std::path::Path::new) != Some(data_dir.as_path())
-                || payload["account"] != current.account || payload["destination"] != current.destination
-                || !automatic_allowed(app, &current) {
+            if !automatic_payload(data_dir, &current, payload) || !automatic_allowed(app, &current) {
                 tell(app, id, "automatic-result", json!({"reason": Failure::Canceled}));
                 return;
             }
@@ -221,6 +305,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
     let worker_operation = operation.clone();
     let selected_company = payload["company"].as_str().map(str::to_owned);
     let richos_target = payload["richosTarget"].as_bool() == Some(true);
+    let sequence = payload["captureSeq"].as_u64();
     let join=std::thread::Builder::new().name("writing-request".into()).spawn(move || {
         let operation = worker_operation;
         let began=Instant::now();
@@ -228,12 +313,15 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         // WillListen and cancellation stay immediately available to local capture.
         let state = worker_app.state::<AppState>();
         let context_started = Instant::now();
-        let context = if operation.automatic && !flag.load(Ordering::Acquire) {
-            crate::writing_context::resolve(&state, &original, richos_target, selected_company.as_deref())
+        let captured = sequence.and_then(|sequence| owner.take_context(sequence, &operation.binding));
+        let context = if operation.automatic && !flag.load(Ordering::Acquire) && (sequence.is_none() || captured.is_some()) {
+            writing_context::resolve(&state, &original, richos_target, selected_company.as_deref(),
+                captured.as_ref().map(|context| (context.scope.as_ref(), context.memory.clone())))
         } else {
             None
         };
         let context_ms = context_started.elapsed().as_millis() as u64;
+        let memory_ready = context.as_ref().is_some_and(|context| context.memory_ready());
         let spelling_hints = context.as_ref().map_or(&[][..], |context| context.hints.as_slice());
         let result = (|| {
             if flag.load(Ordering::Acquire) { return Err(Failure::Canceled); }
@@ -259,6 +347,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 let text = corrected.unwrap_or(result.text);
                 operation.reply(&worker_app, "proposal", json!({
                     "contextMs": context_ms, "spellingHints": spelling_hints.len(), "locallyCorrected": locally_corrected,
+                    "memoryReady": memory_ready,
                     "text": if operation.automatic { writing::format_automatic(text) } else { text },
                     "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,
                     "initToResultMs": result.init_to_result_ms, "readyToResultMs": result.ready_to_result_ms,
@@ -271,6 +360,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                         let text = context.correct(&state, &original);
                         payload["contextMs"] = json!(context_ms);
                         payload["spellingHints"] = json!(spelling_hints.len());
+                        payload["memoryReady"] = json!(memory_ready);
                         if text != original {
                             payload["text"] = json!(text);
                             payload["locallyCorrected"] = json!(true);

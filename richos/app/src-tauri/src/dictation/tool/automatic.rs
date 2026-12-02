@@ -21,6 +21,7 @@ pub(super) struct Revision {
     pub context_ms: Option<u64>,
     pub spelling_hints: Option<u64>,
     pub locally_corrected: bool,
+    pub memory_ready: bool,
     pub provider_failure: Option<Failure>,
     pub provider_ms: Option<u64>,
 }
@@ -45,6 +46,7 @@ pub(super) fn reply(replies: &Replies, client: u64, id: &str, payload: &Value) {
             context_ms: payload["contextMs"].as_u64(),
             spelling_hints: payload["spellingHints"].as_u64(),
             locally_corrected: payload["locallyCorrected"].as_bool().unwrap_or(false),
+            memory_ready: payload["memoryReady"].as_bool().unwrap_or(false),
             provider_failure: serde_json::from_value(payload["reason"].clone()).ok(),
             provider_ms: payload["readyToResultMs"].as_u64(),
         }),
@@ -60,6 +62,7 @@ pub(super) struct Cleanup<'a> {
     pub client: Option<u64>,
     pub replies: &'a Replies,
     pub consent: &'a store::WritingConsent,
+    pub capture_seq: u64,
     pub company: Option<&'a str>,
     pub richos_target: bool,
 }
@@ -93,6 +96,7 @@ impl Cleanup<'_> {
                     "dataDir": data_dir, "account": self.consent.account,
                     "destination": self.consent.destination, "original": original,
                     "company": self.company, "richosTarget": self.richos_target,
+                    "captureSeq": self.capture_seq,
                     "budgetMs": writing::DEADLINE.as_millis(),
                 }),
             },
