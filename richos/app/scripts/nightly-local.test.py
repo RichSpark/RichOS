@@ -1025,7 +1025,6 @@ Path(sys.argv[1]).write_text(str(p.pid))
             releaser.start()
             try:
                 with patch.dict(m.GATE_BUDGETS, {m.WORKSPACE_MUTANTS_GATE: budget}), \
-                        patch.dict(m.PHASE_FLOORS, {m.WORKSPACE_MUTANTS_GATE: 1}), \
                         patch.object(r, "command", side_effect=one_second_check), \
                         contextlib.redirect_stdout(io.StringIO()):
                     with r.phase(m.WORKSPACE_MUTANTS_GATE):
