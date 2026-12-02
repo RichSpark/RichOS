@@ -647,6 +647,86 @@ Path(sys.argv[1]).write_text(str(p.pid))
             # load-bound: owned_run is mocked with the controlled-clock refusal above; no wall time is measured.
             runner.command('fixture', timeout=5, nested_wait=3)
 
+    def test_gate_admission_deadline_stops_a_queued_command_without_execution(self):
+        env, workers = self.private_budget()
+        tokens = []
+        for token in workers.glob("token-*"):
+            fd = os.open(token, os.O_RDWR)
+            tokens.append(fd)
+            self.addCleanup(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertTrue(tokens)
+        gate = "gates/release-smoke"
+        started = self.root / "unexpected-execution"
+        with (self.root / "run.log").open("w") as log:
+            r = m.Runner(self.root, self.root, env, log)
+            r.raise_release_job = Mock()
+            with patch.object(m, "GATE_ADMISSION_FLOOR", 2), \
+                    self.assertRaisesRegex(m.PhaseTimedOut, "timed out after 2s of gate admission"):
+                with r.phase(gate):
+                    r.command("/usr/bin/touch", started, cwd=self.root)
+        self.assertFalse(started.exists())
+        self.assertEqual(r.clocks[gate][1], 0)
+        self.assertEqual(r.raise_release_job.call_args.kwargs["state"], "stopped")
+
+    def test_successive_gate_commands_spend_separate_cumulative_budgets(self):
+        gate = "gates/release-smoke"
+        r = m.Runner(self.root, self.root, {}, io.StringIO())
+        first = subprocess.CompletedProcess([], 0)
+        first.admission_seconds, first.execution_seconds = 80, 10
+        second = subprocess.CompletedProcess([], 0)
+        second.admission_seconds, second.execution_seconds = 1, 2
+        with patch.object(m, "owned_run", side_effect=(first, second)) as run:
+            with r.phase(gate):
+                r.command("true")
+                r.command("true")
+        self.assertEqual(r.clocks[gate], (81, 12))
+        self.assertEqual(run.call_args_list[1].kwargs["timeout"], 50)
+        self.assertEqual(run.call_args_list[1].kwargs["admission_timeout"], 40)
+
+    def test_vm_slot_wait_can_outlast_the_execution_limit(self):
+        env, _ = self.private_budget()
+        name = m.VM_PROOF_PHASE
+        child = "import time; time.sleep(1.5); print('slot held: fixture', flush=True); time.sleep(.1)"
+        with m.TimestampedLog(self.root / "vm.log") as log:
+            r = m.Runner(self.root, self.root, env, log)
+            r._history = {name: [0.5]}
+            with patch.dict(m.PHASE_FLOORS, {name: 1}), r.phase(name):
+                r.command(sys.executable, "-c", child, cwd=self.root)
+        admission, execution = r.clocks[name]
+        # load-bound: the scripted admission exceeds the fixture's one-second execution budget.
+        self.assertGreater(admission, 1)
+        # load-bound: subprocess work after admission fits the one-second fixture budget.
+        self.assertLess(execution, 1)
+
+    def test_external_service_wait_can_outlast_the_execution_limit(self):
+        env, _ = self.private_budget()
+        name = "plan"
+        library = Path(m.__file__).with_name("lib") / "release-wait.sh"
+        child = '. "$1"; release_external /bin/sleep 1.5; echo completed'
+        log_path = self.root / "service.log"
+        with log_path.open("w") as log:
+            r = m.Runner(self.root, self.root, env, log)
+            r._history = {name: [0.5]}
+            with patch.object(m, "PHASE_FLOOR", 1), r.phase(name):
+                r.command("/bin/bash", "-c", child, "fixture", library, cwd=self.root)
+        self.assertIn("completed", log_path.read_text())
+        self.assertIn("external-service time", log_path.read_text())
+
+    def test_external_service_wait_has_its_own_terminal_deadline(self):
+        env, _ = self.private_budget()
+        library = Path(m.__file__).with_name("lib") / "release-wait.sh"
+        child = '. "$1"; release_external /bin/sleep 120; echo unexpected'
+        with (self.root / "service.log").open("w") as log:
+            r = m.Runner(self.root, self.root, env, log)
+            r.raise_release_job = Mock()
+            with patch.dict(m.PHASE_SERVICE_LIMITS, {"plan": 2}), \
+                    self.assertRaisesRegex(m.PhaseTimedOut, "timed out after 2s of phase external service"):
+                with r.phase("plan"):
+                    r.command("/bin/bash", "-c", child, "fixture", library, cwd=self.root)
+        self.assertNotIn("unexpected", (self.root / "service.log").read_text())
+        self.assertEqual(r.raise_release_job.call_args.kwargs["state"], "stopped")
+
     def test_core_gate_excludes_compilation_and_stops_a_hung_test(self):
         env, _ = self.private_budget()
         budget = 2
@@ -923,12 +1003,13 @@ os.execv(runner[0], runner + ["/bin/sh", "-c", os.environ["FIXTURE_TEST"]])
             def one_second_check(*args, **kwargs):
                 # The batch's selection becomes one check of one second; nothing else changes.
                 Path(args[list(args).index("--commands") + 1]).write_text("cd richos/app && sleep 1\n")
-                kwargs["timeout"] = budget
                 return command(*args, **kwargs)
 
             releaser.start()
             try:
-                with patch.object(r, "command", side_effect=one_second_check), \
+                with patch.dict(m.GATE_BUDGETS, {m.WORKSPACE_MUTANTS_GATE: budget}), \
+                        patch.dict(m.PHASE_FLOORS, {m.WORKSPACE_MUTANTS_GATE: 1}), \
+                        patch.object(r, "command", side_effect=one_second_check), \
                         contextlib.redirect_stdout(io.StringIO()):
                     with r.phase(m.WORKSPACE_MUTANTS_GATE):
                         r.mutation_units(["fixture.test.sh"], {}, "fixture")
@@ -979,6 +1060,8 @@ os.execv(runner[0], runner + ["/bin/sh", "-c", os.environ["FIXTURE_TEST"]])
             if name and name.startswith("gates/"):
                 self.assertEqual(kwargs.get("timeout"), m.GATE_BUDGETS[name],
                                  f"{name} did not pass its registered deadline")
+                self.assertEqual(kwargs.get("admission_timeout"), m.GATE_ADMISSION_FLOOR)
+                self.assertIsNone(kwargs.get("wall_deadline"))
                 commands.add(name)
             return subprocess.CompletedProcess(args, 0, "", "")
 
@@ -1006,9 +1089,11 @@ os.execv(runner[0], runner + ["/bin/sh", "-c", os.environ["FIXTURE_TEST"]])
         command = m.Runner.command
 
         def without_lint_timeout(runner, *args, **kwargs):
-            if runner.active_phase == "gates/lint-tauri":
-                kwargs.pop("timeout", None)
-            return command(runner, *args, **kwargs)
+            if runner.active_phase != "gates/lint-tauri":
+                return command(runner, *args, **kwargs)
+            kwargs.pop("timeout", None)
+            with patch.object(runner._local, "deadline", None):
+                return command(runner, *args, **kwargs)
 
         with patch.object(m.Runner, "command", without_lint_timeout), \
                 self.assertRaisesRegex(AssertionError, "gates/lint-tauri did not pass its registered deadline"):
@@ -1087,7 +1172,7 @@ process.exit(failed);
         r.restore_source_tree = Mock()
 
         def direct(args, *, timeout=None, groups=None, cleanup=False, release_build=False,
-                   wall_deadline=None, **kwargs):
+                   wall_deadline=None, admission_timeout=None, **kwargs):
             out = kwargs.pop("stdout")
             kwargs.pop("stderr")
             if wall_deadline is not None:
@@ -1894,6 +1979,28 @@ while True: time.sleep(.02)
             slept.assert_not_called()
             self.assertNotIn("GitHub access", str(caught.exception))
 
+    def test_fetch_phase_preserves_all_github_attempts_and_backoffs(self):
+        r = m.Runner(self.root, self.root, {}, io.StringIO())
+        failures = []
+        for _ in m.github_access.WAITS:
+            error = subprocess.TimeoutExpired(["git"], m.github_access.TIMEOUT)
+            error.external_deadline = error.admitted = True
+            error.admission_seconds, error.execution_seconds = 0, 0
+            error.external_seconds = m.github_access.TIMEOUT
+            failures.append(error)
+        success = subprocess.CompletedProcess([], 0)
+        success.admission_seconds, success.execution_seconds = 0, 0
+        success.external_seconds = m.github_access.TIMEOUT
+        with patch.object(m, "owned_run", side_effect=[*failures, success]) as run, \
+                patch.object(m.github_access, "sleep") as slept, contextlib.redirect_stdout(io.StringIO()):
+            with r.phase("fetch"):
+                r.fetch("main")
+        self.assertEqual([call.args[0] for call in slept.call_args_list], list(m.github_access.WAITS))
+        self.assertEqual(run.call_count, len(failures) + 1)
+        self.assertTrue(all(call.kwargs["external_timeout"] == m.github_access.TIMEOUT
+                            for call in run.call_args_list))
+        self.assertEqual(r.clocks["fetch"], (0, 0))
+
     def test_a_resume_is_refused_for_any_other_command_or_beside_other_gate_options(self):
         r = self.runner()
         self.recorded_run()
@@ -2368,11 +2475,12 @@ def stopped(*_):
     sys.exit(0)
 signal.signal(signal.SIGTERM, stopped)
 evidence.write_text(str(os.getpid()))
+evidence.with_suffix(".start").write_text(str(time.monotonic()))
+print("slot held: fixture", flush=True)
 print("Stand-in entered the launch-speed walk", flush=True)
 time.sleep(120)
 """)
         attempts = []
-        expires = []
         ledger = self.root / "timeout-escalations.jsonl"
         path = logs / "fixture.log"
 
@@ -2380,7 +2488,6 @@ time.sleep(120)
             if any(str(arg).endswith("launch-speed-walk.py") for arg in args):
                 attempt = Path(args[args.index("--report") + 1]).parent
                 attempts.append(attempt)
-                expires.append(r._local.deadline[0])
                 return m.Runner.command(r, sys.executable, fixture, attempt / "started.pid")
             return fixture_command(*args, **kwargs)
 
@@ -2391,16 +2498,17 @@ time.sleep(120)
             r.log = log
             limit, _ = r.phase_limit(m.LAUNCH_SPEED_PHASE)
             self.assertEqual(limit, 6)
-            with self.assertRaisesRegex(m.PhaseTimedOut, "launch-speed exceeded its 6s phase deadline"):
+            with self.assertRaisesRegex(m.PhaseTimedOut, "launch-speed timed out after 6s of phase execution"):
                 r.perform("build", no_host_screen=True)
         self.assertEqual(len(attempts), 1)
         attempt = attempts[0]
         self.assertTrue((attempt / "started.term").is_file(), "the owned stand-in received TERM")
         signalled = float((attempt / "started.term").read_text())
+        deadline = float((attempt / "started.start").read_text()) + limit
         # load-bound: bounded process signalling and scheduler grace; the verdict also checks exit and evidence.
-        self.assertLessEqual(signalled, expires[0] + 2)
+        self.assertLessEqual(signalled, deadline + 2)
         self.assert_pid_gone(int((attempt / "started.pid").read_text()))
-        self.assertIn("launch-speed exceeded its 6s phase deadline", (attempt / "error.txt").read_text())
+        self.assertIn("launch-speed timed out after 6s of phase execution", (attempt / "error.txt").read_text())
         self.assertIn("Stand-in entered the launch-speed walk", path.read_text())
         reason = next(line for line in output.getvalue().splitlines() if line.startswith("FAILED nightly"))
         self.assertIn(str(attempt), reason)
@@ -2408,8 +2516,8 @@ time.sleep(120)
         rows = [json.loads(line) for line in ledger.read_text().splitlines()]
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["state"], rows[0]["for"]), ("stopped", "lead"))
-        self.assertIn("launch-speed exceeded its 6s phase deadline", rows[0]["question"])
-        print(f"Stand-in received TERM {signalled - expires[0]:+.2f}s from the {limit}s deadline. "
+        self.assertIn("launch-speed timed out after 6s of phase execution", rows[0]["question"])
+        print(f"Stand-in received TERM {signalled - deadline:+.2f}s from the {limit}s execution deadline. "
               "One attempt, one stopped escalation for the lead and evidence preserved.", flush=True)
 
     def test_gate_deadline_uses_retained_pass_after_coordinator_log_rotation(self):
@@ -2423,8 +2531,11 @@ time.sleep(120)
                 "gate": gate, "run_id": run, "status": status,
             }))
             (folder / "gates-ui-suite.log").write_text(
-                f"[time] === phase {gate} ends: {seconds}s ===\n")
+                f"[time]   {gate}: admission {seconds * 2}s waiting for admission, "
+                f"execution {seconds}s over 1 command(s); phase clock\n"
+                f"[time] === phase {gate} ends: {seconds * 3}s ===\n")
         self.assertEqual(r.phase_limit(gate)[0], 2500)
+        self.assertEqual(r.gate_admission_limit(gate), 5000)
 
     def test_a_launch_over_500_ms_p95_refuses_the_build_after_one_more_try(self):
         passed = [{"step": s, "outcome": "PASS"} for s in m.NEW_USER_WALK_STEPS]

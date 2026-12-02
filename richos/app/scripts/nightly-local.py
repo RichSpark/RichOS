@@ -30,7 +30,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import machine_storage as M
 import github_access
-from owned_command import EXECUTION_MARKER_ENV
+from owned_command import EXECUTION_MARKER_ENV, EXTERNAL_WAIT_ENV
 from source_status import STATUS_ARGS, has_source_changes, is_finder_metadata
 import platform
 import pwd
@@ -64,6 +64,7 @@ GATE_BUDGETS = {
 # cover cold compilation, fresh fixtures and dependency caches.
 PHASE_HEADROOM = 1.25
 PHASE_FLOOR = 60
+GATE_ADMISSION_FLOOR = 120
 PHASE_FLOORS = {"build": 1200, "publish": 300, "runtime-verify": 180,
                 # The five-to-twenty launch recipe can take 1434s even on a
                 # state directory whose only retained passes used five samples.
@@ -75,6 +76,18 @@ PHASE_FLOORS = {"build": 1200, "publish": 300, "runtime-verify": 180,
 PHASE_BOOTSTRAP = {"build": 1800, "publish": 600, "runtime-verify": 600,
                    "vm-boot-proof": 1000, "new-user-walk": 900,
                    "launch-predecessor": 180, "preflight": 120}
+
+# Allow each declared network read's full built-in retry, including the
+# backoff between attempts. Transfers and notarization have a separate cap.
+GITHUB_READ_WAIT = github_access.RETRY_BUDGET + 5
+PHASE_SERVICE_LIMITS = {
+    "fetch": GITHUB_READ_WAIT, "source": GITHUB_READ_WAIT,
+    "plan": 4 * GITHUB_READ_WAIT, "plan-recheck": 4 * GITHUB_READ_WAIT,
+    "stable-plan": 5 * GITHUB_READ_WAIT, "changelog-request": 2 * GITHUB_READ_WAIT,
+    "proof-checkout": GITHUB_READ_WAIT, "publish-checkout": GITHUB_READ_WAIT,
+    "preflight": 600, "launch-predecessor": 2 * GITHUB_READ_WAIT + 600,
+    "build": 3600, "publish": 3600,
+}
 
 # The nested runner's own admission guards remain distinct from phase elapsed
 # time. The coordinator's deadline can stop a phase while either guard is waiting.
@@ -607,6 +620,7 @@ class TimestampedLog:
         self._lock = threading.Lock()
         self._file_lock = threading.Lock()
         self._synced = threading.Event()
+        self.guest_admitted = threading.Event()
         self.seen = []
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
@@ -631,6 +645,8 @@ class TimestampedLog:
     def _take(self, raw):
         now = time.time()
         line = raw.decode("utf-8", "replace")
+        if line.startswith("slot held: "):
+            self.guest_admitted.set()
         with self._lock:
             if line == self._awaited:
                 self._synced.set()
@@ -1250,16 +1266,20 @@ def bound_git_config(listing):
 LOG_EVENT = re.compile(
     r"^\[[^\]\n]+\] (?:\[gates/[^\]\n]+\] )?"
     r"(=== phase [^\n]+| +PASSED gates/[^\n]+|Candidate built: [^\n]+|"
-    r"VM boot proof PASSED: [^\n]+|New-user walk PASSED: [^\n]+|Launch speed, [^\n]+)$",
+    r"VM boot proof PASSED: [^\n]+|New-user walk PASSED: [^\n]+|Launch speed, [^\n]+|"
+    r" +[\w/-]+: admission [^\n]+)$",
     re.M)
 PHASE_EVENT = re.compile(r"=== phase ([\w/-]+) (begins|ends: (\d+(?:\.\d+)?)s|passed|failed) ===")
+PHASE_CLOCK = re.compile(r" +([\w/-]+): admission (\d+(?:\.\d+)?)s waiting for admission, "
+                         r"execution (\d+(?:\.\d+)?)s over \d+ command\(s\); (.*)")
 RUN_ID_PATTERN = r"\d{8}T\d{6}Z-[0-9a-f]{8}"
 
 
-def recorded_phase_times(log_path):
+def recorded_phase_times(log_path, gate_clocks=None):
     """Longest successful observation of each phase in one coordinator log."""
     ended, fresh, passed = {}, set(), set()
     times = {}
+    clocks = {}
     completed_gates = False
     last = None
     try:
@@ -1272,7 +1292,12 @@ def recorded_phase_times(log_path):
         # Older serial runs began packaging only after every gate passed.
         if 0 < seconds < math.inf and (
                 name in passed or (completed_gates and name in GATE_NAMES and name not in fresh)):
-            times[name] = max(times.get(name, 0), seconds)
+            admit, execute, clock_type = clocks.get(name, (0, seconds, "elapsed"))
+            time_sample = execute if clock_type == "execution excludes waits" else seconds
+            times[name] = max(times.get(name, 0), time_sample)
+            if gate_clocks is not None and name in GATE_NAMES and name in clocks:
+                prior_admit, prior_execute = gate_clocks.get(name, (0, 0))
+                gate_clocks[name] = max(admit, prior_admit), max(execute, prior_execute)
 
     for event in events:
         match = PHASE_EVENT.fullmatch(event)
@@ -1280,6 +1305,7 @@ def recorded_phase_times(log_path):
             name, action, seconds = match.groups()
             if action == "begins":
                 retain(name, ended.pop(name, 0))
+                clocks.pop(name, None)
                 fresh.discard(name)
                 passed.discard(name)
                 if not name.startswith("gates/"):
@@ -1297,6 +1323,10 @@ def recorded_phase_times(log_path):
                     passed.add(name)
                 else:
                     passed.discard(name)
+            continue
+        clock = PHASE_CLOCK.fullmatch(event)
+        if clock:
+            clocks[clock[1]] = float(clock[2]), float(clock[3]), clock[4]
             continue
         if event.lstrip().startswith("PASSED gates/"):
             passed.add(event.split()[1])
@@ -1336,8 +1366,8 @@ def walk_duration(receipt, phase):
         return None
 
 
-def gate_receipt_duration(receipt):
-    """Read the phase footer of a retained passing gate, even after log rotation."""
+def gate_receipt_clock(receipt):
+    """Read the execution and admission footer of an archived passing gate."""
     try:
         row = json.loads(receipt.read_text())
         name = row["gate"]
@@ -1349,11 +1379,9 @@ def gate_receipt_duration(receipt):
             lines = log.read().decode("utf-8", errors="replace").splitlines()
         for line in reversed(lines):
             event = LOG_EVENT.match(line)
-            phase = PHASE_EVENT.fullmatch(event[1]) if event else None
-            if phase and phase[1] == name and phase[3]:
-                seconds = float(phase[3])
-                if 0 < seconds < math.inf:
-                    return name, seconds
+            clock = PHASE_CLOCK.fullmatch(event[1]) if event else None
+            if clock and clock[1] == name:
+                return name, (float(clock[2]), float(clock[3]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return None
@@ -1361,25 +1389,36 @@ def gate_receipt_duration(receipt):
 
 def phase_history(state, current_log):
     samples = defaultdict(dict)
+    gates = defaultdict(dict)
     current_run = current_log.stem if current_log is not None else None
 
     def remember(name, run, seconds):
         samples[name][run] = max(samples[name].get(run, 0), seconds)
 
+    def remember_gate(name, run, clock):
+        admit, execute = clock
+        if math.isfinite(admit) and math.isfinite(execute):
+            prior_admit, prior_execute = gates[name].get(run, (0, 0))
+            gates[name][run] = max(admit, prior_admit), max(execute, prior_execute)
+
     logs = sorted((state / "logs").glob("*.log"), reverse=True)
     logs = [path for path in logs
             if path != current_log and re.fullmatch(RUN_ID_PATTERN, path.stem)]
     for path in logs:
-        for name, seconds in recorded_phase_times(path).items():
-            remember(name, path.stem, seconds)
+        clocks = {}
+        for name, seconds in recorded_phase_times(path, clocks).items():
+            if name not in GATE_NAMES:
+                remember(name, path.stem, seconds)
+        for name, clock in clocks.items():
+            remember_gate(name, path.stem, clock)
     for receipt in (state / "gate-evidence").glob("*/gates-*.json"):
         run = receipt.parent.name
         if run == current_run or not re.fullmatch(RUN_ID_PATTERN, run):
             continue
-        duration = gate_receipt_duration(receipt)
-        if duration:
-            name, seconds = duration
-            remember(name, run, seconds)
+        recorded = gate_receipt_clock(receipt)
+        if recorded:
+            name, clock = recorded
+            remember_gate(name, run, clock)
     # A run can include a short attempt and a much longer one. Compare all
     # completed receipts with the coordinator log and keep the longest per run.
     for name, folder in ((LAUNCH_SPEED_PHASE, "launch-speed"),
@@ -1397,7 +1436,7 @@ def phase_history(state, current_log):
                 seconds = walk_duration(receipt, name)
                 if seconds is not None:
                     remember(name, match[0], seconds)
-    return {name: list(runs.values()) for name, runs in samples.items()}
+    return {name: list(runs.values()) for name, runs in samples.items()}, gates
 
 
 class Runner:
@@ -1430,6 +1469,7 @@ class Runner:
         self.vm_settings = dict(vm_settings or {})
         self.groups = OwnedGroups()
         self._history = None
+        self._gate_history = None
         self._deadline_lock = threading.Lock()
         self.deadline_failure = None
         self.gate_evidence = None
@@ -1482,20 +1522,32 @@ class Runner:
     def phase_limit(self, name):
         with self._deadline_lock:
             if self._history is None:
-                self._history = phase_history(self.state, getattr(self._log, "path", None))
-        samples = self._history.get(name, [])
+                self._history, self._gate_history = phase_history(
+                    self.state, getattr(self._log, "path", None))
+        gate = name in GATE_NAMES
+        samples = ([execution for _, execution in self._gate_history.get(name, {}).values()]
+                   if gate else self._history.get(name, []))
         floor = PHASE_FLOORS.get(name, PHASE_FLOOR)
         if samples:
             longest = max(samples)
             seconds = max(floor, math.ceil(PHASE_HEADROOM * longest))
-            return seconds, (f"{len(samples)} recorded runs, longest {longest:.1f}s "
+            clock = "execution" if gate else "duration"
+            return seconds, (f"{len(samples)} recorded runs, longest {clock} {longest:.1f}s "
                              "plus 25%, with floor")
         bootstrap = PHASE_BOOTSTRAP.get(name, GATE_BUDGETS.get(name, PHASE_FLOOR))
         return max(floor, bootstrap), "no completed history"
 
-    def deadline_exceeded(self, name, limit, evidence=None, detail=None):
+    def gate_admission_limit(self, name):
+        longest = max((admission for admission, _ in self._gate_history.get(name, {}).values()),
+                      default=0)
+        return max(GATE_ADMISSION_FLOOR, math.ceil(PHASE_HEADROOM * longest))
+
+    def deadline_exceeded(self, name, limit, evidence=None, detail=None, clock=None):
         where = getattr(self._log, "path", "the run log")
         reason = f"{name} exceeded its {limit}s phase deadline"
+        if clock:
+            scope = "gate" if name in GATE_NAMES else "phase"
+            reason = f"{name} timed out after {limit}s of {scope} {clock}"
         if detail:
             reason += f" ({detail})"
         reason += f". Evidence: {where}" + (f" and {evidence}" if evidence else "")
@@ -1518,7 +1570,7 @@ class Runner:
     def probe(self, args, *, timeout, **kwargs):
         """A short coordinator query that does not need a machine worker token."""
         phase = getattr(self._local, "deadline", None)
-        remaining = phase[0] - time.monotonic() if phase else None
+        remaining = phase[0] - time.monotonic() if phase and phase[0] is not None else None
         if remaining is None or timeout < remaining:
             return subprocess.run(args, timeout=timeout, **kwargs)
         if remaining > 0:
@@ -1530,22 +1582,49 @@ class Runner:
 
     @contextmanager
     def phase(self, name, evidence=None):
-        """One named, wall-clocked step. Nested phases are named `parent/child`."""
+        """One named step, with separate execution and admission clocks for gates."""
         limit, basis = self.phase_limit(name)
+        service_limit = PHASE_SERVICE_LIMITS.get(name)
+        vm_phase = name in (VM_PROOF_PHASE, NEW_USER_WALK_PHASE, LAUNCH_SPEED_PHASE)
+        admission_limit = self.gate_admission_limit(name) if name in GATE_NAMES else None
+        if vm_phase or service_limit is not None:
+            admission_limit = GATE_ADMISSION_FLOOR + (3600 if vm_phase else 0)
+        if service_limit is not None and name in {"build", "plan", "plan-recheck", "preflight", "publish"}:
+            # Stable may run the tooling from an older candidate. Its waits
+            # cannot be measured separately without the reporting protocol.
+            library = self.source / SCRIPTS / "lib/owned_command.py"
+            if self.source.is_dir() and (not library.is_file() or EXTERNAL_WAIT_ENV not in library.read_text()):
+                limit += service_limit + admission_limit
+                service_limit = admission_limit = None
+                basis += ", including separate allowances for older release tooling"
         self.log.write(f"=== phase {name} begins ===\n")
-        self.log.write(f"  {name}: {limit}s phase deadline ({basis})\n")
+        if admission_limit is None:
+            self.log.write(f"  {name}: {limit}s phase deadline ({basis})\n")
+        else:
+            extra = f", {service_limit}s external-service deadline" if service_limit else ""
+            self.log.write(f"  {name}: {limit}s execution deadline ({basis}), "
+                           f"{admission_limit}s admission deadline{extra}\n")
         self.watch_child_milestones(name == "build")
         start = time.time()
         previous_phase, self.active_phase = self.active_phase, name
         previous_clock = getattr(self._local, "clock", None)
         previous_deadline = getattr(self._local, "deadline", None)
-        self._local.deadline = (time.monotonic() + limit, limit, evidence)
-        self._local.clock = [0.0, 0.0, 0]
+        wall_deadline = time.monotonic() + limit if admission_limit is None else None
+        self._local.deadline = (wall_deadline, limit, evidence, admission_limit, service_limit)
+        self._local.clock = [0.0, 0.0, 0, 0.0]
         passed = False
         try:
             yield
-            if time.monotonic() >= self._local.deadline[0]:
+            if wall_deadline is not None and time.monotonic() >= wall_deadline:
                 raise self.deadline_exceeded(name, limit, evidence)
+            if admission_limit is not None:
+                admitted, executed, _, external = self._local.clock
+                if executed > limit:
+                    raise self.deadline_exceeded(name, limit, evidence, clock="execution")
+                if admitted > admission_limit:
+                    raise self.deadline_exceeded(name, admission_limit, evidence, clock="admission")
+                if service_limit is not None and external > service_limit:
+                    raise self.deadline_exceeded(name, service_limit, evidence, clock="external service")
             passed = True
         finally:
             self._local.deadline = previous_deadline
@@ -1559,11 +1638,14 @@ class Runner:
                 # Inside the section, so `--gates-passed-in` never reads it as the coordinator's.
                 self.log.write(f"  {name}: admission {clock[0]:.1f}s waiting for admission, "
                                f"execution {clock[1]:.1f}s over {clock[2]} command(s); "
-                               "command execution and phase elapsed use separate clocks\n")
+                               + ("execution excludes waits" if admission_limit is not None else
+                                  "command execution and phase elapsed use separate clocks") + "\n")
+                if service_limit is not None:
+                    self.log.write(f"  {name}: external-service time {clock[3]:.1f}s\n")
             self.log.write(f"=== phase {name} ends: {end - start:.1f}s ===\n")
             self.log.write(f"=== phase {name} {'passed' if passed else 'failed'} ===\n")
 
-    def _count_clock(self, admission, execution):
+    def _count_clock(self, admission, execution, external=0):
         """Add one command's queueing and running time to the phase it ran in."""
         clock = getattr(self._local, "clock", None)
         if clock is None or admission is None:
@@ -1571,6 +1653,7 @@ class Runner:
         clock[0] += admission
         clock[1] += execution or 0.0
         clock[2] += 1
+        clock[3] += external
 
     def clock_note(self, name):
         """` (admission A s, execution E s)` for a gate that ran commands, else nothing."""
@@ -1624,7 +1707,8 @@ class Runner:
         self.announce(f"  {'total'.ljust(width)} : {time.time() - self.started:7.1f}s")
 
     def command(self, *args, cwd=None, capture=False, timeout=None, credentials=False,
-                env_extra=None, cleanup=False, release_build=False, nested_wait=None, stderr=None):
+                env_extra=None, cleanup=False, release_build=False, nested_wait=None, stderr=None,
+                external=False):
         if self.groups.stopping and not cleanup:
             if self.deadline_failure is not None:
                 raise GateStopped(f"{self.active_phase or Path(str(args[0])).name} was stopped "
@@ -1632,13 +1716,44 @@ class Runner:
             raise GateStopped(f"{self.active_phase or Path(str(args[0])).name} was stopped: "
                               "another gate already refused this build")
         phase = None if cleanup else getattr(self._local, "deadline", None)
-        if phase and time.monotonic() >= phase[0]:
+        wall_deadline = phase[0] if phase else None
+        if wall_deadline is not None and time.monotonic() >= wall_deadline:
             raise self.deadline_exceeded(self.active_phase, phase[1], phase[2])
         if not phase and timeout is None:
             timeout = PHASE_FLOOR
-        wall_deadline = phase[0] if phase else None
         if cleanup:
             wall_deadline = time.monotonic() + timeout
+        execution_deadline = service_deadline = False
+        admission_timeout = None
+        service_timeout = None
+        nested_start = None
+        if phase and phase[3] is not None:
+            admitted, executed, _, service = self._local.clock
+            admission_timeout = phase[3] - admitted
+            execution_left = phase[1] - executed
+            if admission_timeout <= 0:
+                raise self.deadline_exceeded(self.active_phase, phase[3], phase[2], clock="admission")
+            if execution_left <= 0:
+                raise self.deadline_exceeded(self.active_phase, phase[1], phase[2], clock="execution")
+            if phase[4] is not None:
+                service_timeout = phase[4] - service
+                if service_timeout <= 0:
+                    raise self.deadline_exceeded(self.active_phase, phase[4], phase[2], clock="external service")
+                service_deadline = True
+            if external and service_timeout is not None:
+                if timeout is not None and timeout < service_timeout:
+                    service_timeout, service_deadline = timeout, False
+                timeout = None
+            else:
+                if timeout is None or timeout > execution_left:
+                    timeout = execution_left
+                execution_deadline = timeout == execution_left
+            reuses_vm_slot = self.active_phase == VM_PROOF_PHASE and (env_extra or {}).get("TESTVM_SLOT")
+            if (self.active_phase in (VM_PROOF_PHASE, NEW_USER_WALK_PHASE, LAUNCH_SPEED_PHASE)
+                    and isinstance(self.log, TimestampedLog) and not reuses_vm_slot):
+                self.log.guest_admitted.clear()
+                nested_start = self.log.guest_admitted.is_set
+                nested_wait = admission_timeout
         env = {**self.env, **self.credentials} if credentials else self.env
         # A value this build states about ONE step, never a channel for the operator's
         # shell: everything in `env_extra` is written literally at the call site.
@@ -1651,6 +1766,10 @@ class Runner:
                                stderr=stderr or self.log, timeout=timeout,
                                groups=self.groups, cleanup=cleanup,
                                wall_deadline=wall_deadline,
+                               **({"admission_timeout": admission_timeout} if admission_timeout is not None else {}),
+                               **({"external_timeout": service_timeout, "external_only": external}
+                                  if service_timeout is not None else {}),
+                               **({"nested_start": nested_start} if nested_start is not None else {}),
                                **({"release_build": True} if release_build else {}),
                                **({"nested_wait": nested_wait} if nested_wait is not None else {}))
         except CommandCleanupError as error:
@@ -1660,11 +1779,22 @@ class Runner:
             # TimeoutExpired's default message includes argv, potentially a password.
             label = self.active_phase or Path(str(args[0])).name
             queued = getattr(expired, "admission_seconds", None)
-            self._count_clock(queued, getattr(expired, "execution_seconds", None))
+            self._count_clock(queued, getattr(expired, "execution_seconds", None),
+                              getattr(expired, "external_seconds", 0))
+            cleanup_error = getattr(expired, "cleanup_error", None)
+            detail = f"owned group cleanup failed: {cleanup_error}" if cleanup_error else None
+            if phase and getattr(expired, "admission_deadline", False):
+                raise self.deadline_exceeded(label, phase[3], phase[2], detail, clock="admission") from None
+            if getattr(expired, "external_deadline", False):
+                if service_deadline:
+                    raise self.deadline_exceeded(label, phase[4], phase[2], detail,
+                                                 clock="external service") from None
+                raise GateTimedOut(f"{label} external service attempt timed out after {service_timeout}s") from None
+            if execution_deadline and getattr(expired, "admitted", True):
+                raise self.deadline_exceeded(label, phase[1], phase[2], detail, clock="execution") from None
             if phase and getattr(expired, "phase_deadline", False):
-                detail = ("while waiting for admission" if not expired.admitted else None)
-                if getattr(expired, "cleanup_error", None):
-                    detail = f"owned group cleanup failed: {expired.cleanup_error}"
+                if detail is None and not expired.admitted:
+                    detail = "while waiting for admission"
                 raise self.deadline_exceeded(label, phase[1], phase[2], detail) from None
             if cleanup and getattr(expired, "phase_deadline", False):
                 raise CommandCleanupError(f"{label}: cleanup exceeded {timeout}s elapsed; "
@@ -1677,7 +1807,8 @@ class Runner:
             raise GateTimedOut(f"{label} timed out after {timeout}s{after}; owned group stopped; "
                                "see the run log") from None
         self._count_clock(getattr(result, "admission_seconds", None),
-                          getattr(result, "execution_seconds", None))
+                          getattr(result, "execution_seconds", None),
+                          getattr(result, "external_seconds", 0))
         if result.returncode == 75 and getattr(result, "admitted", None) is False:
             label = self.active_phase or Path(str(args[0])).name
             if getattr(result, "admission_reason", None):
@@ -1722,7 +1853,8 @@ class Runner:
         def once():
             with tempfile.TemporaryFile("w+") as errors:
                 try:
-                    self.command(*argv, cwd=self.repo, timeout=github_access.TIMEOUT, stderr=errors)
+                    self.command(*argv, cwd=self.repo, timeout=github_access.TIMEOUT, stderr=errors,
+                                 external=True)
                     failure = None
                 except PhaseTimedOut:
                     errors.seek(0)
@@ -1836,7 +1968,8 @@ class Runner:
         # 2026-09-17 attempt discovered after passing every gate.
         print(f"Release commits will be authored as {self.identity()}.", flush=True)
         print("Checking GitHub access, local signing and notarization credentials...", flush=True)
-        if self.command("gh", "api", f"repos/{REPO}", "--jq", ".permissions.push", capture=True) != "true":
+        if self.command("gh", "api", f"repos/{REPO}", "--jq", ".permissions.push",
+                        capture=True, external=True) != "true":
             raise ValueError("GitHub credentials cannot publish to this repository")
         # Until 2026-09-17 this asserted the OPPOSITE: that the `main-only` ruleset had
         # been given an exception for `refs/heads/nightly-channel`, and it refused to
@@ -1855,7 +1988,7 @@ class Runner:
                     "--key-id", self.credentials["RICHOS_NOTARY_KEY_ID"],
                     "--issuer", self.credentials["RICHOS_NOTARY_ISSUER"]]
         self.command("xcrun", "notarytool", "history", *auth, "--output-format", "json",
-                     capture=True, credentials=True)
+                     capture=True, credentials=True, external=True)
         identities = self.command("security", "find-identity", "-v", "-p", "codesigning", capture=True)
         found = re.findall(r'\b([0-9A-F]{40}) "Developer ID Application:[^"]+"', identities)
         wanted = self.credentials.get("RICHOS_SIGNING_IDENTITY")
@@ -1872,7 +2005,7 @@ class Runner:
             shutil.copyfile("/usr/bin/true", probe)
             probe.chmod(0o755)
             self.command("codesign", "--force", "--sign", wanted, "--timestamp", "--options", "runtime",
-                         probe, credentials=True)
+                         probe, credentials=True, external=True)
             self.command("codesign", "--verify", "--strict", probe)
             self.command("cargo", "tauri", "signer", "sign",
                          "-f", self.credentials["TAURI_SIGNING_PRIVATE_KEY_PATH"],
@@ -2554,7 +2687,7 @@ class Runner:
                 runner = json.dumps(["/bin/sh", "-c", start_test, "core-test-runner"])
                 budget = self.phase_limit(LAND_PROVEN_GATE)[0]
                 self.announce(f"  {LAND_PROVEN_GATE}: Cargo lock wait and compilation are logged "
-                              "as admission. The phase deadline covers both admission and tests.")
+                              "as admission and have a deadline separate from test execution.")
                 self.command(self.source / SCRIPTS / "bin" / "cargo", "test", "--locked", "--manifest-path",
                              "richos/app/Cargo.toml", "-p", "richos-core",
                              "--config", f'target."cfg(all())".runner={runner}',
@@ -2926,7 +3059,7 @@ class Runner:
                 thread, log, path, began = running.pop(name)
                 thread.join()
                 took = time.time() - began
-                # Keep admission and execution visible alongside the total elapsed deadline.
+                # Keep the separate admission and execution clocks visible in the verdict.
                 note = self.clock_note(name)
                 if error is None:
                     passed.add(name)
