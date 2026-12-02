@@ -90,6 +90,51 @@ final class WorkspaceTests: XCTestCase {
                                            labels: labels.mapValues(\.frame)).contains(behind))
     }
 
+    func testCenteredIconCaptionsCoveredInTheMiddleReceiveSeparateTags() throws {
+        let richOS = UUID(), notes = UUID(), draft = UUID(), calculator = UUID()
+        let frame = CGRect(x: 444, y: 358, width: 737, height: 503)
+        let members = CanvasGeometry.members(in: [
+            .window(id: richOS, frame: frame),
+            .window(id: notes, frame: CGRect(x: 257, y: 192, width: 403, height: 317)),
+            .window(id: draft, frame: CGRect(x: 688, y: 192, width: 519, height: 302)),
+            .window(id: calculator, frame: CGRect(x: 1264, y: 221, width: 143, height: 252)),
+        ])
+        let richOSTitle = CGRect(x: 787, y: 630, width: 51, height: 18)
+        let footprints = [
+            richOS: [richOSTitle],
+            notes: [CGRect(x: 427, y: 372, width: 63, height: 18)],
+            draft: [CGRect(x: 919, y: 364, width: 57, height: 18)],
+            calculator: [CGRect(x: 1300, y: 368, width: 70, height: 18)],
+        ]
+        let canvas = CGRect(x: 22, y: 82, width: 1636, height: 861)
+        let tags = CanvasGeometry.coveredLabels(for: members, within: canvas, visibleLabelFrames: footprints)
+        let notesTag = try XCTUnwrap(tags[notes])
+        let draftTag = try XCTUnwrap(tags[draft])
+        XCTAssertEqual(Set(tags.keys), [notes, draft])
+        XCTAssertEqual(notesTag.coveringWindow, richOS)
+        XCTAssertEqual(draftTag.coveringWindow, richOS)
+        XCTAssertFalse(notesTag.frame.intersects(draftTag.frame))
+        for (id, tag) in [(notes, notesTag), (draft, draftTag)] {
+            XCTAssertTrue(canvas.contains(tag.frame))
+            XCTAssertTrue(frame.intersects(tag.frame))
+            XCTAssertFalse(tag.frame.intersects(richOSTitle))
+            XCTAssertEqual(CanvasGeometry.sweep(tag.frame.insetBy(dx: 4, dy: 4), members: members,
+                                                labels: tags.mapValues(\.frame)), [id])
+        }
+    }
+
+    func testSmallUncoveredCardGetsAStandaloneName() throws {
+        let note = UUID()
+        let members = CanvasGeometry.members(in: [
+            .window(id: note, frame: CGRect(x: 30, y: 30, width: 45, height: 36)),
+        ])
+        let tags = CanvasGeometry.coveredLabels(for: members, within: CGRect(x: 0, y: 0, width: 300, height: 200),
+                                               titlesNeedingTags: [note], tagWidth: { _, _ in 130 })
+        let tag = try XCTUnwrap(tags[note])
+        XCTAssertNil(tag.coveringWindow)
+        XCTAssertEqual(tag.frame.width, 130)
+    }
+
     func testFocusRoundsTheTargetOriginWithoutChangingNativeSize() throws {
         let native = CGRect(x: 173.5, y: 105.5, width: 720, height: 420)
         let candidate = WindowPlacement(windowID: UUID(), frame: native)
