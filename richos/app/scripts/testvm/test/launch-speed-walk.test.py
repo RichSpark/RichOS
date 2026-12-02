@@ -191,11 +191,42 @@ check('the sentence names both fixed limits and their ratios, and no Dictionary 
       and 'Dictionary' not in said_scaled, said_scaled)
 
 
+def check_crash_report_pid():
+    from unittest.mock import patch
+
+    guest_spec = importlib.util.spec_from_file_location('launch_speed_guest', HERE.parent / 'launch-speed-guest.py')
+    guest = importlib.util.module_from_spec(guest_spec)
+    guest_spec.loader.exec_module(guest)
+    progress = guest.StartupProgress(100)
+    check('a silent idle process has a bounded watchdog',
+          not progress.stalled(101, '0:00.01') and progress.stalled(126, '0:00.01'))
+    check('silent startup with more CPU time keeps going even after the idle window has elapsed',
+          not progress.stalled(127, '0:00.02') and not progress.stalled(150, '0:00.03')
+          and not progress.stalled(174, '0:00.03') and progress.stalled(175, '0:00.03'))
+
+    with tempfile.TemporaryDirectory() as root, patch.object(Path, 'home', return_value=Path(root)):
+        reports = Path(root) / 'Library/Logs/DiagnosticReports'
+        reports.mkdir(parents=True)
+        crash = reports / 'richos-tauri.ips'
+        crash.write_text('{"bug_type":"309"}\n{"pid":42,"parentPid":1,'
+                         '"procPath":"/Users/USER/*/RichOS.app/Contents/MacOS/richos-tauri"}\n')
+        stamp = crash.stat().st_mtime
+        executables = {'/Users/admin/testvm/test/home/Applications/RichOS.app/Contents/MacOS/richos-tauri'}
+        check('a fresh native crash report can match the captured pid despite macOS path redaction',
+              guest.crash_report(stamp, 42, executables) == str(crash))
+        check('a report for another pid or an earlier launch does not match',
+              guest.crash_report(stamp, 43, executables) is None
+              and guest.crash_report(stamp + 1, 42, executables) is None)
+
+
+check_crash_report_pid()
+
+
 # THE WALK ITSELF, AGAINST A FAKE GUEST: main() runs as the nightly runs it, every guest command and
 # every push and pull answered here, and every launch given the time `time_for(label, n)` says
 # (from the launch line, as a real build writes it). What the walk asked the guest to launch is
 # read back from the plans it wrote.
-def walk_in_fake_guest(time_for, extra=(), install_path_migrates=True):
+def walk_in_fake_guest(time_for, extra=(), install_path_migrates=True, failure_in=None):
     import contextlib
     import io
     import json
@@ -228,12 +259,23 @@ def walk_in_fake_guest(time_for, extra=(), install_path_migrates=True):
                 results.append({'n': n, 'label': step['label'], 'app': step['app'], 't_open': t_open, 'pid': 5000 + n,
                                 'quit': 'quit from its own menu', 'all_gone': True, 'events': [],
                                 'lines': [{'t': t_open, 'text': text}]})
+            if name == failure_in:
+                results[:] = results[:1]
+                row = results[0]
+                row['quit'] = 'crashed'
+                row['failure'] = {'kind': 'crash', 'reason': 'native crash (SIGABRT)',
+                                  'crash_report': '/Users/admin/Library/Logs/DiagnosticReports/test.ips'}
             probes[name] = results
+            if name == failure_in:
+                return 'probe failure ' + json.dumps({**row['failure'], 'pid': row['pid'],
+                                                       'label': row['label'], 'quit': row['quit'],
+                                                       'all_gone': row['all_gone']}) + '\nprobe exit 1'
+            return 'probe exit 0'
 
         def guest(_vm, command, timeout=30):
             if 'launch-speed-guest.py --plan' in command:
-                probe(shlex.split(command)[shlex.split(command).index('--plan') + 1])
-                return 'probe exit 0'
+                args = shlex.split(command)
+                return probe(args[args.index('--plan') + 1])
             if 'echo migrated' in command:
                 return 'migrated' if install_path_migrates else ''
             for needle, answer in (('PlistBuddy', '1.3.3'), ('ls -d', payload + '/launch-speed/candidate/RichOS.app'),
@@ -249,6 +291,8 @@ def walk_in_fake_guest(time_for, extra=(), install_path_migrates=True):
                 if argv[3].endswith('/probe.json'):
                     plan = Path(argv[3]).parent.name
                     Path(argv[4]).write_text(json.dumps({'results': probes[plan]}))
+                elif argv[3].endswith('.ips'):
+                    Path(argv[4]).write_text('stand-in crash report')
                 else:
                     with tarfile.open(argv[4], 'w:gz') as t:
                         for name, body in [('launch-speed/guest-system.log', b'')] + [
@@ -292,6 +336,15 @@ check('a walk whose every start is within the limits passes', fast_code == 0 and
       (fast_code, fast_report['sentence']))
 
 
+crash_code, crash_report, crash_plans = walk_in_fake_guest(lambda label, n: 300,
+                                                         ('--report-only',), failure_in='switch')
+check('a native crash in a later plan ends even a report-only walk before the next route',
+      crash_code == 1 and set(crash_plans) == {'fresh', 'switch'} and crash_report['summary']['refused']
+      and crash_report['sentence'].startswith('FAILED rule-switch:prep')
+      and '/Users/admin/Library/Logs/DiagnosticReports/test.ips' in crash_report['sentence']
+      and crash_report['failure']['saved_crash_report'] == 'test.ips', crash_report)
+
+
 def judged_in(plans, route, plan=None):
     return [s for name, steps in plans.items() if plan in (None, name) for s in steps if s['label'] == route + ':judged']
 
@@ -329,6 +382,14 @@ def slow_at(route, which, ms=900):
                 return ms
         return 300
     return time_for
+
+
+extended_code, extended_report, extended_plans = walk_in_fake_guest(
+    lambda label, n: 4500, PREVIOUS, failure_in='more-after-update')
+check('a crash while extending a slow route stops all remaining extensions',
+      extended_code == 1 and extended_report['failure']['plan'] == 'more-after-update'
+      and [name for name in extended_plans if name.startswith('more-')] == ['more-after-update']
+      and 'install-path-legacy' not in extended_plans, extended_report)
 
 
 for route in ROUTES:

@@ -3142,15 +3142,19 @@ class Runner:
                 (attempt / "error.txt").write_text(f"{error}\n")
             finally:
                 shutil.rmtree(home, ignore_errors=True)
+            launch_failure = None
             try:
                 walked = json.loads((walk / "report.json").read_text())
                 said = walked["sentence"]
+                launch_failure = walked.get("failure")
                 for check in walked.get("checks", []):
                     if check.get("id") == "install-path" and check.get("pass") is not True:
                         said += " Install path failed. " + check.get("detail", "")
             except (OSError, ValueError, KeyError):
                 said = None
             self.announce(f"{said or failed or 'Launch speed not measured.'} Evidence: {attempt}.")
+            if (launch_failure or {}).get("kind") in ("crash", "crash-recovery", "modal-alert", "no-log"):
+                return f"THE CANDIDATE IS BUILT, AND ITS LAUNCH FAILED: {said} The evidence is in {attempt}."
             if failed is None:
                 return None
         return (f"THE CANDIDATE IS BUILT, AND ITS LAUNCH SPEED WAS REFUSED OR COULD NOT BE PROVEN, twice: "

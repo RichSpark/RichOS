@@ -2313,6 +2313,27 @@ while True: time.sleep(.02)
         self.assertIn("a p95 against 500 ms", buf.getvalue())
         self.assertIn("p95 300 ms over 43 launches", buf.getvalue(), "the nightly does not state the p95")
 
+    def test_a_broken_launch_refuses_the_candidate_after_one_walk(self):
+        r = self.runner()
+        run = "fixture-run-id"
+        out = self.root / "candidate"
+        reason = "FAILED fresh:first (pid 42): no app log line or CPU progress for 25 s."
+        calls = []
+
+        def fail(*args, **kwargs):
+            calls.append(args)
+            walk = Path(args[args.index("--out") + 1])
+            walk.mkdir(parents=True)
+            (walk / "report.json").write_text(json.dumps({
+                "sentence": reason, "failure": {"kind": "no-log"}, "checks": []}))
+            raise RuntimeError("walk exited 1")
+
+        r.command = fail
+        with contextlib.redirect_stdout(io.StringIO()):
+            refused = r.launch_speed_check(run, out, {"version": "1.3.9"})
+        self.assertIn(reason, refused)
+        self.assertEqual(len(calls), 1)
+
     def test_a_launch_over_500_ms_p95_refuses_the_build_after_one_more_try(self):
         passed = [{"step": s, "outcome": "PASS"} for s in m.NEW_USER_WALK_STEPS]
         r, calls = self.build_that_walks_as_a_new_user(passed)
