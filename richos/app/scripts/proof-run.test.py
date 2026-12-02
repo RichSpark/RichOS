@@ -1260,12 +1260,16 @@ try:
             # Busy workers refuse the teammate: what Budget.try_acquire does when no permit is free.
             o_seen["teammate_attempt"] = o_team_adm.begin()
             o_team_adm.attempted(False)
+            o_seen["teammate_request_queued"] = o_team_adm.wait_fd is not None
+            # Age the teammate's request before the nightly publishes live demand.
+            # A 121 s clock jump after publication would expire an unrenewed lease.
+            m_clock.now += pr.engine_pass.BACKGROUND_PRIORITY_AGE + 1
             o_nightly = pr.proof_slots._try(o_dir, 2, {"waiter": "p16-o-nightly", "first": True}, checks=1)
             o_seen["teammate_gives_way_to"] = [r.get("first") for r in pr.proof_slots.ahead_of(o_teammate)]
-            m_clock.now += pr.engine_pass.BACKGROUND_PRIORITY_AGE + 1
             o_seen["teammate_admitted"] = m_passes(o_teammate, o_team_item, o_team_budget, None)
             o_seen["teammate_wait_reason"] = o_team_item.wait_reason
             o_seen["teammate_attempts"] = o_team_budget.attempts
+            o_seen["teammate_request_withdrawn"] = o_team_adm.wait_fd is None
             o_seen["nightly_admitted"] = m_passes(o_nightly, o_night_item, o_night_budget, None)
             # The nightly's run has nothing left waiting: the teammate asks again and is admitted.
             o_nightly.release()
@@ -1278,9 +1282,11 @@ try:
                 o_nightly.release()
             o_teammate.release()
             pr.SLOT = saved_slot
-    check(o_seen.get("teammate_attempt") and o_seen.get("teammate_gives_way_to") == [True]
+    check(o_seen.get("teammate_attempt") and o_seen.get("teammate_request_queued")
+          and o_seen.get("teammate_gives_way_to") == [True]
           and o_seen.get("teammate_admitted") is False and o_seen.get("teammate_wait_reason") == "older-run"
-          and o_seen.get("teammate_attempts") == 0 and o_seen.get("nightly_admitted")
+          and o_seen.get("teammate_attempts") == 0 and o_seen.get("teammate_request_withdrawn")
+          and o_seen.get("nightly_admitted")
           and o_seen.get("teammate_admitted_after"),
           "P16o a teammate run giving way to the nightly's run withdraws its aged worker request, so the "
           "nightly is admitted to a worker, and the teammate is admitted once the nightly has none waiting",
