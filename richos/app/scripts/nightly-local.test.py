@@ -2336,18 +2336,29 @@ while True: time.sleep(.02)
         r.source.mkdir(parents=True)
         logs = r.state / "logs"
         logs.mkdir()
-        # Two successful runs, one failed run and one legacy receipt. The
-        # failure must not teach the budget to wait 8400 seconds next time.
+        # The longest qualified observation comes from a completed extended
+        # attempt, even though its launch-speed verdict is red.
         for day, elapsed, outcome in ((1, 2, "passed"), (2, 4, "passed"), (3, 8400, "failed")):
             (logs / f"2026120{day}T000000Z-12345678.log").write_text(
                 f"[time] === phase launch-speed ends: {elapsed}s ===\n"
                 f"[time] === phase launch-speed {outcome} ===\n")
         receipts = r.state / "launch-speed"
         receipts.mkdir()
-        (receipts / "20261204T000000Z-12345678.1.run.json").write_text(json.dumps({
+        run = "20261204T000000Z-12345678"
+        (receipts / f"{run}.1.run.json").write_text(json.dumps({
             "execution": "completed", "scenario_exit": 0, "cleanup_complete": True,
             "elapsed_seconds": 3,
         }))
+        for complete, seconds in ((True, 4.8), (False, 8400)):
+            attempt = receipts / run / f"attempt-{complete}"
+            (attempt / "walk").mkdir(parents=True)
+            (attempt / "run.json").write_text(json.dumps({
+                "execution": "completed", "scenario_exit": 1, "cleanup_complete": True,
+                "elapsed_seconds": seconds,
+            }))
+            (attempt / "walk/report.json").write_text(json.dumps({
+                "summary": {"incomplete": not complete, "refused": True},
+            }))
         fixture = self.root / "hang.py"
         fixture.write_text("""import os, signal, sys, time
 from pathlib import Path
@@ -2376,7 +2387,7 @@ time.sleep(120)
         r.command = command
         output = io.StringIO()
         with m.TimestampedLog(path) as log, patch.dict(os.environ, {LEDGER_ENV: str(ledger)}), \
-                patch.object(m, "PHASE_FLOOR", 1), contextlib.redirect_stdout(output):
+                patch.dict(m.PHASE_FLOORS, {m.LAUNCH_SPEED_PHASE: 1}), contextlib.redirect_stdout(output):
             r.log = log
             limit, _ = r.phase_limit(m.LAUNCH_SPEED_PHASE)
             self.assertEqual(limit, 6)

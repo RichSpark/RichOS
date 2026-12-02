@@ -40,7 +40,6 @@ import shlex
 import shutil
 import signal
 import stat
-from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -49,7 +48,7 @@ import time
 import uuid
 
 # Bootstrap limits for a fresh state directory. The coordinator learns the
-# actual elapsed envelope from recent successful runs. These command guards
+# actual elapsed envelope from retained completed runs. These command guards
 # also serve callers outside a named phase and bound individual nested checks.
 GATE_BUDGETS = {
     "gates/release-smoke": 60,
@@ -61,18 +60,20 @@ GATE_BUDGETS = {
     "gates/ui-suite": 4800,
     "gates/privacy-sweep": 240,
 }
-# Sample independent runs, never multiple attempts from the same run. The
-# larger floors cover cold compilation, fresh fixtures and dependency caches.
-PHASE_HISTORY_RUNS = 24
-PHASE_HISTORY_SAMPLES = 7
+# Allow the slowest recorded normal run, plus headroom. The larger floors
+# cover cold compilation, fresh fixtures and dependency caches.
+PHASE_HEADROOM = 1.25
 PHASE_FLOOR = 60
 PHASE_FLOORS = {"build": 1200, "publish": 300, "runtime-verify": 180,
-                "new-user-walk": 600, "gates/core-tests": 300, "gates/updater-tests": 360,
+                # The five-to-twenty launch recipe can take 1434s even on a
+                # state directory whose only retained passes used five samples.
+                "launch-speed": 1800, "new-user-walk": 600,
+                "gates/core-tests": 300, "gates/updater-tests": 360,
                 "gates/script-suites": 1800,
                 "gates/lint-tauri": 180, "gates/workspace-mutants": 1200,
                 "gates/ui-suite": 1200}
 PHASE_BOOTSTRAP = {"build": 1800, "publish": 600, "runtime-verify": 600,
-                   "vm-boot-proof": 1000, "new-user-walk": 900, "launch-speed": 900,
+                   "vm-boot-proof": 1000, "new-user-walk": 900,
                    "launch-predecessor": 180, "preflight": 120}
 
 # The nested runner's own admission guards remain distinct from phase elapsed
@@ -1251,27 +1252,34 @@ LOG_EVENT = re.compile(
     r"(=== phase [^\n]+| +PASSED gates/[^\n]+|Candidate built: [^\n]+|"
     r"VM boot proof PASSED: [^\n]+|New-user walk PASSED: [^\n]+|Launch speed, [^\n]+)$",
     re.M)
-PHASE_EVENT = re.compile(r"=== phase ([\w/-]+) (begins|ends: ([\d.]+)s|passed|failed) ===")
+PHASE_EVENT = re.compile(r"=== phase ([\w/-]+) (begins|ends: (\d+(?:\.\d+)?)s|passed|failed) ===")
 RUN_ID_PATTERN = r"\d{8}T\d{6}Z-[0-9a-f]{8}"
 
 
 def recorded_phase_times(log_path):
-    """Successful phase times from one coordinator log, including the older format."""
+    """Longest successful observation of each phase in one coordinator log."""
     ended, fresh, passed = {}, set(), set()
+    times = {}
     completed_gates = False
     last = None
     try:
-        # Even a runaway child log cannot make the history scan unbounded.
         with log_path.open(encoding="utf-8", errors="replace") as log:
-            entries = log.read(8 * 1024 * 1024)
+            events = [match[1] for line in log if (match := LOG_EVENT.match(line))]
     except OSError:
         return {}
-    for event in LOG_EVENT.findall(entries):
+
+    def retain(name, seconds):
+        # Older serial runs began packaging only after every gate passed.
+        if 0 < seconds < math.inf and (
+                name in passed or (completed_gates and name in GATE_NAMES and name not in fresh)):
+            times[name] = max(times.get(name, 0), seconds)
+
+    for event in events:
         match = PHASE_EVENT.fullmatch(event)
         if match:
             name, action, seconds = match.groups()
             if action == "begins":
-                ended.pop(name, None)
+                retain(name, ended.pop(name, 0))
                 fresh.discard(name)
                 passed.discard(name)
                 if not name.startswith("gates/"):
@@ -1300,48 +1308,60 @@ def recorded_phase_times(log_path):
             passed.add(NEW_USER_WALK_PHASE)
         elif ", within it." in event and " Evidence: " in event:
             passed.add(LAUNCH_SPEED_PHASE)
-    # Older serial runs did not print per-gate verdicts. They began packaging
-    # only after every gate finished successfully.
-    return {name: seconds for name, seconds in ended.items()
-            if 0 < seconds < math.inf
-            and (name in passed or (completed_gates and name in GATE_NAMES and name not in fresh))}
+    for name, seconds in ended.items():
+        retain(name, seconds)
+    return times
+
+
+def walk_duration(receipt, phase):
+    """Use a finished walk's elapsed time, including completed launch verdicts that are red."""
+    try:
+        run = json.loads(receipt.read_text())
+        seconds, status = run["elapsed_seconds"], run["scenario_exit"]
+        if (run["execution"] != "completed" or run["cleanup_complete"] is not True
+                or type(seconds) not in (int, float) or not 0 < seconds < math.inf):
+            return None
+        if phase == LAUNCH_SPEED_PHASE and status == 1:
+            # Five samples can extend to twenty on several routes. A complete
+            # measurement still counts as normal work if its timings fail the gate.
+            if receipt.name.endswith(".run.json"):
+                report = receipt.with_name(receipt.name.removesuffix(".run.json")) / "report.json"
+            else:
+                report = receipt.parent / "walk/report.json"
+            summary = json.loads(report.read_text())["summary"]
+            if summary["incomplete"] is False and summary["refused"] is True:
+                return seconds
+        return seconds if status == 0 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def phase_history(state, current_log):
     samples = defaultdict(dict)
     logs = sorted((state / "logs").glob("*.log"), reverse=True)
     logs = [path for path in logs
-            if path != current_log and re.fullmatch(RUN_ID_PATTERN, path.stem)][:PHASE_HISTORY_RUNS]
+            if path != current_log and re.fullmatch(RUN_ID_PATTERN, path.stem)]
     for path in logs:
         for name, seconds in recorded_phase_times(path).items():
             samples[name][path.stem] = seconds
-    # Earlier walk attempts retained a successful receipt even where the
-    # coordinator log has since been rotated. Prefer the whole phase's log
-    # when both exist, so a walk only contributes once per nightly.
+    # A run can include a short attempt and a much longer one. Compare all
+    # completed receipts with the coordinator log and keep the longest per run.
     for name, folder in ((LAUNCH_SPEED_PHASE, "launch-speed"),
                          (NEW_USER_WALK_PHASE, "new-user-walks")):
         root = state / folder
-        paths = sorted(root.glob("*"), reverse=True)[:PHASE_HISTORY_RUNS * 3]
-        for path in paths:
+        for path in root.glob("*"):
             match = re.match(RUN_ID_PATTERN, path.name)
-            if not match or match[0] in samples[name]:
+            if not match:
                 continue
             if current_log is not None and match[0] == current_log.stem:
                 continue
             candidates = ([path] if path.name.endswith(".run.json") else
                           sorted(path.glob("attempt-*/run.json"), reverse=True) + [path / "run.json"])
             for receipt in candidates:
-                try:
-                    report = json.loads(receipt.read_text())
-                    seconds = report["elapsed_seconds"]
-                    if (report["execution"] == "completed" and report["scenario_exit"] == 0
-                            and report["cleanup_complete"] is True and 0 < seconds < math.inf):
-                        samples[name][match[0]] = seconds
-                        break
-                except (OSError, ValueError, KeyError, TypeError):
-                    continue
-    return {name: [runs[key] for key in sorted(runs, reverse=True)[:PHASE_HISTORY_SAMPLES]]
-            for name, runs in samples.items()}
+                seconds = walk_duration(receipt, name)
+                if seconds is not None:
+                    samples[name][match[0]] = max(samples[name].get(match[0], 0), seconds)
+    return {name: list(runs.values()) for name, runs in samples.items()}
 
 
 class Runner:
@@ -1428,11 +1448,14 @@ class Runner:
             if self._history is None:
                 self._history = phase_history(self.state, getattr(self._log, "path", None))
         samples = self._history.get(name, [])
+        floor = PHASE_FLOORS.get(name, PHASE_FLOOR)
         if samples:
-            normal = median(samples)
-            seconds = max(PHASE_FLOORS.get(name, PHASE_FLOOR), math.ceil(2 * normal))
-            return seconds, f"{len(samples)} recent passes, median {normal:.1f}s, with floor"
-        return PHASE_BOOTSTRAP.get(name, GATE_BUDGETS.get(name, PHASE_FLOOR)), "no passing history"
+            longest = max(samples)
+            seconds = max(floor, math.ceil(PHASE_HEADROOM * longest))
+            return seconds, (f"{len(samples)} recorded runs, longest {longest:.1f}s "
+                             "plus 25%, with floor")
+        bootstrap = PHASE_BOOTSTRAP.get(name, GATE_BUDGETS.get(name, PHASE_FLOOR))
+        return max(floor, bootstrap), "no completed history"
 
     def deadline_exceeded(self, name, limit, evidence=None, detail=None):
         where = getattr(self._log, "path", "the run log")
