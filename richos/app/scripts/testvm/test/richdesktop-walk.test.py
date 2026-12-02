@@ -52,6 +52,20 @@ with patch.object(walk.time, "sleep"), patch.object(desktop, "status_menu"):
     ):
         with patch.object(desktop, "guest", return_value=reply):
             check(f"quit only accepts observed absence: {reply}", desktop.quit() == gone)
+    for pgrep_exit, gone in ((1, True), (0, False), (2, False)):
+        replies = []
+
+        def guest(command):
+            # SSH runs its one command string in the guest user's zsh.
+            reply = walk.run(["/bin/zsh", "-f", "-c", f"pgrep() {{ return {pgrep_exit}; }}\n{command}"])
+            replies.append(reply)
+            return reply
+
+        with patch.object(desktop, "guest", side_effect=guest):
+            observed = desktop.quit()
+        expected_reply = (0, "absent") if gone else (pgrep_exit, "")
+        check(f"zsh quit probe with pgrep exit {pgrep_exit}",
+              observed == gone and replies and all(reply == expected_reply for reply in replies), replies)
 
 with patch.object(desktop, "nodes", return_value=[{"x": 0, "y": 0, "w": 10, "h": 10}]), \
      patch.object(desktop, "click", return_value=(255, "guest not reached")):

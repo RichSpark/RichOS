@@ -648,8 +648,8 @@ class Walk:
         time.sleep(3)
         for _ in range(10):
             code, reply = self.guest(
-                "pgrep -f 'MacOS/RichDesktop$' >/dev/null; status=$?; "
-                "if [ \"$status\" -eq 1 ]; then echo absent; else exit \"$status\"; fi"
+                "pgrep -f 'MacOS/RichDesktop$' >/dev/null; pgrep_exit=$?; "
+                "if [ \"$pgrep_exit\" -eq 1 ]; then echo absent; else exit \"$pgrep_exit\"; fi"
             )
             if code == 0 and reply == "absent":
                 return True
