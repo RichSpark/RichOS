@@ -700,18 +700,41 @@ Path(sys.argv[1]).write_text(str(p.pid))
         self.assertLess(execution, 1)
 
     def test_external_service_wait_can_outlast_the_execution_limit(self):
-        env, _ = self.private_budget()
+        import owned_command as owned
+
         name = "plan"
-        library = Path(m.__file__).with_name("lib") / "release-wait.sh"
-        child = '. "$1"; release_external /bin/sleep 1.5; echo completed'
-        log_path = self.root / "service.log"
-        with log_path.open("w") as log:
-            r = m.Runner(self.root, self.root, env, log)
-            r._history = {name: [0.5]}
-            with patch.object(m, "PHASE_FLOOR", 1), r.phase(name):
-                r.command("/bin/bash", "-c", child, "fixture", library, cwd=self.root)
-        self.assertIn("completed", log_path.read_text())
-        self.assertIn("external-service time", log_path.read_text())
+        clock = 10.0
+        service_marker = None
+        process = Mock(returncode=0, stdout=None, stderr=None)
+
+        def start(_args, **kwargs):
+            nonlocal service_marker
+            directory = Path(kwargs["env"][owned.EXTERNAL_WAIT_ENV])
+            directory.with_name("admitted").touch()
+            service_marker = directory / "fixture"
+            service_marker.touch()
+            return process
+
+        def wait(timeout):
+            nonlocal clock
+            if clock < 12:
+                clock += timeout
+            elif service_marker.exists():
+                service_marker.unlink()
+            else:
+                clock += 0.2
+                return "completed", None
+            raise subprocess.TimeoutExpired(["fixture"], timeout)
+
+        process.communicate.side_effect = wait
+        log = io.StringIO()
+        r = m.Runner(self.root, self.root, {}, log)
+        r._history = {name: [0.5]}
+        with patch.object(owned.subprocess, "Popen", side_effect=start), \
+                patch.object(owned.time, "monotonic", side_effect=lambda: clock), \
+                patch.object(m, "finish_group"), patch.object(m, "PHASE_FLOOR", 1), r.phase(name):
+            self.assertEqual(r.command("fixture", capture=True), "completed")
+        self.assertIn("external-service time", log.getvalue())
 
     def test_external_service_wait_has_its_own_terminal_deadline(self):
         env, _ = self.private_budget()
