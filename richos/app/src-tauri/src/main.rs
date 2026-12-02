@@ -2933,6 +2933,8 @@ fn main() {
     // thread; nothing waits for it. It starts once the page has taken over the splash
     // (`first_frame::after_page`, in the hook), never before the first frame: its thread competes
     // for the processor in the same fraction of a second (Sage's plan 2026-11-14, rule 3).
+    #[cfg(target_os = "macos")]
+    let mut exit_code = 0;
     tauri::Builder::default()
         .on_window_event(|window, event| {
             #[cfg(target_os = "macos")]
@@ -4988,7 +4990,7 @@ fn main() {
         // A write failure here is logged and never fatal. The cost of one is that the next
         // launch is read as a crash-restart — an undercount by one, no splash once — which
         // is not worth refusing to close the app over.
-        .run(|handle, event| {
+        .run(move |handle, event| {
             if matches!(&event, tauri::RunEvent::Exit) {save_held_lease_choice(handle, false);richpass_host::shutdown(handle);}
             // =========================================================================
             // ROW 5 — "You close the window. The work keeps going. Quit ends it."
@@ -5001,6 +5003,10 @@ fn main() {
             // and returns; nothing here waits for him, and the question — when there is
             // one — is asked afterwards, from `ask_before_quitting`.
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                #[cfg(target_os = "macos")]
+                {
+                    exit_code = code.unwrap_or_default();
+                }
                 if let Some(state) = handle.try_state::<AppState>() {
                     let request = lifecycle::ExitRequest {
                         questions_pending: questions_pending(&state),
@@ -5172,6 +5178,19 @@ fn main() {
                     if let Err(error) = launch.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_clean_exit() {
                         eprintln!("[richos] launch record: could not mark a clean exit: {error}");
                     }
+                }
+
+                #[cfg(target_os = "macos")]
+                {
+                    // Both Tao's event-loop exit and AppKit's native Quit reach this event.
+                    // Complete Tauri's resource cleanup here because the callback won't return.
+                    // C exit handlers would free ONNX registries while background model loads
+                    // or inference can still use them. The kernel can reclaim them together
+                    // with the worker threads once explicit application cleanup is complete.
+                    handle.cleanup_before_exit();
+                    eprintln!("[richos] quit: application and runtime cleanup complete (status {exit_code}).");
+                    // SAFETY: _exit takes only an exit status and runs no user-space destructors.
+                    unsafe { libc::_exit(exit_code) }
                 }
             }
         });
