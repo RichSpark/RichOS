@@ -2630,8 +2630,12 @@
         "richos/tools/richpass/scripts/verify-release.py": "8e7e26ce7692065d31ac3f040924b984dc173ace3bec16b85ec81a4cfe89d5d9",
         "richos/tools/richpass/tests/formatter.cjs": "7529aa38fa914ac126a5b726991ca1602d1d74fbf58bd3f5f9ad87d9a8c312d5",
         "richos/tools/richpass/tests/layout.cjs": "68e54c92d8a7434cc3daa4fa924913f8ea68614479bddf5b452c3760010cfce5",
+        "richos/tools/richpass/tests/master.cjs": "b8678bcfcd15de49e5761ec075d139e0f6c8091de49ed3f1e919d3d73ac9d2eb",
         "richos/tools/richpass/tests/sessions.cjs": "8c19edfdd64e4663e7175634ee0d36e25034ccf96221ed1ca9dec8e13d5bd8a7",
-        "richos/tools/richpass/tests/standalone.cjs": "7c78ce5e7d725607cbd97b1655594f18b5daf59e8fbe9bb913f0e898fd36ddf2"
+        "richos/tools/richpass/tests/setup-layout.cjs": "5cbefc10d2b70620eceac4dab2f0dd9cc9675f4170d85e3fcf540ed1eaad1cc8",
+        "richos/tools/richpass/tests/standalone.cjs": "7c78ce5e7d725607cbd97b1655594f18b5daf59e8fbe9bb913f0e898fd36ddf2",
+        "richos/tools/richpass/tests/states.cjs": "330fd4ac134631a51ff2b1731717522d0efb36966dd66282f3f5797bad4c81ac",
+        "richos/tools/richpass/tests/verification.cjs": "925e7c475336fc968b3d90ef202b4c0a5428a6dab96695fa45a2b6f8db721119"
       },
       "common": {
         "requires": {

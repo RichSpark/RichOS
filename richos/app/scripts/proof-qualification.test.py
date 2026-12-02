@@ -228,6 +228,16 @@ class ProductionQualification(unittest.TestCase):
             item.argv.insert(1, "--list")
             self.assertIn("fresh", runner.recipe_of(item, logdir))
 
+    def test_richpass_pins_every_standalone_test_reader(self):
+        root = HERE.parents[2]
+        tests = root / "richos/tools/richpass/tests"
+        recipe = evidence.contract_for(root, "richpass-standalone")
+        contract = json.loads((root / recipe["qualification"]).read_text())
+        pins = contract["units"][recipe["qualification_unit"]]["sources"]
+        closure = evidence.require_closure(root, tests / "formatter.cjs", tests / "standalone.cjs")
+        readers = {path for path in closure if Path(path).suffix in (".js", ".cjs", ".mjs")}
+        self.assertTrue(readers.issubset(pins), sorted(readers - set(pins)))
+
     def test_every_environment_name_a_ui_suite_reads_is_bound_or_operational(self):
         """The family binds the environment names its review lists; a suite that starts reading
         a new one must add it there (or say why it is operational) before reuse can skip it."""
