@@ -195,6 +195,18 @@ class ProductionQualification(unittest.TestCase):
                 self.assertIn("cannot follow everything", reason)
                 self.assertIn(call, reason)
 
+    def test_phone_qualifies_with_both_qr_implementations_and_the_desktop(self):
+        root = HERE.parents[2]
+        recipe = evidence.contract_for(root, "phone.js")
+        self.assertNotIn("fresh", recipe)
+        evidence.qualify_recipe(root, recipe)
+        self.assertTrue({
+            "richos/app/ui/index.html",
+            "richos/app/ui/qr.js",
+            "richos/app/src-tauri/src/phone/mod.rs",
+            "richos/tools/phone-probe/lib/qr.js",
+        }.issubset(recipe["paths"]))
+
     def test_every_environment_name_a_ui_suite_reads_is_bound_or_operational(self):
         """The family binds the environment names its review lists; a suite that starts reading
         a new one must add it there (or say why it is operational) before reuse can skip it."""
