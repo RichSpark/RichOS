@@ -2,6 +2,31 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.12-nightly.20261202.133
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.12-nightly.20261202.133)
+
+- Added saving the regular Desktop or Overview in RichDesktop as a named place to jump back to, as you already could with a view of a workspace
+- Added finding RichDesktop's workspaces and saved places in RichFinder, not only its saved views; each result says whether it is a workspace, a saved place or a saved view
+- Added Stop Opening to RichDesktop while a saved view is still bringing back its windows; the windows already open stay where they are
+- Changed RichDesktop to its new design: Overview shows each workspace as a card with its windows drawn inside and whether it is open, beside a card for the regular Desktop; inside a workspace, a bar along the top shows whether the view is saved, the windows hidden behind others and what is in the view
+- Changed New Workspace, Add Windows and Save This View in RichDesktop from plain dialogs to lists that say what happens to each window, where Save This View lets you leave out any window or File Shelf item; Saved Views also shows whether each view is on screen or needs you
+- Changed RichDesktop's Settings to a panel by its Settings button where each choice applies at once and every keyboard shortcut is listed; your first Overview also shows how the mouse wheel moves between views
+- Changed grouping windows in RichDesktop's Arrange to make the group right away with its name ready to type beside it, instead of asking for the name first
+- Changed stepping out of Overview or in from the Desktop in RichDesktop to say you are at the end instead of jumping to the other one; Back and Forward say so too when there is nothing earlier or later
+- Changed RichDesktop's controls beside the Dock to hide and come back with the Dock when it hides automatically
+- Changed RichDesktop to start quietly with RichOS even when Always on is off, so its menu and shortcuts work as soon as RichOS is open; it still closes when you quit RichOS and shows its controls beside the Dock once you first use it
+- Changed RichGlance's Window capture to include what that app has open over the window, such as a menu or submenu, a menu from the menu bar, a hover card, a popover, a sheet or a panel, while other apps' windows stay out
+- Improved a window in a saved RichDesktop view that has not come back: it says when it is opening and offers to open the original once it is found; Reconnect Window lists the open windows to choose from
+- Improved RichDesktop's page in RichOS on a smaller screen, keeping its settings beside the description instead of stacking them
+- Fixed RichOS sometimes crashing when you quit it while its voice was still loading, which made macOS report that RichOS quit unexpectedly
+- Fixed RichDesktop's menu, the controls beside the Dock and its shortcuts doing nothing the first time you used them after it started by itself with Always on
+- Fixed RichGlance leaving its own editor windows and pinned pictures out of a capture, so Copy Text could not read them either; a pinned picture can now also be picked in Window capture
+- Fixed RichGlance's Capture when RichOS is quit showing On when macOS had not started it; it now says when it could not register or start; when Login Items needs your approval, an Open Login Items Settings button appears on RichGlance's page in RichOS
+- Fixed RichFiles leaving a drag-select box on screen when a right-click menu, another window or switching apps interrupted the drag
+- Fixed RichFiles Window Gestures and RichGlance Capture showing a generic app icon in System Settings instead of RichFiles' and RichGlance's
+- [technical] Added to RichDoctor's reports timings for RichDesktop showing itself for a command, RichFiles' drag-select box and RichGlance's Window captures that include a menu or popover
+
 ## 1.3.11-nightly.20261201.130
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.11-nightly.20261201.130)
