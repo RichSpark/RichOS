@@ -150,7 +150,8 @@ class GateEvidence:
                 body()
             except BaseException as error:
                 status = {"GateStopped": "stopped", "GateTimedOut": "timed-out",
-                          "GateNotAdmitted": "refused", "CommandCleanupError": "cleanup-failed"}.get(
+                          "PhaseTimedOut": "timed-out", "GateNotAdmitted": "refused",
+                          "CommandCleanupError": "cleanup-failed"}.get(
                               type(error).__name__, "stopped" if stopping() else "failed")
                 self.record(name, identity, status, read_log())
                 raise

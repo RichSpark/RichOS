@@ -2088,7 +2088,7 @@ class ReleaseScriptTests(unittest.TestCase):
         # directory through ../bin/cargo (lib/cargo_identity.py). Without them the output
         # lock resolves to "/release" and `app` refuses before packaging.
         for rel in ('lib/cargo-cache-env.sh', 'lib/cargo_identity.py', 'lib/machine_storage.py',
-                    'lib/github_access.py', 'lib/source_status.py', 'bin/cargo'):
+                    'lib/github_access.py', 'lib/owned_command.py', 'lib/source_status.py', 'bin/cargo'):
             (self.scripts / rel).parent.mkdir(exist_ok=True)
             shutil.copy2(Path(__file__).parent / rel, self.scripts / rel)
         self.config = root / n.CONFIG
