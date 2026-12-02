@@ -34,9 +34,10 @@ struct CanvasPlace {
     let label: String
     let detail: String
     let actions: [String]
+    var progress: String? = nil
 
     var isPreview: Bool { label == "Preview" }
-    var isOpening: Bool { label == "Opening" }
+    var isOpening: Bool { progress != nil }
     var needsAttention: Bool { label == "Needs you" || label == "Original unavailable" || label == "Opened in App" }
 }
 
@@ -373,15 +374,16 @@ final class CanvasSurface: NSView {
         let covered = Set(tiles.filter { $0.kind == .coveredLabel }.map(\.id))
         for tile in tiles {
             if tile.kind == .window && covered.contains(tile.id) && places[tile.id] == nil { continue }
-            let detail = places[tile.id]?.label ?? tile.map?.subtitle
-            let name = detail.map { tile.title + ", " + $0 } ?? tile.title
+            let place = places[tile.id]
+            let name = [tile.title, place?.label ?? tile.map?.subtitle, place?.progress]
+                .compactMap { $0 }.joined(separator: ", ")
             let frame = tile.kind == .group ? groupLabelFrame(for: tile) : tile.frame
             children.append(accessibleButton(name, frame: frame) { [weak self] in
                 guard let self else { return }
                 if self.editing { self.onClick?(CGPoint(x: frame.midX, y: frame.midY)) }
                 else { self.onKeyboardSelection?([tile.id]) }
             })
-            if tile.kind == .window, let place = places[tile.id] {
+            if tile.kind == .window, let place {
                 for (action, frame) in placeButtons(in: tile.frame, place: place) {
                     children.append(accessibleButton(action + " · " + tile.title, frame: frame) { [weak self] in
                         self?.onPlaceAction?(tile.id, action)
@@ -560,6 +562,7 @@ final class CanvasSurface: NSView {
     private func drawPlace(_ place: CanvasPlace, tile: CanvasTile, palette: DesktopDesign, selected: Bool) {
         let frame = tile.frame
         let border = NSBezierPath(roundedRect: frame.insetBy(dx: 0.8, dy: 0.8), xRadius: 9, yRadius: 9)
+        let actions = placeButtons(in: frame, place: place)
         palette.card.setFill()
         border.fill()
         if place.isPreview {
@@ -578,10 +581,9 @@ final class CanvasSurface: NSView {
                 }
             }
         } else {
-            let actions = placeButtons(in: frame, place: place)
-            let bottom = actions.first?.1.minY ?? frame.maxY - 6
+            let bottom = actions.first?.1.minY ?? min(frame.maxY - 6, frame.midY + 53)
             let expanded = frame.width >= 152 && frame.height >= 124
-            let roomForDetail = expanded && bottom - frame.minY >= 107
+            let roomForDetail = expanded && bottom - frame.minY >= 107 && (!place.isOpening || frame.height >= 174)
             let size = min(roomForDetail ? 44 : 32, frame.width - 8, frame.height - 38)
             let titleY = roomForDetail ? max(frame.minY + size + 10, bottom - 73)
                 : max(frame.minY + size + 4, bottom - 44)
@@ -594,15 +596,21 @@ final class CanvasSurface: NSView {
                                        width: titleRect.width, height: 19)
                 drawLabel(tile.title, in: titleRect, size: roomForDetail ? 20 : 14, color: palette.ink,
                           alignment: .center, serif: roomForDetail)
-                drawLabel(place.label, in: stateRect, size: roomForDetail ? 15 : 13,
+                let state = place.isOpening && !roomForDetail ? "Opening" : place.label
+                drawLabel(state, in: stateRect, size: roomForDetail ? 15 : 13,
                           color: place.needsAttention && place.label != "Opened in App" ? palette.attention : palette.ink,
                           alignment: .center)
                 if roomForDetail {
                     let detailRect = CGRect(x: frame.minX + 10, y: titleY + 47, width: frame.width - 20, height: 38)
                     drawLabel(place.detail, in: detailRect, size: 14, color: palette.soft, alignment: .center)
                 }
-                if place.isOpening, roomForDetail {
-                    drawSpinner(at: CGPoint(x: frame.midX, y: bottom - 10), palette: palette)
+                if let progress = place.progress, roomForDetail {
+                    let width = min(frame.width - 20, Self.titleWidth(progress) + 23)
+                    let y = min(frame.maxY - 22, titleY + 84)
+                    let x = frame.midX - width / 2
+                    drawSpinner(at: CGPoint(x: x + 6, y: y + 9), palette: palette)
+                    let line = CGRect(x: x + 19, y: y, width: width - 19, height: 19)
+                    drawLabel(progress, in: line, size: 14, color: palette.ink)
                 }
             }
         }
@@ -612,7 +620,7 @@ final class CanvasSurface: NSView {
         if !selected { border.setLineDash(dash, count: dash.count, phase: 0) }
         border.lineWidth = selected ? 2.5 : 1.5
         border.stroke()
-        for (index, button) in placeButtons(in: frame, place: place).enumerated() {
+        for (index, button) in actions.enumerated() {
             let path = NSBezierPath(roundedRect: button.1, xRadius: 8, yRadius: 8)
             (index == 0 ? palette.gold : palette.ground).setFill()
             path.fill()

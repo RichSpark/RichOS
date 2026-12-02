@@ -84,7 +84,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var preferredMember: UUID?
     private var placeStatuses: [UUID: CanvasPlace] = [:]
     private var pendingPlaceActions: Set<UUID> = []
-    private var openingPlaces: [UUID: String] = [:]
+    private var openingPlaces: [UUID: CanvasPlace] = [:]
     private var stagePreview = false
     private var paused: DesktopView?
     private var sweep: [CanvasGeometry.Member] = []
@@ -2167,7 +2167,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     result = .failed
                 }
             case "Open Chat", "Open Window":
-                self.openingPlaces[id] = self.openingText(source, member: member)
+                self.markOpening(member, source: source)
                 self.updatePlaces(workspace, with: self.nativeWindows)
                 if source.kind == .richFiles || source.kind == .richOS {
                     result = await SuiteSources.restore(id, source: source, display: coordinates.nativeFrame,
@@ -2195,14 +2195,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func openingText(_ source: WindowSource, member: WorkspaceWindow) -> String {
+    private func markOpening(_ member: WorkspaceWindow, source: WindowSource) {
+        let progress: String
         switch source.kind {
         case .web:
-            if let url = source.url, let time = mediaTime(in: url) { return "Opening the link at " + time }
-            return "Opening the link in " + member.ownerName
-        case .document: return "Opening the original in " + member.ownerName
-        default: return "Opening in " + member.ownerName
+            if let url = source.url, let time = mediaTime(in: url) { progress = "Opening the link at " + time }
+            else { progress = "Opening the link in " + member.ownerName }
+        case .document: progress = "Opening the original in " + member.ownerName
+        default: progress = "Opening in " + member.ownerName
         }
+        let previous = placeStatuses[member.id]
+        openingPlaces[member.id] = CanvasPlace(label: previous?.label ?? "Opening",
+            detail: previous?.detail ?? "", actions: [], progress: progress)
     }
 
     private func mediaTime(in url: URL) -> String? {
@@ -2290,8 +2294,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let source = saved?.placements.first(where: { $0.windowID == item.id })?.source ?? item.source
             let app = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first
             let status: CanvasPlace
-            if let detail = openingPlaces[item.id] {
-                placeStatuses[item.id] = CanvasPlace(label: "Opening", detail: detail, actions: [])
+            if let opening = openingPlaces[item.id] {
+                placeStatuses[item.id] = opening
                 continue
             }
             switch restoredSources[item.id] {
@@ -2565,7 +2569,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if source.kind == .application {
                     result = .needsWindow
                 } else {
-                    self.openingPlaces[item.id] = self.openingText(source, member: item)
+                    self.markOpening(item, source: source)
                     self.updatePlaces(workspace, with: self.nativeWindows)
                     if source.kind == .richFiles || source.kind == .richOS {
                         result = await SuiteSources.restore(item.id, source: source, display: coordinates.nativeFrame)
