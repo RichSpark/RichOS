@@ -27,7 +27,6 @@ func prepareDictationModels() async throws {
 func transcribeDictationStream(updates: Bool, standby: Bool) async throws {
     if standby {
         try await prepareDictationModels()
-        try FileHandle.standardOutput.write(contentsOf: Data("{\"cached\":true}\n".utf8))
     }
     let models: AsrModels
     if let path = ProcessInfo.processInfo.environment["RICHOS_DICTATION_PARAKEET_DIR"] {
@@ -44,6 +43,9 @@ func transcribeDictationStream(updates: Bool, standby: Bool) async throws {
         rightContextSeconds: 1, minContextForConfirmation: 6))
     try await manager.loadModels(models)
     try await manager.startStreaming()
+    if standby {
+        try FileHandle.standardOutput.write(contentsOf: Data("{\"cached\":true}\n".utf8))
+    }
     guard let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)
         else { throw CocoaError(.coderInvalidValue) }
     let input = FileHandle.standardInput
