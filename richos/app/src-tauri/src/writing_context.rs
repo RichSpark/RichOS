@@ -121,11 +121,22 @@ fn normalized(term: &str) -> String {
         .collect()
 }
 
+fn short_acronym(word: &str) -> bool {
+    word.len() == 3 && word.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
 fn candidates<'a>(
     source: &'a str,
     spoken: &'a [(String, String)],
 ) -> impl Iterator<Item = (Score, String)> + 'a {
     let title: Vec<_> = words(source).take(16).collect();
+    let title_acronyms: Vec<_> = title.iter().copied().filter(|word| short_acronym(word)).collect();
+    let has_name_anchor = !title_acronyms.is_empty()
+        && title.iter().any(|word| {
+            word.chars().count() >= 5
+                && word.chars().any(char::is_uppercase)
+                && spoken.iter().any(|(_, typed)| typed.as_str() == *word)
+        });
     title
         .into_iter()
         .filter(|word| word.chars().any(char::is_uppercase))
@@ -133,13 +144,23 @@ fn candidates<'a>(
         .filter_map(move |word| {
             let key = normalized(word);
             let len = key.chars().count();
-            let allowance = if len >= 8 { 2 } else { usize::from(len >= 4) };
+            let corroborated_acronym = has_name_anchor && short_acronym(word);
+            let allowance = if len >= 8 {
+                2
+            } else {
+                usize::from(len >= 4 || corroborated_acronym)
+            };
             let best = spoken
                 .iter()
                 .filter(|(sound, typed)| {
                     typed != word
                         && sound.starts_with(key.chars().next().unwrap_or_default())
                         && sound.chars().count().abs_diff(len) <= allowance
+                        // Keep a short acronym already present in this title. Only offer
+                        // a fuzzy spelling for another acronym in a corroborated title.
+                        && (!corroborated_acronym
+                            || sound == &key
+                            || (short_acronym(typed) && !title_acronyms.contains(&typed.as_str())))
                 })
                 .map(|(sound, _)| levenshtein(&key, sound))
                 .min()?;
@@ -162,5 +183,22 @@ mod tests {
         .collect();
         assert_eq!(hints, ["KestrelOps", "RichScribe"]);
         assert!(candidates("KestralOps", &spoken).next().is_none());
+    }
+
+    #[test]
+    fn ambiguous_short_acronyms_need_a_corroborating_name() {
+        let spoken = spans("Ask KestrelOps about AVR.");
+        let hints: Vec<_> = candidates("KestrelOps AVT rollout", &spoken)
+            .map(|(_, hint)| hint)
+            .collect();
+        assert_eq!(hints, ["AVT"]);
+        assert!(candidates("Harborside AVT rollout", &spoken).next().is_none());
+        assert!(candidates("KestrelOps AVR and AVT", &spoken).next().is_none());
+        let ordinary_word = spans("Ask KestrelOps about art.");
+        assert!(candidates("KestrelOps AVT rollout", &ordinary_word).next().is_none());
+        assert_eq!(
+            candidates("AVT rollout", &spans("Ask about avt.")).next().unwrap().1,
+            "AVT"
+        );
     }
 }
