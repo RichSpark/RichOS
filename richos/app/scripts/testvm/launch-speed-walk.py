@@ -457,10 +457,12 @@ def check_results(results):
     """The --checks launches: what each was required to show, and whether it did."""
     out = []
     for r in results:
-        said = [e['what'] for e in r.get('events', [])]
+        events = r.get('events', [])
+        said = [e['what'] for e in events]
         text = '\n'.join(e['text'] for e in r.get('lines', []))
         if r['label'] == 'checks:failing-step':
-            ok = 'alert frame' in said and 'exited after the alert' in said and 'application startup:' in text
+            dismissed = any(e['what'] == 'alert dismissed' and e.get('osascript') == 0 for e in events)
+            ok = 'alert frame' in said and dismissed and 'exited after the alert' in said and 'application startup:' in text
             out.append({'check': 'a start-up step made to fail ends in the alert and the exit', 'pass': ok,
                         'events': said, 'reported': [l for l in text.splitlines() if 'application startup' in l][:3]})
         elif r['label'] == 'checks:quit-during-startup':
@@ -565,13 +567,15 @@ def walk(a):
         return {'label': label, 'app': INSTALLED, 'owns': owns, 'env': env(home), 'menu_quit': 'Quit RichOS',
                 'done': LAUNCH_LINE, 'settle': 90, **extra}
 
+    probe_script = 'python3 ' + shlex.quote(work + '/launch-speed-guest.py')
+
     def run_plan(name, plan):
         """Run one plan in the guest and pull its results back; the probe quits what it starts."""
         plan_file = work + '/' + name + '.json'
         local = a.out / (name + '.json')
         local.write_text(json.dumps(plan, indent=1))
         push(local, plan_file)
-        said = g('python3 ' + shlex.quote(work + '/launch-speed-guest.py') + ' --plan ' + shlex.quote(plan_file)
+        said = g(probe_script + ' --plan ' + shlex.quote(plan_file)
                  + ' --out ' + shlex.quote(work + '/' + name) + ' 2>&1; echo "probe exit $?"', 3600)
         (a.out / (name + '.probe.txt')).write_text(said + '\n')
         for line in said.splitlines():
@@ -586,16 +590,29 @@ def walk(a):
         failure['plan'] = name
         crash = failure['crash_report']
         sentence = 'FAILED %s (pid %s): %s.' % (failure['label'], failure['pid'], failure['reason'])
+        report = {'facts': facts, 'summary': {'incomplete': True, 'refused': True},
+                  'sentence': sentence, 'failure': failure, 'launches': [], 'checks': [], 'refusing': True}
+        report_path = a.out / 'report.json'
+        remote = work + '/' + name
+        wait_for_report = failure['kind'] == 'crash' and failure['pid'] is not None and not crash
+        if wait_for_report:
+            failure['crash_report_pending'] = True
+        # Publish the failure before collecting evidence. No further launch can start from here.
+        report_path.write_text(json.dumps(report, indent=1) + '\n')
+        if wait_for_report:
+            print(sentence + ' Collecting the macOS crash report.', file=sys.stderr, flush=True)
+            try:
+                crash = g(probe_script + ' --wait-for-crash ' + shlex.quote(remote + '/probe.json'), 125) or None
+                failure['crash_report'] = crash
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                failure.setdefault('collection_errors', []).append(str(error))
+            finally:
+                del failure['crash_report_pending']
         if crash:
             sentence += ' Crash report (guest): ' + crash
         elif failure['kind'] in ('crash', 'crash-recovery'):
             sentence += ' No new crash report was available in the guest.'
-        report = {'facts': facts, 'summary': {'incomplete': True, 'refused': True},
-                  'sentence': sentence, 'failure': failure, 'launches': [], 'checks': [], 'refusing': True}
-        report_path = a.out / 'report.json'
-        # Record the verdict even if the guest disappears before the evidence can be copied.
-        report_path.write_text(json.dumps(report, indent=1) + '\n')
-        remote = work + '/' + name
+        report['sentence'] = sentence
         local = a.out / 'launch-speed' / name
         local.mkdir(parents=True, exist_ok=True)
         files = [(remote + '/probe.json', local / 'probe.json')]

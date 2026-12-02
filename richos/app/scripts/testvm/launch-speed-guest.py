@@ -12,6 +12,7 @@ by the app's own menu Quit first (so the next launch is a fresh one, which shows
 verifies each is gone. A broken launch stops the plan and writes its failure to probe.json.
 
   launch-speed-guest.py --plan PLAN.json --out DIR
+  launch-speed-guest.py --wait-for-crash PROBE.json
 
 PLAN.json is a list of launches, in order:
   {"label": "...", "app": "/Applications/RichOS.app", "owns": ["/Applications/RichOS.app", ...],
@@ -34,7 +35,11 @@ import time
 
 
 STARTUP_IDLE_SECONDS = 25
-CRASH_REPORT_SECONDS = 12
+STARTUP_LOG_SECONDS = 50
+CRASH_REPORT_GRACE_SECONDS = 12
+# A failed plan is already over when this runs. Nightly 132 took up to 111 s
+# between a native crash and publication of its diagnostic report.
+CRASH_REPORT_SECONDS = 125
 # Darwin sys/event.h. Python exposes NOTE_EXIT but does not expose NOTE_EXITSTATUS.
 NOTE_EXITSTATUS = 0x04000000
 CRASH_SIGNALS = {signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGILL,
@@ -82,6 +87,17 @@ def crash_report(since, pid, executables):
         except OSError:
             continue
     return None
+
+
+def wait_for_crash_report(since, pid, seconds):
+    """Allow ReportCrash a bounded time to publish the report for this PID."""
+    deadline = time.monotonic() + seconds
+    while True:
+        path = crash_report(since, pid, ())
+        remaining = deadline - time.monotonic()
+        if path or remaining <= 0:
+            return path
+        time.sleep(min(0.5, remaining))
 
 
 def blocking_dialog(pid, recovery_only=False):
@@ -164,16 +180,14 @@ class CrashWatch:
     def report(self):
         return crash_report(self.started, self.pid, self.executables) if self.started is not None else None
 
-    def after_quit(self, how, report=None, dialog=None):
+    def after_quit(self, how, report=None, dialog=None, expected_alert_exit=False):
         self.read_exit()
         dialog = dialog or blocking_dialog(self.pid, self.recovery_only)
         report = report or self.report()
-        if self.crash_signal and report is None:
-            # The kernel can report a crash before ReportCrash publishes the .ips.
-            end = time.monotonic() + CRASH_REPORT_SECONDS
-            while report is None and time.monotonic() < end:
-                time.sleep(0.2)
-                report = self.report()
+        if expected_alert_exit and not dialog and self.crash_signal == 'SIGABRT':
+            return 'aborted after the expected startup alert', None
+        if self.crash_signal and not report and self.started is not None and self.pid is not None:
+            report = wait_for_crash_report(self.started, self.pid, CRASH_REPORT_GRACE_SECONDS)
         if report or self.crash_signal:
             detail = 'native crash' + (' (%s)' % self.crash_signal if self.crash_signal else '')
             return 'crashed', {'kind': 'crash', 'reason': detail, 'crash_report': report,
@@ -299,6 +313,7 @@ def launch(n, step, out, watch):
     cmd += ['--stdout', log, '--stderr', log]
     t_open = watch.started = time.time()
     startup = StartupProgress(time.monotonic())
+    log_deadline = startup.last + STARTUP_LOG_SECONDS
     try:
         opened = subprocess.run(cmd, capture_output=True, text=True, timeout=STARTUP_IDLE_SECONDS)
         open_error = (opened.stderr.strip() or 'open exited %s' % opened.returncode) if opened.returncode else None
@@ -314,6 +329,7 @@ def launch(n, step, out, watch):
     quit_at = step.get('quit_at')
     failure = report = None
     dialog = None
+    expected_alert_exit = False
     next_startup_check = startup.last + 2
     next_report_check = startup.last
     while time.time() < end:
@@ -330,6 +346,10 @@ def launch(n, step, out, watch):
             report = watch.report()
             next_report_check = tick + 0.5
         if report or watch.crash_signal:
+            break
+        if not lines and tick >= log_deadline:
+            failure = {'kind': 'no-log', 'reason': 'no app log line within %d s' % STARTUP_LOG_SECONDS,
+                       'crash_report': None}
             break
         if done_at is None and tick >= next_startup_check:
             next_startup_check = tick + 1
@@ -372,14 +392,16 @@ def launch(n, step, out, watch):
             events.append({'what': 'alert frame', 't': time.time()})
             # A panic in start-up can raise the alert twice (the panic, then the abort that ends
             # the process from inside the window's callback); each is dismissed as it comes.
-            gone = False
+            gone = dismissed = False
             for _ in range(3):
                 r = dismiss_alert()
+                dismissed |= r.returncode == 0
                 events.append({'what': 'alert dismissed', 't': time.time(), 'osascript': r.returncode,
                                'stderr': r.stderr.strip()[:300]})
                 gone = wait_gone(pid, 10)
                 if gone:
                     break
+            expected_alert_exit = dismissed and gone
             events.append({'what': 'exited after the alert' if gone else 'STILL RUNNING after the alert',
                            't': time.time()})
             break
@@ -391,6 +413,12 @@ def launch(n, step, out, watch):
         if step.get('done') and done_at is None and any('boot complete' in t for _, t in lines):
             end = min(end, now + 6.0)
         time.sleep(0.02)
+    else:
+        # CPU activity can keep the idle watchdog open for the rest of the launch
+        # window. Without an app log at that boundary there is nothing to time.
+        if not lines:
+            failure = {'kind': 'no-log', 'reason': 'launch window ended without an app log line',
+                       'crash_report': None}
     stop.set()
     follower.join()
     children = [r[0] for r in ps_rows() if pid is not None and r[1] == pid]
@@ -418,7 +446,7 @@ def launch(n, step, out, watch):
     if not failure and not report and not dialog and not watch.crash_signal:
         # Use the existing pause to give the quit report time to arrive before the next open.
         time.sleep(step.get('pause', 2.0))
-    how, crash = watch.after_quit(how, report, dialog)
+    how, crash = watch.after_quit(how, report, dialog, expected_alert_exit)
     failure = crash or failure
     # What the app said while it quit (the splash picked for the next start, its opening drawn, the
     # update put in place), read after it ended: unstamped.
@@ -441,9 +469,21 @@ def launch(n, step, out, watch):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--plan', required=True)
-    p.add_argument('--out', required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--plan')
+    mode.add_argument('--wait-for-crash', type=Path)
+    p.add_argument('--out')
     a = p.parse_args()
+    if a.wait_for_crash:
+        row = json.loads(a.wait_for_crash.read_text())['results'][-1]
+        if row['failure']['kind'] == 'crash' and row['pid'] is not None and row['t_open'] is not None:
+            path = wait_for_crash_report(row['t_open'], row['pid'],
+                                         CRASH_REPORT_SECONDS - CRASH_REPORT_GRACE_SECONDS)
+            if path:
+                print(path)
+        return 0
+    if not a.out:
+        p.error('--plan requires --out')
     os.makedirs(a.out, exist_ok=True)
     with open(a.plan) as f:
         plan = json.load(f)
@@ -460,7 +500,7 @@ def main():
                 pid = watch.pid
                 how = quit_pid(pid, '') if pid else 'no process found'
                 how, crash = watch.after_quit(how)
-                row = {'n': n, 'label': step['label'], 'app': step['app'], 'pid': pid,
+                row = {'n': n, 'label': step['label'], 'app': step['app'], 'pid': pid, 't_open': watch.started,
                        'quit': how, 'all_gone': not (pid and alive(pid)), 'events': [], 'lines': [],
                        'failure': crash or {'kind': 'probe-error', 'reason': str(error), 'crash_report': None}}
         results.append(row)

@@ -191,8 +191,8 @@ check('the sentence names both fixed limits and their ratios, and no Dictionary 
       and 'Dictionary' not in said_scaled, said_scaled)
 
 
-def check_crash_report_pid():
-    from unittest.mock import patch
+def check_guest_failures():
+    from unittest.mock import Mock, patch
 
     guest_spec = importlib.util.spec_from_file_location('launch_speed_guest', HERE.parent / 'launch-speed-guest.py')
     guest = importlib.util.module_from_spec(guest_spec)
@@ -219,14 +219,73 @@ def check_crash_report_pid():
               and guest.crash_report(stamp + 1, 42, executables) is None)
 
 
-check_crash_report_pid()
+    now = [0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    collection_seconds = guest.CRASH_REPORT_SECONDS - guest.CRASH_REPORT_GRACE_SECONDS
+    with (
+        patch.object(guest.time, 'monotonic', side_effect=lambda: now[0]),
+        patch.object(guest.time, 'sleep', side_effect=sleep),
+        patch.object(guest, 'crash_report', side_effect=lambda *_: 'late.ips' if now[0] >= 111 else None),
+    ):
+        check('post-verdict collection catches a report after a 111 s delay',
+              guest.wait_for_crash_report(100, 42, collection_seconds) == 'late.ips')
+    now[0] = 0
+    with (
+        patch.object(guest.time, 'monotonic', side_effect=lambda: now[0]),
+        patch.object(guest.time, 'sleep', side_effect=sleep),
+        patch.object(guest, 'crash_report', return_value=None),
+    ):
+        check('an unpublished report ends collection at the bound',
+              guest.wait_for_crash_report(100, 42, collection_seconds) is None and now[0] == collection_seconds)
+
+    step = {'label': 'checks:failing-step', 'app': '/Applications/Fixture.app',
+            'owns': ['/Applications/Fixture.app'], 'alert': True, 'settle': 90}
+    queue = Mock()
+    queue.control.return_value = []
+    watch = guest.CrashWatch(step, queue)
+    watch.crash_signal = 'SIGABRT'
+    with patch.object(guest, 'blocking_dialog', return_value=None):
+        check('only the confirmed deliberate abort is a normal outcome of the alert check',
+              watch.after_quit('already gone', expected_alert_exit=True) ==
+              ('aborted after the expected startup alert', None)
+              and watch.after_quit('already gone')[1]['kind'] == 'crash')
+        watch.crash_signal = 'SIGSEGV'
+        check('the deliberate alert check still refuses an unexpected native signal',
+              watch.after_quit('already gone', expected_alert_exit=True)[1]['kind'] == 'crash')
+
+    now[0] = 1000
+    watch = guest.CrashWatch(step, queue)
+    process = (42, 1, '/Applications/Fixture.app/Contents/MacOS/Fixture')
+    with (
+        tempfile.TemporaryDirectory() as root,
+        patch.object(guest.time, 'time', side_effect=lambda: now[0]),
+        patch.object(guest.time, 'monotonic', side_effect=lambda: now[0]),
+        patch.object(guest.time, 'sleep', side_effect=sleep),
+        patch.object(guest, 'ps_rows', side_effect=[[], [process], [process]]),
+        patch.object(guest, 'process_cpu', side_effect=lambda _: str(now[0])),
+        patch.object(guest, 'blocking_dialog', return_value=None),
+        patch.object(guest, 'follow'),
+        patch.object(guest, 'alive', return_value=False),
+        patch.object(guest.subprocess, 'run', return_value=Mock(returncode=0)),
+    ):
+        row = guest.launch(1, step, root, watch)
+    check('a CPU-active silent launch fails before its 90 s settle',
+          row['failure']['kind'] == 'no-log' and row['startup_cpu_samples'] > 1
+          and 'within %d s' % guest.STARTUP_LOG_SECONDS in row['failure']['reason']
+          and now[0] - row['t_open'] < step['settle'] and row['lines'] == [])
+
+
+check_guest_failures()
 
 
 # THE WALK ITSELF, AGAINST A FAKE GUEST: main() runs as the nightly runs it, every guest command and
 # every push and pull answered here, and every launch given the time `time_for(label, n)` says
 # (from the launch line, as a real build writes it). What the walk asked the guest to launch is
 # read back from the plans it wrote.
-def walk_in_fake_guest(time_for, extra=(), install_path_migrates=True, failure_in=None):
+def walk_in_fake_guest(time_for, extra=(), install_path_migrates=True, failure_in=None, delayed_crash=False):
     import contextlib
     import io
     import json
@@ -239,6 +298,7 @@ def walk_in_fake_guest(time_for, extra=(), install_path_migrates=True, failure_i
         (root / 'run' / vm).mkdir(parents=True)
         (root / 'run' / vm / 'payload').write_text(payload + '\n')
         out = root / 'out'
+        crash_path = '/Users/admin/Library/Logs/DiagnosticReports/test.ips'
 
         def probe(plan_file):
             name = Path(plan_file).stem
@@ -264,7 +324,7 @@ def walk_in_fake_guest(time_for, extra=(), install_path_migrates=True, failure_i
                 row = results[0]
                 row['quit'] = 'crashed'
                 row['failure'] = {'kind': 'crash', 'reason': 'native crash (SIGABRT)',
-                                  'crash_report': '/Users/admin/Library/Logs/DiagnosticReports/test.ips'}
+                                  'crash_report': None if delayed_crash else crash_path}
             probes[name] = results
             if name == failure_in:
                 return 'probe failure ' + json.dumps({**row['failure'], 'pid': row['pid'],
@@ -276,6 +336,13 @@ def walk_in_fake_guest(time_for, extra=(), install_path_migrates=True, failure_i
             if 'launch-speed-guest.py --plan' in command:
                 args = shlex.split(command)
                 return probe(args[args.index('--plan') + 1])
+            if 'launch-speed-guest.py --wait-for-crash' in command:
+                early = json.loads((out / 'report.json').read_text())
+                check('the host records the terminal failure before waiting for its report',
+                      early['sentence'].startswith('FAILED ') and early['failure']['crash_report_pending']
+                      and early['failure']['crash_report'] is None
+                      and set(probes) == {'fresh', 'switch'}, early)
+                return crash_path
             if 'echo migrated' in command:
                 return 'migrated' if install_path_migrates else ''
             for needle, answer in (('PlistBuddy', '1.3.3'), ('ls -d', payload + '/launch-speed/candidate/RichOS.app'),
@@ -337,12 +404,13 @@ check('a walk whose every start is within the limits passes', fast_code == 0 and
 
 
 crash_code, crash_report, crash_plans = walk_in_fake_guest(lambda label, n: 300,
-                                                         ('--report-only',), failure_in='switch')
+                                                         ('--report-only',), failure_in='switch', delayed_crash=True)
 check('a native crash in a later plan ends even a report-only walk before the next route',
       crash_code == 1 and set(crash_plans) == {'fresh', 'switch'} and crash_report['summary']['refused']
       and crash_report['sentence'].startswith('FAILED rule-switch:prep')
       and '/Users/admin/Library/Logs/DiagnosticReports/test.ips' in crash_report['sentence']
-      and crash_report['failure']['saved_crash_report'] == 'test.ips', crash_report)
+      and crash_report['failure']['saved_crash_report'] == 'test.ips'
+      and 'crash_report_pending' not in crash_report['failure'], crash_report)
 
 
 def judged_in(plans, route, plan=None):
@@ -435,7 +503,8 @@ with tempfile.TemporaryDirectory() as d:
 check("the receipt's tree digest is the updater's", got == '6e96a12b30eb6d6763477bfec950ae61bc1d0a701a9421d529986c7a80ca58fa', got)
 
 results = [
-    {'label': 'checks:failing-step', 'events': [{'what': 'alert frame'}, {'what': 'exited after the alert'}],
+    {'label': 'checks:failing-step', 'events': [{'what': 'alert frame'}, {'what': 'alert dismissed', 'osascript': 0},
+                                               {'what': 'exited after the alert'}],
      'lines': [{'text': '[richos] application startup: panicked at src/main.rs:1:1 — open ledger'}]},
     {'label': 'checks:quit-during-startup', 'events': [{'what': 'quit pressed during start-up'}, {'what': 'gone after the quit'}],
      'lines': []},
