@@ -1336,14 +1336,50 @@ def walk_duration(receipt, phase):
         return None
 
 
+def gate_receipt_duration(receipt):
+    """Read the phase footer of a retained passing gate, even after log rotation."""
+    try:
+        row = json.loads(receipt.read_text())
+        name = row["gate"]
+        if (row["status"] != "passed" or row["run_id"] != receipt.parent.name
+                or name not in GATE_NAMES or receipt.stem != name.replace("/", "-")):
+            return None
+        with receipt.with_suffix(".log").open("rb") as log:
+            log.seek(max(0, log.seek(0, os.SEEK_END) - 8192))
+            lines = log.read().decode("utf-8", errors="replace").splitlines()
+        for line in reversed(lines):
+            event = LOG_EVENT.match(line)
+            phase = PHASE_EVENT.fullmatch(event[1]) if event else None
+            if phase and phase[1] == name and phase[3]:
+                seconds = float(phase[3])
+                if 0 < seconds < math.inf:
+                    return name, seconds
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
 def phase_history(state, current_log):
     samples = defaultdict(dict)
+    current_run = current_log.stem if current_log is not None else None
+
+    def remember(name, run, seconds):
+        samples[name][run] = max(samples[name].get(run, 0), seconds)
+
     logs = sorted((state / "logs").glob("*.log"), reverse=True)
     logs = [path for path in logs
             if path != current_log and re.fullmatch(RUN_ID_PATTERN, path.stem)]
     for path in logs:
         for name, seconds in recorded_phase_times(path).items():
-            samples[name][path.stem] = seconds
+            remember(name, path.stem, seconds)
+    for receipt in (state / "gate-evidence").glob("*/gates-*.json"):
+        run = receipt.parent.name
+        if run == current_run or not re.fullmatch(RUN_ID_PATTERN, run):
+            continue
+        duration = gate_receipt_duration(receipt)
+        if duration:
+            name, seconds = duration
+            remember(name, run, seconds)
     # A run can include a short attempt and a much longer one. Compare all
     # completed receipts with the coordinator log and keep the longest per run.
     for name, folder in ((LAUNCH_SPEED_PHASE, "launch-speed"),
@@ -1353,14 +1389,14 @@ def phase_history(state, current_log):
             match = re.match(RUN_ID_PATTERN, path.name)
             if not match:
                 continue
-            if current_log is not None and match[0] == current_log.stem:
+            if match[0] == current_run:
                 continue
             candidates = ([path] if path.name.endswith(".run.json") else
                           sorted(path.glob("attempt-*/run.json"), reverse=True) + [path / "run.json"])
             for receipt in candidates:
                 seconds = walk_duration(receipt, name)
                 if seconds is not None:
-                    samples[name][match[0]] = max(samples[name].get(match[0], 0), seconds)
+                    remember(name, match[0], seconds)
     return {name: list(runs.values()) for name, runs in samples.items()}
 
 

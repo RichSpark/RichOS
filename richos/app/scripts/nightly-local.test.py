@@ -2412,6 +2412,20 @@ time.sleep(120)
         print(f"Stand-in received TERM {signalled - expires[0]:+.2f}s from the {limit}s deadline. "
               "One attempt, one stopped escalation for the lead and evidence preserved.", flush=True)
 
+    def test_gate_deadline_uses_retained_pass_after_coordinator_log_rotation(self):
+        r = self.runner()
+        gate = m.UI_SUITE_GATE
+        for index, status, seconds in ((1, "passed", 2000), (2, "passed", 1000), (3, "timed-out", 8400)):
+            run = f"2026120{index}T000000Z-12345678"
+            folder = r.state / "gate-evidence" / run
+            folder.mkdir(parents=True)
+            (folder / "gates-ui-suite.json").write_text(json.dumps({
+                "gate": gate, "run_id": run, "status": status,
+            }))
+            (folder / "gates-ui-suite.log").write_text(
+                f"[time] === phase {gate} ends: {seconds}s ===\n")
+        self.assertEqual(r.phase_limit(gate)[0], 2500)
+
     def test_a_launch_over_500_ms_p95_refuses_the_build_after_one_more_try(self):
         passed = [{"step": s, "outcome": "PASS"} for s in m.NEW_USER_WALK_STEPS]
         r, calls = self.build_that_walks_as_a_new_user(passed)
