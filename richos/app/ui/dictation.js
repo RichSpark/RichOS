@@ -245,46 +245,38 @@
   }
 
   function vocabularyHtml() {
-    let html = `<section class="dict-sec" id="dict-vocabulary"><div class="dict-sec-h"><h4 class="dict-sec-t">Vocabulary</h4>${vocabularySaved ? '<span class="dict-saved" role="status">Saved.</span>' : ""}</div><p class="voc-lede">Fix the spelling of names you use often. Choose a company to keep its spelling rules separate.</p>`;
+    let html = `<section class="dict-sec" id="dict-vocabulary"><div class="dict-sec-h"><h4 class="dict-sec-t">Vocabulary</h4>${vocabularySaved ? '<span class="dict-saved" role="status">Saved.</span>' : ""}</div><p class="voc-lede">Personal spellings work anywhere you dictate. Use them for names or terms RichScribe consistently mishears.</p>`;
     if (!vocabulary) return html + `<p class="voc-state" role="status">${esc(vocabularyError || "Loading…")}</p></section>`;
     const companies = window.RichCompanyOrder(vocabulary.companies || []), selected = vocabulary.selectedCompany;
     const company = companies.find(c => c.id === selected);
-    if (!companies.length) {
-      html += `<div class="voc-empty">${ICON.info}<p class="voc-empty-t">Add a company in RichOS to save its vocabulary.</p><button class="dict-btn" type="button" data-act="voc-add-company">Add company</button></div>`;
-      if (vocabularyForm) html += spellingFormHtml();
-    } else {
-      html += `<div class="voc-pick"><span class="voc-pick-l" id="voc-company-label">Company</span><div class="voc-pop"><button class="voc-select" type="button" id="voc-company" aria-labelledby="voc-company-label voc-company-name" aria-haspopup="listbox" aria-expanded="${vocabularyPicker}" aria-controls="voc-companies" data-act="voc-picker" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}><span id="voc-company-name">${esc(company ? company.name : "None")}</span>${downChevron}</button>`;
+    if (companies.length) {
+      html += `<div class="voc-pick"><span class="voc-pick-l" id="voc-company-label">Spelling rules</span><div class="voc-pop"><button class="voc-select" type="button" id="voc-company" aria-labelledby="voc-company-label voc-company-name" aria-haspopup="listbox" aria-expanded="${vocabularyPicker}" aria-controls="voc-companies" data-act="voc-picker" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}><span id="voc-company-name">${esc(company ? company.name : "Personal")}</span>${downChevron}</button>`;
       if (vocabularyPicker) {
         html += '<div class="voc-list" id="voc-companies" role="listbox" aria-labelledby="voc-company-label">';
-        [{id:"",name:"None"}, ...companies].forEach(c => {
+        [{id:"",name:"Personal"}, ...companies].forEach(c => {
           const chosen = (selected || "") === c.id;
           html += `<button class="voc-opt" type="button" role="option" aria-selected="${chosen}" data-act="voc-company" data-company="${esc(c.id)}">${chosen ? ICON.check : '<span class="voc-nock"></span>'}${esc(c.name)}</button>`;
         });
         html += '</div>';
       }
       html += '</div></div>';
-      if (vocabularyError || vocabulary.error) html += `<div class="voc-warn" role="alert">${ICON.info}<p>${esc(vocabularyError || vocabulary.error)}</p></div>`;
-      if (!company) {
-        html += '<p class="voc-state">No vocabulary selected.</p>';
-        if (vocabularyForm) html += spellingFormHtml();
-      }
-      else {
-        const rules = vocabulary.rules || [];
-        if (rules.length) {
-          html += `<div class="voc-table" role="table" aria-label="Spelling rules for ${esc(company.name)}"><div class="voc-tr voc-th" role="row"><span role="columnheader">Correct spelling</span><span role="columnheader">Heard as</span><span role="columnheader" aria-label="Actions"></span></div>`;
-          rules.forEach((rule, index) => {
-            if (vocabularyForm && vocabularyForm.index === index) {
-              html += `<div role="row"><div role="cell" class="voc-edit-cell">${spellingFormHtml()}</div></div>`;
-              return;
-            }
-            html += `<div class="voc-tr" role="row"><span class="voc-spell" role="cell">${esc(rule.spelling)}</span><span class="voc-heard" role="cell">${esc(rule.heardAs || rule.spelling.toLowerCase())}</span><span class="voc-acts" role="cell"><button class="dict-btn dict-btn-quiet" type="button" data-act="voc-edit" data-index="${index}" aria-label="Edit ${esc(rule.spelling)}" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}>Edit</button><button class="dict-btn dict-btn-quiet" type="button" data-act="voc-remove" data-index="${index}" aria-label="Remove ${esc(rule.spelling)}" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}>Remove</button></span></div>`;
-          });
-          html += '</div>';
-        } else html += '<p class="voc-state">No spelling rules yet.</p>';
-        if (vocabularyForm && vocabularyForm.index === null) html += spellingFormHtml();
-        else if (!vocabularyForm) html += `<button class="dict-btn voc-add" type="button" data-act="voc-add" ${vocabularyBusy ? "disabled" : ""}>${plus}Add spelling</button>`;
-      }
     }
+    if (vocabularyError || vocabulary.error) html += `<div class="voc-warn" role="alert">${ICON.info}<p>${esc(vocabularyError || vocabulary.error)}</p></div>`;
+    const rules = vocabulary.rules || [];
+    if (rules.length) {
+      const label = company ? `Spelling rules for ${company.name}` : "Personal spelling rules";
+      html += `<div class="voc-table" role="table" aria-label="${esc(label)}"><div class="voc-tr voc-th" role="row"><span role="columnheader">Correct spelling</span><span role="columnheader">Heard as</span><span role="columnheader" aria-label="Actions"></span></div>`;
+      rules.forEach((rule, index) => {
+        if (vocabularyForm && vocabularyForm.index === index) {
+          html += `<div role="row"><div role="cell" class="voc-edit-cell">${spellingFormHtml()}</div></div>`;
+          return;
+        }
+        html += `<div class="voc-tr" role="row"><span class="voc-spell" role="cell">${esc(rule.spelling)}</span><span class="voc-heard" role="cell">${esc(rule.heardAs || rule.spelling.toLowerCase())}</span><span class="voc-acts" role="cell"><button class="dict-btn dict-btn-quiet" type="button" data-act="voc-edit" data-index="${index}" aria-label="Edit ${esc(rule.spelling)}" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}>Edit</button><button class="dict-btn dict-btn-quiet" type="button" data-act="voc-remove" data-index="${index}" aria-label="Remove ${esc(rule.spelling)}" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}>Remove</button></span></div>`;
+      });
+      html += '</div>';
+    } else html += '<p class="voc-state">No spelling rules yet.</p>';
+    if (vocabularyForm && vocabularyForm.index === null) html += spellingFormHtml();
+    else if (!vocabularyForm) html += `<button class="dict-btn voc-add" type="button" data-act="voc-add" ${vocabularyBusy ? "disabled" : ""}>${plus}Add spelling</button>`;
     html += '</section>';
     const available = !!vocabulary.previewAvailable;
     html += `<section class="dict-sec"><button class="mo-toggle" type="button" data-act="voc-more" aria-expanded="${moreOptions}" aria-controls="dict-more-body">${chevron}More options<span class="mo-sum">Live preview ${!available ? "unavailable" : vocabulary.previewEnabled ? "on" : "off"}</span></button>`;
@@ -327,7 +319,7 @@
       }
       case "voc-cancel": {
         vocabularyForm = null; paint();
-        const next = $("voc-company") || col.querySelector('[data-act="voc-add-company"]');
+        const next = $("voc-company") || col.querySelector('[data-act="voc-add"]');
         if (next) next.focus({preventScroll:true});
         break;
       }
@@ -372,7 +364,6 @@
         finally { vocabularyBusy = false; paint(); }
         break;
       }
-      case "voc-add-company": close(); window.dispatchEvent(new CustomEvent("richos:add-company")); break;
     }
   }
 

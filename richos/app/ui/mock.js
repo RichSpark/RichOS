@@ -4022,9 +4022,10 @@
           }
           const company = args.company || null;
           if (company && !entityChoiceOf().options.some(c => c.id === company)) throw "That company is no longer available. Choose a company again.";
-          if (args.rules && !company) throw "Choose a company before saving its spelling rules.";
-          vocabularyCompany = company;
-          if (args.rules) vocabularyRules[company] = structuredClone(args.rules);
+          if (args.rules) {
+            if (company && vocabularyCompany !== company) throw "The vocabulary company changed. Choose it again before saving.";
+            vocabularyRules[company] = structuredClone(args.rules);
+          } else vocabularyCompany = company;
           return vocabularyView();
         }
         case "dictation_writing_allowed":

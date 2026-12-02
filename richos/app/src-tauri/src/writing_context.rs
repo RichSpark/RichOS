@@ -140,8 +140,9 @@ pub fn resolve(
         .collect();
     sources.extend(from_documents);
     sources.extend(thread_names.into_iter().flatten());
-    let explicit = selected.and_then(|id| scope.vocabulary.by_company.get(id)).map_or(&[][..], Vec::as_slice);
-    let rules = canonical_rules(&sources, &spoken, explicit, &[]);
+    let explicit: Vec<_> = scope.vocabulary.personal.iter().chain(
+        selected.and_then(|id| scope.vocabulary.by_company.get(id)).into_iter().flatten()).cloned().collect();
+    let rules = canonical_rules(&sources, &spoken, &explicit, &[]);
     let memory_rules = memory.filter(|memory| memory.current(&state.loro_install))
         .map(|memory| {
             sources.extend(memory.names.iter().filter(|name| {
@@ -151,7 +152,7 @@ pub fn resolve(
             let heard = dictation.to_lowercase();
             let corrections: Vec<_> = memory.corrections.iter().filter(|rule| heard.contains(&rule.trigger().to_lowercase()))
                 .cloned().collect();
-            let rules = canonical_rules(&sources, &spoken, explicit, &corrections);
+            let rules = canonical_rules(&sources, &spoken, &explicit, &corrections);
             (memory, rules)
         });
     Some(Context { hints, rules, memory_rules, scope, folder_revision })

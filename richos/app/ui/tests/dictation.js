@@ -382,10 +382,15 @@ async function main() {
   });
 
   // ---- 7. accuracy --------------------------------------------------------------------------
-  await run.check("company vocabulary starts at None, keeps failed edits and saves only the chosen company's spelling", async () => {
+  await run.check("vocabulary starts with personal rules and keeps company edits separate", async () => {
     const page=await open("dark",ALLOWED);
     await sheet(page);
-    await waitText(page,"#voc-company-name","None");
+    await waitText(page,"#voc-company-name","Personal");
+    await page.locator('[data-act="voc-add"]').click();
+    await page.locator('#voc-spell').fill('CedarOps');
+    await page.locator('#voc-heard').fill('cedar ops');
+    await page.locator('#voc-save').click();
+    await waitText(page,'.voc-spell','CedarOps');
     assertEqual(await page.locator("#dict-more-body").count(),0,"advanced choices start collapsed");
     await page.locator('#voc-company').click();
     const company=page.locator('.voc-opt').nth(1);
@@ -416,7 +421,8 @@ async function main() {
     assertEqual(await page.locator('.voc-spell').count(),0,"another company has no inherited rule");
     await page.locator('#voc-company').click();
     await page.locator('.voc-opt').first().click();
-    await waitText(page,'#voc-company-name','None');
+    await waitText(page,'#voc-company-name','Personal');
+    await waitText(page,'.voc-spell','CedarOps');
     await page.close();
   });
 
@@ -443,8 +449,8 @@ async function main() {
     assertEqual(await page.locator('#voc-spell').inputValue(),'Monday');
     assert((await text(page,'#voc-error')).includes('selected company changed'));
     await page.evaluate(async()=>{await window.RichBridge.invoke('dictation_set_vocabulary',{company:null,rules:null});window.__RICHOS_MOCK__.dictationVocabularySet({});});
-    await waitText(page,'#voc-company-name','None');
-    assertEqual(await page.locator('#voc-spell').inputValue(),'Monday',"disabling vocabulary keeps the unsaved input accessible");
+    await waitText(page,'#voc-company-name','Personal');
+    assertEqual(await page.locator('#voc-spell').inputValue(),'Monday',"switching scopes keeps the unsaved input accessible");
     assert(await page.locator('[data-act="voc-cancel"]').isVisible(),"the stale editor retains a way out");
     assert(await page.locator('#voc-save').isDisabled());
     await page.locator('[data-act="voc-cancel"]').click();

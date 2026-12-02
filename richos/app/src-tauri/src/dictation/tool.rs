@@ -1999,16 +1999,12 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
         return Err(then.unwrap_or(Problem::DidNotCatch));
     }
     let original = words;
-    let words = if !text.vocabulary_revoked.load(Ordering::Acquire) {
-        text.vocabulary.filter(|snapshot| {
-            store::read(data_dir).ok().and_then(|s| super::vocabulary::Saved::read(&s.vocabulary).ok())
-                .is_some_and(|s| s.selected_company.is_some() && s.by_company.contains_key(&snapshot.company.id))
-        }).and_then(|snapshot| {
-            // The owning app already checked the local English dictionary before
-            // publishing. Re-check structure and protected common-word fixtures.
-            richos_voice::dictation_vocabulary::Rules::checked(&snapshot.rules, |_| Some(false)).ok()
-        }).map(|rules| rules.apply(&original)).unwrap_or_else(|| original.clone())
-    } else { original.clone() };
+    let saved = store::read(data_dir).ok().and_then(|s| super::vocabulary::Saved::read(&s.vocabulary).ok());
+    let snapshot = text.vocabulary.filter(|_| !text.vocabulary_revoked.load(Ordering::Acquire));
+    let words = saved.map_or_else(|| original.clone(), |saved| saved.apply(&original, snapshot));
+    if words != original {
+        if let Some(t) = timings { t.event("vocabulary_applied", serde_json::json!({})); }
+    }
     let words = match (text.automatic, text.destination) {
         (Some(cleanup), Some(destination)) if !destination.secure
             && destination.permission(text.navigated.load(Ordering::Acquire))
