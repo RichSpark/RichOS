@@ -86,11 +86,22 @@ impl Cleanup<'_> {
         self.request(original, None, data_dir, stop, destination)
     }
 
-    pub fn confirm(&self, id: &str, data_dir: &Path, stop: &AtomicBool, destination: &insert::Destination) -> bool {
-        self.request("", Some(id), data_dir, stop, destination).is_ok()
+    pub fn confirm(
+        &self, original: &str, mut revision: Revision, data_dir: &Path,
+        stop: &AtomicBool, destination: &insert::Destination,
+    ) -> Option<Revision> {
+        let confirmed = self.request(original, Some(&revision), data_dir, stop, destination).ok()?;
+        revision.text = confirmed.text;
+        revision.locally_corrected |= confirmed.locally_corrected;
+        revision.memory_ready |= confirmed.memory_ready;
+        revision.document_context |= confirmed.document_context;
+        if let Some(ms) = confirmed.context_ms {
+            revision.context_ms = Some(revision.context_ms.unwrap_or(0).saturating_add(ms));
+        }
+        Some(revision)
     }
 
-    fn request(&self, original: &str, prepared: Option<&str>, data_dir: &Path, stop: &AtomicBool,
+    fn request(&self, original: &str, prepared: Option<&Revision>, data_dir: &Path, stop: &AtomicBool,
         destination: &insert::Destination) -> Result<Revision, Failure> {
         let client = self.client.ok_or(Failure::Unavailable)?;
         if stop.load(Ordering::Acquire) || !self.still_allowed(data_dir) {
@@ -115,7 +126,8 @@ impl Cleanup<'_> {
                     "destination": self.consent.destination, "original": original,
                     "company": self.company, "richosTarget": self.richos_target,
                     "document": document,
-                    "captureSeq": self.capture_seq, "duringCapture": self.during_capture, "preparedId": prepared,
+                    "captureSeq": self.capture_seq, "duringCapture": self.during_capture,
+                    "preparedId": prepared.map(|r| &r.request), "proposal": prepared.map(|r| &r.text),
                     "budgetMs": deadline.saturating_duration_since(Instant::now()).as_millis(),
                 }),
             },

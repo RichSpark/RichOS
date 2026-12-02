@@ -2120,7 +2120,7 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                     settings.on && settings.cleanup_during_capture && settings.automatic_cleanup_consent.as_ref() == Some(cleanup.consent)) {
                     return None;
                 }
-                early.resolve(&words).filter(|revision| cleanup.confirm(&revision.request, data_dir, stop, destination))
+                early.resolve(&words).and_then(|revision| cleanup.confirm(&words, revision, data_dir, stop, destination))
             });
             let reused = prepared.is_some();
             let result = prepared.map_or_else(|| cleanup.revise(&words, data_dir, stop, destination), Ok).and_then(|revision| {

@@ -256,17 +256,9 @@ pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
             if let Ok(sequence) = id.parse() { prepare_context(app, &host, sequence, payload); }
         }
         "automatic-confirm" => {
-            let state = app.state::<AppState>();
-            let current = binding(app);
-            let permitted = automatic_payload(&state.data_dir, &current, payload)
-                && store::read(&state.data_dir).is_ok_and(|s| s.on && s.cleanup_during_capture
-                    && s.automatic_cleanup_consent.as_ref() == Some(&current));
-            let mut grants = host.prepared.lock().unwrap_or_else(|p| p.into_inner());
-            let grant = grants.iter().position(|g| payload["preparedId"] == g.request && payload["captureSeq"] == g.sequence
-                && current == g.binding).and_then(|i| grants.remove(i));
-            drop(grants);
-            let valid = permitted && grant.is_some_and(|g| g.context.as_ref().is_none_or(|c| c.current(&state)));
-            tell(app, id, "automatic-result", if valid { json!({"text":""}) } else { json!({"reason":Failure::Canceled}) });
+            let response = confirm_prepared(app, &host, payload)
+                .unwrap_or_else(|| json!({"reason": Failure::Canceled}));
+            tell(app, id, "automatic-result", response);
         }
         "automatic" => {
             let current = binding(app);
@@ -291,6 +283,49 @@ pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
         }
         _=>{}
     }
+}
+
+// Resolve local spellings for everything the user finished saying, including
+// words after the provider's draft. The final lookup never calls the provider.
+fn confirm_prepared(app: &AppHandle, host: &Host, payload: &Value) -> Option<Value> {
+    let state = app.state::<AppState>();
+    let current = binding(app);
+    let sequence = payload["captureSeq"].as_u64()?;
+    let original = payload["original"].as_str()?;
+    let proposal = payload["proposal"].as_str()?;
+    writing::validate(Mode::Cleanup, original, "").ok()?;
+    writing::validate(Mode::Cleanup, proposal, "").ok()?;
+    if !automatic_payload(&state.data_dir, &current, payload)
+        || !store::read(&state.data_dir).is_ok_and(|s| s.on && s.cleanup_during_capture
+            && s.automatic_cleanup_consent.as_ref() == Some(&current)) {
+        return None;
+    }
+    let mut grants = host.prepared.lock().unwrap_or_else(|p| p.into_inner());
+    let position = grants.iter().position(|g| payload["preparedId"] == g.request
+        && sequence == g.sequence && current == g.binding)?;
+    let grant = grants.remove(position)?;
+    drop(grants);
+    if grant.context.as_ref().is_some_and(|context| !context.current(&state)) {
+        return None;
+    }
+    let started = Instant::now();
+    let captured = host.take_context(sequence, &current, false);
+    let context = match captured {
+        Some(captured) => Some(writing_context::resolve(&state, original,
+            payload["richosTarget"].as_bool() == Some(true), payload["company"].as_str(),
+            payload["document"].as_str().map(std::path::Path::new),
+            Some((&captured.scope, captured.memory)))?),
+        None if grant.context.is_none() => None,
+        None => return None,
+    };
+    let corrected = context.as_ref().map_or_else(|| proposal.to_owned(), |c| c.correct(&state, proposal));
+    Some(json!({
+        "locallyCorrected": corrected != proposal,
+        "contextMs": started.elapsed().as_millis() as u64,
+        "memoryReady": context.as_ref().is_some_and(|c| c.memory_ready()),
+        "documentContext": context.as_ref().is_some_and(|c| c.document_context()),
+        "text": writing::format_automatic(original, corrected),
+    }))
 }
 
 fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
