@@ -4,9 +4,9 @@ import Foundation
 /// An edit owns a value copy. Discarding it leaves the original library and every real window alone.
 public struct CanvasArrangement {
     public private(set) var workspace: Workspace
-    private var previous: Workspace?
+    private var history: [Workspace] = []
 
-    public var canUndo: Bool { previous != nil }
+    public var canUndo: Bool { !history.isEmpty }
 
     public init(_ workspace: Workspace) { self.workspace = workspace }
 
@@ -72,7 +72,7 @@ public struct CanvasArrangement {
         let additions = items.filter { known.isDisjoint(with: $0.windowIDs) }
         guard !additions.isEmpty else { return }
         let incoming = members.filter { member in !workspace.windows.contains(where: { $0.id == member.id }) }
-        previous = workspace
+        history.append(workspace)
         workspace.windows.append(contentsOf: incoming)
         workspace.items.insert(contentsOf: additions, at: 0)
     }
@@ -129,9 +129,8 @@ public struct CanvasArrangement {
     }
 
     public mutating func undo() {
-        guard let previous else { return }
+        guard let previous = history.popLast() else { return }
         workspace = previous
-        self.previous = nil
     }
 
     private mutating func alter(_ id: UUID, transform: (CanvasItem) -> CanvasItem) {
@@ -161,7 +160,7 @@ public struct CanvasArrangement {
     @discardableResult
     private mutating func change(_ updated: [CanvasItem]) -> Bool {
         guard updated != workspace.items else { return false }
-        previous = workspace
+        history.append(workspace)
         workspace.items = updated
         return true
     }

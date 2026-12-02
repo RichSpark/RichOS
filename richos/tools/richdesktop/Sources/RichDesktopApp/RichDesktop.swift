@@ -1219,6 +1219,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.addWindowsPopup?.close()
                     self.addWindowsPopup = nil
                     self.edit?.add([option.model], items: [option.item])
+                    self.editSelection = [option.item.id]
                     self.render()
                     self.surface.hint = "“" + option.model.label + "” is back in this workspace."
                 }
@@ -1452,6 +1453,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func cancelArrange() {
+        let changed = edit.map { $0.workspace != currentWorkspace } ?? false
+        endArrange()
+        if changed { surface.showNotice("Nothing was changed. The canvas is the way it was.") }
+    }
+
+    private func endArrange() {
         arrangeViewport = nil
         edit = nil
         editSelection = []
@@ -1460,10 +1467,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func doneArrange() {
         guard let edit, let index = library.workspaces.firstIndex(where: { $0.id == edit.workspace.id }) else { return }
+        guard edit.workspace != library.workspaces[index] else { endArrange(); return }
         var updated = library
         updated.workspaces[index] = edit.workspace
         updated.workspaces[index].arranged = true
-        if persist(updated) { cancelArrange() }
+        if persist(updated) {
+            endArrange()
+            surface.showNotice("Arrangement kept.")
+        }
     }
 
     @objc private func undoArrange() {
@@ -1481,9 +1492,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func ungroupSelection() {
         clearGroupName()
+        let windows = editSelection.flatMap { groupMembers[$0] ?? [] }
         for id in editSelection { edit?.ungroup(id) }
-        editSelection = []
+        editSelection = Set(windows)
         render()
+        surface.showNotice("Ungrouped. Every window is still on the canvas.")
     }
 
     @objc private func renameSelection() {
@@ -1567,6 +1580,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         render()
+        if !resize, editSelection.count == 1,
+           let notice = groupChange(for: tile.id, previous: member?.groups) {
+            surface.showNotice(notice)
+        }
+    }
+
+    private func groupChange(for id: UUID, previous: [UUID]?) -> String? {
+        guard let previous, let current = sweep.first(where: { $0.id == id })?.groups,
+              previous != current else { return nil }
+        if current.count > 1, let group = surface.tiles.first(where: { $0.id == current.last }) {
+            return "Moved into “" + group.title + "”."
+        }
+        return "Moved out of the group."
     }
 
     private func escapeCanvas() {
