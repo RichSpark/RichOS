@@ -95,7 +95,6 @@ final class DesktopPanels {
     private var dockFrame: CGRect?
     private var autoHides = false
     private var dockEdge = "bottom"
-    private var dockClearance: CGFloat = 80
     private var dockRevealDelay: TimeInterval = 0
     private var dockProcess: pid_t?
     private var dockVisible = false
@@ -185,7 +184,6 @@ final class DesktopPanels {
             self.dockFrame = info.frame
             self.autoHides = info.autoHides
             self.dockEdge = info.edge
-            self.dockClearance = info.clearance
             self.dockRevealDelay = info.revealDelay
             self.dockProcess = info.process
             self.updateRevealMonitoring()
@@ -320,30 +318,37 @@ final class DesktopPanels {
         let safe = display.appKitSafeFrame
         let leftWidth = DockGlass.width(actions: primary, labels: labels, depth: true, compact: false)
         let rightWidth = DockGlass.width(actions: secondary, labels: labels, depth: false, compact: false)
-        let height: CGFloat = 52
         let gap: CGFloat = 10
-        let leftX: CGFloat
-        let rightX: CGFloat
-        let y: CGFloat
         if dock.height > dock.width {
             let onLeft = dock.midX < screen.midX
             let low = onLeft ? max(safe.minX, dock.maxX + gap) : safe.minX
             let high = onLeft ? safe.maxX : min(safe.maxX, dock.minX - gap)
             let total = leftWidth + gap + rightWidth
             guard high - low >= total + 16 else { return nil }
-            leftX = (low + high - total) / 2
-            rightX = leftX + leftWidth + gap
-            y = screen.minY + 8
-        } else {
-            guard dock.minY < screen.minY + 60 else { return nil }
-            leftX = dock.minX - leftWidth - gap
-            rightX = dock.maxX + gap
-            y = max(screen.minY + 6, dock.midY - height / 2)
-            guard leftX >= screen.minX + 8, rightX + rightWidth <= screen.maxX - 8 else { return nil }
+            let leftX = (low + high - total) / 2
+            let rightX = leftX + leftWidth + gap
+            let y = screen.minY + 8
+            return Placement(leading: CGRect(x: leftX, y: y, width: leftWidth, height: 52).integral,
+                             trailing: CGRect(x: rightX, y: y, width: rightWidth, height: 52).integral,
+                             labels: labels)
         }
-        return Placement(leading: CGRect(x: leftX, y: y, width: leftWidth, height: height).integral,
-                         trailing: CGRect(x: rightX, y: y, width: rightWidth, height: height).integral,
+        let leftX = dock.minX - leftWidth - gap
+        let rightX = dock.maxX + gap
+        guard dockRow(dock, on: screen),
+              leftX >= screen.minX + 8, rightX + rightWidth <= screen.maxX - 8 else { return nil }
+        return Placement(leading: panelInDockRow(dock, x: leftX, width: leftWidth),
+                         trailing: panelInDockRow(dock, x: rightX, width: rightWidth),
                          labels: labels)
+    }
+
+    private func dockRow(_ dock: CGRect, on screen: CGRect) -> Bool {
+        dock.width >= dock.height && dock.minY >= screen.minY && dock.minY < screen.minY + 60
+    }
+
+    private func panelInDockRow(_ dock: CGRect, x: CGFloat, width: CGFloat) -> CGRect {
+        // Align the sides horizontally without rounding either of the Dock's vertical edges.
+        let left = floor(x)
+        return CGRect(x: left, y: dock.minY, width: ceil(x + width) - left, height: dock.height)
     }
 
     private var combinedWidth: CGFloat {
@@ -358,13 +363,11 @@ final class DesktopPanels {
         }
         // With unequal gaps, all controls can sometimes fit in the wider gap.
         let screen = display.appKitFrame
-        guard dock.width >= dock.height, dock.minY < screen.minY + 60 else { return placements }
+        guard dockRow(dock, on: screen) else { return placements }
         let width = combinedWidth
-        let height: CGFloat = 46
-        let y = max(screen.minY + 6, dock.midY - height / 2)
         for x in [dock.minX - width - 10, dock.maxX + 10]
         where x >= screen.minX + 8 && x + width <= screen.maxX - 8 {
-            placements.append(Placement(leading: CGRect(x: x, y: y, width: width, height: height).integral))
+            placements.append(Placement(leading: panelInDockRow(dock, x: x, width: width)))
         }
         return placements
     }
@@ -423,28 +426,26 @@ final class DesktopPanels {
                 right.orderOut(nil)
                 show(left, at: placement.leading, actions: primary + secondary, labels: false, depth: depth)
             }
+        } else if dockEdge == "bottom" {
+            compact = false
+            dismiss()
+            recordPlacement(visibleDock == nil ? "menu only: Dock row unavailable" : "menu only: no fit in Dock row")
         } else {
             compact = true
             right.orderOut(nil)
             let width = combinedWidth
-            let bottomDock = visibleDock.flatMap {
-                $0.width > $0.height ? $0 : nil
-            }
-            // Auto-hide removes the Dock inset from visibleFrame, even during reveal.
-            let fallback = autoHides && dockEdge == "bottom" ? screen.minY + dockClearance : safe.minY
-            let y = max(safe.minY, bottomDock?.maxY ?? fallback) + 8
-            let frame = CGRect(x: safe.midX - width / 2, y: y, width: width, height: 46).integral
+            let frame = CGRect(x: safe.midX - width / 2, y: safe.minY + 8, width: width, height: 46).integral
             if foregroundWindow?.intersects(frame) == true {
                 dismiss()
                 return
             }
-            recordPlacement(visibleDock == nil ? "above Dock: frame unavailable" : "above Dock: no fit beside Dock")
+            recordPlacement("compact at bottom with side Dock")
             show(left, at: frame, actions: primary + secondary, labels: false, depth: depth)
         }
     }
 
     private func show(_ panel: DockPanel, at frame: CGRect, actions: [Action], labels: Bool, depth: Int?) {
-        panel.update(actions: actions, labels: labels, depth: depth, seeThrough: seeThrough,
+        panel.update(actions: actions, labels: labels, depth: depth, height: frame.height, seeThrough: seeThrough,
                      selected: selected, disabled: disabled, previous: previousName, next: nextName,
                      onAction: onAction, onScroll: onScroll)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
@@ -563,10 +564,10 @@ private final class DockPanel: NSPanel {
         return convertToScreen(button.convert(button.bounds, to: nil))
     }
 
-    func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, seeThrough: Bool,
+    func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, height: CGFloat, seeThrough: Bool,
                 selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, previous: String?, next: String?,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
-        glass.update(actions: actions, labels: labels, depth: depth, seeThrough: seeThrough, selected: selected,
+        glass.update(actions: actions, labels: labels, depth: depth, height: height, seeThrough: seeThrough, selected: selected,
                      disabled: disabled, previous: previous, next: next, onAction: onAction, onScroll: onScroll)
     }
 }
@@ -635,11 +636,12 @@ private final class DockGlass: NSVisualEffectView {
     override func mouseExited(with event: NSEvent) { hovering = false; applyMaterial() }
     override func updateLayer() { super.updateLayer(); applyMaterial() }
 
-    func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, seeThrough: Bool,
+    func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, height: CGFloat, seeThrough: Bool,
                 selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, previous: String?, next: String?,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         let ledge = actions.isEmpty
         let compact = actions.count == 7
+        let controlHeight = min(38, max(1, height - 6))
         if seenActions != actions || showDepth != (depth != nil) {
             for arranged in controls.arrangedSubviews { controls.removeArrangedSubview(arranged); arranged.removeFromSuperview() }
             buttons = [:]
@@ -654,7 +656,13 @@ private final class DockGlass: NSVisualEffectView {
             seenActions = actions
             showDepth = depth != nil
         }
-        if let depth { depthMarks.depth = depth }
+        if let depth {
+            depthMarks.depth = depth
+            depthMarks.heightLimit = controlHeight
+        }
+        for case let divider as DockDivider in controls.arrangedSubviews {
+            divider.heightLimit = controlHeight
+        }
         for (action, button) in buttons {
             let hint: String
             switch action {
@@ -662,9 +670,10 @@ private final class DockGlass: NSVisualEffectView {
             case .forward: hint = next.map { "Forward to " + $0 } ?? "Forward: nothing later"
             default: hint = action.title
             }
-            button.update(labels: labels, selected: action == selected, available: !disabled.contains(action), hint: hint)
+            button.update(labels: labels, height: controlHeight, selected: action == selected,
+                          available: !disabled.contains(action), hint: hint)
         }
-        let radius: CGFloat = ledge ? 6 : compact ? 14 : 16
+        let radius: CGFloat = min(height / 2, ledge ? 6 : compact ? 14 : 16)
         if glassRadius != radius {
             glassRadius = radius
             layer?.cornerRadius = radius
@@ -698,10 +707,13 @@ private final class DockTint: NSView {
 }
 
 private final class DockDivider: NSView {
-    override var intrinsicContentSize: NSSize { NSSize(width: 9, height: 24) }
+    var heightLimit: CGFloat = 24 {
+        didSet { if heightLimit != oldValue { invalidateIntrinsicContentSize() } }
+    }
+    override var intrinsicContentSize: NSSize { NSSize(width: 9, height: min(24, heightLimit)) }
     override func draw(_ dirtyRect: NSRect) {
         DesktopDesign(effectiveAppearance).glassEdge(solid: true).setFill()
-        CGRect(x: 4, y: 0, width: 1, height: 24).fill()
+        CGRect(x: 4, y: 0, width: 1, height: bounds.height).fill()
     }
 }
 
@@ -713,7 +725,12 @@ private final class DockDepth: NSView {
         }
     }
     var horizontal = false { didSet { invalidateIntrinsicContentSize() } }
-    override var intrinsicContentSize: NSSize { horizontal ? NSSize(width: 56, height: 7) : NSSize(width: 22, height: 29) }
+    var heightLimit: CGFloat = 29 {
+        didSet { if heightLimit != oldValue { invalidateIntrinsicContentSize() } }
+    }
+    override var intrinsicContentSize: NSSize {
+        horizontal ? NSSize(width: 56, height: 7) : NSSize(width: 22, height: min(29, heightLimit))
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -727,17 +744,18 @@ private final class DockDepth: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let palette = DesktopDesign(effectiveAppearance)
         let activeMark = horizontal ? palette.edgeTabDepthMark : palette.goldText
+        let scale: CGFloat = horizontal ? 1 : min(1, bounds.height / 29)
         var x: CGFloat = 0
-        var y = bounds.maxY - 1
+        var y = bounds.maxY - scale
         for (index, width) in [17.0, 13, 9, 5].enumerated() {
-            let height: CGFloat = index == depth ? 5 : 3
+            let height: CGFloat = (index == depth ? 5 : 3) * scale
             let frame = horizontal
                 ? CGRect(x: x, y: bounds.midY - height / 2, width: width, height: height)
                 : CGRect(x: bounds.midX - width / 2, y: y - height, width: width, height: height)
             (index == depth ? activeMark : palette.ink.withAlphaComponent(0.62)).setFill()
             NSBezierPath(roundedRect: frame, xRadius: 2, yRadius: 2).fill()
             x += width + 4
-            y -= height + 4
+            y -= height + 4 * scale
         }
     }
 }
@@ -746,6 +764,7 @@ private final class DockButton: NSButton {
     private let command: DesktopPanels.Action
     private let perform: (DesktopPanels.Action) -> Void
     private var showsName = false
+    private var controlHeight: CGFloat = 38
     private var isSelected = false
     private var hovering = false
     private var tracking: NSTrackingArea?
@@ -769,12 +788,15 @@ private final class DockButton: NSButton {
 
     required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
-    override var intrinsicContentSize: NSSize { NSSize(width: Self.width(for: command, labels: showsName), height: 38) }
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: Self.width(for: command, labels: showsName), height: controlHeight)
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func update(labels: Bool, selected: Bool, available: Bool, hint: String) {
-        if showsName != labels {
+    func update(labels: Bool, height: CGFloat, selected: Bool, available: Bool, hint: String) {
+        if showsName != labels || controlHeight != height {
             showsName = labels
+            controlHeight = height
             invalidateIntrinsicContentSize()
         }
         isSelected = selected
@@ -799,7 +821,8 @@ private final class DockButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let palette = DesktopDesign(effectiveAppearance)
         let named = command.hasName && showsName
-        let button = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        let radius = min(10, max(0, (bounds.height - 1) / 2))
+        let button = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
         if isSelected {
             palette.selection.setFill()
             button.fill()
@@ -816,17 +839,23 @@ private final class DockButton: NSButton {
             button.stroke()
         }
         let icon = command.icon()
-        let transform = AffineTransform(translationByX: named ? 13 : (bounds.width - 18) / 2,
-                                       byY: (bounds.height - 18) / 2)
+        let iconSize = min(18, max(1, bounds.height - 2))
+        let scale = iconSize / 18
+        let transform = AffineTransform(m11: scale, m12: 0, m21: 0, m22: scale,
+                                        tX: named ? 13 : (bounds.width - iconSize) / 2,
+                                        tY: (bounds.height - iconSize) / 2)
         icon.transform(using: transform)
         (isSelected ? palette.goldText : palette.ink.withAlphaComponent(isEnabled ? 1 : 0.36)).setStroke()
         icon.stroke()
         if named {
-            (command.title as NSString).draw(at: CGPoint(x: 38, y: 9), withAttributes: [.font: Self.font, .foregroundColor: palette.ink])
+            let title = command.title as NSString
+            let attributes: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: palette.ink]
+            let top = (bounds.height - title.size(withAttributes: attributes).height) / 2
+            title.draw(at: CGPoint(x: 38, y: top), withAttributes: attributes)
         }
         if command == .saved && isSelected {
             palette.gold.setFill()
-            let frame = named ? CGRect(x: bounds.maxX - 19, y: 15, width: 8, height: 8)
+            let frame = named ? CGRect(x: bounds.maxX - 19, y: bounds.midY - 4, width: 8, height: 8)
                               : CGRect(x: bounds.maxX - 10, y: 3, width: 7, height: 7)
             NSBezierPath(ovalIn: frame).fill()
         }
@@ -840,7 +869,6 @@ private enum DockGeometry {
         let frame: CGRect?
         let autoHides: Bool
         let edge: String
-        let clearance: CGFloat
         let revealDelay: TimeInterval
         let process: pid_t?
     }
@@ -860,16 +888,14 @@ private enum DockGeometry {
         CFPreferencesAppSynchronize(domain)
         let autoHides = CFPreferencesCopyAppValue("autohide" as CFString, domain) as? Bool ?? false
         let edge = CFPreferencesCopyAppValue("orientation" as CFString, domain) as? String ?? "bottom"
-        let tileSize = CFPreferencesCopyAppValue("tilesize" as CFString, domain) as? Double ?? 64
-        let clearance = CGFloat(tileSize + 16)
         let delay = CFPreferencesCopyAppValue("autohide-delay" as CFString, domain) as? Double ?? 0
         let process = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
-        return Snapshot(frame: process.flatMap { frame(process: $0) }, autoHides: autoHides,
-                        edge: edge, clearance: clearance, revealDelay: delay.isFinite ? max(0, delay) : 0,
+        return Snapshot(frame: process.flatMap { frame(process: $0, edge: edge) }, autoHides: autoHides,
+                        edge: edge, revealDelay: delay.isFinite ? max(0, delay) : 0,
                         process: process)
     }
 
-    private static func frame(process: pid_t) -> CGRect? {
+    private static func frame(process: pid_t, edge: String) -> CGRect? {
         guard AXIsProcessTrusted() else { return nil }
         let root = AXUIElementCreateApplication(process)
         AXUIElementSetMessagingTimeout(root, 0.08)
@@ -880,6 +906,8 @@ private enum DockGeometry {
             let icons = WindowAccessibility.value(list, kAXChildrenAttribute) as? [AXUIElement] ?? []
             frames += icons.compactMap { WindowAccessibility.frame($0) }
         }
-        return frames.isEmpty ? nil : frames.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -6, dy: -4)
+        guard !frames.isEmpty else { return nil }
+        // The Dock item's AX frame already includes the full painted height of a bottom Dock.
+        return frames.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -6, dy: edge == "bottom" ? 0 : -4)
     }
 }
