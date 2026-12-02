@@ -1506,7 +1506,12 @@ def ui_family_recipe(root, label, family):
     rows, aliases = ui_declaration(root / family["declaration"])
     if label not in rows or not (suites / label).is_file():
         return {"fresh": "input qualification not yet declared for " + label}
-    paths = set(family["paths"]) | set(ui_manifest(root, family))
+    # A source-only review pins the suite that reads the declared files without
+    # opening the desktop. Changing that reader makes its result unqualified.
+    source_review = family.get("source_only", {}).get(label)
+    paths = set(family["paths"])
+    if source_review is None:
+        paths.update(ui_manifest(root, family))
 
     def expand(tokens, depth=0):
         if depth > 8:
@@ -1545,7 +1550,8 @@ def ui_family_recipe(root, label, family):
     recipe = {"family": UI_FAMILY, "invocation": {"cwd": family["suites"], "argv": ["node", label]},
               "paths": sorted(paths), "tools": list(family["tools"]),
               "environment": list(family["environment"]), "external": list(family.get("external", [])),
-              "qualification": family["qualification"], "qualification_unit": family["qualification_unit"]}
+              "qualification": family["qualification"],
+              "qualification_unit": source_review or family["qualification_unit"]}
     exists = library_shot_names(root, family, label, closure, recipe["paths"])
     if exists:
         recipe["exists"] = exists

@@ -15571,7 +15571,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
-          "sha256": "c751a832c7c50a8c492958ab43c585b7508b324f6ccbc1a5e62cedaaf168d18e",
+          "sha256": "8a9ab3debb25dfe3116f27ee1393c836f64d47d7e51bfc75af6cbc9cf2cf18d0",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
         },
         {
@@ -15748,7 +15748,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_evidence.py",
-          "sha256": "c751a832c7c50a8c492958ab43c585b7508b324f6ccbc1a5e62cedaaf168d18e",
+          "sha256": "8a9ab3debb25dfe3116f27ee1393c836f64d47d7e51bfc75af6cbc9cf2cf18d0",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
         },
         {

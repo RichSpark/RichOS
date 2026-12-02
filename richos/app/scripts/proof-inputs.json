@@ -3810,6 +3810,10 @@
       },
       "qualification": "docs/development/verification-input-qualifications.json",
       "qualification_unit": "ui-suite family",
+      "source_only": {
+        "home-frame-pass.js": "ui-source-home-frame-pass",
+        "techy-race.js": "ui-source-techy-race"
+      },
       "private_reads": {
         "splash.js": {
           "why": "check 18 opens, beside each splash-library.js entry, the round study its source names in the private richos-hq repository, when that repository exists",

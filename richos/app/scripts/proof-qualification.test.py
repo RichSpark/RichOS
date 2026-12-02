@@ -135,6 +135,7 @@ class ProductionQualification(unittest.TestCase):
         rows, _aliases = evidence.ui_declaration(root / family["declaration"])
         self.assertGreater(len(rows), 50)
         self.assertFalse(set(family["unqualified"]) - set(rows), "an unqualified suite with no row")
+        self.assertFalse(set(family["source_only"]) - set(rows), "a source-only suite with no row")
         qualified = 0
         for label in rows:
             with self.subTest(label=label):
@@ -150,7 +151,11 @@ class ProductionQualification(unittest.TestCase):
                 self.assertEqual(recipe.get("family"), evidence.UI_FAMILY, recipe.get("fresh"))
                 evidence.qualify_recipe(root, recipe)
                 self.assertIn("richos/app/ui/tests/" + label, recipe["paths"])
-                self.assertIn("richos/app/ui/theme-boot.js", recipe["paths"])
+                if label in family["source_only"]:
+                    self.assertEqual(recipe["qualification_unit"], family["source_only"][label])
+                    self.assertNotIn("richos/app/ui/index.html", recipe["paths"])
+                else:
+                    self.assertIn("richos/app/ui/theme-boot.js", recipe["paths"])
         self.assertGreater(qualified, 60, "the family qualifies almost nothing: a resolver regression?")
         contract = json.loads((root / family["qualification"]).read_text())["units"][family["qualification_unit"]]
         recipe = evidence.contract_for(root, "setup.js")
