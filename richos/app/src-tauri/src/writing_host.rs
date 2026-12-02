@@ -330,7 +330,12 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
             let request = writing::Request {
                 mode, original: &original, instruction: &instruction, spelling_hints,
             };
-            writing::revise(&bin, &profile, request, &flag, budget.saturating_sub(began.elapsed()))
+            let remaining = budget.saturating_sub(began.elapsed());
+            if operation.automatic {
+                writing::revise_automatic(&bin, &profile, request, &flag, remaining)
+            } else {
+                writing::revise(&bin, &profile, request, &flag, remaining)
+            }
         })();
         let valid=!flag.load(Ordering::Acquire) && owner.operation.lock().unwrap_or_else(|p|p.into_inner()).as_ref()
             .is_some_and(|op|op.permits(&worker_id,&binding(&worker_app),operation_allowed(&worker_app,op)));

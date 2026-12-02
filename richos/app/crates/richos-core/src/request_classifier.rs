@@ -151,7 +151,11 @@ impl Provider {
 
     /// Explicit text assistance retains the existing login and tool-free launch,
     /// with no automatic retries, diagnostics containing content or other traffic.
-    pub(crate) fn private_text(mut self)->Self { self.private_text=true; self }
+    pub(crate) fn private_text(mut self, model: Option<&str>)->Self {
+        self.private_text=true;
+        if let Some(model) = model { self.model = model.into(); }
+        self
+    }
 
     /// The same launch on `model` (a CLI alias) at high effort, with only the `tools` named.
     pub(crate) fn writing(mut self, model:&str, tools:&'static str)->Self {
@@ -238,7 +242,7 @@ impl Provider {
             None
         };
         Ok(Live {child,input:Some(input),frames,readers:vec![writer,reader],
-            model:(self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,initialized_at:None})
+            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,initialized_at:None})
     }
 
 }

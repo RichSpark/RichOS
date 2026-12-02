@@ -8,6 +8,7 @@ use std::{path::Path, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Ins
 pub const MAX_CHARACTERS: usize = 12_000;
 pub const DEADLINE: Duration = Duration::from_secs(10);
 pub const DESTINATION: &str = "https://api.anthropic.com";
+const AUTOMATIC_MODEL: &str = "claude-opus-5-5";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all="kebab-case")]
@@ -50,13 +51,26 @@ fn request_text(request: Request<'_>) -> String {
 
 pub fn revise(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&AtomicBool,
     budget:Duration)->Result<Revision,Failure> {
+    revise_with_model(bin, profile, request, canceled, budget, None)
+}
+
+/// Automatic cleanup uses the measured low-effort editor on the selected
+/// subscription. The same consent and deadline apply to the single turn.
+pub fn revise_automatic(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&AtomicBool,
+    budget:Duration)->Result<Revision,Failure> {
+    if request.mode != Mode::Cleanup || !request.instruction.is_empty() { return Err(Failure::Invalid); }
+    revise_with_model(bin, profile, request, canceled, budget, Some(AUTOMATIC_MODEL))
+}
+
+fn revise_with_model(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&AtomicBool,
+    budget:Duration, model:Option<&str>)->Result<Revision,Failure> {
     let original = request.original;
     validate(request.mode,original,request.instruction)?;
     let began=Instant::now();
     let deadline=began+budget.min(DEADLINE);
     if canceled.load(Ordering::Acquire) {return Err(Failure::Canceled)}
     if Instant::now()>=deadline {return Err(Failure::Timeout)}
-    let mut live=Provider::new(bin,profile,"app/writing.md","writing").private_text().start()
+    let mut live=Provider::new(bin,profile,"app/writing.md","writing").private_text(model).start()
         .map_err(|_|Failure::Unavailable)?;
     let spawn_ms=began.elapsed().as_millis() as u64;
     let request=json!({"type":"user","message":{"role":"user","content":
@@ -182,13 +196,19 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn missing_provider_initialization_is_unknown_not_an_invented_startup_time() {
+    fn automatic_cleanup_uses_pinned_low_effort_editor_even_without_init_frame() {
         let (root,bin,profile,_)=fixture(r#"
+assert sys.argv[sys.argv.index('--model')+1]=='claude-opus-5-5'
+assert sys.argv[sys.argv.index('--effort')+1]=='low'
+assert sys.argv[sys.argv.index('--tools')+1]==''
 for line in sys.stdin:
-    print(json.dumps({'type':'assistant','message':{'model':'claude-haiku-5-5','content':[{'type':'text','text':'Keep the refusal.'}]}}),flush=True)
+    request=json.loads(json.loads(line)['message']['content'])
+    assert request=={'action':'cleanup','original':'Keep the refusal.','instruction':'','spellingHints':['HarborDesk']}
+    print(json.dumps({'type':'assistant','message':{'model':'claude-opus-5-5','content':[{'type':'text','text':'Keep the refusal.'}]}}),flush=True)
     print(json.dumps({'type':'result','is_error':False,'result':'Keep the refusal.'}),flush=True)
 "#);
-        let result=revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"Keep the refusal.",instruction:"",spelling_hints:&[]},&AtomicBool::new(false),DEADLINE).unwrap();
+        let result=revise_automatic(&bin,&profile,Request {mode:Mode::Cleanup,original:"Keep the refusal.",instruction:"",spelling_hints:&["HarborDesk".into()]},&AtomicBool::new(false),DEADLINE).unwrap();
+        assert_eq!(result.text,"Keep the refusal.");
         assert_eq!(result.init_frame_ms,None);
         assert_eq!(result.init_to_result_ms,None);
         std::fs::remove_dir_all(root).unwrap();
