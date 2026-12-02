@@ -31,6 +31,17 @@ imported. It then checks, each with frames read through System Events and a pict
 (RichOS 1024 x 700, RichFiles 720 x 420, a 560 x 400 note) swept together; each frame read before
 and after; the bar giving way; RichDesktop -> Step Out from the menu bar.
 
+--fixes walks only the five RichDesktop looks fixed after a walk found them, once in light and once in
+dark, each pass from a quiet start of RichDesktop with its Accessibility and Screen Recording given first
+(tcc-grant.py) and the wheel hint not yet seen: the first Overview pictured at once and 2 s later (the
+real windows, not an empty Desktop tile); New Workspace's "is a workspace now" notice pictured with the
+wheel hint still up; Settings opened over the hint; the canvas once the notice is gone (member labels
+never over each other); a sweep saved as a view; Saved Views with the search field empty (the hint, the
+drawn focus border) and with a name typed (no icon over the text); then Dock hiding turned on while
+RichDesktop runs (the panels give way to the edge tab), the pointer at the bottom edge (the panels come
+back with the Dock), the pointer away again and Dock hiding off. Pass --laptop with it for 1280 x 800.
+The pictures are judged beside round 112's captures (beside.py) and their text measured (contrast.py).
+
 Every check goes to DIR/checks.json and every look to DIR/*.png; a failed check is recorded and the
 walk goes on. RichDesktop is quit from its own menu at the end and its process confirmed gone.
 Nothing plays sound and nothing runs on this Mac's screen. canvas_rects and sweep_rect are tested
@@ -305,7 +316,7 @@ class Walk:
         self.osa(f'tell application "System Events" to tell process "{TA}" to set frontmost to true',
                  f'tell application "System Events" to tell process "{TA}" to click menu item "Open RichDesktop" of menu "View" of menu bar item "View" of menu bar 1')
         time.sleep(5)
-        code, pid = self.guest("pgrep -f 'MacOS/RichDesktop$'")
+        code, pid = self.guest("pgrep -f 'RichDesktop[.]app/Contents/MacOS/RichDesktop'")
         self.record("RichDesktop opens from RichOS's View menu", code == 0, f"pid {pid}")
         self.shot("01-opened")
         self.status_menu(None, "02-menu")
@@ -642,13 +653,135 @@ class Walk:
         restored = all(now.get(k) == before.get(k) for k in before if k[1] in titles)
         self.record("1280 x 800: RichDesktop -> Step Out returns every window to where it was", restored)
 
+    # ------------------------------------------------------------ --fixes (the five fixed looks)
+    def appearance(self, dark):
+        self.osa('tell application "System Events" to tell appearance preferences to set dark mode to ' + ("true" if dark else "false"))
+        time.sleep(2)
+
+    def grant_ahead(self):
+        rd = APPG + "/Contents/Applications/RichDesktop.app"
+        code, text = self.guest(f'python3 /Users/admin/tcc-grant.py "{rd}" --service Accessibility --service ScreenCapture')
+        self.record("RichDesktop is given Accessibility and Screen Recording before it opens (tcc-grant.py)", code == 0, text[-300:])
+
+    def hint_frame(self):
+        code, text = self.osa('tell application "System Events" to tell process "RichDesktop" to get {name, position, size} of every window')
+        return text
+
+    def fixes(self, laptop):
+        code, text = run([HERE / "guest.sh", self.vm, "--push", HERE / "tcc-grant.py", "/Users/admin/tcc-grant.py"], 60)
+        self.record("tcc-grant.py is in the guest", code == 0, text[-200:])
+        self.grant_ahead()
+        windows = self.fixture(laptop)
+        for dark in (False, True):
+            t = "dark" if dark else "light"
+            self.appearance(dark)
+            self.guest("defaults delete app.richos.richdesktop WheelHintSeen 2>/dev/null; echo reset")
+            # A quiet start: RichDesktop opened and left alone before the first Overview.
+            self.open_desktop_as(t)
+            time.sleep(8)
+            self.status_menu("Overview")
+            self.shot(f"{t}-10-first-overview-at-once")
+            time.sleep(2)
+            self.shot(f"{t}-11-first-overview-2s")
+            self.tree(f"{t}-11-first-overview-2s")
+            (self.out / f"{t}-11-windows.txt").write_text(self.hint_frame() + "\n")
+            self.record(f"{t}: the first Overview shows the wheel hint", self.ocr(f"{t}-11-first-overview-2s", "Roll the mouse wheel"))
+            # The status menu can still be open after its item was chosen (the guest's menu tracking);
+            # Esc then closes the menu only.
+            if self.ocr(f"{t}-11-first-overview-2s", "Quit RichDesktop"):
+                self.key(53)
+                time.sleep(1)
+            # New Workspace while the hint is up: the notice and the hint together. The Overview's own
+            # New Workspace button, else the menu's item.
+            if not self.press(RD, "New Workspace"):
+                self.status_menu("New Workspace…")
+            time.sleep(3)
+            self.shot(f"{t}-12-picker")
+            self.press(RD, "Create Workspace")
+            time.sleep(1.5)
+            self.shot(f"{t}-13-notice-with-hint")
+            (self.out / f"{t}-13-windows.txt").write_text(self.hint_frame() + "\n")
+            self.record(f"{t}: the 'is a workspace now' notice is drawn", self.ocr(f"{t}-13-notice-with-hint", "is a workspace now"))
+            self.status_menu("Settings…")
+            time.sleep(2)
+            self.shot(f"{t}-14-settings-over-hint")
+            (self.out / f"{t}-14-windows.txt").write_text(self.hint_frame() + "\n")
+            self.press(RD, "Done")
+            time.sleep(6)
+            self.shot(f"{t}-15-canvas")
+            self.tree(f"{t}-15-canvas")
+            ws = self.workspace()
+            titles = list(self.labels(ws).values()) if ws else []
+            pair = [x for x in titles if x in ("Notes.txt", "Draft.txt")]
+            if len(pair) < 2:
+                pair = titles[:2]
+            swept = self.sweep(pair, f"{t}-16-sweep") if len(pair) == 2 else None
+            if swept:
+                self.status_menu("Save This View…")
+                time.sleep(2)
+                self.press(RD, "Save View")
+                time.sleep(3)
+                self.status_menu("Step Out")
+                time.sleep(3)
+            self.status_menu("Desktop")
+            time.sleep(2)
+            self.status_menu("Saved Views")
+            time.sleep(1.5)
+            self.shot(f"{t}-20-saved-views-empty-field")
+            self.tree(f"{t}-20-saved-views-empty-field")
+            self.keystroke("Note")
+            time.sleep(1)
+            self.shot(f"{t}-21-saved-views-typed")
+            self.key(53)
+            time.sleep(1.5)
+            # The panels give way to a front window that covers where they go, so the windows are first
+            # moved clear of the bottom strip, as on a desktop where the Dock has room.
+            if laptop:
+                self.set_frame(TA, 20, 40, 1024, 560)
+                self.set_frame("RichFiles", 520, 60, 720, 420)
+                self.set_frame("TextEdit", 700, 200, 560, 400)
+            else:
+                self.set_frame(TA, 300, 60, 1024, 700)
+                self.set_frame("RichFiles", 940, 340, 720, 420)
+            time.sleep(1)
+            self.shot(f"{t}-29-dock-showing-windows-clear")
+            # Dock hiding turned on while RichDesktop runs, the way System Settings' switch does it.
+            self.osa('tell application "System Events" to tell dock preferences to set autohide to true')
+            time.sleep(4)
+            self.shot(f"{t}-30-dock-hidden")
+            (self.out / f"{t}-30-windows.txt").write_text(self.hint_frame() + "\n")
+            w, h = (1280, 800) if laptop else (1680, 1050)
+            self.pointer(f"{w // 2},{h - 200}", f"{w // 2},{h - 1}", "--hover")
+            time.sleep(2)
+            self.shot(f"{t}-31-dock-revealed")
+            (self.out / f"{t}-31-windows.txt").write_text(self.hint_frame() + "\n")
+            self.pointer(f"{w // 2},{h // 3}", "--hover")
+            time.sleep(4)
+            self.shot(f"{t}-32-dock-hidden-again")
+            (self.out / f"{t}-32-windows.txt").write_text(self.hint_frame() + "\n")
+            self.osa('tell application "System Events" to tell dock preferences to set autohide to false')
+            time.sleep(4)
+            self.shot(f"{t}-33-dock-back")
+            self.record(f"{t}: RichDesktop is quit from its own menu and its process is gone", self.quit())
+
+    def open_desktop_as(self, t):
+        self.osa(f'tell application "System Events" to tell process "{TA}" to set frontmost to true',
+                 f'tell application "System Events" to tell process "{TA}" to click menu item "Open RichDesktop" of menu "View" of menu bar item "View" of menu bar 1')
+        for _ in range(15):
+            time.sleep(1)
+            code, pid = self.guest("pgrep -f 'RichDesktop[.]app/Contents/MacOS/RichDesktop'")
+            if code == 0:
+                break
+        time.sleep(2)
+        self.record(f"{t}: RichDesktop opens from RichOS's View menu", code == 0, f"pid {pid}")
+
     def quit(self):
         self.status_menu("Desktop")
         self.status_menu("Quit RichDesktop")
         time.sleep(3)
         for _ in range(10):
             code, reply = self.guest(
-                "pgrep -f 'MacOS/RichDesktop$' >/dev/null; pgrep_exit=$?; "
+                "pgrep -f 'RichDesktop[.]app/Contents/MacOS/RichDesktop' >/dev/null; pgrep_exit=$?; "
                 "if [ \"$pgrep_exit\" -eq 1 ]; then echo absent; else exit \"$pgrep_exit\"; fi"
             )
             if code == 0 and reply == "absent":
@@ -664,11 +797,15 @@ def main():
     parser.add_argument("vm")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--laptop", action="store_true", help="the 1280 x 800 primary fixture (TESTVM_DISPLAY=1280x800)")
+    parser.add_argument("--fixes", action="store_true", help="only the five fixed looks, light then dark (with --laptop at 1280 x 800)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     walk = Walk(args.vm, args.out)
     try:
-        (walk.laptop if args.laptop else walk.walk)()
+        if args.fixes:
+            walk.fixes(args.laptop)
+        else:
+            (walk.laptop if args.laptop else walk.walk)()
     except Exception as error:  # recorded; the quit below still runs
         walk.record("walk step raised", False, repr(error)[:400])
     finally:

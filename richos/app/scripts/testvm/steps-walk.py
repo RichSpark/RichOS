@@ -45,7 +45,11 @@ its exit status, its output and the clock, so a walk's evidence is one file and 
                                        a drag inside a canvas needs two distinct offsets (one is enough
                                        with "hover");
                                        "cmd": true holds Command on a left click or drag: a Command-click
-                                       adds an item to a Finder selection (the Desktop Forward Delete walk)
+                                       adds an item to a Finder selection (the Desktop Forward Delete walk);
+                                       "rightduring": true right-clicks at a left drag's last point with the
+                                       left button still down, and "thenkey": KEYCODE ("thenafter": S) presses
+                                       a key after the button comes up: a drag-select interrupted by a
+                                       context menu, closed with Esc (53)
   openlink pattern [app] [seconds]     read the app window's tree until an https:// address containing
                                        PATTERN is drawn, then open it in the guest with APP (default
                                        Safari): the Mac's pairing address handed to the guest's phone
@@ -163,6 +167,12 @@ def step_run(vm, step, out):
                    + (['--ctrl'] if step.get('ctrl') else [])
                    + (['--double'] if step.get('double') else [])
                    + (['--cmd'] if step.get('cmd') else [])
+                   # "rightduring": a right-click at the drag's last point while the left button is
+                   # still down; "thenkey" (with "thenafter" seconds) a key from the same guest
+                   # process after the button comes up, such as Esc closing the menu that opened.
+                   + (['--right-during'] if step.get('rightduring') else [])
+                   + (['--then-key', str(step['thenkey'])] if 'thenkey' in step else [])
+                   + (['--then-after', str(step['thenafter'])] if 'thenafter' in step else [])
                    # "asis": the pointer lands with no app raised first (a Dock icon, a background
                    # window); "app" then only names whose tree "find" reads, such as the Dock's.
                    + (['--as-is'] if step.get('asis') else (['--app', step['app']] if step.get('app') else [])))
@@ -214,7 +224,8 @@ REQUIRED = {
 }
 OPTIONAL = {'tree': {'app': str}, 'shot': {'ocr': bool}, 'handfile': {'to': str},
             'pointer': {'right': bool, 'hover': bool, 'find': list, 'scroll': int, 'ctrl': bool, 'double': bool, 'app': str,
-                        'asis': bool, 'from': bool, 'within': bool, 'cmd': bool},
+                        'asis': bool, 'from': bool, 'within': bool, 'cmd': bool, 'rightduring': bool,
+                        'thenkey': int, 'thenafter': (int, float)},
             'relaunch': {'env': list}, 'openlink': {'app': str, 'seconds': (int, float)},
             'until': {'seconds': (int, float)}, '*': {'allow_fail': bool}}
 
@@ -296,6 +307,10 @@ def problems(steps):
                 step.get('scroll') or step.get('hover') or step.get('right') or step.get('double')):
             found.append(f'step {i} (pointer): "cmd" holds Command on a left click or drag, '
                          f'so it takes no "scroll", "hover", "right" or "double"')
+        elif op == 'pointer' and step.get('rightduring') is True and (
+                step.get('scroll') or step.get('hover') or step.get('right') or step.get('double') or step.get('cmd')):
+            found.append(f'step {i} (pointer): "rightduring" right-clicks inside a left drag, '
+                         f'so it takes no "scroll", "hover", "right", "double" or "cmd"')
         elif op == 'pointer' and step.get('ctrl') is True and not step.get('scroll'):
             found.append(f'step {i} (pointer): "ctrl" holds Control on a wheel turn, so it needs "scroll"')
         elif op == 'pointer' and isinstance(step.get('points'), list) and not step.get('scroll') and not step.get('double') and (
