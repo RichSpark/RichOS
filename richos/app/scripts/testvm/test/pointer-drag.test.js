@@ -75,6 +75,24 @@ function drive(params, frontmost, named, sweep = () => 0) {
   assert.strictEqual(behind.posted.length, 0);
 }
 
+// --right-during: a right-click in the middle of a left drag-select (RichFiles' drag box). The left
+// button stays down through the drag; RIGHT down and RIGHT up (button 1) come at the last point,
+// then the left comes up there.
+{
+  const { answer, posted } = drive({ pid: 42, points: [[10, 5], [26, 5]], step: 8, pause: 0, rest: 0, rightDuring: true }, true);
+  assert.strictEqual(answer.dragged, true);
+  assert.strictEqual(answer.rightDuring, true);
+  assert.deepStrictEqual(posted.map((e) => e.type), [5, 1, 6, 6, 3, 4, 2]);
+  assert.deepStrictEqual(posted.slice(1).map((e) => e.button), [0, 0, 0, 1, 1, 0]);
+  assert.deepStrictEqual(posted.slice(4).map((e) => [e.x, e.y]), [[26, 5], [26, 5], [26, 5]]);
+  const plain = drive({ pid: 42, points: [[10, 5], [26, 5]], step: 8, pause: 0, rest: 0 }, true);
+  assert.strictEqual(plain.answer.rightDuring, false);
+  const behind = drive({ pid: 42, points: [[10, 5], [26, 5]], step: 8, pause: 0, rest: 0, rightDuring: true }, false);
+  assert.strictEqual(behind.answer.error, "notfront");
+  assert.strictEqual(behind.posted.length, 0);
+  console.log("pointer-drag: a right-click inside a left drag kept the left down until after the right came up, and the refusal posted nothing");
+}
+
 // Fn can be present on legitimate pointer events after keyboard input.
 {
   const { answer, posted, input } = drive({ pid: 42, points: [[10, 5]], double: true, fn: true }, true);
