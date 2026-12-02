@@ -1,4 +1,4 @@
-//! One explicit text-only revision, on the current account. No conversation,
+//! One consented text-only revision, on the current account. No conversation,
 //! warm-up, automatic retry, tools or resident provider. The caller owns consent.
 use crate::{engine_profile::EngineProfile, request_classifier::Provider};
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,11 @@ fn revision_text(original:&str, proposal:&str)->Result<String,Failure> {
     Ok(text)
 }
 
+/// Keep the separator before the first item of a dictated numbered list.
+pub fn format_automatic(text: String) -> String {
+    if text.contains(":\n1. ") { text.replace(":\n1. ", ": \n1. ") } else { text }
+}
+
 fn answer(frame:&Value)->Result<String,String> {
     if frame["is_error"]==true {
         let category=frame["subtype"].as_str().unwrap_or_default();
@@ -118,6 +123,15 @@ mod tests {
         ] {assert_eq!(revision_text(original,proposal).unwrap(),wanted);}
         assert_eq!(revision_text("Original.\n",&"x".repeat(MAX_CHARACTERS)),Err(Failure::Invalid),
             "Restoring a selected separator cannot exceed the output bound");
+    }
+
+    #[test]
+    fn automatic_cleanup_preserves_numbered_list_separator() {
+        let draft = "Include these items:\n1. A first item\n2. A second item";
+        let expected = "Include these items: \n1. A first item\n2. A second item";
+        assert_eq!(format_automatic(draft.into()), expected);
+        assert_eq!(format_automatic(expected.into()), expected);
+        assert_eq!(format_automatic("A plain sentence.".into()), "A plain sentence.");
     }
 
     #[test]

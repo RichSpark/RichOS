@@ -35,6 +35,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::Manager;
+mod automatic;
 mod writing;
 
 /// How long the tool waits for every connected app to answer `will-listen` with
@@ -469,7 +470,9 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
         model: settings.model.clone(),
     }));
     let hub = Arc::new(Hub::default());
+    let automatic_replies = Arc::new(automatic::Replies::default());
     {
+        let automatic_replies = automatic_replies.clone();
         let shared = shared.clone();
         let tx = tx.clone();
         if let Err(e) = ipc::serve(
@@ -480,6 +483,10 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
                 // A voice-yielded is tied to the connection that sent it, by the id the Hub
                 // gave that connection (fourth review, finding 1); its bundle is for the log.
                 let control = match m {
+                    AppMessage::Writing { id, action, payload } if action == "automatic-result" => {
+                        automatic::reply(&automatic_replies, client, &id, &payload);
+                        return;
+                    }
                     AppMessage::Writing {id,action,payload}=>Control::WritingReply {client,id,action,payload},
                     AppMessage::Vocabulary { seq, publication } => Control::Vocabulary { seq, client, publication },
                     AppMessage::VoiceYielded { seq, bundle } => Control::Yielded { seq, client, bundle },
@@ -589,7 +596,7 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
             };
             let data_dir = args.data_dir.clone().unwrap_or_default();
             std::thread::Builder::new().name("dictation-control".into()).spawn(move || {
-                let mut tool = Tool::new(settings, data_dir, shared, hub, tx, handle, kind, tray, preview);
+                let mut tool = Tool::new(settings, data_dir, shared, hub, tx, handle, kind, tray, preview, automatic_replies);
                 tool.version = own_version;
                 let code = tool.run(rx);
                 drop(owner);
@@ -613,6 +620,7 @@ struct Tool {
     assistance: Option<writing::Assistance>,
     cleanup_anchor: Option<insert::Anchor>,
     writing_client: Option<u64>,
+    automatic_replies: Arc<automatic::Replies>,
     timings: Option<super::timings::Timings>,
     live_preview: Option<Writing>,
     live_preview_enabled: bool,
@@ -685,11 +693,13 @@ impl Tool {
         kind: Kind,
         tray: Option<tauri::tray::TrayIcon>,
         preview: Option<Problem>,
+        automatic_replies: Arc<automatic::Replies>,
     ) -> Tool {
         Tool {
             assistance: None,
             cleanup_anchor: None,
             writing_client: None,
+            automatic_replies,
             timings: None,
             live_preview: None,
             live_preview_enabled: false,
@@ -1769,14 +1779,20 @@ impl Tool {
         let vocabulary_revoked = self.vocabulary_revoked.clone();
         let destination = self.destination.take();
         let navigated = self.navigated.clone();
+        let automatic_consent = self.settings.automatic_cleanup_consent.clone();
+        let automatic_client = self.writing_client;
+        let automatic_replies = self.automatic_replies.clone();
         if let Some(id)=&target{self.hub.broadcast(&ToolMessage::Cleaner{id:id.clone(),action:"writing".into(),payload:serde_json::json!({})});}
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         match std::thread::Builder::new().name("dictation-write".into()).spawn(move || {
             let mut timings = timings;
+            let automatic = automatic_consent.as_ref().map(|consent| automatic::Cleanup {
+                hub: &hub, client: automatic_client, replies: &automatic_replies, consent,
+            });
             let text = TextContext { instruction, timings: timings.as_ref(), cleaner: target.as_deref().map(|id|(id,hub.as_ref())),
                                      vocabulary: vocabulary.as_ref(), vocabulary_revoked: &vocabulary_revoked,
-                                     destination: destination.as_ref(), navigated: &navigated };
+                                     destination: destination.as_ref(), navigated: &navigated, automatic };
             let result = write(recording, duration_ms, &model, &data_dir, &app, &flag, text);
             if let Some(t) = &mut timings {
                 t.finished(result.delivery.as_ref().map(|d| d.tag()).unwrap_or_else(|| match result.outcome { Ok(()) => "completed", Err(p) => p.tag() }));
@@ -1850,6 +1866,7 @@ struct TextContext<'a> {
     vocabulary_revoked: &'a AtomicBool,
     destination: Option<&'a insert::Destination>,
     navigated: &'a AtomicBool,
+    automatic: Option<automatic::Cleanup<'a>>,
 }
 
 struct WriteResult {
@@ -1971,6 +1988,37 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
             richos_voice::dictation_vocabulary::Rules::checked(&snapshot.rules, |_| Some(false)).ok()
         }).map(|rules| rules.apply(&original)).unwrap_or_else(|| original.clone())
     } else { original.clone() };
+    let words = match (text.automatic, text.destination) {
+        (Some(cleanup), Some(destination)) if !destination.secure
+            && destination.permission(text.navigated.load(Ordering::Acquire))
+                == richos_voice::dictation::DeliveryPermission::Paste =>
+        {
+            let started = Instant::now();
+            if let Some(t) = timings { t.event("automatic_cleanup_started", serde_json::json!({})); }
+            let result = cleanup.revise(&words, data_dir, stop).and_then(|revision| {
+                automatic::usable(destination, &revision)
+                    .then_some(revision).ok_or(richos_core::writing::Failure::Invalid)
+            });
+            if let Some(t) = timings {
+                t.event("automatic_cleanup_completed", serde_json::json!({
+                    "cleanup_ms": started.elapsed().as_millis(),
+                    "outcome": match &result {
+                        Ok(revision) if revision == &words => serde_json::json!("unchanged"),
+                        Ok(_) => serde_json::json!("revised"),
+                        Err(reason) => serde_json::json!(reason),
+                    },
+                }));
+            }
+            result.unwrap_or(words)
+        }
+        (Some(_), _) => {
+            if let Some(t) = timings {
+                t.event("automatic_cleanup_completed", serde_json::json!({"outcome": "target-unavailable"}));
+            }
+            words
+        }
+        (None, _) => words,
+    };
     let destination_name = text.destination.map(|d| d.name.clone()).unwrap_or_else(|| "the destination app".into());
     let mut draft = Draft { original, text: words.clone(), destination: destination_name,
         company: text.vocabulary.map(|v| v.company.id.clone()), completed_ms: now_ms(), range: None };

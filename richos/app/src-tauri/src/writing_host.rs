@@ -8,8 +8,12 @@ use tauri::{AppHandle,Manager,Emitter};
 
 struct Worker { stop:Arc<AtomicBool>, join:JoinHandle<()> }
 #[derive(Clone)]
-struct Operation { id:String, binding:WritingConsent, consented:bool }
+struct Operation { id:String, binding:WritingConsent, consented:bool, automatic:bool }
 impl Operation {
+    fn reply(&self, app: &AppHandle, action: &str, payload: Value) {
+        tell(app, &self.id, if self.automatic { "automatic-result" } else { action }, payload);
+    }
+
     fn permits(&self,id:&str,current:&WritingConsent,allowed:bool)->bool {
         self.id==id && self.binding==*current && self.consented && allowed
     }
@@ -39,6 +43,15 @@ fn allowed(app:&AppHandle, expected:&WritingConsent)->bool {
     if host(app).is_some_and(|host|host.revoked.load(Ordering::Acquire)) {return false}
     store::read(&app.state::<AppState>().data_dir).is_ok_and(|s|s.writing_consent.as_ref()==Some(expected))
 }
+fn automatic_allowed(app: &AppHandle, expected: &WritingConsent) -> bool {
+    store::read(&app.state::<AppState>().data_dir).is_ok_and(|s|
+        s.automatic_cleanup_consent.as_ref() == Some(expected))
+}
+
+fn operation_allowed(app: &AppHandle, op: &Operation) -> bool {
+    if op.automatic { automatic_allowed(app, &op.binding) } else { allowed(app, &op.binding) }
+}
+
 fn tell(app:&AppHandle,id:&str,action:&str,payload:Value) {
     if let Some(link)=app.try_state::<Arc<crate::dictation_app::Link>>() {
         link.tell(&AppMessage::Writing {id:id.into(),action:action.into(),payload});
@@ -86,13 +99,35 @@ pub fn dictation_writing_allowed(app:AppHandle,on:Option<bool>)->Result<Value,St
     Ok(json!({"allowed":allowed(&app,&current)}))
 }
 
+/// The switch itself explains the per-dictation text transfer. Its grant is
+/// separate from consent for a user-requested proposal and follows the account.
+#[richos_command::command]
+pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<Value, String> {
+    let current = binding(&app);
+    if let Some(on) = on {
+        store::update(&app.state::<AppState>().data_dir, |s|
+            s.automatic_cleanup_consent = on.then(|| current.clone()))?;
+        if !on {
+            if let Some(host) = host(&app) {
+                let automatic = host.operation.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+                    .is_some_and(|op| op.automatic);
+                if automatic { host.cancel(); }
+            }
+        }
+        if let Some(link) = app.try_state::<Arc<crate::dictation_app::Link>>() {
+            link.tell(&AppMessage::SettingsChanged);
+        }
+    }
+    Ok(json!({"enabled": automatic_allowed(&app, &current)}))
+}
+
 pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
     let Some(host)=host(app) else{return};
     let Some(message)=message else {host.cancel();return};
     if let ToolMessage::State {data_dir,..}=message {
         if std::path::Path::new(data_dir)!=app.state::<AppState>().data_dir {return}
         let changed=host.operation.lock().unwrap_or_else(|p|p.into_inner()).as_ref()
-            .is_some_and(|op|op.binding!=binding(app) || op.consented && !allowed(app,&op.binding));
+            .is_some_and(|op|op.binding!=binding(app) || op.consented && !operation_allowed(app,op));
         if changed {host.cancel();tell(app,"","revoked",json!({}));}
         return;
     }
@@ -102,7 +137,7 @@ pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
         "prepare"=>{
             host.cancel();
             let current=binding(app);
-            *host.operation.lock().unwrap_or_else(|p|p.into_inner())=Some(Operation {id:id.clone(),binding:current.clone(),consented:allowed(app,&current)});
+            *host.operation.lock().unwrap_or_else(|p|p.into_inner())=Some(Operation {id:id.clone(),binding:current.clone(),consented:allowed(app,&current),automatic:false});
             publish_binding(app,id,&current);
         }
         "cancel" if owns=>host.cancel(),
@@ -114,14 +149,33 @@ pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
                 tell(app,id,"failure",json!({"reason":Failure::Unavailable}));return;
             }
             if matches {host.revoked.store(false,Ordering::Release);}
-            *host.operation.lock().unwrap_or_else(|p|p.into_inner())=Some(Operation {id:id.clone(),binding:current.clone(),consented:matches});
+            *host.operation.lock().unwrap_or_else(|p|p.into_inner())=Some(Operation {id:id.clone(),binding:current.clone(),consented:matches,automatic:false});
             publish_binding(app,id,&current);
         }
         "accounts" if owns=>{
             crate::reopen_window(app);
             app.emit("rich://cleaner-settings",json!({"surface":"accounts"})).ok();
         }
-        "request"=>start(app,host,id,payload),
+        "automatic" => {
+            let current = binding(app);
+            let data_dir = &app.state::<AppState>().data_dir;
+            if payload["dataDir"].as_str().map(std::path::Path::new) != Some(data_dir.as_path())
+                || payload["account"] != current.account || payload["destination"] != current.destination
+                || !automatic_allowed(app, &current) {
+                tell(app, id, "automatic-result", json!({"reason": Failure::Canceled}));
+                return;
+            }
+            host.cancel();
+            *host.operation.lock().unwrap_or_else(|p| p.into_inner()) = Some(Operation {
+                id: id.clone(), binding: current, consented: true, automatic: true,
+            });
+            start(app, host, id, payload);
+        }
+        "request" => {
+            let manual = host.operation.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+                .is_some_and(|op| op.id == *id && !op.automatic);
+            if manual { start(app, host, id, payload); }
+        }
         _=>{}
     }
 }
@@ -129,31 +183,42 @@ pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
 fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
     let Some(operation)=host.operation.lock().unwrap_or_else(|p|p.into_inner()).clone().filter(|op|op.id==id) else{return};
     let current=binding(app);
-    if !operation.permits(id,&current,allowed(app,&current)) || payload["account"]!=current.account || payload["destination"]!=current.destination {
-        publish_binding(app,id,&current);return;
+    if !operation.permits(id,&current,operation_allowed(app,&operation)) || payload["account"]!=current.account || payload["destination"]!=current.destination {
+        if operation.automatic {
+            operation.reply(app, "failure", json!({"reason": Failure::Canceled}));
+        } else {
+            publish_binding(app,id,&current);
+        }
+        return;
     }
     let received=Instant::now();
     let prepared=(|| {
         if let Some(failure)=availability(app,&current) {return Err(failure)}
-        let mode:Mode=serde_json::from_value(payload["mode"].clone()).map_err(|_|Failure::Invalid)?;
+        let mode: Mode = if operation.automatic { Mode::Cleanup } else {
+            serde_json::from_value(payload["mode"].clone()).map_err(|_| Failure::Invalid)?
+        };
         let original=payload["original"].as_str().ok_or(Failure::Invalid)?.to_string();
-        let instruction=payload["instruction"].as_str().ok_or(Failure::Invalid)?.to_string();
+        let instruction = if operation.automatic { String::new() } else {
+            payload["instruction"].as_str().ok_or(Failure::Invalid)?.to_string()
+        };
         writing::validate(mode,&original,&instruction)?;
         Ok((mode,original,instruction))
     })();
     let (mode,original,instruction)=match prepared {
-        Ok(value)=>value,Err(reason)=>{tell(app,id,"failure",json!({"reason":reason}));return}
+        Ok(value)=>value,Err(reason)=>{operation.reply(app,"failure",json!({"reason":reason}));return}
     };
     let mut worker=host.worker.lock().unwrap_or_else(|p|p.into_inner());
     if worker.as_ref().is_some_and(|w|!w.join.is_finished()) {
-        tell(app,id,"failure",json!({"reason":Failure::Unavailable}));return;
+        operation.reply(app,"failure",json!({"reason":Failure::Unavailable}));return;
     }
     if let Some(previous)=worker.take() {previous.join.join().ok();}
     let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();
     let worker_app=app.clone();let worker_id=id.to_string();let owner=host.clone();
     let budget=std::time::Duration::from_millis(payload["budgetMs"].as_u64().unwrap_or(0).min(10_000))
         .saturating_sub(received.elapsed());
+    let worker_operation = operation.clone();
     let join=std::thread::Builder::new().name("writing-request".into()).spawn(move || {
+        let operation = worker_operation;
         let began=Instant::now();
         // Engine/profile setup must not occupy the dictation link reader:
         // WillListen and cancellation stay immediately available to local capture.
@@ -163,15 +228,21 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
             writing::revise(&bin,&profile,writing::Request {mode,original:&original,instruction:&instruction},&flag,budget.saturating_sub(began.elapsed()))
         })();
         let valid=!flag.load(Ordering::Acquire) && owner.operation.lock().unwrap_or_else(|p|p.into_inner()).as_ref()
-            .is_some_and(|op|op.permits(&worker_id,&binding(&worker_app),allowed(&worker_app,&op.binding)));
-        if !valid {return}
+            .is_some_and(|op|op.permits(&worker_id,&binding(&worker_app),operation_allowed(&worker_app,op)));
+        if !valid {
+            if operation.automatic {
+                operation.reply(&worker_app, "failure", json!({"reason": Failure::Canceled}));
+            }
+            return;
+        }
         match result {
-            Ok(result)=>tell(&worker_app,&worker_id,"proposal",json!({"text":result.text,"spawnMs":result.spawn_ms,
+            Ok(result)=>operation.reply(&worker_app,"proposal",json!({
+                "text": if operation.automatic { writing::format_automatic(result.text) } else { result.text },"spawnMs":result.spawn_ms,
                 "initFrameMs":result.init_frame_ms,"initToResultMs":result.init_to_result_ms,"readyToResultMs":result.ready_to_result_ms})),
-            Err(reason)=>tell(&worker_app,&worker_id,"failure",json!({"reason":reason,"readyToResultMs":began.elapsed().as_millis() as u64})),
+            Err(reason)=>operation.reply(&worker_app,"failure",json!({"reason":reason,"readyToResultMs":began.elapsed().as_millis() as u64})),
         }
     });
-    match join {Ok(join)=>*worker=Some(Worker {stop,join}),Err(_)=>tell(app,id,"failure",json!({"reason":Failure::Unavailable}))}
+    match join {Ok(join)=>*worker=Some(Worker {stop,join}),Err(_)=>operation.reply(app,"failure",json!({"reason":Failure::Unavailable}))}
 }
 
 #[cfg(test)]
@@ -180,7 +251,7 @@ mod tests {
     #[test]
     fn consent_cannot_follow_a_late_result_to_another_account_or_destination() {
         let binding=WritingConsent {account:"current-account".into(),destination:writing::DESTINATION.into()};
-        let operation=Operation {id:"current-operation".into(),binding:binding.clone(),consented:true};
+        let operation=Operation {id:"current-operation".into(),binding:binding.clone(),consented:true,automatic:false};
         assert!(operation.permits("current-operation",&binding,true));
         assert!(!operation.permits("canceled-operation",&binding,true));
         assert!(!operation.permits("current-operation",&binding,false));

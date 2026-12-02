@@ -4922,6 +4922,7 @@ fn main() {
             // --- a file Rich puts in front of the user (§138, item 12) — appended ---
             #[cfg(target_os = "macos")]
             writing_host::dictation_writing_allowed,
+            writing_host::dictation_automatic_cleanup,
             #[cfg(target_os = "macos")]
             cleaner_host::cleaner_status,
             #[cfg(target_os = "macos")]
@@ -7289,7 +7290,13 @@ fn set_claude_at_threshold(state: State<AppState>, value: richos_core::claude_ac
 /// memory-only drafts. The tool checks the owning data profile before clearing.
 fn clear_dictation_drafts(app: &AppHandle) {
     #[cfg(target_os = "macos")]
-    {if writing_host::dictation_writing_allowed(app.clone(),Some(false)).is_err() {eprintln!("[richos] writing permission could not be saved after the account change");}}
+    {
+        let manual = writing_host::dictation_writing_allowed(app.clone(), Some(false));
+        let automatic = writing_host::dictation_automatic_cleanup(app.clone(), Some(false));
+        if manual.is_err() || automatic.is_err() {
+            eprintln!("[richos] writing permission could not be saved after the account change");
+        }
+    }
     #[cfg(target_os = "macos")]
     if let Some(host) = app.try_state::<Arc<dictation_app::Host>>() { host.clear_drafts(); }
 }

@@ -130,8 +130,10 @@ mod tests {
             Duration::from_secs(69), &SttError::Io("decoder deadline".into()));
         let failure = t.entry("recognition_failed", 73000, Some(69012), timeout);
         let pause = t.entry("preview_paused", 3200, None, preview_pause_detail("decoder_deadline", Some(16000)));
+        let cleaned = t.entry("automatic_cleanup_completed", 4400, Some(810),
+            json!({"cleanup_ms":390,"outcome":"revised"}));
         let stamp = richdoctor_core::util::utc_stamp(at);
-        std::fs::write(data.join("dictation.log"), format!("{stamp} dictation timing {entry}\n{stamp} dictation timing {finish}\n{stamp} dictation timing {failure}\n{stamp} dictation timing {pause}\n")).unwrap();
+        std::fs::write(data.join("dictation.log"), format!("{stamp} dictation timing {entry}\n{stamp} dictation timing {finish}\n{stamp} dictation timing {failure}\n{stamp} dictation timing {pause}\n{stamp} dictation timing {cleaned}\n")).unwrap();
         let scope = Scope { home: home.clone(), window: Window::around(at), claude_bin: None, diagnostics: true };
         let collected = collect(Category::Richscribe, &scope, &Context::default(), 0);
         assert_eq!(collected[0].status, Status::Collected);
@@ -155,6 +157,10 @@ mod tests {
         let pause = records.next().unwrap();
         assert_eq!(pause["stage"], "preview_paused");
         assert_eq!(pause["detail"], json!({"reason":"decoder_deadline","input_ms":16000}));
+        let cleaned = records.next().unwrap();
+        assert_eq!(cleaned["stage"], "automatic_cleanup_completed");
+        assert_eq!(cleaned["since_finish_ms"], 810);
+        assert_eq!(cleaned["detail"], json!({"cleanup_ms":390,"outcome":"revised"}));
         assert_eq!(record["preview_enabled"], true);
         t.complete = true;
         std::fs::remove_dir_all(home).unwrap();

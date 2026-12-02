@@ -184,25 +184,7 @@ impl Anchor {
 
     pub fn can_replace(&self, proposal:&str)->bool {
         let Some(field)=self.destination.field.as_ref() else{return false};
-        // Prose applications with native edit/undo behavior. Other fields can
-        // still use the revision through explicit Copy. Browser/Slack behavior
-        // remains subject to the real per-app release matrix.
-        let prose=self.destination.pid.and_then(bundle_of).is_some_and(|id| {
-            if matches!(id.as_str(),"com.apple.TextEdit"|"com.apple.mail"|"com.tinyspeck.slackmacgap") {return true}
-            if !matches!(id.as_str(),"com.apple.Safari"|"com.google.Chrome") {return false}
-            // Read only target metadata, never page text. Unknown browser
-            // execution semantics, including terminals, remain explicit Copy.
-            let mut element=Some(field.clone());
-            for _ in 0..12 {
-                let Some(current)=element else {break};
-                if ["AXURL","AXDocument"].iter().filter_map(|key|string_attribute(current.0,key))
-                    .any(|url|prose_browser_url(&url)) {return true}
-                element=attribute(current.0,"AXParent");
-            }
-            false
-        });
-        let role=string_attribute(field.0,"AXRole");
-        prose && role.as_deref()==Some("AXTextArea") && !proposal.contains('\0') &&
+        self.destination.accepts_prose() && !proposal.contains('\0') &&
             self.destination.permission(false)==DeliveryPermission::Paste &&
             selected_range(field)==Some(self.selection) &&
             range_text(field,self.range.location,self.range.length).as_deref()==Some(&self.original)
@@ -275,6 +257,32 @@ impl Destination {
             richos_voice::dictation::typing_role(&role)) || attribute(e.0, "AXSelectedTextRange").is_some());
         let name = pid.and_then(app_name).unwrap_or_else(|| "the destination app".into());
         Self { pid, name, window, field, secure }
+    }
+
+    /// Require a known prose editor before automatic paste of a multiline revision.
+    /// Some other apps treat newlines from a paste as a submission.
+    pub fn accepts_prose(&self) -> bool {
+        let Some(field) = self.field.as_ref() else { return false };
+        if string_attribute(field.0, "AXRole").as_deref() != Some("AXTextArea") {
+            return false;
+        }
+        let Some(bundle) = self.pid.and_then(bundle_of) else { return false };
+        if matches!(bundle.as_str(), "com.apple.TextEdit" | "com.apple.mail" | "com.tinyspeck.slackmacgap") {
+            return true;
+        }
+        if !matches!(bundle.as_str(), "com.apple.Safari" | "com.google.Chrome") {
+            return false;
+        }
+        let mut element = Some(field.clone());
+        for _ in 0..12 {
+            let Some(current) = element else { break };
+            if ["AXURL", "AXDocument"].iter().filter_map(|key| string_attribute(current.0, key))
+                .any(|url| prose_browser_url(&url)) {
+                return true;
+            }
+            element = attribute(current.0, "AXParent");
+        }
+        false
     }
 
     pub fn permission(&self, navigated: bool) -> DeliveryPermission {

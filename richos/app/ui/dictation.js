@@ -195,7 +195,7 @@
 
   let vocabulary = null, vocabularyBusy = false, vocabularyError = null, vocabularyForm = null;
   let vocabularyPicker = false, moreOptions = false, vocabularySaved = false, vocabularyEpoch = 0;
-  let writingAllowed = false, writingBusy = false;
+  let writingAllowed = false, writingBusy = false, automaticCleanup = false;
   window.addEventListener("richos:company-order-changed", () => {
     if (!sheet.hidden && vocabularyPicker) paintSheet();
   });
@@ -208,12 +208,13 @@
     if (sheet.hidden || vocabularyBusy || writingBusy) return;
     const epoch = ++vocabularyEpoch;
     try {
-      const replies = await Promise.allSettled([bridge.invoke("dictation_vocabulary", {}), bridge.invoke("dictation_writing_allowed", {on:null})]);
+      const replies = await Promise.allSettled([bridge.invoke("dictation_vocabulary", {}), bridge.invoke("dictation_writing_allowed", {on:null}), bridge.invoke("dictation_automatic_cleanup", {on:null})]);
       if (epoch !== vocabularyEpoch) return;
       if (replies[0].status !== "fulfilled") throw replies[0].reason;
       const next = replies[0].value;
       vocabulary = next;
       writingAllowed = replies[1].status === "fulfilled" && !!(replies[1].value && replies[1].value.allowed);
+      automaticCleanup = replies[2].status === "fulfilled" && !!replies[2].value?.enabled;
       vocabularyError = null;
       if (vocabularyForm && vocabularyForm.company !== next.selectedCompany) {
         vocabularyForm.error = "The selected company changed. Choose the company again before saving this spelling.";
@@ -287,7 +288,7 @@
     html += '</section>';
     const available = !!vocabulary.previewAvailable;
     html += `<section class="dict-sec"><button class="mo-toggle" type="button" data-act="voc-more" aria-expanded="${moreOptions}" aria-controls="dict-more-body">${chevron}More options<span class="mo-sum">Live preview ${!available ? "unavailable" : vocabulary.previewEnabled ? "on" : "off"}</span></button>`;
-    if (moreOptions) html += `<div class="mo-body" id="dict-more-body"><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Live preview</span><span class="mo-row-s">${available ? "See recent words while you speak. The final text may differ." : "Live preview isn't available on this Mac. RichScribe still works."}</span></span><button class="dict-switch" type="button" role="switch" data-act="voc-preview" aria-label="Live preview" aria-checked="${available && vocabulary.previewEnabled}" aria-disabled="${!available}" ${!available || vocabularyBusy ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Allow writing assistance with Claude</span><span class="mo-row-s">When you choose Clean up or Rewrite, your text and instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits. Permission is requested the first time you choose either action.</span></span><button class="dict-switch" type="button" role="switch" data-act="writing-allowed" aria-label="Allow writing assistance with Claude" aria-checked="${writingAllowed}" ${writingBusy || !writingAllowed ? "disabled" : ""}></button></div><p class="mo-note">${ICON.info}<span>Your recent draft stays in memory for up to 30 minutes while RichOS is open. It isn't saved after you quit.</span></p></div>`;
+    if (moreOptions) html += `<div class="mo-body" id="dict-more-body"><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Live preview</span><span class="mo-row-s">${available ? "See recent words while you speak. The final text may differ." : "Live preview isn't available on this Mac. RichScribe still works."}</span></span><button class="dict-switch" type="button" role="switch" data-act="voc-preview" aria-label="Live preview" aria-checked="${available && vocabulary.previewEnabled}" aria-disabled="${!available}" ${!available || vocabularyBusy ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Allow writing assistance with Claude</span><span class="mo-row-s">When you choose Clean up or Rewrite, your text and instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits. Permission is requested the first time you choose either action.</span></span><button class="dict-switch" type="button" role="switch" data-act="writing-allowed" aria-label="Allow writing assistance with Claude" aria-checked="${writingAllowed}" ${writingBusy || !writingAllowed ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Clean up automatically</span><span class="mo-row-s">Send finished transcripts to Claude for cleanup before typing. This uses your current Claude account and subscription limits. Audio stays on this Mac.</span></span><button class="dict-switch" type="button" role="switch" data-act="automatic-cleanup" aria-label="Clean up automatically" aria-checked="${automaticCleanup}" ${writingBusy ? "disabled" : ""}></button></div><p class="mo-note">${ICON.info}<span>Your recent draft stays in memory for up to 30 minutes while RichOS is open. It isn't saved after you quit.</span></p></div>`;
     return html + '</section>';
   }
 
@@ -348,6 +349,20 @@
         try { const next = await bridge.invoke("dictation_writing_allowed", {on:false}); writingAllowed = !!next.allowed; }
         catch (_error) { vocabularyError = "Your change wasn't saved. Try again."; }
         finally { writingBusy = false; paint(); }
+        break;
+      }
+      case "automatic-cleanup": {
+        if (writingBusy) return;
+        writingBusy = true; vocabularyEpoch++; paint();
+        try {
+          const next = await bridge.invoke("dictation_automatic_cleanup", {on:!automaticCleanup});
+          automaticCleanup = !!next.enabled;
+          vocabularyError = null;
+        } catch (_error) {
+          vocabularyError = "Your change wasn't saved. Try again.";
+        } finally {
+          writingBusy = false; paint();
+        }
         break;
       }
       case "voc-preview": {
@@ -682,7 +697,7 @@
     if (event.target === sheet) { close(); return; }
     const b = event.target.closest("[data-act]");
     if (!b || !sheet.contains(b)) return;
-    if (b.dataset.act.startsWith("voc-") || b.dataset.act === "writing-allowed") { await vocabularyAction(b); return; }
+    if (b.dataset.act.startsWith("voc-") || ["writing-allowed", "automatic-cleanup"].includes(b.dataset.act)) { await vocabularyAction(b); return; }
     switch (b.dataset.act) {
       case "toggle-on": {
         // Said at once, so a second press reads the switch it sees rather than the one in flight.

@@ -1,0 +1,155 @@
+//! One optional revision inside the final dictation worker. The IPC reader
+//! delivers results directly so Cancel and shutdown can join that worker.
+use super::{insert, store, Hub, ToolMessage};
+use richos_core::writing::{self, Failure, Mode};
+use serde_json::{json, Value};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError, Sender},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+pub(super) type Replies = Mutex<Option<Pending>>;
+
+pub(super) struct Pending {
+    client: u64,
+    id: String,
+    answer: Sender<Result<String, Failure>>,
+}
+
+pub(super) fn reply(replies: &Replies, client: u64, id: &str, payload: &Value) {
+    let mut pending = replies.lock().unwrap_or_else(|p| p.into_inner());
+    if pending
+        .as_ref()
+        .is_none_or(|entry| entry.client != client || entry.id != id)
+    {
+        return;
+    }
+    let result = match payload["text"].as_str() {
+        Some(text) => Ok(text.to_owned()),
+        None => Err(serde_json::from_value(payload["reason"].clone()).unwrap_or(Failure::Invalid)),
+    };
+    if let Some(entry) = pending.take() {
+        entry.answer.send(result).ok();
+    }
+}
+
+pub(super) struct Cleanup<'a> {
+    pub hub: &'a Hub,
+    pub client: Option<u64>,
+    pub replies: &'a Replies,
+    pub consent: &'a store::WritingConsent,
+}
+
+impl Cleanup<'_> {
+    pub fn revise(
+        &self,
+        original: &str,
+        data_dir: &Path,
+        stop: &AtomicBool,
+    ) -> Result<String, Failure> {
+        writing::validate(Mode::Cleanup, original, "")?;
+        let client = self.client.ok_or(Failure::Unavailable)?;
+        if stop.load(Ordering::Acquire) || !self.still_allowed(data_dir) {
+            return Err(Failure::Canceled);
+        }
+        let id = richos_core::cleaner::capture_id();
+        let deadline = Instant::now() + writing::DEADLINE;
+        let (answer, response) = mpsc::channel();
+        *self.replies.lock().unwrap_or_else(|p| p.into_inner()) = Some(Pending {
+            client,
+            id: id.clone(),
+            answer,
+        });
+        let sent = self.hub.send_to(
+            client,
+            &ToolMessage::Writing {
+                id: id.clone(),
+                action: "automatic".into(),
+                payload: json!({
+                    "dataDir": data_dir, "account": self.consent.account,
+                    "destination": self.consent.destination, "original": original,
+                    "budgetMs": writing::DEADLINE.as_millis(),
+                }),
+            },
+        );
+        let result = if sent {
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    break Err(Failure::Canceled);
+                }
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                    break Err(Failure::Timeout);
+                };
+                match response.recv_timeout(left.min(Duration::from_millis(40))) {
+                    Ok(result) => break result,
+                    Err(RecvTimeoutError::Disconnected) => break Err(Failure::Unavailable),
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
+        } else {
+            Err(Failure::Unavailable)
+        };
+        self.replies
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if matches!(result, Err(Failure::Canceled | Failure::Timeout)) {
+            self.hub.send_to(
+                client,
+                &ToolMessage::Writing {
+                    id,
+                    action: "cancel".into(),
+                    payload: json!({}),
+                },
+            );
+        }
+        if !self.still_allowed(data_dir) {
+            return Err(Failure::Canceled);
+        }
+        result
+    }
+
+    fn still_allowed(&self, data_dir: &Path) -> bool {
+        store::read(data_dir).is_ok_and(|settings| {
+            settings.on && settings.automatic_cleanup_consent.as_ref() == Some(self.consent)
+        })
+    }
+}
+
+pub(super) fn usable(destination: &insert::Destination, text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= writing::MAX_CHARACTERS
+        && !text
+            .chars()
+            .any(|ch| (ch.is_control() && ch != '\n') || matches!(ch, '\u{2028}' | '\u{2029}'))
+        && (!text.contains('\n') || destination.accepts_prose())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_owner_of_the_current_operation_can_publish_a_revision() {
+        let (answer, response) = mpsc::channel();
+        let replies = Mutex::new(Some(Pending {
+            client: 1,
+            id: "live".into(),
+            answer,
+        }));
+        reply(&replies, 2, "live", &json!({"text": "Other connection"}));
+        reply(&replies, 1, "old", &json!({"text": "Canceled operation"}));
+        assert!(matches!(
+            response.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        reply(&replies, 1, "live", &json!({"text": "Current revision"}));
+        assert_eq!(response.try_recv().unwrap(), Ok("Current revision".into()));
+        assert!(replies.lock().unwrap().is_none());
+    }
+}

@@ -1923,6 +1923,7 @@
   const vocabularyRules = {};
   let vocabularyCompany = null;
   let vocabularyPreview = false;
+  let automaticCleanup = false;
   let writingAllowed = !!preset.writingAllowed;
   const vocabularyFixture = Object.assign({previewAvailable:true,error:null,failNextSave:null}, preset.dictationVocabulary || {});
   function vocabularyView() {
@@ -4032,6 +4033,12 @@
             writingAllowed = args.on;
           }
           return {allowed:writingAllowed};
+        case "dictation_automatic_cleanup":
+          if (typeof args.on === "boolean") {
+            dictationCalls.push({cmd,on:args.on});
+            automaticCleanup = args.on;
+          }
+          return {enabled:automaticCleanup};
         case "dictation_set_preview":
           dictationCalls.push({cmd,on:!!args.on});
           vocabularyPreview = !!args.on;

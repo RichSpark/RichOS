@@ -69,6 +69,8 @@ pub struct Settings {
     pub live_preview: bool,
     #[serde(default,deserialize_with="optional_consent",skip_serializing_if="Option::is_none")]
     pub writing_consent: Option<WritingConsent>,
+    #[serde(default, deserialize_with = "optional_consent", skip_serializing_if = "Option::is_none")]
+    pub automatic_cleanup_consent: Option<WritingConsent>,
 }
 
 impl Default for Settings {
@@ -86,6 +88,7 @@ impl Default for Settings {
             vocabulary: serde_json::Value::Null,
             live_preview: false,
             writing_consent: None,
+            automatic_cleanup_consent: None,
         }
     }
 }
