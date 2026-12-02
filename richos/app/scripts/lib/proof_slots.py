@@ -186,6 +186,10 @@ SAY_EVERY_SECONDS = 120.0
 # written by a runner from an older checkout, whose count includes checks waiting for that run's
 # own work, so it never holds a run back.
 COUNTS = "mac-refused"
+# A supervisor keeps the slot locked through child cleanup, but it cannot
+# publish new demand for the scheduler. Expire only the yield signal.
+DEMAND_REFRESH_SECONDS = 5.0
+DEMAND_LEASE_SECONDS = 3 * DEMAND_REFRESH_SECONDS
 
 
 def directory():
@@ -384,11 +388,15 @@ class Slot(object):
 
     def publish_waiting(self, count):
         """How many of this run's checks wait because the Mac refused them (header); 0 removes the file.
-        Written only when the count changes; a borrowed slot is its caller's to describe."""
-        if self.borrowed or not self._fds or count == getattr(self, "_published", None):
+        Renew positive demand while the scheduler polls. A borrowed slot is its caller's to describe."""
+        if self.borrowed or not self._fds:
+            return
+        now = time.monotonic()
+        if count == getattr(self, "_published", None) and (not count or now < self._refresh_at):
             return
         _publish(self.holder_path, count)
         self._published = count
+        self._refresh_at = now + DEMAND_REFRESH_SECONDS
 
     def release(self):
         if not self.borrowed and self._fds:
@@ -428,6 +436,7 @@ def _try(d, n, meta, checks=0):
         # it has been refused yet), said before the next run looks.
         _publish(holder, checks)
         slot._published = checks
+        slot._refresh_at = time.monotonic() + DEMAND_REFRESH_SECONDS
         return slot
     return None
 
@@ -441,17 +450,23 @@ def _publish(holder, count):
             pass
         return
     with open(path + ".new", "w") as fh:
-        json.dump({"pid": os.getpid(), "waiting": count, "since": time.time(), "counts": COUNTS}, fh)
+        json.dump({"pid": os.getpid(), "waiting": count, "since": time.time(), "counts": COUNTS,
+                   "demand_expires": time.monotonic() + DEMAND_LEASE_SECONDS}, fh)
     os.replace(path + ".new", path)
 
 
 def waiting_holders(d=None):
     """Holders with checks the Mac refused (header): their record plus `waiting`, the count.
     A `.waiting` file counts only while its slot's holder lock is held by the pid it names, and
-    only when it says it counts what the Mac refused (`COUNTS`)."""
+    only when it says it counts what the Mac refused (`COUNTS`). New writers
+    also renew a deadline while their scheduler is able to request capacity."""
     rows = []
     for rec in holders(d):
         sidecar = _read(rec["holder_file"][:-len(".holder")] + ".waiting")
+        expires = sidecar.get("demand_expires")
+        if expires is not None and (not isinstance(expires, (int, float))
+                                   or not math.isfinite(expires) or expires <= time.monotonic()):
+            continue
         if (sidecar.get("pid") == rec.get("pid") and sidecar.get("counts") == COUNTS
                 and isinstance(sidecar.get("waiting"), int) and sidecar["waiting"] > 0):
             rows.append(dict(rec, waiting=sidecar["waiting"]))

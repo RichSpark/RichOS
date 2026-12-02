@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPEC = importlib.util.spec_from_file_location("proof_run", os.path.join(HERE, "proof-run.py"))
@@ -614,6 +615,43 @@ try:
           and not left,
           "P15 a stalled run is recorded as a CPU-admission wait while it stalls, and the record is gone "
           "once the check is admitted", (its[0].state, seen[:1], left))
+
+    # P15a — a monitor sample can reopen admission before the refusal's retry time.
+    # The sample must be newer, unexpired and able to pass the normal pressure rules.
+    samples = pr.HostSamples(lambda: idle(), 1)
+    with (patch.object(pr.time, "monotonic", return_value=10.0) as clock,
+          patch.object(pr.reserve, "kernel_leak_note", return_value="")):
+        samples()
+        same = samples.reopened_after(10.0, 80)
+        reopened = samples.reopened_after(9.0, 80)
+        over_cpu = samples.reopened_after(9.0, 5)
+        samples.value["memory_pressure"] = "critical"
+        over_memory = samples.reopened_after(9.0, 80)
+        samples.value["memory_pressure"] = "normal"
+        clock.return_value = 11.0
+        stale = samples.reopened_after(9.0, 80)
+    check(reopened and not any((same, over_cpu, over_memory, stale)),
+          "P15a only a newer healthy monitor sample can reopen CPU admission early")
+
+    demand_dir = os.path.join(tmp, "older-demand")
+    os.mkdir(demand_dir)
+    with patch.object(pr.proof_slots.time, "monotonic", return_value=100.0) as clock:
+        older = pr.proof_slots._try(demand_dir, 2, {"waiter": "older"}, checks=1)
+        newer = pr.proof_slots._try(demand_dir, 2, {"waiter": "newer"})
+        try:
+            yielded = pr.proof_slots.ahead_of(newer)
+            clock.return_value += pr.proof_slots.DEMAND_REFRESH_SECONDS
+            older.publish_waiting(1)
+            clock.return_value = 100.0 + pr.proof_slots.DEMAND_LEASE_SECONDS
+            renewed = pr.proof_slots.ahead_of(newer)
+            clock.return_value += pr.proof_slots.DEMAND_REFRESH_SECONDS
+            expired = pr.proof_slots.ahead_of(newer)
+            held = len(pr.proof_slots.holders(demand_dir))
+        finally:
+            newer.release()
+            older.release()
+    check(yielded and renewed and not expired and held == 2,
+          "P15b a live scheduler renews demand and stale demand expires while its slot stays locked")
 
     # P16 — RUNS share the Mac: a host-wide limit on how many proof runs go at once, counted by
     # OS-held locks (lib/proof_slots.py). 2026-09-27: several agents each saw a free Mac on one
@@ -1222,12 +1260,16 @@ try:
             # Busy workers refuse the teammate: what Budget.try_acquire does when no permit is free.
             o_seen["teammate_attempt"] = o_team_adm.begin()
             o_team_adm.attempted(False)
+            o_seen["teammate_request_queued"] = o_team_adm.wait_fd is not None
+            # Age the teammate's request before the nightly publishes live demand.
+            # A 121 s clock jump after publication would expire an unrenewed lease.
+            m_clock.now += pr.engine_pass.BACKGROUND_PRIORITY_AGE + 1
             o_nightly = pr.proof_slots._try(o_dir, 2, {"waiter": "p16-o-nightly", "first": True}, checks=1)
             o_seen["teammate_gives_way_to"] = [r.get("first") for r in pr.proof_slots.ahead_of(o_teammate)]
-            m_clock.now += pr.engine_pass.BACKGROUND_PRIORITY_AGE + 1
             o_seen["teammate_admitted"] = m_passes(o_teammate, o_team_item, o_team_budget, None)
             o_seen["teammate_wait_reason"] = o_team_item.wait_reason
             o_seen["teammate_attempts"] = o_team_budget.attempts
+            o_seen["teammate_request_withdrawn"] = o_team_adm.wait_fd is None
             o_seen["nightly_admitted"] = m_passes(o_nightly, o_night_item, o_night_budget, None)
             # The nightly's run has nothing left waiting: the teammate asks again and is admitted.
             o_nightly.release()
@@ -1240,9 +1282,11 @@ try:
                 o_nightly.release()
             o_teammate.release()
             pr.SLOT = saved_slot
-    check(o_seen.get("teammate_attempt") and o_seen.get("teammate_gives_way_to") == [True]
+    check(o_seen.get("teammate_attempt") and o_seen.get("teammate_request_queued")
+          and o_seen.get("teammate_gives_way_to") == [True]
           and o_seen.get("teammate_admitted") is False and o_seen.get("teammate_wait_reason") == "older-run"
-          and o_seen.get("teammate_attempts") == 0 and o_seen.get("nightly_admitted")
+          and o_seen.get("teammate_attempts") == 0 and o_seen.get("teammate_request_withdrawn")
+          and o_seen.get("nightly_admitted")
           and o_seen.get("teammate_admitted_after"),
           "P16o a teammate run giving way to the nightly's run withdraws its aged worker request, so the "
           "nightly is admitted to a worker, and the teammate is admitted once the nightly has none waiting",

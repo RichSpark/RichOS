@@ -1448,7 +1448,8 @@ class Runner:
         self.announce(f"  {'total'.ljust(width)} : {time.time() - self.started:7.1f}s")
 
     def command(self, *args, cwd=None, capture=False, timeout=None, credentials=False,
-                env_extra=None, cleanup=False, release_build=False, nested_wait=None, stderr=None):
+                env_extra=None, cleanup=False, release_build=False, nested_wait=None, stderr=None,
+                guest_admission=False):
         if self.groups.stopping and not cleanup:
             raise GateStopped(f"{self.active_phase or Path(str(args[0])).name} was stopped: "
                               "another gate already refused this build")
@@ -1490,6 +1491,8 @@ class Runner:
             # worker_tokens.py gave up waiting for a machine token: nothing ran.
             raise GateNotAdmitted(f"{label} was never admitted: waited {result.admission_seconds:.0f}s "
                                "for a machine worker token and nothing ran; see the run log")
+        if result.returncode == 75 and guest_admission:
+            raise GateNotAdmitted(f"{self.active_phase} was refused a test VM guest; see the run log")
         if result.returncode:
             # Do not echo argv: signing commands can carry a password.
             raise RuntimeError(f"{Path(str(args[0])).name} failed (exit {result.returncode}); see the run log")
@@ -3132,14 +3135,24 @@ class Runner:
             self.announce("Timing the candidate from the launch request to its splash showing, a p95 against "
                           f"{LAUNCH_SPEED_LIMIT_MS} ms, in a fresh guest on the test VM (attempt {number})...")
             failed = None
+            final = False
             try:
                 with self.phase(LAUNCH_SPEED_PHASE):
                     self.command(*args, env_extra={**self.vm_settings,
                                                    NIGHTLY_WAIT_ENV: f"{LAUNCH_SPEED_PHASE} (run {run_id})"},
-                                 timeout=LAUNCH_SPEED_BUDGET)
+                                 timeout=LAUNCH_SPEED_BUDGET, guest_admission=True)
             except RuntimeError as error:
                 failed = str(error)
-                (attempt / "error.txt").write_text(f"{error}\n")
+                final = self.groups.stopping or isinstance(
+                    error, (GateTimedOut, GateStopped, GateNotAdmitted, CommandCleanupError))
+                try:
+                    result = json.loads((attempt / "run.json").read_text())
+                    if isinstance(result, dict) and result.get("cleanup_complete") is False:
+                        final = True
+                        failed += ". Test VM cleanup failed: " + str(result.get("cleanup_error", "see run.json"))
+                except (OSError, ValueError):
+                    pass
+                (attempt / "error.txt").write_text(f"{failed}\n")
             finally:
                 shutil.rmtree(home, ignore_errors=True)
             try:
@@ -3147,12 +3160,17 @@ class Runner:
                 said = walked["sentence"]
                 for check in walked.get("checks", []):
                     if check.get("id") == "install-path" and check.get("pass") is not True:
-                        said += " Install path failed. " + check.get("detail", "")
-            except (OSError, ValueError, KeyError):
+                        final |= check.get("pass") is False
+                        said += " Install path failed. " + (check.get("detail") or "")
+            except (OSError, ValueError, KeyError, TypeError):
                 said = None
             self.announce(f"{said or failed or 'Launch speed not measured.'} Evidence: {attempt}.")
             if failed is None:
                 return None
+            if final:
+                detail = f"{said} {failed}" if said else failed
+                return (f"THE CANDIDATE IS BUILT, AND ITS LAUNCH SPEED WAS REFUSED OR COULD NOT BE PROVEN: "
+                        f"{detail}. The evidence is in {attempt}.")
         return (f"THE CANDIDATE IS BUILT, AND ITS LAUNCH SPEED WAS REFUSED OR COULD NOT BE PROVEN, twice: "
                 f"{said or failed}. The evidence is in {root}.")
 
