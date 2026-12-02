@@ -240,7 +240,17 @@ impl Move {
     }
 }
 
-fn lock(path: &Path) -> io::Result<File> {
+pub(super) struct OwnershipLock(File);
+
+impl Drop for OwnershipLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // A child between fork and exec can still share this open file description.
+        let _unlocked = unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+fn lock(path: &Path, for_delivery: bool) -> io::Result<OwnershipLock> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let file = OpenOptions::new()
         .append(true)
@@ -249,15 +259,23 @@ fn lock(path: &Path) -> io::Result<File> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
     // The Python receiver and coordinator use the same flock locks.
+    if for_delivery {
+        super::lock_for_report(&file, "Codex coordinator is busy; report remains saved")?;
+        return Ok(OwnershipLock(file));
+    }
     // lock-busy: callers defer routing or repair while another host owns the state.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(file)
+    Ok(OwnershipLock(file))
 }
 
-pub(super) fn coordinator_lock(coordination: &Path) -> io::Result<File> {
-    lock(&coordination.join("coordinator.lock"))
+fn coordinator_lock(coordination: &Path) -> io::Result<OwnershipLock> {
+    lock(&coordination.join("coordinator.lock"), false)
+}
+
+pub(super) fn delivery_lock(coordination: &Path) -> io::Result<OwnershipLock> {
+    lock(&coordination.join("coordinator.lock"), true)
 }
 
 fn conventional_legacy(coordination: &Path, endpoint: &Value) -> bool {
@@ -521,7 +539,7 @@ fn repair(data: &Path, coordination: &Path, registry: &EntityRegistry) -> io::Re
     {
         return Ok(false);
     }
-    let _receiver = lock(&coordination.join("receiver.lock"))?;
+    let _receiver = lock(&coordination.join("receiver.lock"), false)?;
     let _coordinator = coordinator_lock(coordination)?;
     let ledger = data.join("conversation-ledger.jsonl");
     let connections = coordination.join("connections");
@@ -737,6 +755,20 @@ mod tests {
     }
 
     #[test]
+    fn an_inherited_descriptor_does_not_keep_a_finished_coordinator_lock() {
+        let coordination = std::env::temp_dir().join(crate::util::new_id("codex-coordinator"));
+        fs::create_dir(&coordination).unwrap();
+        let guard = coordinator_lock(&coordination).unwrap();
+        // Like a forked child before exec, the duplicate shares the open file description.
+        let inherited = guard.0.try_clone().unwrap();
+        drop(guard);
+        let reacquired = coordinator_lock(&coordination);
+        drop(inherited);
+        fs::remove_dir_all(coordination).unwrap();
+        assert!(reacquired.is_ok(), "coordinator stayed locked: {:?}", reacquired.err());
+    }
+
+    #[test]
     fn automatic_requests_resolve_independently_from_their_work_roots() {
         let fixture = Fixture::new();
         let registry = fixture.registry();
@@ -947,7 +979,7 @@ mod tests {
                 )
                 .unwrap();
                 move_dir(&old_connections, &new_connections).unwrap();
-                let busy = lock(&coordination.join("coordinator.lock")).unwrap();
+                let busy = coordinator_lock(&coordination).unwrap();
                 assert_eq!(
                     repair_legacy_company(&data, &coordination, &registry)
                         .unwrap_err()
