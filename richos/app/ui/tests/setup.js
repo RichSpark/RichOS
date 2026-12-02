@@ -75,7 +75,15 @@ async function openApp(browser, preset, { clock = false } = {}) {
       window.__RICHOS_MOCK_PRESET__ = v;
     }, preset);
   }
-  if (clock) await page.clock.install();
+  if (clock) {
+    // Skip the opening screens so their timers can stay paused along with the tour's.
+    await page.addInitScript(() => {
+      window.__RICHOS_LAUNCH__ = Object.freeze({ kind: "second-window", ordinal: null });
+    });
+    const start = new Date(0);
+    await page.clock.install({ time: start });
+    await page.clock.pauseAt(start);
+  }
   await page.goto(APP);
   await leaveHome(page);
   await page.waitForSelector(".nav-thread", { state: "attached" });
@@ -1944,7 +1952,7 @@ async function main() {
     });
     const move = async (x, y = 45) => {
       await page.mouse.move(x, y);
-      await page.waitForFunction((at) => window.__lastMove === at, x + "," + y);
+      await page.waitForFunction((at) => window.__lastMove === at, x + "," + y, { polling: 20 });
     };
     await move(10);
     await move(50);
