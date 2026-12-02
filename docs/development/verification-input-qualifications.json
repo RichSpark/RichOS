@@ -2683,6 +2683,264 @@
         "environment": [],
         "external": []
       }
+    },
+    "richpass-standalone": {
+      "family": "richpass-standalone",
+      "review": "The exact one-suite desktop proof wrapper runs the standalone release verifier, formatter and browser checks in Chromium and WebKit. The signed-artifact comparison, inline vendor assets and all test readers and fixtures live under richos/tools/richpass. The verifier reads its distribution trust anchor only with --production, which this invocation does not pass. The browser harness loads its pinned library closure and the installed Playwright dependency and engines. Fonts, assets and screenshots used by the standalone HTML are in its own tool tree. The shared screenshot guard checks six other fixtures for existence. The wrapper keeps its host shield and outcome parser. Operational cache locations and result paths are outside the suite assertions. Interpreter startup overrides, wrapper skips and external RichPass output paths fall back to whole-checkout evidence.",
+      "sources": {
+        "richos/app/scripts/lib/cargo-cache-env.sh": "ac4a55c8cd1408e658b39e70fbb320eb478ad06bba22d3e191edbf5fa0a72913",
+        "richos/app/scripts/lib/test_results.py": "9790f38172be11848fbc50fc5fc387831f25a5bda49e877e1ed4aa59fb6fa0e2",
+        "richos/app/scripts/lib/worktree-resource.sh": "f3ce44d7c52f97f4545e4c79636e8ad19cba994db5168d9f1b8104b57793a1c7",
+        "richos/app/scripts/richpass-standalone.test.sh": "762dbefde921dc1a229abeb4768852e80f4f769e6ec2725cda15315bf7260042",
+        "richos/app/scripts/run-tests.sh": "bf740fc01d916e5a99b5f2b15d4038ab51b5d2de9f711661c27ec63d36893cf0",
+        "richos/app/ui/tests/lib/blocking-stdio.js": "0a111c2c5ec34a7a65f2e1701784b49991641121d6825dbf397b048aaaaefe88",
+        "richos/app/ui/tests/lib/browser-reaper.js": "d31fe1bd58df6a9d9a6dbc41c3bf30c6eeb010c30ed546c7b9cdfd674cb142ee",
+        "richos/app/ui/tests/lib/harness.js": "893051d10f9e5d31c5a88b5f4c2684228172c93713a9912994c8a46c2084526a",
+        "richos/app/ui/tests/lib/navigation-evidence.js": "e323854d9382e4ae9a9c862747893f1fd88263b37d274651cb320d55e8768ab2",
+        "richos/app/ui/tests/lib/png.js": "6069badbb745e1b7650433c4cf9e3b901b50add43242fe9c2cc117fadf7e1102",
+        "richos/app/ui/tests/lib/quiet-browser.js": "3e92f227c38898719f52bae8b54faf09679f7782d21553f038012ed02e0420d5",
+        "richos/app/ui/tests/lib/shot-stability.js": "8bc80640ba3711c3fceb48494d219855941543f41b3bd905d1d4cf33bd003017",
+        "richos/app/ui/tests/lib/tracked-tree.js": "ef0b5212884d79e2285e8ac3287b9d19297fcbd2cbdef4d36b11eb8e06e8168d",
+        "richos/app/ui/tests/lib/ui-sources.js": "0151c0b471d76cd3d2ee697c3fed6f3ef227894d4b84cb56a149cdabe4845f08",
+        "richos/engine/scripts/hooks/guard-host-display-power.sh": "27c1e2c03d2cf2fcf6838b664a6d534e8694376ff553adf51b520ad56a63f0ab",
+        "richos/engine/scripts/lib/host_shield.py": "14202da5bc427b5363c42d3fd95f81fe366e4f95337e6f85179bd55b859a1280",
+        "richos/engine/scripts/lib/machine-settings.sh": "7250100ce155618887cd59c9d9e1c6f9838da02aa8b5c0a1f7973dcdb2408cc5",
+        "richos/engine/scripts/lib/machine_settings.py": "51413dece9a707a8f209a71c358957874d4c189815f07051d3ec260580871160",
+        "richos/tools/richpass/scripts/verify-release.py": "8e7e26ce7692065d31ac3f040924b984dc173ace3bec16b85ec81a4cfe89d5d9",
+        "richos/tools/richpass/tests/formatter.cjs": "7529aa38fa914ac126a5b726991ca1602d1d74fbf58bd3f5f9ad87d9a8c312d5",
+        "richos/tools/richpass/tests/layout.cjs": "68e54c92d8a7434cc3daa4fa924913f8ea68614479bddf5b452c3760010cfce5",
+        "richos/tools/richpass/tests/master.cjs": "b8678bcfcd15de49e5761ec075d139e0f6c8091de49ed3f1e919d3d73ac9d2eb",
+        "richos/tools/richpass/tests/sessions.cjs": "8c19edfdd64e4663e7175634ee0d36e25034ccf96221ed1ca9dec8e13d5bd8a7",
+        "richos/tools/richpass/tests/setup-layout.cjs": "5cbefc10d2b70620eceac4dab2f0dd9cc9675f4170d85e3fcf540ed1eaad1cc8",
+        "richos/tools/richpass/tests/standalone.cjs": "7c78ce5e7d725607cbd97b1655594f18b5daf59e8fbe9bb913f0e898fd36ddf2",
+        "richos/tools/richpass/tests/states.cjs": "330fd4ac134631a51ff2b1731717522d0efb36966dd66282f3f5797bad4c81ac",
+        "richos/tools/richpass/tests/verification.cjs": "925e7c475336fc968b3d90ef202b4c0a5428a6dab96695fa45a2b6f8db721119"
+      },
+      "common": {
+        "requires": {
+          "paths": [
+            "richos/app/scripts/bin",
+            "richos/app/scripts/lib/cargo-cache-env.sh",
+            "richos/app/scripts/lib/test_results.py",
+            "richos/app/scripts/lib/worktree-resource.sh",
+            "richos/app/scripts/richpass-standalone.test.sh",
+            "richos/app/scripts/run-tests.sh",
+            "richos/app/ui/tests/lib/blocking-stdio.js",
+            "richos/app/ui/tests/lib/browser-reaper.js",
+            "richos/app/ui/tests/lib/harness.js",
+            "richos/app/ui/tests/lib/navigation-evidence.js",
+            "richos/app/ui/tests/lib/png.js",
+            "richos/app/ui/tests/lib/quiet-browser.js",
+            "richos/app/ui/tests/lib/shot-stability.js",
+            "richos/app/ui/tests/lib/tracked-tree.js",
+            "richos/app/ui/tests/lib/ui-sources.js",
+            "richos/app/ui/tests/package-lock.json",
+            "richos/app/ui/tests/package.json",
+            "richos/engine/scripts/hooks/guard-host-display-power.sh",
+            "richos/engine/scripts/lib",
+            "richos/engine/scripts/lib/host_shield.py",
+            "richos/engine/scripts/lib/machine-settings.sh",
+            "richos/engine/scripts/lib/machine_settings.py",
+            "richos/tools/richpass"
+          ],
+          "tools": [
+            "/bin/bash",
+            "/usr/bin/shasum",
+            "awk",
+            "basename",
+            "bash",
+            "cargo",
+            "cat",
+            "chmod",
+            "cp",
+            "date",
+            "dirname",
+            "env",
+            "find",
+            "git",
+            "grep",
+            "ln",
+            "mkdir",
+            "mktemp",
+            "mv",
+            "node",
+            "pgrep",
+            "ps",
+            "pwd",
+            "python3",
+            "rm",
+            "rmdir",
+            "rustc",
+            "sed",
+            "seq",
+            "sh",
+            "sort",
+            "sysctl",
+            "tee",
+            "tr",
+            "uname"
+          ],
+          "environment": [
+            "BROWSER_REAPER_LIB",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_HOME",
+            "GATE_HONESTY_TESTS_DIR",
+            "GITHUB_SHA",
+            "HOME",
+            "LANG",
+            "LAUNCH_SEND_UI_DIR",
+            "LC_ALL",
+            "LC_CTYPE",
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "PATH",
+            "PLAYWRIGHT_BROWSERS_PATH",
+            "PROOF_FOR_UI_INPUTS",
+            "PWDEBUG",
+            "PW_TEST_SCREENSHOT_NO_FONTS_READY",
+            "RICHOS_APPEARANCE_LAG_MS",
+            "RICHOS_BUG_SHOTS",
+            "RICHOS_COMPACTION_FRAMES",
+            "RICHOS_CONTRAST_LAG_MS",
+            "RICHOS_FIRST_PAINT_BUDGET_MS",
+            "RICHOS_FRAME_BUDGET_MS",
+            "RICHOS_GATE_HONESTY_MODE",
+            "RICHOS_GATE_HONESTY_REFERENCE",
+            "RICHOS_HQ",
+            "RICHOS_MACHINE_SETTINGS_RESOLVED",
+            "RICHOS_PACE_FRAMES",
+            "RICHOS_PLAYWRIGHT",
+            "RICHOS_QUESTION_SHOTS",
+            "RICHOS_QUOTA_TEST_TICK_MS",
+            "RICHOS_SHOTS_REGENERATE",
+            "RICHOS_SLIDE_ABS_PX",
+            "RICHOS_SPLASH_BUDGET_MS",
+            "RICHOS_SPLASH_LAG_MS",
+            "RICHOS_SPLASH_SHUTTER_LAG_MS",
+            "RICHOS_SPLASH_TRACE_MS",
+            "RICHOS_STRUCT_BUDGET_MS",
+            "RICHOS_TECHY_LAG_MS",
+            "RICHOS_UI_FREEZE_AFTER_GOTO_MS",
+            "RICHOS_UI_NAV_EVIDENCE",
+            "RICHOS_UI_PAGE_BUSY_MS",
+            "RICHOS_UI_ROUND_TRIP_LAG_MS",
+            "RICHOS_UI_ROUND_TRIP_LAG_ONLY",
+            "RICHOS_UI_SPAWN_LAG_MS",
+            "RICHOS_UI_STALLED_HOST_ONLY",
+            "RICHOS_UI_SUITE_LIMIT_SECONDS",
+            "RICHOS_UI_TRACKED_TREE_ROOT",
+            "RICHOS_UI_TRACKED_TREE_SCOPE",
+            "RICHOS_UPDATES_LAG_MS",
+            "RICHPASS_BROWSER",
+            "RUN_TESTS_DECLARED_GAPS",
+            "RUN_TESTS_JOBS",
+            "RUN_TESTS_KILL_GRACE",
+            "RUN_TESTS_RETRY",
+            "RUSTC_WRAPPER",
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "SUITE_RACES_TESTS_DIR",
+            "TZ"
+          ],
+          "external": []
+        }
+      },
+      "requires": {
+        "paths": [],
+        "tools": [],
+        "environment": [],
+        "external": []
+      }
+    },
+    "ui-source-home-frame-pass": {
+      "family": "ui-suite",
+      "review": "Reads the shipped field engine as text and checks its function boundaries, including a planted inline copy. It uses the harness reporting and tracked-tree guard without opening a page.",
+      "sources": {
+        "richos/app/ui/tests/home-frame-pass.js": "b6aa7c43c0ba5320edff296c54eb999e51bfd07c3e06d6d2673d82c1b683a4fa",
+        "richos/app/ui/tests/lib/harness.js": "893051d10f9e5d31c5a88b5f4c2684228172c93713a9912994c8a46c2084526a"
+      },
+      "common": {
+        "requires": {
+          "paths": [
+            "richos/app/ui/tests/lib/harness.js",
+            "richos/app/ui/tests/lib/ui-sources.js"
+          ],
+          "tools": [
+            "node"
+          ],
+          "environment": [
+            "HOME",
+            "PATH",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TZ",
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "PLAYWRIGHT_BROWSERS_PATH",
+            "PWDEBUG",
+            "RICHOS_PLAYWRIGHT"
+          ],
+          "external": []
+        }
+      },
+      "requires": {
+        "paths": [
+          "richos/app/ui/home/field-engine.js"
+        ],
+        "tools": [
+          "git",
+          "ps"
+        ],
+        "environment": [],
+        "external": []
+      }
+    },
+    "ui-source-techy-race": {
+      "family": "ui-suite",
+      "review": "Reads the shipped timeline and main functions and runs them in a Node VM with hand-released bridge replies and the committed fixture. It uses the harness reporting and tracked-tree guard without opening a page.",
+      "sources": {
+        "richos/app/ui/tests/techy-race.js": "8632be2e61aa5bf8db91590f7668b4c8f695c6aa6c09c749191a8335a9d5ec50",
+        "richos/app/ui/tests/lib/harness.js": "893051d10f9e5d31c5a88b5f4c2684228172c93713a9912994c8a46c2084526a"
+      },
+      "common": {
+        "requires": {
+          "paths": [
+            "richos/app/ui/tests/lib/harness.js",
+            "richos/app/ui/tests/lib/ui-sources.js"
+          ],
+          "tools": [
+            "node"
+          ],
+          "environment": [
+            "HOME",
+            "PATH",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TZ",
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "PLAYWRIGHT_BROWSERS_PATH",
+            "PWDEBUG",
+            "RICHOS_PLAYWRIGHT"
+          ],
+          "external": []
+        }
+      },
+      "requires": {
+        "paths": [
+          "richos/app/ui/main.js",
+          "richos/app/ui/timeline.js",
+          "richos/app/ui/tests/fixtures/machinery-payload.json"
+        ],
+        "tools": [
+          "git",
+          "ps"
+        ],
+        "environment": [],
+        "external": []
+      }
     }
   },
   "isolation": "private-home-v1",
