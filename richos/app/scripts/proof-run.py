@@ -878,18 +878,19 @@ def execution_environment(item, caller=None):
     return env
 
 
-def recipe_of(item):
+def recipe_of(item, logdir):
     """The item's reviewed recipe. A family recipe (the UI suites, proof_evidence.UI_FAMILY) holds
     only for the exact invocation its family qualifies, which only this caller can see."""
     recipe = proof_evidence.contract_for(ROOT, item.label)
     if recipe.get("family"):
-        recipe = proof_evidence.family_invocation(ROOT, recipe, item.cwd, item.argv)
+        command = proof_evidence.command_identity(item, ROOT, logdir)
+        recipe = proof_evidence.family_invocation(ROOT, recipe, item.cwd, command["argv"])
     return recipe
 
 
 def input_identity(item, args, logdir, snapshot=None, caller=None):
     environment = execution_environment(item, caller)
-    result = proof_evidence.recipe_identity(ROOT, recipe_of(item), environment, snapshot)
+    result = proof_evidence.recipe_identity(ROOT, recipe_of(item, logdir), environment, snapshot)
     native_toolchain_failed = False
     if item.label == "native-ios-ui" and not result.get("fresh"):
         # /usr/bin/xcodebuild is a shim: its bytes alone do not identify the selected
@@ -1010,7 +1011,7 @@ def identity_as_recorded(item, recorded, root, snapshot, args, logdir):
 IDENTITY_SETTINGS = ("capacity", "engine_shards", "max_cpu", "budget", "deadline", "fail_fast")
 
 
-def describe_input_change(item, baseline, items, limit=5):
+def describe_input_change(item, baseline, items, logdir, limit=5):
     """'; changed: <paths>; checks started by then: <labels>' for an invalidation note, or ''.
 
     The paths are what differs between the plan-time fingerprint (`baseline`, the snapshot the
@@ -1018,7 +1019,7 @@ def describe_input_change(item, baseline, items, limit=5):
     run that had started, the check itself included, because any of them could be the writer.
     Diagnosis only: it never changes a verdict, and a failure to explain explains nothing."""
     try:
-        recipe = recipe_of(item)
+        recipe = recipe_of(item, logdir)
         if recipe.get("fresh"):
             return ""
         root = Path(ROOT).resolve()
@@ -3152,7 +3153,7 @@ def run_main(argv, run_state):
         baseline = proof_evidence.InputSnapshot()
         args.evidence = proof_evidence.Record(ROOT, logdir, items, before,
             identities(items, baseline), args.resume, source_identity, identity, identities,
-            explain=lambda item: describe_input_change(item, baseline, items), current_commit=head_commit,
+            explain=lambda item: describe_input_change(item, baseline, items, logdir), current_commit=head_commit,
             selection=selected, seat=seat_reader, environment=recorded_environment(),
             as_recorded=lambda item, recorded, root, snapshot: identity_as_recorded(
                 item, recorded, root, snapshot, args, logdir))

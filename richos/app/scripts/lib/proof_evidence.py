@@ -1170,14 +1170,22 @@ def recipe_identity(root, recipe, environment, snapshot=None):
     root = Path(root).resolve()
     environment = identity_environment(environment)
     snapshot = snapshot or InputSnapshot()
+    family = recipe.get("family")
     try:
         qualification, review = qualify_recipe(root, recipe)
     except UnqualifiedReader as exc:
         return {"fresh": str(exc)}
+    if family == "richpass-standalone":
+        if environment.get("RICHOS_MACHINE_SETTINGS_RESOLVED") != "1":
+            return {"fresh": "RichPass proof requires resolved machine settings"}
+        for name in ("BASH_ENV", "ENV", "NODE_OPTIONS", "PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE",
+                     "BROWSER_REAPER_LIB", "RICHOS_UI_TRACKED_TREE_ROOT", "RUN_TESTS_SKIP_UNCHANGED",
+                     "RICHPASS_REPORT", "RICHPASS_SHOT"):
+            if environment.get(name):
+                return {"fresh": "RichPass proof runs fresh when " + name + " is set"}
     # A family recipe (UI_FAMILY below) binds its paths by the content git would land, which
     # carries no checkout path, so the same bytes in another worktree are the same input. Every
     # other recipe keeps path_identity, which also binds ignored files under its roots.
-    family = recipe.get("family")
     paths = {}
     selected_paths = recipe.get("subset", {}).get("paths", recipe["paths"])
     for rel in selected_paths:
@@ -1194,6 +1202,8 @@ def recipe_identity(root, recipe, environment, snapshot=None):
             # The interpreter itself is large (node is ~100 MB): read again only when its file
             # changes (_tool_digest, the whole-checkout identity's reader), never once per pass.
             tools[name] = {"path": resolved, "sha256": _tool_digest(resolved)} if resolved else {"absent": True}
+            if family == "richpass-standalone" and name == "python3" and resolved:
+                tools[name]["runtime"] = snapshot.runtime(resolved)
             continue
         tools[name] = ({"path": resolved, "input": snapshot.path(resolved)}
                        if resolved else {"absent": True})
