@@ -456,7 +456,11 @@ private final class DockPanel: NSPanel {
     private let glass = DockGlass()
     private var keyboardHint: NSPanel?
     private var boundaryTimer: Timer?
-    private(set) var usingKeyboard = false
+    private(set) var usingKeyboard = false {
+        didSet {
+            if usingKeyboard != oldValue { glass.keyboardFocus = usingKeyboard }
+        }
+    }
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -568,6 +572,7 @@ private final class DockPanel: NSPanel {
 }
 
 private final class DockGlass: NSVisualEffectView {
+    private let tint = DockTint()
     private let controls = NSStackView()
     private var buttons: [DesktopPanels.Action: DockButton] = [:]
     private let depthMarks = DockDepth()
@@ -578,6 +583,7 @@ private final class DockGlass: NSVisualEffectView {
     private var hovering = false
     private var hoverTracking: NSTrackingArea?
     private var handleScroll: ((NSEvent) -> Void)?
+    var keyboardFocus = false { didSet { applyMaterial() } }
 
     static func width(actions: [DesktopPanels.Action], labels: Bool, depth: Bool, compact: Bool) -> CGFloat {
         let dividers = (actions.contains(.save) ? 1 : 0) + (compact ? 1 : 0)
@@ -593,11 +599,21 @@ private final class DockGlass: NSVisualEffectView {
         state = .active
         wantsLayer = true
         layer?.masksToBounds = true
+        // The native effect covers its own background layer. Tint above the blur.
+        tint.wantsLayer = true
+        tint.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(tint)
         controls.spacing = 4
         controls.translatesAutoresizingMaskIntoConstraints = false
         addSubview(controls)
-        NSLayoutConstraint.activate([controls.centerXAnchor.constraint(equalTo: centerXAnchor),
-                                     controls.centerYAnchor.constraint(equalTo: centerYAnchor)])
+        NSLayoutConstraint.activate([
+            tint.topAnchor.constraint(equalTo: topAnchor),
+            tint.bottomAnchor.constraint(equalTo: bottomAnchor),
+            tint.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tint.trailingAnchor.constraint(equalTo: trailingAnchor),
+            controls.centerXAnchor.constraint(equalTo: centerXAnchor),
+            controls.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
     }
 
     required init?(coder: NSCoder) { nil }
@@ -668,13 +684,17 @@ private final class DockGlass: NSVisualEffectView {
 
     private func applyMaterial() {
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let solid = reduced || !seeThrough || hovering || window?.isKeyWindow == true
+        let solid = reduced || !seeThrough || hovering || keyboardFocus
         let palette = DesktopDesign(effectiveAppearance)
-        layer?.backgroundColor = palette.glass(solid: solid, reduceTransparency: reduced).cgColor
+        tint.layer?.backgroundColor = palette.glass(solid: solid, reduceTransparency: reduced).cgColor
         layer?.borderColor = palette.glassEdge(solid: solid).cgColor
         layer?.borderWidth = 1
         window?.hasShadow = solid
     }
+}
+
+private final class DockTint: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 private final class DockDivider: NSView {
