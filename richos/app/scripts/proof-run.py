@@ -1485,6 +1485,18 @@ class HostSamples:
                 self.value = value
             return dict(self.value)
 
+    def reopened_after(self, refused_at, max_cpu):
+        """A newer monitor sample can end a host-admission backoff early."""
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            sample = self.value
+            if sample is None or self.measured <= refused_at or time.monotonic() - self.measured >= self.max_age:
+                return False
+        finally:
+            self.lock.release()
+        return not reserve._refusal(sample, max_cpu, 16, cpu_rule=True)
+
 
 class Monitor(threading.Thread):
     """The machine while the run is going: total CPU and the worker tokens held, every few
@@ -1835,6 +1847,7 @@ def schedule(items, order, running, args, logdir, tokens_dir, budget, reserved, 
     previous_loop = time.monotonic()
     backoff_reason = "ready"
     backoff_refusing = False
+    host_refused_at = 0.0
     slot_blocked = False  # the last pass held engine units back for the engine slot
     gave_way = False      # the last pass started nothing because an older run's checks wait (ahead_of)
     said_ahead = None     # the runs it last said it gives way to
@@ -1902,6 +1915,10 @@ def schedule(items, order, running, args, logdir, tokens_dir, budget, reserved, 
                 retry_contained = finish_attempt(it)
                 running.remove(it)
                 it.token.release()
+                if backoff_reason == "host":
+                    # The refused sample preceded an owned worker's exit. Recheck
+                    # the host after the release instead of waiting out its backoff.
+                    next_sample = min(next_sample, now)
                 checkpoint(items, logdir)
                 if getattr(args, "pool", None):
                     args.pool.finish(it)
@@ -2065,6 +2082,9 @@ def schedule(items, order, running, args, logdir, tokens_dir, budget, reserved, 
         for it in ready:
             if it not in eligible:
                 it.wait_reason = "ramp"
+        if (now < next_sample and backoff_reason == "host" and eligible
+                and sampler.reopened_after(host_refused_at, args.max_cpu)):
+            next_sample = now
         if now < next_sample:
             for it in eligible:
                 it.wait_reason = backoff_reason
@@ -2208,6 +2228,8 @@ def schedule(items, order, running, args, logdir, tokens_dir, budget, reserved, 
                     next_sample = now + (reserve.MIN_RETRY_SECONDS if s is not None else 0.2)
                     backoff_reason = refusal_kind
                     backoff_refusing = counted
+                    if refusal_kind == "host":
+                        host_refused_at = time.monotonic()
                     if not running and s is not None:
                         STALL.refused("proof-run: %s not admitted: %s" % (it.label, reserve.describe(s)))
                     else:

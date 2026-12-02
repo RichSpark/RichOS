@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPEC = importlib.util.spec_from_file_location("proof_run", os.path.join(HERE, "proof-run.py"))
@@ -614,6 +615,23 @@ try:
           and not left,
           "P15 a stalled run is recorded as a CPU-admission wait while it stalls, and the record is gone "
           "once the check is admitted", (its[0].state, seen[:1], left))
+
+    # P15a — a monitor sample can reopen admission before the refusal's retry time.
+    # The sample must be newer, unexpired and able to pass the normal pressure rules.
+    samples = pr.HostSamples(lambda: idle(), 1)
+    with (patch.object(pr.time, "monotonic", return_value=10.0) as clock,
+          patch.object(pr.reserve, "kernel_leak_note", return_value="")):
+        samples()
+        same = samples.reopened_after(10.0, 80)
+        reopened = samples.reopened_after(9.0, 80)
+        over_cpu = samples.reopened_after(9.0, 5)
+        samples.value["memory_pressure"] = "critical"
+        over_memory = samples.reopened_after(9.0, 80)
+        samples.value["memory_pressure"] = "normal"
+        clock.return_value = 11.0
+        stale = samples.reopened_after(9.0, 80)
+    check(reopened and not any((same, over_cpu, over_memory, stale)),
+          "P15a only a newer healthy monitor sample can reopen CPU admission early")
 
     # P16 — RUNS share the Mac: a host-wide limit on how many proof runs go at once, counted by
     # OS-held locks (lib/proof_slots.py). 2026-09-27: several agents each saw a free Mac on one
