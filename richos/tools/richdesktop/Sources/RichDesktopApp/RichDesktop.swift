@@ -746,9 +746,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showFocusNotice(_ message: String, for duration: Duration = .seconds(5)) {
         guard let safe = coordinates?.appKitSafeFrame else { return }
         dismissFocusNotice()
-        let notice = DesktopPopup(title: "RichDesktop", content: DesktopNotice(message: message))
+        let text = message as NSString
+        let attributes: [NSAttributedString.Key: Any] = [.font: DesktopFonts.text(16)]
+        let width = min(480, safe.width - 24, ceil(text.size(withAttributes: attributes).width) + 32)
+        guard width > 32 else { return }
+        let lines = text.boundingRect(with: CGSize(width: width - 32, height: .greatestFiniteMagnitude),
+                                      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes)
+        let size = CGSize(width: width, height: max(44, ceil(lines.height) + 24))
+        let notice = DesktopPopup(title: "RichDesktop notice", content: DesktopNotice(message: message, size: size))
         notice.ignoresMouseEvents = true
-        let size = notice.contentView?.fittingSize ?? .zero
         notice.setFrame(CGRect(x: safe.midX - size.width / 2, y: safe.maxY - size.height - 12,
                                width: size.width, height: size.height).integral, display: true)
         focusNotice = notice

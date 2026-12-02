@@ -4,16 +4,17 @@ import SwiftUI
 struct DesktopNotice: View {
     @Environment(\.colorScheme) private var scheme
     let message: String
+    let size: CGSize
 
     var body: some View {
         Text(message)
             .font(DesktopFonts.swiftText(16))
             .foregroundStyle(Color(nsColor: DesktopDesign(scheme).ink))
             .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .frame(maxWidth: 480)
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: size.width, height: size.height)
             .modifier(DesktopPopoverChrome())
     }
 }
