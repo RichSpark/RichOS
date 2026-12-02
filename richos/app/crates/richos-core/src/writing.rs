@@ -33,12 +33,25 @@ pub fn validate(mode:Mode, original:&str, instruction:&str)->Result<(),Failure> 
     Ok(())
 }
 
-pub struct Request<'a> {pub mode:Mode,pub original:&'a str,pub instruction:&'a str}
+pub struct Request<'a> {
+    pub mode: Mode,
+    pub original: &'a str,
+    pub instruction: &'a str,
+    pub spelling_hints: &'a [String],
+}
+
+fn request_text(request: Request<'_>) -> String {
+    let mut payload = json!({"action":request.mode,"original":request.original,"instruction":request.instruction});
+    if request.mode == Mode::Cleanup && !request.spelling_hints.is_empty() {
+        payload["spellingHints"] = json!(request.spelling_hints);
+    }
+    payload.to_string()
+}
 
 pub fn revise(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&AtomicBool,
     budget:Duration)->Result<Revision,Failure> {
-    let Request {mode,original,instruction}=request;
-    validate(mode,original,instruction)?;
+    let original = request.original;
+    validate(request.mode,original,request.instruction)?;
     let began=Instant::now();
     let deadline=began+budget.min(DEADLINE);
     if canceled.load(Ordering::Acquire) {return Err(Failure::Canceled)}
@@ -47,7 +60,7 @@ pub fn revise(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&
         .map_err(|_|Failure::Unavailable)?;
     let spawn_ms=began.elapsed().as_millis() as u64;
     let request=json!({"type":"user","message":{"role":"user","content":
-        json!({"action":mode,"original":original,"instruction":instruction}).to_string()}}).to_string();
+        request_text(request)}}).to_string();
     let result=live.exchange(request,deadline,||canceled.load(Ordering::Acquire),answer);
     let received=Instant::now();
     let init_frame_ms=live.initialized_at.map(|at|at.saturating_duration_since(began).as_millis() as u64);
@@ -154,7 +167,7 @@ for line in sys.stdin:
     print(json.dumps({'type':'assistant','message':{'model':'claude-haiku-5-5','content':[{'type':'text','text':result}]}}),flush=True)
     print(json.dumps({'type':'result','is_error':False,'result':result}),flush=True)
 "#);
-        let result=revise(&bin,&profile,Request {mode:Mode::Rewrite,original:" Review £36,000 by Monday.\n",instruction:"Make this more polite."},&AtomicBool::new(false),DEADLINE).unwrap();
+        let result=revise(&bin,&profile,Request {mode:Mode::Rewrite,original:" Review £36,000 by Monday.\n",instruction:"Make this more polite.",spelling_hints:&[]},&AtomicBool::new(false),DEADLINE).unwrap();
         assert_eq!(result.text," Please review the £36,000 forecast by Monday.\n");
         let asked:Value=serde_json::from_str(&std::fs::read_to_string(profile.state.join("writing/asked.json")).unwrap()).unwrap();
         assert_eq!(asked,json!({"action":"rewrite","original":" Review £36,000 by Monday.\n","instruction":"Make this more polite."}));
@@ -174,7 +187,7 @@ for line in sys.stdin:
     print(json.dumps({'type':'assistant','message':{'model':'claude-haiku-5-5','content':[{'type':'text','text':'Keep the refusal.'}]}}),flush=True)
     print(json.dumps({'type':'result','is_error':False,'result':'Keep the refusal.'}),flush=True)
 "#);
-        let result=revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"Keep the refusal.",instruction:""},&AtomicBool::new(false),DEADLINE).unwrap();
+        let result=revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"Keep the refusal.",instruction:"",spelling_hints:&[]},&AtomicBool::new(false),DEADLINE).unwrap();
         assert_eq!(result.init_frame_ms,None);
         assert_eq!(result.init_to_result_ms,None);
         std::fs::remove_dir_all(root).unwrap();
@@ -183,7 +196,7 @@ for line in sys.stdin:
     #[test]
     fn cancellation_before_submission_starts_no_provider() {
         let (root,bin,profile,_)=fixture("");
-        assert!(matches!(revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"draft",instruction:""},&AtomicBool::new(true),DEADLINE),Err(Failure::Canceled)));
+        assert!(matches!(revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"draft",instruction:"",spelling_hints:&[]},&AtomicBool::new(true),DEADLINE),Err(Failure::Canceled)));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -197,7 +210,7 @@ for line in sys.stdin:
 "#);
         let marker=profile.state.join("writing/submitted.pid");
         let stop=std::sync::Arc::new(AtomicBool::new(false));let canceled=stop.clone();
-        let worker=std::thread::spawn(move||revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"Keep £36,000 and Monday.",instruction:""},&canceled,DEADLINE));
+        let worker=std::thread::spawn(move||revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"Keep £36,000 and Monday.",instruction:"",spelling_hints:&[]},&canceled,DEADLINE));
         let guard=Instant::now()+Duration::from_secs(30);
         // A finite hang guard, not a latency verdict: wait for actual submitted input.
         while !marker.exists() {
@@ -218,7 +231,7 @@ for line in sys.stdin:
     with open('requests','a') as log: log.write('request\n')
     time.sleep(120) # The production deadline ends this child, not a success-path sleep.
 "#);
-        let result=revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"No commitment before Friday.",instruction:""},&AtomicBool::new(false),DEADLINE);
+        let result=revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"No commitment before Friday.",instruction:"",spelling_hints:&[]},&AtomicBool::new(false),DEADLINE);
         assert!(matches!(result,Err(Failure::Timeout)));
         assert_eq!(std::fs::read_to_string(profile.state.join("writing/requests")).unwrap(),"request\n");
         std::fs::remove_dir_all(root).unwrap();
@@ -230,7 +243,7 @@ for line in sys.stdin:
 for line in sys.stdin:
     print(json.dumps({'type':'rate_limit_event','rate_limit_info':{'status':'rejected'}}),flush=True)
 "#);
-        assert!(matches!(revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"Keep the original.",instruction:""},&AtomicBool::new(false),DEADLINE),Err(Failure::Quota)));
+        assert!(matches!(revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"Keep the original.",instruction:"",spelling_hints:&[]},&AtomicBool::new(false),DEADLINE),Err(Failure::Quota)));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

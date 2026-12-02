@@ -217,15 +217,29 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
     let budget=std::time::Duration::from_millis(payload["budgetMs"].as_u64().unwrap_or(0).min(10_000))
         .saturating_sub(received.elapsed());
     let worker_operation = operation.clone();
+    let selected_company = payload["company"].as_str().map(str::to_owned);
+    let richos_target = payload["richosTarget"].as_bool() == Some(true);
     let join=std::thread::Builder::new().name("writing-request".into()).spawn(move || {
         let operation = worker_operation;
         let began=Instant::now();
         // Engine/profile setup must not occupy the dictation link reader:
         // WillListen and cancellation stay immediately available to local capture.
-        let result=(|| {
-            if flag.load(Ordering::Acquire) {return Err(Failure::Canceled)}
-            let (bin,profile)=profile(&worker_app,&operation.binding)?;
-            writing::revise(&bin,&profile,writing::Request {mode,original:&original,instruction:&instruction},&flag,budget.saturating_sub(began.elapsed()))
+        let result = (|| {
+            if flag.load(Ordering::Acquire) { return Err(Failure::Canceled); }
+            let (bin, profile) = profile(&worker_app, &operation.binding)?;
+            let context_started = Instant::now();
+            let spelling_hints = if operation.automatic {
+                crate::writing_context::spellings(&worker_app.state::<AppState>(), &original,
+                    richos_target, selected_company.as_deref())
+            } else {
+                Vec::new()
+            };
+            let context_ms = context_started.elapsed().as_millis() as u64;
+            let request = writing::Request {
+                mode, original: &original, instruction: &instruction, spelling_hints: &spelling_hints,
+            };
+            let revision = writing::revise(&bin, &profile, request, &flag, budget.saturating_sub(began.elapsed()))?;
+            Ok((revision, context_ms, spelling_hints.len()))
         })();
         let valid=!flag.load(Ordering::Acquire) && owner.operation.lock().unwrap_or_else(|p|p.into_inner()).as_ref()
             .is_some_and(|op|op.permits(&worker_id,&binding(&worker_app),operation_allowed(&worker_app,op)));
@@ -236,7 +250,8 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
             return;
         }
         match result {
-            Ok(result)=>operation.reply(&worker_app,"proposal",json!({
+            Ok((result, context_ms, spelling_hints))=>operation.reply(&worker_app,"proposal",json!({
+                "contextMs": context_ms, "spellingHints": spelling_hints,
                 "text": if operation.automatic { writing::format_automatic(result.text) } else { result.text },"spawnMs":result.spawn_ms,
                 "initFrameMs":result.init_frame_ms,"initToResultMs":result.init_to_result_ms,"readyToResultMs":result.ready_to_result_ms})),
             Err(reason)=>operation.reply(&worker_app,"failure",json!({"reason":reason,"readyToResultMs":began.elapsed().as_millis() as u64})),

@@ -1789,6 +1789,8 @@ impl Tool {
             let mut timings = timings;
             let automatic = automatic_consent.as_ref().map(|consent| automatic::Cleanup {
                 hub: &hub, client: automatic_client, replies: &automatic_replies, consent,
+                company: vocabulary.as_ref().map(|v| v.company.id.as_str()),
+                richos_target: destination.as_ref().is_some_and(insert::Destination::is_richos),
             });
             let text = TextContext { instruction, timings: timings.as_ref(), cleaner: target.as_deref().map(|id|(id,hub.as_ref())),
                                      vocabulary: vocabulary.as_ref(), vocabulary_revoked: &vocabulary_revoked,
@@ -1977,6 +1979,12 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
         if hub.broadcast(&ToolMessage::Cleaner{id:id.into(),action:"transcript".into(),payload:serde_json::json!({"note":words})})==0{return Err(Problem::CouldNotWrite)}
         return Ok(WriteResult { instruction: None, anchor: None, outcome: then.map_or(Ok(()), Err), words: None, draft: None, delivery: None });
     }
+    if text.automatic.is_some() && automatic::only_fillers(&words) {
+        if let Some(t) = timings {
+            t.event("automatic_cleanup_completed", serde_json::json!({"outcome": "filler-only"}));
+        }
+        return Err(then.unwrap_or(Problem::DidNotCatch));
+    }
     let original = words;
     let words = if !text.vocabulary_revoked.load(Ordering::Acquire) {
         text.vocabulary.filter(|snapshot| {
@@ -1996,20 +2004,23 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
             let started = Instant::now();
             if let Some(t) = timings { t.event("automatic_cleanup_started", serde_json::json!({})); }
             let result = cleanup.revise(&words, data_dir, stop).and_then(|revision| {
-                automatic::usable(destination, &revision)
+                automatic::usable(destination, &revision.text)
                     .then_some(revision).ok_or(richos_core::writing::Failure::Invalid)
             });
             if let Some(t) = timings {
                 t.event("automatic_cleanup_completed", serde_json::json!({
                     "cleanup_ms": started.elapsed().as_millis(),
+                    "context_ms": result.as_ref().ok().and_then(|r| r.context_ms),
+                    "spelling_hints": result.as_ref().ok().and_then(|r| r.spelling_hints),
+                    "provider_ms": result.as_ref().ok().and_then(|r| r.provider_ms),
                     "outcome": match &result {
-                        Ok(revision) if revision == &words => serde_json::json!("unchanged"),
+                        Ok(revision) if revision.text == words => serde_json::json!("unchanged"),
                         Ok(_) => serde_json::json!("revised"),
                         Err(reason) => serde_json::json!(reason),
                     },
                 }));
             }
-            result.unwrap_or(words)
+            result.map(|revision| revision.text).unwrap_or(words)
         }
         (Some(_), _) => {
             if let Some(t) = timings {

@@ -908,6 +908,40 @@ pub fn search(service: &DocumentSearch, request: SearchRequest) -> SearchRespons
     search_palette(service, request, None, None).unwrap()
 }
 
+/// Read relevant names from already indexed documents inside the current
+/// company's RichFinder scope. A changed grant invalidates all returned names.
+pub fn dictation_names(
+    search: &DocumentSearch,
+    registry: &richos_core::entity::EntityRegistry,
+    company: &richos_core::entity::Entity,
+    deadline: std::time::Instant,
+    relevant: impl FnMut(&str) -> bool,
+) -> Vec<String> {
+    use richos_core::entity::EntityResolveError;
+    let Some(controls) = &search.folder_controls else { return Vec::new() };
+    let Ok(access) = controls.access.try_read() else { return Vec::new() };
+    let revision = controls.access_revision.load(Ordering::SeqCst);
+    let limit = access.company_limits.get(company.id.as_str()).cloned();
+    let scope = FolderScope::normalized(limit.clone().unwrap_or_else(|| company.roots.clone()));
+    drop(access);
+    if scope.is_empty() {
+        return Vec::new();
+    }
+    let Ok(active) = search.active.try_lock() else { return Vec::new() };
+    let current = || !search.closed.load(Ordering::Acquire)
+        && controls.access_revision.load(Ordering::SeqCst) == revision
+        && *active.location == (search.location)();
+    if !current() {
+        return Vec::new();
+    }
+    let names = active.service.indexed_names(&scope, deadline, |path| match registry.resolve_root(path) {
+        Ok(owner) => owner.id == company.id,
+        Err(EntityResolveError::UnknownRoot(_)) => limit.is_some(),
+        Err(_) => false,
+    }, relevant);
+    if current() { names } else { Vec::new() }
+}
+
 pub fn cancel_palette(service: &DocumentSearch, generation: u64) {
     service.palette_generation.fetch_max(generation, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1328,6 +1362,46 @@ mod tests {
         service.apply_folder_preferences(SearchFolderPreferences::default());
         assert!(search(&service, request).hits.is_empty());
         assert!(service.resolve_for_open(refreshed_id).is_err());
+        service.shutdown();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn dictation_names_use_only_the_current_company_and_current_folder_grant() {
+        let base = std::env::temp_dir().join(richos_core::util::new_id("dictation-names"));
+        let owned = base.join("owned");
+        let other = base.join("other");
+        let nested = owned.join("other-project");
+        for (folder, title) in [(&owned, "KestrelOps"), (&other, "KestrelOther"), (&nested, "KestrelNested")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("project.md"), format!("# {title}\n\nPrivate material.")).unwrap();
+        }
+        let base = base.canonicalize().unwrap();
+        let owned = base.join("owned");
+        let other = base.join("other");
+        let nested = owned.join("other-project");
+        let chosen = SearchFolderPreferences {
+            mode: SearchFolderMode::Chosen,
+            chosen: vec![owned.clone(), other.clone()],
+            ..SearchFolderPreferences::default()
+        };
+        let controls = Arc::new(FolderControls::new(&base, &base.join("app-data"), Ok(Some(chosen))));
+        let source = controls.clone();
+        let service = DocumentSearch::new(
+            move || source.locate(Ok(richos_core::machine_settings::Settings::default())),
+            || Ok(Box::new(ConceptEmbedder::stand_in())),
+            None, None, None, Some(controls),
+        );
+        service.current().service.wait_idle();
+        use richos_core::entity::{Entity, EntityRegistry};
+        let company = Entity::try_new("owned", "Owned", vec![owned]).unwrap();
+        let other = Entity::try_new("other", "Other", vec![other, nested]).unwrap();
+        let registry = EntityRegistry::new(vec![company.clone(), other]).unwrap();
+        let names = || dictation_names(&service, &registry, &company,
+            std::time::Instant::now() + std::time::Duration::from_secs(1), |name| name.starts_with("Kestrel"));
+        assert_eq!(names(), ["KestrelOps"]);
+        service.apply_folder_preferences(SearchFolderPreferences::default());
+        assert!(names().is_empty());
         service.shutdown();
         std::fs::remove_dir_all(base).unwrap();
     }

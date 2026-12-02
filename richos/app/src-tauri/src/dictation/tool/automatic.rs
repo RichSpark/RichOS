@@ -15,10 +15,18 @@ use std::{
 
 pub(super) type Replies = Mutex<Option<Pending>>;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Revision {
+    pub text: String,
+    pub context_ms: Option<u64>,
+    pub spelling_hints: Option<u64>,
+    pub provider_ms: Option<u64>,
+}
+
 pub(super) struct Pending {
     client: u64,
     id: String,
-    answer: Sender<Result<String, Failure>>,
+    answer: Sender<Result<Revision, Failure>>,
 }
 
 pub(super) fn reply(replies: &Replies, client: u64, id: &str, payload: &Value) {
@@ -30,7 +38,12 @@ pub(super) fn reply(replies: &Replies, client: u64, id: &str, payload: &Value) {
         return;
     }
     let result = match payload["text"].as_str() {
-        Some(text) => Ok(text.to_owned()),
+        Some(text) => Ok(Revision {
+            text: text.to_owned(),
+            context_ms: payload["contextMs"].as_u64(),
+            spelling_hints: payload["spellingHints"].as_u64(),
+            provider_ms: payload["readyToResultMs"].as_u64(),
+        }),
         None => Err(serde_json::from_value(payload["reason"].clone()).unwrap_or(Failure::Invalid)),
     };
     if let Some(entry) = pending.take() {
@@ -43,6 +56,8 @@ pub(super) struct Cleanup<'a> {
     pub client: Option<u64>,
     pub replies: &'a Replies,
     pub consent: &'a store::WritingConsent,
+    pub company: Option<&'a str>,
+    pub richos_target: bool,
 }
 
 impl Cleanup<'_> {
@@ -51,7 +66,7 @@ impl Cleanup<'_> {
         original: &str,
         data_dir: &Path,
         stop: &AtomicBool,
-    ) -> Result<String, Failure> {
+    ) -> Result<Revision, Failure> {
         writing::validate(Mode::Cleanup, original, "")?;
         let client = self.client.ok_or(Failure::Unavailable)?;
         if stop.load(Ordering::Acquire) || !self.still_allowed(data_dir) {
@@ -73,6 +88,7 @@ impl Cleanup<'_> {
                 payload: json!({
                     "dataDir": data_dir, "account": self.consent.account,
                     "destination": self.consent.destination, "original": original,
+                    "company": self.company, "richosTarget": self.richos_target,
                     "budgetMs": writing::DEADLINE.as_millis(),
                 }),
             },
@@ -121,18 +137,38 @@ impl Cleanup<'_> {
     }
 }
 
+pub(super) fn only_fillers(text: &str) -> bool {
+    !text.is_empty()
+        && text.split_whitespace().all(|word| {
+            let word = word.trim_matches(|ch: char| !ch.is_alphanumeric());
+            matches!(
+                word,
+                "um" | "Um" | "umm" | "Umm" | "uh" | "Uh" | "uhh" | "Uhh" | "erm" | "Erm"
+            )
+        })
+}
+
 pub(super) fn usable(destination: &insert::Destination, text: &str) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= writing::MAX_CHARACTERS
         && !text
             .chars()
             .any(|ch| (ch.is_control() && ch != '\n') || matches!(ch, '\u{2028}' | '\u{2029}'))
-        && (!text.contains('\n') || destination.accepts_prose())
+        && (!text.contains('\n') || destination.accepts_prose() || destination.is_richos())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unambiguous_filler_only_transcripts_skip_the_provider() {
+        assert!(only_fillers("Um, uh."));
+        assert!(!only_fillers("Uh, yes."));
+        assert!(!only_fillers("UH"));
+        assert!(!only_fillers("um2"));
+        assert!(!only_fillers("Mm-hmm."));
+    }
 
     #[test]
     fn only_the_owner_of_the_current_operation_can_publish_a_revision() {
@@ -149,7 +185,10 @@ mod tests {
             Err(mpsc::TryRecvError::Empty)
         ));
         reply(&replies, 1, "live", &json!({"text": "Current revision"}));
-        assert_eq!(response.try_recv().unwrap(), Ok("Current revision".into()));
+        assert_eq!(
+            response.try_recv().unwrap().unwrap().text,
+            "Current revision"
+        );
         assert!(replies.lock().unwrap().is_none());
     }
 }

@@ -259,6 +259,10 @@ impl Destination {
         Self { pid, name, window, field, secure }
     }
 
+    pub fn is_richos(&self) -> bool {
+        self.pid.and_then(bundle_of).as_deref() == Some("com.richos.app")
+    }
+
     /// Require a known prose editor before automatic paste of a multiline revision.
     /// Some other apps treat newlines from a paste as a submission.
     pub fn accepts_prose(&self) -> bool {

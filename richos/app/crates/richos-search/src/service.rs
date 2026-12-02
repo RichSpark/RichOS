@@ -1139,6 +1139,46 @@ impl SearchService {
         }
     }
 
+    /// Suggest names from the existing index without opening documents,
+    /// embedding the query or waiting for a reader or writer to release it.
+    pub fn indexed_names(
+        &self,
+        scope: &corpus::FolderScope,
+        deadline: Instant,
+        allow_path: impl Fn(&Path) -> bool,
+        mut relevant: impl FnMut(&str) -> bool,
+    ) -> Vec<String> {
+        if scope.is_empty() || self.stopping() || self.0.projection.is_some() {
+            return Vec::new();
+        }
+        let Ok(_access) = self.0.access.try_lock() else { return Vec::new() };
+        let Ok(corpus) = self.0.corpus.try_read() else { return Vec::new() };
+        let Some(snapshot) = corpus.as_ref().map(CorpusState::snapshot) else { return Vec::new() };
+        drop(corpus);
+        let corpus = &snapshot.corpus;
+        let mut names = Vec::new();
+        for document in snapshot.docs().iter() {
+            if names.len() >= 12 || Instant::now() >= deadline {
+                break;
+            }
+            if !corpus.in_scope(&document.rel_path, scope) {
+                continue;
+            }
+            let Some(path) = corpus.indexed_path(&document.rel_path) else { continue };
+            if !allow_path(&path) {
+                continue;
+            }
+            let stem = path.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
+            for source in [document.title.as_str(), stem] {
+                if source.len() <= 160 && relevant(source) && !names.iter().any(|name| name == source) {
+                    names.push(source.to_owned());
+                }
+            }
+        }
+        names.truncate(12);
+        if self.stopping() { Vec::new() } else { names }
+    }
+
     pub fn search(&self, request: &SearchRequest) -> SearchResponse {
         self.search_while_current(request, &|| false).expect("a search without cancellation returns a response")
     }
