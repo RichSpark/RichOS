@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import OSLog
 import RichDesktopCore
 
@@ -74,6 +75,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var placement: Task<Void, Never>?
     private var ordering: Task<Void, Never>?
     private var focusMonitor: Timer?
+    private var focusedEscapeMonitor: Any?
     private var existingWindows: Set<WindowIdentity> = []
     private var loadingFocus = false
     private var pendingFocus: DesktopView?
@@ -233,6 +235,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         dismissFocusNotice()
+        stopObservingFocusedEscape()
         panel.orderOut(nil)
         controls.dismiss()
         dockMonitor?.invalidate()
@@ -760,6 +763,32 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         focusNotice = nil
     }
 
+    private func observeFocusedEscape() {
+        guard focusedEscapeMonitor == nil, AXIsProcessTrusted() else { return }
+        // Observe just the plain Escape gesture and leave its delivery entirely
+        // with AppKit. RichDesktop never reads or stores typed text.
+        focusedEscapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == kVK_Escape, !event.isARepeat,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.panel.isVisible, self.paused == nil, !self.loadingFocus,
+                      NSApp.modalWindow == nil, let app = NSWorkspace.shared.frontmostApplication,
+                      self.focus.members.contains(where: { $0.identity.process == app.processIdentifier }) else { return }
+                let name = app.localizedName ?? "the focused app"
+                let command = self.shortcuts?.isRegistered(.stepOut) == true ? "Step Out with ⌃⌥↑ or in the RichDesktop menu."
+                    : "Choose Step Out in the RichDesktop menu."
+                self.showFocusNotice("Esc went to \(name), which has the keyboard. " + command)
+                self.trace.info("showed native Escape guidance")
+            }
+        }
+    }
+
+    private func stopObservingFocusedEscape() {
+        guard let monitor = focusedEscapeMonitor else { return }
+        NSEvent.removeMonitor(monitor)
+        focusedEscapeMonitor = nil
+    }
+
     private func placeSettings() {
         guard let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
         let menu = status.button.flatMap { $0.window?.convertToScreen($0.convert($0.bounds, to: nil)) }
@@ -978,6 +1007,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.stopTransition()
         surface.clearNotice()
         dismissFocusNotice()
+        stopObservingFocusedEscape()
         surface.afterPaint = nil
         generation += 1
         handoff?.cancel()
@@ -2337,6 +2367,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.renderCanvasActions()
             if !live.isEmpty {
+                if canvasLeaves == nil {
+                    self.observeFocusedEscape()
+                    if !resuming.isEmpty {
+                        self.showFocusNotice("Back in the view.")
+                    } else if self.yieldsControls {
+                        self.showFocusNotice("RichDesktop’s controls made room for the windows. Choose Step Out in the RichDesktop menu.")
+                    }
+                }
                 self.focusMonitor = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
                     Task { @MainActor in
                         self?.observeNativeMoves()
@@ -2571,6 +2609,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func pauseFocus() {
         dismissFocusNotice()
+        stopObservingFocusedEscape()
         trace.info("pause \(self.current.diagnosticName, privacy: .public)")
         paused = current
         loadingFocus = false
@@ -2578,6 +2617,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         focusMonitor = nil
         panel.orderOut(nil)
         rebuildMenu()
+        showFocusNotice("View paused. Choose Resume View in the RichDesktop menu to return.")
     }
 
     @objc private func foregroundChanged() {
