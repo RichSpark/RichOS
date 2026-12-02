@@ -1,5 +1,6 @@
 //! One consented text-only revision, on the current account. No conversation,
 //! warm-up, automatic retry, tools or resident provider. The caller owns consent.
+mod grounded;
 mod local;
 mod umless;
 
@@ -122,7 +123,7 @@ fn revision_text(original:&str, proposal:&str)->Result<String,Failure> {
 /// Keep the dictated list separator and restore a missing article when the
 /// recognized item supports every other word in the revision.
 pub fn format_automatic(original: &str, text: String) -> String {
-    let text = text.replace(":\n1. ", ": \n1. ");
+    let text = grounded::keep_introductions(original, text).replace(":\n1. ", ": \n1. ");
     if !text.contains("\n1. ") { return text; }
     let spoken: Vec<_> = original.split(['.', '!', '?', '\n']).flat_map(spoken_items).collect();
     if spoken.is_empty() { return text; }
