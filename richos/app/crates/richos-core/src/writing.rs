@@ -109,7 +109,7 @@ fn revision_text(original:&str, proposal:&str)->Result<String,Failure> {
 pub fn format_automatic(original: &str, text: String) -> String {
     let text = text.replace(":\n1. ", ": \n1. ");
     if !text.contains("\n1. ") { return text; }
-    let spoken: Vec<_> = original.split(['.', '!', '?', '\n']).filter_map(spoken_item).collect();
+    let spoken: Vec<_> = original.split(['.', '!', '?', '\n']).flat_map(spoken_items).collect();
     if spoken.is_empty() { return text; }
     let original_words = list_words(original);
     let mut formatted = String::with_capacity(text.len());
@@ -123,17 +123,31 @@ pub fn format_automatic(original: &str, text: String) -> String {
     formatted
 }
 
-fn spoken_item(sentence: &str) -> Option<(usize, Vec<String>)> {
+fn spoken_items(sentence: &str) -> Vec<(usize, Vec<String>)> {
     const MARKERS: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-    let (marker, rest) = sentence.trim_start().split_once(char::is_whitespace)?;
-    let (marker, item) = if marker.eq_ignore_ascii_case("and") {
-        rest.trim_start().split_once(char::is_whitespace)?
-    } else {
-        (marker, rest)
-    };
-    let marker = marker.strip_suffix([',', ':'])?;
-    let number = MARKERS.iter().position(|word| marker.eq_ignore_ascii_case(word))? + 1;
-    Some((number, list_words(item)))
+    const ORDINALS: [&str; 10] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+    let mut items: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut boundary = true;
+    let mut conjunction = false;
+    for word in sentence.split_whitespace() {
+        let value = word.trim_matches([',', ':', ';']).to_lowercase();
+        if boundary && value == "and" && !conjunction { conjunction = true; continue; }
+        let number = if boundary {
+            let digits = value.parse::<usize>().ok().filter(|n| (1..=99).contains(n));
+            let ordinal = ORDINALS.iter().position(|w| *w == value);
+            let cardinal = word.ends_with([',', ':']).then(|| MARKERS.iter().position(|w| *w == value)).flatten();
+            digits.or_else(|| ordinal.or(cardinal).map(|i| i + 1))
+        } else { None };
+        if let Some(number) = number {
+            items.push((number, Vec::new()));
+        } else if let Some((_, words)) = items.last_mut() {
+            if conjunction { words.push("and".into()); }
+            words.push(value);
+        }
+        conjunction = false;
+        boundary = word.ends_with([',', ':', ';']);
+    }
+    items
 }
 
 fn list_words(text: &str) -> Vec<String> {
@@ -225,6 +239,10 @@ mod tests {
         let expected = revised.replace("of available", "of the available");
         assert_eq!(format_automatic(original, revised.into()), expected);
         assert_eq!(format_automatic(original, expected.clone()), expected);
+        let inline = "The agenda: one, check badges, two, review allocation of the available desks, and 3 confirm payment.";
+        assert_eq!(format_automatic(inline, revised.into()), expected);
+        let ordinals = "First check badges, second review allocation of the available desks, third confirm payment.";
+        assert_eq!(format_automatic(ordinals, revised.into()), expected);
         let altered = format!("{original} Change that to review allocation of available desks.");
         assert_eq!(format_automatic(&altered, revised.into()), revised);
         let rewritten = revised.replace("available desks", "office desks");
