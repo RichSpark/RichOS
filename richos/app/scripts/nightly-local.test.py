@@ -2021,10 +2021,14 @@ while True: time.sleep(.02)
                     "sentence": "Launch speed, Dock click to the splash showing, against a p95 of 506 ms (500 ms on his Mac x 1.013): "
                                 "p95 %d ms over 43 launches." % p95,
                     "summary": {"p95_ms": p95, "limit_ms": 506, "guest_ratio": 1.013, "refused": slow,
-                                "incomplete": False},
-                    "facts": {"version": self.CANDIDATE_INFO["version"], "older": self.PREDECESSOR_VERSION},
+                                "incomplete": False, "routes_over": ["ordinary"] if slow else []},
+                    "facts": {"version": self.CANDIDATE_INFO["version"], "older": self.PREDECESSOR_VERSION,
+                              "taken_to_full": ["ordinary"] if slow else []},
                     "checks": [{"id": "install-path", "pass": True}]}))
                 if slow:
+                    report = Path(args[args.index("--report") + 1])
+                    report.write_text(json.dumps({
+                        "execution": "completed", "scenario_exit": 1, "cleanup_complete": True}))
                     raise RuntimeError("python3 failed (exit 1); see the run log")
                 return
             if str(args[1]).endswith("run-walk.py"):
@@ -2128,9 +2132,9 @@ while True: time.sleep(.02)
                 self.assertIn("WAS NOT PROVEN", r.vm_boot_proof(run))
                 self.assertIn("FIRST RUN OF IT FAILED", r.new_user_walk(run, out, info))
                 self.assertIn("LAUNCH SPEED WAS REFUSED", r.launch_speed_check(run, out, info))
-        self.assertEqual(len(outputs), 8)
-        self.assertEqual(len(homes), 6)
-        self.assertEqual(len(reports), 6)
+        self.assertEqual(len(outputs), 6)
+        self.assertEqual(len(homes), 4)
+        self.assertEqual(len(reports), 4)
         for path, contents in evidence.items():
             self.assertEqual(path.read_bytes(), contents)
 
@@ -2315,24 +2319,32 @@ while True: time.sleep(.02)
 
     def test_a_broken_launch_refuses_the_candidate_after_one_walk(self):
         r = self.runner()
-        run = "fixture-run-id"
         out = self.root / "candidate"
-        reason = "FAILED fresh:first (pid 42): no app log line or CPU progress for 25 s."
-        calls = []
+        for kind, detail in (
+            ("no-log", "no app log line within 5 s"),
+            ("crash", "crash report at walk/crashes/fixture.ips"),
+            ("crash-recovery", "macOS crash-recovery dialog"),
+            ("modal-alert", "macOS modal alert"),
+        ):
+            reason = f"FAILED fresh:first (pid 42): {detail}."
 
-        def fail(*args, **kwargs):
-            calls.append(args)
-            walk = Path(args[args.index("--out") + 1])
-            walk.mkdir(parents=True)
-            (walk / "report.json").write_text(json.dumps({
-                "sentence": reason, "failure": {"kind": "no-log"}, "checks": []}))
-            raise RuntimeError("walk exited 1")
+            def fail(*args, **kwargs):
+                walk = Path(args[args.index("--out") + 1])
+                walk.mkdir(parents=True)
+                (walk / "report.json").write_text(json.dumps({
+                    "sentence": reason, "failure": {"kind": kind}, "checks": [],
+                    "summary": {"incomplete": True, "refused": True}}))
+                report = Path(args[args.index("--report") + 1])
+                report.write_text(json.dumps({
+                    "execution": "completed", "scenario_exit": 1, "cleanup_complete": True}))
+                raise RuntimeError("walk exited 1")
 
-        r.command = fail
-        with contextlib.redirect_stdout(io.StringIO()):
-            refused = r.launch_speed_check(run, out, {"version": "1.3.9"})
-        self.assertIn(reason, refused)
-        self.assertEqual(len(calls), 1)
+            with self.subTest(kind=kind), contextlib.redirect_stdout(io.StringIO()):
+                r.command = Mock(side_effect=fail)
+                refused = r.launch_speed_check(kind, out, {"version": "1.3.9"})
+                r.command.assert_called_once()
+                self.assertIn("ITS LAUNCH FAILED", refused)
+                self.assertIn(reason, refused)
 
     def test_a_launch_over_500_ms_p95_refuses_the_build_after_one_more_try(self):
         passed = [{"step": s, "outcome": "PASS"} for s in m.NEW_USER_WALK_STEPS]
@@ -2342,7 +2354,7 @@ while True: time.sleep(.02)
         with contextlib.redirect_stdout(buf), self.assertRaises(RuntimeError) as refused:
             r.perform("build", no_host_screen=True)
         gate = [a for a, _ in calls if any(str(x).endswith("launch-speed-walk.py") for x in a)]
-        self.assertEqual(len(gate), 2, "a refusal is taken once more before the build is refused")
+        self.assertEqual(len(gate), 2, "a complete p95 refusal gets one more measurement")
         self.assertIn("LAUNCH SPEED WAS REFUSED", str(refused.exception))
         self.assertIn("p95 900 ms", str(refused.exception))
         # And `publish` refuses the built candidate without passing evidence (review
@@ -2354,6 +2366,104 @@ while True: time.sleep(.02)
             publisher.perform("publish", run_id="fixture-run-id")
         self.assertFalse(any(len(c.args) > 2 and c.args[2] == "finish" for c in publisher.command.call_args_list),
                          "a candidate over the launch limit was published")
+
+    def test_launch_speed_does_not_start_another_guest_after_final_infrastructure_failure(self):
+        runner = self.runner()
+        info = dict(self.CANDIDATE_INFO, install_path_required=False)
+        for error_type in (m.GateTimedOut, m.GateNotAdmitted, m.GateStopped, m.CommandCleanupError):
+            with self.subTest(error_type=error_type):
+                reason = error_type.__name__
+                runner.command = Mock(side_effect=error_type(reason))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    failure = runner.launch_speed_check(reason, self.root, info)
+                runner.command.assert_called_once()
+                self.assertIn(reason, failure)
+                self.assertIn(reason, next(
+                    (runner.state / "launch-speed" / reason).glob("*/error.txt")
+                ).read_text())
+
+    def test_launch_speed_does_not_retry_guest_admission_exit(self):
+        runner = self.runner()
+        runner.command = m.Runner.command.__get__(runner)
+        info = dict(self.CANDIDATE_INFO, install_path_required=False)
+        with patch.object(m, "owned_run", return_value=subprocess.CompletedProcess([], 75)) as run:
+            with contextlib.redirect_stdout(io.StringIO()):
+                failure = runner.launch_speed_check(info["run_id"], self.root, info)
+        run.assert_called_once()
+        self.assertIn("refused a test VM guest", failure)
+
+    def test_completed_launch_speed_refusal_can_pass_on_the_single_retry(self):
+        passed = [{"step": s, "outcome": "PASS"} for s in m.NEW_USER_WALK_STEPS]
+        runner, calls = self.build_that_walks_as_a_new_user(passed)
+        command = runner.command.side_effect
+        attempts = 0
+
+        def slower_first(*args, **kwargs):
+            nonlocal attempts
+            if any(str(arg).endswith("launch-speed-walk.py") for arg in args):
+                attempts += 1
+                self.launch_is_slow = attempts == 1
+            return command(*args, **kwargs)
+
+        runner.command = slower_first
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            runner.perform("build", no_host_screen=True)
+        self.assertEqual(attempts, 2)
+        self.assertTrue(calls)
+        self.assertIn("p95 300 ms", output.getvalue())
+
+    def test_launch_speed_does_not_retry_install_or_guest_cleanup_refusal(self):
+        runner = self.runner()
+        info = dict(self.CANDIDATE_INFO, install_path_required=False)
+        for kind in ("install", "cleanup"):
+            def command(*args, **_kwargs):
+                walk = Path(args[args.index("--out") + 1])
+                walk.mkdir()
+                (walk / "report.json").write_text(json.dumps({
+                    "sentence": "Launch timed",
+                    "summary": {"incomplete": False, "refused": True, "routes_over": ["ordinary"]},
+                    "facts": {"taken_to_full": ["ordinary"]},
+                    "checks": [{"id": "install-path", "pass": False, "detail": "fixture install refused"}]
+                    if kind == "install" else [],
+                }))
+                report = Path(args[args.index("--report") + 1])
+                report.write_text(json.dumps({
+                    "execution": "completed", "scenario_exit": 1, "cleanup_complete": kind != "cleanup",
+                    "cleanup_error": "fixture cleanup refused"}))
+                raise RuntimeError("fixture walk refused")
+
+            with self.subTest(kind=kind), contextlib.redirect_stdout(io.StringIO()):
+                runner.command = Mock(side_effect=command)
+                failure = runner.launch_speed_check(kind, self.root, info)
+                runner.command.assert_called_once()
+                self.assertIn(f"fixture {kind} refused", failure)
+
+    def test_launch_speed_retries_only_a_completed_p95_refusal(self):
+        runner = self.runner()
+        info = dict(self.CANDIDATE_INFO, install_path_required=False)
+        for case in ("missing-receipt", "incomplete-walk", "unfinished-extension", "harness-error", "missing-verdict"):
+            def command(*args, **_kwargs):
+                if case != "missing-receipt":
+                    report = Path(args[args.index("--report") + 1])
+                    report.write_text(json.dumps({
+                        "execution": "completed", "scenario_exit": 2 if case == "harness-error" else 1,
+                        "cleanup_complete": True}))
+                walk = Path(args[args.index("--out") + 1])
+                walk.mkdir()
+                if case != "missing-verdict":
+                    (walk / "report.json").write_text(json.dumps({
+                        "sentence": "Launch speed refused", "checks": [],
+                        "facts": {"taken_to_full": [] if case == "unfinished-extension" else ["ordinary"]},
+                        "summary": {"incomplete": case == "incomplete-walk", "refused": True,
+                                    "routes_over": ["ordinary"]}}))
+                raise RuntimeError("fixture walk failed")
+
+            with self.subTest(case=case), contextlib.redirect_stdout(io.StringIO()):
+                runner.command = Mock(side_effect=command)
+                failure = runner.launch_speed_check(case, self.root, info)
+                runner.command.assert_called_once()
+                self.assertIn("fixture walk failed", failure)
 
     def test_publish_takes_500_ms_scaled_by_the_fixed_ratio_on_record_and_nothing_else(self):
         # The CEO, 2026-11-14: "if the VM is slower, then the measurements need to be adjusted
