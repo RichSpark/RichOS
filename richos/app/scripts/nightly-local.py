@@ -64,7 +64,7 @@ PHASE_FLOOR = 60
 GATE_ADMISSION_FLOOR = 120
 GATE_ADMISSION_FLOORS = {"gates/updater-tests": 240, "gates/privacy-sweep": 480,
                          "gates/lint-tauri": 800, "gates/workspace-mutants": 2100,
-                         "gates/ui-suite": 720}
+                         "gates/ui-suite": 900}
 PHASE_FLOORS = {"build": 1200, "publish": 300, "runtime-verify": 180,
                 "vm-boot-proof": 1300, "launch-speed": 2800, "new-user-walk": 900}
 PHASE_BOOTSTRAP = {"build": 1800, "publish": 600, "runtime-verify": 600,
@@ -1260,8 +1260,9 @@ LOG_EVENT = re.compile(
     r" +[\w/-]+: (?:admission|external-service time) [^\n]+)$",
     re.M)
 PHASE_EVENT = re.compile(r"=== phase ([\w/-]+) (begins|ends: (\d+(?:\.\d+)?)s|passed|failed) ===")
-PHASE_CLOCK = re.compile(r" +([\w/-]+): admission (\d+(?:\.\d+)?)s waiting for admission, "
-                         r"execution (\d+(?:\.\d+)?)s over \d+ command\(s\); (.*)")
+PHASE_CLOCK = re.compile(r" +([\w/-]+): admission (\d+(?:\.\d+)?)s waiting for "
+                         r"(admission|machine worker tokens), execution (\d+(?:\.\d+)?)s "
+                         r"over \d+ command\(s\); (.*)")
 SERVICE_CLOCK = re.compile(r" +([\w/-]+): external-service time (\d+(?:\.\d+)?)s")
 LEGACY_SERVICE_EVENT = re.compile(
     r"^\[([\dTZ:.-]+)\] (submitting to Apple's notary service.*|The staple and validate action worked!|"
@@ -1271,12 +1272,17 @@ VM_PHASES = (VM_PROOF_PHASE, NEW_USER_WALK_PHASE, LAUNCH_SPEED_PHASE)
 RUN_ID_PATTERN = r"\d{8}T\d{6}Z-[0-9a-f]{8}"
 
 
+def parse_phase_clock(match):
+    _, admission, wait, execution, basis = match.groups()
+    return float(admission), float(execution), basis if wait == "admission" else wait
+
+
 def recorded_gate_clock(name, clock):
     admit, execute, basis = clock
     # Old core receipts combined worker admission and Cargo work in one number.
     # Use their sum as a conservative execution estimate. There is no separate
     # worker wait sample to learn from in that format.
-    if name == LAND_PROVEN_GATE and basis != CORE_EXECUTION_CLOCK:
+    if name == LAND_PROVEN_GATE and basis not in (CORE_EXECUTION_CLOCK, "machine worker tokens"):
         return 0, admit + execute
     return admit, execute
 
@@ -1363,7 +1369,7 @@ def recorded_phase_times(log_path, gate_clocks=None, wait_clocks=None):
             continue
         clock = PHASE_CLOCK.fullmatch(event)
         if clock:
-            clocks[clock[1]] = float(clock[2]), float(clock[3]), clock[4]
+            clocks[clock[1]] = parse_phase_clock(clock)
             continue
         if event.lstrip().startswith("PASSED gates/"):
             passed.add(event.split()[1])
@@ -1418,7 +1424,7 @@ def gate_receipt_clock(receipt):
             event = LOG_EVENT.match(line)
             clock = PHASE_CLOCK.fullmatch(event[1]) if event else None
             if clock and clock[1] == name:
-                return name, recorded_gate_clock(name, (float(clock[2]), float(clock[3]), clock[4]))
+                return name, recorded_gate_clock(name, parse_phase_clock(clock))
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return None

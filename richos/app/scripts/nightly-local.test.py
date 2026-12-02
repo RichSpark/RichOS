@@ -2547,8 +2547,9 @@ time.sleep(120)
             (folder / "gates-ui-suite.json").write_text(json.dumps({
                 "gate": gate, "run_id": run, "status": status,
             }))
+            wait = "machine worker tokens" if index == 1 else "admission"
             (folder / "gates-ui-suite.log").write_text(
-                f"[time]   {gate}: admission {seconds * 2}s waiting for admission, "
+                f"[time]   {gate}: admission {seconds * 2}s waiting for {wait}, "
                 f"execution {seconds}s over 1 command(s); phase clock\n"
                 f"[time] === phase {gate} ends: {seconds * 3}s ===\n")
         self.assertEqual(r.phase_limit(gate)[0], 6000)
@@ -2559,16 +2560,18 @@ time.sleep(120)
         gate = m.LAND_PROVEN_GATE
         logs = r.state / "logs"
         logs.mkdir(parents=True)
-        for run, basis, admission, execution in (
-                ("20261201T000000Z-12345678", "execution excludes waits", 136.6, 286.1),
-                ("20261202T000000Z-12345678", m.CORE_EXECUTION_CLOCK, 200, 720)):
+        for run, basis, wait, admission, execution in (
+                ("20261007T000000Z-12345678", "a deadline counts execution only", "machine worker tokens", 4, 128),
+                ("20261201T000000Z-12345678", "execution excludes waits", "admission", 136.6, 286.1),
+                ("20261202T000000Z-12345678", m.CORE_EXECUTION_CLOCK, "admission", 200, 720)):
             (logs / f"{run}.log").write_text(
                 f"[time] === phase {gate} begins ===\n"
-                f"[time]   {gate}: admission {admission}s waiting for admission, "
+                f"[time]   {gate}: admission {admission}s waiting for {wait}, "
                 f"execution {execution}s over 1 command(s); {basis}\n"
                 f"[time] === phase {gate} ends: {admission + execution}s ===\n"
                 f"[time] === phase {gate} passed ===\n")
         r.phase_limit(gate)
+        self.assertEqual(r._gate_history[gate]["20261007T000000Z-12345678"], (4, 128))
         admission, execution = r._gate_history[gate]["20261201T000000Z-12345678"]
         self.assertEqual(admission, 0)
         self.assertAlmostEqual(execution, 422.7)
