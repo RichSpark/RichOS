@@ -79,7 +79,8 @@ fn prepare_context(app: &AppHandle, host: &Host, sequence: u64, payload: &Value)
     let state = app.state::<AppState>();
     let consent = binding(app);
     if !automatic_payload(&state.data_dir, &consent, payload) || !automatic_allowed(app, &consent) { return; }
-    let scope = writing_context::scope(&state, payload["richosTarget"].as_bool() == Some(true), payload["company"].as_str());
+    let scope = writing_context::scope(&state, payload["richosTarget"].as_bool() == Some(true),
+        payload["company"].as_str(), payload["document"].as_str().map(std::path::Path::new));
     let mut context = host.context.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(previous) = context.as_mut() {
         if !previous.worker.stop.load(Ordering::Acquire) && previous.consent == consent
@@ -304,6 +305,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         .saturating_sub(received.elapsed());
     let worker_operation = operation.clone();
     let selected_company = payload["company"].as_str().map(str::to_owned);
+    let document = payload["document"].as_str().map(PathBuf::from);
     let richos_target = payload["richosTarget"].as_bool() == Some(true);
     let sequence = payload["captureSeq"].as_u64();
     let join=std::thread::Builder::new().name("writing-request".into()).spawn(move || {
@@ -316,12 +318,14 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let captured = sequence.and_then(|sequence| owner.take_context(sequence, &operation.binding));
         let context = if operation.automatic && !flag.load(Ordering::Acquire) && (sequence.is_none() || captured.is_some()) {
             writing_context::resolve(&state, &original, richos_target, selected_company.as_deref(),
+                document.as_deref(),
                 captured.as_ref().map(|context| (context.scope.as_ref(), context.memory.clone())))
         } else {
             None
         };
         let context_ms = context_started.elapsed().as_millis() as u64;
         let memory_ready = context.as_ref().is_some_and(|context| context.memory_ready());
+        let document_context = context.as_ref().is_some_and(|context| context.document_context());
         let spelling_hints = context.as_ref().map_or(&[][..], |context| context.hints.as_slice());
         let result = (|| {
             if flag.load(Ordering::Acquire) { return Err(Failure::Canceled); }
@@ -352,7 +356,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 let text = corrected.unwrap_or(result.text);
                 operation.reply(&worker_app, "proposal", json!({
                     "contextMs": context_ms, "spellingHints": spelling_hints.len(), "locallyCorrected": locally_corrected,
-                    "memoryReady": memory_ready,
+                    "memoryReady": memory_ready, "documentContext": document_context,
                     "text": if operation.automatic { writing::format_automatic(&original, text) } else { text },
                     "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,
                     "initToResultMs": result.init_to_result_ms, "readyToResultMs": result.ready_to_result_ms,
@@ -366,6 +370,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                         payload["contextMs"] = json!(context_ms);
                         payload["spellingHints"] = json!(spelling_hints.len());
                         payload["memoryReady"] = json!(memory_ready);
+                        payload["documentContext"] = json!(document_context);
                         if text != original {
                             payload["text"] = json!(text);
                             payload["locallyCorrected"] = json!(true);

@@ -3,11 +3,12 @@ use crate::{
     dictation::{store, vocabulary},
     doc_search, AppState,
 };
-use richos_core::{entity::{Entity, EntityId, ThreadBinding}, read_view::SpineView, spoken::levenshtein};
+use richos_core::{entity::{Entity, EntityId, EntityRegistry, EntityStatus, ThreadBinding}, read_view::SpineView, spoken::levenshtein};
 use richos_voice::dictation_vocabulary::{Rule, Rules};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -27,10 +28,15 @@ pub struct Context {
 pub struct Scope {
     company: Entity,
     binding: Option<ThreadBinding>,
+    document: Option<PathBuf>,
     vocabulary: vocabulary::Saved,
 }
 
 impl Context {
+    pub fn document_context(&self) -> bool {
+        self.scope.document.is_some()
+    }
+
     pub fn memory_ready(&self) -> bool {
         self.memory_rules.is_some()
     }
@@ -51,6 +57,7 @@ impl Scope {
         self.binding.as_ref().is_none_or(|binding| {
             view.active_binding() == Some(binding) && view.ledger().verify_binding(binding).is_ok()
         }) && view.entity_registry().get(&self.company.id) == Some(&self.company)
+            && self.document.as_ref().is_none_or(|path| view.entity_registry().resolve_root(path).ok() == Some(&self.company))
             && saved_vocabulary(state).as_ref() == Some(&self.vocabulary)
     }
 }
@@ -60,7 +67,7 @@ fn saved_vocabulary(state: &AppState) -> Option<vocabulary::Saved> {
     vocabulary::Saved::read(&settings.vocabulary).ok()
 }
 
-pub fn scope(state: &AppState, richos_target: bool, selected: Option<&str>) -> Option<Scope> {
+pub fn scope(state: &AppState, richos_target: bool, selected: Option<&str>, document: Option<&Path>) -> Option<Scope> {
     let view = state.reader.snapshot();
     let bound = richos_target
         .then(|| view.active_binding())
@@ -72,14 +79,28 @@ pub fn scope(state: &AppState, richos_target: bool, selected: Option<&str>) -> O
             .then(|| EntityId::parse(id).ok())
             .flatten()
     });
-    let id = bound
-        .map(|binding| binding.entity_id())
-        .or(explicit.as_ref())?;
     let registry = view.entity_registry();
-    let company = registry
-        .get(id)
-        .filter(|entity| entity.status == richos_core::entity::EntityStatus::Active)?;
-    Some(Scope { company: company.clone(), binding: bound.cloned(), vocabulary: saved })
+    let explicit_id = bound
+        .map(|binding| binding.entity_id())
+        .or(explicit.as_ref());
+    let (company, document) = match explicit_id {
+        Some(id) => (registry.get(id)?, None),
+        None if !richos_target => {
+            let (company, document) = document_company(registry, document?)?;
+            (company, Some(document))
+        }
+        None => return None,
+    };
+    (company.status == EntityStatus::Active).then(|| Scope {
+        company: company.clone(), binding: bound.cloned(), document, vocabulary: saved,
+    })
+}
+
+fn document_company<'a>(registry: &'a EntityRegistry, document: &Path) -> Option<(&'a Entity, PathBuf)> {
+    if !document.is_absolute() { return None; }
+    let canonical = document.canonicalize().ok()?;
+    let company = registry.resolve_root(&canonical).ok()?;
+    (company.status == EntityStatus::Active).then_some((company, canonical))
 }
 
 pub fn prepare(state: &AppState, scope: &Scope, obsolete: &dyn Fn() -> bool) -> Option<doc_search::DictationMemory> {
@@ -93,10 +114,11 @@ pub fn resolve(
     dictation: &str,
     richos_target: bool,
     selected: Option<&str>,
+    document: Option<&Path>,
     captured: Option<(&Scope, Option<Arc<doc_search::DictationMemory>>)>,
 ) -> Option<Context> {
     let begun = Instant::now();
-    let scope = scope(state, richos_target, selected)?;
+    let scope = scope(state, richos_target, selected, document)?;
     let memory = match captured {
         Some((expected, memory)) if expected == &scope => memory,
         Some(_) => return None,
@@ -122,10 +144,14 @@ pub fn resolve(
     );
     sources.extend(titles);
     let mut hints = Vec::new();
-    for name in &sources {
-        for (score, term) in candidates(name, &spoken) {
-            if !hints.iter().any(|(_, saved)| saved == &term) {
-                hints.push((score, term));
+    // Document-inferred evidence is applied locally. An editor's reported
+    // document is never a grant to send additional terms to the provider.
+    if scope.document.is_none() {
+        for name in &sources {
+            for (score, term) in candidates(name, &spoken) {
+                if !hints.iter().any(|(_, saved)| saved == &term) {
+                    hints.push((score, term));
+                }
             }
         }
     }
@@ -315,6 +341,25 @@ fn candidates<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_scope_uses_registered_canonical_roots() {
+        let directory = std::env::temp_dir().join(richos_core::util::new_id("dictation-document"));
+        std::fs::create_dir_all(directory.join("northwind")).unwrap();
+        let root = directory.canonicalize().unwrap();
+        let owned = root.join("northwind/status.txt");
+        let outside = root.join("outside.txt");
+        for file in [&owned, &outside] { std::fs::write(file, "").unwrap(); }
+        let alias = root.join("northwind/alias.txt");
+        std::os::unix::fs::symlink(&outside, &alias).unwrap();
+        let company = Entity::try_new("northwind", "Northwind", vec![root.join("northwind")]).unwrap();
+        let registry = EntityRegistry::new(vec![company.clone()]).unwrap();
+        assert_eq!(document_company(&registry, &owned), Some((&company, owned.clone())));
+        for file in [&outside, &alias, &root.join("northwind/missing.txt")] {
+            assert!(document_company(&registry, file).is_none());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn canonical_spelling_keeps_words_and_protected_spans() {

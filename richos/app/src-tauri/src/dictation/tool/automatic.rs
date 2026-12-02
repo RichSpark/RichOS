@@ -22,6 +22,7 @@ pub(super) struct Revision {
     pub spelling_hints: Option<u64>,
     pub locally_corrected: bool,
     pub memory_ready: bool,
+    pub document_context: bool,
     pub provider_failure: Option<Failure>,
     pub provider_ms: Option<u64>,
 }
@@ -47,6 +48,7 @@ pub(super) fn reply(replies: &Replies, client: u64, id: &str, payload: &Value) {
             spelling_hints: payload["spellingHints"].as_u64(),
             locally_corrected: payload["locallyCorrected"].as_bool().unwrap_or(false),
             memory_ready: payload["memoryReady"].as_bool().unwrap_or(false),
+            document_context: payload["documentContext"].as_bool().unwrap_or(false),
             provider_failure: serde_json::from_value(payload["reason"].clone()).ok(),
             provider_ms: payload["readyToResultMs"].as_u64(),
         }),
@@ -73,6 +75,7 @@ impl Cleanup<'_> {
         original: &str,
         data_dir: &Path,
         stop: &AtomicBool,
+        destination: &insert::Destination,
     ) -> Result<Revision, Failure> {
         writing::validate(Mode::Cleanup, original, "")?;
         let client = self.client.ok_or(Failure::Unavailable)?;
@@ -81,6 +84,7 @@ impl Cleanup<'_> {
         }
         let id = richos_core::cleaner::capture_id();
         let deadline = Instant::now() + writing::DEADLINE;
+        let document = if !self.richos_target && self.company.is_none() { destination.local_document() } else { None };
         let (answer, response) = mpsc::channel();
         *self.replies.lock().unwrap_or_else(|p| p.into_inner()) = Some(Pending {
             client,
@@ -96,8 +100,9 @@ impl Cleanup<'_> {
                     "dataDir": data_dir, "account": self.consent.account,
                     "destination": self.consent.destination, "original": original,
                     "company": self.company, "richosTarget": self.richos_target,
+                    "document": document,
                     "captureSeq": self.capture_seq,
-                    "budgetMs": writing::DEADLINE.as_millis(),
+                    "budgetMs": deadline.saturating_duration_since(Instant::now()).as_millis(),
                 }),
             },
         );

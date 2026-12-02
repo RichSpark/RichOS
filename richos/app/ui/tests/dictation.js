@@ -478,7 +478,7 @@ async function main() {
     assert(await writing.isDisabled(),"first consent belongs to the explicit action, not a settings shortcut");
     const automatic = page.getByRole("switch", {name:"Clean up automatically", exact:true});
     assertEqual(await automatic.getAttribute("aria-checked"),"false");
-    assert((await text(page,"#dict-more-body")).includes("Claude receives the transcript and those spellings under your current subscription."));
+    assert((await text(page,"#dict-more-body")).includes("RichScribe sends the transcript and any matching company spelling hints to Claude Code using your current subscription. Your audio and file paths stay on this Mac."));
     await automatic.click();
     await page.waitForFunction(() => document.querySelector('[data-act="automatic-cleanup"]').getAttribute("aria-checked") === "true");
     assert((await calls(page)).includes("dictation_automatic_cleanup:true"));

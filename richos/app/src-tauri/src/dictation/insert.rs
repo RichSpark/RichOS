@@ -17,6 +17,7 @@ use objc2::runtime::{AnyClass, AnyObject};
 use richos_voice::dictation::{delivery_permission, insert_plan, restore_clipboard, spaced, DeliveryPermission, FieldIdentity, Insert, PLAIN_TEXT_TYPE, RESTORE_AFTER, TRANSIENT_TYPE};
 use richos_voice::dictation_bar::{words_range, Rect};
 use std::ffi::{c_void, CStr, CString};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 type AXUIElementRef = *const c_void;
@@ -29,6 +30,7 @@ extern "C" {
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: *mut CFTypeRef) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, seconds: f32) -> i32;
     fn AXUIElementSetAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: CFTypeRef) -> i32;
     fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
@@ -263,6 +265,18 @@ impl Destination {
         self.pid.and_then(bundle_of).as_deref() == Some("com.richos.app")
     }
 
+    /// Read the destination window's document identity for context selection.
+    pub fn local_document(&self) -> Option<PathBuf> {
+        if self.secure { return None; }
+        let window = self.window.as_ref()?;
+        // The timeout applies only to this retained AX proxy and bounds the
+        // metadata read even if the destination application is unresponsive.
+        if unsafe { AXUIElementSetMessagingTimeout(window.0, 0.030) } != 0 { return None; }
+        let value = string_attribute(window.0, "AXDocument");
+        unsafe { AXUIElementSetMessagingTimeout(window.0, 0.0) };
+        local_document_path(value.as_deref()?)
+    }
+
     /// Require a known prose editor before automatic paste of a multiline revision.
     /// Some other apps treat newlines from a paste as a submission.
     pub fn accepts_prose(&self) -> bool {
@@ -301,6 +315,14 @@ impl Destination {
         };
         delivery_permission(same_app, same_window, field, now.secure, navigated)
     }
+}
+
+fn local_document_path(value: &str) -> Option<PathBuf> {
+    let url = tauri::Url::parse(value).ok()?;
+    if url.scheme() != "file" || url.host_str().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    url.to_file_path().ok()
 }
 
 fn app_name(pid: i32) -> Option<String> {
@@ -932,6 +954,15 @@ pub fn front_is_finder()->bool {frontmost_pid().and_then(bundle_of).as_deref()==
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dictation_context_accepts_local_document_urls_only() {
+        let local = super::local_document_path("file:///Users/example/Status%20report.txt").unwrap();
+        assert_eq!(local, std::path::Path::new("/Users/example/Status report.txt"));
+        for value in ["https://example.test/Status.txt", "file://server/share/Status.txt", "file:///Status.txt#section", "Status.txt"] {
+            assert!(super::local_document_path(value).is_none());
+        }
+    }
+
     #[test]
     fn exact_replacement_preserves_paragraphs_and_opening_punctuation() {
         for (text,before,after) in [
