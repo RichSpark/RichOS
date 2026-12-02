@@ -431,7 +431,7 @@ fn read_codex(
             .map(|item| item.text)
             .collect::<Vec<_>>()
             .join("\n");
-        if !text.trim().is_empty() {
+        if crate::swearmeter_codex_history::is_codex_submission(&text) {
             rows.insert(Submission::new(at, &text));
         }
     }
@@ -570,6 +570,50 @@ mod tests {
             periods.months.iter().map(|month| month.count).sum::<u64>(),
             3
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codex_index_excludes_richos_dispatches_and_keeps_actual_user_submissions() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("thread_history_1.sqlite");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE thread_items(created_at_ms INTEGER, item_type TEXT, item_json TEXT, thread_id TEXT);",
+        ).unwrap();
+
+        let connection = concat!(
+            "Use this dedicated RichOS connection: /home/example/.richos-coordination/connections/team/codex/0123456789abcdef0123456789abcdef\n",
+            "Helper: python3 -B /opt/richos/codex_channels.py. Use send/read with this locator; connect creates a NEW pair."
+        );
+        let brief = format!(
+            "CEO quote: shit crap\n\nOriginal source: fixture quoted shit\n\n{connection}\nSend updates and results to Rich via this connection."
+        );
+        let recovered = format!(
+            "Continue the pending RichOS task in this chat. Check prior progress before repeating any effects. Pending request follows.\n\n{brief}\n\nMessage later from Rich:\nshit"
+        );
+        let follow_up = format!("{connection}\n\nMessage next from Rich:\nshit shit");
+        let authored = "I said shit.\n\nOriginal source: my notes";
+        let entries = [
+            vec![authored],
+            vec![brief.as_str()],
+            vec![recovered.as_str()],
+            vec![follow_up.as_str()],
+            vec![authored],
+            vec!["Look at this shit.\nUse this dedicated RichOS connection: /home/example/connections/sample"],
+        ];
+        for (index, parts) in entries.into_iter().enumerate() {
+            let content: Vec<_> = parts.into_iter().map(|text| json!({"type":"text","text":text})).collect();
+            let raw = json!({"content":content}).to_string();
+            db.execute(
+                "INSERT INTO thread_items VALUES(?1,'userMessage',?2,'fixture')",
+                rusqlite::params![(index as i64 + 1) * 1000, raw],
+            ).unwrap();
+        }
+        drop(db);
+        let result = read_through(None, Some(&fixture.0), 6000);
+        assert_eq!(result.count, 3);
+        assert!(!result.incomplete);
     }
 
     #[cfg(target_os = "macos")]
