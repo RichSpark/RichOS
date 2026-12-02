@@ -2128,6 +2128,7 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                 t.event("automatic_cleanup_completed", serde_json::json!({
                     "cleanup_ms": started.elapsed().as_millis(),
                     "prepared_during_capture": reused,
+                    "on_device": result.as_ref().is_ok_and(|r| r.on_device),
                     "context_ms": result.as_ref().ok().and_then(|r| r.context_ms),
                     "spelling_hints": result.as_ref().ok().and_then(|r| r.spelling_hints),
                     "locally_corrected": result.as_ref().is_ok_and(|r| r.locally_corrected),

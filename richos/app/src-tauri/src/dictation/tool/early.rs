@@ -110,6 +110,7 @@ mod tests {
             let (mut early, feed) = Early::start(|_, _| {
                 Some(automatic::Revision {
                     request: "one".into(),
+                        on_device: false,
                     text: "Ready on day 18.".into(),
                     context_ms: None,
                     spelling_hints: None,

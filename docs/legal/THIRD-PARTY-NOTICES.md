@@ -579,6 +579,8 @@ The macOS companion links FluidAudio at revision `a6b826ce9a09028fc685a4b32a8927
 
 Automatic cleanup in More accurate mode downloads the separate CC BY 4.0 Parakeet Ultra Core ML weights from FluidInference. FluidInference converted and quantized Moondream's post-training of NVIDIA's Parakeet TDT 0.6B v3. [Model and attribution](https://huggingface.co/FluidInference/parakeet-ultra-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
+RichScribe uses the Umless everyday-word, question punctuation and explicit self-correction rules at revision `ea8b9e7e6c41939a34f5492a1ac96d819fd809a1`. The source module identifies the selected portions and the app ships the upstream Apache 2.0 license in `Resources/Umless`. [Umless source](https://github.com/jatinbishla/Umless/tree/ea8b9e7e6c41939a34f5492a1ac96d819fd809a1)
+
 ## Copywriting regression test fixture
 
 `richos/engine/scripts/hooks/fixtures/third_party/copywriting/natural-transitions.md`

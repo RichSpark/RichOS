@@ -357,7 +357,15 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let memory_ready = context.as_ref().is_some_and(|context| context.memory_ready());
         let document_context = context.as_ref().is_some_and(|context| context.document_context());
         let spelling_hints = context.as_ref().map_or(&[][..], |context| context.hints.as_slice());
+        let local = if operation.automatic && !during_capture && spelling_hints.is_empty() {
+            writing::short_automatic(&original)
+        } else { None };
+        let on_device = local.is_some();
         let result = (|| {
+            if let Some(text) = local {
+                return Ok(writing::Revision { text, spawn_ms: 0, init_frame_ms: None,
+                    init_to_result_ms: None, ready_to_result_ms: 0 });
+            }
             if flag.load(Ordering::Acquire) { return Err(Failure::Canceled); }
             if let Some(failure) = availability(&worker_app, &operation.binding) { return Err(failure); }
             let (bin, profile) = profile(&worker_app, &operation.binding)?;
@@ -393,7 +401,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 }
                 operation.reply(&worker_app, "proposal", json!({
                     "contextMs": context_ms, "spellingHints": hint_count, "locallyCorrected": locally_corrected,
-                    "memoryReady": memory_ready, "documentContext": document_context,
+                    "memoryReady": memory_ready, "documentContext": document_context, "onDevice": on_device,
                     "text": if operation.automatic { writing::format_automatic(&original, text) } else { text },
                     "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,
                     "initToResultMs": result.init_to_result_ms, "readyToResultMs": result.ready_to_result_ms,

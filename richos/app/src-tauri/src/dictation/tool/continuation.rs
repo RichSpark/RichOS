@@ -73,6 +73,170 @@ fn last_number_correction<'a>(tail: &'a [Token<'_>]) -> Option<&'a str> {
     }
 }
 
+fn clean_words(text: &str) -> Vec<Token<'_>> {
+    tokens(text)
+        .into_iter()
+        .filter(|t| t.text.chars().all(char::is_alphabetic))
+        .collect()
+}
+
+fn phrase_change(partial: &str, revision: &str, added: &str) -> Option<String> {
+    let old: Vec<_> = partial.split_whitespace().rev().take(8).collect();
+    let left = old.into_iter().rev().collect::<Vec<_>>().join(" ");
+    // A recognizer often inserts a period immediately before "no wait".
+    // Only the final sentence is eligible for replacement.
+    let left = left.trim_end_matches(['.', ',']).rsplit('.').next()?.trim();
+    let joined = format!("{left} {added}");
+    if !joined
+        .chars()
+        .all(|c| c.is_ascii_alphabetic() || " ,.".contains(c))
+    {
+        return None;
+    }
+    let corrected = richos_core::writing::retract_ending(&joined);
+    if corrected == joined {
+        return None;
+    }
+    let old = clean_words(left);
+    let new = clean_words(&corrected);
+    let added_words = clean_words(added);
+    let same = old
+        .iter()
+        .zip(&new)
+        .take_while(|(a, b)| a.text.eq_ignore_ascii_case(b.text))
+        .count();
+    let removed = &old[same..];
+    let replacement = &new[same..];
+    if removed.is_empty()
+        || removed.len() > 5
+        || replacement.is_empty()
+        || replacement.len() > 6
+        || removed.iter().chain(replacement).any(|t| {
+            matches!(
+                t.text.to_ascii_lowercase().as_str(),
+                "no" | "not" | "unless" | "if" | "never" | "instead" | "or" | "sorry" | "actually"
+            )
+        })
+        || !replacement
+            .iter()
+            .rev()
+            .zip(added_words.iter().rev())
+            .all(|(a, b)| a.text.eq_ignore_ascii_case(b.text))
+        || replacement.len() > added_words.len()
+    {
+        return None;
+    }
+    let line = revision.lines().last()?;
+    let rendered = clean_words(line);
+    let dest = rendered.get(rendered.len().checked_sub(removed.len())?..)?;
+    if !dest
+        .iter()
+        .zip(removed)
+        .all(|(a, b)| a.text.eq_ignore_ascii_case(b.text))
+    {
+        return None;
+    }
+    let cut = &line[dest.first()?.span.start..dest.last()?.span.end];
+    if !cut.chars().all(|c| c.is_alphabetic() || c == ' ') {
+        return None;
+    }
+    let ending = &line[dest.last()?.span.end..];
+    if !matches!(ending, "" | "." | "?") {
+        return None;
+    }
+    let last_line_offset = revision.len() - line.len();
+    let replacement = &corrected[replacement.first()?.span.start..replacement.last()?.span.end];
+    Some(format!(
+        "{}{replacement}{ending}",
+        &revision[..last_line_offset + dest.first()?.span.start]
+    ))
+}
+
+fn unchanged_phrase(partial: &str, revision: &str, added: &str) -> Option<String> {
+    // The editor must have retained the words leading into this phrase. Preserve
+    // an existing question mark or list fragment when extending its last line.
+    let last_line = revision.lines().last()?;
+    let raw_end = clean_words(partial);
+    let edited_end = clean_words(last_line);
+    if raw_end.len() < 3
+        || edited_end.len() < 3
+        || !partial.ends_with(char::is_alphabetic)
+        || !raw_end
+            .iter()
+            .rev()
+            .zip(edited_end.iter().rev())
+            .take(3)
+            .all(|(a, b)| a.text.eq_ignore_ascii_case(b.text))
+    {
+        return None;
+    }
+    let added = added.trim();
+    let plain = added.trim_end_matches(['.', '?', '!']);
+    let words: Vec<_> = plain.split_whitespace().collect();
+    if !(2..=12).contains(&words.len())
+        || !matches!(
+            words[0],
+            "for"
+                | "to"
+                | "by"
+                | "with"
+                | "without"
+                | "from"
+                | "at"
+                | "in"
+                | "on"
+                | "of"
+                | "if"
+                | "unless"
+                | "before"
+                | "after"
+                | "when"
+                | "because"
+        )
+    {
+        return None;
+    }
+    if words.iter().any(|w| {
+        !w.bytes().all(|b| b.is_ascii_lowercase())
+            || matches!(
+                *w,
+                "um" | "uh"
+                    | "erm"
+                    | "actually"
+                    | "sorry"
+                    | "instead"
+                    | "mean"
+                    | "scratch"
+                    | "quote"
+                    | "paragraph"
+                    | "period"
+                    | "comma"
+                    | "spelled"
+                    | "bullet"
+                    | "numbered"
+            )
+    }) || words.windows(2).any(|w| w[0] == w[1])
+    {
+        return None;
+    }
+    let end = edited_end.last()?.span.end;
+    let old_ending = &last_line[end..];
+    if !matches!(old_ending, "" | "." | "?" | "!") {
+        return None;
+    }
+    let terminal = if matches!(old_ending, "?" | "!")
+        || last_line.split_once(". ").is_some_and(|(n, _)| integer(n))
+    {
+        old_ending
+    } else {
+        &added[plain.len()..]
+    };
+    Some(format!(
+        "{} {plain}{terminal}",
+        &revision[..revision.len() - old_ending.len()]
+    ))
+}
+
 pub(super) fn complete(partial: &str, revision: &str, original: &str) -> Option<String> {
     let prefix = tokens(partial);
     let full = tokens(original);
@@ -105,6 +269,13 @@ pub(super) fn complete(partial: &str, revision: &str, original: &str) -> Option<
         let mut output = revision.to_owned();
         output.replace_range(end.span.clone(), final_number);
         return Some(output);
+    }
+
+    let added = &original[tail.first()?.span.start..];
+    if let Some(text) = phrase_change(partial, revision, added)
+        .or_else(|| unchanged_phrase(partial, revision, added))
+    {
+        return Some(text);
     }
 
     // A prefix can end immediately before a number, e.g. "the count was".
@@ -186,6 +357,74 @@ mod tests {
         );
         assert_eq!(
             complete("Send 42.", "Send forty two.", "Send 42. Make that 17."),
+            None
+        );
+    }
+
+    #[test]
+    fn follows_an_explicit_day_or_object_correction() {
+        assert_eq!(
+            complete(
+                "Book it on Friday.",
+                "Book it on Friday.",
+                "Book it on Friday. Actually, make it Monday."
+            )
+            .as_deref(),
+            Some("Book it on Monday.")
+        );
+        assert_eq!(
+            complete(
+                "Please bring the orange crate.",
+                "Bring the orange crate.",
+                "Please bring the orange crate. No wait, the blue crate."
+            )
+            .as_deref(),
+            Some("Bring the blue crate.")
+        );
+        assert_eq!(
+            complete(
+                "Please bring the orange crate.",
+                "Bring the box.",
+                "Please bring the orange crate. No wait, the blue crate."
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn adds_an_unchanged_clause_in_the_existing_question_or_list() {
+        assert_eq!(
+            complete(
+                "Can you check the invoice",
+                "Can you check the invoice?",
+                "Can you check the invoice before the meeting."
+            )
+            .as_deref(),
+            Some("Can you check the invoice before the meeting?")
+        );
+        assert_eq!(
+            complete(
+                "two share the report",
+                "2. Share the report",
+                "two share the report with the review board."
+            )
+            .as_deref(),
+            Some("2. Share the report with the review board")
+        );
+        assert_eq!(
+            complete(
+                "Can you check the invoice",
+                "Can you check the invoice?",
+                "Can you check the invoice before Friday, actually after Friday."
+            ),
+            None
+        );
+        assert_eq!(
+            complete(
+                "Please check the total",
+                "Please review the amount.",
+                "Please check the total before the meeting."
+            ),
             None
         );
     }

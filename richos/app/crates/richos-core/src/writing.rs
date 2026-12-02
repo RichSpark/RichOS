@@ -1,5 +1,20 @@
 //! One consented text-only revision, on the current account. No conversation,
 //! warm-up, automatic retry, tools or resident provider. The caller owns consent.
+mod local;
+mod umless;
+
+/// Only closed-vocabulary short replies are eligible. Named entities and
+/// structural edits still go through the context-aware writing provider.
+pub fn short_automatic(text: &str) -> Option<String> {
+    local::short_text(text)
+}
+
+/// Use the upstream retraction rule as a hypothesis. The caller checks its
+/// word boundaries against the final recognition and the prepared revision.
+pub fn retract_ending(text: &str) -> String {
+    umless::retract(text)
+}
+
 use crate::{engine_profile::EngineProfile, request_classifier::Provider};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
