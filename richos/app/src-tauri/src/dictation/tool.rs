@@ -598,6 +598,7 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
             std::thread::Builder::new().name("dictation-control".into()).spawn(move || {
                 let mut tool = Tool::new(settings, data_dir, shared, hub, tx, handle, kind, tray, preview, automatic_replies);
                 tool.version = own_version;
+                tool.prepare_stream_models();
                 let code = tool.run(rx);
                 drop(owner);
                 std::process::exit(code);
@@ -623,6 +624,8 @@ struct Tool {
     automatic_replies: Arc<automatic::Replies>,
     timings: Option<super::timings::Timings>,
     live_preview: Option<Writing>,
+    streaming: Option<super::streaming::Stream>,
+    stream_models: super::streaming::Models,
     live_preview_enabled: bool,
     live_words: Option<(String, Instant)>,
     live_preview_paused: bool,
@@ -702,6 +705,8 @@ impl Tool {
             automatic_replies,
             timings: None,
             live_preview: None,
+            streaming: None,
+            stream_models: Default::default(),
             live_preview_enabled: false,
             live_words: None,
             live_preview_paused: false,
@@ -1220,6 +1225,7 @@ impl Tool {
                         Ok(s) => self.settings = s,
                         Err(why) => log::line(&why),
                     }
+                    self.prepare_stream_models();
                     if !self.settings.live_preview {
                         self.stop_live_preview();
                         self.live_preview_enabled = false;
@@ -1329,6 +1335,7 @@ impl Tool {
 
         self.capture = None;
         self.stop_live_preview();
+        self.streaming.take();
         self.end_navigation();
         self.drafts.clear();
         self.tap = None;
@@ -1699,6 +1706,15 @@ impl Tool {
         self.capture_microphone();
     }
 
+    fn prepare_stream_models(&mut self) {
+        if self.settings.on && self.settings.automatic_cleanup_consent.is_some()
+            && self.settings.model == richos_voice::dictation::MORE_ACCURATE {
+            self.stream_models.prepare();
+        } else {
+            self.stream_models = Default::default();
+        }
+    }
+
     fn prepare_automatic_context(&self) {
         if self.instruction_recording() { return; }
         let (Some(client), Some(consent), Some(destination)) = (self.writing_client,
@@ -1719,11 +1735,24 @@ impl Tool {
         let recording = self.recording.clone();
         let tx = self.tx.clone();
         let app = self.app.clone();
+        let mut feed = None;
+        if self.settings.automatic_cleanup_consent.is_some() && self.cleaner_target.is_none()
+            && !self.instruction_recording() && self.recording_model == richos_voice::dictation::MORE_ACCURATE
+            && self.stream_models.prepare()
+        {
+            if let Some((stream, sender)) = super::streaming::Stream::start() {
+                self.streaming = Some(stream);
+                feed = Some(sender);
+            }
+        }
         let mut meter = MeterGate::default();
         let source = AudioSource::from_env();
         let capture_seq=self.capture_seq;
         let cleaner_id=self.cleaner_target.as_ref().map(|(id,_)|id.clone());let cleaner_hub=self.hub.clone();
         match capture::start(&source, move |frame| {
+            if feed.as_ref().is_some_and(|sender| sender.try_send(frame.to_vec()).is_err()) {
+                feed = None;
+            }
             let died = recording.lock().ok().and_then(|mut r| r.as_mut().map(|r| r.push(frame))).unwrap_or(false);
             if died {
                 tx.send(Control::InputDied(capture_seq)).ok();
@@ -1764,6 +1793,7 @@ impl Tool {
                 if let Some((id,_))=&self.cleaner_target{self.hub.broadcast(&ToolMessage::Cleaner{id:id.clone(),action:"listening".into(),payload:serde_json::json!({"key":self.settings.key()})});}
             }
             Err(e) => {
+                self.streaming.take();
                 log::line(&format!("the microphone could not be opened: {e}"));
                 self.session.finish(Err(Problem::NoMicrophone));
             }
@@ -1795,6 +1825,7 @@ impl Tool {
         let vocabulary_revoked = self.vocabulary_revoked.clone();
         let destination = self.destination.take();
         let navigated = self.navigated.clone();
+        let streaming = self.streaming.take();
         let automatic_consent = self.settings.automatic_cleanup_consent.clone();
         let automatic_client = self.writing_client;
         let automatic_replies = self.automatic_replies.clone();
@@ -1809,7 +1840,7 @@ impl Tool {
                 company: vocabulary.as_ref().map(|v| v.company.id.as_str()),
                 richos_target: destination.as_ref().is_some_and(insert::Destination::is_richos),
             });
-            let text = TextContext { instruction, timings: timings.as_ref(), cleaner: target.as_deref().map(|id|(id,hub.as_ref())),
+            let text = TextContext { streaming, instruction, timings: timings.as_ref(), cleaner: target.as_deref().map(|id|(id,hub.as_ref())),
                                      vocabulary: vocabulary.as_ref(), vocabulary_revoked: &vocabulary_revoked,
                                      destination: destination.as_ref(), navigated: &navigated, automatic };
             let result = write(recording, duration_ms, &model, &data_dir, &app, &flag, text);
@@ -1840,6 +1871,7 @@ impl Tool {
         self.timings.take();
         self.capture_seq += 1;
         self.capture = None;
+        self.streaming.take();
         self.stop_live_preview();
         self.handover = None;
         if let Some(writing) = self.writing.take() { writing.stop_and_join(); }
@@ -1878,6 +1910,7 @@ fn v_code_on_main(app: &tauri::AppHandle) -> u16 {
 /// One dictation, from the recording to the words in place, and where they landed on screen
 /// when Accessibility says. Never logs the words.
 struct TextContext<'a> {
+    streaming: Option<super::streaming::Stream>,
     instruction: bool,
     timings: Option<&'a super::timings::Timings>,
     cleaner: Option<(&'a str, &'a Hub)>,
@@ -1916,17 +1949,9 @@ fn pick_after_engine_lookup(
     pick_model(chosen, verified)
 }
 
-/// The words in place: `Ok` with the problem to say afterwards (if any) and what was pasted where.
-fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &std::path::Path, app: &tauri::AppHandle, stop: &AtomicBool, text: TextContext<'_>) -> Result<WriteResult, Problem> {
-    let timings = text.timings;
+fn recognize_finished(recording: Recording, chosen: &str, data_dir: &std::path::Path, stop: &AtomicBool,
+                          timings: Option<&super::timings::Timings>, then: Option<Problem>) -> Result<(String, String, u128), Problem> {
     let secs = recording.secs();
-    let then = match judge_recording(duration_ms, &recording) {
-        Stopped::Refuse(p) => {
-            log::line(&format!("dictation of {secs:.2} s ({duration_ms} ms tapped): nothing written, {}", p.tag()));
-            return Err(p);
-        }
-        Stopped::Transcribe { then } => then,
-    };
     // **The engine is looked for again BEFORE the models are checked.** A tool whose single look
     // at its own start found no verified runtime (the engine was being replaced as the app
     // started, 2026-11-01 16:43Z) kept looking at nothing for good, because
@@ -1984,6 +2009,41 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
             log::line(&format!("dictation: model {id}, {secs:.2} s of audio, decoded in {latency} ms: nothing meaningful, {}", p.tag()));
             return Err(then.unwrap_or(p));
         }
+    };
+    Ok((words, id.to_owned(), latency))
+}
+
+/// The words in place: `Ok` with the problem to say afterwards (if any) and what was pasted where.
+fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &std::path::Path, app: &tauri::AppHandle, stop: &AtomicBool, mut text: TextContext<'_>) -> Result<WriteResult, Problem> {
+    let timings = text.timings;
+    let secs = recording.secs();
+    let then = match judge_recording(duration_ms, &recording) {
+        Stopped::Refuse(p) => {
+            log::line(&format!("dictation of {secs:.2} s ({duration_ms} ms tapped): nothing written, {}", p.tag()));
+            return Err(p);
+        }
+        Stopped::Transcribe { then } => then,
+    };
+    let count = recording.samples().len();
+    let started = Instant::now();
+    let attempted_stream = text.streaming.is_some();
+    if let Some(t) = timings.filter(|_| attempted_stream) {
+        t.event("recognition_started", serde_json::json!({"model":"parakeet-ultra","streamed":true}));
+    }
+    let streamed = text.streaming.take().and_then(|stream| stream.finish(count, stop))
+        .and_then(|words| judge_transcript(&words).ok());
+    if stop.load(Ordering::Acquire) { return Err(Problem::CouldNotWrite); }
+    let (words, id, latency) = if let Some(words) = streamed {
+        let elapsed = started.elapsed().as_millis();
+        if let Some(t) = timings {
+            t.event("recognition_completed", serde_json::json!({"model":"parakeet-ultra","recognition_ms":elapsed,"streamed":true}));
+        }
+        (words, "parakeet-ultra".to_owned(), elapsed)
+    } else {
+        if let Some(t) = timings.filter(|_| attempted_stream) {
+            t.event("streaming_recognition_fallback", serde_json::json!({"wait_ms":started.elapsed().as_millis()}));
+        }
+        recognize_finished(recording, chosen, data_dir, stop, timings, then)?
     };
     if text.instruction {
         if text.destination.is_some_and(|d|d.permission(false)==richos_voice::dictation::DeliveryPermission::DiscardSecure) {

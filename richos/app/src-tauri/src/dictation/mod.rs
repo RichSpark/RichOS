@@ -30,6 +30,7 @@ pub mod live_preview;
 pub mod menubar;
 pub mod scratch;
 pub mod store;
+mod streaming;
 pub mod tool;
 pub mod timings;
 pub mod vocabulary;

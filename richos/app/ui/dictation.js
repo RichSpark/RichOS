@@ -453,7 +453,7 @@
     // accuracy
     html += `<section class="dict-sec"><div class="dict-sec-h"><h4 class="dict-sec-t" id="dict-acc-h">Accuracy</h4>${saved ? `<span class="dict-saved" role="status">Saved.</span>` : ""}</div>
       <div class="dict-choice" role="radiogroup" aria-labelledby="dict-acc-h">
-        <button class="dict-opt" type="button" role="radio" data-act="accuracy" data-v="accurate" aria-checked="${view.accuracy !== "fast"}"><span class="dict-radio"></span><span><span class="dict-opt-t">More accurate</span><span class="dict-opt-s">Gets names and jargon right more often. Your words appear a second or two after you stop.</span></span></button>
+        <button class="dict-opt" type="button" role="radio" data-act="accuracy" data-v="accurate" aria-checked="${view.accuracy !== "fast"}"><span class="dict-radio"></span><span><span class="dict-opt-t">More accurate</span><span class="dict-opt-s">Gets names and jargon right more often. With automatic cleanup on Apple silicon, RichScribe downloads a 630 MB model to transcribe while you speak.</span></span></button>
         <button class="dict-opt" type="button" role="radio" data-act="accuracy" data-v="fast" aria-checked="${view.accuracy === "fast"}"><span class="dict-radio"></span><span><span class="dict-opt-t">Faster</span><span class="dict-opt-s">Your words appear in about half a second. Names are misheard a little more often.</span></span></button>
       </div></section>`;
     html += vocabularyHtml();

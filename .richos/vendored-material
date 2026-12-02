@@ -144,7 +144,7 @@
 #                    does not compile on the app's Rust toolchain; compiled into
 #                    the application through [patch.crates-io]. Its RICHOS-PATCH.md
 #                    says what changed. Governed for as long as it is here.
-REDISTRIBUTABLE_PATHS="richos/engine/skills richos/engine/tools richos/app/ui/fonts richos/engine/scripts/hooks/fixtures/third_party richos/engine/scripts/lib/dialect/third_party richos/app/third-party/qdrant-edge"
+REDISTRIBUTABLE_PATHS="richos/engine/skills richos/engine/tools richos/app/ui/fonts richos/engine/scripts/hooks/fixtures/third_party richos/engine/scripts/lib/dialect/third_party richos/app/third-party/qdrant-edge richos/app/third-party/fluidaudio"
 
 # ---------------------------------------------------------------------------
 # THE ENTRIES
@@ -270,3 +270,5 @@ richos/mobile/perf/bench/coremark	third-party	LicenseRef-CoreMark	EEMBC (Embedde
 richos/tools/richos-extension/modules/gpt-exporter/LICENSE,richos/tools/richos-extension/modules/gpt-exporter/lib/jszip.min.js,richos/tools/richos-extension/modules/gpt-exporter/export/markdown.js,richos/tools/richos-extension/modules/gpt-exporter/export/json.js,richos/tools/richos-extension/modules/gpt-exporter/lib/chatgpt-url.js	third-party	MIT	2026 Alex Booster; lib/jszip.min.js: 2009-2016 Stuart Knightley (MIT or GPL-3.0, its choice of terms)	WebDevBooster/gpt-exporter	3f832818791d536279f402aaff8da1dab9abec14 (2.2.1)	2026-10-02 richos 134938c8fa	certain	verbatim — each file matches its SHA-256 in UPSTREAM.json (checked 2026-11-10); the module's adapted files (UPSTREAM.json adaptedFiles) are not covered by this row	richos/tools/richos-extension/modules/gpt-exporter/UPSTREAM.json — the same project as richos/engine/tools/gpt-exporter above
 richos/mobile/native-ios/Release/third-party/T3-Code-LICENSE.txt	third-party	MIT	2026 T3 Tools Inc.	pingdotgg/t3code, LICENSE	2eb6a53343ffb4ce747617746ee85433115ad18f	2026-09-23 richos a274042ff6	high	the license of the code adopted in richos/mobile/native-ios/Release/testflight.ts, whose header records what changed	richos/mobile/native-ios/Release/testflight.ts — not in docs/legal/THIRD-PARTY-NOTICES.md
 richos/mobile/native-android/gradlew,richos/mobile/native-android/gradle/wrapper/gradle-wrapper.jar	third-party	Apache-2.0	the original authors (Gradle), as gradlew states it	gradle/gradle, the wrapper `gradle wrapper` generates	Gradle 9.7.1	2026-09-22 richos 2fe91c5a37	high	verbatim as Gradle 9.7.1 generated it — not byte-compared against upstream	docs/legal/THIRD-PARTY-NOTICES.md (authoring-time tools)
+
+richos/app/third-party/fluidaudio	third-party	Apache-2.0 and upstream third-party notices	FluidInference and the original credited authors	https://github.com/FluidInference/FluidAudio	a6b826ce9a09028fc685a4b32a8927ec920c3188	2026-12-02 RichScribe streaming dictation	certain	Unmodified LICENSE and ThirdPartyLicenses files. The linked SDK is fetched by SwiftPM.	docs/legal/THIRD-PARTY-NOTICES.md
