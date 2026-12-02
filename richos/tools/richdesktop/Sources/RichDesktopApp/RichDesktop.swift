@@ -303,6 +303,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if wheelWaiting && !wheelPreview { section("Finishing Scroll", in: menu) }
             section("In This View", in: menu)
             appendMembers(rows, to: menu)
+            if let moment = linkedMediaMoment() {
+                add("Play " + moment.time, #selector(playLinkedMediaMoment), to: menu)
+            }
             let extras = newReferences.values.filter { $0.identity != referenceOffered }
                 .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             if !extras.isEmpty {
@@ -1418,6 +1421,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let text = needsYou == 1 ? "1 item needs you" : "\(needsYou) items need you"
                 button("⚠  " + text, #selector(showMembers(_:)))
             }
+            if let moment = linkedMediaMoment() {
+                button("Play " + moment.time, #selector(playLinkedMediaMoment), tip: "Open this moment in the owning app")
+            }
             button("In this view  ⌄", #selector(showMembers(_:)))
         }
     }
@@ -2173,14 +2179,50 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func openingText(_ source: WindowSource, member: WorkspaceWindow) -> String {
         switch source.kind {
         case .web:
-            let raw = source.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
-                .queryItems?.first { $0.name == "t" || $0.name == "start" }?.value
-            if let raw, let seconds = Int(raw.trimmingCharacters(in: CharacterSet(charactersIn: "s"))), seconds >= 0 {
-                return "Opening the link at " + String(format: "%d:%02d", seconds / 60, seconds % 60)
-            }
+            if let url = source.url, let time = mediaTime(in: url) { return "Opening the link at " + time }
             return "Opening the link in " + member.ownerName
         case .document: return "Opening the original in " + member.ownerName
         default: return "Opening in " + member.ownerName
+        }
+    }
+
+    private func mediaTime(in url: URL) -> String? {
+        guard let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "t" || $0.name == "start" })?.value,
+              let seconds = Int(raw.hasSuffix("s") ? String(raw.dropLast()) : raw), seconds >= 0
+        else { return nil }
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private func linkedMediaMoment() -> (url: URL, time: String, app: URL)? {
+        guard let workspace = currentWorkspace, let saved = selectedSavedView(in: current),
+              paused == nil, !wheelPreview, !stagePreview else { return nil }
+        for placement in saved.placements {
+            guard liveFrames[placement.windowID] != nil, placeStatuses[placement.windowID] == nil,
+                  let member = workspace.windows.first(where: { $0.id == placement.windowID }),
+                  let app = nativeWindows[member.id]?.application.bundleURL else { continue }
+            let source = placement.source ?? member.source
+            guard source.kind == .web, let url = source.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host != nil, let time = mediaTime(in: url) else { continue }
+            return (url, time, app)
+        }
+        return nil
+    }
+
+    @objc private func playLinkedMediaMoment() {
+        guard let moment = linkedMediaMoment() else { return }
+        let generation = self.generation
+        let options = NSWorkspace.OpenConfiguration()
+        options.addsToRecentItems = false
+        Task { [weak self] in
+            do {
+                _ = try await NSWorkspace.shared.open([moment.url], withApplicationAt: moment.app, configuration: options)
+                self?.trace.info("opened an explicit saved media moment")
+            } catch {
+                guard let self, self.generation == generation else { return }
+                self.trace.info("the owning app could not open a saved media moment")
+                self.showFocusNotice("Couldn’t play this moment. Choose Play " + moment.time + " to try again.")
+            }
         }
     }
 
