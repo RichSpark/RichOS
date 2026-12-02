@@ -9,6 +9,7 @@
 //   CaptureProbe press TITLE            press a control of the frontmost app by its accessible name
 //   CaptureProbe selection              RichGlance's region selection value ("Crop 576 × 362 px")
 //   CaptureProbe glance-has|glance-press|glance-center TITLE    find | press | locate a RichGlance control
+//   CaptureProbe glance-observe|glance-observe-window TITLE...    matched title or verified absence
 //   CaptureProbe glance-value TITLE     a control's accessibility value in RichGlance's focused window
 //   CaptureProbe glance-frame TITLE     that control's frame on screen: x y width height in points
 //   CaptureProbe clipboard-size | clipboard-write PATH    the PNG on the pasteboard
@@ -21,9 +22,13 @@ func require(_ ok: Bool, _ reason: String) {
     if !ok { FileHandle.standardError.write(Data((reason + "\n").utf8)); exit(1) }
 }
 
-func attr(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+func attr(_ element: AXUIElement, _ name: String, observing: Bool = false) -> CFTypeRef? {
     var value: CFTypeRef?
-    return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+    if observing && status != .noValue && status != .attributeUnsupported {
+        require(status == .success, "could not read \(name): AX error \(status.rawValue)")
+    }
+    return status == .success ? value : nil
 }
 
 func cast(_ value: CFTypeRef?) -> AXUIElement? {
@@ -32,14 +37,27 @@ func cast(_ value: CFTypeRef?) -> AXUIElement? {
 }
 
 func find(_ root: AXUIElement, _ name: String) -> AXUIElement? {
+    find(root, names: [name], observing: false)?.element
+}
+
+func find(_ root: AXUIElement, names: Set<String>, observing: Bool) -> (element: AXUIElement, name: String)? {
     var queue = [root]
     var seen = Set<CFHashCode>()
     while !queue.isEmpty, seen.count < 2000 {
         let node = queue.removeFirst()
         guard seen.insert(CFHash(node)).inserted else { continue }
-        if ["AXTitle", "AXDescription", "AXValue"].contains(where: { (attr(node, $0) as? String) == name }) { return node }
-        queue += attr(node, "AXChildren") as? [AXUIElement] ?? []
+        for key in ["AXTitle", "AXDescription", "AXValue"] {
+            if let title = attr(node, key, observing: observing) as? String, names.contains(title) {
+                return (node, title)
+            }
+        }
+        if let children = attr(node, "AXChildren", observing: observing) {
+            let elements = children as? [AXUIElement]
+            if observing { require(elements != nil, "unreadable AXChildren") }
+            queue += elements ?? []
+        }
     }
+    if observing { require(queue.isEmpty, "could not finish reading the accessibility tree") }
     return nil
 }
 
@@ -154,6 +172,25 @@ case "glance-press", "glance-has", "glance-center":
         print("\(Int(point.x + size.width / 2)),\(Int(point.y + size.height / 2))")
     }
     else { require(element.map { AXUIElementPerformAction($0, kAXPressAction as CFString) } == .success, "control unavailable: \(args[1])") }
+case "glance-observe", "glance-observe-window":
+    let names = Set(args.dropFirst())
+    require(!names.isEmpty, "supply at least one control title")
+    for app in NSRunningApplication.runningApplications(withBundleIdentifier: "app.richos.richglance") {
+        require(AXIsProcessTrusted(), "accessibility access is unavailable")
+        var root = AXUIElementCreateApplication(app.processIdentifier)
+        if args[0] == "glance-observe-window" {
+            // The Window menu is outside the focused capture panel.
+            guard let value = attr(root, "AXFocusedWindow", observing: true) else { continue }
+            guard let window = cast(value) else { require(false, "unreadable AXFocusedWindow"); exit(1) }
+            root = window
+        }
+        if let match = find(root, names: names, observing: true) {
+            print(match.name)
+            exit(0)
+        }
+    }
+    // A query that completed without the control, including when RichGlance has exited.
+    print("absent")
 case "glance-value":
     // Inside the focused window (the overlay), so the menu bar's Window menu is not read for Window.
     guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "app.richos.richglance").first,

@@ -6,6 +6,7 @@ them, exposed_point refuses a wholly covered member, and rect reads Swift's CGRe
 import importlib.util
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     'rdwalk', Path(__file__).resolve().parents[1] / 'richdesktop-walk.py')
@@ -40,6 +41,17 @@ covered = [(0, 0, 100, 100), (10, 10, 50, 50)]
 check('a member wholly behind another has no exposed point', walk.exposed_point(covered, 1) is None)
 check('no drag can touch only a wholly covered member and its cover', walk.sweep_rect(covered, [1, 0])[0] is None)
 check('Swift CGRect encoding reads as x, y, w, h', walk.rect([[1, 2], [3, 4]]) == (1.0, 2.0, 3.0, 4.0))
+
+desktop = walk.Walk("unused", Path("."))
+with patch.object(walk.time, "sleep"), patch.object(desktop, "status_menu"):
+    for reply, gone in (
+        ((0, "absent"), True),
+        ((0, ""), False),
+        ((1, "guest not reached"), False),
+        ((255, "absent"), False),
+    ):
+        with patch.object(desktop, "guest", return_value=reply):
+            check(f"quit only accepts observed absence: {reply}", desktop.quit() == gone)
 
 print('richdesktop-walk.test.py: %d failed' % len(failures))
 sys.exit(1 if failures else 0)

@@ -627,9 +627,15 @@ class Walk:
         self.status_menu("Quit RichDesktop")
         time.sleep(3)
         for _ in range(10):
-            if self.guest("pgrep -f 'MacOS/RichDesktop$'")[0] != 0:
+            code, reply = self.guest(
+                "pgrep -f 'MacOS/RichDesktop$' >/dev/null; status=$?; "
+                "if [ \"$status\" -eq 1 ]; then echo absent; else exit \"$status\"; fi"
+            )
+            if code == 0 and reply == "absent":
                 return True
             time.sleep(1)
+        if code:
+            print(f"quit probe: guest exit {code}: {reply[-300:]}", flush=True)
         return False
 
 

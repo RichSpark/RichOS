@@ -248,7 +248,7 @@ for theme in $themes; do
     # A region: the capture bar leaves, the after-capture bar walks with Space.
     start_capture; select_region
     shot 03-selection-made
-    check "region: the capture bar left" '' "$(probe glance-value Region 2>/dev/null || true)"
+    check "region: the capture bar left" absent "$(probe glance-observe-window Region 2>/dev/null || echo unobserved)"
     check "region: the sentence" "Return copies $size and takes you back to $back_to." "$(sentence)"
     check "region: the after-capture bar is whole on the display" whole "$(on_display 'Capture actions')"
     key 49 --char 20; shot 04-space-pressed; check "Space: Open in Editor is gold" "Return opens $size in the editor." "$(sentence)"
@@ -310,7 +310,7 @@ for theme in $themes; do
     start_capture
     key 49 --char 20; probe move 480 340; sleep 0.6
     key 36 --char 0d; sleep 0.6; shot 06-window-chosen
-    check "window chosen: the capture bar left" '' "$(probe glance-value Window 2>/dev/null || true)"
+    check "window chosen: the capture bar left" absent "$(probe glance-observe-window Window 2>/dev/null || echo unobserved)"
     check "window chosen: the after-capture bar" yes "$(probe glance-has 'Pin to Screen')"
     key 53 --char 1b; key 53 --char 1b
     quit_glance
