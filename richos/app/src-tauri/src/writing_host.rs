@@ -353,7 +353,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 operation.reply(&worker_app, "proposal", json!({
                     "contextMs": context_ms, "spellingHints": spelling_hints.len(), "locallyCorrected": locally_corrected,
                     "memoryReady": memory_ready,
-                    "text": if operation.automatic { writing::format_automatic(text) } else { text },
+                    "text": if operation.automatic { writing::format_automatic(&original, text) } else { text },
                     "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,
                     "initToResultMs": result.init_to_result_ms, "readyToResultMs": result.ready_to_result_ms,
                 }));

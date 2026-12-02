@@ -104,9 +104,66 @@ fn revision_text(original:&str, proposal:&str)->Result<String,Failure> {
     Ok(text)
 }
 
-/// Keep the separator before the first item of a dictated numbered list.
-pub fn format_automatic(text: String) -> String {
-    if text.contains(":\n1. ") { text.replace(":\n1. ", ": \n1. ") } else { text }
+/// Keep the dictated list separator and restore a missing article when the
+/// recognized item supports every other word in the revision.
+pub fn format_automatic(original: &str, text: String) -> String {
+    let text = text.replace(":\n1. ", ": \n1. ");
+    if !text.contains("\n1. ") { return text; }
+    let spoken: Vec<_> = original.split(['.', '!', '?', '\n']).filter_map(spoken_item).collect();
+    if spoken.is_empty() { return text; }
+    let original_words = list_words(original);
+    let mut formatted = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if let Some(restored) = restore_list_article(line, &spoken, &original_words) {
+            formatted.push_str(&restored);
+        } else {
+            formatted.push_str(line);
+        }
+    }
+    formatted
+}
+
+fn spoken_item(sentence: &str) -> Option<(usize, Vec<String>)> {
+    const MARKERS: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    let (marker, rest) = sentence.trim_start().split_once(char::is_whitespace)?;
+    let (marker, item) = if marker.eq_ignore_ascii_case("and") {
+        rest.trim_start().split_once(char::is_whitespace)?
+    } else {
+        (marker, rest)
+    };
+    let marker = marker.strip_suffix([',', ':'])?;
+    let number = MARKERS.iter().position(|word| marker.eq_ignore_ascii_case(word))? + 1;
+    Some((number, list_words(item)))
+}
+
+fn list_words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(|word| word.trim_matches(['.', ',', ':', ';', '?', '!']).to_lowercase()).collect()
+}
+
+fn restore_list_article(line: &str, spoken: &[(usize, Vec<String>)], original_words: &[String]) -> Option<String> {
+    let (number, item) = line.split_once(". ")?;
+    let number = number.parse::<usize>().ok()?;
+    let mut matching = spoken.iter().filter(|(position, _)| *position == number);
+    let (_, source) = matching.next()?;
+    // Conflicting readings of the same item and explicitly stated replacement
+    // wording take priority over mechanical article recovery.
+    let written = list_words(item);
+    if matching.next().is_some() || written.len() < 3 || source.len() != written.len() + 1
+        || original_words.windows(written.len()).any(|words| words == written)
+    {
+        return None;
+    }
+    let position = (1..written.len()).find(|&index| {
+        matches!(source[index].as_str(), "a" | "an" | "the")
+            && source[..index] == written[..index] && source[index + 1..] == written[index..]
+    })?;
+    let mut after_space = true;
+    let offset = item.char_indices().filter_map(|(offset, ch)| {
+        let starts = after_space && !ch.is_whitespace();
+        after_space = ch.is_whitespace();
+        starts.then_some(offset)
+    }).nth(position)? + line.len() - item.len();
+    Some(format!("{}{} {}", &line[..offset], source[position], &line[offset..]))
 }
 
 fn answer(frame:&Value)->Result<String,String> {
@@ -156,9 +213,22 @@ mod tests {
     fn automatic_cleanup_preserves_numbered_list_separator() {
         let draft = "Include these items:\n1. A first item\n2. A second item";
         let expected = "Include these items: \n1. A first item\n2. A second item";
-        assert_eq!(format_automatic(draft.into()), expected);
-        assert_eq!(format_automatic(expected.into()), expected);
-        assert_eq!(format_automatic("A plain sentence.".into()), "A plain sentence.");
+        assert_eq!(format_automatic("",draft.into()), expected);
+        assert_eq!(format_automatic("",expected.into()), expected);
+        assert_eq!(format_automatic("","A plain sentence.".into()), "A plain sentence.");
+    }
+
+    #[test]
+    fn automatic_cleanup_recovers_a_spoken_list_article_without_undoing_a_revision() {
+        let revised = "The agenda: \n1. Check badges\n2. Review allocation of available desks\n3. Confirm payment";
+        let original = "The agenda. One, check badges. Two, review allocation of the available desks. And three, confirm payment.";
+        let expected = revised.replace("of available", "of the available");
+        assert_eq!(format_automatic(original, revised.into()), expected);
+        assert_eq!(format_automatic(original, expected.clone()), expected);
+        let altered = format!("{original} Change that to review allocation of available desks.");
+        assert_eq!(format_automatic(&altered, revised.into()), revised);
+        let rewritten = revised.replace("available desks", "office desks");
+        assert_eq!(format_automatic(original, rewritten.clone()), rewritten);
     }
 
     #[test]
