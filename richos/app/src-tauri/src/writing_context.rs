@@ -104,15 +104,23 @@ pub fn resolve(
     };
     let view = state.reader.snapshot();
     let spoken = spans(dictation);
+    let deadline = begun + LOOKUP_BUDGET;
+    let keys: BTreeSet<_> = spoken.iter().map(|(key, _)| key.as_str()).collect();
+    let anchors: Vec<_> = spoken.iter().map(|(key, _)| key)
+        .filter(|key| key.len() >= 4).take(64).cloned().collect();
+    let thread_names = scope.binding.as_ref().map(|binding| active_thread_names(view.ledger(), binding, &keys, deadline));
     let mut sources = vec![scope.company.display_name.clone()];
     let folder_revision = doc_search::dictation_folder_revision(&state.search);
-    sources.extend(doc_search::dictation_names(
+    let (titles, from_documents) = doc_search::dictation_names(
         &state.search,
         view.entity_registry(),
         &scope.company,
-        begun + LOOKUP_BUDGET,
+        deadline,
+        &anchors,
         |title| candidates(title, &spoken).next().is_some(),
-    ));
+        |text| matching_names(text, &keys).collect(),
+    );
+    sources.extend(titles);
     let mut hints = Vec::new();
     for name in &sources {
         for (score, term) in candidates(name, &spoken) {
@@ -130,11 +138,12 @@ pub fn resolve(
         .take(MAX_HINTS)
         .map(|(_, word)| word)
         .collect();
+    sources.extend(from_documents);
+    sources.extend(thread_names.into_iter().flatten());
     let explicit = selected.and_then(|id| scope.vocabulary.by_company.get(id)).map_or(&[][..], Vec::as_slice);
     let rules = canonical_rules(&sources, &spoken, explicit, &[]);
     let memory_rules = memory.filter(|memory| memory.current(&state.loro_install))
         .map(|memory| {
-            let keys: BTreeSet<_> = spoken.iter().map(|(key, _)| key.as_str()).collect();
             sources.extend(memory.names.iter().filter(|name| {
                 let key = normalized(name);
                 keys.contains(key.as_str())
@@ -146,6 +155,24 @@ pub fn resolve(
             (memory, rules)
         });
     Some(Context { hints, rules, memory_rules, scope, folder_revision })
+}
+
+fn matching_names<'a>(text: &'a str, keys: &'a BTreeSet<&str>) -> impl Iterator<Item = String> + 'a {
+    words(text).filter(|word| distinctive(word) && keys.contains(normalized(word).as_str())).map(str::to_owned)
+}
+
+fn active_thread_names(ledger: &richos_core::ledger::Ledger, binding: &ThreadBinding, keys: &BTreeSet<&str>, deadline: Instant) -> Vec<String> {
+    use richos_core::ledger::Source;
+    if Instant::now() >= deadline { return Vec::new(); }
+    let Ok(turns) = ledger.thread_turns_scoped(binding) else { return Vec::new(); };
+    turns.into_iter().rev()
+        .take_while(|_| Instant::now() < deadline)
+        .filter(|turn| matches!(turn.source, Source::Text | Source::Jam) && !turn.pressed && turn.superseded_by.is_none())
+        .take(6)
+        .flat_map(|turn| {
+            let text = &turn.user_text;
+            matching_names(&text[..text.floor_char_boundary(text.len().min(2_048))], keys)
+        }).collect()
 }
 
 /// Apply identical-letter canonicalizations or a known Loro mishearing.
@@ -317,6 +344,26 @@ mod tests {
         assert_eq!(canonical_rules(&[], &spoken, &[], std::slice::from_ref(&learned)).apply(text),
             "Please ask Cobalt Harbor. Keep `Co Bolt Harbor` in the code.");
         assert_eq!(canonical_rules(&[], &spoken, &[], &[learned, conflict]).apply(text), text);
+    }
+
+    #[test]
+    fn current_thread_names_come_from_user_turns_in_the_verified_thread() {
+        use richos_core::ledger::{Ledger, Source};
+        let directory = std::env::temp_dir().join(richos_core::util::new_id("dictation-thread-names"));
+        std::fs::create_dir(&directory).unwrap();
+        let mut ledger = Ledger::open(directory.join("ledger.jsonl")).unwrap();
+        let company = EntityId::parse("northwind").unwrap();
+        let thread = ledger.create_thread("Agenda", &company).unwrap();
+        let binding = ledger.thread_binding(&thread).unwrap();
+        ledger.record_prompt_received(&binding, "Ask CedarOps", Source::Text).unwrap();
+        ledger.record_prompt_received(&binding, "InventedOps", Source::Internal).unwrap();
+        let other = ledger.create_thread("Elsewhere", &company).unwrap();
+        let other = ledger.thread_binding(&other).unwrap();
+        ledger.record_prompt_received(&other, "Ask OtherOps", Source::Text).unwrap();
+        let keys = BTreeSet::from(["cedarops", "inventedops", "otherops"]);
+        assert_eq!(active_thread_names(&ledger, &binding, &keys, Instant::now() + LOOKUP_BUDGET), ["CedarOps"]);
+        drop(ledger);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

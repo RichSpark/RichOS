@@ -1020,31 +1020,33 @@ pub fn dictation_names(
     registry: &richos_core::entity::EntityRegistry,
     company: &richos_core::entity::Entity,
     deadline: std::time::Instant,
+    anchors: &[String],
     relevant: impl FnMut(&str) -> bool,
-) -> Vec<String> {
+    body_names: impl FnMut(&str) -> Vec<String>,
+) -> (Vec<String>, Vec<String>) {
     use richos_core::entity::EntityResolveError;
-    let Some(controls) = &search.folder_controls else { return Vec::new() };
-    let Ok(access) = controls.access.try_read() else { return Vec::new() };
+    let Some(controls) = &search.folder_controls else { return (Vec::new(), Vec::new()) };
+    let Ok(access) = controls.access.try_read() else { return (Vec::new(), Vec::new()) };
     let revision = controls.access_revision.load(Ordering::SeqCst);
     let limit = access.company_limits.get(company.id.as_str()).cloned();
     let scope = FolderScope::normalized(limit.clone().unwrap_or_else(|| company.roots.clone()));
     drop(access);
     if scope.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    let Ok(active) = search.active.try_lock() else { return Vec::new() };
+    let Ok(active) = search.active.try_lock() else { return (Vec::new(), Vec::new()) };
     let current = || !search.closed.load(Ordering::Acquire)
         && controls.access_revision.load(Ordering::SeqCst) == revision
         && *active.location == (search.location)();
     if !current() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    let names = active.service.indexed_names(&scope, deadline, |path| match registry.resolve_root(path) {
+    let names = active.service.indexed_names(&scope, deadline, anchors, |path| match registry.resolve_root(path) {
         Ok(owner) => owner.id == company.id,
         Err(EntityResolveError::UnknownRoot(_)) => limit.is_some(),
         Err(_) => false,
-    }, relevant);
-    if current() { names } else { Vec::new() }
+    }, relevant, body_names);
+    if current() { names } else { (Vec::new(), Vec::new()) }
 }
 
 pub fn cancel_palette(service: &DocumentSearch, generation: u64) {
@@ -1477,9 +1479,10 @@ mod tests {
         let owned = base.join("owned");
         let other = base.join("other");
         let nested = owned.join("other-project");
-        for (folder, title) in [(&owned, "KestrelOps"), (&other, "KestrelOther"), (&nested, "KestrelNested")] {
+        for (folder, title, body) in [(&owned, "KestrelOps", "HarborDesk"), (&other, "KestrelOther", "HarborOther"),
+            (&nested, "KestrelNested", "HarborNested")] {
             std::fs::create_dir_all(folder).unwrap();
-            std::fs::write(folder.join("project.md"), format!("# {title}\n\nPrivate material.")).unwrap();
+            std::fs::write(folder.join("project.md"), format!("# {title}\n\nReview {body}.")).unwrap();
         }
         let base = base.canonicalize().unwrap();
         let owned = base.join("owned");
@@ -1503,10 +1506,12 @@ mod tests {
         let other = Entity::try_new("other", "Other", vec![other, nested]).unwrap();
         let registry = EntityRegistry::new(vec![company.clone(), other]).unwrap();
         let names = || dictation_names(&service, &registry, &company,
-            std::time::Instant::now() + std::time::Duration::from_secs(1), |name| name.starts_with("Kestrel"));
-        assert_eq!(names(), ["KestrelOps"]);
+            std::time::Instant::now() + std::time::Duration::from_secs(1), &["review".into()],
+            |name| name.starts_with("Kestrel"), |body| body.split_whitespace()
+                .filter(|word| word.starts_with("Harbor")).map(|word| word.trim_end_matches('.').to_owned()).collect());
+        assert_eq!(names(), (vec!["KestrelOps".into()], vec!["HarborDesk".into()]));
         service.apply_folder_preferences(SearchFolderPreferences::default());
-        assert!(names().is_empty());
+        assert_eq!(names(), (Vec::new(), Vec::new()));
         service.shutdown();
         std::fs::remove_dir_all(base).unwrap();
     }

@@ -93,6 +93,13 @@ pub(crate) struct LexicalIndex {
 }
 
 impl LexicalIndex {
+    /// Short postings provide specific document anchors for an interactive
+    /// spelling lookup. Common words with long postings provide no anchor.
+    pub(crate) fn exact_documents(&self, word: &str, limit: usize) -> impl Iterator<Item = usize> + '_ {
+        self.words.get(word).filter(|hits| hits.len() <= limit).into_iter()
+            .flatten().map(|hit| hit.doc)
+    }
+
     pub(crate) fn build(corpus: &Corpus, stopped: impl Fn() -> bool) -> Option<Self> {
         let mut words: HashMap<String, Vec<WordHit>> = HashMap::new();
         for (doc, source) in corpus.docs.iter().enumerate() {

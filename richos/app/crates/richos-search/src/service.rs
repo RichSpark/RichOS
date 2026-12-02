@@ -1145,29 +1145,38 @@ impl SearchService {
         &self,
         scope: &corpus::FolderScope,
         deadline: Instant,
+        anchors: &[String],
         allow_path: impl Fn(&Path) -> bool,
         mut relevant: impl FnMut(&str) -> bool,
-    ) -> Vec<String> {
+        mut body_names: impl FnMut(&str) -> Vec<String>,
+    ) -> (Vec<String>, Vec<String>) {
         if scope.is_empty() || self.stopping() || self.0.projection.is_some() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
-        let Ok(_access) = self.0.access.try_lock() else { return Vec::new() };
-        let Ok(corpus) = self.0.corpus.try_read() else { return Vec::new() };
-        let Some(snapshot) = corpus.as_ref().map(CorpusState::snapshot) else { return Vec::new() };
+        let Ok(_access) = self.0.access.try_lock() else { return (Vec::new(), Vec::new()) };
+        let Ok(corpus) = self.0.corpus.try_read() else { return (Vec::new(), Vec::new()) };
+        let Some(snapshot) = corpus.as_ref().map(CorpusState::snapshot) else { return (Vec::new(), Vec::new()) };
         drop(corpus);
         let corpus = &snapshot.corpus;
+        let path_for = |document: &Document| {
+            if !corpus.in_scope(&document.rel_path, scope) { return None; }
+            corpus.indexed_path(&document.rel_path).filter(|path| allow_path(path))
+        };
+        let mut visited = std::collections::BTreeSet::new();
+        let mut local = std::collections::BTreeSet::new();
+        for index in anchors.iter().take(64).flat_map(|word| snapshot.lexical.exact_documents(word, 24)) {
+            if visited.len() >= 24 || local.len() >= 24 || Instant::now() >= deadline { break; }
+            let document = &corpus.docs[index];
+            if !visited.insert(index) || path_for(document).is_none() { continue; }
+            let end = document.text.floor_char_boundary(8_192.min(document.text.len()));
+            local.extend(body_names(&document.text[..end]));
+        }
         let mut names = Vec::new();
         for document in snapshot.docs().iter() {
             if names.len() >= 12 || Instant::now() >= deadline {
                 break;
             }
-            if !corpus.in_scope(&document.rel_path, scope) {
-                continue;
-            }
-            let Some(path) = corpus.indexed_path(&document.rel_path) else { continue };
-            if !allow_path(&path) {
-                continue;
-            }
+            let Some(path) = path_for(document) else { continue };
             let stem = path.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
             for source in [document.title.as_str(), stem] {
                 if source.len() <= 160 && relevant(source) && !names.iter().any(|name| name == source) {
@@ -1176,7 +1185,7 @@ impl SearchService {
             }
         }
         names.truncate(12);
-        if self.stopping() { Vec::new() } else { names }
+        if self.stopping() { (Vec::new(), Vec::new()) } else { (names, local.into_iter().take(24).collect()) }
     }
 
     pub fn search(&self, request: &SearchRequest) -> SearchResponse {
