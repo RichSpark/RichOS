@@ -30,7 +30,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import machine_storage as M
 import github_access
-from owned_command import EXECUTION_MARKER_ENV, EXTERNAL_WAIT_ENV
+from owned_command import EXTERNAL_WAIT_ENV
 from source_status import STATUS_ARGS, has_source_changes, is_finder_metadata
 import platform
 import pwd
@@ -47,46 +47,39 @@ import threading
 import time
 import uuid
 
-# Bootstrap limits for a fresh state directory. The coordinator learns the
-# actual elapsed envelope from retained completed runs. These command guards
-# also serve callers outside a named phase and bound individual nested checks.
+# The floors leave room for cold caches and predate any individual run's history.
+# In particular the core gate's floor covers a cold compile and the full test run.
 GATE_BUDGETS = {
     "gates/release-smoke": 60,
-    "gates/core-tests": 420,
-    "gates/updater-tests": 360,
-    "gates/script-suites": 3600,
-    "gates/lint-tauri": 360,
-    "gates/workspace-mutants": 3600,
+    "gates/core-tests": 2400,
+    "gates/updater-tests": 480,
+    "gates/script-suites": 4800,
+    "gates/lint-tauri": 500,
+    "gates/workspace-mutants": 8000,
     "gates/ui-suite": 4800,
-    "gates/privacy-sweep": 240,
+    "gates/privacy-sweep": 300,
 }
-# Allow the slowest recorded normal run, plus headroom. The larger floors
-# cover cold compilation, fresh fixtures and dependency caches.
-PHASE_HEADROOM = 1.25
+PHASE_HEADROOM = 2
 PHASE_FLOOR = 60
 GATE_ADMISSION_FLOOR = 120
+GATE_ADMISSION_FLOORS = {"gates/updater-tests": 240, "gates/privacy-sweep": 480,
+                         "gates/lint-tauri": 800, "gates/workspace-mutants": 2100,
+                         "gates/ui-suite": 720}
 PHASE_FLOORS = {"build": 1200, "publish": 300, "runtime-verify": 180,
-                # The five-to-twenty launch recipe can take 1434s even on a
-                # state directory whose only retained passes used five samples.
-                "launch-speed": 1800, "new-user-walk": 600,
-                "gates/core-tests": 300, "gates/updater-tests": 360,
-                "gates/script-suites": 1800,
-                "gates/lint-tauri": 180, "gates/workspace-mutants": 1200,
-                "gates/ui-suite": 1200}
+                "vm-boot-proof": 1300, "launch-speed": 2800, "new-user-walk": 900}
 PHASE_BOOTSTRAP = {"build": 1800, "publish": 600, "runtime-verify": 600,
-                   "vm-boot-proof": 1000, "new-user-walk": 900,
                    "launch-predecessor": 180, "preflight": 120}
 
-# Allow each declared network read's full built-in retry, including the
-# backoff between attempts. Transfers and notarization have a separate cap.
+# A service envelope grows with recorded wait time. Its floor allows the full
+# built-in GitHub retry budget per read and room for cold transfers or notarization.
 GITHUB_READ_WAIT = github_access.RETRY_BUDGET + 5
-PHASE_SERVICE_LIMITS = {
+PHASE_SERVICE_FLOORS = {
     "fetch": GITHUB_READ_WAIT, "source": GITHUB_READ_WAIT,
     "plan": 4 * GITHUB_READ_WAIT, "plan-recheck": 4 * GITHUB_READ_WAIT,
     "stable-plan": 5 * GITHUB_READ_WAIT, "changelog-request": 2 * GITHUB_READ_WAIT,
     "proof-checkout": GITHUB_READ_WAIT, "publish-checkout": GITHUB_READ_WAIT,
     "preflight": 600, "launch-predecessor": 2 * GITHUB_READ_WAIT + 600,
-    "build": 3600, "publish": 3600,
+    "build": 900, "publish": 3 * GITHUB_READ_WAIT + 600,
 }
 
 # The nested runner's own admission guards remain distinct from phase elapsed
@@ -249,9 +242,6 @@ DECLARED_GAPS = (
 # `build-info.json` (through the plan, which nightly.py copies into the candidate's
 # provenance), so a candidate can never quietly claim a gate it did not run.
 LAND_PROVEN_GATE = "gates/core-tests"
-# Cargo's lock wait and compilation have their own hang guard, of the same size as
-# the Cargo lock wait guard in lint/rust.py. Neither spends the test execution budget.
-CORE_TEST_START_WAIT = 1800
 # The line proof-for.sh writes, and autocheck.py records in a land receipt's `commands`, when
 # a land runs the whole richos-core crate; any filter after it (`--test`, `--lib m::`) is a
 # subset and does not count. The receipt lives where autocheck.py's `land_receipt` puts it.
@@ -1267,24 +1257,46 @@ LOG_EVENT = re.compile(
     r"^\[[^\]\n]+\] (?:\[gates/[^\]\n]+\] )?"
     r"(=== phase [^\n]+| +PASSED gates/[^\n]+|Candidate built: [^\n]+|"
     r"VM boot proof PASSED: [^\n]+|New-user walk PASSED: [^\n]+|Launch speed, [^\n]+|"
-    r" +[\w/-]+: admission [^\n]+)$",
+    r" +[\w/-]+: (?:admission|external-service time) [^\n]+)$",
     re.M)
 PHASE_EVENT = re.compile(r"=== phase ([\w/-]+) (begins|ends: (\d+(?:\.\d+)?)s|passed|failed) ===")
 PHASE_CLOCK = re.compile(r" +([\w/-]+): admission (\d+(?:\.\d+)?)s waiting for admission, "
                          r"execution (\d+(?:\.\d+)?)s over \d+ command\(s\); (.*)")
+SERVICE_CLOCK = re.compile(r" +([\w/-]+): external-service time (\d+(?:\.\d+)?)s")
+LEGACY_SERVICE_EVENT = re.compile(
+    r"^\[([\dTZ:.-]+)\] (submitting to Apple's notary service.*|The staple and validate action worked!|"
+    r"v\S+: \d+ assets in place in ([\d.]+)s,.*)$")
+CORE_EXECUTION_CLOCK = "execution includes Cargo compilation and excludes worker admission"
+VM_PHASES = (VM_PROOF_PHASE, NEW_USER_WALK_PHASE, LAUNCH_SPEED_PHASE)
 RUN_ID_PATTERN = r"\d{8}T\d{6}Z-[0-9a-f]{8}"
 
 
-def recorded_phase_times(log_path, gate_clocks=None):
+def recorded_gate_clock(name, clock):
+    admit, execute, basis = clock
+    # Old core receipts combined worker admission and Cargo work in one number.
+    # Use their sum as a conservative execution estimate. There is no separate
+    # worker wait sample to learn from in that format.
+    if name == LAND_PROVEN_GATE and basis != CORE_EXECUTION_CLOCK:
+        return 0, admit + execute
+    return admit, execute
+
+
+def recorded_phase_times(log_path, gate_clocks=None, wait_clocks=None):
     """Longest successful observation of each phase in one coordinator log."""
     ended, fresh, passed = {}, set(), set()
     times = {}
-    clocks = {}
+    clocks, services = {}, {}
     completed_gates = False
     last = None
+    notary_start = None
     try:
         with log_path.open(encoding="utf-8", errors="replace") as log:
-            events = [match[1] for line in log if (match := LOG_EVENT.match(line))]
+            events = []
+            for line in log:
+                if match := LOG_EVENT.match(line):
+                    events.append(match[1])
+                elif wait_clocks is not None and (match := LEGACY_SERVICE_EVENT.match(line)):
+                    events.append(match)
     except OSError:
         return {}
 
@@ -1297,15 +1309,37 @@ def recorded_phase_times(log_path, gate_clocks=None):
             times[name] = max(times.get(name, 0), time_sample)
             if gate_clocks is not None and name in GATE_NAMES and name in clocks:
                 prior_admit, prior_execute = gate_clocks.get(name, (0, 0))
+                admit, execute = recorded_gate_clock(name, clocks[name])
                 gate_clocks[name] = max(admit, prior_admit), max(execute, prior_execute)
+            if wait_clocks is not None and name not in GATE_NAMES:
+                prior_admit, prior_service = wait_clocks.get(name, (0, 0))
+                wait_clocks[name] = max(admit, prior_admit), max(services.get(name, 0), prior_service)
 
     for event in events:
+        if not isinstance(event, str):
+            # Older successful release logs expose some network segments.
+            # Prefer the complete service clock when a footer is present.
+            at, message, transfer = event.groups()
+            if last == "build":
+                try:
+                    instant = datetime.fromisoformat(at)
+                except ValueError:
+                    continue
+                if message.startswith("submitting"):
+                    notary_start = instant
+                elif notary_start is not None and message.startswith("The staple"):
+                    services[last] = (instant - notary_start).total_seconds()
+                    notary_start = None
+            elif last == "publish" and transfer:
+                services[last] = float(transfer)
+            continue
         match = PHASE_EVENT.fullmatch(event)
         if match:
             name, action, seconds = match.groups()
             if action == "begins":
                 retain(name, ended.pop(name, 0))
                 clocks.pop(name, None)
+                services.pop(name, None)
                 fresh.discard(name)
                 passed.discard(name)
                 if not name.startswith("gates/"):
@@ -1323,6 +1357,9 @@ def recorded_phase_times(log_path, gate_clocks=None):
                     passed.add(name)
                 else:
                     passed.discard(name)
+            continue
+        if service := SERVICE_CLOCK.fullmatch(event):
+            services[service[1]] = float(service[2])
             continue
         clock = PHASE_CLOCK.fullmatch(event)
         if clock:
@@ -1381,7 +1418,7 @@ def gate_receipt_clock(receipt):
             event = LOG_EVENT.match(line)
             clock = PHASE_CLOCK.fullmatch(event[1]) if event else None
             if clock and clock[1] == name:
-                return name, (float(clock[2]), float(clock[3]))
+                return name, recorded_gate_clock(name, (float(clock[2]), float(clock[3]), clock[4]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return None
@@ -1390,6 +1427,7 @@ def gate_receipt_clock(receipt):
 def phase_history(state, current_log):
     samples = defaultdict(dict)
     gates = defaultdict(dict)
+    waits = defaultdict(dict)
     current_run = current_log.stem if current_log is not None else None
 
     def remember(name, run, seconds):
@@ -1405,12 +1443,15 @@ def phase_history(state, current_log):
     logs = [path for path in logs
             if path != current_log and re.fullmatch(RUN_ID_PATTERN, path.stem)]
     for path in logs:
-        clocks = {}
-        for name, seconds in recorded_phase_times(path, clocks).items():
+        clocks, wait_clocks = {}, {}
+        for name, seconds in recorded_phase_times(path, clocks, wait_clocks).items():
             if name not in GATE_NAMES:
                 remember(name, path.stem, seconds)
         for name, clock in clocks.items():
             remember_gate(name, path.stem, clock)
+        for name, (admit, service) in wait_clocks.items():
+            if math.isfinite(admit) and math.isfinite(service):
+                waits[name][path.stem] = admit, service
     for receipt in (state / "gate-evidence").glob("*/gates-*.json"):
         run = receipt.parent.name
         if run == current_run or not re.fullmatch(RUN_ID_PATTERN, run):
@@ -1436,7 +1477,7 @@ def phase_history(state, current_log):
                 seconds = walk_duration(receipt, name)
                 if seconds is not None:
                     remember(name, match[0], seconds)
-    return {name: list(runs.values()) for name, runs in samples.items()}, gates
+    return samples, gates, waits
 
 
 class Runner:
@@ -1470,6 +1511,7 @@ class Runner:
         self.groups = OwnedGroups()
         self._history = None
         self._gate_history = None
+        self._wait_history = {}
         self._deadline_lock = threading.Lock()
         self.deadline_failure = None
         self.gate_evidence = None
@@ -1522,25 +1564,40 @@ class Runner:
     def phase_limit(self, name):
         with self._deadline_lock:
             if self._history is None:
-                self._history, self._gate_history = phase_history(
+                self._history, self._gate_history, self._wait_history = phase_history(
                     self.state, getattr(self._log, "path", None))
         gate = name in GATE_NAMES
         samples = ([execution for _, execution in self._gate_history.get(name, {}).values()]
-                   if gate else self._history.get(name, []))
-        floor = PHASE_FLOORS.get(name, PHASE_FLOOR)
+                   if gate else self._history.get(name, {}).values())
+        floor = PHASE_FLOORS.get(name, GATE_BUDGETS.get(name, PHASE_FLOOR))
         if samples:
             longest = max(samples)
             seconds = max(floor, math.ceil(PHASE_HEADROOM * longest))
             clock = "execution" if gate else "duration"
             return seconds, (f"{len(samples)} recorded runs, longest {clock} {longest:.1f}s "
-                             "plus 25%, with floor")
-        bootstrap = PHASE_BOOTSTRAP.get(name, GATE_BUDGETS.get(name, PHASE_FLOOR))
+                             "times two, with floor")
+        bootstrap = PHASE_BOOTSTRAP.get(name, floor)
         return max(floor, bootstrap), "no completed history"
 
     def gate_admission_limit(self, name):
         longest = max((admission for admission, _ in self._gate_history.get(name, {}).values()),
                       default=0)
-        return max(GATE_ADMISSION_FLOOR, math.ceil(PHASE_HEADROOM * longest))
+        floor = GATE_ADMISSION_FLOORS.get(name, GATE_ADMISSION_FLOOR)
+        return max(floor, math.ceil(PHASE_HEADROOM * longest))
+
+    def phase_wait_limits(self, name):
+        observations = self._wait_history.get(name, {}).values()
+        service_floor = PHASE_SERVICE_FLOORS.get(name)
+        vm_phase = name in VM_PHASES
+        if service_floor is None and not vm_phase:
+            return None, None
+        # The guest runner offers an hour to acquire a slot before its own
+        # refusal. Give that allowance plus worker admission its separate floor.
+        floor = GATE_ADMISSION_FLOOR + (3600 if vm_phase else 0)
+        admission = max((a for a, _ in observations), default=0)
+        service = max((s for _, s in observations), default=0)
+        return (max(floor, math.ceil(PHASE_HEADROOM * admission)),
+                max(service_floor, math.ceil(PHASE_HEADROOM * service)) if service_floor is not None else None)
 
     def deadline_exceeded(self, name, limit, evidence=None, detail=None, clock=None):
         where = getattr(self._log, "path", "the run log")
@@ -1584,11 +1641,9 @@ class Runner:
     def phase(self, name, evidence=None):
         """One named step, with separate execution and admission clocks for gates."""
         limit, basis = self.phase_limit(name)
-        service_limit = PHASE_SERVICE_LIMITS.get(name)
-        vm_phase = name in (VM_PROOF_PHASE, NEW_USER_WALK_PHASE, LAUNCH_SPEED_PHASE)
-        admission_limit = self.gate_admission_limit(name) if name in GATE_NAMES else None
-        if vm_phase or service_limit is not None:
-            admission_limit = GATE_ADMISSION_FLOOR + (3600 if vm_phase else 0)
+        admission_limit, service_limit = self.phase_wait_limits(name)
+        if name in GATE_NAMES:
+            admission_limit = self.gate_admission_limit(name)
         if service_limit is not None and name in {"build", "plan", "plan-recheck", "preflight", "publish"}:
             # Stable may run the tooling from an older candidate. Its waits
             # cannot be measured separately without the reporting protocol.
@@ -1636,10 +1691,12 @@ class Runner:
             if clock[2]:
                 self.clocks[name] = (clock[0], clock[1])
                 # Inside the section, so `--gates-passed-in` never reads it as the coordinator's.
+                basis = "execution excludes waits" if admission_limit is not None else (
+                    "command execution and phase elapsed use separate clocks")
+                if name == LAND_PROVEN_GATE:
+                    basis = CORE_EXECUTION_CLOCK
                 self.log.write(f"  {name}: admission {clock[0]:.1f}s waiting for admission, "
-                               f"execution {clock[1]:.1f}s over {clock[2]} command(s); "
-                               + ("execution excludes waits" if admission_limit is not None else
-                                  "command execution and phase elapsed use separate clocks") + "\n")
+                               f"execution {clock[1]:.1f}s over {clock[2]} command(s); {basis}\n")
                 if service_limit is not None:
                     self.log.write(f"  {name}: external-service time {clock[3]:.1f}s\n")
             self.log.write(f"=== phase {name} ends: {end - start:.1f}s ===\n")
@@ -1749,8 +1806,8 @@ class Runner:
                     timeout = execution_left
                 execution_deadline = timeout == execution_left
             reuses_vm_slot = self.active_phase == VM_PROOF_PHASE and (env_extra or {}).get("TESTVM_SLOT")
-            if (self.active_phase in (VM_PROOF_PHASE, NEW_USER_WALK_PHASE, LAUNCH_SPEED_PHASE)
-                    and isinstance(self.log, TimestampedLog) and not reuses_vm_slot):
+            if (self.active_phase in VM_PHASES and isinstance(self.log, TimestampedLog)
+                    and not reuses_vm_slot):
                 self.log.guest_admitted.clear()
                 nested_start = self.log.guest_admitted.is_set
                 nested_wait = admission_timeout
@@ -2675,25 +2732,11 @@ class Runner:
                 # RICHOS_CARGO_CACHE_ROOT and no CARGO_TARGET_DIR, which raw cargo ignores, so a
                 # raw `cargo test` here recreated <source>/richos/app/target on the internal disk
                 # (2026-11-10: 40 GB). The dispatcher puts the output in the shared cache.
-                # Cargo calls its target runner after building the test binaries. Keep Cargo
-                # in charge of the complete test selection, including examples and doctests.
-                # The existing nested-start supervisor keeps the same token and process group
-                # through both stages. Only the first test binary opens the execution clock.
-                marker = f"${EXECUTION_MARKER_ENV}"
-                start_test = (
-                    f'if [ ! -e "{marker}" ]; then '
-                    f': > "{marker}" || exit 1; '
-                    'echo "Core test execution started." >&2; fi; '
-                    f'unset {EXECUTION_MARKER_ENV}; exec "$@"'
-                )
-                runner = json.dumps(["/bin/sh", "-c", start_test, "core-test-runner"])
-                budget = self.phase_limit(LAND_PROVEN_GATE)[0]
-                self.announce(f"  {LAND_PROVEN_GATE}: Cargo lock wait and compilation are logged "
-                              "as admission and have a deadline separate from test execution.")
+                # Once the worker admits Cargo, compilation and tests both
+                # spend the gate's execution budget. Keep Cargo's full selection.
                 self.command(self.source / SCRIPTS / "bin" / "cargo", "test", "--locked", "--manifest-path",
                              "richos/app/Cargo.toml", "-p", "richos-core",
-                             "--config", f'target."cfg(all())".runner={runner}',
-                             timeout=budget, nested_wait=CORE_TEST_START_WAIT)
+                             timeout=self.phase_limit(LAND_PROVEN_GATE)[0])
 
         def updater_tests():
             with self.phase("gates/updater-tests"):

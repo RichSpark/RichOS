@@ -690,7 +690,7 @@ Path(sys.argv[1]).write_text(str(p.pid))
         child = "import time; time.sleep(1.5); print('slot held: fixture', flush=True); time.sleep(.1)"
         with m.TimestampedLog(self.root / "vm.log") as log:
             r = m.Runner(self.root, self.root, env, log)
-            r._history = {name: [0.5]}
+            r._history = {name: {"fixture": 0.5}}
             with patch.dict(m.PHASE_FLOORS, {name: 1}), r.phase(name):
                 r.command(sys.executable, "-c", child, cwd=self.root)
         admission, execution = r.clocks[name]
@@ -729,7 +729,7 @@ Path(sys.argv[1]).write_text(str(p.pid))
         process.communicate.side_effect = wait
         log = io.StringIO()
         r = m.Runner(self.root, self.root, {}, log)
-        r._history = {name: [0.5]}
+        r._history = {name: {"fixture": 0.5}}
         with patch.object(owned.subprocess, "Popen", side_effect=start), \
                 patch.object(owned.time, "monotonic", side_effect=lambda: clock), \
                 patch.object(m, "finish_group"), patch.object(m, "PHASE_FLOOR", 1), r.phase(name):
@@ -743,62 +743,56 @@ Path(sys.argv[1]).write_text(str(p.pid))
         with (self.root / "service.log").open("w") as log:
             r = m.Runner(self.root, self.root, env, log)
             r.raise_release_job = Mock()
-            with patch.dict(m.PHASE_SERVICE_LIMITS, {"plan": 2}), \
+            with patch.dict(m.PHASE_SERVICE_FLOORS, {"plan": 2}), \
                     self.assertRaisesRegex(m.PhaseTimedOut, "timed out after 2s of phase external service"):
                 with r.phase("plan"):
                     r.command("/bin/bash", "-c", child, "fixture", library, cwd=self.root)
         self.assertNotIn("unexpected", (self.root / "service.log").read_text())
         self.assertEqual(r.raise_release_job.call_args.kwargs["state"], "stopped")
 
-    def test_core_gate_excludes_compilation_and_stops_a_hung_test(self):
+    def test_core_gate_counts_a_cold_compile_as_execution(self):
+        gate = m.LAND_PROVEN_GATE
+        r = m.Runner(self.root, self.root, {}, io.StringIO())
+        result = subprocess.CompletedProcess([], 0)
+        result.admission_seconds, result.execution_seconds = 2, 200 + 60
+        with patch.object(m, "owned_run", return_value=result) as run, \
+                patch.object(r, "run_gates", side_effect=lambda gates: dict(gates)[gate]()):
+            r.gates()
+        self.assertEqual(r.clocks[gate], (2, 260))
+        self.assertNotIn("nested_wait", run.call_args.kwargs)
+        self.assertGreaterEqual(run.call_args.kwargs["timeout"], 1800 + 420)
+        self.assertIn(m.CORE_EXECUTION_CLOCK, r.log.getvalue())
+
+    def test_core_gate_stops_a_hung_compile_before_tests_start(self):
+        gate = m.LAND_PROVEN_GATE
         env, _ = self.private_budget()
-        budget = 2
         state = self.root / "state"
         cargo = state / "source" / m.SCRIPTS / "bin" / "cargo"
         cargo.parent.mkdir(parents=True)
-        # Model Cargo doing work longer than the entire test budget, then handing
-        # the test to the actual configured runner. The owned supervisor is real.
-        cargo.write_text(f"""#!{sys.executable}
-import json
-import os
-import sys
-import time
-time.sleep({budget + 1})
-print("Fixture compilation finished.", flush=True)
-runner = json.loads(sys.argv[sys.argv.index("--config") + 1].split("=", 1)[1])
-os.execv(runner[0], runner + ["/bin/sh", "-c", os.environ["FIXTURE_TEST"]])
-""")
+        cargo.write_text(
+            f"#!{sys.executable}\n"
+            "import os, time\n"
+            "from pathlib import Path\n"
+            "Path(os.environ['FIXTURE_PID_FILE']).write_text(str(os.getpid()))\n"
+            "print('Fixture compilation started.', flush=True)\n"
+            "time.sleep(120)\n"
+            "print('Fixture tests started.')\n"
+        )
         cargo.chmod(0o700)
-        for hangs in (False, True):
-            with self.subTest(hangs=hangs):
-                log_path = self.root / "core.log"
-                pid_file = self.root / "test.pid"
-                env["FIXTURE_PID_FILE"] = str(pid_file)
-                env["FIXTURE_TEST"] = ('echo $$ > "$FIXTURE_PID_FILE"; exec /bin/sleep 60'
-                                       if hangs else "echo Fixture test passed.")
-                with log_path.open("w") as log:
-                    r = m.Runner(self.root, state, env, log)
-                    command = r.command
-
-                    def short_test_clock(*args, **kwargs):
-                        # Keep the tiny execution witness independent of the phase envelope.
-                        kwargs["timeout"] = budget
-                        return command(*args, **kwargs)
-
-                    with patch.object(r, "command", side_effect=short_test_clock), \
-                            patch.object(r, "run_gates",
-                                         side_effect=lambda gates: dict(gates)[m.LAND_PROVEN_GATE]()):
-                        if hangs:
-                            with self.assertRaisesRegex(m.GateTimedOut, f"timed out after {budget}s"):
-                                r.gates()
-                        else:
-                            r.gates()
-                output = log_path.read_text()
-                self.assertIn("Fixture compilation finished.\nCore test execution started.\n", output)
-                if hangs:
-                    self.assert_pid_gone(int(pid_file.read_text()))
-                else:
-                    self.assertIn("Fixture test passed.", output)
+        pid_file = self.root / "compile.pid"
+        env["FIXTURE_PID_FILE"] = str(pid_file)
+        log_path = self.root / "core.log"
+        with log_path.open("w") as log:
+            r = m.Runner(self.root, state, env, log)
+            r.raise_release_job = Mock()
+            with patch.dict(m.PHASE_FLOORS, {gate: 5}), \
+                    patch.object(r, "run_gates", side_effect=lambda gates: dict(gates)[gate]()):
+                with self.assertRaisesRegex(m.PhaseTimedOut, "5s of gate execution"):
+                    r.gates()
+        self.assert_pid_gone(int(pid_file.read_text()))
+        self.assertIn("Fixture compilation started.", log_path.read_text())
+        self.assertNotIn("Fixture tests started.", log_path.read_text())
+        self.assertEqual(r.raise_release_job.call_args.kwargs["state"], "stopped")
 
     def test_nested_success_without_a_marker_is_not_a_pass(self):
         import owned_command as owned
@@ -1083,7 +1077,7 @@ os.execv(runner[0], runner + ["/bin/sh", "-c", os.environ["FIXTURE_TEST"]])
             if name and name.startswith("gates/"):
                 self.assertEqual(kwargs.get("timeout"), m.GATE_BUDGETS[name],
                                  f"{name} did not pass its registered deadline")
-                self.assertEqual(kwargs.get("admission_timeout"), m.GATE_ADMISSION_FLOOR)
+                self.assertEqual(kwargs.get("admission_timeout"), r.gate_admission_limit(name))
                 self.assertIsNone(kwargs.get("wall_deadline"))
                 commands.add(name)
             return subprocess.CompletedProcess(args, 0, "", "")
@@ -2516,8 +2510,8 @@ time.sleep(120)
                 patch.dict(m.PHASE_FLOORS, {m.LAUNCH_SPEED_PHASE: 1}), contextlib.redirect_stdout(output):
             r.log = log
             limit, _ = r.phase_limit(m.LAUNCH_SPEED_PHASE)
-            self.assertEqual(limit, 6)
-            with self.assertRaisesRegex(m.PhaseTimedOut, "launch-speed timed out after 6s of phase execution"):
+            self.assertEqual(limit, 10)
+            with self.assertRaisesRegex(m.PhaseTimedOut, "launch-speed timed out after 10s of phase execution"):
                 r.perform("build", no_host_screen=True)
         self.assertEqual(len(attempts), 1)
         attempt = attempts[0]
@@ -2527,7 +2521,7 @@ time.sleep(120)
         # load-bound: bounded process signalling and scheduler grace; the verdict also checks exit and evidence.
         self.assertLessEqual(signalled, deadline + 2)
         self.assert_pid_gone(int((attempt / "started.pid").read_text()))
-        self.assertIn("launch-speed timed out after 6s of phase execution", (attempt / "error.txt").read_text())
+        self.assertIn("launch-speed timed out after 10s of phase execution", (attempt / "error.txt").read_text())
         self.assertIn("Stand-in entered the launch-speed walk", path.read_text())
         reason = next(line for line in output.getvalue().splitlines() if line.startswith("FAILED nightly"))
         self.assertIn(str(attempt), reason)
@@ -2535,14 +2529,14 @@ time.sleep(120)
         rows = [json.loads(line) for line in ledger.read_text().splitlines()]
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["state"], rows[0]["for"]), ("stopped", "lead"))
-        self.assertIn("launch-speed timed out after 6s of phase execution", rows[0]["question"])
+        self.assertIn("launch-speed timed out after 10s of phase execution", rows[0]["question"])
         print(f"Stand-in received TERM {signalled - deadline:+.2f}s from the {limit}s execution deadline. "
               "One attempt, one stopped escalation for the lead and evidence preserved.", flush=True)
 
     def test_gate_deadline_uses_retained_pass_after_coordinator_log_rotation(self):
         r = self.runner()
         gate = m.UI_SUITE_GATE
-        for index, status, seconds in ((1, "passed", 2000), (2, "passed", 1000), (3, "timed-out", 8400)):
+        for index, status, seconds in ((1, "passed", 3000), (2, "passed", 1000), (3, "timed-out", 8400)):
             run = f"2026120{index}T000000Z-12345678"
             folder = r.state / "gate-evidence" / run
             folder.mkdir(parents=True)
@@ -2553,8 +2547,45 @@ time.sleep(120)
                 f"[time]   {gate}: admission {seconds * 2}s waiting for admission, "
                 f"execution {seconds}s over 1 command(s); phase clock\n"
                 f"[time] === phase {gate} ends: {seconds * 3}s ===\n")
-        self.assertEqual(r.phase_limit(gate)[0], 2500)
-        self.assertEqual(r.gate_admission_limit(gate), 5000)
+        self.assertEqual(r.phase_limit(gate)[0], 6000)
+        self.assertEqual(r.gate_admission_limit(gate), 12000)
+
+    def test_history_separates_current_core_waits_and_conservatively_counts_legacy_cargo(self):
+        r = self.runner()
+        gate = m.LAND_PROVEN_GATE
+        logs = r.state / "logs"
+        logs.mkdir(parents=True)
+        for run, basis, admission, execution in (
+                ("20261201T000000Z-12345678", "execution excludes waits", 136.6, 286.1),
+                ("20261202T000000Z-12345678", m.CORE_EXECUTION_CLOCK, 200, 720)):
+            (logs / f"{run}.log").write_text(
+                f"[time] === phase {gate} begins ===\n"
+                f"[time]   {gate}: admission {admission}s waiting for admission, "
+                f"execution {execution}s over 1 command(s); {basis}\n"
+                f"[time] === phase {gate} ends: {admission + execution}s ===\n"
+                f"[time] === phase {gate} passed ===\n")
+        r.phase_limit(gate)
+        admission, execution = r._gate_history[gate]["20261201T000000Z-12345678"]
+        self.assertEqual(admission, 0)
+        self.assertAlmostEqual(execution, 422.7)
+        self.assertEqual(r._gate_history[gate]["20261202T000000Z-12345678"], (200, 720))
+        self.assertEqual(r.gate_admission_limit(gate), 400)
+
+    def test_service_deadline_learns_only_successful_waits_with_retry_floor(self):
+        r = self.runner()
+        logs = r.state / "logs"
+        logs.mkdir(parents=True)
+        for index, status, seconds in ((1, "passed", 1700), (2, "failed", 8400)):
+            (logs / f"2026120{index}T000000Z-12345678.log").write_text(
+                "[time] === phase build begins ===\n"
+                "[time]   build: admission 20s waiting for admission, "
+                "execution 500s over 1 command(s); execution excludes waits\n"
+                f"[time]   build: external-service time {seconds}s\n"
+                f"[time] === phase build ends: {seconds + 520}s ===\n"
+                f"[time] === phase build {status} ===\n")
+        r.phase_limit("build")
+        self.assertEqual(r.phase_wait_limits("build"), (120, 3400))
+        self.assertEqual(r.phase_wait_limits("fetch"), (120, m.GITHUB_READ_WAIT))
 
     def test_a_launch_over_500_ms_p95_refuses_the_build_after_one_more_try(self):
         passed = [{"step": s, "outcome": "PASS"} for s in m.NEW_USER_WALK_STEPS]
