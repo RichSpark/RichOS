@@ -237,6 +237,140 @@ fn unchanged_phrase(partial: &str, revision: &str, added: &str) -> Option<String
     ))
 }
 
+/// A completed list draft may precede one more explicitly numbered item.
+/// Ground the boundary in the last item and accept a single clean fragment.
+fn next_list_item(
+    partial: &str,
+    revision: &str,
+    original: &str,
+    tail: &[Token<'_>],
+) -> Option<String> {
+    let mut lines = revision.lines().rev();
+    let (number, last_item) = lines.next()?.split_once(". ")?;
+    let number: usize = number.parse().ok()?;
+    if !(1..=9).contains(&number) || !last_item.ends_with(char::is_alphanumeric) {
+        return None;
+    }
+    for expected in (1..number).rev() {
+        if !lines.next()?.starts_with(&format!("{expected}. ")) {
+            return None;
+        }
+    }
+    if !lines.next()?.trim_end().ends_with(':') {
+        return None;
+    }
+    let source_end = clean_words(partial);
+    let edited_end = clean_words(last_item);
+    if source_end.len() < 3
+        || edited_end.len() < 3
+        || !source_end
+            .iter()
+            .rev()
+            .zip(edited_end.iter().rev())
+            .take(3)
+            .all(|(a, b)| a.text.eq_ignore_ascii_case(b.text))
+    {
+        return None;
+    }
+
+    let lower = |t: &Token<'_>| t.text.to_ascii_lowercase();
+    let mut rest = tail;
+    if rest
+        .first()
+        .is_some_and(|t| matches!(t.text, "." | "," | ";"))
+    {
+        rest = &rest[1..];
+    }
+    if rest
+        .first()
+        .is_some_and(|t| t.text.eq_ignore_ascii_case("and"))
+    {
+        rest = &rest[1..];
+    }
+    let (marker, mut item) = rest.split_first()?;
+    const CARDINAL: [&str; 10] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    const ORDINAL: [&str; 10] = [
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+        "tenth",
+    ];
+    let punctuated = item
+        .first()
+        .is_some_and(|t| matches!(t.text, "." | "," | ":"));
+    let next = number + 1;
+    if marker.text.parse::<usize>().ok() != Some(next)
+        && lower(marker) != ORDINAL[number]
+        && !(punctuated && lower(marker) == CARDINAL[number])
+    {
+        return None;
+    }
+    if punctuated {
+        item = &item[1..];
+    } else if integer(marker.text)
+        && !matches!(
+            lower(item.first()?).as_str(),
+            "how" | "what" | "when" | "where" | "which" | "who" | "why" | "whether"
+        )
+    {
+        return None;
+    }
+    let mut fragment = Vec::new();
+    for (i, t) in item.iter().enumerate() {
+        if integer(t.text) {
+            let after = &item[i + 1..];
+            match after {
+                [] => fragment.push(t.text),
+                [end] if end.text == "." => fragment.push(t.text),
+                _ => fragment.push(last_number_correction(after)?),
+            }
+            break;
+        }
+        if matches!(t.text, "." | "?" | "!") && i + 1 == item.len() {
+            break;
+        }
+        if !t.text.bytes().all(|c| c.is_ascii_alphabetic())
+            || [
+                "sorry",
+                "actually",
+                "instead",
+                "scratch",
+                "mean",
+                "um",
+                "uh",
+                "erm",
+                "quote",
+                "paragraph",
+                "comma",
+                "bullet",
+                "number",
+                "namely",
+            ]
+            .contains(&lower(t).as_str())
+            || (i > 0 && t.text.starts_with(char::is_uppercase))
+        {
+            return None;
+        }
+        // All ordinary words must be separated by whitespace in the source.
+        if i > 0
+            && !original[item[i - 1].span.end..t.span.start]
+                .chars()
+                .all(char::is_whitespace)
+        {
+            return None;
+        }
+        fragment.push(t.text);
+    }
+    if !(2..=18).contains(&fragment.len())
+        || fragment.windows(2).any(|w| w[0].eq_ignore_ascii_case(w[1]))
+    {
+        return None;
+    }
+    let mut fragment = fragment.join(" ");
+    fragment.get_mut(..1)?.make_ascii_uppercase();
+    Some(format!("{revision}\n{next}. {fragment}"))
+}
+
 pub(super) fn complete(partial: &str, revision: &str, original: &str) -> Option<String> {
     let prefix = tokens(partial);
     let full = tokens(original);
@@ -249,6 +383,9 @@ pub(super) fn complete(partial: &str, revision: &str, original: &str) -> Option<
     let tail = &full[prefix.len()..];
     if tail.is_empty() {
         return Some(revision.into());
+    }
+    if let Some(text) = next_list_item(partial, revision, original, tail) {
+        return Some(text);
     }
     let word = |t: &&Token<'_>| !matches!(t.text, "." | "," | "!" | "?");
     let last = prefix.iter().rfind(word)?;
@@ -326,6 +463,37 @@ pub(super) fn complete(partial: &str, revision: &str, original: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extends_an_existing_numbered_list_only_with_the_explicit_next_fragment() {
+        let raw = "Please check three things. One, size of the room, two, opening of the doors.";
+        let edited = "Please check three things: \n1. Size of the room\n2. Opening of the doors";
+        for (tail, expected) in [
+            (
+                " And 3 when service ends at 10. No, make that 11.",
+                Some("3. When service ends at 11"),
+            ),
+            (
+                " Third, access for returning visitors.",
+                Some("3. Access for returning visitors"),
+            ),
+            (
+                " and three, links with nearby stations.",
+                Some("3. Links with nearby stations"),
+            ),
+            (" and five other venues.", None),
+            (" and three more doors.", None),
+            (" and 3 more doors.", None),
+            (" and 3 signs unless, actually, remove that.", None),
+            (" and 3 number 20 or 22.", None),
+        ] {
+            assert_eq!(
+                complete(raw, edited, &format!("{raw}{tail}")),
+                expected.map(|line| format!("{edited}\n{line}")),
+                "{tail}"
+            );
+        }
+    }
 
     #[test]
     fn accepts_a_revision_of_the_same_words_with_different_token_spacing() {
