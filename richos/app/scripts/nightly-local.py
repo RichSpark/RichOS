@@ -3135,7 +3135,7 @@ class Runner:
             self.announce("Timing the candidate from the launch request to its splash showing, a p95 against "
                           f"{LAUNCH_SPEED_LIMIT_MS} ms, in a fresh guest on the test VM (attempt {number})...")
             failed = None
-            final = False
+            retryable_exit = False
             try:
                 with self.phase(LAUNCH_SPEED_PHASE):
                     self.command(*args, env_extra={**self.vm_settings,
@@ -3143,31 +3143,53 @@ class Runner:
                                  timeout=LAUNCH_SPEED_BUDGET, guest_admission=True)
             except RuntimeError as error:
                 failed = str(error)
-                final = self.groups.stopping or isinstance(
-                    error, (GateTimedOut, GateStopped, GateNotAdmitted, CommandCleanupError))
                 try:
                     result = json.loads((attempt / "run.json").read_text())
-                    if isinstance(result, dict) and result.get("cleanup_complete") is False:
-                        final = True
-                        failed += ". Test VM cleanup failed: " + str(result.get("cleanup_error", "see run.json"))
+                    if isinstance(result, dict):
+                        if result.get("cleanup_complete") is False:
+                            failed += ". Test VM cleanup failed: " + str(result.get("cleanup_error", "see run.json"))
+                        retryable_exit = (
+                            result.get("execution") == "completed" and result.get("scenario_exit") == 1
+                            and result.get("cleanup_complete") is True
+                            and not isinstance(error, (GateTimedOut, GateStopped, GateNotAdmitted, CommandCleanupError))
+                        )
                 except (OSError, ValueError):
                     pass
                 (attempt / "error.txt").write_text(f"{failed}\n")
             finally:
                 shutil.rmtree(home, ignore_errors=True)
+            launch_failure = None
+            speed_refused = False
             try:
                 walked = json.loads((walk / "report.json").read_text())
                 said = walked["sentence"]
-                for check in walked.get("checks", []):
-                    if check.get("id") == "install-path" and check.get("pass") is not True:
-                        final |= check.get("pass") is False
-                        said += " Install path failed. " + (check.get("detail") or "")
+                launch_failure = walked.get("failure")
+                summary = walked.get("summary")
+                checks = walked.get("checks", [])
+                install_passed = predecessor is None
+                for check in checks:
+                    if check.get("id") == "install-path":
+                        install_passed = check.get("pass") is True
+                        if not install_passed:
+                            said += " Install path failed. " + (check.get("detail") or "")
+                if isinstance(summary, dict):
+                    over = summary.get("routes_over", [])
+                    facts = walked.get("facts")
+                    full = facts.get("taken_to_full", []) if isinstance(facts, dict) else ()
+                    # A route can be listed as over after five starts if its extension failed.
+                    speed_refused = (
+                        summary.get("incomplete") is False and summary.get("refused") is True
+                        and bool(over) and all(route in full for route in over)
+                        and install_passed and all(check.get("pass") is True for check in checks)
+                    )
             except (OSError, ValueError, KeyError, TypeError):
                 said = None
             self.announce(f"{said or failed or 'Launch speed not measured.'} Evidence: {attempt}.")
+            if (launch_failure or {}).get("kind") in ("crash", "crash-recovery", "modal-alert", "no-log"):
+                return f"THE CANDIDATE IS BUILT, AND ITS LAUNCH FAILED: {said} The evidence is in {attempt}."
             if failed is None:
                 return None
-            if final:
+            if not (retryable_exit and speed_refused) or self.groups.stopping:
                 detail = f"{said} {failed}" if said else failed
                 return (f"THE CANDIDATE IS BUILT, AND ITS LAUNCH SPEED WAS REFUSED OR COULD NOT BE PROVEN: "
                         f"{detail}. The evidence is in {attempt}.")
