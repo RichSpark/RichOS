@@ -175,13 +175,18 @@ case "glance-press", "glance-has", "glance-center":
 case "glance-observe", "glance-observe-window":
     let names = Set(args.dropFirst())
     require(!names.isEmpty, "supply at least one control title")
-    for app in NSRunningApplication.runningApplications(withBundleIdentifier: "app.richos.richglance") {
+    let focusedWindowOnly = args[0] == "glance-observe-window"
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "app.richos.richglance")
+    if focusedWindowOnly { require(!apps.isEmpty, "RichGlance is not running") }
+    for app in apps {
         require(AXIsProcessTrusted(), "accessibility access is unavailable")
         var root = AXUIElementCreateApplication(app.processIdentifier)
-        if args[0] == "glance-observe-window" {
+        if focusedWindowOnly {
             // The Window menu is outside the focused capture panel.
-            guard let value = attr(root, "AXFocusedWindow", observing: true) else { continue }
-            guard let window = cast(value) else { require(false, "unreadable AXFocusedWindow"); exit(1) }
+            guard let window = cast(attr(root, "AXFocusedWindow", observing: true)) else {
+                FileHandle.standardError.write(Data("could not observe the focused RichGlance window\n".utf8))
+                exit(1)
+            }
             root = window
         }
         if let match = find(root, names: names, observing: true) {
