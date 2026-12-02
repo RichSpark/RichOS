@@ -176,7 +176,9 @@ impl Provider {
                 .env("CLAUDE_CODE_MAX_RETRIES","0")
                 .env("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK","1")
                 .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","1")
-                .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST","1")
+                // This request uses the selected Claude Code subscription's own
+                // login. Host-managed mode expects the embedding host to authenticate.
+                .env_remove("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST")
                 .env_remove("CLAUDE_CODE_ENABLE_TELEMETRY")
                 .env_remove("CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL")
                 .env("DISABLE_TELEMETRY","1");

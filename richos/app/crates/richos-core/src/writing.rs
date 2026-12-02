@@ -156,6 +156,7 @@ assert '--disable-slash-commands' in sys.argv
 assert sys.argv[sys.argv.index('--debug-file')+1]=='/dev/null'
 assert os.environ['CLAUDE_CODE_MAX_RETRIES']=='0'
 assert os.environ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']=='1'
+assert 'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST' not in os.environ
 assert os.environ.get('CLAUDE_CODE_ENABLE_TELEMETRY') is None
 assert os.environ.get('DISABLE_TELEMETRY')=='1'
 open('argv.json','w').write(json.dumps(sys.argv))
