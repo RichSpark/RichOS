@@ -843,9 +843,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .canvas: show(.overview)
         case .saved(let id, _): show(.canvas(id))
         case .focus(let id, _, let single):
-            if single, let prior = lastFraming[id], prior.count > 1 { show(.focus(id, prior, single: false)) }
+            if single, let prior = previousFraming(in: id) { show(.focus(id, prior, single: false)) }
             else { show(.canvas(id)) }
         }
+    }
+
+    private func previousFraming(in id: UUID) -> [UUID]? {
+        guard let remembered = lastFraming[id], let workspace = currentWorkspace else { return nil }
+        let members = Set(workspace.items.flatMap(\.windowIDs))
+        let remaining = remembered.filter(members.contains)
+        return remaining.count > 1 ? remaining : nil
     }
 
     @objc private func back() {
@@ -1995,7 +2002,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .canvas(let id):
             let group = surface.group(at: point).flatMap { groupMembers[$0.id] }
             let firstGroup = surface.tiles.first(where: { $0.kind == .group }).flatMap { groupMembers[$0.id] }
-            let members = group ?? lastFraming[id] ?? firstGroup ?? []
+            let members = group ?? previousFraming(in: id) ?? firstGroup ?? []
             if members.isEmpty { controls.showBoundary("Nothing further in from here") }
             else { commit(.focus(id, members, single: members.count == 1)) }
         case .focus(let id, let members, false):
