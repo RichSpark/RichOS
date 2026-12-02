@@ -6,7 +6,7 @@ them, exposed_point refuses a wholly covered member, and rect reads Swift's CGRe
 import importlib.util
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location(
     'rdwalk', Path(__file__).resolve().parents[1] / 'richdesktop-walk.py')
@@ -52,6 +52,32 @@ with patch.object(walk.time, "sleep"), patch.object(desktop, "status_menu"):
     ):
         with patch.object(desktop, "guest", return_value=reply):
             check(f"quit only accepts observed absence: {reply}", desktop.quit() == gone)
+
+with patch.object(desktop, "nodes", return_value=[{"x": 0, "y": 0, "w": 10, "h": 10}]), \
+     patch.object(desktop, "click", return_value=(255, "guest not reached")):
+    check("Open View does not report a failed click as pressed", not desktop.press(walk.RD, "Open View"))
+
+saved = {("TextEdit", "Notes.txt"): (100, 120, 500, 300), ("TextEdit", "Draft.txt"): (500, 200, 500, 300)}
+moved = {("TextEdit", "Notes.txt"): (500, 520, 500, 300), ("TextEdit", "Draft.txt"): (580, 580, 500, 300)}
+for name, move_exit, position, opened, restored in (
+    ("windows moved and Open View succeeded", 0, moved, True, True),
+    ("move and Open View both failed", 1, saved, False, False),
+    ("move acknowledged without a change of position", 0, saved, True, False),
+    ("windows moved but Open View failed", 0, moved, False, False),
+):
+    desktop = walk.Walk("unused", Path("."))
+    desktop.status_menu = desktop.shot = desktop.tree = Mock()
+    desktop.workspace = Mock(return_value={"savedViews": [{"name": "Fixture"}]})
+    desktop.osa = Mock(return_value=(move_exit, ""))
+    desktop.press = Mock(side_effect=[True, opened])
+    desktop.frames = Mock(side_effect=[saved, position, saved])
+    desktop.ocr = Mock(return_value=True)
+    desktop.record = Mock()
+    with patch.object(walk.time, "sleep"):
+        desktop.saved_view({"after": saved, "titles": ["Notes.txt", "Draft.txt"]})
+    verdict = next(args.args[1] for args in desktop.record.call_args_list
+                   if args.args[0].startswith("Saved Views -> Open View"))
+    check(name, verdict == restored and desktop.frames.call_count == (3 if restored else 2))
 
 print('richdesktop-walk.test.py: %d failed' % len(failures))
 sys.exit(1 if failures else 0)
