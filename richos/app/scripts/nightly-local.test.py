@@ -2128,9 +2128,9 @@ while True: time.sleep(.02)
                 self.assertIn("WAS NOT PROVEN", r.vm_boot_proof(run))
                 self.assertIn("FIRST RUN OF IT FAILED", r.new_user_walk(run, out, info))
                 self.assertIn("LAUNCH SPEED WAS REFUSED", r.launch_speed_check(run, out, info))
-        self.assertEqual(len(outputs), 8)
-        self.assertEqual(len(homes), 6)
-        self.assertEqual(len(reports), 6)
+        self.assertEqual(len(outputs), 7)
+        self.assertEqual(len(homes), 5)
+        self.assertEqual(len(reports), 5)
         for path, contents in evidence.items():
             self.assertEqual(path.read_bytes(), contents)
 
@@ -2313,7 +2313,7 @@ while True: time.sleep(.02)
         self.assertIn("a p95 against 500 ms", buf.getvalue())
         self.assertIn("p95 300 ms over 43 launches", buf.getvalue(), "the nightly does not state the p95")
 
-    def test_a_launch_over_500_ms_p95_refuses_the_build_after_one_more_try(self):
+    def test_a_launch_over_500_ms_p95_refuses_the_build_after_one_attempt(self):
         passed = [{"step": s, "outcome": "PASS"} for s in m.NEW_USER_WALK_STEPS]
         r, calls = self.build_that_walks_as_a_new_user(passed)
         self.launch_is_slow = True
@@ -2321,7 +2321,7 @@ while True: time.sleep(.02)
         with contextlib.redirect_stdout(buf), self.assertRaises(RuntimeError) as refused:
             r.perform("build", no_host_screen=True)
         gate = [a for a, _ in calls if any(str(x).endswith("launch-speed-walk.py") for x in a)]
-        self.assertEqual(len(gate), 2, "a refusal is taken once more before the build is refused")
+        self.assertEqual(len(gate), 1, "a complete p95 refusal ends the automatic build")
         self.assertIn("LAUNCH SPEED WAS REFUSED", str(refused.exception))
         self.assertIn("p95 900 ms", str(refused.exception))
         # And `publish` refuses the built candidate without passing evidence (review
@@ -2333,6 +2333,18 @@ while True: time.sleep(.02)
             publisher.perform("publish", run_id="fixture-run-id")
         self.assertFalse(any(len(c.args) > 2 and c.args[2] == "finish" for c in publisher.command.call_args_list),
                          "a candidate over the launch limit was published")
+
+    def test_launch_speed_does_not_start_another_guest_after_execution_timeout(self):
+        runner = self.runner()
+        runner.command = Mock(side_effect=m.GateTimedOut("launch-speed execution deadline reached"))
+        info = dict(self.CANDIDATE_INFO, install_path_required=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            failure = runner.launch_speed_check(info["run_id"], self.root, info)
+        runner.command.assert_called_once()
+        self.assertIn("execution deadline reached", failure)
+        self.assertIn("execution deadline reached", next(
+            (runner.state / "launch-speed" / info["run_id"]).glob("*/error.txt")
+        ).read_text())
 
     def test_publish_takes_500_ms_scaled_by_the_fixed_ratio_on_record_and_nothing_else(self):
         # The CEO, 2026-11-14: "if the VM is slower, then the measurements need to be adjusted

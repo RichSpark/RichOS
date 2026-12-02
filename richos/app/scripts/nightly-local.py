@@ -3132,6 +3132,7 @@ class Runner:
             self.announce("Timing the candidate from the launch request to its splash showing, a p95 against "
                           f"{LAUNCH_SPEED_LIMIT_MS} ms, in a fresh guest on the test VM (attempt {number})...")
             failed = None
+            final = False
             try:
                 with self.phase(LAUNCH_SPEED_PHASE):
                     self.command(*args, env_extra={**self.vm_settings,
@@ -3139,20 +3140,28 @@ class Runner:
                                  timeout=LAUNCH_SPEED_BUDGET)
             except RuntimeError as error:
                 failed = str(error)
+                final = isinstance(error, (GateTimedOut, GateStopped, GateNotAdmitted, CommandCleanupError))
                 (attempt / "error.txt").write_text(f"{error}\n")
             finally:
                 shutil.rmtree(home, ignore_errors=True)
             try:
                 walked = json.loads((walk / "report.json").read_text())
                 said = walked["sentence"]
+                summary = walked.get("summary")
+                final |= (isinstance(summary, dict) and summary.get("refused") is True
+                          and summary.get("incomplete") is False)
                 for check in walked.get("checks", []):
                     if check.get("id") == "install-path" and check.get("pass") is not True:
                         said += " Install path failed. " + check.get("detail", "")
-            except (OSError, ValueError, KeyError):
+                        final = True
+            except (OSError, ValueError, KeyError, TypeError):
                 said = None
             self.announce(f"{said or failed or 'Launch speed not measured.'} Evidence: {attempt}.")
             if failed is None:
                 return None
+            if final:
+                return (f"THE CANDIDATE IS BUILT, AND ITS LAUNCH SPEED WAS REFUSED OR COULD NOT BE PROVEN: "
+                        f"{said or failed}. The evidence is in {attempt}.")
         return (f"THE CANDIDATE IS BUILT, AND ITS LAUNCH SPEED WAS REFUSED OR COULD NOT BE PROVEN, twice: "
                 f"{said or failed}. The evidence is in {root}.")
 
