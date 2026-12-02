@@ -302,7 +302,7 @@ appears() { wait_for yes "$2" glance-has "$1"; }
 run_scenario() {
     local browser="$1" page="$2" mode="$3" ending="$4" options=",${5:-},"
     local bundle url title instructions selection area expect='' x y w h result=none message='' check='not checked'
-    local verdict=PASS reasons='' limit='' continuing='' how approver='' fallback='' page_shot='' box=''
+    local verdict=PASS reasons='' limit='' continuing='' how approver='' fallback='' page_shot='' box='' cancel_pressed
     case "$browser" in safari) bundle=com.apple.Safari ;; chrome) bundle=com.google.Chrome ;; esac
     case "$page" in
         article) url='file:///Users/admin/glance-article.html'; expect="$work/article.expect" ;;
@@ -556,18 +556,32 @@ REVOKE
     fi
     case "$ending" in
         stop) click Stop || true ;;
-        cancel) click Cancel || true ;;
+        cancel) if click Cancel; then cancel_pressed=yes; else cancel_pressed=no; fi ;;
     esac
     # The panel ends with an image (Copy Image), the one refusal (Try Again) or nothing after Cancel.
     wait_outcome() {
+        local control
         outcome=running
+        if [ "$ending" = cancel ] && [ "$cancel_pressed" != yes ]; then
+            outcome=cancel-press-failed
+            return
+        fi
         for _ in $(seq 1 240); do
             probe approve-capture-reminder >/dev/null 2>&1 || true
-            if [ "$(probe glance-has 'Copy Image' 2>/dev/null || true)" = yes ]; then outcome=image; break; fi
-            if [ "$(probe glance-has 'Try Again' 2>/dev/null || true)" = yes ]; then outcome=refused; break; fi
             # After Cancel the bar is gone; RichGlance may have quit with it.
             if [ "$ending" = cancel ]; then
-                case "$(probe glance-has Stop 2>/dev/null || true)" in yes) ;; *) outcome=canceled; break ;; esac
+                outcome=unobserved
+                if control=$(probe glance-observe Stop 'Copy Image' 'Try Again' 'Try Again…' 2>/dev/null); then
+                    case "$control" in
+                        absent) outcome=canceled; break ;;
+                        'Copy Image') outcome=image; break ;;
+                        'Try Again'|'Try Again…') outcome=refused; break ;;
+                        Stop) outcome=running ;;
+                    esac
+                fi
+            else
+                if [ "$(probe glance-has 'Copy Image' 2>/dev/null || true)" = yes ]; then outcome=image; break; fi
+                if [ "$(probe glance-has 'Try Again' 2>/dev/null || true)" = yes ]; then outcome=refused; break; fi
             fi
             sleep 0.7
         done
