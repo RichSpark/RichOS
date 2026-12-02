@@ -176,6 +176,12 @@ async function sheetTextExempt(page) {
 /// tools downloading in the background from launch (a customer's first launch).
 const R19 = { setup: "missing-both", dictation: true, videoTools: "downloading", memory: "ready" };
 
+async function chooseRichScribeCaption(page) {
+  // A real click stops the tour and selects RichScribe even if the tour has already moved on.
+  await page.locator('#setup-suite .suite-ico[data-tool="scribe"]').click();
+  assertEqual(await page.locator("#setup-suite .is-touring").count(), 0, "the setup tour stopped");
+}
+
 /// Two animation frames: whatever the last answer rendered is on screen.
 const settledFrames = (page) =>
   page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -1708,7 +1714,8 @@ async function main() {
     assertEqual(HIS_ACCOUNT_NOTE, ROUND_ACCOUNT_NOTE, "SETUP_ACCOUNT_NOTE is not his account sentence");
     const page = await openApp(browser, R19);
     await page.waitForSelector("#setup-sheet:not([hidden])");
-    // State 1: his item line is on the sheet, and is the only thing exempt.
+    await chooseRichScribeCaption(page);
+    // State 1: his account sentence and the selected tool's approved line are exempt.
     const ask = await sheetTextExempt(page);
     assertEqual(ask.removed.join(" | "), HIS_ACCOUNT_NOTE + " | " + SUITE_LINES[0], "state 1 exempts his account sentence and RichScribe's strip line, nothing else");
     assertEqual(SUITE_LINES[0], "Talk instead of typing, anywhere on this Mac. A free & private/local replacement for Wispr Flow. It saves you $140+/year👍", "RichScribe's strip line is not his");
@@ -1732,6 +1739,7 @@ async function main() {
   await run.check("2b NEGATIVE CONTROL: a path on another line, or his line with one word changed, still fails", async () => {
     const page = await openApp(browser, R19);
     await page.waitForSelector("#setup-sheet:not([hidden])");
+    await chooseRichScribeCaption(page);
     // A path and a version on the account line: not his sentence any more, so not exempt.
     await page.evaluate(() => {
       const el = document.getElementById("setup-account");
@@ -1741,19 +1749,22 @@ async function main() {
     assertEqual(pathed.removed.includes(HIS_ACCOUNT_NOTE), false, "an altered account sentence was exempted");
     assert(floorViolations(pathed.rest).includes("a path"), "a path on the account line passed the floor");
     assert(floorViolations(pathed.rest).includes("a home-relative path"), "a home path on the account line passed the floor");
-    // An item line is never exempt: a dollar sign put into it fails.
-    await page.evaluate(() => {
-      const why = document.querySelector('#setup-items li[data-component="media-tools"] .setup-item-why');
-      why.textContent = why.textContent + " It saves you $140+/year.";
-    });
-    // And the strip's line with one word changed is not his line: its dollar sign fails.
+    // The strip's line with one word changed is no longer exempt, so its dollar sign fails.
     await page.evaluate(() => {
       const line = document.querySelector("#setup-suite .suite-line");
       line.lastChild.textContent = line.lastChild.textContent.replace("free", "cheap");
     });
     const changed = await sheetTextExempt(page);
+    assert(changed.rest.includes("RichScribe. " + SUITE_LINES[0].replace("free", "cheap")), "the altered RichScribe caption did not reach the floor");
     assertEqual(changed.removed.length, 0, "a changed line was exempted");
     assert(floorViolations(changed.rest).includes("a shell variable"), "a changed line's dollar sign passed the floor");
+    // A dollar sign inserted on an item line must also reach the floor.
+    await page.evaluate(() => {
+      const why = document.querySelector('#setup-items li[data-component="media-tools"] .setup-item-why');
+      why.textContent += " It saves you $140+/year.";
+    });
+    const item = await sheetTextExempt(page);
+    assert(item.rest.includes(HIS_SETUP_SENTENCE + " It saves you $140+/year."), "the altered item did not reach the floor");
     // A counter element carrying anything but a counter is refused, not exempted.
     await page.click("#setup-go");
     await page.waitForSelector("#setup-steps:not([hidden])");
@@ -1761,7 +1772,7 @@ async function main() {
     let refused = false;
     try { await sheetTextExempt(page); } catch (_) { refused = true; }
     assert(refused, "a counter element carrying a path was exempted");
-    bump(4);
+    bump(7);
     await page.close();
     return "a path on the account line, a changed word in his line and a path in the counter element all fail";
   });
