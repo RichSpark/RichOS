@@ -901,13 +901,16 @@ private enum DockGeometry {
         AXUIElementSetMessagingTimeout(root, 0.08)
         let children = WindowAccessibility.value(root, kAXChildrenAttribute) as? [AXUIElement] ?? []
         let lists = children.filter { WindowAccessibility.value($0, kAXRoleAttribute) as? String == kAXListRole }
-        var frames: [CGRect] = []
-        for list in lists {
+        let rows: [CGRect] = lists.compactMap { list in
             let icons = WindowAccessibility.value(list, kAXChildrenAttribute) as? [AXUIElement] ?? []
-            frames += icons.compactMap { WindowAccessibility.frame($0) }
+            let bounds = icons.compactMap { WindowAccessibility.frame($0) }.reduce(CGRect.null) { $0.union($1) }
+            guard !bounds.isNull else { return nil }
+            if edge != "bottom" { return bounds.insetBy(dx: -6, dy: -4) }
+            // Magnified tiles extend upward from the painted lower edge. The list keeps
+            // the backing plate's height, even while the tiles grow.
+            guard let height = WindowAccessibility.frame(list)?.height, height.isFinite, height > 0 else { return nil }
+            return CGRect(x: bounds.minX - 6, y: bounds.maxY - height, width: bounds.width + 12, height: height)
         }
-        guard !frames.isEmpty else { return nil }
-        // The Dock item's AX frame already includes the full painted height of a bottom Dock.
-        return frames.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -6, dy: edge == "bottom" ? 0 : -4)
+        return rows.isEmpty ? nil : rows.reduce(CGRect.null) { $0.union($1) }
     }
 }
