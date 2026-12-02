@@ -33,6 +33,11 @@ pub struct Scope {
 }
 
 impl Context {
+    pub fn current(&self, state: &AppState) -> bool {
+        self.scope.current(state) && doc_search::dictation_folder_revision(&state.search) == self.folder_revision
+            && self.memory_rules.as_ref().is_none_or(|(memory, _)| memory.current(&state.loro_install))
+    }
+
     pub fn document_context(&self) -> bool {
         self.scope.document.is_some()
     }

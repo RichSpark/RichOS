@@ -71,6 +71,9 @@ pub struct Settings {
     pub writing_consent: Option<WritingConsent>,
     #[serde(default, deserialize_with = "optional_consent", skip_serializing_if = "Option::is_none")]
     pub automatic_cleanup_consent: Option<WritingConsent>,
+    /// Older grants permitted only finished dictations.
+    #[serde(default)]
+    pub cleanup_during_capture: bool,
 }
 
 impl Default for Settings {
@@ -89,6 +92,7 @@ impl Default for Settings {
             live_preview: false,
             writing_consent: None,
             automatic_cleanup_consent: None,
+            cleanup_during_capture: false,
         }
     }
 }

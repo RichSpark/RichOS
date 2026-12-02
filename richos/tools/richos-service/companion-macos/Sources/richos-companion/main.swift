@@ -241,7 +241,7 @@ let rest = Array(argv.dropFirst())
 do {
     switch cmd {
     case "dictation-prepare": try await prepareDictationModels()
-    case "dictation-stream": try await transcribeDictationStream()
+    case "dictation-stream": try await transcribeDictationStream(updates: rest == ["--updates"])
     case "doctor": cmdDoctor()
     case "ingest": try cmdIngest(rest)
     case "capture": cmdCapture(rest)

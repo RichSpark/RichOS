@@ -25,8 +25,16 @@ impl Operation {
         self.id==id && self.binding==*current && self.consented && allowed
     }
 }
+struct PreparedGrant {
+    request: String,
+    sequence: u64,
+    binding: WritingConsent,
+    context: Option<writing_context::Context>,
+}
+
 #[derive(Default)]
 pub struct Host {
+    prepared: Mutex<std::collections::VecDeque<PreparedGrant>>,
     revoked:AtomicBool,
     operation:Mutex<Option<Operation>>,
     worker:Mutex<Option<Worker>>,
@@ -52,6 +60,7 @@ impl Host {
     }
 
     fn stop_context(&self) {
+        self.prepared.lock().unwrap_or_else(|p| p.into_inner()).clear();
         let mut context = self.context.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(active) = context.as_ref() {
             active.worker.stop.store(true, Ordering::Release);
@@ -61,11 +70,11 @@ impl Host {
         }
     }
 
-    fn take_context(&self, sequence: u64, consent: &WritingConsent) -> Option<CapturedContext> {
+    fn take_context(&self, sequence: u64, consent: &WritingConsent, consume: bool) -> Option<CapturedContext> {
         let mut context = self.context.try_lock().ok()?;
         let worker = context.as_mut().filter(|worker| worker.sequence == Some(sequence) && &worker.consent == consent
             && !worker.worker.stop.load(Ordering::Acquire))?;
-        worker.sequence = None;
+        if consume { worker.sequence = None; }
         Some(CapturedContext { scope: worker.scope.clone(), memory: worker.prepared.get().cloned() })
     }
 }
@@ -76,6 +85,7 @@ struct CapturedContext {
 }
 
 fn prepare_context(app: &AppHandle, host: &Host, sequence: u64, payload: &Value) {
+    host.prepared.lock().unwrap_or_else(|p| p.into_inner()).retain(|grant| grant.sequence == sequence);
     let state = app.state::<AppState>();
     let consent = binding(app);
     if !automatic_payload(&state.data_dir, &consent, payload) || !automatic_allowed(app, &consent) { return; }
@@ -188,8 +198,10 @@ pub fn dictation_writing_allowed(app:AppHandle,on:Option<bool>)->Result<Value,St
 pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<Value, String> {
     let current = binding(&app);
     if let Some(on) = on {
-        store::update(&app.state::<AppState>().data_dir, |s|
-            s.automatic_cleanup_consent = on.then(|| current.clone()))?;
+        store::update(&app.state::<AppState>().data_dir, |s| {
+            s.automatic_cleanup_consent = on.then(|| current.clone());
+            s.cleanup_during_capture = on;
+        })?;
         if !on {
             if let Some(host) = host(&app) {
                 let automatic = host.operation.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
@@ -243,10 +255,26 @@ pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
         "automatic-context" => {
             if let Ok(sequence) = id.parse() { prepare_context(app, &host, sequence, payload); }
         }
+        "automatic-confirm" => {
+            let state = app.state::<AppState>();
+            let current = binding(app);
+            let permitted = automatic_payload(&state.data_dir, &current, payload)
+                && store::read(&state.data_dir).is_ok_and(|s| s.on && s.cleanup_during_capture
+                    && s.automatic_cleanup_consent.as_ref() == Some(&current));
+            let mut grants = host.prepared.lock().unwrap_or_else(|p| p.into_inner());
+            let grant = grants.iter().position(|g| payload["preparedId"] == g.request && payload["captureSeq"] == g.sequence
+                && current == g.binding).and_then(|i| grants.remove(i));
+            drop(grants);
+            let valid = permitted && grant.is_some_and(|g| g.context.as_ref().is_none_or(|c| c.current(&state)));
+            tell(app, id, "automatic-result", if valid { json!({"text":""}) } else { json!({"reason":Failure::Canceled}) });
+        }
         "automatic" => {
             let current = binding(app);
             let data_dir = &app.state::<AppState>().data_dir;
-            if !automatic_payload(data_dir, &current, payload) || !automatic_allowed(app, &current) {
+            let during_capture = payload["duringCapture"].as_bool() == Some(true);
+            let permitted = store::read(data_dir).is_ok_and(|s| s.on && s.automatic_cleanup_consent.as_ref() == Some(&current)
+                && (!during_capture || s.cleanup_during_capture));
+            if !automatic_payload(data_dir, &current, payload) || !permitted {
                 tell(app, id, "automatic-result", json!({"reason": Failure::Canceled}));
                 return;
             }
@@ -295,10 +323,10 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         Ok(value)=>value,Err(reason)=>{operation.reply(app,"failure",json!({"reason":reason}));return}
     };
     let mut worker=host.worker.lock().unwrap_or_else(|p|p.into_inner());
-    if worker.as_ref().is_some_and(|w|!w.join.is_finished()) {
+    if worker.as_ref().is_some_and(|w| !w.join.is_finished() && !w.stop.load(Ordering::Acquire)) {
         operation.reply(app,"failure",json!({"reason":Failure::Unavailable}));return;
     }
-    if let Some(previous)=worker.take() {previous.join.join().ok();}
+    let previous = worker.take();
     let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();
     let worker_app=app.clone();let worker_id=id.to_string();let owner=host.clone();
     let budget=std::time::Duration::from_millis(payload["budgetMs"].as_u64().unwrap_or(0).min(10_000))
@@ -308,14 +336,16 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
     let document = payload["document"].as_str().map(PathBuf::from);
     let richos_target = payload["richosTarget"].as_bool() == Some(true);
     let sequence = payload["captureSeq"].as_u64();
+    let during_capture = payload["duringCapture"].as_bool() == Some(true);
     let join=std::thread::Builder::new().name("writing-request".into()).spawn(move || {
         let operation = worker_operation;
         let began=Instant::now();
+        if let Some(previous) = previous { previous.join.join().ok(); }
         // Engine/profile setup must not occupy the dictation link reader:
         // WillListen and cancellation stay immediately available to local capture.
         let state = worker_app.state::<AppState>();
         let context_started = Instant::now();
-        let captured = sequence.and_then(|sequence| owner.take_context(sequence, &operation.binding));
+        let captured = sequence.and_then(|sequence| owner.take_context(sequence, &operation.binding, !during_capture));
         let context = if operation.automatic && !flag.load(Ordering::Acquire) && (sequence.is_none() || captured.is_some()) {
             writing_context::resolve(&state, &original, richos_target, selected_company.as_deref(),
                 document.as_deref(),
@@ -354,8 +384,15 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 let corrected = context.as_ref().map(|context| context.correct(&state, &result.text));
                 let locally_corrected = corrected.as_ref().is_some_and(|text| text != &result.text);
                 let text = corrected.unwrap_or(result.text);
+                let hint_count = spelling_hints.len();
+                if let Some(sequence) = sequence.filter(|_| during_capture) {
+                    let mut grants = owner.prepared.lock().unwrap_or_else(|p| p.into_inner());
+                    if grants.len() >= 3 { grants.pop_front(); }
+                    grants.push_back(PreparedGrant { request: worker_id.clone(), sequence,
+                        binding: operation.binding.clone(), context });
+                }
                 operation.reply(&worker_app, "proposal", json!({
-                    "contextMs": context_ms, "spellingHints": spelling_hints.len(), "locallyCorrected": locally_corrected,
+                    "contextMs": context_ms, "spellingHints": hint_count, "locallyCorrected": locally_corrected,
                     "memoryReady": memory_ready, "documentContext": document_context,
                     "text": if operation.automatic { writing::format_automatic(&original, text) } else { text },
                     "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,

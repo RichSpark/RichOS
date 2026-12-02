@@ -2,7 +2,7 @@
 //! existing recording remains authoritative if the helper misses any samples.
 use serde::Deserialize;
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
         Arc,
@@ -75,7 +75,7 @@ impl Drop for Models {
 
 #[derive(Deserialize)]
 struct Transcript {
-    samples: usize,
+    samples: Option<usize>,
     text: String,
 }
 
@@ -88,11 +88,18 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn start() -> Option<(Self, SyncSender<Vec<f32>>)> {
-        Self::spawn(companion("dictation-stream")?)
+    pub fn start(drafts: Option<SyncSender<String>>) -> Option<(Self, SyncSender<Vec<f32>>)> {
+        let mut command = companion("dictation-stream")?;
+        if drafts.is_some() {
+            command.arg("--updates");
+        }
+        Self::spawn(command, drafts)
     }
 
-    fn spawn(mut command: Command) -> Option<(Self, SyncSender<Vec<f32>>)> {
+    fn spawn(
+        mut command: Command,
+        drafts: Option<SyncSender<String>>,
+    ) -> Option<(Self, SyncSender<Vec<f32>>)> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -136,13 +143,23 @@ impl Stream {
             thread::Builder::new()
                 .name("dictation-stream-output".into())
                 .spawn(move || {
-                    let mut bytes = Vec::new();
-                    let response = output
-                        .take(1_048_577)
-                        .read_to_end(&mut bytes)
-                        .ok()
-                        .filter(|size| *size <= 1_048_576)
-                        .and_then(|_| serde_json::from_slice::<Transcript>(&bytes).ok());
+                    let mut reader = BufReader::new(output);
+                    let response = loop {
+                        let mut frame = Vec::new();
+                        match (&mut reader).take(1_048_577).read_until(b'\n', &mut frame) {
+                            Ok(1..=1_048_576) => {}
+                            _ => break None,
+                        }
+                        let Ok(packet) = serde_json::from_slice::<Transcript>(&frame) else {
+                            break None;
+                        };
+                        if packet.samples.is_some() {
+                            break Some(packet);
+                        }
+                        if let Some(feed) = &drafts {
+                            feed.try_send(packet.text).ok();
+                        }
+                    };
                     reply.send(response).ok();
                 })
                 .ok()?,
@@ -154,7 +171,7 @@ impl Stream {
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(650) && !stop.load(Ordering::Acquire) {
             match self.result.recv_timeout(Duration::from_millis(20)) {
-                Ok(Some(result)) if result.samples == samples => return Some(result.text),
+                Ok(Some(result)) if result.samples == Some(samples) => return Some(result.text),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 _ => break,
             }
@@ -184,7 +201,7 @@ mod tests {
     fn helper(script: &str) -> (Stream, SyncSender<Vec<f32>>) {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]);
-        Stream::spawn(command).unwrap()
+        Stream::spawn(command, None).unwrap()
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub(super) type Replies = Mutex<Option<Pending>>;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Revision {
+    pub request: String,
     pub text: String,
     pub context_ms: Option<u64>,
     pub spelling_hints: Option<u64>,
@@ -43,6 +44,7 @@ pub(super) fn reply(replies: &Replies, client: u64, id: &str, payload: &Value) {
     }
     let result = match payload["text"].as_str() {
         Some(text) => Ok(Revision {
+            request: id.to_owned(),
             text: text.to_owned(),
             context_ms: payload["contextMs"].as_u64(),
             spelling_hints: payload["spellingHints"].as_u64(),
@@ -67,6 +69,7 @@ pub(super) struct Cleanup<'a> {
     pub capture_seq: u64,
     pub company: Option<&'a str>,
     pub richos_target: bool,
+    pub during_capture: bool,
 }
 
 impl Cleanup<'_> {
@@ -78,12 +81,21 @@ impl Cleanup<'_> {
         destination: &insert::Destination,
     ) -> Result<Revision, Failure> {
         writing::validate(Mode::Cleanup, original, "")?;
+        self.request(original, None, data_dir, stop, destination)
+    }
+
+    pub fn confirm(&self, id: &str, data_dir: &Path, stop: &AtomicBool, destination: &insert::Destination) -> bool {
+        self.request("", Some(id), data_dir, stop, destination).is_ok()
+    }
+
+    fn request(&self, original: &str, prepared: Option<&str>, data_dir: &Path, stop: &AtomicBool,
+        destination: &insert::Destination) -> Result<Revision, Failure> {
         let client = self.client.ok_or(Failure::Unavailable)?;
         if stop.load(Ordering::Acquire) || !self.still_allowed(data_dir) {
             return Err(Failure::Canceled);
         }
         let id = richos_core::cleaner::capture_id();
-        let deadline = Instant::now() + writing::DEADLINE;
+        let deadline = Instant::now() + if prepared.is_some() { Duration::from_millis(250) } else { writing::DEADLINE };
         let document = if !self.richos_target && self.company.is_none() { destination.local_document() } else { None };
         let (answer, response) = mpsc::channel();
         *self.replies.lock().unwrap_or_else(|p| p.into_inner()) = Some(Pending {
@@ -95,13 +107,13 @@ impl Cleanup<'_> {
             client,
             &ToolMessage::Writing {
                 id: id.clone(),
-                action: "automatic".into(),
+                action: if prepared.is_some() { "automatic-confirm" } else { "automatic" }.into(),
                 payload: json!({
                     "dataDir": data_dir, "account": self.consent.account,
                     "destination": self.consent.destination, "original": original,
                     "company": self.company, "richosTarget": self.richos_target,
                     "document": document,
-                    "captureSeq": self.capture_seq,
+                    "captureSeq": self.capture_seq, "duringCapture": self.during_capture, "preparedId": prepared,
                     "budgetMs": deadline.saturating_duration_since(Instant::now()).as_millis(),
                 }),
             },
@@ -143,9 +155,10 @@ impl Cleanup<'_> {
         result
     }
 
-    fn still_allowed(&self, data_dir: &Path) -> bool {
+    pub(super) fn still_allowed(&self, data_dir: &Path) -> bool {
         store::read(data_dir).is_ok_and(|settings| {
             settings.on && settings.automatic_cleanup_consent.as_ref() == Some(self.consent)
+                && (!self.during_capture || settings.cleanup_during_capture)
         })
     }
 }

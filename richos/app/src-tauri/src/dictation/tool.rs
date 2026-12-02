@@ -36,6 +36,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 mod automatic;
+mod continuation;
+mod early;
 mod writing;
 
 /// How long the tool waits for every connected app to answer `will-listen` with
@@ -625,6 +627,7 @@ struct Tool {
     timings: Option<super::timings::Timings>,
     live_preview: Option<Writing>,
     streaming: Option<super::streaming::Stream>,
+    early: Option<early::Early>,
     stream_models: super::streaming::Models,
     live_preview_enabled: bool,
     live_words: Option<(String, Instant)>,
@@ -706,6 +709,7 @@ impl Tool {
             timings: None,
             live_preview: None,
             streaming: None,
+            early: None,
             stream_models: Default::default(),
             live_preview_enabled: false,
             live_words: None,
@@ -1336,6 +1340,7 @@ impl Tool {
         self.capture = None;
         self.stop_live_preview();
         self.streaming.take();
+        self.early.take();
         self.end_navigation();
         self.drafts.clear();
         self.tap = None;
@@ -1730,6 +1735,31 @@ impl Tool {
         });
     }
 
+    fn prepare_early_cleanup(&self) -> Option<(early::Early, std::sync::mpsc::SyncSender<String>)> {
+        if !self.settings.cleanup_during_capture { return None; }
+        let consent = self.settings.automatic_cleanup_consent.clone()?;
+        let destination = self.destination.clone()?;
+        if destination.secure { return None; }
+        let client = self.writing_client?;
+        let hub = self.hub.clone();
+        let replies = self.automatic_replies.clone();
+        let sequence = self.capture_seq;
+        let company = self.recording_vocabulary.as_ref().map(|v| v.company.id.clone());
+        let data_dir = self.data_dir.clone();
+        let navigated = self.navigated.clone();
+        let revoked = self.vocabulary_revoked.clone();
+        early::Early::start(move |input, cancel| {
+            if revoked.load(Ordering::Acquire) || destination.permission(navigated.load(Ordering::Acquire))
+                != richos_voice::dictation::DeliveryPermission::Paste { return None; }
+            let cleanup = automatic::Cleanup {
+                hub: &hub, client: Some(client), replies: &replies, consent: &consent,
+                capture_seq: sequence, company: company.as_deref(), richos_target: destination.is_richos(),
+                during_capture: true,
+            };
+            cleanup.revise(input, &data_dir, cancel, &destination).ok()
+        })
+    }
+
     fn capture_microphone(&mut self) {
         *self.recording.lock().unwrap_or_else(|p| p.into_inner()) = Some(Recording::new());
         let recording = self.recording.clone();
@@ -1740,7 +1770,9 @@ impl Tool {
             && !self.instruction_recording() && self.recording_model == richos_voice::dictation::MORE_ACCURATE
             && self.stream_models.prepare()
         {
-            if let Some((stream, sender)) = super::streaming::Stream::start() {
+            let (early, drafts) = self.prepare_early_cleanup().unzip();
+            if let Some((stream, sender)) = super::streaming::Stream::start(drafts) {
+                self.early = early;
                 self.streaming = Some(stream);
                 feed = Some(sender);
             }
@@ -1794,6 +1826,7 @@ impl Tool {
             }
             Err(e) => {
                 self.streaming.take();
+                self.early.take();
                 log::line(&format!("the microphone could not be opened: {e}"));
                 self.session.finish(Err(Problem::NoMicrophone));
             }
@@ -1826,6 +1859,7 @@ impl Tool {
         let destination = self.destination.take();
         let navigated = self.navigated.clone();
         let streaming = self.streaming.take();
+        let early = self.early.take();
         let automatic_consent = self.settings.automatic_cleanup_consent.clone();
         let automatic_client = self.writing_client;
         let automatic_replies = self.automatic_replies.clone();
@@ -1836,11 +1870,11 @@ impl Tool {
             let mut timings = timings;
             let automatic = automatic_consent.as_ref().map(|consent| automatic::Cleanup {
                 hub: &hub, client: automatic_client, replies: &automatic_replies, consent,
-                capture_seq,
+                capture_seq, during_capture: false,
                 company: vocabulary.as_ref().map(|v| v.company.id.as_str()),
                 richos_target: destination.as_ref().is_some_and(insert::Destination::is_richos),
             });
-            let text = TextContext { streaming, instruction, timings: timings.as_ref(), cleaner: target.as_deref().map(|id|(id,hub.as_ref())),
+            let text = TextContext { streaming, early, instruction, timings: timings.as_ref(), cleaner: target.as_deref().map(|id|(id,hub.as_ref())),
                                      vocabulary: vocabulary.as_ref(), vocabulary_revoked: &vocabulary_revoked,
                                      destination: destination.as_ref(), navigated: &navigated, automatic };
             let result = write(recording, duration_ms, &model, &data_dir, &app, &flag, text);
@@ -1872,6 +1906,7 @@ impl Tool {
         self.capture_seq += 1;
         self.capture = None;
         self.streaming.take();
+        self.early.take();
         self.stop_live_preview();
         self.handover = None;
         if let Some(writing) = self.writing.take() { writing.stop_and_join(); }
@@ -1911,6 +1946,7 @@ fn v_code_on_main(app: &tauri::AppHandle) -> u16 {
 /// when Accessibility says. Never logs the words.
 struct TextContext<'a> {
     streaming: Option<super::streaming::Stream>,
+    early: Option<early::Early>,
     instruction: bool,
     timings: Option<&'a super::timings::Timings>,
     cleaner: Option<(&'a str, &'a Hub)>,
@@ -2076,13 +2112,22 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
         {
             let started = Instant::now();
             if let Some(t) = timings { t.event("automatic_cleanup_started", serde_json::json!({})); }
-            let result = cleanup.revise(&words, data_dir, stop, destination).and_then(|revision| {
+            let prepared = text.early.take().and_then(|early| {
+                if text.vocabulary_revoked.load(Ordering::Acquire) || !store::read(data_dir).is_ok_and(|settings|
+                    settings.on && settings.cleanup_during_capture && settings.automatic_cleanup_consent.as_ref() == Some(cleanup.consent)) {
+                    return None;
+                }
+                early.resolve(&words).filter(|revision| cleanup.confirm(&revision.request, data_dir, stop, destination))
+            });
+            let reused = prepared.is_some();
+            let result = prepared.map_or_else(|| cleanup.revise(&words, data_dir, stop, destination), Ok).and_then(|revision| {
                 automatic::usable(destination, &revision.text)
                     .then_some(revision).ok_or(richos_core::writing::Failure::Invalid)
             });
             if let Some(t) = timings {
                 t.event("automatic_cleanup_completed", serde_json::json!({
                     "cleanup_ms": started.elapsed().as_millis(),
+                    "prepared_during_capture": reused,
                     "context_ms": result.as_ref().ok().and_then(|r| r.context_ms),
                     "spelling_hints": result.as_ref().ok().and_then(|r| r.spelling_hints),
                     "locally_corrected": result.as_ref().is_ok_and(|r| r.locally_corrected),
