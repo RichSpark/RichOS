@@ -107,6 +107,7 @@ final class DesktopPanels {
     private var hideAfter: TimeInterval = 0
     private var lastDockFrame: CGRect?
     private var compact = false
+    private var lastPlacement: String?
     private var previousName: String?
     private var nextName: String?
     private var coordinates: DisplayCoordinates?
@@ -177,6 +178,9 @@ final class DesktopPanels {
                 self.dockVisible = false
                 self.attemptedRevealAtEdge = false
                 self.stopRevealProbe()
+            }
+            if self.dockEdge != info.edge || self.dockProcess != info.process {
+                self.lastDockFrame = nil
             }
             self.dockFrame = info.frame
             self.autoHides = info.autoHides
@@ -300,12 +304,22 @@ final class DesktopPanels {
         ledge.orderOut(nil)
     }
 
-    private func sideBySide(_ display: DisplayCoordinates, dock: CGRect?) -> (CGRect, CGRect)? {
-        guard let dock else { return nil }
+    private struct Placement {
+        let leading: CGRect
+        var trailing: CGRect? = nil
+        var labels = false
+
+        func clears(_ window: CGRect?) -> Bool {
+            guard let window else { return true }
+            return !leading.intersects(window) && trailing?.intersects(window) != true
+        }
+    }
+
+    private func splitPanels(_ display: DisplayCoordinates, dock: CGRect, labels: Bool) -> Placement? {
         let screen = display.appKitFrame
         let safe = display.appKitSafeFrame
-        let leftWidth = DockGlass.width(actions: primary, labels: showsLabels, depth: true, compact: false)
-        let rightWidth = DockGlass.width(actions: secondary, labels: showsLabels, depth: false, compact: false)
+        let leftWidth = DockGlass.width(actions: primary, labels: labels, depth: true, compact: false)
+        let rightWidth = DockGlass.width(actions: secondary, labels: labels, depth: false, compact: false)
         let height: CGFloat = 52
         let gap: CGFloat = 10
         let leftX: CGFloat
@@ -327,8 +341,38 @@ final class DesktopPanels {
             y = max(screen.minY + 6, dock.midY - height / 2)
             guard leftX >= screen.minX + 8, rightX + rightWidth <= screen.maxX - 8 else { return nil }
         }
-        return (CGRect(x: leftX, y: y, width: leftWidth, height: height).integral,
-                CGRect(x: rightX, y: y, width: rightWidth, height: height).integral)
+        return Placement(leading: CGRect(x: leftX, y: y, width: leftWidth, height: height).integral,
+                         trailing: CGRect(x: rightX, y: y, width: rightWidth, height: height).integral,
+                         labels: labels)
+    }
+
+    private var combinedWidth: CGFloat {
+        DockGlass.width(actions: primary + secondary, labels: false, depth: true, compact: true)
+    }
+
+    private func besideDock(_ display: DisplayCoordinates, dock: CGRect?) -> [Placement] {
+        guard let dock else { return [] }
+        let labels = showsLabels
+        var placements = (labels ? [true, false] : [false]).compactMap {
+            splitPanels(display, dock: dock, labels: $0)
+        }
+        // With unequal gaps, all controls can sometimes fit in the wider gap.
+        let screen = display.appKitFrame
+        guard dock.width >= dock.height, dock.minY < screen.minY + 60 else { return placements }
+        let width = combinedWidth
+        let height: CGFloat = 46
+        let y = max(screen.minY + 6, dock.midY - height / 2)
+        for x in [dock.minX - width - 10, dock.maxX + 10]
+        where x >= screen.minX + 8 && x + width <= screen.maxX - 8 {
+            placements.append(Placement(leading: CGRect(x: x, y: y, width: width, height: height).integral))
+        }
+        return placements
+    }
+
+    private func recordPlacement(_ mode: String) {
+        guard mode != lastPlacement else { return }
+        lastPlacement = mode
+        dockLog.info("Dock controls layout: \(mode, privacy: .public)")
     }
 
     private func draw() {
@@ -351,7 +395,8 @@ final class DesktopPanels {
             if dockVisible || (hideAfter > now && (pointerOnPanels || pointerOnDock)) { hideAfter = now + 0.7 }
             let usingPanelKeys = hideAfter > 0 && (left.usingKeyboard || right.usingKeyboard)
             if !dockVisible, now >= hideAfter, !usingPanelKeys {
-                let restingLeft = sideBySide(coordinates, dock: dock ?? lastDockFrame)?.0.minX ?? (safe.midX - 164)
+                let restingLeft = besideDock(coordinates, dock: dock ?? lastDockFrame).first?.leading.minX
+                    ?? (safe.midX - 164)
                 left.orderOut(nil)
                 right.orderOut(nil)
                 compact = false
@@ -361,20 +406,27 @@ final class DesktopPanels {
             }
         }
         let visibleDock = dock ?? (autoHides ? lastDockFrame : nil)
+        let placements = besideDock(coordinates, dock: visibleDock)
         ledge.orderOut(nil)
-        if let (leftFrame, rightFrame) = sideBySide(coordinates, dock: visibleDock) {
+        if !placements.isEmpty {
             compact = false
-            if let foregroundWindow, foregroundWindow.intersects(leftFrame) || foregroundWindow.intersects(rightFrame) {
+            guard let placement = placements.first(where: { $0.clears(foregroundWindow) }) else {
                 dismiss()
                 return
             }
-            show(left, at: leftFrame, actions: primary, labels: showsLabels, depth: depth)
-            show(right, at: rightFrame, actions: secondary, labels: showsLabels, depth: nil)
+            if let trailing = placement.trailing {
+                recordPlacement(placement.labels ? "split with names" : "split icons")
+                show(left, at: placement.leading, actions: primary, labels: placement.labels, depth: depth)
+                show(right, at: trailing, actions: secondary, labels: placement.labels, depth: nil)
+            } else {
+                recordPlacement("combined beside Dock")
+                right.orderOut(nil)
+                show(left, at: placement.leading, actions: primary + secondary, labels: false, depth: depth)
+            }
         } else {
             compact = true
             right.orderOut(nil)
-            let actions = primary + secondary
-            let width = DockGlass.width(actions: actions, labels: false, depth: true, compact: true)
+            let width = combinedWidth
             let bottomDock = visibleDock.flatMap {
                 $0.width > $0.height ? $0 : nil
             }
@@ -386,7 +438,8 @@ final class DesktopPanels {
                 dismiss()
                 return
             }
-            show(left, at: frame, actions: actions, labels: false, depth: depth)
+            recordPlacement(visibleDock == nil ? "above Dock: frame unavailable" : "above Dock: no fit beside Dock")
+            show(left, at: frame, actions: primary + secondary, labels: false, depth: depth)
         }
     }
 
