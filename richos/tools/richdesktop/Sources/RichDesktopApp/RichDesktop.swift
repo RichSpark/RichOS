@@ -2018,6 +2018,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case .showPreview:
                     if !self.wheelPreview {
                         self.wheelPreview = true
+                        self.preferredMember = nil
+                        self.surface.highlighted = []
                         self.surface.pointerNotice = nil
                         self.renderWheelPreviews()
                     }
@@ -2029,18 +2031,22 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func acknowledgeWheel(at point: CGPoint?) -> Bool {
-        guard pendingFocus != nil || wheelPreview else { return false }
+        if wheelPreview {
+            // After the automatic handoff expires, only an explicit Focus Window
+            // button or Return after quiet may bring back native input.
+            if point == nil, !wheelWaiting, let target = focusedMembers(in: current)?.first {
+                performPlace(target, action: "Focus Window")
+            }
+            return true
+        }
+        guard pendingFocus != nil else { return false }
         let target = point.flatMap { surface.tile(at: $0)?.id }
             ?? preferredMember ?? focusedMembers(in: current)?.first
         if let target {
             preferredMember = target
             surface.highlighted = [target]
         }
-        if pendingFocus != nil {
-            surface.pointerNotice = (point ?? CGPoint(x: surface.bounds.midX, y: 74), "Finishing Scroll")
-        } else if let target {
-            performPlace(target, action: "Focus Window")
-        }
+        surface.pointerNotice = (point ?? CGPoint(x: surface.bounds.midX, y: 74), "Finishing Scroll")
         return true
     }
 
