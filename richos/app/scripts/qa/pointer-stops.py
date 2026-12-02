@@ -9,8 +9,9 @@ Reads the numbered frames `timeline.py capture` wrote (0000.png, 0001.png, ...)
 and finds, in each, the pixels within --tol (default 12) of --color (default
 #000000) inside the half-open --box: the drawn pointer's fill. Its top-left
 corner is the pointer's tip. Frames in a row whose tip stays within --still
-pixels (default 2) of where the run began are one REST; a rest shorter than
---min-ms (default 300) is a frame caught mid-glide and is not reported.
+pixels (default 2) of where the run began are one REST. A frame without a
+visible pointer ends the rest. Rests shorter than --min-ms (default 300) are
+not reported.
 
 For each rest it prints its start and end on the capture's clock (ms since
 the first frame the pointer was seen), its length (first to last frame at
@@ -144,14 +145,25 @@ def main(argv):
         fail("%s holds %d numbered frame(s); a rest needs at least two" % (d, len(frames)))
     times = frame_times(d, frames, a["clock"])
     seen = []
+    runs = []
+    missing_frames = 0
     for f, t in zip(frames, times):
         try:
             img = qaimg.load(os.path.join(d, f))
         except qaimg.ImageError as exc:
             fail(str(exc))
         p = tip(img, a["box"], a["rgb"], a["tol"], a["step"])
-        if p is not None:
-            seen.append((f, t, p))
+        if p is None:
+            missing_frames += 1
+            continue
+        seen.append((f, t))
+        previous = runs[-1] if runs else None
+        if (previous and previous["missing_frames"] == missing_frames
+                and abs(p[0] - previous["tip"][0]) <= a["still"]
+                and abs(p[1] - previous["tip"][1]) <= a["still"]):
+            previous["last"] = (f, t)
+        else:
+            runs.append({"tip": p, "first": (f, t), "last": (f, t), "missing_frames": missing_frames})
     gaps = sorted(times[i + 1] - times[i] for i in range(len(times) - 1))
     gap = gaps[len(gaps) // 2]
     print("frames %d, median gap %.0f ms (clock: %s), pointer seen in %d"
@@ -163,12 +175,6 @@ def main(argv):
     t0 = seen[0][1]
     print("first seen %s at %.0f (epoch ms), last seen %s at +%.0f ms"
           % (seen[0][0], t0, seen[-1][0], seen[-1][1] - t0))
-    runs = []
-    for f, t, p in seen:
-        if runs and abs(p[0] - runs[-1]["tip"][0]) <= a["still"] and abs(p[1] - runs[-1]["tip"][1]) <= a["still"]:
-            runs[-1]["last"] = (f, t)
-        else:
-            runs.append({"tip": p, "first": (f, t), "last": (f, t)})
     rests = [r for r in runs if r["last"][1] - r["first"][1] >= a["min_ms"]]
     for n, r in enumerate(rests, 1):
         near = ""
@@ -180,8 +186,9 @@ def main(argv):
                  r["tip"][0], r["tip"][1], r["first"][0], r["last"][0], near))
         if n > 1:
             prev = rests[n - 2]
-            print("        moved for %.0f ms (last frame at rest %d to first frame here)"
-                  % (r["first"][1] - prev["last"][1], n - 1))
+            transition = "moved for" if r["missing_frames"] == prev["missing_frames"] else "gap of"
+            print("        %s %.0f ms (last frame at rest %d to first frame here)"
+                  % (transition, r["first"][1] - prev["last"][1], n - 1))
     if not rests:
         print("the pointer never stayed %.0f ms in one place" % a["min_ms"])
         return 1
