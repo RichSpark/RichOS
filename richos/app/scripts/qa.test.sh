@@ -1982,7 +1982,7 @@ echo "=== PS. pointer-stops: where a drawn pointer rests, and how long ==="
 
 # Fourteen 100x60 frames 100 ms apart: a black 6x8 block (the pointer) at 10,10 for frames 0-5,
 # gliding through 30,10 and 50,10, then at 70,10 for frames 8-13. Two rests of 500 ms each.
-mkdir -p "$TMP/ps" "$TMP/ps-none" "$TMP/ps-nometa"
+mkdir -p "$TMP/ps" "$TMP/ps-none" "$TMP/ps-nometa" "$TMP/ps-gap"
 python3 - "$QA/lib" "$TMP" <<'PY'
 import os, sys
 sys.path.insert(0, sys.argv[1])
@@ -2002,6 +2002,12 @@ for n in range(3):
 with open(os.path.join(tmp, "ps-none", "meta.tsv"), "w") as meta:
     for n in range(3):
         meta.write("frame\t%d\t%.1f\n" % (n, 1000000.0 + n * 100))
+with open(os.path.join(tmp, "ps-gap", "meta.tsv"), "w") as meta:
+    for n in range(7):
+        color = (250, 250, 250) if n == 3 else (0, 0, 0)
+        qaimg.save(qaimg.render_blocks(100, 60, (250, 250, 250), color, (10, 10, 6, 8)),
+                   os.path.join(tmp, "ps-gap", "%04d.png" % n))
+        meta.write("frame\t%d\t%.1f\n" % (n, 1000000.0 + n * 500))
 PY
 run python3 "$QA/pointer-stops.py" "$TMP/ps" --box 0,0,100,60 --at Left=12,12 --at Right=72,12
 if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq "rest 1: +0..+500 ms  length 500 ms  tip 10,10" \
@@ -2017,6 +2023,14 @@ run python3 "$QA/pointer-stops.py" "$TMP/ps-nometa" --box 0,0,100,60
 expect "PS3 no meta.tsv and no --clock mtime is refused, exit 2: the tool never picks a clock" 2 "has no meta.tsv"
 run python3 "$QA/pointer-stops.py" "$TMP/ps-nometa" --box 0,0,100,60 --clock mtime --min-ms 0
 expect "PS4 --clock mtime reads the frames' file times instead" 0 "clock: file times"
+run python3 "$QA/pointer-stops.py" "$TMP/ps-gap" --box 0,0,100,60 --min-ms 750
+if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq "rest 1: +0..+1000 ms  length 1000 ms" \
+   && printf '%s' "$OUT" | grep -Fq "rest 2: +2000..+3000 ms  length 1000 ms" \
+   && printf '%s' "$OUT" | grep -Fq "gap of 1000 ms"; then
+  ok "PS5 one missing frame splits rests even at the same position"
+else
+  bad "PS5 one missing frame splits rests" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-400)"
+fi
 
 echo ""
 echo "=== X. the fixtures are still the fixtures ==="
