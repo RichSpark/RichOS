@@ -41,11 +41,16 @@ enum CaptureFrame {
 
     struct WindowGroup {
         fileprivate let members: [WindowTarget]
-        fileprivate let popupIDs: Set<CGWindowID>
-        fileprivate let unobscuredPopupIDs: Set<CGWindowID>
+        fileprivate let popups: [PopupSurface]
         let hasTransient: Bool
 
         var frame: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) }.integral }
+    }
+
+    fileprivate struct PopupSurface {
+        let target: WindowTarget
+        let cornerRadius: CGFloat
+        let useDisplayColors: Bool
     }
 
     struct WindowScene {
@@ -116,6 +121,9 @@ enum CaptureFrame {
         let targets = selectable(surfaces)
         let targetIDs = Set(targets.map(\.id))
         let popupLevel = NSWindow.Level.popUpMenu.rawValue
+        // AppKit help tags use the level immediately above the overlay level.
+        let tooltipLevel = Int(CGWindowLevelForKey(.overlayWindow)) + 1
+        let helpLevel = Int(CGWindowLevelForKey(.helpWindow))
         let screens = NSScreen.screens
         let desktopTop = screens.first?.frame.maxY ?? 0
         let mouse = NSEvent.mouseLocation
@@ -136,7 +144,7 @@ enum CaptureFrame {
         }
         var companions: [CGWindowID: [WindowTarget]] = [:]
         var attached = Set<CGWindowID>()
-        var unobscuredPopupIDs = Set<CGWindowID>()
+        var popupSurfaces: [CGWindowID: PopupSurface] = [:]
         for (index, surface) in surfaces.enumerated() where surface.layer != 0 || !surface.hasTitle {
             let window = surface.target
             // Pins are independent capture targets even though they have an elevated level.
@@ -146,17 +154,11 @@ enum CaptureFrame {
             }
             let documents = below.filter(\.hasTitle)
             let possibleParents = documents.isEmpty ? below : documents
+            let isTooltip = surface.layer == tooltipLevel || surface.layer == helpLevel
+            let root = popupRoots[window.id]
             let parent: WindowTarget?
-            if let root = popupRoots[window.id] {
+            if let root {
                 let anchor = root.frame.origin
-                // The display capture omits the cursor. Other surfaces in
-                // front of the popup make its display pixels unsafe to copy.
-                if !surfaces.prefix(index).contains(where: {
-                    $0.layer != cursorLevel && popupRoots[$0.target.id]?.id != root.id &&
-                        overlap($0.target.frame, window.frame) > 0
-                }) {
-                    unobscuredPopupIDs.insert(window.id)
-                }
                 // A menu-bar dropdown can start over a maximized background
                 // window. Its top edge is flush with the system menu bar.
                 let fromMenuBar = menuBars.contains {
@@ -181,6 +183,8 @@ enum CaptureFrame {
                         : possibleParents.first { $0.target.frame.contains(anchor) }
                     parent = (hovered ?? anchored ?? possibleParents.first)?.target
                 }
+            } else if isTooltip, let hovered = possibleParents.first(where: { $0.target.frame.contains(pointer) }) {
+                parent = hovered.target
             } else if surface.layer == 0, window.pid == menuOwner, let front = possibleParents.first,
                       overlap(front.target.frame, window.frame) > 0 {
                 // A popover can extend farther into a neighbor than its parent.
@@ -193,6 +197,17 @@ enum CaptureFrame {
             if let parent {
                 companions[parent.id, default: []].append(window)
                 attached.insert(window.id)
+                if surface.layer == popupLevel || isTooltip {
+                    // The display capture omits the cursor. Other surfaces in
+                    // front of the popup make its display pixels unsafe to copy.
+                    let obscured = surfaces.prefix(index).contains {
+                        $0.layer != cursorLevel &&
+                            (root == nil || popupRoots[$0.target.id]?.id != root?.id) &&
+                            overlap($0.target.frame, window.frame) > 0
+                    }
+                    popupSurfaces[window.id] = PopupSurface(target: window, cornerRadius: isTooltip ? 2 : 8,
+                                                          useDisplayColors: !obscured)
+                }
             }
         }
 
@@ -206,8 +221,7 @@ enum CaptureFrame {
             let owned = companions[target.id] ?? []
             if !overlapping.isEmpty || !owned.isEmpty {
                 groups[target.id] = WindowGroup(members: [target] + overlapping + owned,
-                                                popupIDs: Set(owned.map(\.id).filter { popupRoots[$0] != nil }),
-                                                unobscuredPopupIDs: unobscuredPopupIDs.intersection(owned.map(\.id)),
+                                                popups: owned.compactMap { popupSurfaces[$0.id] },
                                                 hasTransient: !owned.isEmpty)
             }
         }
@@ -357,7 +371,8 @@ enum CaptureFrame {
                 if let shape { draw(shape, in: popup.frame) }
                 if popup.useDisplayColors,
                    let pixels = displays.lazy.compactMap({ $0.crop(popup.frame) }).first,
-                   let colors = popupAppearance(pixels, shape: shape, size: popup.frame.size, scale: scale) {
+                   let colors = popupAppearance(pixels, shape: shape, size: popup.frame.size,
+                                                cornerRadius: popup.cornerRadius, scale: scale) {
                     popupColors.append((colors, popup.frame))
                 }
             }
@@ -373,6 +388,7 @@ enum CaptureFrame {
     fileprivate struct PopupPart {
         let frame: CGRect
         let snapshot: WindowPart?
+        let cornerRadius: CGFloat
         let useDisplayColors: Bool
     }
 
@@ -395,7 +411,8 @@ enum CaptureFrame {
                                 content: SCShareableContent) throws -> PendingWindowImage {
         let ids = Set(group.members.map(\.id))
         let windows = content.windows.filter { ids.contains($0.windowID) && $0.isOnScreen }
-        guard ids.subtracting(group.popupIDs).isSubset(of: Set(windows.map(\.windowID))) else {
+        let popupIDs = Set(group.popups.map(\.target.id))
+        guard ids.subtracting(popupIDs).isSubset(of: Set(windows.map(\.windowID))) else {
             throw Failure.windowUnavailable
         }
         let parts = content.displays.compactMap { display -> (SCDisplay, CGRect)? in
@@ -412,12 +429,13 @@ enum CaptureFrame {
         let excluded = content.windows.filter { !ids.contains($0.windowID) && $0.isOnScreen }
         // WindowServer lists the newest submenu first. Paint the menu stack
         // from its root forward beneath the display composite.
-        let popups = group.members.reversed().filter { group.popupIDs.contains($0.id) }.map { member in
-            let snapshot = windows.first(where: { $0.windowID == member.id }).map { popup in
-                requestPopup(popup, frame: member.frame, scale: scale)
+        let popups = group.popups.reversed().map { popup in
+            let frame = popup.target.frame
+            let snapshot = windows.first(where: { $0.windowID == popup.target.id }).map { window in
+                requestPopup(window, frame: frame, scale: scale)
             }
-            return PopupPart(frame: member.frame, snapshot: snapshot,
-                             useDisplayColors: group.unobscuredPopupIDs.contains(member.id))
+            return PopupPart(frame: frame, snapshot: snapshot, cornerRadius: popup.cornerRadius,
+                             useDisplayColors: popup.useDisplayColors)
         }
         let requested = parts.map { display, rect in
             requestPart(display: display, rect: rect, scale: scale, windows: windows, excluded: excluded, pointer: pointer)
@@ -487,7 +505,7 @@ enum CaptureFrame {
     }
 
     nonisolated private static func popupAppearance(_ pixels: CGImage, shape: CGImage?,
-                                                    size: CGSize, scale: CGFloat) -> CGImage? {
+                                                    size: CGSize, cornerRadius: CGFloat, scale: CGFloat) -> CGImage? {
         if let shape, let appearance = try? applyAppearance(pixels, to: shape, opaqueOnly: true) {
             return appearance
         }
@@ -497,7 +515,7 @@ enum CaptureFrame {
         let height = Int((size.height * scale).rounded())
         guard let context = bitmap(width: width, height: height) else { return nil }
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
-        let radius = min(8 * scale, rect.height / 2, rect.width / 2)
+        let radius = min(cornerRadius * scale, rect.height / 2, rect.width / 2)
         context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
         context.clip()
         context.draw(pixels, in: rect)
