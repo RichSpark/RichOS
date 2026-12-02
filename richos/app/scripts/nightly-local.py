@@ -2802,7 +2802,7 @@ class Runner:
         return _BufferedGateLog(), None
 
     def _merge_gate_log(self, log, path, verdict, keep=False):
-        """A finished gate's verdict, keeping its separate log on failure.
+        """A finished gate's verdict, keeping its separate log on a timeout.
 
         Every line of a stamped gate log is already in the run log, labeled, written as it
         happened (TimestampedLog echo), so nothing is copied again. A gate log beside a plain
@@ -2880,7 +2880,7 @@ class Runner:
                 else:
                     verdict = (f"STOPPED {name} after {took:.1f}s{note}, because {first[0]} failed "
                                f"first ({error})")
-                self._merge_gate_log(log, path, verdict, keep=error is not None)
+                self._merge_gate_log(log, path, verdict, keep=isinstance(error, GateTimedOut))
                 if first is not None and first[0] == name and running:
                     self.announce(f"  stopping {', '.join(running)}: {name} refused this build")
         except BaseException:

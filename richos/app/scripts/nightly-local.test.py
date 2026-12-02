@@ -1086,9 +1086,13 @@ process.exit(failed);
         r.ui_checkout = lambda: tree
         r.restore_source_tree = Mock()
 
-        def direct(args, *, timeout=None, groups=None, cleanup=False, release_build=False, **kwargs):
+        def direct(args, *, timeout=None, groups=None, cleanup=False, release_build=False,
+                   wall_deadline=None, **kwargs):
             out = kwargs.pop("stdout")
             kwargs.pop("stderr")
+            if wall_deadline is not None:
+                remaining = max(0, wall_deadline - time.monotonic())
+                timeout = remaining if timeout is None else min(timeout, remaining)
             done = subprocess.run(args, timeout=timeout, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, **kwargs)
             if out is subprocess.PIPE:

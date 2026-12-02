@@ -15481,7 +15481,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/nightly-local.py",
-          "sha256": "3ceba5189b4583a43536829483c626fd480a9a5e7ab691608d86cc6802163663",
+          "sha256": "8090af3d135c2e633affcd7d33b94a84550f0c3937fd5655451d14fb5090639c",
           "evidence": "Launcher inventory hashes fixed source bytes as opaque identity data in cpu_guard policy fixtures. nightly-local.py is never imported or executed by this fixture path; no configuration keys or execution edges are read."
         },
         {
@@ -15607,7 +15607,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/nightly-local.py",
-          "sha256": "3ceba5189b4583a43536829483c626fd480a9a5e7ab691608d86cc6802163663",
+          "sha256": "8090af3d135c2e633affcd7d33b94a84550f0c3937fd5655451d14fb5090639c",
           "evidence": "Launcher inventory hashes fixed source bytes as opaque identity data in cpu_guard policy fixtures. nightly-local.py is never imported or executed by this fixture path; no configuration keys or execution edges are read."
         },
         {
