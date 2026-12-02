@@ -1211,8 +1211,12 @@ const SURFACES = [
     name: "setup-r19-ask",
     what: "round 19, state 1: the setup sheet with his sentence for the voice and video tools",
     drive: async (p) => {
-      await p.waitForSelector("#setup-sheet:not([hidden])");
+      // The tour starts after the sheet enters and replaces the caption at each stop.
+      // Wait for it to remove its pointer and leave the final caption in place.
+      const caption = p.locator("#setup-suite .suite-strip:not(.is-touring) .suite-line-in");
+      await caption.waitFor({ state: "visible", timeout: 60000 });
       await overlaySettled(p, "#setup-sheet");
+      assertEqual(await caption.locator("b").textContent(), "RichScribe.", "the tour ended on RichScribe");
     },
     preset: { setup: "missing-both", dictation: true, videoTools: "downloading", memory: "ready" },
   },

@@ -39,14 +39,51 @@ fn digest(value: &Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 
+/// Give a short-lived owner time to finish before deferring to the watcher's next scan.
+#[cfg(unix)]
+pub(crate) fn lock_for_report(file: &std::fs::File, busy: &'static str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::AsRawFd;
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        // lock-busy: poll until the deadline, then leave the report for the next scan.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let error = Error::last_os_error();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match error.kind() {
+            ErrorKind::WouldBlock => {
+                #[cfg(test)]
+                if let Some(release) = ON_REPORT_LOCK_BUSY.take() {
+                    // Let the fixture release at the actual busy result, independent of scheduling.
+                    release();
+                }
+            }
+            ErrorKind::Interrupted => {}
+            _ => return Err(error),
+        }
+        if remaining.is_zero() {
+            return Err(Error::new(ErrorKind::TimedOut, busy));
+        }
+        std::thread::sleep(Duration::from_millis(10).min(remaining));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ON_REPORT_LOCK_BUSY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Serialize a queued app delivery with the terminal's change of owner.
 /// A report already in the watcher's pipe still names its previous conversation.
-fn automatic_delivery(event: &Value, coordination: &Path) -> Result<(Option<std::fs::File>, bool), String> {
+fn automatic_delivery(event: &Value, coordination: &Path) -> Result<(Option<ownership::OwnershipLock>, bool), String> {
     let locator = Path::new(event["locator"].as_str().unwrap_or_default());
     if locator.parent() != Some(coordination.join("connections/_automatic/codex").as_path()) {
         return Ok((None, true));
     }
-    let lock = ownership::coordinator_lock(coordination).map_err(|e| e.to_string())?;
+    let lock = ownership::delivery_lock(coordination).map_err(|e| e.to_string())?;
     let deliver = !ownership::handed_to_terminal(locator).map_err(|e| e.to_string())?;
     Ok((Some(lock), deliver))
 }
@@ -762,6 +799,49 @@ mod tests {
     }
 
     #[test]
+    fn accept_retries_busy_coordinator_and_inbox_locks_without_losing_the_report() {
+        use std::os::fd::AsRawFd;
+
+        for coordinator in [true, false] {
+            let mut f = Fixture::new();
+            let path = if coordinator {
+                let locator = f.coord.join("connections/_automatic/codex/pair");
+                std::fs::create_dir_all(&locator).unwrap();
+                std::fs::write(
+                    locator.join("connection.json"),
+                    json!({
+                        "version": 1, "entity_id": "_automatic", "thread_id": "codex",
+                        "connection_id": "pair", "binding": {
+                            "entity_id": f.binding.entity_id(), "thread_id": f.binding.thread_id(),
+                        },
+                    }).to_string(),
+                ).unwrap();
+                f.event["locator"] = json!(locator);
+                f.coord.join("coordinator.lock")
+            } else {
+                session_tools::inbox(&f.scope(), "stu").unwrap()
+            };
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let held = std::fs::File::create_new(path).unwrap();
+            assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+            let cursor = f.state.join("codex-watch/accepted/pair.json");
+            let before_release = cursor.clone();
+            ON_REPORT_LOCK_BUSY.set(Some(Box::new(move || {
+                assert!(!before_release.exists());
+                assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) }, 0);
+            })));
+
+            let accepted = accept(&f.state, &f.binding, &f.event, &f.coord);
+            assert!(ON_REPORT_LOCK_BUSY.take().is_none(), "accept never met the held lock");
+            accepted.unwrap();
+            accept(&f.state, &f.binding, &f.event, &f.coord).unwrap();
+            assert_eq!(f.delivered(), ["message-1"]);
+            let position: Value = serde_json::from_slice(&std::fs::read(cursor).unwrap()).unwrap();
+            assert_eq!(position["through"], f.event["through"]);
+        }
+    }
+
+    #[test]
     fn terminal_takeover_retires_a_stale_event_and_held_and_pending_app_reports() {
         let mut f = Fixture::new();
         let locator = f.coord.join("connections/_automatic/codex/pair");
@@ -1343,8 +1423,9 @@ mod tests {
             reader.join().unwrap();
             assert_eq!(unlocked, 0);
             let (accepted, pending) = result.expect("one busy inbox blocked the receiver");
-            assert!(accepted.is_err());
+            assert_eq!(accepted.unwrap_err(), "Codex report inbox is busy; report remains saved");
             assert!(pending.is_err());
+            assert!(!f.state.join("codex-watch/accepted/pair.json").exists());
             accept(&f.state, &f.binding, &f.event, &f.coord).unwrap();
             assert_eq!(f.rows().len(), 1);
             assert_eq!(
