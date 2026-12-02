@@ -478,6 +478,7 @@ final class CanvasSurface: NSView {
                 var label = tile.title
                 if tile.kind == .coveredLabel {
                     if let app = tile.coveringApp { label += " behind \(app)" }
+                    if let place = places[tile.id] { label += " · " + place.label }
                     if tile.icon != nil {
                         frame.origin.x += 18
                         frame.size.width -= 18
@@ -566,8 +567,10 @@ final class CanvasSurface: NSView {
             else { drawPlaceIcon(tile.icon, at: CGPoint(x: frame.midX, y: frame.midY - 40), width: min(42, frame.width - 8)) }
             palette.veil.setFill()
             border.fill()
-            if frame.height >= 112 {
+            if frame.height >= 34 {
                 drawWindowTag(tile, palette: palette, badge: "Preview")
+            }
+            if frame.height >= 112 {
                 if place.actions.isEmpty {
                     let width = min(frame.width - 12, Self.titleWidth(place.detail) + 44)
                     let pill = CGRect(x: frame.midX - width / 2, y: frame.midY - 20, width: width, height: 40)

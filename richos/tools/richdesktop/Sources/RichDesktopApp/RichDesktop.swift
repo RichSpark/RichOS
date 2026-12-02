@@ -1725,7 +1725,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               CanvasSurface.windowTagFrame(for: tile)])
         }, uniquingKeysWith: { value, _ in value })
         let titlesNeedingTags = Set(windows.filter { tile in
-            tile.frame.width < 60 || tile.frame.height < 22 ||
+            if names[tile.id]?.visibility != nil, tile.frame.height < 46 { return true }
+            return tile.frame.width < 60 || tile.frame.height < 22 ||
                 CanvasSurface.iconTitleFrame(in: tile.frame).width < titleWidths[tile.id, default: 0]
         }.map(\.id))
         let labels = CanvasGeometry.coveredLabels(for: sweep, within: content, titleWidths: titleWidths,
@@ -1733,7 +1734,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                  titlesNeedingTags: titlesNeedingTags) { member, cover in
             let name = names[member]?.label ?? "Window"
             let text = cover.flatMap { appNames[$0] }.map { name + " behind " + $0 } ?? name
-            return CanvasSurface.titleWidth(text) + 42
+            let state = placeStatuses[member]?.label ?? names[member]?.visibility?.label
+            return CanvasSurface.titleWidth(state.map { text + " · " + $0 } ?? text) + 42
         }
         sweepTargets = CanvasGeometry.SweepTargets(members: sweep, labels: labels.mapValues(\.frame))
         let covered = windows.compactMap { window -> CanvasTile? in
@@ -2092,9 +2094,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "Reconnect Window":
                 let available = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
                 guard self.generation == token else { return }
-                let choices = available.filter { $0.application.bundleIdentifier == source.bundleIdentifier }
+                let assigned = Set(Self.link(workspace, to: available).filter { $0.key != id }.map { $0.value.identity })
+                let choices = available.filter {
+                    $0.application.bundleIdentifier == source.bundleIdentifier && !assigned.contains($0.identity)
+                }
                 guard let chosen = ReconnectWindow.choose(choices, application: member.ownerName, safe: coordinates.appKitSafeFrame),
                       self.generation == token else { return }
+                guard chosen.isCurrent(in: WindowAccessibility.order()) else {
+                    self.surface.showNotice("That window is no longer available. Choose Reconnect Window to try again.")
+                    return
+                }
                 result = .linked(chosen)
             case "Show App":
                 guard let owner = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first,
