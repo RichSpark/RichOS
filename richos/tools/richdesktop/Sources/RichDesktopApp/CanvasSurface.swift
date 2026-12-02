@@ -648,8 +648,14 @@ final class CanvasSurface: NSView {
                width: frame.width - 8, height: 18)
     }
 
+    static func iconTitleFootprint(for tile: CanvasTile, titleWidth: CGFloat) -> CGRect {
+        let line = iconTitleFrame(in: tile.frame)
+        let width = min(line.width, titleWidth)
+        return CGRect(x: line.midX - width / 2, y: line.minY, width: width, height: line.height)
+    }
+
     static func windowTagFrame(for tile: CanvasTile, badgeWidth: CGFloat = 0) -> CGRect {
-        let width = min(tile.frame.width, titleWidth(tile.title) + 37 + badgeWidth)
+        let width = min(tile.frame.width, titleWidth(tile.title) + 38 + badgeWidth)
         return CGRect(x: tile.frame.minX, y: tile.frame.minY, width: width, height: 31)
     }
 

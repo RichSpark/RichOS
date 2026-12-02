@@ -1606,21 +1606,29 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let titleWidths = Dictionary(windows.map { ($0.id, CanvasSurface.titleWidth($0.title)) },
                                      uniquingKeysWith: { value, _ in value })
-        // An uncovered window can draw either a preview tag or an icon caption.
+        // Previews can arrive after layout. Reserve both possible name positions
+        // so neither the icon caption nor the preview tag can disappear under a card.
         let visibleLabelFrames = Dictionary(windows.map { tile in
-            (tile.id, [CanvasSurface.iconTitleFrame(in: tile.frame), CanvasSurface.windowTagFrame(for: tile)])
+            let width = titleWidths[tile.id, default: 0]
+            return (tile.id, [CanvasSurface.iconTitleFootprint(for: tile, titleWidth: width),
+                              CanvasSurface.windowTagFrame(for: tile)])
         }, uniquingKeysWith: { value, _ in value })
+        let titlesNeedingTags = Set(windows.filter { tile in
+            tile.frame.width < 60 || tile.frame.height < 22 ||
+                CanvasSurface.iconTitleFrame(in: tile.frame).width < titleWidths[tile.id, default: 0]
+        }.map(\.id))
         let labels = CanvasGeometry.coveredLabels(for: sweep, within: content, titleWidths: titleWidths,
-                                                 visibleLabelFrames: visibleLabelFrames) { member, cover in
+                                                 visibleLabelFrames: visibleLabelFrames,
+                                                 titlesNeedingTags: titlesNeedingTags) { member, cover in
             let name = names[member]?.label ?? "Window"
-            let text = appNames[cover].map { name + " behind " + $0 } ?? name
-            return min(360, CanvasSurface.titleWidth(text) + 42)
+            let text = cover.flatMap { appNames[$0] }.map { name + " behind " + $0 } ?? name
+            return CanvasSurface.titleWidth(text) + 42
         }
         sweepTargets = CanvasGeometry.SweepTargets(members: sweep, labels: labels.mapValues(\.frame))
         let covered = windows.compactMap { window -> CanvasTile? in
             guard let label = labels[window.id] else { return nil }
             return CanvasTile(id: window.id, title: window.title, frame: label.frame, kind: .coveredLabel,
-                              icon: window.icon, coveringApp: appNames[label.coveringWindow])
+                              icon: window.icon, coveringApp: label.coveringWindow.flatMap { appNames[$0] })
         }
         surface.tiles = covered + windows + groupTiles(for: presented)
     }

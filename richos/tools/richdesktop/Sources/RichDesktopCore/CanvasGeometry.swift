@@ -48,72 +48,84 @@ public enum CanvasGeometry {
 
     public struct CoveredLabel {
         public let frame: CGRect
-        public let coveringWindow: UUID
+        public let coveringWindow: UUID?
     }
 
     public static func titleFrame(in tile: CGRect) -> CGRect {
         CGRect(x: tile.minX + 8, y: tile.minY + 3, width: max(0, tile.width - 16), height: 19)
     }
 
-    /// A title covered by another window gets a tag near its original position.
+    /// Place a readable tag when a window's title is covered or cannot fit on its card.
     public static func coveredLabels(for members: [Member], within canvas: CGRect,
                                      titleWidths: [UUID: CGFloat] = [:],
                                      visibleLabelFrames: [UUID: [CGRect]] = [:],
-                                     tagWidth: (UUID, UUID) -> CGFloat = { _, _ in 240 }) -> [UUID: CoveredLabel] {
+                                     titlesNeedingTags: Set<UUID> = [],
+                                     tagWidth: (UUID, UUID?) -> CGFloat = { _, _ in 240 }) -> [UUID: CoveredLabel] {
         var labels: [UUID: CoveredLabel] = [:]
         guard usable(canvas), canvas.width >= 80, canvas.height >= 24 else { return labels }
         var front: [Member] = []
         var occupied: [CGRect] = []
-        var obscured: [(member: Member, cover: Member)] = []
+        var displaced: [(member: Member, cover: Member?)] = []
 
         for member in members where usable(member.frame) {
             defer { front.append(member) }
             var title = titleFrame(in: member.frame)
             title.size.width = min(title.width, titleWidths[member.id] ?? title.width)
-            guard usable(title) else { continue }
-            if let cover = front.first(where: { usable($0.frame.intersection(title)) }) {
-                obscured.append((member, cover))
+            let footprints = ([title] + visibleLabelFrames[member.id, default: []]).filter(usable)
+            let cover = front.first { window in
+                footprints.contains { usable(window.frame.intersection($0)) }
+            }
+            if cover != nil || titlesNeedingTags.contains(member.id) {
+                displaced.append((member, cover))
             } else {
-                occupied.append(title)
-                occupied += visibleLabelFrames[member.id, default: []].filter(usable)
+                occupied += footprints
             }
         }
 
         let height: CGFloat = 24
-        let rows = Int(canvas.height / height)
-        func isFree(_ frame: CGRect) -> Bool {
-            occupied.allSatisfy { !usable($0.intersection(frame)) }
-        }
-
-        for (member, cover) in obscured {
-            let width = min(canvas.width, max(80, tagWidth(member.id, cover.id)))
-            let columns = Int(canvas.width / width)
-            let x = min(max(member.frame.minX, canvas.minX), canvas.maxX - width)
-            let y = min(max(member.frame.minY, canvas.minY), canvas.maxY - height)
+        for (member, cover) in displaced {
+            let width = min(canvas.width, max(80, tagWidth(member.id, cover?.id)))
+            let overlap = cover.map { member.frame.intersection($0.frame) }
+            let anchor = overlap.flatMap { usable($0) ? $0 : nil } ?? member.frame
+            let x = min(max(anchor.minX, canvas.minX), canvas.maxX - width)
+            let y = min(max(anchor.minY, canvas.minY), canvas.maxY - height)
             let direct = CGRect(x: x, y: y, width: width, height: height)
-            if isFree(direct) {
-                labels[member.id] = CoveredLabel(frame: direct, coveringWindow: cover.id)
-                occupied.append(direct)
-                continue
-            }
-            var closest: CGRect?
-            var bestDistance = CGFloat.infinity
-            for row in 0..<rows {
-                for column in 0..<columns {
-                    let candidate = CGRect(x: canvas.minX + CGFloat(column) * width, y: canvas.minY + CGFloat(row) * height,
-                                           width: width, height: height)
-                    let distance = hypot(candidate.minX - x, candidate.minY - y)
-                    guard distance < bestDistance, isFree(candidate) else { continue }
-                    closest = candidate
-                    bestDistance = distance
-                }
-            }
-            if let closest {
-                labels[member.id] = CoveredLabel(frame: closest, coveringWindow: cover.id)
-                occupied.append(closest)
+            if let frame = nearestLabelFrame(to: direct, within: canvas, avoiding: occupied) {
+                labels[member.id] = CoveredLabel(frame: frame, coveringWindow: cover?.id)
+                occupied.append(frame)
             }
         }
         return labels
+    }
+
+    private static func nearestLabelFrame(to desired: CGRect, within canvas: CGRect,
+                                          avoiding occupied: [CGRect]) -> CGRect? {
+        func isFree(_ frame: CGRect) -> Bool {
+            occupied.allSatisfy { !usable($0.intersection(frame)) }
+        }
+        if isFree(desired) { return desired }
+
+        // A closest available frame is either aligned with the anchor or flush
+        // with an obstacle or canvas edge on each axis.
+        var xs = [desired.minX, canvas.minX, canvas.maxX - desired.width]
+        var ys = [desired.minY, canvas.minY, canvas.maxY - desired.height]
+        for frame in occupied {
+            xs += [frame.minX - desired.width, frame.maxX]
+            ys += [frame.minY - desired.height, frame.maxY]
+        }
+        var closest: CGRect?
+        var bestDistance = CGFloat.infinity
+        for y in ys where y >= canvas.minY && y <= canvas.maxY - desired.height {
+            for x in xs where x >= canvas.minX && x <= canvas.maxX - desired.width {
+                let distance = hypot(x - desired.minX, y - desired.minY)
+                guard distance < bestDistance else { continue }
+                let candidate = CGRect(origin: CGPoint(x: x, y: y), size: desired.size)
+                guard isFree(candidate) else { continue }
+                closest = candidate
+                bestDistance = distance
+            }
+        }
+        return closest
     }
 
     /// A selected group uses its local arrangement. A complete group among loose windows
