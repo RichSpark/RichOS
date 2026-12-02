@@ -633,6 +633,26 @@ try:
     check(reopened and not any((same, over_cpu, over_memory, stale)),
           "P15a only a newer healthy monitor sample can reopen CPU admission early")
 
+    demand_dir = os.path.join(tmp, "older-demand")
+    os.mkdir(demand_dir)
+    with patch.object(pr.proof_slots.time, "monotonic", return_value=100.0) as clock:
+        older = pr.proof_slots._try(demand_dir, 2, {"waiter": "older"}, checks=1)
+        newer = pr.proof_slots._try(demand_dir, 2, {"waiter": "newer"})
+        try:
+            yielded = pr.proof_slots.ahead_of(newer)
+            clock.return_value += pr.proof_slots.DEMAND_REFRESH_SECONDS
+            older.publish_waiting(1)
+            clock.return_value = 100.0 + pr.proof_slots.DEMAND_LEASE_SECONDS
+            renewed = pr.proof_slots.ahead_of(newer)
+            clock.return_value += pr.proof_slots.DEMAND_REFRESH_SECONDS
+            expired = pr.proof_slots.ahead_of(newer)
+            held = len(pr.proof_slots.holders(demand_dir))
+        finally:
+            newer.release()
+            older.release()
+    check(yielded and renewed and not expired and held == 2,
+          "P15b a live scheduler renews demand and stale demand expires while its slot stays locked")
+
     # P16 — RUNS share the Mac: a host-wide limit on how many proof runs go at once, counted by
     # OS-held locks (lib/proof_slots.py). 2026-09-27: several agents each saw a free Mac on one
     # instant sample and each started a full selection; one run alone already peaks at the whole

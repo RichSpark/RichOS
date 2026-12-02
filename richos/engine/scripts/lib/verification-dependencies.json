@@ -14696,7 +14696,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_slots.py",
-          "sha256": "3bef712eb4f11f97a257faff9c29d49a730dcc793e0bc43061a54e69ff30b6e6",
+          "sha256": "a213f8699794e29ff095092cdcb551210da0a032e90d5d7b05515e5be0e8c905",
           "evidence": "Sources() loads it by fixed path beside the engine (module level: standard-library imports and constants); review_watch.py never calls it. Bind against the current repository, never another worktree."
         }
       ]
@@ -15724,7 +15724,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/proof_slots.py",
-          "sha256": "3bef712eb4f11f97a257faff9c29d49a730dcc793e0bc43061a54e69ff30b6e6",
+          "sha256": "a213f8699794e29ff095092cdcb551210da0a032e90d5d7b05515e5be0e8c905",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
         },
         {
