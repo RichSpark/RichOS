@@ -532,11 +532,22 @@ final class CleanupRingView: NSView {
             signal.setStroke()
             arc.stroke()
         }
-        let width = max(0, radius * 1.8)
+        // Losing a leading digit changes the meaning of the capacity. Fade the
+        // whole label before any part leaves the chart. The header stays visible.
+        let width = min(220, max(0, radius * 1.8))
+        let opacity = Self.hubLabelOpacity(in: bounds, center: center, width: width)
+        guard opacity > 0 else { return }
+        let ink = ink.withAlphaComponent(opacity)
         text(input.available, at: CGPoint(x: center.x, y: center.y - 17), width: width, ink: ink,
              size: min(24, max(15, radius * 0.22)), bold: true)
         text("available", at: center, width: width, ink: ink)
         text(input.allocation, at: CGPoint(x: center.x, y: center.y + 18), width: width, ink: ink)
+    }
+
+    static func hubLabelOpacity(in bounds: CGRect, center: CGPoint, width: CGFloat) -> CGFloat {
+        let horizontal = min(center.x - bounds.minX, bounds.maxX - center.x) - width / 2
+        let vertical = min(center.y - bounds.minY, bounds.maxY - center.y) - 34
+        return min(1, max(0, min(horizontal, vertical) / 24))
     }
 
     private func drawArcLabel(_ sector: Sector, center: CGPoint, radius: CGFloat, dark: Bool) {

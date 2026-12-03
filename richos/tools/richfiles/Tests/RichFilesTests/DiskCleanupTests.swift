@@ -94,6 +94,20 @@ final class DiskCleanupTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testHubFadesBeforeAChartEdgeCanCutOffCapacityDigits() {
+        let bounds = CGRect(x: 0, y: 0, width: 600, height: 480)
+        func opacity(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+            CleanupRingView.hubLabelOpacity(in: bounds, center: CGPoint(x: x, y: y), width: 220)
+        }
+        XCTAssertEqual(opacity(300, 240), 1)
+        XCTAssertEqual(opacity(122, 240), 0.5)
+        XCTAssertEqual(opacity(110, 240), 0)
+        XCTAssertEqual(opacity(500, 240), 0)
+        XCTAssertEqual(opacity(300, 30), 0)
+        XCTAssertEqual(opacity(300, 450), 0)
+    }
+
     func testClearedRingShowsObservedAndUnaccountedPartsSideBySide() {
         let change = CleanupSpaceChange(before: 17_800_000_000, after: 25_900_000_000,
                                         deletedAllocated: 9_400_000_000)
