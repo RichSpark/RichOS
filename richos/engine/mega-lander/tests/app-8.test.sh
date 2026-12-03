@@ -114,6 +114,111 @@ class Recovery(DesktopWork):
         self.assertTrue(self.call("complete", completion)["obligation_closed"])
         self.assertEqual(self.land_rows(), rows)
 
+    def test_recovery_output_after_interrupted_receipt_save(self):
+        args, worker, worktree = self.reviewed_change(
+            "output-receipt", lambda target: (target / "result.txt").write_text("Fixture result")
+        )
+        git = self.app.git
+        before = git(self.repo, "rev-parse", "main")
+        reviewed = git(worktree, "rev-parse", "HEAD")
+        save = self.app.save
+
+        def interrupt_receipt(path, record):
+            if record.get("integration", {}).get("output_pending"):
+                raise OSError("fixture Output receipt write interrupted")
+            save(path, record)
+
+        # Even the best-effort land history may be unavailable when the receipt fails.
+        with patch.object(self.app, "save", side_effect=interrupt_receipt), \
+                patch.object(self.app.W, "append_land_record", return_value=""):
+            with self.assertRaisesRegex(OSError, "fixture Output receipt write interrupted"):
+                self.call("integrate", args)
+        landed = git(self.repo, "rev-parse", "main")
+        self.assertNotEqual(landed, before)
+        self.assertEqual(git(self.repo, "show", "-s", "--format=%P", landed).split(), [before, reviewed])
+        interrupted = self.record_of(worker)["integration"]
+        self.assertFalse(interrupted["verified"])
+        self.assertNotIn("output_pending", interrupted)
+        self.assertEqual(self.land_rows(), [])
+        self.assertEqual(self.app.W.land_records(self.repo), [])
+
+        (self.repo / "separate.txt").write_text("Later fixture change")
+        git(self.repo, "add", "separate.txt")
+        git(self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "Later unrelated commit")
+        later = git(self.repo, "rev-parse", "main")
+        integrated = self.call("integrate", args)
+        self.assertTrue(integrated["work_integrated"])
+        self.assertEqual(integrated["output_pending"], [])
+        self.assertEqual(git(self.repo, "rev-parse", "main"), later)
+        marker, row = self.land_rows()
+        self.assertEqual((marker["source"], marker["path"], marker["commit"]),
+                         ("land-marker", str(self.repo), landed))
+        self.assertEqual((marker["land_marker"]["before"], marker["land_marker"]["reviewed"]),
+                         (before, reviewed))
+        self.assertEqual((row["source"], row["path"], row["from"], row["commit"]),
+                         ("land", str(self.repo / "result.txt"), str(Path(worktree) / "result.txt"), landed))
+        self.assertTrue(self.call("integrate", args)["work_integrated"])
+        self.assertEqual(self.land_rows(), [marker, row])
+
+    def test_recovery_output_from_a_legacy_land_record(self):
+        args = self.reviewed_pair("legacy-output-receipt")
+        save = self.app.save
+
+        def legacy_receipt(path, record):
+            if integration := record.get("integration"):
+                if integration.get("output_pending"):
+                    raise OSError("fixture legacy receipt write interrupted")
+                integration = {key: value for key, value in integration.items() if key != "output_session"}
+                record = {**record, "integration": integration}
+            save(path, record)
+
+        with patch.object(self.app, "save", side_effect=legacy_receipt), \
+                patch.object(self.app, "land_receipt_trailer", return_value="Legacy fixture merge"):
+            with self.assertRaisesRegex(OSError, "fixture legacy receipt write interrupted"):
+                self.call("integrate", args)
+        worker = self.record_of({"id": args["worker_id"]})
+        self.assertNotIn("output_session", worker["integration"])
+        self.assertEqual(len(self.app.W.land_records(self.repo)), 1)
+        self.assertEqual(self.land_rows(), [])
+        self.assertTrue(self.call("integrate", args)["work_integrated"])
+        self.assertEqual([row["source"] for row in self.land_rows()], ["land-marker", "land"])
+
+    def test_recovery_marker_acknowledgement_is_idempotent(self):
+        args = self.reviewed_pair("output-marker")
+        completion = {"worker_ids": [args["worker_id"]], "obligation_id": "fixture-task"}
+        load = self.app.load
+        interrupt_after_append = False
+
+        def interrupt_marker_write(name, path):
+            module = load(name, path)
+            if name == "richos_app_evidence":
+                append = module.append_land_marker
+
+                def append_marker(*args):
+                    if interrupt_after_append:
+                        append(*args)
+                    raise OSError("fixture marker write interrupted")
+
+                module.append_land_marker = append_marker
+            return module
+
+        with patch.object(self.app, "load", side_effect=interrupt_marker_write):
+            integrated = self.call("integrate", args)
+            self.assertTrue(integrated["work_integrated"])
+            self.assertEqual(integrated["output_pending"], [str(self.repo)])
+            self.assertEqual([row["source"] for row in self.land_rows()], ["land"])
+            interrupt_after_append = True
+            completed = self.call("complete", completion)
+            self.assertTrue(completed["obligation_closed"])
+            self.assertEqual(completed["output_pending"], [str(self.repo)])
+
+        rows = self.land_rows()
+        self.assertEqual([row["source"] for row in rows], ["land", "land-marker"])
+        self.assertTrue(self.call("complete", completion)["obligation_closed"])
+        self.assertNotIn("output_pending", self.record_of({"id": args["worker_id"]})["integration"])
+        self.assertEqual(self.land_rows(), rows)
+
 
 loader = unittest.defaultTestLoader
 methods = sys.argv[2:] or [name for name in loader.getTestCaseNames(Recovery)

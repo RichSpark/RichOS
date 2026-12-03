@@ -554,13 +554,46 @@ def landed_files(repo, before, landed):
     return [name for name in result.stdout.split("\0") if name]
 
 
-def witness_git_review(scope, repo, branch, before, after, reviewed):
+def land_marker_exists(evidence, root, session, repo, branch, before, after, reviewed):
+    """Check the journal under its writer lock. The receipt lock serializes this move's retries."""
+    with evidence._session_folder(root, session) as folder:
+        try:
+            fd = os.open(folder / evidence.WRITES_FILE, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return False
+        with os.fdopen(fd, "a+b") as stream:
+            stream.seek(0)
+            found = False
+            line = b""
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                marker = row.get("land_marker") if isinstance(row, dict) else None
+                if (isinstance(marker, dict) and row.get("source") == "land-marker"
+                        and row.get("session_id") == session and row.get("path") == repo
+                        and row.get("commit") == after and (marker.get("branch"), marker.get("before"),
+                                                            marker.get("reviewed")) == (branch, before, reviewed)):
+                    found = True
+            if line and not line.endswith(b"\n"):
+                # Separate any torn last write from the marker about to be appended.
+                stream.write(b"\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+    return found
+
+
+def witness_git_review(session, repo, branch, before, after, reviewed):
     try:
         evidence = load("richos_app_evidence", ENGINE / "scripts/lib/app-evidence.py")
-        evidence.append_land_marker(state() / "evidence", scope["binding"]["session_id"],
-                                    repo, branch, before, after, reviewed)
+        root = state() / "evidence"
+        if not land_marker_exists(evidence, root, session, os.path.realpath(repo), branch, before, after, reviewed):
+            evidence.append_land_marker(root, session, repo, branch, before, after, reviewed)
+        return True
     except Exception:  # noqa: BLE001 -- history never rolls back a successful Git update
         print("RichOS output: the Git integration marker could not be recorded.", file=sys.stderr)
+        return False
 
 
 def witness_land(session, worker, repo, worktree, before, landed):
@@ -586,11 +619,15 @@ def witness_land(session, worker, repo, worktree, before, landed):
         return False
 
 
-def write_pending_land_rows(path, worker, repo):
+def write_pending_output(path, worker, repo):
     integration = worker["integration"]
     pending = integration["output_pending"]
     move = pending[repo]
-    if witness_land(move["session"], worker, repo, move["worktree"], move["before"], move["after"]):
+    entry = landing_entry(integration, worker["request"]["repo"], repo)
+    marked = witness_git_review(move["session"], repo, entry["branch"], move["before"], move["after"],
+                                entry["commit"])
+    written = witness_land(move["session"], worker, repo, move["worktree"], move["before"], move["after"])
+    if marked and written:
         del pending[repo]
         if not pending:
             del integration["output_pending"]
@@ -601,14 +638,57 @@ def write_pending_land_rows(path, worker, repo):
             # Keep the move queued so the idempotent writer can try again.
             pending[repo] = move
             integration["output_pending"] = pending
-            print("RichOS output: the landed file receipt could not be updated.", file=sys.stderr)
+            print("RichOS output: the integration journal receipt could not be updated.", file=sys.stderr)
 
 
 def retry_pending_output(path, worker):
     integration = worker.get("integration", {})
     for repo in list(integration.get("output_pending", {})):
-        write_pending_land_rows(path, worker, repo)
+        write_pending_output(path, worker, repo)
     return sorted(integration.get("output_pending", {}))
+
+
+def record_output_move(path, worker, repo, session, worktree, before, after):
+    worker["integration"].setdefault("output_pending", {})[repo] = {
+        "session": session, "worktree": worktree, "before": before, "after": after,
+    }
+    save(path, worker)
+    write_pending_output(path, worker, repo)
+
+
+def land_receipt_trailer(worker_id):
+    return "RichOS-Work-Receipt: " + worker_id
+
+
+def recovered_output_move(scope, worker, repo, entry, tip):
+    """Find the move of an interrupted integration from its durable intent and Git."""
+    before, reviewed, branch = entry["before"], entry["commit"], entry["branch"]
+    if before == tip:
+        return None
+    if session := entry.get("output_session"):
+        trailer = land_receipt_trailer(worker["id"])
+        matches = git(repo, "log", "--first-parent", "--merges", "--format=%H %P",
+                      "--grep=^" + trailer + "$", before + ".." + tip)
+        for line in matches.splitlines():
+            after, *parents = line.split()
+            if parents == [before, reviewed]:
+                return session, after
+        return None
+    # Receipts saved by earlier versions have no merge trailer. A matching land
+    # record plus the exact Git parents identifies that app's move.
+    binding = scope["binding"]
+    for land in reversed(W.land_records(repo)):
+        after, session = land.get("commit"), land.get("session_id")
+        if (not isinstance(after, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", after)
+                or not session
+                or any(land.get(key) != binding[key] for key in ("thread_id", "entity_id"))
+                or (land.get("branch"), land.get("before"), land.get("reviewed_commit")) != (branch, before, reviewed)
+                or not is_ancestor(repo, after, tip)):
+            continue
+        parents, subject = git(repo, "show", "-s", "--format=%P%x00%s", after).split("\0", 1)
+        if parents.split() == [before, reviewed] and subject == "Merge reviewed work of " + worker["name"]:
+            return session, after
+    return None
 
 
 def admitted(record):
@@ -2676,6 +2756,7 @@ def integrate(scope_path,scope,args):
             if reviewer: require_current_assignment(scope,reviewer)
             if existing and existing.get("reviewer_id") != reviewer_id:
                 raise ValueError("integration already has a different reviewer; reconcile its receipt")
+            queued_output = set((existing or {}).get("output_pending", {}))
             retry_pending_output(path, worker)
             if existing and existing.get("verified"):
                 verification_evidence(scope,worker["id"])
@@ -2744,20 +2825,21 @@ def integrate(scope_path,scope,args):
                     if len(repositories_to_land)>1:
                         worker["integration"]["repos"]={r:{"commit":plan[r]["commit"],"branch":plan[r]["branch"],
                             "before":plan[r]["tip"]} for r in repositories_to_land[1:]}
-                    save(path,worker)
                 elif any(landing_entry(existing,repository,r).get("commit")!=plan[r]["commit"]
                          or landing_entry(existing,repository,r).get("branch")!=plan[r]["branch"] for r in plan):
                     raise ValueError("prepared integration identity changed")
-                else:
-                    # An intent recorded before another land moved the branch is
-                    # re-recorded against the tip it will actually merge onto;
-                    # otherwise the retry of an interrupted integrate could never
-                    # land at all.
-                    moved=[r for r in plan if not plan[r]["already"]
-                           and landing_entry(existing,repository,r)["before"]!=plan[r]["tip"]]
-                    for r in moved:
-                        landing_entry(worker["integration"],repository,r)["before"]=plan[r]["tip"]
-                    if moved: save(path,worker)
+                session = scope["binding"]["session_id"]
+                pending=[r for r in repositories_to_land if not plan[r]["already"]]
+                intent_changed = not existing
+                for repo in pending:
+                    entry = landing_entry(worker["integration"], repository, repo)
+                    tip = plan[repo]["tip"]
+                    # Save which session owns the actual attempt and the tip it will merge onto.
+                    if (entry["before"], entry.get("output_session")) != (tip, session):
+                        entry.update(before=tip, output_session=session)
+                        intent_changed = True
+                if intent_changed:
+                    save(path, worker)
                 read_scope(scope_path)
                 for repo in repositories_to_land:
                     entry=landing_entry(worker["integration"],repository,repo)
@@ -2777,16 +2859,19 @@ def integrate(scope_path,scope,args):
                 # Keep the real paths used by the command witness before cleanup can remove them.
                 worktree_paths={r:os.path.realpath(t["path"]) for r,t in targets.items()}
 
-                def record_merge(repo, branch, before, after, reviewed):
-                    worker["integration"].setdefault("output_pending", {})[repo] = {
-                        "session": scope["binding"]["session_id"], "worktree": worktree_paths[repo],
-                        "before": before, "after": after,
-                    }
-                    save(path, worker)
-                    witness_git_review(scope, repo, branch, before, after, reviewed)
-                    write_pending_land_rows(path, worker, repo)
+                if existing:
+                    for repo, target in plan.items():
+                        if target["already"] and repo not in queued_output:
+                            entry = landing_entry(existing, repository, repo)
+                            move = recovered_output_move(scope, worker, repo, entry, target["tip"])
+                            if move:
+                                original_session, after = move
+                                record_output_move(path, worker, repo, original_session, worktree_paths[repo],
+                                                   entry["before"], after)
 
-                pending=[r for r in repositories_to_land if not plan[r]["already"]]
+                def record_merge(repo, _branch, before, after, _reviewed):
+                    record_output_move(path, worker, repo, session, worktree_paths[repo], before, after)
+
                 refused=None
                 try:
                     if pending:
@@ -2796,7 +2881,8 @@ def integrate(scope_path,scope,args):
                             # Only the reviewed commits: a branch of the work holding anything else
                             # (an earlier attempt's WIP) is not merged, and its cleanup stays pending.
                             W.merge_and_land(worker["workspace_ref"],me=scope["binding"]["session_id"],
-                                             message="Merge reviewed work of %s\n\n%s" % (worker["name"],reviewed_by),
+                                             message="Merge reviewed work of %s\n\n%s\n\n%s" %
+                                             (worker["name"], reviewed_by, land_receipt_trailer(worker["id"])),
                                              only={r:plan[r]["commit"] for r in pending},
                                              on_merge=record_merge)
                 except W.SpecError as error:
