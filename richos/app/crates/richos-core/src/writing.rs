@@ -12,6 +12,8 @@ mod umless;
 
 /// Finish a grounded spoken edit or fluent everyday English on the device.
 pub fn local_automatic(text: &str) -> Option<String> {
+    let restarted = local::repeated_opening(text);
+    let text = restarted.as_deref().unwrap_or(text);
     local::short_text(text).or_else(|| structure::edit(text)).or_else(|| plain::edit(text)).or_else(|| sections::edit(text))
 }
 

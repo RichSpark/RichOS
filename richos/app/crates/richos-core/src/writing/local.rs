@@ -6,6 +6,64 @@ fn core(word: &str) -> &str {
     word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
 }
 
+/// Remove an immediately repeated subject and auxiliary before one proposition.
+/// Punctuated repetition, emphasis and quoted or explicitly literal text stay intact.
+pub(super) fn repeated_opening(raw: &str) -> Option<String> {
+    if raw.contains(['\n', '`', '"']) {
+        return None;
+    }
+    let words: Vec<_> = raw.split_whitespace().collect();
+    let [a, b, c, d, following, ..] = words.as_slice() else {
+        return None;
+    };
+    let pronoun = |s: &str| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "i" | "we" | "you" | "he" | "she" | "it" | "they"
+        )
+    };
+    let auxiliary = |s: &str| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "am" | "are"
+                | "is"
+                | "was"
+                | "were"
+                | "do"
+                | "did"
+                | "does"
+                | "can"
+                | "could"
+                | "should"
+                | "would"
+                | "will"
+                | "have"
+                | "has"
+                | "had"
+                | "might"
+                | "must"
+        )
+    };
+    if !a.eq_ignore_ascii_case(c)
+        || !b.eq_ignore_ascii_case(d)
+        || !(pronoun(a) && auxiliary(b) || auxiliary(a) && pronoun(b))
+        || !following.starts_with(char::is_lowercase)
+        || words[4..]
+            .iter()
+            .any(|w| matches!(*w, "literal" | "verbatim" | "quote" | "phrase" | "words"))
+    {
+        return None;
+    }
+    Some(
+        words[..2]
+            .iter()
+            .chain(&words[4..])
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
 pub(super) fn short_text(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty()
@@ -72,6 +130,32 @@ pub(super) fn short_text(raw: &str) -> Option<String> {
         Some(sentence)
     } else {
         Some(umless::mark_questions(&sentence))
+    }
+}
+
+#[cfg(test)]
+mod restarts {
+    use super::*;
+    #[test]
+    fn an_unpunctuated_repeated_question_or_statement_has_one_opening() {
+        assert_eq!(
+            repeated_opening("Can we can we board the train?").as_deref(),
+            Some("Can we board the train?")
+        );
+        assert_eq!(
+            repeated_opening("I was I was there yesterday.").as_deref(),
+            Some("I was there yesterday.")
+        );
+        for literal in [
+            "No, no, I want the other one.",
+            "I know I know the answer.",
+            "We can, we can do it!",
+            "Please type can we can we in the message.",
+            "Do they do they?",
+            "They can they cannot.",
+        ] {
+            assert!(repeated_opening(literal).is_none());
+        }
     }
 }
 
