@@ -1586,13 +1586,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !editSelection.contains(tile.id) { editSelection = [tile.id] }
             let frame = member?.frame ?? tile.frame
             let centre = CGPoint(x: frame.midX + end.x - start.x, y: frame.midY + end.y - start.y)
+            let parent = (member?.groups.count ?? 0) > 1 ? member?.groups.last : nil
             let destination = surface.tiles.reversed().first { group in
                 guard group.kind == .group else { return false }
-                let others = sweep.filter { $0.id != tile.id && $0.groups.contains(group.id) }
-                let bounds = CanvasGeometry.enclosingFrame(others.map(\.frame))
+                let members = sweep.filter { $0.groups.contains(group.id) && ($0.id != tile.id || group.id == parent) }
+                let bounds = CanvasGeometry.enclosingFrame(members.map(\.frame))
                 return !bounds.isNull && bounds.insetBy(dx: -5, dy: -5).contains(centre)
             }?.id
-            let parent = (member?.groups.count ?? 0) > 1 ? member?.groups.last : nil
             if editSelection.count == 1, let member, member.id == tile.id, parent != destination {
                 edit?.moveWindow(tile.id, into: destination, by: movement)
             } else {
