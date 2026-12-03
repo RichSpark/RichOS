@@ -2067,7 +2067,8 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
     let started = Instant::now();
     let attempted_stream = text.streaming.is_some();
     if let Some(t) = timings.filter(|_| attempted_stream) {
-        t.event("recognition_started", serde_json::json!({"model":"parakeet-ultra","streamed":true}));
+        t.event("recognition_started", serde_json::json!({"model":"parakeet-ultra","streamed":true,
+            "model_ready_at_capture_start":text.streaming.as_ref().is_some_and(|stream| stream.ready_at_start)}));
     }
     let streamed = text.streaming.take().and_then(|stream| stream.finish(count, stop))
         .and_then(|words| judge_transcript(&words).ok());

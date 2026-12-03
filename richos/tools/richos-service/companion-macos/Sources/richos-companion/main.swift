@@ -243,7 +243,8 @@ do {
     case "dictation-prepare": try await prepareDictationModels()
     case "dictation-stream":
         let standby = rest == ["--standby"]
-        try await transcribeDictationStream(updates: standby || rest == ["--updates"], standby: standby)
+        let sessions = rest == ["--sessions"]
+        try await transcribeDictationStream(updates: sessions || standby || rest == ["--updates"], standby: standby, sessions: sessions)
     case "doctor": cmdDoctor()
     case "ingest": try cmdIngest(rest)
     case "capture": cmdCapture(rest)
