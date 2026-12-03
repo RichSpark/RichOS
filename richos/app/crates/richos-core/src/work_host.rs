@@ -179,13 +179,13 @@ struct Backend {
     lease: Mutex<Option<Box<dyn Cognition>>>,
     inner: Mutex<Inner>,
     wake: Condvar,
-    /// Inbox rows the one rule held ([`WorkHost::may_send`]), by their end: given first, oldest
-    /// first, once their chat opens, even after later input has moved the scan past them. Its own
+    /// Inbox rows held by the launch rule or an unavailable owner, by their end. Revisit
+    /// them even after later input has moved the live session's scan past them. Its own
     /// lock, never taken while waiting on [`Self::inner`].
-    gate_held: Mutex<std::collections::BTreeSet<u64>>,
+    held_inputs: Mutex<std::collections::BTreeSet<u64>>,
     /// Inbox rows whose delivery the app's end cut off ([`WorkHost::next_for_stu`]), read at
     /// this back end's first selection; `None` until read. Its own lock, like
-    /// [`Self::gate_held`].
+    /// [`Self::held_inputs`].
     cut_off: Mutex<Option<std::collections::BTreeSet<u64>>>,
 }
 impl Backend {
@@ -194,7 +194,7 @@ impl Backend {
             live_delivery: Mutex::new(()),
             moving: Mutex::new(()),
             lease: Mutex::new(None),
-            gate_held: Mutex::new(Default::default()),
+            held_inputs: Mutex::new(Default::default()),
             cut_off: Mutex::new(None),
             inner: Mutex::new(Inner::default()),
             wake: Condvar::new(),
@@ -261,7 +261,7 @@ impl WorkHost {
         gate.when_a_chat_opens(Arc::new(move || {
             let Some(host) = host.upgrade() else { return };
             let backends: Vec<_> = host.backends.lock().unwrap().values().cloned().collect();
-            for backend in backends.iter().filter(|backend| !backend.gate_held.lock().unwrap().is_empty()
+            for backend in backends.iter().filter(|backend| !backend.held_inputs.lock().unwrap().is_empty()
                 || backend.cut_off.lock().unwrap().as_ref().is_some_and(|rows| !rows.is_empty())) {
                 backend.wake.notify_all();
             }
@@ -1157,6 +1157,21 @@ impl WorkHost {
     fn next_for_stu(self: &Arc<Self>, backend: &Arc<Backend>, binding: &ThreadBinding, mut after: u64,
         released: &mut Vec<u64>, given: &std::collections::HashSet<u64>) -> Result<Option<(crate::session_tools::Message, u64)>, String> {
         let scope = self.message_scope(binding);
+        let mut deferred = None;
+        let mut check_saved = |through| {
+            let message = crate::session_tools::saved_input(&scope, "stu", through)?;
+            match crate::session_tools::inactive_codex_input(&scope, &message) {
+                Ok(false) => Ok::<_, String>(Some((message, false))),
+                Ok(true) => {
+                    crate::session_tools::acknowledge(&scope, "stu", through)?;
+                    Ok(Some((message, true)))
+                }
+                Err(error) => {
+                    deferred.get_or_insert(error);
+                    Ok(None)
+                }
+            }
+        };
         // WORK THE APP'S END CUT OFF (the CEO's standing default: paused until he writes in this
         // chat, then it carries on). An input given to a session by an earlier run, read at this
         // back end's first selection: one whose turn
@@ -1178,47 +1193,46 @@ impl WorkHost {
             if !crate::turn_gate::allows(&self.turn_gate, binding, crate::turn_gate::Origin::CarriesOn) {
                 break;
             }
+            let Some((message, inactive)) = check_saved(through)? else { continue };
             if let Some(rows) = backend.cut_off.lock().unwrap().as_mut() {
                 rows.remove(&through);
             }
-            backend.gate_held.lock().unwrap().remove(&through);
-            let message = crate::session_tools::saved_input(&scope, "stu", through)?;
-            if crate::session_tools::inactive_codex_input(&message)? {
-                crate::session_tools::acknowledge(&scope, "stu", through)?;
-                continue;
-            }
-            if !self.held_for_screen(backend, binding, &message, through) {
+            backend.held_inputs.lock().unwrap().remove(&through);
+            if !inactive && !self.held_for_screen(backend, binding, &message, through) {
                 return Ok(Some((message, through)));
             }
         }
         let cut_off: std::collections::HashSet<u64> = backend.cut_off.lock().unwrap().iter().flatten().copied().collect();
-        // Held by the one rule before: given now, oldest first, if the user has been active in
-        // this chat since.
-        let held: Vec<u64> = backend.gate_held.lock().unwrap().iter().copied().collect();
+        // Revisit held rows oldest first, subject to the launch rule and current ownership.
+        let held: Vec<u64> = backend.held_inputs.lock().unwrap().iter().copied().collect();
         for through in held {
-            if given.contains(&through) || !self.may_send(binding, &format!("peer:{through}"), Some(through)) {
+            if given.contains(&through) {
                 continue;
             }
-            backend.gate_held.lock().unwrap().remove(&through);
-            let message = crate::session_tools::saved_input(&scope, "stu", through)?;
-            if crate::session_tools::inactive_codex_input(&message)? {
-                crate::session_tools::acknowledge(&scope, "stu", through)?;
+            let Some((message, inactive)) = check_saved(through)? else { continue };
+            if !inactive && !self.may_send(binding, &format!("peer:{through}"), Some(through)) {
                 continue;
             }
-            if !self.held_for_screen(backend, binding, &message, through) {
+            backend.held_inputs.lock().unwrap().remove(&through);
+            if !inactive && !self.held_for_screen(backend, binding, &message, through) {
                 return Ok(Some((message, through)));
             }
         }
-        while let Some(through) = released.pop() {
-            let message = crate::session_tools::saved_input(&scope, "stu", through)
-                .inspect_err(|_| released.push(through))?;
-            if !self.held_for_screen(backend, binding, &message, through) {
+        for index in (0..released.len()).rev() {
+            let through = released[index];
+            let Some((message, inactive)) = check_saved(through)? else { continue };
+            released.remove(index);
+            if !inactive && !self.held_for_screen(backend, binding, &message, through) {
                 return Ok(Some((message, through)));
             }
         }
         loop {
-            let Some((message, through)) = crate::session_tools::pending_after(&scope, "stu", after)? else {
-                return Ok(None);
+            let Some((message, through)) = crate::session_tools::pending_after_with_held(&scope, "stu", after, |held| {
+                if !given.contains(&held) {
+                    backend.held_inputs.lock().unwrap().insert(held);
+                }
+            })? else {
+                return deferred.map_or(Ok(None), Err);
             };
             // Cut-off input is given from above, and only from there.
             if given.contains(&through) || cut_off.contains(&through) {
@@ -1228,7 +1242,7 @@ impl WorkHost {
             // Saved before the app opened and not running then: it waits, and what was
             // written after it still goes (`may_send`).
             if !self.may_send(binding, &format!("peer:{through}"), Some(through)) {
-                backend.gate_held.lock().unwrap().insert(through);
+                backend.held_inputs.lock().unwrap().insert(through);
                 after = through;
                 continue;
             }
@@ -5709,6 +5723,88 @@ mod tests {
         h.host.shutdown();assert_eq!(h.work_prompts.lock().unwrap().len(),1);
         assert!(crate::session_tools::pending(&scope,"rich").unwrap().is_none());
         std::fs::remove_dir_all(h.root).unwrap();
+    }
+
+    #[test]
+    fn unreadable_codex_ownership_defers_only_its_team_report() {
+        use crate::{session_tools, turn_gate::TurnGate};
+
+        for (attempted, terminal_takes_over) in [(false, false), (true, false), (true, true)] {
+            let h = harness(0);
+            let scope = h.host.message_scope(&h.binding);
+            let early_gate = (!attempted).then(|| TurnGate::at_launch(&h.state));
+            let locator = h.root.join("connections/_automatic/codex/pair");
+            std::fs::create_dir_all(&locator).unwrap();
+            let metadata = locator.join("connection.json");
+            let mut record = serde_json::json!({
+                "version": 1, "entity_id": "_automatic", "thread_id": "codex", "connection_id": "pair",
+                "binding": {"entity_id": scope.entity_id, "thread_id": scope.thread_id},
+            });
+            std::fs::write(&metadata, record.to_string()).unwrap();
+            let (through, _) = session_tools::observe_channel(&scope, "Earlier Codex report", session_tools::BridgeReference {
+                connection_id: "pair".into(), message_id: "earlier".into(), payload_digest: "fixture".into(),
+                locator: locator.to_str().unwrap().into(), reply_to: None,
+            }).unwrap();
+            let input = format!("peer:{through}");
+            if attempted {
+                session_tools::begin_attempt(&scope, "stu", &input, "prior-session").unwrap();
+                session_tools::accept_live_handoff(&scope, "stu", through).unwrap();
+                std::fs::write(&metadata, b"{").unwrap();
+            } else {
+                std::fs::remove_file(&metadata).unwrap();
+            }
+            let gate = Arc::new(early_gate.unwrap_or_else(|| TurnGate::at_launch(&h.state)));
+            h.host.set_turn_gate(Arc::clone(&gate));
+            if attempted {
+                said(&h);
+                gate.user_acted(&h.binding);
+            } else {
+                let backend = Backend::new();
+                for _ in 0..2 {
+                    let pending = h.host.next_for_stu(&backend, &h.binding, 0, &mut Vec::new(), &Default::default());
+                    assert!(matches!(pending, Err(error) if error.contains("ownership unavailable")));
+                }
+                let admission: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(h.state.join(crate::turn_gate::RECORD)).unwrap()).unwrap();
+                assert_eq!(admission["open"], serde_json::json!([]));
+            }
+            let sender = h.root.join("peer-status.json");
+            session_tools::bind(&sender, &scope, "front-session", "rich", None).unwrap();
+            session_tools::send(&sender, &scope, serde_json::json!({"text": "Later ordinary team input"})).unwrap();
+            assert!(session_tools::undelivered(&scope, "stu").unwrap());
+            h.host.wake_messages(&h.binding);
+            // Hang guard. The provider's prompts and durable receipts prove the order.
+            assert!(h.host.wait_for_completed(1, std::time::Duration::from_secs(30)));
+            assert_eq!(handed_over(&h, "Later ordinary team input"), 1);
+            assert_eq!(handed_over(&h, "Earlier Codex report"), 0);
+            assert!(matches!(session_tools::pending(&scope, "stu"),
+                Err(error) if error.contains("ownership unavailable")));
+            assert_eq!(session_tools::previous_attempt(&scope, "stu", &input).unwrap().is_some(), attempted);
+
+            if terminal_takes_over {
+                record["binding"] = serde_json::json!({"entity_id": "_terminal", "thread_id": "terminal-owner"});
+            }
+            let repaired = locator.join("repaired.json");
+            std::fs::write(&repaired, record.to_string()).unwrap();
+            std::fs::rename(repaired, metadata).unwrap();
+            if terminal_takes_over {
+                assert!(session_tools::pending(&scope, "stu").unwrap().is_none());
+            } else {
+                h.host.wake_messages(&h.binding);
+                // Hang guard. The earlier report must now reach Stu once.
+                assert!(h.host.wait_for_completed(2, std::time::Duration::from_secs(30)));
+            }
+            h.host.shutdown();
+            assert_eq!(handed_over(&h, "Earlier Codex report"), usize::from(!terminal_takes_over));
+            assert_eq!(handed_over(&h, "Later ordinary team input"), 1);
+            assert!(session_tools::pending(&scope, "stu").unwrap().is_none());
+            assert!(session_tools::previous_attempt(&scope, "stu", &input).unwrap().is_none());
+            if attempted && !terminal_takes_over {
+                assert!(h.work_prompts.lock().unwrap().iter().any(|prompt|
+                    prompt.contains("Earlier Codex report") && prompt.contains("prior-session")));
+            }
+            std::fs::remove_dir_all(h.root).unwrap();
+        }
     }
 
     #[test]
