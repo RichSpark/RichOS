@@ -4753,6 +4753,30 @@ class HuntV2_03_TheBudgetBoundsEveryCleanupStage(Base):
         self.assertTrue(os.path.isdir(neighbor))
         self.assertNotIn(branch, branches(self.entity))
 
+    def test_first_cleanup_failure_time_survives_deferral_retries_and_reads(self):
+        rec, _path = self._discarded("zach-opus-failure-time")
+        clock = [100.0]
+        with patch.object(ws, "now", side_effect=lambda: clock[0]), \
+                patch.object(ws, "stop_processes", return_value={}), \
+                patch.object(ws, "stop_containers", return_value={}), \
+                patch.object(ws, "stop_test_instances", return_value={}):
+            self.assertFalse(ws._delete(rec, ws.live_workspaces(rec), branches=True, why="discarded",
+                                       processes={}, deadline=100.0))
+            deferred = self.rec(rec["name"])["deletion"]
+            self.assertEqual(deferred["attempts"], 0)
+            self.assertNotIn("first_failed_at", deferred)
+            clock[0] = first = 200.0
+            with patch.object(ws, "remove_workspace", return_value=(False, "controlled disk failure")):
+                for _ in range(ws.RETRY_TELL_CEO_AFTER):
+                    self.assertEqual(ws.retry_due(), [(rec["key"], False)])
+                    clock[0] += 60
+            self.assertEqual(self.rec(rec["name"])["deletion"]["first_failed_at"], first)
+            lines = ws.failing_deletion_lines()
+            self.assertEqual(len(lines), 1)
+            self.assertIn("since %s" % ws.iso(first), lines[0])
+            clock[0] += 120
+            self.assertEqual(ws.failing_deletion_lines(), lines)
+
     def test_recovered_lock_does_not_admit_a_branch_retry_after_the_deadline(self):
         branch = "cc/zach-opus-recovered"
         run("git", "-C", self.other, "branch", branch)

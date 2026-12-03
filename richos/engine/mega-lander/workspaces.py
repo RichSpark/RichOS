@@ -8407,8 +8407,11 @@ def _delete(rec, workspaces, branches, why, processes=None, deadline=None, memo=
             fresh["deletion"] = d
             outcome = "deletion-deferred"
         elif failures:
-            d = fresh.get("deletion") or {"attempts": 0, "first_failed_at": now()}
-            d["attempts"] = d.get("attempts", 0) + 1
+            d = fresh.get("deletion") or {}
+            attempts = d.get("attempts", 0)
+            if not attempts:
+                d["first_failed_at"] = now()
+            d["attempts"] = attempts + 1
             d["last_error"] = "; ".join(failures)[:2000]
             d["next_at"] = now() + min(RETRY_CAP_SECONDS, RETRY_BASE_SECONDS * (2 ** (d["attempts"] - 1)))
             d["branches"] = bool(branches)
@@ -9525,9 +9528,14 @@ def _new_deletion_lines(sid, lines, record=True):
 
 
 def failing_deletion_lines():
-    return ["TELL THE CEO: deleting %s has failed %d times since %s: %s" % (
-        r.get("name"), r["deletion"].get("attempts"), iso(r["deletion"].get("first_failed_at")),
-        r["deletion"].get("last_error")) for r in keeps_failing()]
+    lines = []
+    for rec in keeps_failing():
+        deletion = rec["deletion"]
+        first = deletion.get("first_failed_at")
+        since = " since %s" % iso(first) if first is not None else ""
+        lines.append("TELL THE CEO: deleting %s has failed %d times%s: %s" %
+                     (rec.get("name"), deletion.get("attempts"), since, deletion.get("last_error")))
+    return lines
 
 
 # ---------------------------------------------------------------------------
