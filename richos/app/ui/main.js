@@ -2038,9 +2038,15 @@ async function refreshNavigation() {
   } catch (_) {
     return;
   }
-  if (!latest || request !== navRead) return;
+  if (request === navRead) applyNavigationSnapshot(latest);
+}
+
+function applyNavigationSnapshot(latest) {
+  if (!latest || latest.sequence <= navTree.sequence) return;
   navTree = latest;
-  if (navTree.active) activeContext = navTree.active;
+  if (navTree.active && (!activeContext || navTree.active.binding_revision >= activeContext.binding_revision)) {
+    activeContext = navTree.active;
+  }
   renderRail();
   renderScopeHeader();
   if (mainView === "conversation") {
@@ -4752,10 +4758,8 @@ Bridge.listen("rich://worker-upserted", ({ payload }) => {
 });
 
 Bridge.listen("rich://thread-summary-updated", ({ payload }) => {
-  // The sidebar's own row. Computed by the spine exactly as `thread::summaries` computes
-  // it, so a live row and a re-listed row cannot disagree — which is why this refreshes the
-  // rail rather than patching one label in place.
-  if (payload.threadId) refreshNavigation();
+  // The native chat-list observer publishes the refreshed rail for this event.
+  if (Bridge.isMock && payload.threadId) refreshNavigation();
 });
 
 // ---------------------------------------------------------------------------------------
@@ -6740,14 +6744,19 @@ Bridge.listen("rich://turn-started", ({ payload }) => {
 Bridge.listen("rich://turn-completed", ({ payload }) => {
   liveStatus.delete(payload.threadId);
   if (!threadRow(payload.threadId)?.chat && payload.threadId !== activeThreadId) liveStatus.set(payload.threadId, "unseen");
-  refreshNavigation();
+  if (Bridge.isMock) refreshNavigation();
+  else renderRail();
 });
 Bridge.listen("rich://turn-error", ({ payload }) => {
   liveStatus.delete(payload.threadId);
   if (!threadRow(payload.threadId)?.chat && payload.threadId !== activeThreadId) liveStatus.set(payload.threadId, "failed");
-  refreshNavigation();
+  if (Bridge.isMock) refreshNavigation();
+  else renderRail();
 });
-Bridge.listen("rich://chat-list-changed", refreshNavigation);
+Bridge.listen("rich://chat-list-changed", ({ payload }) => {
+  if (payload) applyNavigationSnapshot(payload);
+  else refreshNavigation();
+});
 window.addEventListener("focus", () => {
   refreshNavigation();
   openNotificationChat();

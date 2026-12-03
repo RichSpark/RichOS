@@ -86,6 +86,16 @@ def design_for(stage, scenario, rounds, theme):
     return None
 
 
+def numbered_shots(directory):
+    shots = []
+    for shot in directory.glob('*.png'):
+        # The walk's %02d format pads the sequence to a minimum of two digits.
+        match = re.fullmatch(r'([0-9]{2,})-(.+)', shot.stem)
+        if match:
+            shots.append((int(match[1]), shot, match[2]))
+    return sorted(shots)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('evidence', type=pathlib.Path)
@@ -95,12 +105,12 @@ def main(argv=None):
     p.add_argument('--before', type=pathlib.Path)
     args = p.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
+    before = {}
+    if args.before:
+        for _, shot, rest in numbered_shots(args.before):
+            before.setdefault(rest, shot)
     written = 0
-    for shot in sorted(args.evidence.glob('[0-9][0-9]-*.png')):
-        match = re.match(r'\d+-(.+)$', shot.stem)
-        if not match:
-            continue
-        rest = match.group(1)
+    for _, shot, rest in numbered_shots(args.evidence):
         stage = next((s for s, _, _ in sorted(STATES, key=lambda row: -len(row[0])) if rest.endswith('-' + s)), None)
         if not stage:
             continue
@@ -110,10 +120,9 @@ def main(argv=None):
             continue
         columns = [column(design, f'Design: {design.parent.parent.name} {design.stem}'),
                    column(shot, f'App: {scenario} · {stage}')]
-        if args.before:
-            older = next(iter(sorted(args.before.glob(f'[0-9][0-9]-{scenario}-{stage}.png'))), None)
-            if older:
-                columns.append(column(older, f'Before: {scenario} · {stage}'))
+        older = before.get(rest)
+        if older:
+            columns.append(column(older, f'Before: {scenario} · {stage}'))
         width = sum(c.width for c in columns) + 24 * (len(columns) - 1)
         sheet = Image.new('RGB', (width, HEIGHT + 44), (90, 90, 90))
         x = 0
