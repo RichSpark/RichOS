@@ -619,6 +619,7 @@
 [richos] a saved turn from before RichOS opened waits until the user is active in its chat
 [richos] the conversation's turn gate was already set
 [richos] the open chats could not be written for the review watcher: {}
+[richos] the open chats were written for the review watcher after a retry
 [richos] the work host's turn gate was already set
 [richos] a Codex report set aside waits: {}
 [richos] Codex reports set aside go to Stu with the next report on their connection: {}
