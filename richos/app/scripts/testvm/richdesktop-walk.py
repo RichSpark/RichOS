@@ -40,6 +40,14 @@ never over each other); a sweep saved as a view; Saved Views with the search fie
 drawn focus border) and with a name typed (no icon over the text); then Dock hiding turned on while
 RichDesktop runs (the panels give way to the edge tab), the pointer at the bottom edge (the panels come
 back with the Dock), the pointer away again and Dock hiding off. Pass --laptop with it for 1280 x 800.
+
+--arrange walks Arrange (rounds 113-114): three tiles dragged with the real pointer, Undo three times
+(each step back compared with the picture before that move; Undo then unavailable), one move kept with
+Done and read back from Workspaces.json at the canvas scale (the tile lands where the pointer let go);
+then the Dock: with no room beside it (this guest's Dock fills the width) the controls are in the menu
+bar, with a small Dock (tile size 32) they sit beside it, and they go back to the menu bar when the Dock
+is full again; the Dock row is read from the accessibility tree and the menu bar kept as a picture
+(the Arrange walk). Each tile is taken hold of beside its name as OCR reads it.
 The pictures are judged beside round 112's captures (beside.py) and their text measured (contrast.py).
 
 Every check goes to DIR/checks.json and every look to DIR/*.png; a failed check is recorded and the
@@ -260,7 +268,9 @@ class Walk:
             self.key(53)
             return True
         found = self.nodes(RD, "--title", item, "--role", "AXMenuItem", "--in", "app")
-        if not found:
+        if not found or found[0].get("enabled") is False:
+            # Absent, or disabled (Desktop while already at the Desktop): close the menu, or the
+            # next click on the icon only closes it.
             self.key(53)
             return False
         m = found[0]
@@ -764,6 +774,164 @@ class Walk:
             self.shot(f"{t}-33-dock-back")
             self.record(f"{t}: RichDesktop is quit from its own menu and its process is gone", self.quit())
 
+    # ------------------------------------------------------------ --arrange (Arrange moves, Undo, a full Dock)
+    def tile_grips(self, name, wanted):
+        """{title: (x, y)}: for each title, the first OCR word that starts with its word, and a point
+        `offset` points below (+) or above (-) that word's center: on the tile, clear of its name."""
+        sys.path.insert(0, str(HERE.parent / "qa" / "lib"))
+        import qaocr
+        found = {}
+        for word in qaocr.words(str(self.out / f"{name}.png")):
+            for title, (start, offset) in wanted.items():
+                if title not in found and word["text"].startswith(start):
+                    found[title] = (word["l"] + word["w"] // 2, word["t"] + word["h"] // 2 + offset)
+        return found
+
+    def undo_enabled(self):
+        found = self.nodes(RD, "--title", "Undo", "--role", "AXButton")
+        return bool(found) and found[0].get("enabled") is not False
+
+    def menu_bar_controls(self):
+        """The accessibility labels of RichDesktop's own status items (DesktopPanels' menu bar controls)."""
+        # The status items: System Events gives this agent process no "menu bar 2" in the guest and
+        # ax.sh's tree does not reach them, so this reads what it can and the picture is the record.
+        return [n.get("desc") or n.get("title") for n in self.nodes(RD, "--role", "AXMenuBarItem", "--in", "menubar")
+                if (n.get("desc") or n.get("title")) and n["y"] < 25]
+
+    def dock_row_controls(self):
+        return [n.get("desc") for n in self.nodes(RD, "--role", "AXButton")
+                if n.get("desc") in ("Overview", "Desktop", "Back", "Forward", "Saved Views") and n["y"] > 700]
+
+    def arrange_moves(self):
+        """Arrange: three moves with the real pointer, each tile following the pointer (the
+        picture's tile edges before and after, beside the drag); Undo three times steps back
+        through them one at a time and is then unavailable; a move kept with Done is saved with
+        the drag's offset at the canvas scale. Then the Dock: no room beside it puts the controls
+        in the menu bar, room beside a small Dock brings them beside it, and a full Dock again
+        sends them back."""
+        from PIL import Image, ImageChops
+        code, text = run([HERE / "guest.sh", self.vm, "--push", HERE / "tcc-grant.py", "/Users/admin/tcc-grant.py"], 60)
+        self.record("tcc-grant.py is in the guest", code == 0, text[-200:])
+        self.grant_ahead()
+        self.fixture(False)
+        self.open_desktop_as("arrange")
+        time.sleep(4)
+        if not self.press(RD, "New Workspace"):
+            self.status_menu("New Workspace…")
+        time.sleep(3)
+        self.press(RD, "Create Workspace")
+        time.sleep(6)
+        self.shot("50-canvas")
+        self.appearance(True)  # the canvas names, light and dark
+        self.shot("50b-canvas-dark")
+        self.appearance(False)
+        if not self.press(RD, "Arrange"):
+            self.record("Arrange is on the canvas bar", False)
+            return
+        time.sleep(2)
+        self.shot("51-arrange")
+        self.tree("51-arrange")
+        self.record("Undo is unavailable before any change", not self.undo_enabled())
+        # Rounds 113-114: Arrange keeps the canvas where it was ("the canvas stays still while you work"),
+        # so a fresh canvas's fit (cap 0.72) still places the tiles.
+        items, rects, titles = self.layout(0.72)
+        if not items or len(items) < 3:
+            self.record("Arrange: three members on the canvas", False, json.dumps(titles))
+            return
+        ws0 = self.workspace()
+        frames0 = {i[1]: i[2] for i in items_of(ws0)}
+
+        def picture(name):
+            self.shot(name)
+            with Image.open(self.out / f"{name}.png") as image:
+                return image.convert("RGB")
+
+        from PIL import ImageFilter
+
+        def same(a, b):
+            # Tiles in the same places: the canvas below the bar and its hint, with thin lines (a
+            # selection outline the move left and Undo clears) eroded away; a tile out of place
+            # leaves a whole edge and face behind.
+            area = (0, 95, a.width, 900)
+            diff = ImageChops.difference(a.crop(area), b.crop(area)).convert("L").point(lambda v: 255 if v > 24 else 0)
+            return diff.filter(ImageFilter.MinFilter(5)).getbbox() is None
+
+        frames = [picture("52-before-moves")]
+        # Where to take hold of each tile comes from the picture itself: the tile's name as drawn
+        # (its "behind" tag, or the name under the icon), a point on the tile beside it that nothing
+        # covers. The layout math above places tiles for sweeps; a drag must land on the tile drawn.
+        grips = self.tile_grips("52-before-moves", {"Draft.txt": ("Draft.txt", -60), "Notes.txt": ("Notes.txt", -60),
+                                                    "Calculator": ("Calculator", 45)})
+        self.record("the three tiles to drag are found by their names on the canvas", len(grips) == 3, json.dumps(grips))
+        if len(grips) < 3:
+            return
+        moves = []
+        order = [titles.index(t) for t in ("Draft.txt", "Notes.txt", "Calculator") if t in titles]
+        if len(order) < 3:
+            self.record("Arrange: Draft.txt, Notes.txt and Calculator are members", False, json.dumps(titles))
+            return
+        for n, (index, (dx, dy)) in enumerate(zip(order, [(-90, 60), (70, -50), (40, 70)]), start=1):
+            p = grips[titles[index]]
+            end = (p[0] + dx, p[1] + dy)
+            self.pointer(f"{p[0]},{p[1]}", f"{(p[0] + end[0]) // 2},{(p[1] + end[1]) // 2}", f"{end[0]},{end[1]}")
+            time.sleep(1.5)
+            after = picture(f"53-move-{n}")
+            changed = ImageChops.difference(frames[-1], after).convert("L").point(lambda v: 255 if v > 24 else 0).getbbox()
+            moves.append({"title": titles[index], "id": items[index][1], "from": p, "to": end, "changed_box": changed})
+            self.record(f"Arrange move {n}: dragging {titles[index]} by ({dx}, {dy}) changes the canvas", changed is not None, json.dumps(moves[-1]))
+            frames.append(after)
+        self.record("Undo is available after three moves", self.undo_enabled())
+        for n in (1, 2, 3):
+            self.press(RD, "Undo")
+            time.sleep(1.5)
+            back = picture(f"54-undo-{n}")
+            target = frames[3 - n]
+            self.record(f"Undo {n} puts the canvas back as it was before move {4 - n}", same(back, target),
+                        "a difference remains" if not same(back, target) else "")
+        self.record("after three Undos, Undo is unavailable again", not self.undo_enabled())
+        # One move kept with Done: saved with the drag's offset at the canvas scale.
+        index = order[0]
+        p = grips[titles[index]]
+        dx, dy = (-90, 60)
+        end = (p[0] + dx, p[1] + dy)
+        self.pointer(f"{p[0]},{p[1]}", f"{(p[0] + end[0]) // 2},{(p[1] + end[1]) // 2}", f"{end[0]},{end[1]}")
+        time.sleep(1.5)
+        self.shot("55-kept-move")
+        self.press(RD, "Done")
+        time.sleep(3)
+        self.shot("56-after-done")
+        ws1 = self.workspace()
+        frames1 = {i[1]: i[2] for i in items_of(ws1)} if ws1 else {}
+        scale = rects[index][2] / items[index][2][2]
+        moved = items[index][1]
+        before, after = frames0.get(moved), frames1.get(moved)
+        offset = (round((after[0] - before[0]) * scale), round((after[1] - before[1]) * scale)) if before and after else None
+        others = [k for k in frames0 if k != moved and frames1.get(k) != frames0[k]]
+        ok = offset is not None and abs(offset[0] - dx) <= 6 and abs(offset[1] - dy) <= 6 and not others
+        self.record(f"Done saves {titles[index]} moved by the pointer's offset and nothing else moved", ok,
+                    json.dumps({"pointer": [dx, dy], "saved_offset_on_canvas": offset, "scale": round(scale, 4), "others_moved": others}))
+        # The Dock: this guest's Dock fills the 1680-point width, so there is no room beside it; a small
+        # Dock (tile size 32) leaves room; then back to the guest's own Dock (tile size 64).
+        self.status_menu("Desktop")
+        time.sleep(2)
+        states = {}
+        for n, (name, size) in enumerate((("full", None), ("room", 32), ("full-again", 64))):
+            if size:
+                self.guest(f"defaults write com.apple.dock tilesize -int {size} && killall Dock")
+                time.sleep(6)
+                self.status_menu("Desktop")
+                time.sleep(3)
+            self.shot(f"6{n}-dock-{name}")
+            self.tree(f"6{n}-dock-{name}")
+            states[name] = {"dock_row": self.dock_row_controls(), "menu_bar": self.menu_bar_controls()}
+
+        self.record("with no room beside the Dock the controls are not beside it (the menu bar: 60-dock-full.png)",
+                    not states["full"]["dock_row"], json.dumps(states["full"]))
+        self.record("with room beside a small Dock the controls sit beside it (61-dock-room.png)",
+                    len(states["room"]["dock_row"]) >= 3, json.dumps(states["room"]))
+        self.record("with the Dock full again the controls leave its side (the menu bar: 62-dock-full-again.png)",
+                    not states["full-again"]["dock_row"], json.dumps(states["full-again"]))
+
     def open_desktop_as(self, t):
         self.osa(f'tell application "System Events" to tell process "{TA}" to set frontmost to true',
                  f'tell application "System Events" to tell process "{TA}" to click menu item "Open RichDesktop" of menu "View" of menu bar item "View" of menu bar 1')
@@ -798,11 +966,14 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--laptop", action="store_true", help="the 1280 x 800 primary fixture (TESTVM_DISPLAY=1280x800)")
     parser.add_argument("--fixes", action="store_true", help="only the five fixed looks, light then dark (with --laptop at 1280 x 800)")
+    parser.add_argument("--arrange", action="store_true", help="Arrange moves with the pointer, Undo through them, and a Dock with no room beside it")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     walk = Walk(args.vm, args.out)
     try:
-        if args.fixes:
+        if args.arrange:
+            walk.arrange_moves()
+        elif args.fixes:
             walk.fixes(args.laptop)
         else:
             (walk.laptop if args.laptop else walk.walk)()
