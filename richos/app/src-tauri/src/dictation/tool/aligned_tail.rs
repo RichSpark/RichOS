@@ -39,6 +39,59 @@ fn matches_anchor(candidate: &[Word<'_>], anchor: &[Word<'_>]) -> bool {
         .all(|(a, b)| a.text.eq_ignore_ascii_case(b.text))
 }
 
+/// Ignore only punctuation attached to the end of ordinary words. Preserve
+/// numbers, addresses, spellings, quotation and literal code exactly.
+pub(super) fn same_speech(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    if [left, right]
+        .iter()
+        .any(|s| s.contains(['\n', '`', '"', '/', '@', '_', '\\']))
+    {
+        return false;
+    }
+    fn surface(word: &str) -> &str {
+        let stripped = word.trim_end_matches(['.', ',', ':', ';', '?', '!']);
+        if stripped.ends_with(char::is_alphabetic) {
+            stripped
+        } else {
+            word
+        }
+    }
+    let mut before = left.split_whitespace();
+    let mut after = right.split_whitespace().peekable();
+    loop {
+        let (a, b) = match (before.next(), after.next()) {
+            (Some(a), Some(b)) => (a, b),
+            (None, None) => return true,
+            _ => return false,
+        };
+        if a == b {
+            continue;
+        }
+        let core = surface(a);
+        if core != surface(b) {
+            return false;
+        }
+        let x = &a[core.len()..];
+        let y = &b[core.len()..];
+        if let Some(next) = after.peek() {
+            if !next.starts_with(char::is_lowercase) {
+                return false;
+            }
+            let streaming_stop = [x, y].iter().any(|p| matches!(*p, "." | "?" | "!"));
+            let coordinated = [x, y].iter().all(|p| matches!(*p, "," | ""))
+                && matches!(*next, "and" | "or" | "but");
+            if !streaming_stop && !coordinated {
+                return false;
+            }
+        } else if !x.is_empty() && !y.is_empty() && x != y {
+            return false;
+        }
+    }
+}
+
 pub(super) fn complete(draft: &str, revision: &str, original: &str) -> Option<String> {
     if draft.len() > 16000
         || original.len() > 18000
@@ -64,10 +117,7 @@ pub(super) fn complete(draft: &str, revision: &str, original: &str) -> Option<St
         let original_end = final_words[count - 1].end;
         // Revisions in the spoken prefix invalidate the edit, even for punctuation
         // inside a number. Only spacing from the streaming packet may differ.
-        if !draft[..previous[count - 1].end]
-            .split_whitespace()
-            .eq(original[..original_end].split_whitespace())
-        {
+        if !same_speech(&draft[..previous[count - 1].end], &original[..original_end]) {
             continue;
         }
         let tail = &original[original_end..];
@@ -121,6 +171,29 @@ pub(super) fn complete(draft: &str, revision: &str, original: &str) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn punctuation_between_words_can_settle_while_decimals_and_identifiers_stay_exact() {
+        assert!(same_speech(
+            "The trial ended. yesterday at noon",
+            "The trial ended yesterday at noon."
+        ));
+        assert!(!same_speech("Stop, George.", "Stop George."));
+        assert!(!same_speech("No, more work.", "No more work."));
+        assert!(!same_speech("Ready? Send it.", "Ready. Send it."));
+        for (a, b) in [
+            ("Pay 2.53 today.", "Pay 253 today."),
+            ("Use a.b now.", "Use ab now."),
+            ("I said X17.", "I said X17"),
+            ("The file is `foo.`", "The file is `foo`"),
+            ("Send it to j@p.net.", "Send it to j@p.net"),
+        ] {
+            assert!(!same_speech(a, b));
+        }
+        assert!(!same_speech(
+            "Send the draft today.",
+            "Send the draft tomorrow."
+        ));
+    }
     #[test]
     fn retains_an_edited_name_across_a_changed_unfinished_word() {
         let partial = "Please discuss the plan with grier at the weekly spring";

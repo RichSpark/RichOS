@@ -34,6 +34,13 @@ fn ready_to_prepare(input: &str) -> bool {
 }
 
 fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
+    if super::aligned_tail::same_speech(input, original) {
+        let edit = revision.trim_end();
+        if original.ends_with('?') && !edit.ends_with('?') && !edit.contains('\n') {
+            return Some(format!("{}?", edit.trim_end_matches(['.', '!'])));
+        }
+        return Some(revision.into());
+    }
     continuation::complete(input, revision, original)
         .or_else(|| super::sentence_reuse::complete(input, revision, original))
         .or_else(|| super::aligned_tail::complete(input, revision, original))
@@ -132,9 +139,7 @@ impl Early {
             }
             let input = progress.active.as_deref()?;
             let until = *wait_until.get_or_insert_with(|| {
-                if input.trim_end_matches(['.', '?', '!'])
-                    == original.trim_end_matches(['.', '?', '!'])
-                {
+                if super::aligned_tail::same_speech(input, original) {
                     deadline
                 } else if complete(input, input, original).is_some() {
                     // This partial already covers the final words or has a verified
