@@ -3,15 +3,43 @@
 use super::{automatic, continuation};
 use std::collections::VecDeque;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::{self, RecvTimeoutError},
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[derive(Default)]
+struct Progress {
+    active: Option<String>,
+    finished: bool,
+    results: VecDeque<(String, automatic::Revision)>,
+}
+
+fn ready_to_prepare(input: &str) -> bool {
+    let words: Vec<_> = input.split_whitespace().take(18).collect();
+    words.len() == 18
+        || (words.len() >= 8
+            && (words.iter().any(|w| {
+                w.bytes().any(|b| b.is_ascii_digit()) || w.chars().skip(1).any(char::is_uppercase)
+            }) || ["sorry", "scratch", "actually", "instead"]
+                .iter()
+                .any(|cue| {
+                    words.iter().any(|w| {
+                        w.trim_matches(|c: char| !c.is_alphabetic())
+                            .eq_ignore_ascii_case(cue)
+                    })
+                })))
+}
+
+fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
+    continuation::complete(input, revision, original)
+        .or_else(|| super::sentence_reuse::complete(input, revision, original))
+}
+
 pub(super) struct Early {
-    results: Arc<Mutex<VecDeque<(String, automatic::Revision)>>>,
+    progress: Arc<(Mutex<Progress>, Condvar)>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -21,10 +49,10 @@ impl Early {
         revise: impl Fn(&str, &AtomicBool) -> Option<automatic::Revision> + Send + 'static,
     ) -> Option<(Self, mpsc::SyncSender<String>)> {
         let (feed, drafts) = mpsc::sync_channel::<String>(16);
-        let results = Arc::new(Mutex::new(VecDeque::with_capacity(3)));
+        let progress = Arc::new((Mutex::new(Progress::default()), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let cache = results.clone();
+        let worker_progress = progress.clone();
         let worker = thread::Builder::new()
             .name("dictation-early-cleanup".into())
             .spawn(move || {
@@ -42,27 +70,38 @@ impl Early {
                     let Some(input) = latest.take() else {
                         continue;
                     };
-                    if input.split_whitespace().count() < 18 {
+                    if !ready_to_prepare(&input) {
                         continue;
                     }
+                    let (lock, changed) = &*worker_progress;
+                    {
+                        let mut pending = lock.lock().unwrap_or_else(|p| p.into_inner());
+                        if pending.finished {
+                            break;
+                        }
+                        pending.active = Some(input.clone());
+                    }
                     last_call = Some(Instant::now());
-                    let Some(revision) = revise(&input, &flag) else {
+                    let result = revise(&input, &flag).filter(|r| r.provider_failure.is_none());
+                    let mut pending = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    pending.active = None;
+                    changed.notify_all();
+                    let Some(revision) = result else {
                         break;
                     };
-                    if revision.provider_failure.is_some() {
+                    if pending.results.len() == 3 {
+                        pending.results.pop_front();
+                    }
+                    pending.results.push_back((input, revision));
+                    if pending.finished {
                         break;
                     }
-                    let mut completed = cache.lock().unwrap_or_else(|p| p.into_inner());
-                    if completed.len() == 3 {
-                        completed.pop_front();
-                    }
-                    completed.push_back((input, revision));
                 }
             })
             .ok()?;
         Some((
             Self {
-                results,
+                progress,
                 stop,
                 worker: Some(worker),
             },
@@ -70,17 +109,47 @@ impl Early {
         ))
     }
 
-    pub fn resolve(mut self, original: &str) -> Option<automatic::Revision> {
-        self.cancel();
-        let mut results = self.results.lock().unwrap_or_else(|p| p.into_inner());
-        while let Some((input, mut revision)) = results.pop_back() {
-            if let Some(text) = continuation::complete(&input, &revision.text, original)
-                .or_else(|| super::sentence_reuse::complete(&input, &revision.text, original)) {
-                revision.text = text;
-                return Some(revision);
+    pub fn resolve(
+        self,
+        original: &str,
+        canceled: &AtomicBool,
+        deadline: Instant,
+    ) -> Option<automatic::Revision> {
+        // Stop scheduling partials. A request that already covers the ending can
+        // complete under the final request's original deadline.
+        let (lock, changed) = &*self.progress;
+        let mut progress = lock.lock().unwrap_or_else(|p| p.into_inner());
+        progress.finished = true;
+        changed.notify_all();
+        let mut wait_until = None;
+        loop {
+            while let Some((input, mut revision)) = progress.results.pop_back() {
+                if let Some(text) = complete(&input, &revision.text, original) {
+                    revision.text = text;
+                    return Some(revision);
+                }
             }
+            let input = progress.active.as_deref()?;
+            let until = *wait_until.get_or_insert_with(|| {
+                if input.trim_end_matches(['.', '?', '!'])
+                    == original.trim_end_matches(['.', '?', '!'])
+                {
+                    deadline
+                } else if complete(input, input, original).is_some() {
+                    deadline.min(Instant::now() + Duration::from_millis(650))
+                } else {
+                    Instant::now()
+                }
+            });
+            if canceled.load(Ordering::Acquire) {
+                return None;
+            }
+            let left = until.checked_duration_since(Instant::now())?;
+            progress = changed
+                .wait_timeout(progress, left.min(Duration::from_millis(40)))
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
         }
-        None
     }
 
     fn cancel(&mut self) {
@@ -102,6 +171,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finish_joins_the_matching_request_that_has_already_started() {
+        let input = "We have 42 packages ready for shipping today.";
+        let (began, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let (early, feed) = Early::start(move |s, _| {
+            began.send(()).unwrap();
+            held.recv().unwrap();
+            Some(automatic::Revision {
+                request: "pending".into(),
+                text: s.into(),
+                on_device: false,
+                used_formatter: false,
+                used_codex: false,
+                context_ms: None,
+                spelling_hints: None,
+                locally_corrected: false,
+                memory_ready: false,
+                document_context: false,
+                provider_failure: None,
+                provider_ms: Some(1),
+            })
+        })
+        .unwrap();
+        feed.send(input.into()).unwrap();
+        started.recv().unwrap();
+        let watch = early.progress.clone();
+        let owner = thread::spawn(move || {
+            early.resolve(
+                input,
+                &AtomicBool::new(false),
+                Instant::now() + richos_core::writing::DEADLINE,
+            )
+        });
+        let (lock, changed) = &*watch;
+        let guard = changed
+            .wait_while(lock.lock().unwrap(), |s| !s.finished)
+            .unwrap();
+        drop(guard);
+        release.send(()).unwrap();
+        assert_eq!(owner.join().unwrap().unwrap().request, "pending");
+    }
+
+    #[test]
     fn uses_the_completed_request_only_for_the_matching_recording() {
         let partial = "Please let the team know that the prototype will be ready for the next review on day 18.";
         for (rest, expected) in [
@@ -111,7 +223,9 @@ mod tests {
             let (mut early, feed) = Early::start(|_, _| {
                 Some(automatic::Revision {
                     request: "one".into(),
-                        on_device: false, used_formatter: false, used_codex: false,
+                    on_device: false,
+                    used_formatter: false,
+                    used_codex: false,
                     text: "Ready on day 18.".into(),
                     context_ms: None,
                     spelling_hints: None,
@@ -126,7 +240,11 @@ mod tests {
             feed.send(partial.into()).unwrap();
             drop(feed);
             early.worker.take().unwrap().join().unwrap();
-            let result = early.resolve(&format!("{partial}{rest}"));
+            let result = early.resolve(
+                &format!("{partial}{rest}"),
+                &AtomicBool::new(false),
+                Instant::now(),
+            );
             assert_eq!(result.as_ref().map(|r| r.text.as_str()), expected);
         }
     }
