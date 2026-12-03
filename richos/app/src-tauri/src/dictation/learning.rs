@@ -16,14 +16,75 @@ struct Pair {
     from: String,
     to: String,
     confirmed: bool,
+    #[serde(default)]
+    signature: bool,
+}
+
+impl Pair {
+    fn valid(&self) -> bool {
+        if !self.signature {
+            return plausible(&self.from, &self.to);
+        }
+        self.from != self.to
+            && [&self.from, &self.to].iter().all(|s| {
+                (2..=36).contains(&s.chars().count())
+                    && s.starts_with(char::is_uppercase)
+                    && s.chars().all(char::is_alphabetic)
+            })
+            && self.from.chars().next() == self.to.chars().next()
+            && richos_core::spoken::levenshtein(&self.from.to_lowercase(), &self.to.to_lowercase())
+                <= 2
+    }
+}
+
+// A short name at the end of a signed message can also be an ordinary word.
+// Require a separate closing line and never transfer that edit into the body.
+fn signature(text: &str) -> Option<(&str, &str, &str)> {
+    let end = text.trim_end().trim_end_matches('.');
+    let name = end.split_whitespace().next_back()?;
+    let head = &end[..end.len() - name.len()];
+    let closing = head
+        .trim_end()
+        .trim_end_matches(',')
+        .trim_end()
+        .lines()
+        .next_back()?
+        .trim();
+    if !matches!(
+        closing.to_ascii_lowercase().as_str(),
+        "best"
+            | "all the best"
+            | "best wishes"
+            | "regards"
+            | "kind regards"
+            | "best regards"
+            | "warm regards"
+            | "thanks"
+            | "many thanks"
+            | "thank you"
+            | "cheers"
+            | "sincerely"
+            | "yours sincerely"
+            | "yours truly"
+    ) {
+        return None;
+    }
+    Some((head, name, &text[end.len()..]))
+}
+
+fn signature_change(before: &str, after: &str) -> Option<(String, String)> {
+    if !prose(before) || !prose(after) {
+        return None;
+    }
+    let (head, from, tail) = signature(before)?;
+    let (prefix, to, suffix) = signature(after)?;
+    (head == prefix && tail == suffix).then(|| (from.to_owned(), to.to_owned()))
 }
 
 pub fn optional<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Memory>, D::Error> {
     let value = serde_json::Value::deserialize(input)?;
     Ok(serde_json::from_value::<Memory>(value).ok().filter(|m| {
-        !m.generation.is_empty()
-            && m.pairs.len() <= MAX_PAIRS
-            && m.pairs.iter().all(|p| plausible(&p.from, &p.to))
+        !m.generation.is_empty() && m.pairs.len() <= MAX_PAIRS && m.pairs.iter().all(Pair::valid)
     }))
 }
 
@@ -65,21 +126,34 @@ impl Memory {
             self.generation = richos_core::cleaner::capture_id();
             return "undone_spelling";
         }
-        let Some((from, to)) = change(before, after) else {
+        let (from, to, signature) = if let Some((from, to)) = signature_change(before, after) {
+            (from, to, true)
+        } else if let Some((from, to)) = change(before, after) {
+            (from, to, false)
+        } else {
             return "other_edit";
         };
-        if let Some(pair) = self.pairs.iter_mut().find(|p| p.from == from && p.to == to) {
+        let candidate = Pair {
+            from,
+            to,
+            signature,
+            confirmed: false,
+        };
+        if !candidate.valid() {
+            return "other_edit";
+        }
+        if let Some(pair) = self
+            .pairs
+            .iter_mut()
+            .find(|p| p.signature == signature && p.from == candidate.from && p.to == candidate.to)
+        {
             pair.confirmed = true;
             return "repeated_spelling";
         }
         if self.pairs.len() >= MAX_PAIRS {
             return "memory_full";
         }
-        self.pairs.push(Pair {
-            from,
-            to,
-            confirmed: false,
-        });
+        self.pairs.push(candidate);
         "possible_spelling"
     }
 
@@ -113,13 +187,28 @@ impl Memory {
         let mut changes = Vec::new();
         for pair in &self.pairs {
             if !pair.confirmed
-                || !plausible(&pair.from, &pair.to)
+                || !pair.valid()
                 || self
                     .pairs
                     .iter()
                     .any(|p| p.from.eq_ignore_ascii_case(&pair.from) && p.to != pair.to)
-                || matches_for(original, &pair.from).next().is_none()
             {
+                continue;
+            }
+            if pair.signature {
+                let Some((head, name, _)) = signature(edited) else {
+                    continue;
+                };
+                let heard = original
+                    .trim_end_matches(|c: char| !c.is_alphabetic())
+                    .split_whitespace()
+                    .next_back();
+                if name == pair.from && heard.is_some_and(|w| w.eq_ignore_ascii_case(name)) {
+                    changes.push((head.len(), head.len() + name.len(), pair.to.as_str()));
+                }
+                continue;
+            }
+            if matches_for(original, &pair.from).next().is_none() {
                 continue;
             }
             for at in matches_for(edited, &pair.from) {
@@ -127,6 +216,7 @@ impl Memory {
             }
         }
         changes.sort_unstable();
+        changes.dedup();
         if changes.is_empty() || changes.windows(2).any(|w| w[0].1 > w[1].0) {
             return None;
         }
@@ -176,6 +266,10 @@ pub fn observe(
 }
 
 fn reversed(before: &str, after: &str, pair: &Pair) -> bool {
+    if pair.signature {
+        return signature_change(before, after)
+            .is_some_and(|(a, b)| a == pair.to && b == pair.from);
+    }
     matches_for(before, &pair.to).any(|i| {
         after
             .strip_prefix(&before[..i])
@@ -357,6 +451,30 @@ mod tests {
             m.observe(raw, edited);
         }
         assert_eq!(m.observe(edited, raw), "undone_spelling");
+        assert!(m.pairs.is_empty());
+    }
+
+    #[test]
+    fn short_signatures_stay_in_the_closing_line() {
+        let mut m = Memory::default();
+        let body = "Thanks for sending the notes.";
+        let before = format!("{body}\n\nBest,\nRose");
+        let after = format!("{body}\n\nBest,\nRo");
+        assert_eq!(m.observe(&before, &after), "possible_spelling");
+        assert_eq!(
+            m.observe("Other text.\nRegards, Rose.", "Other text.\nRegards, Ro."),
+            "repeated_spelling"
+        );
+        assert_eq!(
+            m.apply("Other text. Best rose.", &before),
+            Some(after.clone())
+        );
+        assert_eq!(
+            m.apply("Please ask Rose tomorrow.", "Please ask Rose tomorrow."),
+            None
+        );
+        assert_eq!(m.apply("Other text. Best Sam.", &before), None);
+        assert_eq!(m.observe(&after, &before), "undone_spelling");
         assert!(m.pairs.is_empty());
     }
 
