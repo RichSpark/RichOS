@@ -934,6 +934,12 @@ if wants "P5-84b"; then
         "$?" "$(cat "$SB/fable-notice-retry.report")"
 fi
 
+if wants "P5-84c"; then
+    replay manual-notice-flush
+    check "P5-84c  manual watch replays a notice after a failed stdout flush" \
+        "$?" "$(cat "$SB/manual-notice-flush.report")"
+fi
+
 if wants "P5-101"; then
     replay local-deadline
     check "P5-101  a local quota deadline takes priority over a later provider slot or reset retry" \

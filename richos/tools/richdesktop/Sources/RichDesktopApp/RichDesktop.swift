@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import OSLog
 import RichDesktopCore
 
@@ -50,6 +51,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pendingURL: URL?
     private var settingsWindow: DesktopPopup?
     private var wheelHintWindow: DesktopPopup?
+    private var focusNotice: DesktopPopup?
+    private var focusNoticeExpiry: Task<Void, Never>?
     private let wheelStatus = DesktopWheelStatus()
     private var wheelSettled: Timer?
     private var catalogue: SavedViewsPanel!
@@ -72,6 +75,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var placement: Task<Void, Never>?
     private var ordering: Task<Void, Never>?
     private var focusMonitor: Timer?
+    private var focusedEscapeMonitor: Any?
     private var existingWindows: Set<WindowIdentity> = []
     private var loadingFocus = false
     private var pendingFocus: DesktopView?
@@ -80,15 +84,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var preferredMember: UUID?
     private var placeStatuses: [UUID: CanvasPlace] = [:]
     private var pendingPlaceActions: Set<UUID> = []
-    private var openingPlaces: [UUID: String] = [:]
+    private var openingPlaces: [UUID: CanvasPlace] = [:]
     private var stagePreview = false
     private var paused: DesktopView?
     private var sweep: [CanvasGeometry.Member] = []
+    private var canvasOwners: [UUID: String] = [:]
     private var sweepTargets = CanvasGeometry.SweepTargets(members: [])
     private var groupMembers: [UUID: [UUID]] = [:]
     private var edit: CanvasArrangement?
     private var editSelection: Set<UUID> = []
     private var canvasScale: CGFloat = 1
+    private var arrangeViewport: (bounds: CGRect, scale: CGFloat)?
     private var importLoading = false
     private var addWindowsPopup: DesktopPopup?
     private var membersPopup: DesktopPopup?
@@ -146,7 +152,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.onKeyboardSelection = { [weak self] selection in self?.openViaKeyboard(selection) }
         surface.onPrimaryKey = { [weak self] in self?.acknowledgeWheel(at: nil) ?? false }
         surface.onPlaceAction = { [weak self] id, action in self?.performPlace(id, action: action) }
-        surface.onEditDrag = { [weak self] tile, start, end in self?.dragArrangement(tile, from: start, to: end) }
+        surface.onEditDrag = { [weak self] tile, start, end, resize in
+            self?.dragArrangement(tile, from: start, to: end, resize: resize)
+        }
         controls = DesktopPanels(onAction: { [weak self] action in self?.perform(action) }, onScroll: { [weak self] event in
             self?.scroll(event, at: CGPoint(x: -1, y: -1))
         })
@@ -227,6 +235,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        dismissFocusNotice()
+        stopObservingFocusedEscape()
         panel.orderOut(nil)
         controls.dismiss()
         dockMonitor?.invalidate()
@@ -283,7 +293,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             else if stagePreview || wheelPreview { statusText += " · previews" }
             else if behind > 0 { statusText += " · \(behind) behind" }
             if let referenceOffered, let window = newReferences[referenceOffered] {
-                statusText += " · new window"
+                statusText += " · 1 new window"
                 section("New window · " + window.title + " · " + (window.application.localizedName ?? "App"), in: menu)
                 add("Include in This View", #selector(includeOfferedReference), to: menu)
                 add("Not Now", #selector(dismissOfferedReference), to: menu)
@@ -294,6 +304,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if wheelWaiting && !wheelPreview { section("Finishing Scroll", in: menu) }
             section("In This View", in: menu)
             appendMembers(rows, to: menu)
+            if let moment = linkedMediaMoment() {
+                add("Play " + moment.time, #selector(playLinkedMediaMoment), to: menu)
+            }
             let extras = newReferences.values.filter { $0.identity != referenceOffered }
                 .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             if !extras.isEmpty {
@@ -731,6 +744,61 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.settingsWindow = nil
     }
 
+    private func showFocusNotice(_ message: String, for duration: Duration = .seconds(5)) {
+        guard let safe = coordinates?.appKitSafeFrame else { return }
+        dismissFocusNotice()
+        let text = message as NSString
+        let attributes: [NSAttributedString.Key: Any] = [.font: DesktopFonts.text(16)]
+        let width = min(480, safe.width - 24, ceil(text.size(withAttributes: attributes).width) + 32)
+        guard width > 32 else { return }
+        let lines = text.boundingRect(with: CGSize(width: width - 32, height: .greatestFiniteMagnitude),
+                                      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes)
+        let size = CGSize(width: width, height: max(44, ceil(lines.height) + 24))
+        let notice = DesktopPopup(title: "RichDesktop notice", content: DesktopNotice(message: message, size: size))
+        notice.ignoresMouseEvents = true
+        notice.setFrame(CGRect(x: safe.midX - size.width / 2, y: safe.maxY - size.height - 12,
+                               width: size.width, height: size.height).integral, display: true)
+        focusNotice = notice
+        notice.orderFrontRegardless()
+        focusNoticeExpiry = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            if !Task.isCancelled { self?.dismissFocusNotice() }
+        }
+    }
+
+    private func dismissFocusNotice() {
+        focusNoticeExpiry?.cancel()
+        focusNoticeExpiry = nil
+        focusNotice?.close()
+        focusNotice = nil
+    }
+
+    private func observeFocusedEscape() {
+        guard focusedEscapeMonitor == nil, AXIsProcessTrusted() else { return }
+        // Observe just the plain Escape gesture and leave its delivery entirely
+        // with AppKit. RichDesktop never reads or stores typed text.
+        focusedEscapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == kVK_Escape, !event.isARepeat,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.panel.isVisible, self.paused == nil, !self.loadingFocus,
+                      NSApp.modalWindow == nil, let app = NSWorkspace.shared.frontmostApplication,
+                      self.focus.members.contains(where: { $0.identity.process == app.processIdentifier }) else { return }
+                let name = app.localizedName ?? "the focused app"
+                let command = self.shortcuts?.isRegistered(.stepOut) == true ? "Step Out with ⌃⌥↑ or in the RichDesktop menu."
+                    : "Choose Step Out in the RichDesktop menu."
+                self.showFocusNotice("Esc went to \(name), which has the keyboard. " + command)
+                self.trace.info("showed native Escape guidance")
+            }
+        }
+    }
+
+    private func stopObservingFocusedEscape() {
+        guard let monitor = focusedEscapeMonitor else { return }
+        NSEvent.removeMonitor(monitor)
+        focusedEscapeMonitor = nil
+    }
+
     private func placeSettings() {
         guard let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
         let menu = status.button.flatMap { $0.window?.convertToScreen($0.convert($0.bounds, to: nil)) }
@@ -775,9 +843,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .canvas: show(.overview)
         case .saved(let id, _): show(.canvas(id))
         case .focus(let id, _, let single):
-            if single, let prior = lastFraming[id], prior.count > 1 { show(.focus(id, prior, single: false)) }
+            if single, let prior = previousFraming(in: id) { show(.focus(id, prior, single: false)) }
             else { show(.canvas(id)) }
         }
+    }
+
+    private func previousFraming(in id: UUID) -> [UUID]? {
+        guard let remembered = lastFraming[id], let workspace = currentWorkspace else { return nil }
+        let members = Set(workspace.items.flatMap(\.windowIDs))
+        let remaining = remembered.filter(members.contains)
+        return remaining.count > 1 ? remaining : nil
     }
 
     @objc private func back() {
@@ -948,6 +1023,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let previousFrames = visibleWindowTiles()
         surface.stopTransition()
         surface.clearNotice()
+        dismissFocusNotice()
+        stopObservingFocusedEscape()
         surface.afterPaint = nil
         generation += 1
         handoff?.cancel()
@@ -967,7 +1044,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         liveFrames = [:]
         observedNativeFrames = [:]
         savedViewChanged = false
-        let deferredCount = dismissedReferences.count
+        let leftOut = view != current && focusedMembers(in: current) != nil && focusedMembers(in: view) == nil
+            ? Array(newReferences.values) : []
         newReferences = [:]
         dismissedReferences = []
         referenceOffered = nil
@@ -1012,11 +1090,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updateScreen()
             if mapSpan != nil { refreshDesktopPreview() }
             render()
-            if deferredCount > 0, view != .overview, focusedMembers(in: view) == nil {
-                surface.hint = deferredCount == 1
-                    ? "The window you left out is still open in its app."
-                    : "The \(deferredCount) windows you left out are still open in their apps."
-            }
             if let mapSpan {
                 let count = desktopPreview.count
                 surface.afterPaint = { [weak self] in
@@ -1044,6 +1117,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             refreshPreviews()
         }
         rebuildMenu()
+        if let window = leftOut.first {
+            let message = leftOut.count == 1
+                ? "“" + window.title + "” is still open in " + (window.application.localizedName ?? "its app") + "."
+                : "The \(leftOut.count) windows you left out are still open in their apps."
+            if view == .desktop { showFocusNotice(message) }
+            else { surface.showNotice(message) }
+        }
     }
 
     private func refreshPreviews() {
@@ -1156,6 +1236,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.addWindowsPopup?.close()
                     self.addWindowsPopup = nil
                     self.edit?.add([option.model], items: [option.item])
+                    self.editSelection = [option.item.id]
                     self.render()
                     self.surface.hint = "“" + option.model.label + "” is back in this workspace."
                 }
@@ -1329,8 +1410,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             } else {
                 label(ids.count == 1 ? workspace.windows.first { $0.id == ids.first }?.label ?? "1 window" : "\(ids.count) windows in focus", style: .title)
-                label("●  Not saved yet", style: .attention)
-                button("+  Save This View…", #selector(saveView), enabled: !storageProblem, primary: true)
+                if referenceOffered == nil {
+                    label("●  Not saved yet", style: .attention)
+                    button("+  Save This View…", #selector(saveView), enabled: !storageProblem, primary: true)
+                }
             }
             let behind = memberRows(ids, in: workspace).filter { $0.state.hasPrefix("Behind") }
             if !behind.isEmpty {
@@ -1343,7 +1426,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             canvasActions.spacer()
             if let referenceOffered, let window = newReferences[referenceOffered] {
                 let owner = window.application.localizedName ?? "App"
-                label("●  New window: \(window.title) · \(owner)", style: .attention)
+                label("●  New window: \(window.title) opened in \(owner)", style: .attention)
                 button("Include in This View", #selector(includeOfferedReference), enabled: !storageProblem, primary: true)
                 button("Not Now", #selector(dismissOfferedReference))
             }
@@ -1351,6 +1434,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if needsYou > 0 {
                 let text = needsYou == 1 ? "1 item needs you" : "\(needsYou) items need you"
                 button("⚠  " + text, #selector(showMembers(_:)))
+            }
+            if let moment = linkedMediaMoment() {
+                button("Play " + moment.time, #selector(playLinkedMediaMoment), tip: "Open this moment in the owning app")
             }
             button("In this view  ⌄", #selector(showMembers(_:)))
         }
@@ -1380,11 +1466,20 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         closeSettings()
         guard NSApp.modalWindow == nil, let workspace = currentWorkspace, canArrange() else { return }
         edit = CanvasArrangement(workspace)
+        let bounds = CanvasGeometry.enclosingFrame(workspace.items.map(\.frame))
+        if !bounds.isNull { arrangeViewport = (bounds, canvasScale) }
         editSelection = []
         show(current, record: false)
     }
 
     @objc private func cancelArrange() {
+        let changed = edit.map { $0.workspace != currentWorkspace } ?? false
+        endArrange()
+        if changed { surface.showNotice("Nothing was changed. The canvas is the way it was.") }
+    }
+
+    private func endArrange() {
+        arrangeViewport = nil
         edit = nil
         editSelection = []
         show(current, record: false)
@@ -1392,10 +1487,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func doneArrange() {
         guard let edit, let index = library.workspaces.firstIndex(where: { $0.id == edit.workspace.id }) else { return }
+        guard edit.workspace != library.workspaces[index] else { endArrange(); return }
         var updated = library
         updated.workspaces[index] = edit.workspace
         updated.workspaces[index].arranged = true
-        if persist(updated) { cancelArrange() }
+        if persist(updated) {
+            endArrange()
+            surface.showNotice("Arrangement kept.")
+        }
     }
 
     @objc private func undoArrange() {
@@ -1413,9 +1512,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func ungroupSelection() {
         clearGroupName()
+        let windows = editSelection.flatMap { groupMembers[$0] ?? [] }
         for id in editSelection { edit?.ungroup(id) }
-        editSelection = []
+        editSelection = Set(windows)
         render()
+        surface.showNotice("Ungrouped. Every window is still on the canvas.")
     }
 
     @objc private func renameSelection() {
@@ -1474,20 +1575,44 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         namingGroup = nil
     }
 
-    private func dragArrangement(_ tile: CanvasTile, from start: CGPoint, to end: CGPoint) {
+    private func dragArrangement(_ tile: CanvasTile, from start: CGPoint, to end: CGPoint, resize: Bool) {
         let member = sweep.first { $0.id == tile.id }
-        let dx = (end.x - start.x) / canvasScale, dy = (end.y - start.y) / canvasScale
-        if tile.frame.maxX - start.x <= 13, tile.frame.maxY - start.y <= 13 {
-            edit?.resize(tile.id, to: CGSize(width: tile.frame.width / canvasScale + dx, height: tile.frame.height / canvasScale + dy))
-        } else if let group = surface.group(at: end), !groupMembers[group.id, default: []].contains(tile.id), tile.kind == .window {
-            edit?.moveWindow(tile.id, into: group.id)
-        } else if (member?.groups.count ?? 0) > 1, surface.group(at: end) == nil, tile.kind == .window {
-            edit?.moveWindow(tile.id, into: nil)
+        let movement = CGVector(dx: (end.x - start.x) / canvasScale, dy: (end.y - start.y) / canvasScale)
+        if resize {
+            let size = surface.arrangedSize(of: tile, from: start, to: end)
+            edit?.resize(tile.id, to: CGSize(width: size.width / canvasScale, height: size.height / canvasScale))
+            editSelection = [tile.id]
         } else {
-            edit?.move(tile.id, by: CGVector(dx: dx, dy: dy))
+            if !editSelection.contains(tile.id) { editSelection = [tile.id] }
+            let frame = member?.frame ?? tile.frame
+            let centre = CGPoint(x: frame.midX + end.x - start.x, y: frame.midY + end.y - start.y)
+            let parent = (member?.groups.count ?? 0) > 1 ? member?.groups.last : nil
+            let destination = surface.tiles.reversed().first { group in
+                guard group.kind == .group else { return false }
+                let members = sweep.filter { $0.groups.contains(group.id) && ($0.id != tile.id || group.id == parent) }
+                let bounds = CanvasGeometry.enclosingFrame(members.map(\.frame))
+                return !bounds.isNull && bounds.insetBy(dx: -5, dy: -5).contains(centre)
+            }?.id
+            if editSelection.count == 1, let member, member.id == tile.id, parent != destination {
+                edit?.moveWindow(tile.id, into: destination, by: movement)
+            } else {
+                edit?.move(editSelection, by: movement)
+            }
         }
-        editSelection = [tile.id]
         render()
+        if !resize, editSelection.count == 1,
+           let notice = groupChange(for: tile.id, previous: member?.groups) {
+            surface.showNotice(notice)
+        }
+    }
+
+    private func groupChange(for id: UUID, previous: [UUID]?) -> String? {
+        guard let previous, let current = sweep.first(where: { $0.id == id })?.groups,
+              previous != current else { return nil }
+        if current.count > 1, let group = surface.tiles.first(where: { $0.id == current.last }) {
+            return "Moved into “" + group.title + "”."
+        }
+        return "Moved out of the group."
     }
 
     private func escapeCanvas() {
@@ -1581,10 +1706,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             presented = workspace.items
         }
-        let content = CGRect(x: 22, y: 82, width: max(1, surface.bounds.width - 44), height: max(1, surface.bounds.height - 106))
-        let bounds = CanvasGeometry.enclosingFrame(presented.map(\.frame))
+        let bounds = arrangeViewport?.bounds ?? CanvasGeometry.enclosingFrame(presented.map(\.frame))
         let miniature = focusedMembers(in: current) == nil && workspace.arranged != true && edit == nil
-        let fit = CanvasGeometry.fitted(bounds, within: content, maximumScale: miniature ? 0.72 : 1)
+        let fit = CanvasGeometry.fitted(bounds, within: canvasContent, maximumScale: arrangeViewport?.scale ?? (miniature ? 0.72 : 1))
         groupMembers = [:]
         guard !fit.isNull else {
             surface.tiles = []
@@ -1593,17 +1717,36 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         canvasScale = fit.width / bounds.width
-        let outer = CanvasItem.group(id: workspace.id, name: workspace.name, frame: fit, items: presented)
-        sweep = CanvasGeometry.members(in: [outer])
+        sweep = CanvasGeometry.members(in: presented).map { member in
+            let frame = member.frame
+            return CanvasGeometry.Member(id: member.id,
+                frame: CGRect(x: fit.minX + (frame.minX - bounds.minX) * canvasScale,
+                              y: fit.minY + (frame.minY - bounds.minY) * canvasScale,
+                              width: frame.width * canvasScale, height: frame.height * canvasScale),
+                groups: [workspace.id] + member.groups)
+        }
         let names = Dictionary(workspace.windows.map { ($0.id, $0) }, uniquingKeysWith: { value, _ in value })
-        var appNames: [UUID: String] = [:]
+        canvasOwners = [:]
         let windows: [CanvasTile] = sweep.compactMap { member in
             guard let entry = names[member.id] else { return nil }
             let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: entry.source.bundleIdentifier)
             let icon = appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
-            appNames[member.id] = appURL.map { $0.deletingPathExtension().lastPathComponent } ?? entry.label
+            canvasOwners[member.id] = appURL.map { $0.deletingPathExtension().lastPathComponent } ?? entry.label
             return CanvasTile(id: member.id, title: entry.label, frame: member.frame, kind: .window, icon: icon)
         }
+        surface.tiles = windows + groupTiles(for: presented)
+        surface.arrangeGroups = edit == nil ? [:] : groupMembers
+        refreshWindowTags(in: workspace)
+    }
+
+    private var canvasContent: CGRect {
+        CGRect(x: 22, y: 82, width: max(1, surface.bounds.width - 44), height: max(1, surface.bounds.height - 106))
+    }
+
+    private func refreshWindowTags(in workspace: Workspace) {
+        let tiles = surface.tiles.filter { $0.kind != .coveredLabel }
+        let windows = tiles.filter { $0.kind == .window }
+        let names = Dictionary(workspace.windows.map { ($0.id, $0) }, uniquingKeysWith: { value, _ in value })
         let titleWidths = Dictionary(windows.map { ($0.id, CanvasSurface.titleWidth($0.title)) },
                                      uniquingKeysWith: { value, _ in value })
         // Previews can arrive after layout. Reserve both possible name positions
@@ -1614,23 +1757,25 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               CanvasSurface.windowTagFrame(for: tile)])
         }, uniquingKeysWith: { value, _ in value })
         let titlesNeedingTags = Set(windows.filter { tile in
-            tile.frame.width < 60 || tile.frame.height < 22 ||
+            if (placeStatuses[tile.id] != nil || names[tile.id]?.visibility != nil), tile.frame.height < 46 { return true }
+            return tile.frame.width < 60 || tile.frame.height < 22 ||
                 CanvasSurface.iconTitleFrame(in: tile.frame).width < titleWidths[tile.id, default: 0]
         }.map(\.id))
-        let labels = CanvasGeometry.coveredLabels(for: sweep, within: content, titleWidths: titleWidths,
+        let labels = CanvasGeometry.coveredLabels(for: sweep, within: canvasContent, titleWidths: titleWidths,
                                                  visibleLabelFrames: visibleLabelFrames,
                                                  titlesNeedingTags: titlesNeedingTags) { member, cover in
             let name = names[member]?.label ?? "Window"
-            let text = cover.flatMap { appNames[$0] }.map { name + " behind " + $0 } ?? name
-            return CanvasSurface.titleWidth(text) + 42
+            let text = cover.flatMap { canvasOwners[$0] }.map { name + " behind " + $0 } ?? name
+            let state = placeStatuses[member]?.label ?? names[member]?.visibility?.label
+            return CanvasSurface.titleWidth(state.map { text + " · " + $0 } ?? text) + 42
         }
         sweepTargets = CanvasGeometry.SweepTargets(members: sweep, labels: labels.mapValues(\.frame))
         let covered = windows.compactMap { window -> CanvasTile? in
             guard let label = labels[window.id] else { return nil }
             return CanvasTile(id: window.id, title: window.title, frame: label.frame, kind: .coveredLabel,
-                              icon: window.icon, coveringApp: label.coveringWindow.flatMap { appNames[$0] })
+                              icon: window.icon, coveringApp: label.coveringWindow.flatMap { canvasOwners[$0] })
         }
-        surface.tiles = covered + windows + groupTiles(for: presented)
+        surface.tiles = covered + tiles
     }
 
     private func actualSizeLeaves(in workspace: Workspace) -> [UUID] {
@@ -1666,10 +1811,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func dismissOfferedReference() {
         if let referenceOffered, let window = newReferences[referenceOffered] {
             dismissedReferences.insert(referenceOffered)
-            surface.hint = "“" + window.title + "” stays open in " + (window.application.localizedName ?? "its app") + "."
+            let place = yieldsControls ? "the RichDesktop menu" : "In this view"
+            let message = "“" + window.title + "” stays open in " + (window.application.localizedName ?? "its app")
+                + ". Find it under " + place + "."
+            if yieldsControls { showFocusNotice(message) }
+            else { surface.showNotice(message) }
         }
         referenceOffered = nil
         renderCanvasActions()
+        rebuildMenu()
     }
 
     @objc private func includeOfferedReference() {
@@ -1852,7 +2002,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .canvas(let id):
             let group = surface.group(at: point).flatMap { groupMembers[$0.id] }
             let firstGroup = surface.tiles.first(where: { $0.kind == .group }).flatMap { groupMembers[$0.id] }
-            let members = group ?? lastFraming[id] ?? firstGroup ?? []
+            let members = group ?? previousFraming(in: id) ?? firstGroup ?? []
             if members.isEmpty { controls.showBoundary("Nothing further in from here") }
             else { commit(.focus(id, members, single: members.count == 1)) }
         case .focus(let id, let members, false):
@@ -1899,6 +2049,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case .showPreview:
                     if !self.wheelPreview {
                         self.wheelPreview = true
+                        self.preferredMember = nil
+                        self.surface.highlighted = []
                         self.surface.pointerNotice = nil
                         self.renderWheelPreviews()
                     }
@@ -1910,18 +2062,22 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func acknowledgeWheel(at point: CGPoint?) -> Bool {
-        guard pendingFocus != nil || wheelPreview else { return false }
+        if wheelPreview {
+            // After the automatic handoff expires, only an explicit Focus Window
+            // button or Return after quiet may bring back native input.
+            if point == nil, !wheelWaiting, let target = focusedMembers(in: current)?.first {
+                performPlace(target, action: "Focus Window")
+            }
+            return true
+        }
+        guard pendingFocus != nil else { return false }
         let target = point.flatMap { surface.tile(at: $0)?.id }
             ?? preferredMember ?? focusedMembers(in: current)?.first
         if let target {
             preferredMember = target
             surface.highlighted = [target]
         }
-        if pendingFocus != nil {
-            surface.pointerNotice = (point ?? CGPoint(x: surface.bounds.midX, y: 74), "Finishing Scroll")
-        } else if let target {
-            performPlace(target, action: "Focus Window")
-        }
+        surface.pointerNotice = (point ?? CGPoint(x: surface.bounds.midX, y: 74), "Finishing Scroll")
         return true
     }
 
@@ -1936,6 +2092,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             placeStatuses = Dictionary(uniqueKeysWithValues: affected.map { ($0, caption) })
         }
         surface.places = placeStatuses
+        if let workspace = currentWorkspace { refreshWindowTags(in: workspace) }
         surface.hint = stagePreview ? message : wheelWaiting
             ? "The wheel kept turning for three seconds after the roll in, so these windows are previews."
             : "The wheel has stopped. Choose a window to focus it."
@@ -1975,9 +2132,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "Reconnect Window":
                 let available = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
                 guard self.generation == token else { return }
-                let choices = available.filter { $0.application.bundleIdentifier == source.bundleIdentifier }
+                let assigned = Set(Self.link(workspace, to: available).filter { $0.key != id }.map { $0.value.identity })
+                let choices = available.filter {
+                    $0.application.bundleIdentifier == source.bundleIdentifier && !assigned.contains($0.identity)
+                }
                 guard let chosen = ReconnectWindow.choose(choices, application: member.ownerName, safe: coordinates.appKitSafeFrame),
                       self.generation == token else { return }
+                guard chosen.isCurrent(in: WindowAccessibility.order()) else {
+                    self.surface.showNotice("That window is no longer available. Choose Reconnect Window to try again.")
+                    return
+                }
                 result = .linked(chosen)
             case "Show App":
                 guard let owner = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first,
@@ -2010,7 +2174,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     result = .failed
                 }
             case "Open Chat", "Open Window":
-                self.openingPlaces[id] = self.openingText(source, member: member)
+                self.markOpening(member, source: source)
                 self.updatePlaces(workspace, with: self.nativeWindows)
                 if source.kind == .richFiles || source.kind == .richOS {
                     result = await SuiteSources.restore(id, source: source, display: coordinates.nativeFrame,
@@ -2038,17 +2202,57 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func openingText(_ source: WindowSource, member: WorkspaceWindow) -> String {
+    private func markOpening(_ member: WorkspaceWindow, source: WindowSource) {
+        let progress: String
         switch source.kind {
         case .web:
-            let raw = source.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
-                .queryItems?.first { $0.name == "t" || $0.name == "start" }?.value
-            if let raw, let seconds = Int(raw.trimmingCharacters(in: CharacterSet(charactersIn: "s"))), seconds >= 0 {
-                return "Opening the link at " + String(format: "%d:%02d", seconds / 60, seconds % 60)
+            if let url = source.url, let time = mediaTime(in: url) { progress = "Opening the link at " + time }
+            else { progress = "Opening the link in " + member.ownerName }
+        case .document: progress = "Opening the original in " + member.ownerName
+        default: progress = "Opening in " + member.ownerName
+        }
+        let previous = placeStatuses[member.id]
+        openingPlaces[member.id] = CanvasPlace(label: previous?.label ?? "Opening",
+            detail: previous?.detail ?? "", actions: [], progress: progress)
+    }
+
+    private func mediaTime(in url: URL) -> String? {
+        guard let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "t" || $0.name == "start" })?.value,
+              let seconds = Int(raw.hasSuffix("s") ? String(raw.dropLast()) : raw), seconds >= 0
+        else { return nil }
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private func linkedMediaMoment() -> (url: URL, time: String, app: URL)? {
+        guard let workspace = currentWorkspace, let saved = selectedSavedView(in: current),
+              paused == nil, !wheelPreview, !stagePreview else { return nil }
+        for placement in saved.placements {
+            guard liveFrames[placement.windowID] != nil, placeStatuses[placement.windowID] == nil,
+                  let member = workspace.windows.first(where: { $0.id == placement.windowID }),
+                  let app = nativeWindows[member.id]?.application.bundleURL else { continue }
+            let source = placement.source ?? member.source
+            guard source.kind == .web, let url = source.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host != nil, let time = mediaTime(in: url) else { continue }
+            return (url, time, app)
+        }
+        return nil
+    }
+
+    @objc private func playLinkedMediaMoment() {
+        guard let moment = linkedMediaMoment() else { return }
+        let generation = self.generation
+        let options = NSWorkspace.OpenConfiguration()
+        options.addsToRecentItems = false
+        Task { [weak self] in
+            do {
+                _ = try await NSWorkspace.shared.open([moment.url], withApplicationAt: moment.app, configuration: options)
+                self?.trace.info("opened an explicit saved media moment")
+            } catch {
+                guard let self, self.generation == generation else { return }
+                self.trace.info("the owning app could not open a saved media moment")
+                self.showFocusNotice("Couldn’t play this moment. Choose Play " + moment.time + " to try again.")
             }
-            return "Opening the link in " + member.ownerName
-        case .document: return "Opening the original in " + member.ownerName
-        default: return "Opening in " + member.ownerName
         }
     }
 
@@ -2097,8 +2301,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let source = saved?.placements.first(where: { $0.windowID == item.id })?.source ?? item.source
             let app = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first
             let status: CanvasPlace
-            if let detail = openingPlaces[item.id] {
-                placeStatuses[item.id] = CanvasPlace(label: "Opening", detail: detail, actions: [])
+            if let opening = openingPlaces[item.id] {
+                placeStatuses[item.id] = opening
                 continue
             }
             switch restoredSources[item.id] {
@@ -2141,6 +2345,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             placeStatuses[item.id] = status
         }
         surface.places = placeStatuses
+        refreshWindowTags(in: workspace)
         renderCanvasActions()
         rebuildMenu()
     }
@@ -2276,6 +2481,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.renderCanvasActions()
             if !live.isEmpty {
+                if canvasLeaves == nil {
+                    self.observeFocusedEscape()
+                    if !resuming.isEmpty {
+                        self.showFocusNotice("Back in the view.")
+                    } else if self.yieldsControls {
+                        self.showFocusNotice("RichDesktop’s controls made room for the windows. Choose Step Out in the RichDesktop menu.")
+                    }
+                }
                 self.focusMonitor = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
                     Task { @MainActor in
                         self?.observeNativeMoves()
@@ -2363,7 +2576,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if source.kind == .application {
                     result = .needsWindow
                 } else {
-                    self.openingPlaces[item.id] = self.openingText(source, member: item)
+                    self.markOpening(item, source: source)
                     self.updatePlaces(workspace, with: self.nativeWindows)
                     if source.kind == .richFiles || source.kind == .richOS {
                         result = await SuiteSources.restore(item.id, source: source, display: coordinates.nativeFrame)
@@ -2477,11 +2690,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.show(self.current, record: false)
                 return
             }
-            let newDocument = windows.first { window in
+            let newDocuments = windows.filter { window in
                 !self.existingWindows.contains(window.identity) && window.document != nil
                     && !activeMembers.contains { $0.identity == window.identity }
             }
-            if let newDocument {
+            for newDocument in newDocuments {
                 let fresh = self.newReferences.updateValue(newDocument, forKey: newDocument.identity) == nil
                 self.focus.ungroupedFrontWindows.insert(newDocument.identity)
                 if fresh {
@@ -2489,14 +2702,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         try? await Task.sleep(for: .milliseconds(850))
                         guard let self, self.generation == token, self.paused == nil,
                               newDocument.isCurrent(in: WindowAccessibility.order()),
-                              !self.dismissedReferences.contains(newDocument.identity) else { return }
+                              !self.dismissedReferences.contains(newDocument.identity),
+                              self.referenceOffered == nil else { return }
                         self.referenceOffered = newDocument.identity
                         self.rebuildMenu()
                         self.renderCanvasActions()
+                        if self.yieldsControls {
+                            self.showFocusNotice("Use Include in This View in the RichDesktop menu to add this window.",
+                                                 for: .seconds(8))
+                        }
                     }
                 }
             }
-            let appearedInFront = newDocument?.identity.process == front?.processIdentifier ? newDocument : nil
+            let appearedInFront = newDocuments.first { $0.identity.process == front?.processIdentifier }
             let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame, keeping: appearedInFront ?? selected)
             guard !Task.isCancelled, self.generation == token else { return }
             if !ordered { self.pauseFocus() }
@@ -2504,6 +2722,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func pauseFocus() {
+        dismissFocusNotice()
+        stopObservingFocusedEscape()
         trace.info("pause \(self.current.diagnosticName, privacy: .public)")
         paused = current
         loadingFocus = false
@@ -2511,6 +2731,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         focusMonitor = nil
         panel.orderOut(nil)
         rebuildMenu()
+        showFocusNotice("View paused. Choose Resume View in the RichDesktop menu to return.")
     }
 
     @objc private func foregroundChanged() {
