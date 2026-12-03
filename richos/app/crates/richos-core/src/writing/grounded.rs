@@ -1,4 +1,4 @@
-//! Keep spoken list introductions when the editor corrected a nearby name.
+//! Formatting supported by both the spoken words and the edited passage.
 use crate::spoken::levenshtein;
 
 struct Word<'a> {
@@ -6,6 +6,93 @@ struct Word<'a> {
     start: usize,
     end: usize,
     surface: &'a str,
+}
+
+// The verb takes two words. The colloquial noun, a title, an identifier
+// and an explicit spelling request can legitimately use the single word.
+pub(super) fn phrase_spacing(original: &str, mut text: String) -> String {
+    if !(text.contains("nevermind") || text.contains("Nevermind"))
+        || !original.to_ascii_lowercase().contains("nevermind")
+        || original.to_ascii_lowercase().contains("one word")
+        || [original, &text]
+            .iter()
+            .any(|s| s.contains(['`', '"', '“', '”', '/', '@', '_']))
+        || words(original).iter().any(|w| {
+            matches!(
+                w.key.as_str(),
+                "spell"
+                    | "spelling"
+                    | "spelled"
+                    | "literal"
+                    | "verbatim"
+                    | "quote"
+                    | "filename"
+                    | "album"
+                    | "title"
+                    | "username"
+                    | "hashtag"
+                    | "identifier"
+            )
+        })
+    {
+        return text;
+    }
+    let tokens = words(&text);
+    let mut spaces = Vec::new();
+    for (i, word) in tokens.iter().enumerate() {
+        if !matches!(word.surface, "nevermind" | "Nevermind") {
+            continue;
+        }
+        let before = &text[..word.start];
+        let after = &text[word.end..];
+        if before.ends_with(|c: char| !c.is_whitespace())
+            || after.starts_with(|c: char| !c.is_whitespace() && !".,!?;:".contains(c))
+        {
+            continue;
+        }
+        let previous = i.checked_sub(1).map(|j| tokens[j].key.as_str());
+        let next = tokens.get(i + 1).map(|w| w.key.as_str());
+        let phrase = word.surface == "nevermind"
+            && matches!(previous, Some("phrase" | "expression" | "idiom"));
+        let imperative = (before.is_empty()
+            || before.trim_end().ends_with(['.', '!', '?'])
+            || matches!(previous, Some("please" | "oh")))
+            && (matches!(
+                next,
+                Some("about" | "what" | "that" | "the" | "how" | "why" | "it")
+            ) || after.trim().chars().all(|c| ".!?".contains(c)));
+        if phrase || imperative {
+            spaces.push(word.start + "never".len());
+        }
+    }
+    for at in spaces.into_iter().rev() {
+        text.insert(at, ' ');
+    }
+    text
+}
+
+#[test]
+fn verb_spacing_respects_nouns_titles_literals_and_identifiers() {
+    for (raw, expected) in [
+        (
+            "Explain the phrase nevermind.",
+            "Explain the phrase never mind.",
+        ),
+        (
+            "Nevermind about the tickets.",
+            "Never mind about the tickets.",
+        ),
+        ("Oh, nevermind.", "Oh, never mind."),
+        ("Pay that no nevermind.", "Pay that no nevermind."),
+        ("Play the album Nevermind.", "Play the album Nevermind."),
+        ("Type nevermind as one word.", "Type nevermind as one word."),
+        ("The phrase `nevermind`.", "The phrase `nevermind`."),
+        ("Open nevermind.txt.", "Open nevermind.txt."),
+    ] {
+        let result = super::format_automatic(raw, raw.into());
+        assert_eq!(result, expected);
+        assert_eq!(super::format_automatic(raw, result), expected);
+    }
 }
 
 fn words(text: &str) -> Vec<Word<'_>> {

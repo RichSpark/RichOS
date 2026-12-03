@@ -237,6 +237,7 @@ fn revision_text(original:&str, proposal:&str)->Result<String,Failure> {
 
 /// Apply layout and address formatting supported by the spoken wording.
 pub fn format_automatic(original: &str, text: String) -> String {
+    let text = grounded::phrase_spacing(original, text);
     let text = email::format(original, text);
     let text = grounded::keep_introductions(original, text);
     if !text.contains("\n1. ") { return text; }
