@@ -4,7 +4,7 @@ import CoreFoundation
 import OSLog
 
 @MainActor
-final class DesktopPanels {
+final class DesktopPanels: NSObject {
     enum Action: Hashable {
         case overview, desktop, save, back, forward, saved, settings
 
@@ -92,6 +92,7 @@ final class DesktopPanels {
     private let ledge = DockPanel()
     private let primary: [Action] = [.overview, .desktop, .save, .back, .forward]
     private let secondary: [Action] = [.saved, .settings]
+    private var menuControls: [Action: NSStatusItem] = [:]
     private var dockFrame: CGRect?
     private var autoHides = false
     private var dockEdge = "bottom"
@@ -122,6 +123,7 @@ final class DesktopPanels {
     init(onAction: @escaping (Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         self.onAction = onAction
         self.onScroll = onScroll
+        super.init()
     }
 
     deinit {
@@ -300,6 +302,46 @@ final class DesktopPanels {
         left.orderOut(nil)
         right.orderOut(nil)
         ledge.orderOut(nil)
+        updateMenuControls(visible: false)
+    }
+
+    private func updateMenuControls(visible: Bool) {
+        if visible && menuControls.isEmpty {
+            for action in (primary + secondary).reversed() {
+                let item = NSStatusBar.system.statusItem(withLength: 23)
+                if let button = item.button {
+                    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+                        NSColor.black.setStroke()
+                        action.icon().stroke()
+                        return true
+                    }
+                    image.isTemplate = true
+                    button.image = image
+                    button.setAccessibilityLabel(action.title)
+                    button.target = self
+                    button.action = #selector(chooseMenuControl(_:))
+                }
+                menuControls[action] = item
+            }
+        }
+        for (action, item) in menuControls {
+            if item.isVisible != visible { item.isVisible = visible }
+            guard visible, let button = item.button else { continue }
+            button.isEnabled = !disabled.contains(action)
+            let hint: String
+            switch action {
+            case .back: hint = previousName.map { "Back to " + $0 } ?? action.title
+            case .forward: hint = nextName.map { "Forward to " + $0 } ?? action.title
+            default: hint = action.title
+            }
+            button.toolTip = hint + (action.shortcut.map { "  " + $0 } ?? "")
+        }
+    }
+
+    @objc private func chooseMenuControl(_ sender: NSStatusBarButton) {
+        guard let action = menuControls.first(where: { $0.value.button === sender })?.key,
+              !disabled.contains(action) else { return }
+        onAction(action)
     }
 
     private struct Placement {
@@ -398,11 +440,12 @@ final class DesktopPanels {
             if dockVisible || (hideAfter > now && (pointerOnPanels || pointerOnDock)) { hideAfter = now + 0.7 }
             let usingPanelKeys = hideAfter > 0 && (left.usingKeyboard || right.usingKeyboard)
             if !dockVisible, now >= hideAfter, !usingPanelKeys {
-                let restingLeft = besideDock(coordinates, dock: dock ?? lastDockFrame).first?.leading.minX
-                    ?? (safe.midX - 164)
+                let placement = besideDock(coordinates, dock: dock ?? lastDockFrame).first
+                let restingLeft = placement?.leading.minX ?? (safe.midX - 164)
                 left.orderOut(nil)
                 right.orderOut(nil)
                 compact = false
+                updateMenuControls(visible: dockEdge == "bottom" && placement == nil)
                 show(ledge, at: CGRect(x: restingLeft + 4, y: screen.minY + 2, width: 76, height: 13).integral,
                      actions: [], labels: false, depth: depth)
                 return
@@ -412,6 +455,7 @@ final class DesktopPanels {
         let placements = besideDock(coordinates, dock: visibleDock)
         ledge.orderOut(nil)
         if !placements.isEmpty {
+            updateMenuControls(visible: false)
             compact = false
             guard let placement = placements.first(where: { $0.clears(foregroundWindow) }) else {
                 dismiss()
@@ -428,9 +472,12 @@ final class DesktopPanels {
             }
         } else if dockEdge == "bottom" {
             compact = false
-            dismiss()
-            recordPlacement(visibleDock == nil ? "menu only: Dock row unavailable" : "menu only: no fit in Dock row")
+            left.orderOut(nil)
+            right.orderOut(nil)
+            updateMenuControls(visible: true)
+            recordPlacement(visibleDock == nil ? "menu bar controls: Dock row unavailable" : "menu bar controls: no fit in Dock row")
         } else {
+            updateMenuControls(visible: false)
             compact = true
             right.orderOut(nil)
             let width = combinedWidth
