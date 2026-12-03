@@ -344,6 +344,12 @@ mod tests {
     #[test]
     fn word_preserving_paths_defer_unresolved_formatting_and_sentence_restarts() {
         for raw in [
+            "Meet me on Thursday at the office for the quarterly review. Change that to Friday.",
+            "Send the invoice to the client today. Change that to tomorrow.",
+            "Call the bank about the loan on Wednesday morning. Never mind, call them on Thursday.",
+            "Please deliver the package on Tuesday. I meant Wednesday.",
+            "Meet us on Friday, change it to Monday.",
+            "Book a table. Nevermind, we will stay home.",
             "Label the crate all caps fragile before shipping.",
             "Use camel case reader count for the field.",
             "Notes for today. Indent. Bring the file.",
@@ -356,6 +362,7 @@ mod tests {
         }
         assert!(!model_proposal::needs_full_edit("The work is very, very important."));
         assert!(!model_proposal::needs_full_edit("No. No. The case is still open."));
+        assert!(!model_proposal::needs_full_edit("We can change the plan if you change your mind."));
     }
 
     #[test]

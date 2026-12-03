@@ -33,6 +33,13 @@ pub fn needs_full_edit(raw: &str) -> bool {
         let mut at = None;
         for (index, word) in words(sentence).into_iter().enumerate() {
             match (previous_word, word) {
+                // A later instruction can revise an earlier sentence even if
+                // both read fluently. Let the editor see the entire draft.
+                ("change" | "switch", "that" | "it" | "this")
+                | ("forget" | "disregard" | "strike" | "ignore", "that")
+                | ("never", "mind")
+                | ("i", "meant")
+                | (_, "nevermind" | "correction") => return true,
                 (_, "indent" | "outdent" | "underscore" | "capitalize" | "capitalise")
                 | ("all", "caps" | "capitals")
                 | ("snake" | "camel" | "pascal" | "kebab" | "title" | "upper" | "lower", "case")

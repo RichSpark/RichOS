@@ -190,6 +190,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_late_correction_cannot_be_appended_to_a_prepared_sentence() {
+        let draft = "Meet me on Thursday at the office for the quarterly review.";
+        for tail in ["Change that to Friday.", "Never mind, meet me on Monday."] {
+            assert!(complete(draft, draft, &format!("{draft} {tail}")).is_none());
+        }
+    }
+
+    #[test]
     fn a_local_draft_allows_the_next_cloud_candidate_without_throttling() {
         let first = "We have 40 seats available for our visitors today.";
         let second = "We have 40 seats available for our visitors today. Actually make that 30.";
