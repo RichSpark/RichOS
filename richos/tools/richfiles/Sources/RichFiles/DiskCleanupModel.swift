@@ -158,8 +158,13 @@ final class DiskCleanupModel: ObservableObject {
     }
 
     func drill(_ item: CleanupCandidate) {
-        guard item.isFolder else { return }
+        guard item.isFolder, item.url != folder else { return }
         breadcrumbs.append(folder)
+        let parent = item.url.deletingLastPathComponent()
+        if inventory?.largestChildren(of: parent).contains(where: { $0.id == item.id }) == true {
+            breadcrumbs.append(parent)
+        }
+        filter = .largest
         let preview = inventory?.largestChildren(of: item.url) ?? []
         visit(item.url, preview: preview)
     }
@@ -249,6 +254,7 @@ final class DiskCleanupModel: ObservableObject {
                         }
                         self.scan = .complete
                     case .unavailable(let message):
+                        self.openingRows = []
                         outcome = .unavailable
                         self.scan = .unavailable(message)
                     }

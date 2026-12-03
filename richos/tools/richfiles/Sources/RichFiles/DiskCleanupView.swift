@@ -93,6 +93,7 @@ struct DiskCleanupView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(palette.pane)
+        .buttonStyle(BrowserButtonStyle(bordered: true))
         .foregroundStyle(palette.ink)
         .font(BrowserTypography.reading(16 * scale))
         .accessibilityIdentifier("richfiles-disk-cleanup")
@@ -726,10 +727,9 @@ struct DiskCleanupView: View {
                     if !model.batch.isEmpty {
                         Label("In review · lifted", systemImage: "square.fill").foregroundStyle(palette.signal)
                     }
-                    if raised {
-                        Text(model.canGoUp ? "Scroll in to explore · Scroll out to return · Drag to rotate" : "Hover to inspect · Scroll in to explore · Drag to rotate")
-                            .foregroundStyle(palette.hint).multilineTextAlignment(.center)
-                    }
+                    let navigation = model.canGoUp ? "Scroll in to explore · Scroll out to return" : "Hover to inspect · Scroll in to explore"
+                    Text(raised ? navigation + " · Drag to rotate" : navigation)
+                        .foregroundStyle(palette.hint).multilineTextAlignment(.center)
                 }.padding(10)
             } else if let item = inspected {
                 Label("\(item.url.lastPathComponent) · \(formattedBytes(item.allocated))", systemImage: symbol(item.kind))
@@ -760,22 +760,27 @@ struct DiskCleanupView: View {
                 Text("Largest inside: \(child.url.lastPathComponent) · \(formattedBytes(child.allocated))")
                     .lineLimit(2).foregroundStyle(palette.hint)
             }
-            HStack {
-                if item.isFolder { Button("Look Inside") { model.drill(item) } }
-                else {
-                    Button("Preview") { showPreview(item) }.disabled(item.isCloudOnly)
-                    if item.canReview {
-                        Button(model.contains(item) ? "Remove from Review" : "Add to Review") { model.toggle(item) }
-                            .disabled(!model.contains(item) && !model.canAdd(item))
-                    }
-                }
-                if wide { Button("Open in Browser") { openItem(item) } }
-            }.controlSize(.small)
+            ViewThatFits(in: .horizontal) {
+                HStack { zoomActions(item, wide: wide) }
+                VStack(alignment: .leading) { zoomActions(item, wide: wide) }
+            }.buttonStyle(BrowserButtonStyle(bordered: true, compact: true))
         }.padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.floating, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.signal))
             .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+    }
+
+    @ViewBuilder private func zoomActions(_ item: CleanupCandidate, wide: Bool) -> some View {
+        if item.isFolder { Button("Look Inside") { model.drill(item) } }
+        else {
+            Button("Preview") { showPreview(item) }.disabled(item.isCloudOnly)
+            if item.canReview {
+                Button(model.contains(item) ? "Remove from Review" : "Add to Review") { model.toggle(item) }
+                    .disabled(!model.contains(item) && !model.canAdd(item))
+            }
+        }
+        if wide { Button("Open in Browser") { openItem(item) } }
     }
 
     private func legend(_ kinds: [CleanupCandidate.Kind]) -> some View {
@@ -813,7 +818,8 @@ struct DiskCleanupView: View {
         CleanupRingSlice(id: candidate.id, name: candidate.url.lastPathComponent, kind: candidate.kind,
                          bytes: candidate.allocated, days: age(candidate), folder: candidate.isFolder, disposition: state,
                          children: model.inventory?.largestChildren(of: candidate.url).map {
-                             CleanupRingSlice.Child(kind: $0.kind, bytes: $0.allocated, days: age($0))
+                             CleanupRingSlice.Child(id: $0.id, folder: $0.isFolder, reviewed: model.contains($0),
+                                                   kind: $0.kind, bytes: $0.allocated, days: age($0))
                          } ?? [])
     }
 
@@ -822,11 +828,12 @@ struct DiskCleanupView: View {
         let result = CleanupRingSlice.deletionResult(change)
         guard !result.isEmpty else { return nil }
         return slices.filter { $0.disposition == .trash } + result
-            + slices.filter { $0.interactive }
+            + slices.filter { $0.interactive || $0.disposition == .remainder }
     }
 
     private func find(_ id: URL) -> CleanupCandidate? {
-        model.displayed.first { $0.id == id }
+        model.inventory?.largestChildren(of: id.deletingLastPathComponent()).first { $0.id == id }
+            ?? model.displayed.first { $0.id == id }
             ?? model.batch.first { $0.id == id }?.candidate
             ?? model.entries(model.filter == .duplicates ? .largest : model.filter).first { $0.id == id }
     }
@@ -922,7 +929,6 @@ struct DiskCleanupView: View {
                 }.padding(15).frame(maxWidth: .infinity, minHeight: 117).background(palette.floating,
                     in: RoundedRectangle(cornerRadius: 8))
                 Text(item.url.lastPathComponent).fontWeight(.semibold).textSelection(.enabled)
-                fact("Path", item.url.path)
                 fact("Allocated", formattedBytes(item.allocated))
                 if !share(item).isEmpty { fact("Share", share(item)) }
                 if item.isFolder, let child = model.inventory?.largestChildren(of: item.url).first {
@@ -930,6 +936,7 @@ struct DiskCleanupView: View {
                 }
                 fact("Modified", item.modified.formatted(date: .abbreviated, time: .omitted))
                 fact("Why it’s here", reason(item))
+                fact("Path", item.url.path)
                 if item.isFolder { Button("Look Inside") { model.drill(item) } }
                 if item.canReview {
                     Button(model.contains(item) ? "Remove from Review" : "Add to Review") { model.toggle(item) }

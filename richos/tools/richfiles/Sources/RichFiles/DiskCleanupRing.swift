@@ -14,6 +14,9 @@ struct CleanupRingSlice: Equatable, Identifiable {
     let disposition: Disposition
 
     struct Child: Equatable {
+        let id: URL
+        let folder: Bool
+        let reviewed: Bool
         let kind: CleanupCandidate.Kind
         let bytes: Int64
         let days: Int
@@ -91,6 +94,9 @@ final class CleanupRingView: NSView {
         let end: Double
         var child: CleanupRingSlice.Child? = nil
 
+        var id: URL { child?.id ?? slice.id }
+        var folder: Bool { child?.folder ?? slice.folder }
+        var reviewed: Bool { child?.reviewed ?? (slice.disposition == .reviewed) }
         var inner: Double { child == nil ? 53 : 84 }
         var outer: Double { child == nil ? 82 : 100 }
     }
@@ -349,16 +355,16 @@ final class CleanupRingView: NSView {
         var chips: [URL: CGPoint] = [:]
         for tile in tiles {
             let slice = tile.sector.slice
-            let base = slice.disposition == .reviewed ? raised * 6 : 0
+            let base = tile.sector.reviewed ? raised * 6 : 0
             let radius = tile.sector.outer
             let topZ = base + tile.height
             let inner = tile.sector.inner
-            let viewer = slice.id == input.selected || slice.id == hover
+            let viewer = tile.sector.id == input.selected || tile.sector.id == hover
             let faded = slice.disposition == .trash
             let flatResult = slice.disposition == .released || slice.disposition == .unaccounted ||
                 (slice.disposition == .deleted && sink > 0.95)
             let hue = switch slice.disposition {
-            case .live: CleanupRingSlice.color(tile.sector.child?.kind ?? slice.kind, dark: dark)
+            case .live: tile.sector.reviewed ? signal : CleanupRingSlice.color(tile.sector.child?.kind ?? slice.kind, dark: dark)
             case .reviewed, .released: signal
             case .deleted: sink > 0.95 ? outline : signal
             case .unaccounted: CleanupRingSlice.rgb(dark ? 0xd69b6a : 0x8b541c)
@@ -375,7 +381,7 @@ final class CleanupRingView: NSView {
                     path.lineWidth = 0.55
                     path.stroke()
                 }
-                if slice.interactive { hitTargets.append(Target(id: slice.id, face: path)) }
+                if slice.interactive { hitTargets.append(Target(id: tile.sector.id, face: path)) }
             }
             let a = tile.start, b = tile.end
             let top = [project(inner, a, topZ), project(radius, a, topZ),
@@ -407,7 +413,7 @@ final class CleanupRingView: NSView {
                 let rim = tint.blended(withFraction: 0.32, of: .white) ?? tint
                 stroke([top[1], top[2]], color: rim.withAlphaComponent(raised * 0.75), width: 1)
             }
-            if faded || viewer || slice.disposition == .reviewed {
+            if faded || viewer || tile.sector.reviewed {
                 stroke([top[1], top[2]], color: viewer ? ink : faded ? outline : signal,
                        width: viewer ? 2 : 1.3, dashed: faded)
             }
@@ -475,7 +481,7 @@ final class CleanupRingView: NSView {
             path.appendArc(withCenter: center, radius: sector.inner * scale, startAngle: b, endAngle: a, clockwise: true)
             path.close()
             let color: NSColor = switch slice.disposition {
-            case .live: CleanupRingSlice.color(sector.child?.kind ?? slice.kind, dark: input.dark)
+            case .live: sector.reviewed ? signal : CleanupRingSlice.color(sector.child?.kind ?? slice.kind, dark: input.dark)
             case .reviewed: signal
             case .released, .deleted: signal.withAlphaComponent(0.24)
             case .unaccounted: .systemOrange
@@ -483,8 +489,8 @@ final class CleanupRingView: NSView {
             }
             color.setFill()
             path.fill()
-            if slice.interactive { hitTargets.append(Target(id: slice.id, face: path)) }
-            if slice.id == input.selected || slice.id == hover || slice.disposition == .released {
+            if slice.interactive { hitTargets.append(Target(id: sector.id, face: path)) }
+            if sector.id == input.selected || sector.id == hover || slice.disposition == .released {
                 (slice.disposition == .released ? signal : ink).setStroke()
                 path.lineWidth = 2
                 path.stroke()
@@ -525,10 +531,12 @@ final class CleanupRingView: NSView {
         var label = full as NSString
         if label.size(withAttributes: attrs).width > available {
             var name = sector.slice.name
-            while !name.isEmpty && ((name + "…") as NSString).size(withAttributes: attrs).width > available {
-                name.removeLast()
+            if (name as NSString).size(withAttributes: attrs).width > available {
+                repeat { name.removeLast() }
+                while !name.isEmpty && ((name + "…") as NSString).size(withAttributes: attrs).width > available
+                name += "…"
             }
-            label = (name + "…") as NSString
+            label = name as NSString
         }
         let mid = (sector.start + sector.end) / 2
         let direction: Double = sin(mid) > 0 ? -1 : 1
@@ -622,7 +630,7 @@ final class CleanupRingView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         guard !didDrag, let id = target(at: point) else { return }
         keyboardTarget = id
-        if event.clickCount > 1 && input?.slices.first(where: { $0.id == id })?.folder == true {
+        if event.clickCount > 1 && sectors.contains(where: { $0.id == id && $0.folder }) {
             input?.onOpen(id)
         } else { input?.onSelect(id) }
     }
@@ -657,7 +665,7 @@ final class CleanupRingView: NSView {
             return false
         }
         if zoom > 2.62, delta > 0, let id,
-           input?.slices.first(where: { $0.id == id })?.folder == true {
+           sectors.contains(where: { $0.id == id && $0.folder }) {
             wheelNavigated = true
             input?.onOpen(id)
             return true
