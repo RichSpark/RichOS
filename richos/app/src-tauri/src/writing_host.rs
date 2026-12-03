@@ -7,6 +7,19 @@ use std::{path::PathBuf,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,Ordering}}
 use tauri::{AppHandle,Manager,Emitter};
 
 struct Worker { stop:Arc<AtomicBool>, join:JoinHandle<()> }
+// Keep ownership of a canceled request through shutdown. A local result can be
+// delivered while its old provider process exits. A new provider must wait.
+#[derive(Default)]
+struct PreviousRequest(Option<Worker>);
+impl PreviousRequest {
+    fn finish(&mut self) {
+        if let Some(worker) = self.0.take() { worker.join.join().ok(); }
+    }
+}
+impl Drop for PreviousRequest {
+    fn drop(&mut self) { self.finish(); }
+}
+
 struct ContextWorker {
     sequence: Option<u64>,
     scope: Arc<writing_context::Scope>,
@@ -375,7 +388,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
     let join=std::thread::Builder::new().name("writing-request".into()).spawn(move || {
         let operation = worker_operation;
         let began=Instant::now();
-        if let Some(previous) = previous { previous.join.join().ok(); }
+        let mut previous = PreviousRequest(previous);
         // Engine/profile setup must not occupy the dictation link reader:
         // WillListen and cancellation stay immediately available to local capture.
         let state = worker_app.state::<AppState>();
@@ -392,7 +405,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let memory_ready = context.as_ref().is_some_and(|context| context.memory_ready());
         let document_context = context.as_ref().is_some_and(|context| context.document_context());
         let spelling_hints = context.as_ref().map_or(&[][..], |context| context.hints.as_slice());
-        let local = if operation.automatic && !during_capture && spelling_hints.is_empty() {
+        let local = if operation.automatic && spelling_hints.is_empty() {
             writing::local_automatic(&original)
         } else { None };
         let on_device = local.is_some();
@@ -401,6 +414,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 return Ok(writing::Revision { text, spawn_ms: 0, init_frame_ms: None,
                     init_to_result_ms: None, ready_to_result_ms: 0 });
             }
+            previous.finish();
             if flag.load(Ordering::Acquire) { return Err(Failure::Canceled); }
             if let Some(failure) = availability(&worker_app, &operation.binding) { return Err(failure); }
             let (bin, profile) = profile(&worker_app, &operation.binding)?;
