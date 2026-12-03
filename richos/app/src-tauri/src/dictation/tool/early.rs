@@ -41,6 +41,9 @@ fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
         }
         return Some(revision.into());
     }
+    if richos_core::writing::model_proposal::needs_full_edit(original) {
+        return None;
+    }
     continuation::complete(input, revision, original)
         .or_else(|| super::sentence_reuse::complete(input, revision, original))
         .or_else(|| super::aligned_tail::complete(input, revision, original))

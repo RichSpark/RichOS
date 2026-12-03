@@ -5,6 +5,7 @@ mod grounded;
 mod local;
 pub mod model_proposal;
 pub use plain::{editing_cue, fluent_tail, fluent_with_names};
+pub use structure::short_replacement;
 mod plain;
 mod structure;
 mod sections;
@@ -12,6 +13,7 @@ mod umless;
 
 /// Finish a grounded spoken edit or fluent everyday English on the device.
 pub fn local_automatic(text: &str) -> Option<String> {
+    if model_proposal::needs_full_edit(text) { return None; }
     let restarted = local::repeated_opening(text);
     let text = restarted.as_deref().unwrap_or(text);
     local::short_text(text).or_else(|| structure::edit(text)).or_else(|| plain::edit(text)).or_else(|| sections::edit(text))
@@ -259,6 +261,32 @@ fn answer(frame:&Value)->Result<String,String> {
 mod tests {
     use super::*;
     use crate::request_classifier::tests::fixture;
+
+    #[test]
+    fn a_late_explanation_cannot_replace_the_nearest_unrelated_phrase() {
+        let raw = "Budget fifty for travel. Please file the report with the team. No, wait, the fifty was last month. Travel is eighty now.";
+        assert!(local_automatic(raw).is_none());
+        assert!(!model_proposal::eligible(raw));
+        assert!(!short_replacement("the deposit was refunded".split_whitespace()));
+        assert!(short_replacement("the larger deposit if the client agrees".split_whitespace()));
+    }
+
+    #[test]
+    fn word_preserving_paths_defer_unresolved_formatting_and_sentence_restarts() {
+        for raw in [
+            "Label the crate all caps fragile before shipping.",
+            "Use camel case reader count for the field.",
+            "Notes for today. Indent. Bring the file.",
+            "Write to kim at the office dot net, new line. Please confirm.",
+            "The team is ready. The team is ready. We can begin.",
+        ] {
+            assert!(local_automatic(raw).is_none(), "{raw}");
+            assert!(!fluent_with_names(raw, |_| true), "{raw}");
+            assert!(!model_proposal::eligible(raw), "{raw}");
+        }
+        assert!(!model_proposal::needs_full_edit("The work is very, very important."));
+        assert!(!model_proposal::needs_full_edit("No. No. The case is still open."));
+    }
 
     #[test]
     fn text_and_instruction_share_one_limit_without_truncation() {

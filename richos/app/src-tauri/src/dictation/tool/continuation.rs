@@ -111,6 +111,7 @@ fn phrase_change(partial: &str, revision: &str, added: &str) -> Option<String> {
         || removed.len() > 5
         || replacement.is_empty()
         || replacement.len() > 6
+        || !richos_core::writing::short_replacement(replacement.iter().map(|t| t.text))
         || removed.iter().chain(replacement).any(|t| {
             matches!(
                 t.text.to_ascii_lowercase().as_str(),

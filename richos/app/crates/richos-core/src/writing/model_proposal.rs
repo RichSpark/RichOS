@@ -13,6 +13,35 @@ fn hesitation(word: &str) -> bool {
         && word.chars().any(char::is_lowercase)
 }
 
+/// A fluent-looking sentence can still contain instructions or an accidental
+/// repeat. A word-preserving edit cannot decide what the speaker meant here.
+pub fn needs_full_edit(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    let mut previous = "";
+    for sentence in lower.split(['.', '?', '!']).map(str::trim).filter(|s| !s.is_empty()) {
+        if sentence == previous && sentence.split_whitespace().nth(2).is_some() {
+            return true;
+        }
+        previous = sentence;
+    }
+    let mut previous = "";
+    let mut spoken_dot = false;
+    let mut spoken_at = false;
+    for word in words(&lower) {
+        match (previous, word) {
+            (_, "indent" | "outdent" | "underscore" | "capitalize" | "capitalise")
+            | ("all", "caps" | "capitals")
+            | ("snake" | "camel" | "pascal" | "kebab" | "title" | "upper" | "lower", "case")
+            | (_, "snakecase" | "camelcase" | "pascalcase" | "kebabcase") => return true,
+            (_, "dot") => spoken_dot = true,
+            (_, "at") => spoken_at = true,
+            _ => {}
+        }
+        previous = word;
+    }
+    spoken_dot && spoken_at
+}
+
 // Word matching alone cannot distinguish "re-sign" from "re sign", or
 // "$4.50" from "4, 50". Preserve whole tokens including their internal
 // punctuation, currency, case and adjacent signs.
@@ -35,6 +64,7 @@ pub fn competing_names(text: &str) -> bool {
 
 pub fn eligible(raw: &str) -> bool {
     if raw.len() > 600
+        || needs_full_edit(raw)
         || competing_names(raw)
         || raw.split_whitespace().any(|w| w.starts_with('-') || w.ends_with('-'))
         // A prose colon may introduce a heading or a list that needs layout.
@@ -67,6 +97,7 @@ pub fn eligible(raw: &str) -> bool {
                 .any(|cue| lower.contains(&format!("{prefix}{cue}")))
         });
     let ambiguous = [
+        "wait",
         "actually",
         "sorry",
         "scratch",

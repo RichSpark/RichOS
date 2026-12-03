@@ -309,6 +309,9 @@ pub(super) fn edit(raw: &str) -> Option<String> {
 /// Only skip the editor when applying the verified local spelling would
 /// leave a finished sentence, including its final punctuation.
 pub fn fluent_with_names(text: &str, is_name: impl Fn(&str) -> bool) -> bool {
+    if super::model_proposal::needs_full_edit(text) {
+        return false;
+    }
     dictionary()
         .is_some_and(|entries| plain(text, |w| known(w, entries), is_name).as_deref() == Some(text))
 }

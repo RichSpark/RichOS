@@ -124,6 +124,24 @@ fn punctuate_request(text: String) -> String {
 
 // The upstream rule supplies the repair. Require proof that it copied all
 // words following the replacement, including the reason or a condition.
+/// Only splice a short replacement into the preceding phrase. A new
+/// proposition may explain an earlier mistake several sentences back.
+pub fn short_replacement<'a>(words: impl Iterator<Item = &'a str>) -> bool {
+    let mut count = 0;
+    for word in words {
+        match key(word).as_str() {
+            "if" | "unless" | "because" | "provided" | "when" => break,
+            "is" | "are" | "was" | "were" | "am" | "has" | "have" | "had" | "will"
+            | "would" | "should" | "meant" | "mistook" => return false,
+            _ => count += 1,
+        }
+        if count > 6 {
+            return false;
+        }
+    }
+    count > 0
+}
+
 fn explicit_repair(raw: &[&str], keys: &[String]) -> Option<String> {
     let (cue, len) = contains_cue(
         keys,
@@ -144,6 +162,7 @@ fn explicit_repair(raw: &[&str], keys: &[String]) -> Option<String> {
         || cue + len >= raw.len()
         || directives(&keys[..cue])
         || directives(&keys[cue + len..])
+        || !short_replacement(raw[cue + len..].iter().copied())
     {
         return None;
     }
