@@ -35,6 +35,7 @@
 #   (2)  unchanged table                       -> byte-empty output
 #   (2b) reordered event keys                 -> byte-empty output
 #   (2d) reordered PreToolUse hooks            -> restart notice
+#   (2e) changed effective command timeout     -> restart notice
 #   (2c) guard BODY edited mid-session         -> byte-empty (bodies are live)
 #   (3)  guard landed mid-session              -> notice naming it, INERT, and
 #                                                 RESTART as the operator's act
@@ -393,6 +394,46 @@ case "$OUT" in
         ok "2d5 set-only baseline still reports newly registered hooks" ;;
     *)  bad "2d5 set-only baseline still reports newly registered hooks" "${OUT:-<silent>}" ;;
 esac
+
+RTIMEOUT="$(make_sandbox)"
+cat >"$RTIMEOUT/hooks.json" <<'JSON'
+{"hooks":{"Stop":[{"hooks":[
+    {"type":"command","command":"bash ${CLAUDE_PLUGIN_ROOT}/scripts/hooks/fixture-timeout.sh","timeout":10},
+    {"type":"command","command":"bash ${CLAUDE_PLUGIN_ROOT}/scripts/hooks/fixture-default.sh"}
+]}]}}
+JSON
+take_baseline "$RTIMEOUT"
+OUT="$(run_notice "$RTIMEOUT")"
+[ -z "$OUT" ] && ok "2e  unchanged hook timeouts are quiet" \
+              || bad "2e  unchanged hook timeouts are quiet" "$OUT"
+sed 's/"timeout":10/"timeout":30/' "$RTIMEOUT/hooks.json" >"$RTIMEOUT/next.json"
+mv "$RTIMEOUT/next.json" "$RTIMEOUT/hooks.json"
+OUT="$(run_notice "$RTIMEOUT")"
+case "$OUT" in
+    *"hook timeout changed"*"fixture-timeout.sh"*"Stop"*"10s"*"30s"*"RESTART THIS SESSION"*)
+        case "$OUT" in
+            *"LANDED SINCE"*|*"REMOVED since"*|*"hook order changed"*)
+                bad "2e1 timeout-only drift is reported as a timeout change" "$OUT" ;;
+            *)  ok "2e1 timeout-only drift names the hook, both values and the restart" ;;
+        esac ;;
+    *)  bad "2e1 timeout-only drift names the hook, both values and the restart" "${OUT:-<silent>}" ;;
+esac
+OUT="$(run_notice "$RTIMEOUT")"
+[ -z "$OUT" ] && ok "2e2 unchanged timeout drift is announced once" \
+              || bad "2e2 duplicate timeout notice" "$OUT"
+sed 's/"timeout":30/"timeout":10.0/; s/fixture-default.sh"}/fixture-default.sh","timeout":600}/' \
+    "$RTIMEOUT/hooks.json" >"$RTIMEOUT/next.json"
+mv "$RTIMEOUT/next.json" "$RTIMEOUT/hooks.json"
+OUT="$(run_notice "$RTIMEOUT")"
+[ -z "$OUT" ] && ok "2e3 equivalent timeouts are quiet" \
+              || bad "2e3 equivalent timeouts are quiet" "$OUT"
+TIMEOUT_SNAPSHOT="$RTIMEOUT/.claude/state/enforcing-hooks-${SESSION_SHORT}.snapshot"
+sed $'/^# host-timeouts=tracked$/d; /^# host-order\t/s/\t[^\t]*$//' \
+    "$TIMEOUT_SNAPSHOT" >"$RTIMEOUT/old.snapshot"
+mv "$RTIMEOUT/old.snapshot" "$TIMEOUT_SNAPSHOT"
+OUT="$(run_notice "$RTIMEOUT")"
+[ -z "$OUT" ] && ok "2e4 an unchanged order-only snapshot is quiet" \
+              || bad "2e4 an unchanged order-only snapshot is quiet" "$OUT"
 
 # A guard BODY edit. MEASURED FACT: a registration names `bash <path>` and that
 # path is executed afresh on every event, so a body edit is live immediately.
