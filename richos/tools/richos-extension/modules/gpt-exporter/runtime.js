@@ -49,6 +49,11 @@ async function pinnedTab(tabId) {
   return tab;
 }
 
+async function restoredTabId(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  return isChatGPTPage(tab?.url) ? tab.id : (await selectedTab()).id;
+}
+
 export async function requestTab(tab, message, signal) {
   signal?.throwIfAborted();
   const request = { ...message, module: BRIDGE };
@@ -346,7 +351,7 @@ async function requireAccess() {
   }
 }
 
-async function execute(job) {
+async function execute(job, { rebindTab = false } = {}) {
   const controller = new AbortController();
   const run = { controller, tabId: job.tabId, jobId: job.id };
   activeRun = run;
@@ -354,7 +359,12 @@ async function execute(job) {
     try {
       // If Chrome terminates the worker between checkpoints, this wakes it again.
       await chrome.alarms.create(JOB_ALARM, { when: Date.now() + 120_000 });
-      if (!job.finishEarly) await requireAccess();
+      if (!job.finishEarly) {
+        await requireAccess();
+        // Chrome can restore the original site in a tab with a new ID.
+        // The runner verifies account and workspace before resuming.
+        if (rebindTab) run.tabId = job.tabId = await restoredTabId(job.tabId);
+      }
       const { job: checkpoint, ...result } = await runner.run(job, { signal: controller.signal });
       if (!AUTOMATIC.includes((checkpoint || job).status)) {
         await chrome.alarms.clear(JOB_ALARM).catch(() => {});
@@ -407,16 +417,9 @@ async function resume(job) {
     const saved = new Set(job.meta.filter(item => !excluded.has(item.id)).slice(0, job.saved).map(item => item.id));
     const remaining = job.meta.filter(item => !saved.has(item.id));
     const meta = [...remaining.filter(item => !excluded.has(item.id)), ...remaining.filter(item => excluded.has(item.id))];
-    const tab = await chrome.tabs.get(job.tabId).catch(() => null);
     return runner.create({ kind: 'remaining', meta, formats: job.formats, folder: job.folder, limit: 0,
-      accountKey: job.accountKey, tabId: isChatGPTPage(tab?.url) ? tab.id : (await selectedTab()).id,
+      accountKey: job.accountKey, tabId: await restoredTabId(job.tabId),
       listed: meta.length, projects: job.projects, startedAt: Date.now() });
-  }
-  if (!job.finishEarly) {
-    // After a browser restart the old tab ID may be gone. The runner still
-    // verifies the original account/workspace before reusing any staged data.
-    const tab = await chrome.tabs.get(job.tabId).catch(() => null);
-    if (!isChatGPTPage(tab?.url)) job.tabId = (await selectedTab()).id;
   }
   job.rate.consecutive429 = 0;
   job.transient = null;
@@ -430,7 +433,7 @@ export function resumeExport() {
     const job = await store.getJob();
     if (!job || !stateFromJob(job).canResume) throw new Error('No paused or partial export to resume.');
     if (!job.finishEarly) await requireAccess();
-    return { run: execute(await resume(job)) };
+    return { run: execute(await resume(job), { rebindTab: true }) };
   }).then(({ run }) => run);
 }
 
@@ -512,7 +515,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
     }
     const result = await control(async () => {
       const job = await store.getJob();
-      return job && AUTOMATIC.includes(job.status) ? { run: execute(job) } : {};
+      return job && AUTOMATIC.includes(job.status) ? { run: execute(job, { rebindTab: true }) } : {};
     });
     await result.run;
   })().catch(error => console.warn('[RichOS Helper] Export alarm failed', error.message));

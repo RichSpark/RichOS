@@ -53,7 +53,11 @@ globalThis.chrome = {
   } },
   offscreen: { async createDocument() { offscreen = true; }, async closeDocument() { offscreen = false; closeCount++; } },
   scripting: { async executeScript() {} },
-  tabs: { async query() { return [tab]; }, async get() { return tab; }, async sendMessage(id, message) {
+  tabs: { async query() { return [tab]; }, async get(id) {
+    if (id !== tab.id) throw new Error('The tab no longer exists');
+    return tab;
+  }, async sendMessage(id, message) {
+    assert.equal(id, tab.id);
     assert.equal(message.module, 'gptExporterBridge');
     requests.push(message);
     if (message.action === 'ping' || message.action === 'abortExportRequests') return { success: true };
@@ -206,7 +210,7 @@ test('End & Export makes one partial ZIP and continuation fetches pending chats 
   failItem = null;
 });
 
-test('rate limit waits for Retry-After without polling ChatGPT and resumes via alarm', { timeout: 5000 }, async () => {
+test('rate limit waits for Retry-After and the startup alarm resumes on a restored tab', { timeout: 5000 }, async () => {
   rateLimit = true;
   const result = await start('exportAll');
   assert.equal(result.deferred, true);
@@ -216,15 +220,45 @@ test('rate limit waits for Retry-After without polling ChatGPT and resumes via a
   const calls = requests.length;
   assert.equal((await send({ action: 'checkConnection' })).connected, true);
   assert.deepEqual(requests.slice(calls).map(request => request.action), ['ping']);
+  assert.equal([...alarms.values()][0].scheduledTime, state.resumeAt);
+  alarms.clear();
+  tab.id += 1;
+  await module.init();
   const [alarm] = alarms.values();
   assert.equal(alarm.scheduledTime, state.resumeAt);
   timeAdvance += state.resumeAt - Date.now();
   const originalId = downloads.length + 1;
-  const wake = onAlarm(alarm);
-  await until(() => downloads.length === originalId);
+  const firstRequest = requests.length;
+  const wake = onAlarm(alarm).then(() => { if (downloads.length !== originalId) throw new Error('Alarm did not start a download'); });
+  await Promise.race([until(() => downloads.length === originalId), wake]);
   finish(originalId, 'complete');
   await wake;
-  assert.equal((await getJob()).status, 'complete');
+  const job = await getJob();
+  assert.equal(job.status, 'complete');
+  assert.equal(job.tabId, tab.id);
+  assert.equal(requests[firstRequest].action, 'getAccountContext');
+});
+
+test('a restored tab in a different workspace pauses before fetching', async () => {
+  rateLimit = true;
+  assert.equal((await start('exportCurrentConversation')).deferred, true);
+  const previousAccount = account;
+  account = 'test-user:other-workspace';
+  tab.id += 1;
+  const [alarm] = alarms.values();
+  timeAdvance += alarm.scheduledTime - Date.now();
+  const firstRequest = requests.length;
+  try {
+    await onAlarm(alarm);
+    assert.deepEqual(requests.slice(firstRequest).map(request => request.action), ['getAccountContext']);
+    const job = await getJob();
+    assert.equal(job.status, 'paused');
+    assert.equal(job.accountKey, previousAccount);
+    assert.match(job.error, /account or workspace changed/);
+  } finally {
+    account = previousAccount;
+    await send({ action: 'cancelExport' });
+  }
 });
 
 test('version 1 checkpoint upgrades cached conversations, output receipts and settings', async () => {
