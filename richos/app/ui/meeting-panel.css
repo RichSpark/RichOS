@@ -17,7 +17,8 @@
    sub line's --ink-soft (6.08:1 dark / 6.22:1 light, the sub line's pair, so no declared node is
    left), and the RichBrief icon has its own column two lines tall. The icon is identity artwork
    beside the name that carries its meaning, not an indicator with a floor; its dark edge is
-   decoration. */
+   decoration. The card's buttons are 40px tall as the round draws them (its page sets
+   line-height 1.5; the app's buttons had the browser's normal, 36px); the pill's Stop is unchanged. */
 
 html, body { background: transparent !important; margin: 0; overflow: hidden; }
 body { font-family: var(--font); }
@@ -68,9 +69,14 @@ body { font-family: var(--font); }
 .fl-title{font-size:1.0625rem;font-weight:600;line-height:1.35;color:var(--ink);margin:0}
 .fl-sub{font-size:1rem;line-height:1.45;color:var(--ink-soft);margin:3px 0 0}
 .fl-actions{display:flex;gap:8px;margin-top:12px}
-.fl-actions .desk-btn{padding:7px 15px}
+.fl-actions .desk-btn{padding:7px 15px;line-height:1.5}
 .desk-btn--primary{border-color:var(--gold);background:var(--gold);color:var(--on-gold);font-weight:600}
-.desk-btn--primary:hover{color:var(--on-gold);opacity:.92}
+/* POINTED AT: the round's .92 opacity, but on the FILL only. Over the whole button it faded the
+   label too, and in light Try again / Take Notes fell to 4.42:1 (#1F2532 on #A38643, under the
+   4.5:1 floor; 4.72:1 at rest). Mixing the gold 8% toward the panel's own surface draws the same
+   lighter fill and leaves the label at full ink: light 5.34:1, dark 6.69:1 (tests/meeting-panel.js,
+   computed while pointed at). */
+.desk-btn--primary:hover{color:var(--on-gold);background:color-mix(in srgb,var(--gold) 92%,var(--surface));border-color:color-mix(in srgb,var(--gold) 92%,var(--surface))}
 .desk-btn:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 .desk-btn--primary:focus-visible{outline-color:var(--ink)}
 /* the hairline sweeps along the foot, turns around and sweeps back, for as long as the prompt waits */

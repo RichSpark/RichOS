@@ -20,7 +20,10 @@
 //   7. Every line meant to be read is 16px or larger, the name "RichBrief" included (round 124).
 //   8. Round 124's head: "RichBrief" set as a name (16px, weight 500, no capitals, no caps
 //      tracking, the sub line's ink), the RichBrief icon in its own column two lines tall (a 50px
-//      box showing its 40px tile), a hairline light edge on it in dark only, a 420px card.
+//      box showing its 40px tile), a hairline light edge on it in dark only, a 420px card, and
+//      the card's buttons 40px tall as the round draws them.
+//   9. The primary button keeps 4.5:1 while pointed at, in both themes: its label against its
+//      fill as painted (opacity and the panel's surface composited), not only at rest.
 //
 // Run: node meeting-panel.js
 "use strict";
@@ -62,6 +65,8 @@ async function calls(page, cmd) { return page.evaluate((c) => window.__calls.fil
 
 const SCHEDULED = { view: "prompt", title: "Acme pricing review", sub: "Starts in 1 minute." };
 const UNSCHEDULED = { view: "prompt", title: "Call detected in Zoom.", sub: null };
+const PART = { view: "problem", title: "Only part of this meeting was recorded.", sub: "The recorder stopped unexpectedly.",
+  actions: [{ label: "Try again", act: "retry", primary: true }, { label: "Not this one", act: "aside", primary: false }] };
 
 /// The contrast walk (as dictation-overlay.js does it for a transparent page): each text run over
 /// the first ancestor that paints, composited over `ground`.
@@ -342,6 +347,63 @@ async function main() {
       assertEqual(page.__errors.length, 0, page.__errors.join(" | "));
       await page.close();
       return got.map((m) => `tile ${m.tileTop.toFixed(1)}px below the name's line top, foot ${m.tileFoot.toFixed(1)}px from the title's line, gap ${m.gap.toFixed(1)}px`).join("; ");
+    });
+  }
+
+  await run.check("the card's buttons are 40px tall, as round 124 draws them; the pill's Stop is unchanged", async () => {
+    const page = await open(browser);
+    const got = [];
+    for (const view of [UNSCHEDULED, PART]) {
+      await say(page, "meeting-panel", view);
+      await settle(page, 500);
+      got.push(...await page.evaluate(() => Array.from(document.querySelectorAll("#fl .fl-actions .desk-btn")).map((b) => b.getBoundingClientRect().height)));
+    }
+    assertEqual(got.map(Math.round), [40, 40, 40, 40], "button heights");
+    await say(page, "meeting-panel", { view: "recording", startedAt: Date.now(), note: null });
+    await settle(page, 500);
+    const stop = await page.locator("#fl .fl-stop").evaluate((b) => b.getBoundingClientRect().height);
+    assertEqual(Math.round(stop), 32, "the pill's Stop, unchanged");
+    await page.close();
+    return `card buttons ${got.map(Math.round).join(", ")}px; Stop ${Math.round(stop)}px`;
+  });
+
+  for (const theme of ["dark", "light"]) {
+    await run.check(`the primary button keeps 4.5:1 while pointed at, ${theme} theme`, async () => {
+      const page = await open(browser, theme);
+      const got = [];
+      for (const view of [UNSCHEDULED, PART]) {
+        await say(page, "meeting-panel", view);
+        await settle(page, 500);
+        const btn = page.locator("#fl .desk-btn--primary");
+        await btn.hover();
+        await settle(page, 300);
+        const m = await btn.evaluate((b) => {
+          // Any CSS color (rgb, color(srgb ...), color-mix) as painted: through a canvas pixel.
+          const cv = document.createElement("canvas"); cv.width = cv.height = 1;
+          const cx = cv.getContext("2d", { willReadFrequently: true });
+          const rgba = (css) => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = "#000"; cx.fillStyle = css; cx.fillRect(0, 0, 1, 1);
+            const d = cx.getImageData(0, 0, 1, 1).data; return { r: d[0], g: d[1], b: d[2], a: d[3] / 255 }; };
+          const over = (f, g) => ({ r: f.r * f.a + g.r * (1 - f.a), g: f.g * f.a + g.g * (1 - f.a), b: f.b * f.a + g.b * (1 - f.a), a: 1 });
+          const lum = (c) => { const l = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+            return 0.2126 * l(c.r) + 0.7152 * l(c.g) + 0.0722 * l(c.b); };
+          let op = 1;
+          for (let e = b; e && e.nodeType === 1; e = e.parentElement) op *= parseFloat(getComputedStyle(e).opacity);
+          const s = getComputedStyle(b);
+          const panel = rgba(getComputedStyle(document.getElementById("fl")).backgroundColor);
+          // Opacity fades the button as ONE group: its label is painted on its fill first, and
+          // the pair is then laid over the panel at that opacity (label and fill both fade).
+          const fill = rgba(s.backgroundColor), ink = rgba(s.color);
+          const onFill = over(ink, over(fill, panel));
+          const bg = over({ ...over(fill, panel), a: op }, panel), fg = over({ ...onFill, a: op }, panel);
+          const L1 = lum(fg), L2 = lum(bg);
+          return { hovered: b.matches(":hover"), label: b.textContent.trim(), ratio: Math.round((Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05) * 100) / 100 };
+        });
+        got.push(m);
+        assert(m.hovered, m.label + " is pointed at");
+        assert(m.ratio >= 4.5, `${m.label} while pointed at: ${m.ratio}:1 < 4.5`);
+      }
+      await page.close();
+      return got.map((m) => `${m.label} ${m.ratio}:1`).join(", ");
     });
   }
 
