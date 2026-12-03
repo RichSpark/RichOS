@@ -55,13 +55,23 @@ impl Context {
         self.hints.is_empty() || covers_new_spellings(original, &self.correct(state, candidate), &self.hints)
     }
 
-    pub fn correct(&self, state: &AppState, text: &str) -> String {
+    fn current_rules(&self, state: &AppState) -> Option<&Rules> {
         if !self.scope.current(state) || doc_search::dictation_folder_revision(&state.search) != self.folder_revision {
-            return text.to_owned();
+            return None;
         }
-        let rules = self.memory_rules.as_ref().filter(|(memory, _)| memory.current(&state.loro_install))
-            .map_or(&self.rules, |(_, rules)| rules);
-        rules.apply(text)
+        Some(self.memory_rules.as_ref().filter(|(memory, _)| memory.current(&state.loro_install))
+            .map_or(&self.rules, |(_, rules)| rules))
+    }
+
+    pub fn correct(&self, state: &AppState, text: &str) -> String {
+        self.current_rules(state).map_or_else(|| text.to_owned(), |rules| rules.apply(text))
+    }
+
+    pub fn spelling_finishes_sentence(&self, state: &AppState, original: &str) -> bool {
+        let Some(rules) = self.current_rules(state) else { return false };
+        let corrected = rules.apply(original);
+        words(&corrected).any(|word| rules.has_spelling(word))
+            && richos_core::writing::fluent_with_names(&corrected, |word| rules.has_spelling(word))
     }
 }
 
@@ -262,14 +272,20 @@ fn canonical_rules(sources: &[String], spoken: &[(String, String)], explicit: &[
     }
     let protected: BTreeSet<_> = explicit.iter().flat_map(|rule| [normalized(rule.trigger()), normalized(&rule.spelling)]).collect();
     let mut proposed: BTreeMap<String, Option<Rule>> = BTreeMap::new();
+    let mut confirmed = Vec::new();
     for (key, heard) in spoken {
         let Some(Some(name)) = names.get(key) else { continue };
-        if *name == heard || !heard.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | ' '))
+        if !heard.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | ' '))
             || protected.contains(key)
         {
             continue;
         }
-        insert_rule(&mut proposed, Rule { spelling: (*name).to_owned(), heard_as: heard.clone() });
+        let rule = Rule { spelling: (*name).to_owned(), heard_as: heard.clone() };
+        if *name == heard {
+            confirmed.push(rule);
+        } else {
+            insert_rule(&mut proposed, rule);
+        }
     }
     for rule in memory.iter().filter(|rule| {
         let key = normalized(rule.trigger());
@@ -277,7 +293,14 @@ fn canonical_rules(sources: &[String], spoken: &[(String, String)], explicit: &[
     }) {
         insert_rule(&mut proposed, rule.clone());
     }
-    let rules: Vec<_> = proposed.into_values().flatten().collect();
+    // A name already spelled correctly also settles the dictionary check,
+    // but must never override a correction or a disagreement between sources.
+    for rule in confirmed {
+        proposed.entry(rule.trigger().to_lowercase()).or_insert(Some(rule));
+    }
+    let rules: Vec<_> = proposed.into_values().flatten()
+        .filter(|rule| Rules::checked(std::slice::from_ref(rule), |_| Some(false)).is_ok())
+        .collect();
     Rules::checked(&rules, |_| Some(false)).unwrap_or_default()
 }
 
@@ -438,6 +461,16 @@ mod tests {
         assert!(!covers_new_spellings(&original, &original.replacen("North Star Labs", "NorthStarLabs", 1), &hints));
         assert_eq!(candidates(&sources[0], &spoken).next().unwrap().1, "NorthStarLabs");
         assert_eq!(rules.apply("Keep `North Star Labs`."), "Keep `North Star Labs`.");
+    }
+
+    #[test]
+    fn an_already_correct_name_is_known_but_a_conflict_or_common_word_is_not() {
+        let spoken = spans("Send LinEar and KestrelOps to the team.");
+        let sources = ["LinEar KestrelOps".to_owned(), "KestrelOPS".to_owned()];
+        let rules = canonical_rules(&sources[..1], &spoken, &[], &[]);
+        assert!(rules.has_spelling("KestrelOps"));
+        assert!(!rules.has_spelling("LinEar"));
+        assert!(!canonical_rules(&sources, &spoken, &[], &[]).has_spelling("KestrelOps"));
     }
 
     #[test]

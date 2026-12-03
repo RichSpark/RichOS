@@ -98,7 +98,11 @@ fn suspicious(word: &str) -> bool {
     )
 }
 
-fn plain(raw: &str, is_known: impl Fn(&str) -> bool) -> Option<String> {
+fn plain(
+    raw: &str,
+    is_known: impl Fn(&str) -> bool,
+    is_name: impl Fn(&str) -> bool,
+) -> Option<String> {
     let tokens: Vec<_> = raw.split_whitespace().collect();
     if !(4..=48).contains(&tokens.len()) || !raw.ends_with(['.', '?', '!']) {
         return None;
@@ -139,17 +143,22 @@ fn plain(raw: &str, is_known: impl Fn(&str) -> bool) -> Option<String> {
                 return None;
             }
         }
+        let confirmed_name = is_name(word);
         if word.is_empty()
             || !word.bytes().all(|c| c.is_ascii_alphabetic() || c == b'\'')
             || word.starts_with('\'')
             || word.ends_with('\'')
-            || word.chars().skip(1).any(char::is_uppercase)
+            || (!confirmed_name && word.chars().skip(1).any(char::is_uppercase))
             || (suspicious(&lower) && !ordinal_modifier && !paragraph_noun && !transitive_like)
-            || (!is_known(&lower) && !weekday(&lower))
+            || (!confirmed_name && !is_known(&lower) && !weekday(&lower))
         {
             return None;
         }
-        if !new_sentence && word.starts_with(char::is_uppercase) && word != "I" && !weekday(&lower)
+        if !confirmed_name
+            && !new_sentence
+            && word.starts_with(char::is_uppercase)
+            && word != "I"
+            && !weekday(&lower)
         {
             return None;
         }
@@ -294,7 +303,14 @@ pub fn editing_cue(word: &str) -> bool {
 
 pub(super) fn edit(raw: &str) -> Option<String> {
     let entries = dictionary()?;
-    plain(raw, |w| known(w, entries))
+    plain(raw, |w| known(w, entries), |_| false)
+}
+
+/// Only skip the editor when applying the verified local spelling would
+/// leave a finished sentence, including its final punctuation.
+pub fn fluent_with_names(text: &str, is_name: impl Fn(&str) -> bool) -> bool {
+    dictionary()
+        .is_some_and(|entries| plain(text, |w| known(w, entries), is_name).as_deref() == Some(text))
 }
 
 #[cfg(test)]
@@ -320,7 +336,7 @@ mod tests {
                 "Can we take the other route?",
             ),
         ] {
-            assert_eq!(plain(s, |_| true).as_deref(), Some(e));
+            assert_eq!(plain(s, |_| true, |_| false).as_deref(), Some(e));
         }
     }
     #[test]
@@ -337,7 +353,18 @@ mod tests {
             "I was like, the room is huge.",
             "Please use the new line after this one.",
         ] {
-            assert!(plain(s, |w| w != "kubelet").is_none(), "{s}");
+            assert!(plain(s, |w| w != "kubelet", |_| false).is_none(), "{s}");
         }
+    }
+
+    #[test]
+    fn only_confirmed_names_bypass_the_dictionary_and_casing_checks() {
+        let edit = |s: &str| plain(s, |_| true, |word| word == "HarborWorks");
+        assert_eq!(
+            edit("Send the file to HarborWorks.").as_deref(),
+            Some("Send the file to HarborWorks.")
+        );
+        assert!(edit("Send the file to HarborWorks or MapleWorks.").is_none());
+        assert!(edit("Send the file to HarborWorks. Actually, wait.").is_none());
     }
 }

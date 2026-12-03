@@ -417,7 +417,11 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let spelling_hints = context.as_ref().map_or(&[][..], |context| context.hints.as_slice());
         let resolved = |candidate: &str| context.as_ref().is_none_or(|c| c.resolves_hints(&state, &original, candidate));
         let use_local = operation.automatic && resolved(&original);
-        let rules = use_local.then(|| writing::local_automatic(&original)).flatten();
+        let rules = use_local.then(|| writing::local_automatic(&original).or_else(|| {
+            // Keep the original here. Apply the spelling only after rechecking
+            // the grant immediately before returning the result.
+            context.as_ref()?.spelling_finishes_sentence(&state, &original).then(|| original.clone())
+        })).flatten();
         let formatted = if use_local && rules.is_none() { owner.formatter.edit(&original) } else { None };
         let attempted_formatter_edit = formatted.is_some();
         let local = rules.or(formatted).filter(|candidate| resolved(candidate));
