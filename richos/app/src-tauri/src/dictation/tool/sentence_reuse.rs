@@ -12,14 +12,17 @@ fn content(text: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 pub(super) fn complete(draft: &str, revision: &str, original: &str) -> Option<String> {
-    if original.len() < 100 || revision.contains('\n') {
+    if original.len() > 18000 || draft.len() > 16000 || revision.contains('\n') {
         return None;
     }
-    // The anchor is an ordinary sentence, with its punctuation intact.
-    // Matching every earlier source byte also protects names, numbers and quotes.
-    for (end, _) in original.rmatch_indices(". ") {
+    // A streaming chunk can add a spurious stop in an earlier sentence.
+    // Require the same complete spoken prefix through a real sentence boundary.
+    // Limit the number of comparisons even on very long dictations.
+    for (end, _) in original.rmatch_indices(". ").take(8) {
         let prefix = &original[..=end];
-        if !draft.starts_with(prefix) {
+        if !draft.starts_with(prefix) && !draft.rmatch_indices(". ").take(8)
+            .any(|(i, _)| super::aligned_tail::same_speech(&draft[..=i], prefix))
+            && !(draft.ends_with('.') && super::aligned_tail::same_speech(draft, prefix)) {
             continue;
         }
         let tail = &original[end + 2..];
@@ -98,6 +101,16 @@ pub(super) fn complete(draft: &str, revision: &str, original: &str) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_earlier_stream_stop_can_settle_before_a_short_final_sentence() {
+        let draft = "We left. the spare keys on the table beside the door. Bring two";
+        let edit = "We left the spare keys on the table beside the door. Bring two.";
+        let final_text = "We left the spare keys on the table beside the door. Bring the bags.";
+        assert_eq!(complete(draft,edit,final_text).as_deref(), Some(final_text));
+        assert!(complete(&draft.replace("keys","cards"),edit,final_text).is_none());
+        assert!(complete(draft,edit,&final_text.replace("Bring the bags.","Actually, forget that.")).is_none());
+    }
+
     #[test]
     fn independently_rechecks_everything_after_the_last_grounded_sentence() {
         let previous = "We reviewed the work first. Um, the remaining boxes are in the room beside the stairs.";

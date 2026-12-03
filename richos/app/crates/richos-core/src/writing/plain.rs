@@ -148,7 +148,7 @@ fn plain(
     is_name: impl Fn(&str) -> bool,
 ) -> Option<String> {
     let tokens: Vec<_> = raw.split_whitespace().collect();
-    if !(4..=48).contains(&tokens.len()) || !raw.ends_with(['.', '?', '!']) {
+    if !(3..=48).contains(&tokens.len()) || !raw.ends_with(['.', '?', '!']) {
         return None;
     }
     let mut result = Vec::<String>::with_capacity(tokens.len());
@@ -461,6 +461,14 @@ pub fn fluent_with_names(text: &str, is_name: impl Fn(&str) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn brief_sentences_still_require_ordinary_prose() {
+        assert_eq!(edit("Bring the bags.").as_deref(), Some("Bring the bags."));
+        for input in ["Bring the bags", "Bring the API.", "Bring the the.", "Bring the 12.", "Actually, scratch that."] {
+            assert!(edit(input).is_none(), "{input}");
+        }
+    }
+
     #[test]
     fn finishes_ordinary_contractions_and_clear_hesitations() {
         for (raw, expected) in [
