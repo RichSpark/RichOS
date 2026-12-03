@@ -439,7 +439,7 @@ def parse_pushes(command, cwd):
             positional.append(t)
             j += 1
         branch = ""
-        remote = positional[0] if positional else "origin"
+        remote = positional[0] if positional else ""
         if remote.startswith(("http", "git@", "ssh://", "/", ".")):
             remote = "origin"       # a URL pushed to directly has no tracking ref
         # <remote> <refspec>...; the DESTINATION side of `src:dst` is the
@@ -714,6 +714,36 @@ def current_branch(root, budget):
     if rc == TIMEOUT_RC:
         return None
     return out.strip() if rc == 0 else ""
+
+
+def default_push_remote(directory, budget, cache):
+    """Apply Git's remote selection for a push with no repository argument."""
+    key = ("default-push-remote", directory)
+    if key in cache:
+        return cache[key], ""
+    branch = current_branch(directory, budget)
+    if branch is None:
+        return "", TRANSIENT + "the branch's push remote could not be read inside the budget"
+    rc, out, err = run(["git", "-C", directory, "config", "--null", "--get-regexp",
+                        r"^branch\..*\.(pushremote|remote)$|^remote\.pushdefault$"], budget)
+    if rc == TIMEOUT_RC:
+        return "", TRANSIENT + err
+    if rc not in (0, 1):
+        return "", err
+    config = dict(entry.split("\n", 1) for entry in out.split("\0") if "\n" in entry)
+    keys = ["remote.pushdefault"]
+    if branch:
+        keys = ["branch.%s.pushremote" % branch, *keys, "branch.%s.remote" % branch]
+    for name in keys:
+        if name in config:
+            cache[key] = config[name]
+            return cache[key], ""
+    rc, out, err = run(["git", "-C", directory, "remote"], budget)
+    if rc:
+        return "", (TRANSIENT if rc == TIMEOUT_RC else "") + err
+    remotes = out.splitlines()
+    cache[key] = remotes[0] if len(remotes) == 1 else "origin"
+    return cache[key], ""
 
 
 # ---------------------------------------------------------------------------
@@ -1103,7 +1133,17 @@ def evaluate(payload, budget):
             if not (slug and branch and sha):
                 if budget.left() <= 0.05:  # run() needs this much time to start
                     continue
-                remote = push.get("remote") or "origin"
+                remote = push.get("remote", "origin")
+                if remote == "":
+                    remote, err = default_push_remote(push["dir"], budget, facts_cache)
+                    if err:
+                        context = os.path.basename(push["dir"] or "?")
+                        if err.startswith(TRANSIENT):
+                            unreadable.append("%s: %s" % (context, err[len(TRANSIENT):]))
+                        else:
+                            permanent(key, "%s: %s" % (context, err))
+                        continue
+                    push["remote"] = remote
                 root, slug, err = repo_facts(push["dir"], remote, budget, facts_cache)
                 push_url = facts_cache.get(("push-url", root, remote))
                 if "results_by_url" in push and push_url:
