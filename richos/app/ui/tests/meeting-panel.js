@@ -17,7 +17,10 @@
 //   5. The recording indicator folds after five seconds and opens while pointed at.
 //   6. CONTRAST, computed in both themes over white and black grounds (the panel floats over any
 //      app): every text run and every indicator the round declared.
-//   7. Every line meant to be read is 16px or larger, except the declared 14px RichBrief caps label.
+//   7. Every line meant to be read is 16px or larger, the name "RichBrief" included (round 124).
+//   8. Round 124's head: "RichBrief" set as a name (16px, weight 500, no capitals, no caps
+//      tracking, the sub line's ink), the RichBrief icon in its own column two lines tall (a 50px
+//      box showing its 40px tile), a hairline light edge on it in dark only, a 420px card.
 //
 // Run: node meeting-panel.js
 "use strict";
@@ -116,10 +119,10 @@ async function main() {
   await run.check("every view keeps round 25.1 actions and RichBrief branding", async () => {
     const page = await open(browser);
     await say(page, "meeting-panel", SCHEDULED);
-    assertEqual(await text(page, "#fl .fl-app"), "RICHBRIEF", "the caps micro-label");
-    const icon = page.locator("#fl .fl-icon");
+    assertEqual(await text(page, "#fl .fl-app-name"), "RichBrief", "the name, as written (round 124)");
+    const icon = page.locator("#fl .fl-appicon");
     await icon.evaluate(img => img.decode());
-    assertEqual(await icon.evaluate(img => img.naturalWidth), 32, "the bundled RichBrief icon loads");
+    assertEqual(await icon.evaluate(img => img.naturalWidth), 128, "the bundled RichBrief icon (assets/app-icons/richbrief-128.png) loads");
     assertEqual(await text(page, "#fl .fl-title"), "Acme pricing review", "the calendar title");
     assertEqual(await text(page, "#fl .fl-sub"), "Starts in 1 minute.", "the start line");
     assertEqual(await text(page, "#fl .fl-actions"), "Take Notes Not this one", "the two answers");
@@ -202,9 +205,9 @@ async function main() {
     await settle(page, 500);
     const l = (await calls(page, "meeting_panel_laid_out")).pop();
     const box = await page.locator("#fl").boundingBox();
-    assert(Math.abs(l.w - (Math.ceil(box.width) + 34)) <= 1, `width: the 380px card and 24 + 10 for its shadow: ${l.w} for ${box.width}`);
+    assert(Math.abs(l.w - (Math.ceil(box.width) + 34)) <= 1, `width: the 420px card and 24 + 10 for its shadow: ${l.w} for ${box.width}`);
     assert(Math.abs(l.h - (Math.ceil(box.height) + 46)) <= 1, `height: the card and 6 + 40: ${l.h} for ${box.height}`);
-    assertEqual(Math.round(box.width), 380, "the card is round 25.1's 380px");
+    assertEqual(Math.round(box.width), 420, "the card is round 124's 420px");
     await say(page, "meeting-panel", { view: "hidden" });
     await settle(page, 500);
     const gone = (await calls(page, "meeting_panel_laid_out")).pop();
@@ -276,19 +279,71 @@ async function main() {
     });
   }
 
-  await run.check("every line meant to be read is 16px or larger (the 14px RichBrief caps label is declared)", async () => {
+  await run.check("every line meant to be read is 16px or larger, the name RichBrief included", async () => {
     const page = await open(browser);
     const small = [];
     for (const view of [SCHEDULED, { view: "recording", startedAt: Date.now(), note: "Recording continues while setup finishes" }]) {
       await say(page, "meeting-panel", view);
       await settle(page, 400);
       const r = await walk(page, WHITE, []);
-      for (const t of r.text) if (t.px < 16 && !/fl-app/.test(t.cls)) small.push(`${t.text} ${t.px}px`);
+      for (const t of r.text) if (t.px < 16) small.push(`${t.text} ${t.px}px`);
     }
     assertEqual(small, [], "under 16px");
     await page.close();
     return "all 16px or larger";
   });
+
+  for (const theme of ["dark", "light"]) {
+    await run.check(`round 124's head in the ${theme} theme: the name set as a name, the icon in its own column`, async () => {
+      const page = await open(browser, theme);
+      const got = [];
+      for (const view of [SCHEDULED, { view: "problem", title: "Only part of this meeting was recorded.", sub: "The recorder stopped unexpectedly.",
+        actions: [{ label: "Try again", act: "retry", primary: true }, { label: "Not this one", act: "aside", primary: false }] }]) {
+        await say(page, "meeting-panel", view);
+        await settle(page, 500);
+        await page.locator("#fl .fl-appicon").evaluate(img => img.decode());
+        const m = await page.evaluate(() => {
+          const name = document.querySelector("#fl .fl-app-name"), sub = document.querySelector("#fl .fl-sub");
+          const icon = document.querySelector("#fl .fl-appicon"), title = document.querySelector("#fl .fl-title");
+          const fl = document.getElementById("fl");
+          const ns = getComputedStyle(name), is = getComputedStyle(icon), fs = getComputedStyle(fl);
+          const nb = name.getBoundingClientRect(), ib = icon.getBoundingClientRect(), tb = title.getBoundingClientRect(), fb = fl.getBoundingClientRect();
+          // The tile is 824/1024 of the picture's box, centered: its visible edges.
+          const inset = ib.width * (1 - 824 / 1024) / 2;
+          // The title's first line: its line box is the font's line height.
+          const titleLine = parseFloat(getComputedStyle(title).lineHeight);
+          return {
+            transform: ns.textTransform, tracking: ns.letterSpacing, px: parseFloat(ns.fontSize), weight: ns.fontWeight,
+            color: ns.color, subColor: sub ? getComputedStyle(sub).color : null,
+            iconW: ib.width, iconH: ib.height, filter: is.filter,
+            tileLeft: ib.left + inset - (fb.left + parseFloat(fs.borderLeftWidth) + parseFloat(fs.paddingLeft)),
+            gap: nb.left - (ib.right - inset),
+            tileTop: ib.top + inset - nb.top, tileFoot: ib.bottom - inset - (tb.top + titleLine),
+            titleLines: Math.round(tb.height / titleLine), width: fb.width,
+          };
+        });
+        got.push(m);
+        assertEqual(m.transform, "none", "no capitals");
+        assert(m.tracking === "normal" || parseFloat(m.tracking) === 0, "no caps tracking: " + m.tracking);
+        assertEqual(m.px, 16, "the name is 16px");
+        assertEqual(m.weight, "500", "the name's weight");
+        if (m.subColor) assertEqual(m.color, m.subColor, "the name is in the sub line's ink");
+        assertEqual([m.iconW, m.iconH], [50, 50], "a 50px box showing a 40px tile");
+        assert(Math.abs(m.tileLeft) <= 0.6, "the tile's left edge is on the card's padding: " + m.tileLeft.toFixed(2));
+        assert(Math.abs(m.gap - 12) <= 0.6, "12px of visible gap from tile to text: " + m.gap.toFixed(2));
+        // round 124 README: tile from 3.1px, capitals from 4.2px, the title's line to 45.9px, in the name's line box
+        assert(m.tileTop > 1.5 && m.tileTop < 4.5, "the tile's top sits on the name's capitals (about 3px into its line box): " + m.tileTop.toFixed(2));
+        assert(m.tileFoot > -4 && m.tileFoot < 0.5, "the tile's foot at the foot of the title's first line: " + m.tileFoot.toFixed(2));
+        assertEqual(m.titleLines, 1, "the title fits one line beside the icon");
+        assertEqual(Math.round(m.width), 420, "the 420px card");
+        if (theme === "dark") assert(/drop-shadow/.test(m.filter), "a hairline light edge in dark: " + m.filter);
+        else assertEqual(m.filter, "none", "no edge in light");
+      }
+      assertEqual(page.__errors.length, 0, page.__errors.join(" | "));
+      await page.close();
+      return got.map((m) => `tile ${m.tileTop.toFixed(1)}px below the name's line top, foot ${m.tileFoot.toFixed(1)}px from the title's line, gap ${m.gap.toFixed(1)}px`).join("; ");
+    });
+  }
 
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;
