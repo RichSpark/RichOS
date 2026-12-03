@@ -87,6 +87,7 @@ pub fn last_name_token(raw: &str) -> Option<String> {
 
 // A short name at the end of a signed message can also be an ordinary word.
 // Require a separate closing line and never transfer that edit into the body.
+// "Thanks, Pat" and similar closings can address the recipient directly.
 fn signature(text: &str) -> Option<(&str, &str, &str)> {
     let end = text.trim_end().trim_end_matches('.');
     let name = end.split_whitespace().next_back()?;
@@ -109,10 +110,6 @@ fn signature(text: &str) -> Option<(&str, &str, &str)> {
             | "kind regards"
             | "best regards"
             | "warm regards"
-            | "thanks"
-            | "many thanks"
-            | "thank you"
-            | "cheers"
             | "sincerely"
             | "yours sincerely"
             | "yours truly"
@@ -284,11 +281,20 @@ impl Memory {
                 }
                 continue;
             }
-            if matches_for(original, &pair.from).next().is_none() {
+            let heard: Vec<_> = matches_for(original, &pair.from).collect();
+            let written: Vec<_> = matches_for(edited, &pair.from).collect();
+            // A provider can drop or move a repeated word. Never use the
+            // evidence for one occurrence to rewrite another one.
+            if heard.len() != written.len() {
                 continue;
             }
-            for at in matches_for(edited, &pair.from) {
-                changes.push((at, at + pair.from.len(), pair.to.as_str()));
+            for (source, at) in heard.into_iter().zip(written) {
+                if pair.from.contains(' ')
+                    || (person_reference(original, source, pair.from.len())
+                        && person_reference(edited, at, pair.from.len()))
+                {
+                    changes.push((at, at + pair.from.len(), pair.to.as_str()));
+                }
             }
         }
         changes.sort_unstable();
@@ -343,12 +349,71 @@ pub fn observe(
     Some(result)
 }
 
+// Capitalization and edit distance alone cannot distinguish a person
+// from a month, a verb or a modal. Require a positive grammatical cue for
+// a single-word name. Ambiguous positions keep the original spelling.
+fn person_reference(text: &str, at: usize, len: usize) -> bool {
+    let left = &text[..at];
+    if left.trim_end_matches([' ', '\t']).ends_with(['\n', '\r']) {
+        return false;
+    }
+    let mut words = left.split_whitespace().rev();
+    let Some(previous) = words.next() else {
+        return false;
+    };
+    let previous = previous.to_ascii_lowercase();
+    let before = words.next().unwrap_or_default().to_ascii_lowercase();
+    let next = text[at + len..].trim_start_matches([',', ' ']);
+    if next.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    match previous.as_str() {
+        "ask" | "asked" | "asking" | "tell" | "told" | "telling" | "email" | "emailed"
+        | "emailing" | "call" | "called" | "calling" | "contact" | "contacted" | "contacting"
+        | "invite" | "invited" | "inviting" | "notify" | "notified" | "ping" | "pinged"
+        | "message" | "messaged" | "text" | "texted" | "remind" | "reminded" | "cc" | "bcc"
+        | "dear" | "hi" | "hi," | "hello" | "hello," | "hey" | "hey," | "mr" | "mr." | "mrs"
+        | "mrs." | "ms" | "ms." | "dr" | "dr." => true,
+        "with" => matches!(
+            before.as_str(),
+            "meet"
+                | "meeting"
+                | "met"
+                | "spoke"
+                | "speak"
+                | "talk"
+                | "talked"
+                | "chat"
+                | "chatted"
+                | "check"
+                | "checked"
+        ),
+        "to" => matches!(
+            before.as_str(),
+            "speak"
+                | "spoke"
+                | "talk"
+                | "talked"
+                | "reply"
+                | "replied"
+                | "write"
+                | "wrote"
+                | "listen"
+                | "listened"
+        ),
+        _ => false,
+    }
+}
+
 fn reversed(before: &str, after: &str, pair: &Pair) -> bool {
     if pair.signature {
         return signature_change(before, after)
             .is_some_and(|(a, b)| a == pair.to && pair.matches_signature(&b));
     }
     matches_for(before, &pair.to).any(|i| {
+        if !pair.from.contains(' ') && !person_reference(before, i, pair.to.len()) {
+            return false;
+        }
         after
             .strip_prefix(&before[..i])
             .and_then(|s| s.strip_prefix(&pair.from))
@@ -590,6 +655,88 @@ mod tests {
             last_name_token(raw),
         );
         assert_eq!(m.apply(raw, "Good work.\nBest, Rose"), None);
+    }
+
+    #[test]
+    fn a_learned_name_needs_a_person_reference_in_both_versions() {
+        for (heard, chosen, ordinary) in [
+            ("May", "Mae", "Let's meet in May to review the budget."),
+            (
+                "Mark",
+                "Marc",
+                "Mark the invoice as paid. Then email the client.",
+            ),
+            ("Will", "Wil", "Will you send the report today?"),
+            (
+                "Will",
+                "Wil",
+                "Please review it. Will you send it tomorrow?",
+            ),
+            ("April", "Avril", "Move the meeting from March to April."),
+            ("Bill", "Bil", "Bill the customer today."),
+        ] {
+            let mut m = Memory::default();
+            let raw = format!("Please ask {heard} about the meeting.");
+            let fixed = format!("Please ask {chosen} about the meeting.");
+            for _ in 0..2 {
+                m.observe(&raw, &fixed);
+            }
+            assert_eq!(m.apply(ordinary, ordinary), None, "{ordinary}");
+            assert_eq!(m.apply(ordinary, &raw), None);
+            assert_eq!(m.apply(&raw, ordinary), None);
+            assert_eq!(m.apply(&raw, &raw), Some(fixed));
+            let contact = format!("Email {heard} tomorrow.");
+            assert_eq!(
+                m.apply(&contact, &contact),
+                Some(format!("Email {chosen} tomorrow."))
+            );
+        }
+    }
+
+    #[test]
+    fn a_mixed_sentence_only_changes_the_person_and_an_unrelated_edit_cannot_erase_it() {
+        let mut m = Memory::default();
+        for _ in 0..2 {
+            m.observe("Ask Will tomorrow.", "Ask Wil tomorrow.");
+        }
+        let mixed = "Will you ask Will to join us?";
+        assert_eq!(
+            m.apply(mixed, mixed).as_deref(),
+            Some("Will you ask Wil to join us?")
+        );
+        assert_eq!(m.apply(mixed, "Will you ask him to join us?"), None);
+        m.observe("Wil you check this?", "Will you check this?");
+        assert_eq!(
+            m.apply(mixed, mixed).as_deref(),
+            Some("Will you ask Wil to join us?")
+        );
+    }
+
+    #[test]
+    fn a_sender_correction_must_not_rename_the_person_being_thanked() {
+        let mut m = Memory::default();
+        for _ in 0..2 {
+            m.observe("Here it is.\nBest, Rose", "Here it is.\nBest, Ro");
+        }
+        for closing in [
+            "Thanks, Rose.",
+            "Thank you, Rose.",
+            "Many thanks, Rose.",
+            "Cheers, Rose.",
+        ] {
+            assert_eq!(
+                m.apply(
+                    "Could you send the deck? Thanks rose.",
+                    &format!("Could you send the deck?\n{closing}")
+                ),
+                None
+            );
+        }
+        let signed = "Here it is.\nBest, Rose";
+        assert_eq!(
+            m.apply(signed, signed).as_deref(),
+            Some("Here it is.\nBest, Ro")
+        );
     }
 
     #[test]
