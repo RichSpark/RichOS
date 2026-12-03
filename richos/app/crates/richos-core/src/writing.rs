@@ -237,7 +237,7 @@ fn revision_text(original:&str, proposal:&str)->Result<String,Failure> {
 /// Apply layout and address formatting supported by the spoken wording.
 pub fn format_automatic(original: &str, text: String) -> String {
     let text = email::format(original, text);
-    let text = grounded::keep_introductions(original, text).replace(":\n1. ", ": \n1. ");
+    let text = grounded::keep_introductions(original, text);
     if !text.contains("\n1. ") { return text; }
     let spoken: Vec<_> = original.split(['.', '!', '?', '\n']).flat_map(spoken_items).collect();
     if spoken.is_empty() { return text; }
@@ -392,9 +392,10 @@ mod tests {
     #[test]
     fn automatic_cleanup_preserves_numbered_list_separator() {
         let draft = "Include these items:\n1. A first item\n2. A second item";
-        let expected = "Include these items: \n1. A first item\n2. A second item";
-        assert_eq!(format_automatic("",draft.into()), expected);
-        assert_eq!(format_automatic("",expected.into()), expected);
+        let spaced = "Include these items: \n1. A first item\n2. A second item";
+        for text in [draft, spaced] {
+            assert_eq!(format_automatic("", text.into()), text);
+        }
         assert_eq!(format_automatic("","A plain sentence.".into()), "A plain sentence.");
     }
 
