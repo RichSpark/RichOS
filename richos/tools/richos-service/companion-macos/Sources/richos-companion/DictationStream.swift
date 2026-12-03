@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import FluidAudio
 import Foundation
 
@@ -14,9 +15,29 @@ private func dictationModelDirectory() -> URL {
         .appendingPathComponent(AsrModels.defaultCacheDirectory(for: dictationModel).lastPathComponent)
 }
 
+// The SDK's vocabulary fallback uses its default revision. Install the
+// vocabulary from the same immutable revision as the acoustic weights.
+private func prepareDictationVocabulary(in directory: URL) async throws {
+    let name = "parakeet_vocab.json"
+    let file = directory.appendingPathComponent(name)
+    let expected = "7ec60e05f1b24480736ec0eed40900f4626bce1fa9a60fd700ec7e2a59198735"
+    func verified(_ bytes: Data) -> Bool {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == expected
+    }
+    if let data = try? Data(contentsOf: file), verified(data) { return }
+    let url = try ModelRegistry.resolveModel("FluidInference/parakeet-ultra-coreml", name, revision: dictationRevision)
+    let (data, response) = try await URLSession.shared.data(from: url)
+    guard (response as? HTTPURLResponse)?.statusCode == 200, verified(data) else {
+        throw CocoaError(.fileReadCorruptFile)
+    }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try data.write(to: file, options: .atomic)
+}
+
 func prepareDictationModels() async throws {
     if ProcessInfo.processInfo.environment["RICHOS_DICTATION_PARAKEET_DIR"] != nil { return }
     let directory = dictationModelDirectory()
+    try await prepareDictationVocabulary(in: directory)
     if !AsrModels.modelsExist(at: directory, version: dictationModel) {
         _ = try await AsrModels.download(to: directory, version: dictationModel)
     }
