@@ -22,7 +22,8 @@ struct CleanupRingSlice: Equatable, Identifiable {
         let days: Int
     }
     var children: [Child] = []
-    var interactive: Bool { disposition == .live || disposition == .reviewed }
+    static let otherItemsID = URL(string: "richfiles-cleanup:other")!
+    var interactive: Bool { disposition == .live || disposition == .reviewed || (disposition == .remainder && folder) }
 
     static func deletionResult(_ change: CleanupSpaceChange) -> [Self] {
         guard let released = change.releasedAllocation, let unaccounted = change.unaccounted else { return [] }
@@ -602,6 +603,9 @@ final class CleanupRingView: NSView {
             input?.onZoom(next, true)
         }
         if hover != next {
+            if next == CleanupRingSlice.otherItemsID, zoom <= 1.02, bounds.width > 0, bounds.height > 0 {
+                input?.onAnchor(CGPoint(x: point.x / bounds.width, y: point.y / bounds.height))
+            }
             hover = next
             input?.onInspect(next)
             needsDisplay = true
@@ -719,7 +723,7 @@ final class CleanupRingView: NSView {
         case 123: input.onUp()
         case 49: input.onPreview(current.id)
         case 36:
-            if current.folder && current.id == input.selected { input.onOpen(current.id) }
+            if current.disposition == .remainder || (current.folder && current.id == input.selected) { input.onOpen(current.id) }
             else if current.id == input.selected { input.onReview(current.id) }
             else { input.onSelect(current.id) }
         default: super.keyDown(with: event)
