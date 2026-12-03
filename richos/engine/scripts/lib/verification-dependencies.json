@@ -10077,7 +10077,7 @@
     },
     "ecs/adapters/app.py#load": {
       "source": "ecs/adapters/app.py",
-      "sha256": "5a19fef0d598c550df6dcc5fde60536762c6313ebbffe6bdd72762c9ee098dfd",
+      "sha256": "0f546a03b5dbc44c45a2124b7892f64e5e0db2f2a91d8bd78087e85d4f2c8b6f",
       "evidence": "Module-load imports and initializers reviewed: stdlib/core/checkpoint/inspect, constants and definitions. No adapter entrypoint runs. Renewed 2026-10-14: prepare-turn invokes the existing current, bind, receipt-sync and brief handlers in the same process. New fixed private tests cover idempotent binding, concurrent seats, receipt failure and the final stale-binding fence; no additional dynamic import target.",
       "keys": [],
       "edges": [
@@ -13402,7 +13402,7 @@
     },
     "ecs/adapters/app.py#answer-operator-fixture": {
       "source": "ecs/adapters/app.py",
-      "sha256": "5a19fef0d598c550df6dcc5fde60536762c6313ebbffe6bdd72762c9ee098dfd",
+      "sha256": "0f546a03b5dbc44c45a2124b7892f64e5e0db2f2a91d8bd78087e85d4f2c8b6f",
       "evidence": "Only bind/checkpoint/observe(started)/hello/answer-complete/operator-complete from named completion fixtures. Git ancestry uses fixed git commands. Does not enter complete-obligation or verified-work, the only dynamic Mega Lander imports. No config lookup. Renewed 2026-10-14: prepare-turn invokes the existing current, bind, receipt-sync and brief handlers in the same process. New fixed private tests cover idempotent binding, concurrent seats, receipt failure and the final stale-binding fence; no additional dynamic import target.",
       "keys": [],
       "edges": [
@@ -13444,7 +13444,7 @@
     },
     "ecs/tests/test_app.py#answer-operator": {
       "source": "ecs/tests/test_app.py",
-      "sha256": "546c5a0b1ceea4417db5d1f11832344018492925265f12f7236356675bda0df3",
+      "sha256": "16dafaf30c6763fcbdef9f266f2aa895e81398b8948795bf27acfe3477d67469",
       "evidence": "Only AnswerCompleteTests/OperatorCompleteTests and inherited WorkSeatTests call/bind/rows/observe helpers run. Private SQLite and Git fixtures, fixed CLI requests, host-only MCP refusal controls. No complete-obligation/verified-work command or other test class runs. Renewed 2026-10-09 (second review slice 4): one AppProtocolTests case writes a private scope carrying about 96 KB of literal user words and calls checkpoint, then an oversized one. Renewed 2026-10-14: prepare-turn invokes the existing current, bind, receipt-sync and brief handlers in the same process. New fixed private tests cover idempotent binding, concurrent seats, receipt failure and the final stale-binding fence; no additional dynamic import target.",
       "keys": [],
       "edges": [
@@ -14500,7 +14500,7 @@
     },
     "ecs/adapters/app.py#desktop-work-fixtures": {
       "source": "ecs/adapters/app.py",
-      "sha256": "5a19fef0d598c550df6dcc5fde60536762c6313ebbffe6bdd72762c9ee098dfd",
+      "sha256": "0f546a03b5dbc44c45a2124b7892f64e5e0db2f2a91d8bd78087e85d4f2c8b6f",
       "evidence": "Finite desktop fixture requests: bind/checkpoint/brief/inspect/observe/verified-work/observation-receipt/seats/release-seat/complete-obligation. Reached dynamic imports return to the bound Mega Lander app for receipt verification. Import-preview/import-apply/sync-loro-receipts are not invoked. Core uses private SQLite/JSON and fixed SQL; no config value is sourced. Renewed 2026-10-14: prepare-turn invokes the existing current, bind, receipt-sync and brief handlers in the same process. New fixed private tests cover idempotent binding, concurrent seats, receipt failure and the final stale-binding fence; no additional dynamic import target.",
       "keys": [],
       "edges": [
@@ -15860,7 +15860,7 @@
     },
     "ecs/adapters/app.py#discovery-fixtures": {
       "source": "ecs/adapters/app.py",
-      "sha256": "5a19fef0d598c550df6dcc5fde60536762c6313ebbffe6bdd72762c9ee098dfd",
+      "sha256": "0f546a03b5dbc44c45a2124b7892f64e5e0db2f2a91d8bd78087e85d4f2c8b6f",
       "keys": [],
       "edges": [
         {
@@ -15945,7 +15945,7 @@
     },
     "ecs/tests/test_app.py": {
       "source": "ecs/tests/test_app.py",
-      "sha256": "546c5a0b1ceea4417db5d1f11832344018492925265f12f7236356675bda0df3",
+      "sha256": "16dafaf30c6763fcbdef9f266f2aa895e81398b8948795bf27acfe3477d67469",
       "keys": [],
       "edges": [
         {
