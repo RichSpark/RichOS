@@ -792,16 +792,18 @@ impl DictationMemory {
 pub fn prepare_dictation_memory(
     reader: &SpineReader,
     install: &Mutex<Option<richos_core::loro::LoroInstall>>,
-    company: &EntityId,
+    company: Option<&EntityId>,
     include_ceo: bool,
     obsolete: &dyn Fn() -> bool,
 ) -> Option<DictationMemory> {
     use notify::Watcher;
     let mut grant = MemoryGrant::current(reader, install)?;
     let view = reader.snapshot();
-    let lanes = richos_core::loro::LaneMap::from_env(view.entity_registry()).ok()?;
-    let lane = lanes.lane_for(company.as_str());
-    grant.companies.retain(|company| Some(company.as_str()) == lane);
+    if let Some(company) = company {
+        let lanes = richos_core::loro::LaneMap::from_env(view.entity_registry()).ok()?;
+        let lane = lanes.lane_for(company.as_str());
+        grant.companies.retain(|company| Some(company.as_str()) == lane);
+    }
     if grant.companies.is_empty() && !include_ceo { return None; }
     let changed = Arc::new(AtomicBool::new(false));
     let invalidate = changed.clone();
@@ -1018,7 +1020,7 @@ pub fn dictation_folder_revision(search: &DocumentSearch) -> Option<u64> {
 pub fn dictation_names(
     search: &DocumentSearch,
     registry: &richos_core::entity::EntityRegistry,
-    company: &richos_core::entity::Entity,
+    company: Option<&richos_core::entity::Entity>,
     deadline: std::time::Instant,
     anchors: &[String],
     relevant: impl FnMut(&str) -> bool,
@@ -1028,12 +1030,10 @@ pub fn dictation_names(
     let Some(controls) = &search.folder_controls else { return (Vec::new(), Vec::new()) };
     let Ok(access) = controls.access.try_read() else { return (Vec::new(), Vec::new()) };
     let revision = controls.access_revision.load(Ordering::SeqCst);
-    let limit = access.company_limits.get(company.id.as_str()).cloned();
-    let scope = FolderScope::normalized(limit.clone().unwrap_or_else(|| company.roots.clone()));
+    let limits = access.company_limits.clone();
+    let scope = company.map(|c| FolderScope::normalized(limits.get(c.id.as_str()).unwrap_or(&c.roots).clone()));
     drop(access);
-    if scope.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
+    if scope.as_ref().is_some_and(FolderScope::is_empty) { return (Vec::new(), Vec::new()); }
     let Ok(active) = search.active.try_lock() else { return (Vec::new(), Vec::new()) };
     let current = || !search.closed.load(Ordering::Acquire)
         && controls.access_revision.load(Ordering::SeqCst) == revision
@@ -1041,9 +1041,12 @@ pub fn dictation_names(
     if !current() {
         return (Vec::new(), Vec::new());
     }
-    let names = active.service.indexed_names(&scope, deadline, anchors, |path| match registry.resolve_root(path) {
-        Ok(owner) => owner.id == company.id,
-        Err(EntityResolveError::UnknownRoot(_)) => limit.is_some(),
+    let names = active.service.indexed_names(scope.as_ref(), deadline, anchors, |path| match registry.resolve_root(path) {
+        Ok(owner) => owner.status == richos_core::entity::EntityStatus::Active && match company {
+            Some(company) => owner.id == company.id,
+            None => limits.get(owner.id.as_str()).is_none_or(|roots| roots.iter().any(|root| path.starts_with(root))),
+        },
+        Err(EntityResolveError::UnknownRoot(_)) => company.is_none_or(|c| limits.contains_key(c.id.as_str())),
         Err(_) => false,
     }, relevant, body_names);
     if current() { names } else { (Vec::new(), Vec::new()) }
@@ -1505,13 +1508,19 @@ mod tests {
         let company = Entity::try_new("owned", "Owned", vec![owned]).unwrap();
         let other = Entity::try_new("other", "Other", vec![other, nested]).unwrap();
         let registry = EntityRegistry::new(vec![company.clone(), other]).unwrap();
-        let names = || dictation_names(&service, &registry, &company,
+        let names = |scope| dictation_names(&service, &registry, scope,
             std::time::Instant::now() + std::time::Duration::from_secs(1), &["review".into()],
             |name| name.starts_with("Kestrel"), |body| body.split_whitespace()
                 .filter(|word| word.starts_with("Harbor")).map(|word| word.trim_end_matches('.').to_owned()).collect());
-        assert_eq!(names(), (vec!["KestrelOps".into()], vec!["HarborDesk".into()]));
+        assert_eq!(names(Some(&company)), (vec!["KestrelOps".into()], vec!["HarborDesk".into()]));
+        let (titles, terms) = names(None);
+        assert_eq!(titles.into_iter().collect::<std::collections::BTreeSet<_>>(),
+            ["KestrelOps", "KestrelOther"].into_iter().map(str::to_owned).collect());
+        // Nested ownership is ambiguous even when both companies are active.
+        assert_eq!(terms, ["HarborDesk", "HarborOther"]);
         service.apply_folder_preferences(SearchFolderPreferences::default());
-        assert_eq!(names(), (Vec::new(), Vec::new()));
+        assert_eq!(names(Some(&company)), (Vec::new(), Vec::new()));
+        assert_eq!(names(None), (Vec::new(), Vec::new()));
         service.shutdown();
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -1677,11 +1686,11 @@ mod tests {
         write_company("northwind", "---\nkind: decision\nscope: org-shared\n---\n\nNorthWind reviewed a refund.\n");
         write_company("rival", "---\nkind: decision\nscope: org-shared\n---\n\nRivalCompany reviewed a refund.\n");
         let company = EntityId::parse("northwind").unwrap();
-        let external = prepare_dictation_memory(&reader, &install, &company, false, &|| false).unwrap();
+        let external = prepare_dictation_memory(&reader, &install, Some(&company), false, &|| false).unwrap();
         assert!(external.names.contains("NorthWind"));
         assert!(!external.names.contains("RivalCompany"));
         assert!(external.corrections.is_empty());
-        let native = prepare_dictation_memory(&reader, &install, &company, true, &|| false).unwrap();
+        let native = prepare_dictation_memory(&reader, &install, Some(&company), true, &|| false).unwrap();
         assert_eq!(native.corrections.len(), 1);
         assert_eq!(native.corrections[0].trigger(), "co bolt harbor");
         assert!(native.current(&install));

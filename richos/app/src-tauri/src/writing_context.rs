@@ -1,4 +1,4 @@
-//! Use only close spelling matches from the current company's local context.
+//! Resolve spoken spellings from the active company and locally permitted sources.
 use crate::{
     dictation::{store, vocabulary},
     doc_search, AppState,
@@ -26,7 +26,8 @@ pub struct Context {
 
 #[derive(PartialEq, Eq)]
 pub struct Scope {
-    company: Entity,
+    company: Option<Entity>,
+    personal_companies: Option<Vec<Entity>>,
     binding: Option<ThreadBinding>,
     document: Option<PathBuf>,
     vocabulary: vocabulary::Saved,
@@ -59,17 +60,20 @@ impl Context {
 impl Scope {
     fn current(&self, state: &AppState) -> bool {
         let view = state.reader.snapshot();
+        let registry = view.entity_registry();
         self.binding.as_ref().is_none_or(|binding| {
             view.active_binding() == Some(binding) && view.ledger().verify_binding(binding).is_ok()
-        }) && view.entity_registry().get(&self.company.id) == Some(&self.company)
-            && self.document.as_ref().is_none_or(|path| view.entity_registry().resolve_root(path).ok() == Some(&self.company))
-            && saved_vocabulary(state).as_ref() == Some(&self.vocabulary)
+        }) && self.company.as_ref().is_none_or(|c| registry.get(&c.id) == Some(c))
+            && self.document.as_ref().is_none_or(|path| registry.resolve_root(path).ok() == self.company.as_ref())
+            && self.personal_companies.as_ref().is_none_or(|companies| active_companies(registry).eq(companies.iter()))
+            && store::read(&state.data_dir).is_ok_and(|settings|
+                settings.personal_spelling_context == self.personal_companies.is_some()
+                && vocabulary::Saved::read(&settings.vocabulary).is_ok_and(|v| v == self.vocabulary))
     }
 }
 
-fn saved_vocabulary(state: &AppState) -> Option<vocabulary::Saved> {
-    let settings = store::read(&state.data_dir).ok()?;
-    vocabulary::Saved::read(&settings.vocabulary).ok()
+fn active_companies(registry: &EntityRegistry) -> impl Iterator<Item = &Entity> {
+    registry.entities().iter().filter(|company| company.status == EntityStatus::Active)
 }
 
 pub fn scope(state: &AppState, richos_target: bool, selected: Option<&str>, document: Option<&Path>) -> Option<Scope> {
@@ -78,27 +82,24 @@ pub fn scope(state: &AppState, richos_target: bool, selected: Option<&str>, docu
         .then(|| view.active_binding())
         .flatten()
         .filter(|binding| view.ledger().verify_binding(binding).is_ok());
-    let saved = saved_vocabulary(state)?;
-    let explicit = selected.and_then(|id| {
-        (saved.selected_company.as_deref() == Some(id))
-            .then(|| EntityId::parse(id).ok())
-            .flatten()
-    });
+    let settings = store::read(&state.data_dir).ok()?;
+    let saved = vocabulary::Saved::read(&settings.vocabulary).ok()?;
     let registry = view.entity_registry();
-    let explicit_id = bound
-        .map(|binding| binding.entity_id())
-        .or(explicit.as_ref());
-    let (company, document) = match explicit_id {
-        Some(id) => (registry.get(id)?, None),
-        None if !richos_target => {
-            let (company, document) = document_company(registry, document?)?;
-            (company, Some(document))
-        }
-        None => return None,
+    let personal_companies = settings.personal_spelling_context.then(|| active_companies(registry).cloned().collect());
+    let explicit = match selected {
+        Some(id) if saved.selected_company.as_deref() == Some(id) => Some(EntityId::parse(id).ok()?),
+        Some(_) => return None,
+        None => None,
     };
-    (company.status == EntityStatus::Active).then(|| Scope {
-        company: company.clone(), binding: bound.cloned(), document, vocabulary: saved,
-    })
+    let (company, document) = if let Some(id) = bound.map(|b| b.entity_id()).or(explicit.as_ref()) {
+        (Some(registry.get(id)?.clone()), None)
+    } else if let Some((company, path)) = document.filter(|_| !richos_target).and_then(|p| document_company(registry, p)) {
+        (Some(company.clone()), Some(path))
+    } else if personal_companies.is_some() {
+        (None, None)
+    } else { return None; };
+    if company.as_ref().is_some_and(|c| c.status != EntityStatus::Active) { return None; }
+    Some(Scope { company, personal_companies, binding: bound.cloned(), document, vocabulary: saved })
 }
 
 fn document_company<'a>(registry: &'a EntityRegistry, document: &Path) -> Option<(&'a Entity, PathBuf)> {
@@ -110,7 +111,8 @@ fn document_company<'a>(registry: &'a EntityRegistry, document: &Path) -> Option
 
 pub fn prepare(state: &AppState, scope: &Scope, obsolete: &dyn Fn() -> bool) -> Option<doc_search::DictationMemory> {
     let memory = doc_search::prepare_dictation_memory(&state.reader, &state.loro_install,
-        &scope.company.id, scope.binding.is_some(), obsolete)?;
+        scope.company.as_ref().filter(|_| scope.personal_companies.is_none()).map(|c| &c.id),
+        scope.binding.is_some() || scope.personal_companies.is_some(), obsolete)?;
     scope.current(state).then_some(memory)
 }
 
@@ -136,17 +138,12 @@ pub fn resolve(
     let anchors: Vec<_> = spoken.iter().map(|(key, _)| key)
         .filter(|key| key.len() >= 4).take(64).cloned().collect();
     let thread_names = scope.binding.as_ref().map(|binding| active_thread_names(view.ledger(), binding, &keys, deadline));
-    let mut sources = vec![scope.company.display_name.clone()];
+    let mut sources: Vec<String> = scope.company.iter().map(|c| c.display_name.clone()).collect();
     let folder_revision = doc_search::dictation_folder_revision(&state.search);
-    let (titles, from_documents) = doc_search::dictation_names(
-        &state.search,
-        view.entity_registry(),
-        &scope.company,
-        deadline,
-        &anchors,
-        |title| candidates(title, &spoken).next().is_some(),
-        |text| matching_names(text, &keys).collect(),
-    );
+    let indexed = |company| doc_search::dictation_names(&state.search, view.entity_registry(), company,
+        deadline, &anchors, |title| candidates(title, &spoken).next().is_some(),
+        |body| matching_names(body, &keys).collect());
+    let (titles, from_documents) = scope.company.as_ref().map_or_else(Default::default, |c| indexed(Some(c)));
     sources.extend(titles);
     let mut hints = Vec::new();
     // Document-inferred evidence is applied locally. An editor's reported
@@ -173,7 +170,22 @@ pub fn resolve(
     sources.extend(thread_names.into_iter().flatten());
     let explicit: Vec<_> = scope.vocabulary.personal.iter().chain(
         selected.and_then(|id| scope.vocabulary.by_company.get(id)).into_iter().flatten()).cloned().collect();
-    let rules = canonical_rules(&sources, &spoken, &explicit, &[]);
+    // Information outside the current company's grant can only influence
+    // the pasted spelling. Provider hints have already been finalized.
+    let mut personal_rules = Vec::new();
+    if let Some(companies) = &scope.personal_companies {
+        sources.extend(companies.iter().map(|c| c.display_name.clone()));
+        let (titles, words) = indexed(None);
+        sources.extend(titles);
+        sources.extend(words);
+        let heard = dictation.to_lowercase();
+        for company in companies {
+            if let Some(rules) = scope.vocabulary.by_company.get(company.id.as_str()) {
+                personal_rules.extend(rules.iter().filter(|r| heard.contains(&r.trigger().to_lowercase())).cloned());
+            }
+        }
+    }
+    let rules = canonical_rules(&sources, &spoken, &explicit, &personal_rules);
     let memory_rules = memory.filter(|memory| memory.current(&state.loro_install))
         .map(|memory| {
             sources.extend(memory.names.iter().filter(|name| {
@@ -181,8 +193,8 @@ pub fn resolve(
                 keys.contains(key.as_str())
             }).cloned());
             let heard = dictation.to_lowercase();
-            let corrections: Vec<_> = memory.corrections.iter().filter(|rule| heard.contains(&rule.trigger().to_lowercase()))
-                .cloned().collect();
+            let mut corrections = personal_rules;
+            corrections.extend(memory.corrections.iter().filter(|rule| heard.contains(&rule.trigger().to_lowercase())).cloned());
             let rules = canonical_rules(&sources, &spoken, &explicit, &corrections);
             (memory, rules)
         });

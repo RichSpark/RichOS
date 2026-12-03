@@ -108,7 +108,7 @@ fn prepare_context(app: &AppHandle, host: &Host, sequence: u64, payload: &Value)
     if let Some(previous) = context.as_mut() {
         if !previous.worker.stop.load(Ordering::Acquire) && previous.consent == consent
             && scope.as_ref() == Some(previous.scope.as_ref())
-            && previous.prepared.get().is_some_and(|memory| memory.current(&state.loro_install))
+            && previous.prepared.get().map_or_else(|| !previous.worker.join.is_finished(), |memory| memory.current(&state.loro_install))
         {
             previous.sequence = Some(sequence);
             return;
@@ -214,6 +214,7 @@ pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<V
         store::update(&app.state::<AppState>().data_dir, |s| {
             s.automatic_cleanup_consent = on.then(|| current.clone());
             s.cleanup_during_capture = on;
+            s.personal_spelling_context = on;
         })?;
         if !on {
             if let Some(host) = host(&app) {

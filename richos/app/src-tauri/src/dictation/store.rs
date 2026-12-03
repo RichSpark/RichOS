@@ -74,6 +74,9 @@ pub struct Settings {
     /// Older grants permitted only finished dictations.
     #[serde(default)]
     pub cleanup_during_capture: bool,
+    /// Let already authorized RichFinder and Loro sources supply local-only spellings in any app.
+    #[serde(default)]
+    pub personal_spelling_context: bool,
 }
 
 impl Default for Settings {
@@ -93,6 +96,7 @@ impl Default for Settings {
             writing_consent: None,
             automatic_cleanup_consent: None,
             cleanup_during_capture: false,
+            personal_spelling_context: false,
         }
     }
 }
