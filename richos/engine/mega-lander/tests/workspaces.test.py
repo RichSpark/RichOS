@@ -8718,6 +8718,22 @@ class HuntV3_07_NoTestIsCollectedTwice(unittest.TestCase):
                  if owner is not c and owner in collected]
         self.assertEqual(twice, [])
 
+    def test_workspace_partitions_cover_the_default_suite_once(self):
+        from collections import Counter
+
+        loader = unittest.defaultTestLoader
+        suite = loader.loadTestsFromModule(sys.modules[type(self).__module__])
+        whole = Counter(test.id() for group in suite for test in group)
+        command = ("bash", os.path.join(HERE, "workspaces.test.sh"), "--list")
+        sections = run(*command).stdout.splitlines()
+        partitioned = Counter()
+        for section in sections:
+            part = _workspace_partition(suite, int(section.removeprefix("cases-")), len(sections))
+            self.assertGreater(part.countTestCases(), 0)
+            partitioned.update(test.id() for test in part)
+        self.assertTrue(whole)
+        self.assertEqual(partitioned, whole)
+
 
 
 class NoSilentHolds(Base):
@@ -9670,15 +9686,32 @@ class HuntV5_06_PartialMerge(Base):
         self.assertIn("cc/" + name, error)
 
 
+def _workspace_partition(suite, index, count):
+    # Spread neighboring tests from each class across engine units. Each unit
+    # keeps the default unittest order for its own tests.
+    tests = [test for group in suite for test in group]
+    if not 1 <= index <= count <= len(tests):
+        raise ValueError("workspace test partition must be between 1 and %d" % count)
+    return unittest.TestSuite(tests[index - 1::count])
+
+
 if __name__ == "__main__":
     # No arguments: every point. Arguments: the named classes or tests only,
     # e.g. `workspaces.test.py Point05_Guarantee` -- one point's proof -- or a
     # test method's name (or its start), e.g. `test_point_05_`.
     runner = unittest.TextTestRunner(stream=sys.stdout, verbosity=0, resultclass=_Result)
     loader = unittest.defaultTestLoader
-    names = _resolve_names([a for a in sys.argv[1:] if a], loader)
-    suite = (loader.loadTestsFromNames(names, sys.modules[__name__]) if names
-             else loader.loadTestsFromModule(sys.modules[__name__]))
+    args = sys.argv[1:]
+    if args[:1] == ["--partition"]:
+        try:
+            index, count = map(int, args[1:])
+            suite = _workspace_partition(loader.loadTestsFromModule(sys.modules[__name__]), index, count)
+        except ValueError as exc:
+            sys.exit(str(exc))
+    else:
+        names = _resolve_names([a for a in args if a], loader)
+        suite = (loader.loadTestsFromNames(names, sys.modules[__name__]) if names
+                 else loader.loadTestsFromModule(sys.modules[__name__]))
     result = runner.run(suite)
     print("=== workspaces spec tests: %d run, %d failed ===" % (
         result.testsRun, len(result.failures) + len(result.errors)))
