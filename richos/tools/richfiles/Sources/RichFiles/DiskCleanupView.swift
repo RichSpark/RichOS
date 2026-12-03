@@ -61,7 +61,7 @@ struct DiskCleanupView: View {
     private var available: String { displayedAvailableBytes.map(formattedBytes) ?? "Unavailable" }
     private var allocated: String { model.inventory.map { formattedBytes($0.allocated) } ?? "" }
     private var inspected: CleanupCandidate? {
-        (zoomTarget ?? hovered).flatMap(find) ?? model.selected
+        (zoomTarget ?? hovered).flatMap(find) ?? model.selected ?? model.displayed.first
     }
     private var availableFraction: Double? {
         guard let free = displayedAvailableBytes, let total = model.space?.volume.totalBytes, total > 0 else { return nil }
@@ -103,7 +103,11 @@ struct DiskCleanupView: View {
             if value == .scanning && model.openingRows.isEmpty { raised = false }
             if value == .complete && !flatRequested { raised = true }
         }
-        .onChange(of: model.folder) { _ in clearZoom() }
+        .onChange(of: model.folder) { _ in
+            hovered = nil
+            zoomTarget = nil
+            zoomed = false
+        }
         .onChange(of: model.filter) { _ in clearZoom() }
         .onChange(of: actions.mutationRevision) { _ in
             if model.inTrash { model.loadTrash() }
@@ -157,7 +161,7 @@ struct DiskCleanupView: View {
                 .accessibilityIdentifier("cleanup-back")
             if wide || model.inTrash {
                 Text(model.inTrash ? "Trash" : "Disk Usage")
-                    .font(.system(size: 24 * scale, design: .serif))
+                    .font(BrowserTypography.heading(26 * scale))
             }
             if !model.inTrash { scopeMenu.layoutPriority(1) }
             Spacer(minLength: 5)
@@ -365,7 +369,7 @@ struct DiskCleanupView: View {
     }
 
     private var reviewTotal: some View {
-        Text("\(formattedBytes(model.batchBytes)) · \(model.batch.count) in review")
+        Text("\(model.batch.isEmpty ? "0 bytes" : formattedBytes(model.batchBytes)) · \(model.batch.count) in review")
             .fontWeight(.semibold).lineLimit(1)
     }
 
@@ -844,13 +848,19 @@ struct DiskCleanupView: View {
                     if model.batch.isEmpty {
                         Text("Select a file or block, then add it to review.").foregroundStyle(palette.hint)
                     } else {
-                        ForEach(Array(model.batch.prefix(4))) { entry in
-                            HStack {
-                        Text(entry.candidate.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 2)
-                                iconButton("Remove \(entry.candidate.url.lastPathComponent) from review", "xmark") { model.remove(entry.id) }
+                        ScrollView {
+                            LazyVStack(spacing: 6) {
+                                ForEach(model.batch) { entry in
+                                    HStack {
+                                        Button(entry.candidate.url.lastPathComponent) { model.selected = entry.candidate }
+                                            .buttonStyle(.plain).lineLimit(1).truncationMode(.middle)
+                                        Spacer(minLength: 2)
+                                        Text(formattedBytes(entry.candidate.allocated)).monospacedDigit()
+                                        iconButton("Remove \(entry.candidate.url.lastPathComponent) from review", "xmark") { model.remove(entry.id) }
+                                    }
+                                }
                             }
-                        }
+                        }.frame(height: min(126, CGFloat(model.batch.count) * 28 * scale))
                     }
                     ViewThatFits(in: .horizontal) {
                         HStack {
@@ -871,7 +881,7 @@ struct DiskCleanupView: View {
         VStack(alignment: .leading, spacing: 10) {
             if model.inTrash {
                 Text(trashResultTitle)
-                    .font(.system(size: 23 * scale, design: .serif))
+                    .font(BrowserTypography.heading(24 * scale))
                 if let bytes = model.deletedAllocated { fact("Deleted (allocated)", formattedBytes(bytes)) }
                 if let bytes = model.capacityChange?.unaccounted, bytes > 0 {
                     fact("Unaccounted for", formattedBytes(bytes))
@@ -940,9 +950,8 @@ struct DiskCleanupView: View {
 
     private func fact(_ name: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(name).foregroundStyle(palette.hint)
-            Spacer(minLength: 0)
-            Text(value).multilineTextAlignment(.trailing).textSelection(.enabled).layoutPriority(1)
+            Text(name).foregroundStyle(palette.hint).frame(width: 96 * scale, alignment: .leading)
+            Text(value).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

@@ -160,14 +160,15 @@ final class CleanupRingView: NSView {
             settledSectors = next.settledSlices.map(Self.layout)
         }
         if let scope = input?.scope, scope != next.scope { rotations[scope] = rotation }
-        let scopeChanged = input?.scope != next.scope
+        let previousScope = input?.scope
+        let scopeChanged = previousScope != next.scope
         input = next
         if latestReset != next.resetZoom || scopeChanged {
             latestReset = next.resetZoom
             zoom = 1
             displayedZoom = 1
             displayedOffset = .zero
-            rotation = next.scope.flatMap { rotations[$0] } ?? -0.48
+            if scopeChanged { rotation = next.scope.flatMap { rotations[$0] } ?? -0.48 }
             hover = nil
             zoomTarget = nil
             keyboardTarget = nil
@@ -178,6 +179,20 @@ final class CleanupRingView: NSView {
             if !deleted.subtracting(previousDeleted).isEmpty { sink = next.reduceMotion ? 1 : 0 }
             previousDeleted = deleted
             sectors = Self.layout(next.slices)
+        }
+        if scopeChanged, !next.reduceMotion, let previousScope, let scope = next.scope {
+            if scope.deletingLastPathComponent().standardizedFileURL == previousScope.standardizedFileURL {
+                displayedZoom = 0.82
+                animate()
+            } else if previousScope.deletingLastPathComponent().standardizedFileURL == scope.standardizedFileURL {
+                displayedZoom = 1.28
+                if let sector = sectors.first(where: { $0.slice.id == previousScope }) {
+                    let a = (sector.start + sector.end) / 2 + rotation * ease(lift)
+                    displayedOffset = CGPoint(x: -cos(a) * bounds.width * 0.07,
+                                              y: -sin(a) * bounds.height * 0.04)
+                }
+                animate()
+            }
         }
         liftTarget = next.raised ? 1 : 0
         if next.reduceMotion { lift = liftTarget; sink = 1 }
@@ -190,7 +205,8 @@ final class CleanupRingView: NSView {
     }
 
     private static func layout(_ slices: [CleanupRingSlice]) -> [Sector] {
-        let total = slices.reduce(0.0) { $0 + Double(max(1, $1.bytes)) }
+        let slices = slices.filter { $0.bytes > 0 }
+        let total = slices.reduce(0.0) { $0 + Double($1.bytes) }
         guard total > 0 else { return [] }
         let tau = Double.pi * 2
         var angle = -Double.pi / 2
@@ -280,6 +296,10 @@ final class CleanupRingView: NSView {
             return
         }
 
+        if lift == 0 {
+            drawFlat(sectors, input: input, center: center, scale: scale, signal: signal, outline: outline, ink: ink)
+            return
+        }
         var tiles: [Tile] = []
         for sector in sectors {
             let steps = max(1, Int(ceil((sector.end - sector.start) / 0.07)))
@@ -381,29 +401,7 @@ final class CleanupRingView: NSView {
             }
         }
 
-        if raised < 0.1 {
-            let hubRadius = 48 * scale
-            let hub = NSRect(x: center.x - hubRadius, y: center.y - hubRadius, width: hubRadius * 2, height: hubRadius * 2)
-            let track = NSBezierPath(ovalIn: hub)
-            outline.setStroke()
-            track.lineWidth = 1.6
-            track.stroke()
-            if let fraction = input.availableFraction, fraction > 0 {
-                let arc = NSBezierPath()
-                arc.appendArc(withCenter: center, radius: hubRadius, startAngle: -90,
-                              endAngle: -90 + 360 * min(1, fraction), clockwise: false)
-                arc.lineWidth = 3.5
-                signal.setStroke()
-                arc.stroke()
-            }
-            for sector in sectors where sector.child == nil {
-                drawArcLabel(sector, center: center, radius: 67 * scale, dark: dark)
-            }
-        }
-        if raised < 0.4 {
-            text(input.available, at: CGPoint(x: center.x, y: center.y - 11), width: 130, ink: ink, size: 23, bold: true)
-            text(input.allocation, at: CGPoint(x: center.x, y: center.y + 15), width: 158, ink: muted)
-        }
+        if raised < 0.4 { drawHub(input, at: center, scale: scale, ink: ink, outline: outline, signal: signal) }
         if raised > 0.6 && zoom < 1.1 {
             let start = project(0, 0, 0)
             let x = CGFloat(13)
@@ -443,12 +441,64 @@ final class CleanupRingView: NSView {
                 case .trash: "In Trash · \(formattedBytes(slice.bytes))"
                 case .deleted: "Deleted · \(formattedBytes(slice.bytes))"
                 case .released, .unaccounted: formattedBytes(slice.bytes)
+                case .remainder: formattedBytes(slice.bytes)
                 default: "\(formattedBytes(slice.bytes)) · \(slice.days) days"
                 }
                 text(slice.name, at: CGPoint(x: x, y: y - 10), width: 162, ink: ink, size: 16, bold: true)
                 text(detail, at: CGPoint(x: x, y: y + 10), width: 162, ink: muted, size: 16)
             }
         }
+    }
+
+    private func drawFlat(_ sectors: [Sector], input: DiskCleanupRing, center: CGPoint, scale: CGFloat,
+                          signal: NSColor, outline: NSColor, ink: NSColor) {
+        for sector in sectors {
+            let slice = sector.slice
+            let a = sector.start * 180 / .pi, b = sector.end * 180 / .pi
+            let path = NSBezierPath()
+            path.appendArc(withCenter: center, radius: sector.outer * scale, startAngle: a, endAngle: b)
+            path.appendArc(withCenter: center, radius: sector.inner * scale, startAngle: b, endAngle: a, clockwise: true)
+            path.close()
+            let color: NSColor = switch slice.disposition {
+            case .live: CleanupRingSlice.color(sector.child?.kind ?? slice.kind, dark: input.dark)
+            case .reviewed: signal
+            case .released, .deleted: signal.withAlphaComponent(0.24)
+            case .unaccounted: .systemOrange
+            case .remainder, .trash: outline
+            }
+            color.setFill()
+            path.fill()
+            if slice.interactive { hitTargets.append(Target(id: slice.id, face: path)) }
+            if slice.id == input.selected || slice.id == hover || slice.disposition == .released {
+                (slice.disposition == .released ? signal : ink).setStroke()
+                path.lineWidth = 2
+                path.stroke()
+            }
+            if sector.child == nil { drawArcLabel(sector, center: center, radius: 67 * scale, dark: input.dark) }
+        }
+        drawHub(input, at: center, scale: scale, ink: ink, outline: outline, signal: signal)
+    }
+
+    private func drawHub(_ input: DiskCleanupRing, at center: CGPoint, scale: CGFloat,
+                         ink: NSColor, outline: NSColor, signal: NSColor) {
+        let radius = 48 * scale
+        let track = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius,
+                                                width: radius * 2, height: radius * 2))
+        outline.setStroke()
+        track.lineWidth = 1.6
+        track.stroke()
+        if let fraction = input.availableFraction, fraction > 0 {
+            let arc = NSBezierPath()
+            arc.appendArc(withCenter: center, radius: radius, startAngle: -90, endAngle: -90 + 360 * min(1, fraction))
+            arc.lineWidth = 3.5
+            signal.setStroke()
+            arc.stroke()
+        }
+        let width = max(0, radius * 1.8)
+        text(input.available, at: CGPoint(x: center.x, y: center.y - 17), width: width, ink: ink,
+             size: min(24, max(15, radius * 0.22)), bold: true)
+        text("available", at: center, width: width, ink: ink)
+        text(input.allocation, at: CGPoint(x: center.x, y: center.y + 18), width: width, ink: ink)
     }
 
     private func drawArcLabel(_ sector: Sector, center: CGPoint, radius: CGFloat, dark: Bool) {
