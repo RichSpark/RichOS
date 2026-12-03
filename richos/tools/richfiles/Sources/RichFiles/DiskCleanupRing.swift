@@ -80,6 +80,7 @@ struct DiskCleanupRing: NSViewRepresentable {
     var scope: URL? = nil
     var previewBytes: Int64? = nil
     var availableFraction: Double? = nil
+    var capacityCaption = "available"
     var canGoUp = false
     var onInspect: (URL?) -> Void = { _ in }
     var onAnchor: (CGPoint) -> Void = { _ in }
@@ -540,7 +541,7 @@ final class CleanupRingView: NSView {
         let ink = ink.withAlphaComponent(opacity)
         text(input.available, at: CGPoint(x: center.x, y: center.y - 17), width: width, ink: ink,
              size: min(24, max(15, radius * 0.22)), bold: true)
-        text("available", at: center, width: width, ink: ink)
+        text(input.capacityCaption, at: center, width: width, ink: ink)
         text(input.allocation, at: CGPoint(x: center.x, y: center.y + 18), width: width, ink: ink)
     }
 

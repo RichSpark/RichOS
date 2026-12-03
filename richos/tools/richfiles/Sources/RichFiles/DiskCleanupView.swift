@@ -60,7 +60,11 @@ struct DiskCleanupView: View {
         if model.inTrash && model.measuringSpace, let before = model.availableBeforeDeletion { return before }
         return model.availableBytes
     }
-    private var available: String { displayedAvailableBytes.map(formattedBytes) ?? "Unavailable" }
+    private var available: String { displayedAvailableBytes.map(formattedBytes) ?? "Free space" }
+    private var capacityCaption: String {
+        if displayedAvailableBytes != nil { return "available" }
+        return !model.inTrash && model.scan == .scanning ? "Measuring…" : "Unavailable"
+    }
     private var allocated: String { model.measuredAllocation.map { formattedBytes($0) } ?? "" }
     private var inspected: CleanupCandidate? {
         (zoomTarget ?? hovered).flatMap(find) ?? model.selected ?? model.displayed.first
@@ -695,7 +699,9 @@ struct DiskCleanupView: View {
                     }.font(.system(size: (wide ? 31 : 20) * scale, weight: .semibold)).monospacedDigit()
                         .lineLimit(1).minimumScaleFactor(0.65)
                         .accessibilityIdentifier("cleanup-available-space")
-                    if wide {
+                    if displayedAvailableBytes == nil {
+                        Text(capacityCaption).foregroundStyle(palette.hint)
+                    } else if wide {
                         if let change = model.observedChange, model.inTrash {
                             Text("available · \(signedBytes(change)) observed").foregroundStyle(palette.hint)
                         } else if let total = model.space?.volume.totalBytes, !model.inTrash {
@@ -706,7 +712,7 @@ struct DiskCleanupView: View {
             }.padding(.horizontal, 12).padding(.top, 12)
             DiskCleanupRing(slices: slices, settledSlices: settledRing(slices), raised: raised && canUse3D, dark: scheme == .dark,
                             selected: model.selected?.id, resetZoom: resetRing,
-                            available: available, allocation: allocated.isEmpty ? "Available" : "\(allocated) measured",
+                            available: available, allocation: allocated.isEmpty ? "" : "\(allocated) measured",
                             reduceMotion: reduceMotion,
                             onSelect: { if $0 == CleanupRingSlice.otherItemsID { hovered = $0 }
                                 else if let item = find($0) { model.selected = item } },
@@ -721,7 +727,8 @@ struct DiskCleanupView: View {
                                 if let id, id != model.selected?.id, let item = find(id) { model.selected = item }
                             },
                             scope: model.folder, previewBytes: model.opening?.allocated,
-                            availableFraction: availableFraction, canGoUp: model.canGoUp || hasEarlier,
+                            availableFraction: availableFraction, capacityCaption: capacityCaption,
+                            canGoUp: model.canGoUp || hasEarlier,
                             onInspect: { hovered = $0 }, onAnchor: { zoomAnchor = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(RadialGradient(colors: [palette.floating, palette.pane], center: .center,

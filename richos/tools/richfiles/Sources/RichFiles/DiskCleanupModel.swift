@@ -92,6 +92,7 @@ final class DiskCleanupModel: ObservableObject {
     let origin: URL
     let actions: BrowserActions
     private var breadcrumbs: [URL] = []
+    private var spaceTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var scanID = UUID()
     private var duplicateTask: Task<Void, Never>?
@@ -199,9 +200,11 @@ final class DiskCleanupModel: ObservableObject {
         let changed = pending[location] ?? []
         inventory = prior
         if prior != nil { opening = nil }
+        // Volume capacity is independent of the directory walk. Publish it as
+        // soon as the volume responds, even while only the first rows are visible.
+        refreshSpace()
         if prior != nil && changed.isEmpty {
             scan = .complete
-            refreshSpace()
             return
         }
         scan = .scanning
@@ -221,7 +224,6 @@ final class DiskCleanupModel: ObservableObject {
                     continuation.yield(.unavailable(error.localizedDescription))
                 }
             }
-            let volume = Task.detached(priority: .utility) { try? Space(location) }
             var firstRows: Int?
             var outcome = RichFilesDiagnostics.Outcome.cancelled
             var total = 0
@@ -260,11 +262,8 @@ final class DiskCleanupModel: ObservableObject {
                         self.scan = .unavailable(message)
                     }
                 }
-                let measured = await volume.value
-                if let self, self.scanID == id, !Task.isCancelled { self.space = measured }
             } onCancel: {
                 worker.cancel()
-                volume.cancel()
                 continuation.finish()
             }
         }
@@ -623,11 +622,11 @@ final class DiskCleanupModel: ObservableObject {
     }
 
     private func refreshSpace() {
+        spaceTask?.cancel()
         let location = folder
-        let worker = Task.detached(priority: .utility) { try? Space(location) }
-        Task { [weak self] in
-            let measured = await worker.value
-            guard let self, self.folder == location else { return }
+        spaceTask = Task { [weak self] in
+            let measured = await Task.detached(priority: .utility) { try? Space(location) }.value
+            guard let self, !Task.isCancelled, self.folder == location else { return }
             self.space = measured
         }
     }
