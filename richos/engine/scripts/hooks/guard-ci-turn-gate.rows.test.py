@@ -272,6 +272,116 @@ class G3(unittest.TestCase):
                                       lambda url: "fixture/repo" if url == bare else self.original_slug_of(url)))
         return repo, bare
 
+    def add_mirror(self, repo):
+        mirror = os.path.join(self.root, "mirror.git")
+        self.git(self.root, "init", "--bare", "-q", mirror)
+        self.git(repo, "remote", "add", "mirror", mirror)
+        slug_of = gate.slug_of
+        self.enterContext(patch.object(gate, "slug_of",
+                                      lambda url: "fixture/mirror" if url == mirror else slug_of(url)))
+        return mirror
+
+    def test_implicit_push_uses_gits_remote_precedence(self):
+        repo, bare = self.repo()
+        mirror = self.add_mirror(repo)
+        self.git(repo, "config", "push.default", "current")
+        self.git(repo, "push", "--set-upstream", "origin", "main")
+        origin_sha = self.git(bare, "rev-parse", "main").stdout.strip()
+
+        for branch, config in (
+            ("branch-push", {"branch.branch-push.pushRemote": "mirror", "remote.pushDefault": "origin",
+                             "branch.branch-push.remote": "origin"}),
+            ("default-push", {"remote.pushDefault": "mirror", "branch.default-push.remote": "origin"}),
+            ("upstream-push", {"branch.upstream-push.remote": "mirror"}),
+            ("sole-remote", {}),
+        ):
+            with self.subTest(branch=branch):
+                self.git(repo, "checkout", "-qb", branch, "main")
+                self.git(repo, "config", "--unset", "remote.pushDefault", check=False)
+                for key, value in config.items():
+                    self.git(repo, "config", key, value)
+                if branch == "sole-remote":
+                    self.git(repo, "remote", "remove", "origin")
+                self.git(repo, "commit", "--allow-empty", "-qm", branch)
+                sha = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+                self.transcript = os.path.join(self.root, branch + ".jsonl")
+                self.call("git push -q", repo)
+                pushed = self.git(repo, "push", "-q")
+                self.assertEqual(pushed.stderr, "")
+                self.result(pushed.stdout)
+                self.assertEqual(self.git(bare, "rev-parse", "main").stdout.strip(), origin_sha)
+                self.assertNotEqual(self.git(bare, "show-ref", "--verify", "refs/heads/" + branch,
+                                             check=False).returncode, 0)
+                self.assertEqual(self.git(mirror, "rev-parse", branch).stdout.strip(), sha)
+                payload = {"session_id": branch, "transcript_path": self.transcript}
+                with patch.object(gate, "verdict_for", return_value={"state": "red"}) as verdict:
+                    rc, out, err = gate.evaluate(payload, gate.Budget(5))
+                    self.assertEqual([call.args[:2] for call in verdict.call_args_list],
+                                     [("fixture/mirror", sha)])
+                    self.assertEqual(rc, 2, (out, err))
+
+    def test_multiple_push_urls_have_independent_ci_verdicts(self):
+        self.check_multiple_push_urls()
+
+    def test_multiple_push_urls_ignore_an_up_to_date_destination(self):
+        self.check_multiple_push_urls(origin_up_to_date=True)
+
+    def check_multiple_push_urls(self, origin_up_to_date=False):
+        repo, bare = self.repo()
+        mirror = self.add_mirror(repo)
+        sha = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+        if origin_up_to_date:
+            self.git(repo, "push", "-q", "origin", "main")
+        # Git contacts every configured push URL, including a repeated value.
+        for url in (bare, mirror, mirror):
+            self.git(repo, "remote", "set-url", "--add", "--push", "origin", url)
+        self.call("git push origin main", repo)
+        pushed = self.git(repo, "push", "origin", "main")
+        self.assertIn("To " + mirror, pushed.stderr)
+        self.assertEqual("To " + bare in pushed.stderr, not origin_up_to_date)
+        self.result(pushed.stderr)
+        for destination in (bare, mirror):
+            self.assertEqual(self.git(destination, "rev-parse", "main").stdout.strip(), sha)
+
+        with patch.object(gate, "verdict_for", side_effect=lambda slug, *_: {
+            "state": "red" if slug == "fixture/mirror" else "green",
+        }) as verdict:
+            rc, out, err = gate.evaluate(self.payload, gate.Budget(5))
+            expected = [("fixture/mirror", sha)]
+            if not origin_up_to_date:
+                expected.append(("fixture/repo", sha))
+            self.assertCountEqual([call.args[:2] for call in verdict.call_args_list], expected)
+            self.assertEqual(rc, 2, (out, err))
+            self.assertIn(sha, err)
+            self.assertCountEqual(gate.load_state("g3")["pushes"],
+                                  [slug + "\tmain" for slug, _ in expected])
+
+    def test_multiple_push_urls_attribute_each_updated_ref_to_its_destination(self):
+        repo, bare = self.repo()
+        mirror = self.add_mirror(repo)
+        self.git(repo, "branch", "release")
+        sha = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"}):
+            self.git(repo, "push", "-q", "origin", "main")
+            self.git(repo, "push", "-q", "mirror", "release")
+        for url in (bare, mirror):
+            self.git(repo, "remote", "set-url", "--add", "--push", "origin", url)
+
+        self.call("git push origin main release", repo)
+        result = self.git(repo, "push", "origin", "main", "release")
+        self.assertEqual(result.stderr.count("[new branch]"), 2, result.stderr)
+        self.result(result.stderr)
+        for destination in (bare, mirror):
+            for branch in ("main", "release"):
+                self.assertEqual(self.git(destination, "rev-parse", branch).stdout.strip(), sha)
+
+        with patch.object(gate, "verdict_for", return_value={"state": "green"}) as verdict:
+            self.assertEqual(gate.evaluate(self.payload, gate.Budget(5)), (0, "", ""))
+            self.assertCountEqual([call.args[:2] for call in verdict.call_args_list],
+                                  [("fixture/repo", sha), ("fixture/mirror", sha)])
+            self.assertCountEqual(gate.load_state("g3")["pushes"],
+                                  ["fixture/repo\trelease", "fixture/mirror\tmain"])
+
     def test_combined_ssh_push_holds_on_successful_red_side_of_rejection(self):
         repo, bare = self.repo()
         mirror = os.path.join(self.root, "mirror.git")
@@ -360,6 +470,66 @@ exit 2
         seen, why = gate.observe_pushes(self.transcript, {}, gate.Budget(5))
         self.assertEqual(why, "")
         self.assertEqual(seen, [])
+
+    def test_combined_bare_noop_does_not_hide_a_quiet_push(self):
+        self.check_combined_noop_with_quiet_push(same_remote=False)
+
+    def test_combined_porcelain_noop_does_not_hide_a_quiet_push(self):
+        self.check_combined_noop_with_quiet_push(same_remote=True)
+
+    def test_combined_noop_does_not_hide_a_quiet_push_before_a_shell_error(self):
+        self.check_combined_noop_with_quiet_push(same_remote=False, failed=True)
+
+    def test_combined_quiet_noop_creates_no_ci_obligation(self):
+        repo, _ = self.repo()
+        self.add_mirror(repo)
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"}):
+            self.git(repo, "push", "-q", "origin", "main")
+            self.git(repo, "push", "-q", "mirror", "main")
+        self.call("git push -q origin main && git push mirror main", repo)
+        self.assertEqual(self.git(repo, "push", "-q", "origin", "main").stderr, "")
+        visible = self.git(repo, "push", "mirror", "main")
+        self.assertIn("Everything up-to-date", visible.stderr)
+        self.result(visible.stderr)
+        with patch.object(gate, "verdict_for") as verdict:
+            self.assertEqual(gate.evaluate(self.payload, gate.Budget(5)), (0, "", ""))
+            verdict.assert_not_called()
+        self.assertFalse(gate.load_state("g3")["pushes"])
+
+    def check_combined_noop_with_quiet_push(self, same_remote, failed=False):
+        repo, bare = self.repo()
+        noop_remote, noop_repo = ("origin", bare) if same_remote else ("mirror", self.add_mirror(repo))
+        noop_branch = "main" if same_remote else "already-there"
+        if not same_remote:
+            self.git(repo, "branch", noop_branch)
+            self.git(repo, "push", "-q", noop_remote, noop_branch)
+        self.git(repo, "commit", "--allow-empty", "-qm", "quiet update")
+        sha = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+        noop_args = (["--porcelain"] if same_remote else []) + [noop_remote, noop_branch]
+
+        prior = sha if same_remote else self.git(noop_repo, "rev-parse", noop_branch).stdout.strip()
+        command = "git push -q origin main && git push " + shlex.join(noop_args)
+        if failed:
+            command += " && false"
+        self.call(command, repo)
+        result = subprocess.run(["bash", "-c", command], cwd=repo, capture_output=True, text=True,
+                                env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
+                                     "GIT_CONFIG_NOSYSTEM": "1"})
+        self.assertEqual(result.returncode, 1 if failed else 0, result)
+        output = result.stdout + result.stderr
+        self.assertIn("[up to date]" if same_remote else "Everything up-to-date", output)
+        self.assertNotIn("[new branch]", output)
+        self.result(output, error=bool(result.returncode))
+        self.assertEqual(self.git(bare, "rev-parse", "main").stdout.strip(), sha)
+        self.assertEqual(self.git(noop_repo, "rev-parse", noop_branch).stdout.strip(), prior)
+
+        with patch.object(gate, "verdict_for", return_value={"state": "red"}) as verdict:
+            rc, out, err = gate.evaluate(self.payload, gate.Budget(5))
+            self.assertEqual([call.args[:2] for call in verdict.call_args_list], [("fixture/repo", sha)])
+            self.assertEqual(rc, 2, (out, err))
+            self.assertEqual(out, "")
+            self.assertIn(sha, err)
+            self.assertEqual(list(gate.load_state("g3")["pushes"]), ["fixture/repo\tmain"])
 
     def test_v7_61_combined_push_keeps_both_remote_tips(self):
         repo, bare = self.repo()

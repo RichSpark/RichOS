@@ -133,6 +133,7 @@
 use crate::entity::{EntityId, PersonId, ThreadBinding, ThreadEntity};
 use crate::util::{new_id, now_millis};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -589,6 +590,29 @@ impl Thread {
     }
 }
 
+pub struct GroupedThreadHistory<'a> {
+    pub(crate) records: &'a [Thread],
+    pub(crate) threads: HashMap<&'a str, ThreadHistory<'a>>,
+}
+
+pub(crate) struct ThreadHistory<'a> {
+    pub entity: &'a ThreadEntity,
+    pub last_activity: Option<u64>,
+    pub turns: Vec<&'a Turn>,
+}
+
+impl<'a> GroupedThreadHistory<'a> {
+    /// Scoped turns in ledger order. Unbound and unknown threads have no readable turns.
+    pub fn turns_for(&self, thread_id: &str) -> &[&'a Turn] {
+        self.threads.get(thread_id).map_or(&[], |history| history.turns.as_slice())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static HISTORY_READS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Turn {
     /// Stable numeric slot in a disposable checkpoint, never serialized or displayed.
@@ -706,6 +730,17 @@ pub struct Turn {
 }
 
 impl Turn {
+    pub(crate) fn message_roles(&self) -> (bool, bool) {
+        if self.source == Source::Internal || self.superseded_by.is_some() {
+            return (false, false);
+        }
+        if self.source == Source::Proactive {
+            return (false, self.tier != Some(AttentionTier::Silent));
+        }
+        // A button press or an agent turn can produce a reply without a user line.
+        (!self.pressed && self.source != Source::Agent, !self.assistant_text.is_empty())
+    }
+
     /// The MEASURED active span of this turn, in millis — `ended_at - started_at`, and
     /// `None` whenever either endpoint is missing.
     ///
@@ -2260,7 +2295,22 @@ impl Ledger {
     /// The RAW, UNSCOPED turn log — the audit view, including quarantined turns. Every
     /// CEO-facing projection must go through [`Ledger::thread_turns`] instead.
     pub fn turns(&self) -> &[Turn] {
+        #[cfg(test)]
+        HISTORY_READS.with(|reads| {
+            let (scans, visits) = reads.get();
+            reads.set((scans + 1, visits));
+        });
         &self.turns
+    }
+
+    fn history_iter(&self) -> impl Iterator<Item = &Turn> {
+        let turns = self.turns().iter();
+        #[cfg(test)]
+        let turns = turns.inspect(|_| HISTORY_READS.with(|reads| {
+            let (scans, visits) = reads.get();
+            reads.set((scans, visits + 1));
+        }));
+        turns
     }
 
     /// The SCOPED turn view for one thread: the guard that makes "no event from one
@@ -2273,42 +2323,40 @@ impl Ledger {
     /// removed and one place it has to hold.
     pub fn thread_turns(&self, thread_id: &str) -> Result<Vec<&Turn>, LedgerError> {
         let binding = self.thread_binding(thread_id)?;
-        Ok(self
-            .turns
-            .iter()
-            .filter(|t| Self::turn_in_scope(t, &binding))
+        Ok(self.history_iter()
+            .filter(|t| Self::turn_in_scope(t, binding.thread_id(), binding.entity_id()))
             .collect())
     }
 
-    /// The scoped view of every bound thread, grouped in ledger order in one pass.
-    /// Use this for projections that need many threads from the same snapshot.
-    pub fn turns_by_thread(&self) -> std::collections::HashMap<&str, Vec<&Turn>> {
-        let mut bindings = std::collections::HashMap::with_capacity(self.threads.len());
+    /// The scoped view of every bound thread with turns, grouped in ledger order.
+    pub fn turns_by_thread(&self) -> HashMap<&str, Vec<&Turn>> {
+        self.grouped_thread_history().threads.into_iter()
+            .filter_map(|(id, history)| (!history.turns.is_empty()).then_some((id, history.turns)))
+            .collect()
+    }
+
+    /// Collect summary metadata and scoped turns together in one pass over the turn log.
+    pub fn grouped_thread_history(&self) -> GroupedThreadHistory<'_> {
+        let mut threads = HashMap::with_capacity(self.threads.len());
         for thread in &self.threads {
             // Use the first record for a thread ID, as thread_ref does.
-            bindings.entry(thread.id.as_str()).or_insert_with(|| {
-                let ThreadEntity::Bound { person_id, entity_id, binding_revision } = &thread.entity else {
-                    return None;
-                };
-                Some(ThreadBinding::new(
-                    person_id.clone(),
-                    entity_id.clone(),
-                    &thread.id,
-                    *binding_revision,
-                ))
+            threads.entry(thread.id.as_str()).or_insert(ThreadHistory {
+                entity: thread.entity(),
+                last_activity: None,
+                turns: Vec::new(),
             });
         }
-        let mut grouped = std::collections::HashMap::<_, Vec<_>>::new();
-        for turn in &self.turns {
+        for turn in self.history_iter() {
             let thread_id = turn.thread_id.as_str();
-            let Some(Some(binding)) = bindings.get(thread_id) else {
-                continue;
-            };
-            if Self::turn_in_scope(turn, binding) {
-                grouped.entry(thread_id).or_default().push(turn);
+            let Some(history) = threads.get_mut(thread_id) else { continue };
+            // Recency has always used the latest ledger timestamp, including entries
+            // excluded from the scoped conversation. Only the timestamp is kept here.
+            history.last_activity = std::cmp::max(history.last_activity, Some(turn.created_at));
+            if history.entity.entity_id().is_some_and(|entity| Self::turn_in_scope(turn, thread_id, entity)) {
+                history.turns.push(turn);
             }
         }
-        grouped
+        GroupedThreadHistory { records: &self.threads, threads }
     }
 
     /// Same view, but verifying a binding the caller already holds first (so a caller
@@ -2321,7 +2369,7 @@ impl Ledger {
     /// Resolve one indexed turn under the same authority as a full conversation read.
     pub fn thread_turn_scoped(&self, binding: &ThreadBinding, turn_id: &str) -> Result<Option<&Turn>, LedgerError> {
         self.verify_binding(binding)?;
-        Ok(self.turn(turn_id).filter(|turn| Self::turn_in_scope(turn, binding)))
+        Ok(self.turn(turn_id).filter(|turn| Self::turn_in_scope(turn, binding.thread_id(), binding.entity_id())))
     }
 
     /// Walk only the bound threads of one person in a single pass over the turn log.
@@ -2344,15 +2392,15 @@ impl Ledger {
         }
         for turn in &self.turns {
             let Some(Some((binding, title))) = bindings.get(turn.thread_id.as_str()) else { continue };
-            if Self::turn_in_scope(turn, binding) && !visit(binding, title, turn) { break; }
+            if Self::turn_in_scope(turn, binding.thread_id(), binding.entity_id()) && !visit(binding, title, turn) { break; }
         }
     }
 
-    fn turn_in_scope(turn: &Turn, binding: &ThreadBinding) -> bool {
+    fn turn_in_scope(turn: &Turn, thread_id: &str, entity_id: &EntityId) -> bool {
         // The cross-entity guard for both bulk ingestion and reopening a hit.
-        turn.thread_id == binding.thread_id()
+        turn.thread_id == thread_id
             && !turn.quarantined
-            && turn.entity_id.as_ref().is_none_or(|entity| entity == binding.entity_id())
+            && turn.entity_id.as_ref().is_none_or(|entity| entity == entity_id)
     }
 
     pub fn actions(&self) -> &[Action] {
@@ -2374,27 +2422,12 @@ impl Ledger {
     pub fn messages(&self, thread_id: &str) -> Result<Vec<Message>, LedgerError> {
         let scoped = self.thread_turns(thread_id)?;
         let mut out = Vec::new();
-        // Superseded turns (mid-turn-crash replay, §5.3) are excluded — the CEO sees the
-        // ONE clean exchange (the successful replay), never a duplicated user line.
-        for t in scoped.into_iter().filter(|t| t.source != Source::Internal && t.superseded_by.is_none()) {
-            if t.source == Source::Proactive {
-                // Tier 3 (Silent) never appears in the conversation (UX §5.1) — it has no
-                // render path here at all, matching Internal's treatment above.
-                if t.tier != Some(AttentionTier::Silent) {
-                    out.push(Message {
-                        role: "assistant".into(),
-                        text: t.assistant_text.clone(),
-                        turn_id: t.id.clone(),
-                        at: t.created_at,
-                    });
-                }
-                continue;
-            }
-            // Words the app sent for a button he pressed are not his line (finding 14).
-            if !t.pressed && t.source != Source::Agent {
+        for t in scoped {
+            let (user, assistant) = t.message_roles();
+            if user {
                 out.push(Message { role: "user".into(), text: t.user_text.clone(), turn_id: t.id.clone(), at: t.created_at });
             }
-            if !t.assistant_text.is_empty() {
+            if assistant {
                 out.push(Message { role: "assistant".into(), text: t.assistant_text.clone(), turn_id: t.id.clone(), at: t.created_at });
             }
         }
@@ -2537,6 +2570,64 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_summaries_walk_history_once_and_preserve_counts_and_activity() {
+        let path = std::env::temp_dir().join(new_id("ledger-summary"));
+        let company = EntityId::parse("company").unwrap();
+        let mut ledger = Ledger::open(&path).unwrap();
+        let chat = ledger.create_thread("Chat", &company).unwrap();
+        let empty = ledger.create_thread("Empty", &company).unwrap();
+        let binding = ledger.thread_binding(&chat).unwrap();
+
+        for source in [Source::Text, Source::Text, Source::Agent, Source::Internal, Source::Text, Source::Text] {
+            ledger.record_prompt_received(&binding, "Prompt", source).unwrap();
+        }
+        ledger.record_prompt_received_pressed(&binding, "Button", Source::Text).unwrap();
+        ledger.record_proactive_message(&binding, AttentionTier::Digest, "Digested").unwrap();
+        ledger.record_proactive_message(&binding, AttentionTier::Silent, "Silent").unwrap();
+
+        for (index, turn) in ledger.turns.iter_mut().enumerate() {
+            turn.created_at = index as u64 + 1;
+        }
+        ledger.turns[0].assistant_text = "Answer".into();
+        ledger.turns[0].entity_id = None; // A legacy turn in a bound chat still inherits its scope.
+        ledger.turns[2].assistant_text = "Agent answer".into();
+        ledger.turns[3].assistant_text = "Internal result".into();
+        ledger.turns[4].superseded_by = Some(ledger.turns[0].id.clone());
+        ledger.turns[5].created_at = 100;
+        ledger.turns[5].entity_id = Some(EntityId::parse("foreign").unwrap());
+        ledger.turns[5].quarantined = true;
+        ledger.turns[6].assistant_text = "Button answer".into();
+
+        ledger.threads.push(Thread {
+            id: "unbound".into(), title: "Legacy".into(), created_at: 50, entity: ThreadEntity::Unbound,
+        });
+        let mut legacy = ledger.turns[0].clone();
+        legacy.thread_id = "unbound".into();
+        legacy.created_at = 200;
+        ledger.turns.push(legacy);
+
+        HISTORY_READS.with(|reads| reads.set((0, 0)));
+        let history = ledger.grouped_thread_history();
+        let rows = history.summaries();
+        assert_eq!(history.turns_for(&chat).len(), 8);
+        assert!(history.turns_for("unbound").is_empty());
+        assert_eq!(HISTORY_READS.with(std::cell::Cell::get), (1, 10));
+
+        assert_eq!(rows[0].message_count, 6);
+        assert_eq!(rows[0].message_count, ledger.messages(&chat).unwrap().len());
+        assert_eq!(rows[0].last_activity, 100);
+        assert_eq!(rows[0].binding_revision, binding.binding_revision());
+        assert_eq!(rows[1].id, empty);
+        assert_eq!(rows[1].message_count, 0);
+        assert_eq!(rows[1].last_activity, rows[1].created_at);
+        assert_eq!(rows[2].message_count, 0);
+        assert_eq!(rows[2].last_activity, 200);
+        assert!(rows[2].entity_id.is_none());
+        assert!(ledger.messages("unbound").is_err());
+        std::fs::remove_file(path).unwrap();
+    }
 
     /// **A RESERVED ID IS NOT A RECORD** — UX §3.3, *"no pre-created thread record until the CEO
     /// sends the first message"*. Reserving one appends nothing, lists nothing and survives

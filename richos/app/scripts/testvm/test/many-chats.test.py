@@ -55,6 +55,21 @@ with tempfile.TemporaryDirectory() as tmp:
           summary == {'source_thread': 't1', 'source_title': 'Hello', 'turns_per_chat': 1, 'chats_added': 3,
                       'rows_before': 7, 'rows_after': 22}, summary)
 
+    unterminated = Path(tmp) / 'unterminated.jsonl'
+    unterminated.write_bytes(original[:-1].encode('utf-8'))
+    code, out, err = run(unterminated, '--count', 1)
+    contents = unterminated.read_bytes()
+    check('one separator follows the original bytes when the ledger has no final newline',
+          code == 0 and contents.startswith(original.encode('utf-8')), (code, out, err, contents))
+    try:
+        rows = [json.loads(line) for line in contents.splitlines()]
+    except ValueError as error:
+        check('every event in the appended ledger is valid JSON', False, error)
+    else:
+        check('the original rows and the new chat are all readable and counted',
+              rows[:len(ROWS)] == ROWS and len(rows) == json.loads(out)['rows_after'] == len(ROWS) + 5
+              and rows[len(ROWS)]['event'] == 'ThreadCreated', (out, rows))
+
     longer = Path(tmp) / 'longer.jsonl'
     longer.write_text(original)
     code, out, err = run(longer, '--count', 2, '--turns', 5)
@@ -88,6 +103,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
     code, out, err = run(Path(tmp) / 'missing.jsonl', '--count', 2)
     check('a missing ledger is refused with a sentence: exit 1', code == 1 and 'no ledger' in err, (code, err))
+    empty = Path(tmp) / 'empty.jsonl'
+    empty.touch()
+    code, out, err = run(empty, '--count', 1)
+    check('an empty ledger is refused and stays empty: exit 1',
+          code == 1 and 'no chat bound' in err and empty.read_bytes() == b'', (code, err))
     lonely = Path(tmp) / 'lonely.jsonl'
     lonely.write_text(json.dumps(ROWS[0]) + '\n')
     code, out, err = run(lonely, '--count', 2)
