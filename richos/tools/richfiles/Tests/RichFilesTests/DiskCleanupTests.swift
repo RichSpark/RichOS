@@ -7,14 +7,14 @@ final class DiskCleanupTests: XCTestCase {
     private final class Wheel {
         let view = CleanupRingView(frame: NSRect(x: 0, y: 0, width: 640, height: 560))
         var levels = 0
-        var zoomed = false
+        var level: CleanupZoomLevel = .overview
         var clock: UInt64 = 1_000_000_000
 
         init() {
             view.update(DiskCleanupRing(slices: [], raised: true, dark: true, selected: nil, resetZoom: UUID(),
                 available: "", allocation: "", reduceMotion: true, onSelect: { _ in }, onOpen: { _ in },
                 onUp: { [weak self] in self?.levels += 1 }, onPreview: { _ in }, onReview: { _ in },
-                onZoom: { [weak self] _, active in self?.zoomed = active }, canGoUp: true))
+                onZoom: { [weak self] _, level in self?.level = level }, canGoUp: true))
         }
 
         func pixels(_ delta: Int32, _ phase: CGScrollPhase? = nil, momentum: Int64 = 0, control: Bool = false) throws {
@@ -63,12 +63,13 @@ final class DiskCleanupTests: XCTestCase {
         let wheel = Wheel()
         // A single precise pixel must still be able to leave full view.
         try wheel.pixels(1, .began, control: true)
-        XCTAssertTrue(wheel.zoomed)
-        try wheel.pixels(100, .changed, control: true)
+        XCTAssertEqual(wheel.level, .detail)
+        try wheel.pixels(51, .changed, control: true)
+        XCTAssertEqual(wheel.level, .maximum)
         try wheel.pixels(0, .ended)
         // From 2.7 this would leave 1.0053, visually indistinguishable from full view.
         try wheel.pixels(-52, .began)
-        XCTAssertFalse(wheel.zoomed)
+        XCTAssertEqual(wheel.level, .overview)
         try wheel.pixels(0, .ended)
         XCTAssertEqual(wheel.levels, 0)
         try wheel.pixels(-60, .began)

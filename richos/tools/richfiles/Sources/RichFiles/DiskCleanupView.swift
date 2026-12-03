@@ -25,7 +25,8 @@ struct DiskCleanupView: View {
     @State private var raised = false
     @State private var flatRequested = false
     @State private var zoomTarget: URL?
-    @State private var zoomed = false
+    @State private var zoomLevel: CleanupZoomLevel = .overview
+    private var zoomed: Bool { zoomLevel != .overview }
     @State private var hovered: URL?
     @State private var earlierGroups: [URL: [Set<URL>]] = [:]
     @State private var zoomAnchor = CGPoint(x: 0.5, y: 0.5)
@@ -108,7 +109,7 @@ struct DiskCleanupView: View {
         .onChange(of: model.folder) { _ in
             hovered = nil
             zoomTarget = nil
-            zoomed = false
+            zoomLevel = .overview
         }
         .onChange(of: model.filter) { _ in earlierGroups = [:]; clearZoom() }
         .onChange(of: actions.mutationRevision) { _ in
@@ -714,9 +715,9 @@ struct DiskCleanupView: View {
                             onUp: returnFromRing,
                             onPreview: { if let item = find($0) { showPreview(item) } },
                             onReview: { if let item = find($0) { model.toggle(item) } },
-                            onZoom: { id, isZoomed in
+                            onZoom: { id, level in
                                 zoomTarget = id
-                                zoomed = isZoomed
+                                zoomLevel = level
                                 if let id, id != model.selected?.id, let item = find(id) { model.selected = item }
                             },
                             scope: model.folder, previewBytes: model.opening?.allocated,
@@ -734,7 +735,8 @@ struct DiskCleanupView: View {
                                 Text("\(group.name) · \(formattedBytes(group.bytes))").fontWeight(.semibold)
                                 Text("Largest: \(next.url.lastPathComponent) · \(formattedBytes(next.allocated))")
                                     .lineLimit(2).truncationMode(.middle)
-                                Text("At full zoom, scroll again to explore these items").foregroundStyle(palette.hint)
+                                Text(zoomLevel == .maximum ? "Full zoom · Pause, then scroll in to explore" : "Scroll in to enlarge these items")
+                                    .foregroundStyle(palette.hint)
                                 if zoomed { Button("Show Items", action: openGroup) }
                             }.modifier(RingCardSurface(palette: palette))
                         }
@@ -760,7 +762,9 @@ struct DiskCleanupView: View {
                     if !model.batch.isEmpty {
                         Label("In review · lifted", systemImage: "square.fill").foregroundStyle(palette.signal)
                     }
-                    let navigation = model.canGoUp || hasEarlier ? "Scroll to zoom · At full view, scroll out again to return" : "Hover to inspect · Scroll to zoom"
+                    let navigation = model.canGoUp || hasEarlier
+                        ? (zoomed ? "Scroll out for the full view" : "Full view · Pause, then scroll out to return")
+                        : "Hover to inspect · Scroll to zoom"
                     Text(raised ? navigation + " · Drag to rotate" : navigation)
                         .foregroundStyle(palette.hint).multilineTextAlignment(.center)
                 }.padding(10)
@@ -794,7 +798,8 @@ struct DiskCleanupView: View {
                     .lineLimit(2).foregroundStyle(palette.hint)
             }
             if item.isFolder {
-                Text("At full zoom, scroll in again to enter").foregroundStyle(palette.hint)
+                Text(zoomLevel == .maximum ? "Full zoom · Pause, then scroll in to enter" : "Keep scrolling in to reach full zoom")
+                    .foregroundStyle(palette.hint)
             }
             ViewThatFits(in: .horizontal) {
                 HStack { zoomActions(item, wide: wide) }
@@ -884,7 +889,7 @@ struct DiskCleanupView: View {
         hovered = nil
         resetRing = UUID()
         zoomTarget = nil
-        zoomed = false
+        zoomLevel = .overview
     }
 
     private var rightPanel: some View {
