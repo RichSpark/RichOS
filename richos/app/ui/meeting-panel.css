@@ -38,12 +38,13 @@ body { font-family: var(--font); }
      signed-VM captures of 64f04e226. So the blur is 1px and the alpha is set per scale to land on
      the round as the Mac paints it.
      1x, set on the app's real window in the test VM (a 1x display), where the light is sharper than
-     in an offscreen picture of the same webview: alpha .62 measured 1.75:1 there (two walks, all
-     three dark prompts), the edge with no shadow 1.15:1, so the round's 1.545:1 is alpha
-     .62 x (1.545 - 1.15) / (1.75 - 1.15) = .41 (the ratio is linear in the shadow's alpha).
+     in an offscreen picture of the same webview. The review's fixture on the call, partial and
+     nothing-recorded prompts there: alpha .62 measured 1.73:1 (two walks), .41 measured 1.44:1;
+     the round is 1.54-1.55:1, so between the two measured points alpha .48 (.41 + (1.545 - 1.44)
+     x .21 / .29).
      2x: no test-VM display is Retina, so it is set on the offscreen picture (tests/meeting-panel.js,
      devicePixelRatio 2): alpha .3 measures 1.46:1, the round's 2x. */
-  --icon-edge: drop-shadow(0 0 1px rgba(223, 228, 238, .41));
+  --icon-edge: drop-shadow(0 0 1px rgba(223, 228, 238, .48));
   --fl-w: 420px;
 }
 @media (min-resolution: 2dppx) {

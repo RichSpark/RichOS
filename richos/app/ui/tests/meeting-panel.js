@@ -366,7 +366,7 @@ async function main() {
     // Playwright WebKit: 1.55:1 at 1x, 1.46:1 at 2x.
     // WHAT THIS HOLDS: the edge is DRAWN and is a hairline, not a frame. An offscreen picture of the
     // webview is softer than the app's real window: the 1x alpha that lands on the round in the
-    // test VM's window (.41, meeting-panel.css) measures about 1.38:1 here. So the floor is 1.3:1,
+    // test VM's window (meeting-panel.css) measures between 1.4:1 and 1.45:1 here. So the floor is 1.3:1,
     // clear of what no edge measures (1.16:1 at 1x, 1.21:1 at 2x: 64f04e226, and no filter at
     // all), and the ceiling 1.8:1; the match to the round is measured on the real window in the VM.
     const ROUND = { 1: 1.55, 2: 1.46 };
