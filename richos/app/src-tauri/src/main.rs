@@ -1309,6 +1309,7 @@ struct AppState {
     /// Separate from `config` because it is view state, not a CEO preference about how
     /// Rich behaves — and separate from the ledger because it is not evidence (nav.rs).
     nav: Mutex<nav::NavStore>,
+    navigation_sequence: Mutex<u64>,
     /// THE CEO'S TWO MID-TURN CONTROLS (UX §9.2/§9.3), and the one thing here that is
     /// DELIBERATELY NOT behind `spine`'s mutex.
     ///
@@ -4343,6 +4344,7 @@ fn main() {
                     entity_pinned_by_env: std::env::var_os("RICHOS_ENTITY").is_some(),
                     entity_source: Mutex::new(boot.source),
                     nav: Mutex::new(nav_store),
+                    navigation_sequence: Mutex::new(0),
                     control,
                     search,
                     search_socket,
@@ -6299,7 +6301,7 @@ fn voice_diagnostics(app: AppHandle) -> Option<String> {
 // =====================================================================================
 
 use richos_core::entity::EntityStatus;
-use richos_core::ledger::TurnState;
+use richos_core::ledger::{GroupedThreadHistory, Turn, TurnState};
 
 /// One registered entity area, as the rail renders it (§3.1 "Each entity row").
 #[derive(serde::Serialize)]
@@ -6359,6 +6361,7 @@ struct ActiveContext {
 
 #[derive(serde::Serialize)]
 struct NavigationTree {
+    sequence: u64,
     groups: Vec<NavGroup>,
     /// Pre-entity records (`ThreadEntity::Unbound`). Their own top-level list — never
     /// folded into an entity, because choosing one would be exactly the guess slice 1
@@ -6395,22 +6398,18 @@ fn turn_state_str(s: TurnState) -> &'static str {
     }
 }
 
-/// The durable, per-thread turn facts the rail is allowed to show.
-///
-/// Read through `Ledger::thread_turns`, the SCOPED accessor — not the unscoped
-/// `Ledger::turns()`. That matters: `thread_turns` refuses an unbound thread and drops
-/// quarantined cross-entity turns, so this function structurally cannot report a turn that
-/// does not belong to the thread it is describing. An unbound thread therefore reports
-/// `(None, false)` — no state, no pending flag — which is the truth: its turns are not
-/// readable, so their outcome is not knowable from here.
-fn thread_turn_facts(ledger: &Ledger, thread_id: &str) -> (Option<String>, bool) {
-    let Ok(turns) = ledger.thread_turns(thread_id) else { return (None, false) };
-    // Internal turns (re-prime, handoff-summary) are machinery, never the CEO's work — a
-    // completed re-prime must not make a thread look like it finished something.
-    let visible: Vec<_> = turns.into_iter().filter(|t| t.source != Source::Internal).collect();
-    let pending = visible.iter().any(|t| matches!(t.state, TurnState::Received | TurnState::InFlight));
-    let last = visible.iter().max_by_key(|t| t.created_at).map(|t| turn_state_str(t.state).to_string());
-    (last, pending)
+/// The rail takes the same scoped turns as the chat list. Grouping supplies no turns for
+/// unbound threads and drops quarantined turns.
+fn thread_turn_facts(turns: &[&Turn]) -> (Option<String>, bool) {
+    let mut pending = false;
+    let mut last: Option<&Turn> = None;
+    for turn in turns.iter().copied().filter(|turn| turn.source != Source::Internal) {
+        pending |= matches!(turn.state, TurnState::Received | TurnState::InFlight);
+        if last.is_none_or(|previous| turn.created_at >= previous.created_at) {
+            last = Some(turn);
+        }
+    }
+    (last.map(|turn| turn_state_str(turn.state).to_string()), pending)
 }
 
 /// The sentence an unbound thread is explained with. It is the CORE error's own wording
@@ -6434,25 +6433,37 @@ fn active_binding_view(spine: &dyn SpineView) -> Option<ActiveContext> {
 /// quarantine list, and the authoritative active scope.
 #[richos_command::command]
 fn navigation_tree(state: State<AppState>) -> NavigationTree {
-    let spine = state.reader.snapshot();
-    navigation_snapshot(&state, &*spine)
+    navigation_snapshot(&state)
 }
 
-fn navigation_snapshot(state: &AppState, spine: &dyn SpineView) -> NavigationTree {
-    let mut tree = build_navigation_tree(spine, state.nav.lock().unwrap().state());
-    chat_list::snapshot(state, spine, &mut tree);
+fn navigation_snapshot(state: &AppState) -> NavigationTree {
+    // Serialize the observer and command reads so the window can discard an older
+    // projection, even if its event arrives after a newer command reply.
+    let mut sequence = state.navigation_sequence.lock().unwrap();
+    let spine = state.reader.snapshot();
+    let history = spine.ledger().grouped_thread_history();
+    let mut tree = project_navigation_tree(&*spine, state.nav.lock().unwrap().state(), &history);
+    chat_list::snapshot(state, &history, &mut tree);
+    *sequence += 1;
+    tree.sequence = *sequence;
     tree
 }
 
-/// The grouping projection, taking plain references instead of Tauri state — so the rail's
-/// grouping can be tested against a REAL ledger file rather than only exercised by hand.
+#[cfg(test)]
 fn build_navigation_tree(spine: &dyn SpineView, nav_state: &nav::NavState) -> NavigationTree {
-    let ledger = spine.ledger();
+    project_navigation_tree(spine, nav_state, &spine.ledger().grouped_thread_history())
+}
+
+fn project_navigation_tree(
+    spine: &dyn SpineView,
+    nav_state: &nav::NavState,
+    history: &GroupedThreadHistory<'_>,
+) -> NavigationTree {
     let registry = spine.entity_registry();
 
-    let summaries = spine.threads();
+    let summaries = history.summaries();
     let row = |s: &ThreadSummary| -> ThreadRow {
-        let (last_turn_state, has_pending_turn) = thread_turn_facts(ledger, &s.id);
+        let (last_turn_state, has_pending_turn) = thread_turn_facts(history.turns_for(&s.id));
         let display_title = nav_state.display_title(&s.id, &s.title);
         ThreadRow {
             id: s.id.clone(),
@@ -6493,6 +6504,7 @@ fn build_navigation_tree(spine: &dyn SpineView, nav_state: &nav::NavState) -> Na
     unbound.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
 
     NavigationTree {
+        sequence: 0,
         groups,
         unbound,
         active: active_binding_view(spine),

@@ -48,13 +48,7 @@ pub fn glance_stage_attachment(
         .ok_or_else(|| MISSING.to_string())?;
     let valid = match &ticket.thread {
         Some(thread) => {
-            chat_key == *thread
-                && app
-                    .reader
-                    .snapshot()
-                    .threads()
-                    .iter()
-                    .any(|row| row.id == *thread && row.entity_id.is_some())
+            chat_key == *thread && app.reader.snapshot().ledger().thread_binding(thread).is_ok()
         }
         None => chat_key.starts_with("entity:"),
     };
@@ -228,17 +222,18 @@ mod native {
         let mut stream = BufReader::new(stream);
         let command = header(&mut stream)?;
         let state = app.state::<AppState>();
-        let active = state.reader.snapshot().active_thread().map(str::to_string);
-        let mut threads = state.reader.snapshot().threads();
-        threads.retain(|thread| thread.entity_id.is_some());
         match command {
             Command::DesktopSnapshot => Ok(crate::richdesktop::chat(app, None, false)),
             Command::DesktopRestore { state, explicit } => Ok(crate::richdesktop::chat(app, Some(state), explicit)),
             Command::List => {
+                let view = state.reader.snapshot();
+                let active = view.active_thread();
+                let mut threads = view.threads();
+                threads.retain(|thread| thread.entity_id.is_some());
                 threads.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
                 let choices: Vec<_> = threads.iter().take(40).map(|thread| {
                     json!({"id": thread.id, "title": thread.title.chars().take(160).collect::<String>(),
-                           "current": active.as_deref() == Some(&thread.id)})
+                           "current": active == Some(thread.id.as_str())})
                 }).collect();
                 Ok(json!({"chats": choices}))
             }
@@ -254,7 +249,7 @@ mod native {
                 }
                 if thread
                     .as_ref()
-                    .is_some_and(|id| !threads.iter().any(|row| &row.id == id))
+                    .is_some_and(|id| state.reader.snapshot().ledger().thread_binding(id).is_err())
                 {
                     return Ok(json!({"error": "That chat is unavailable. Choose another chat."}));
                 }
