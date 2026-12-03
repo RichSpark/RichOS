@@ -2,6 +2,38 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.12-nightly.20261203.135
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.12-nightly.20261203.135)
+
+- Added Clean up automatically to Settings, RichScribe, More options: what RichScribe types is tidied up as you finish, without filler words or false starts, with the corrections you make out loud applied and names spelled the way your RichFinder folders, Loro memory and vocabulary spell them; it uses Claude Code on your subscription or Codex when Claude Code is unavailable and Codex reviews are on
+- Added Learn spelling corrections under Clean up automatically: when you fix a name RichScribe typed and make the same fix a second time, it spells that name your way from then on; each learned spelling can be forgotten and turning it off erases them all
+- Added Original before edits… to RichScribe's menu to see what you said before automatic cleanup changed it; pressing Option with your RichScribe key puts it back in place of the cleaned-up text or you can copy it
+- Added a Play button with the time, such as Play 1:23, to a saved RichDesktop view whose window shows a link to a moment in a video; it opens that moment in the app the window belongs to
+- Added short notices in RichDesktop that say what just happened, such as Esc going to the app you are working in instead of RichDesktop, a view being paused or resumed or where a window you left out still is; Arrange also confirms Done, Cancel, Ungroup and moving a window into or out of a group
+- Changed Vocabulary in Settings, RichScribe to keep your own spellings that work wherever you dictate, without choosing a company first; each company's spelling rules are still there to choose
+- Changed More accurate in Settings, RichScribe, when Clean up automatically is on, to write down your words while you speak, with a model it downloads on a Mac with Apple silicon
+- Changed Arrange in RichDesktop: dragging moves every selected window together and shows them moving, a window dropped into or out of a group stays where you let go, dragging a selected window's corner resizes it without changing its shape and the canvas holds still while you work
+- Changed RichDesktop's controls beside the Dock to drop their names and then sit together on one side when there is not enough room and to move into the menu bar as icons when they still do not fit beside a Dock at the bottom of the screen, instead of sitting above it
+- Changed Disk Usage in RichFiles: each folder in the picture also shows what is inside it, pointing at a block shows its size, its share of the folder and its largest item, scrolling stops at full zoom and goes into a folder only when you scroll again after a pause, the wheel works anywhere over the picture and the rest of a crowded folder gathers into one block you can explore
+- Changed turning on Capture when RichOS is quit in RichGlance to open Login Items in System Settings by itself when macOS needs your approval; until you approve, Cancel Capture Request turns it off again
+- Changed RichBrief's meeting prompts to show its icon larger in a column of its own, with the name RichBrief above the message instead of a small label in capitals; the card is a little wider and its buttons a little taller
+- Improved Undo in RichDesktop's Arrange to step back through each change, not only the last one
+- Improved Disk Usage in RichFiles to show how much space is free on the disk as soon as it opens, while folders are still being measured
+- Fixed windows on RichDesktop's canvas losing their names when another window covered them or their card was too small to show them; a small window's name tag also shows its state, such as Opening
+- Fixed RichFinder sometimes leaving out the RichDesktop workspace, saved place or saved view whose exact name you typed when many others matched; exact names now come first
+- Fixed RichDesktop offering only the first of several windows that opened at once in a view and Reconnect Window listing windows already in the view
+- Fixed RichGlance's Window capture leaving out a tooltip shown over the window and failing when a menu over it closed before the picture was taken
+- Fixed RichGlance's Window capture sometimes including RichGlance's own magnifier or the size shown beside it
+- Fixed Capture when RichOS is quit in RichGlance sometimes turning itself back on after you had turned it off
+- Fixed SwearMeter counting swear words in the work RichOS sends to Codex for you as if you had typed them; your count is worked out again without them
+- Fixed work you asked Rich to do once something else happened sometimes waiting for you to write in that conversation, even though it became ready while RichOS was open
+- Fixed Keep chat alive skipping a conversation where you had pressed Stop, which also stayed open in the background using memory, while something left from while RichOS was closed waited in another conversation
+- Fixed the Output panel sometimes missing the files your team's finished work changed when recording them was interrupted
+- [technical] Fixed work sent to your team in a conversation stopping when RichOS could not read the record of a Codex chat connected to it
+- [technical] Fixed the automatic second review of your team's work in a conversation not starting after RichOS briefly could not save which conversations were open, until you opened another one
+- [technical] Fixed the automatic review of work Codex hands over never starting when the work arrived after Codex's message or a first attempt failed to start; a revised handover also no longer replaces the notes of the one before it
+
 ## 1.3.12-nightly.20261202.133
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.12-nightly.20261202.133)
