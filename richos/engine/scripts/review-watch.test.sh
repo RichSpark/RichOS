@@ -3195,8 +3195,8 @@ assert rw.due([native], book, now + cooldown, {}, 3600) == [(native, "handover",
 PY
 check "W42 desktop retries dedicated Codex handovers per job and keeps app-native cooldown" $? "see above"
 
-# W43: a watcher that cannot finish acquiring its local lock must leave the
-# company review available. Once acquired, the owner survives a restart.
+# W43: failures before launch leave the company review available. After a
+# successful launch, the owner survives a restart and a failed retry.
 python3 - "$LIB" "$SB/w43" "$REPO" "$CTIP" "$BASE" <<'PY'
 import os, sys
 from pathlib import Path
@@ -3214,6 +3214,8 @@ item = rw.Item(f"branch:{repo}:codex/fixture", "codex", repo, tip, base, "ended"
                branch="codex/fixture", source="codex")
 item.channel = {"locator": locator, "message_id": "fixture-ready"}
 world = object.__new__(rw.AppWorld)
+world.app_state = directory
+(root / "turn-gate.json").write_text(rw.json.dumps({"open": [scope]}))
 watcher = rw.Watcher("", "", world)
 now = 1800000000
 
@@ -3230,13 +3232,40 @@ def refuses_local_lock(operation):
 os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "first")
 refuses_local_lock(patch.object(rw, "lock_path", side_effect=PermissionError("cannot resolve lock")))
 
+
+def claims():
+    return list(Path(locator).glob("review-owner-*.json"))
+
+
+assert not claims()
+
+os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "failed")
+
+
+def failed_launch(*_args, **_kwargs):
+    with patch.dict(os.environ, REVIEW_WATCH_STATE_DIR=str(root / "replacement")):
+        assert rw.Watcher("", "", world).take_lock(item, "handover", now, 1) is None
+    raise OSError("fixture launcher could not start")
+
+
+with patch.object(watcher, "spawn", side_effect=failed_launch) as launch:
+    assert watcher.start(item, "handover", now, 1) is None
+    launch.assert_called_once()
+assert not claims(), "failed launch left a company claim"
+assert not Path(rw.lock_path(repo, tip)).exists()
+assert [attempt["outcome"] for attempt in rw.read_jsonl(rw._p("attempts.jsonl"))] == ["lost"]
+
 os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "replacement")
+launcher = root / "launcher.sh"
+launcher.write_text("exit 0\n")
+os.environ["REVIEW_WATCH_SECOND_REVIEW"] = str(launcher)
 replacement = rw.Watcher("", "", world)
-got = replacement.take_lock(item, "handover", now + 1, 1)
-assert got is not None, "failed start kept the replacement from acquiring the review"
-lock, info = got
-claims = list(Path(locator).glob("review-owner-*.json"))
-assert len(claims) == 1 and rw.channels.load(claims[0])["owner"] == rw.state_root(), claims
+info = replacement.start(item, "handover", now + 1, 1)
+assert info is not None, "failed start kept the replacement from launching"
+assert replacement.children[info["pid"]].wait(timeout=5) == 0
+[claim] = claims()
+assert rw.channels.load(claim)["owner"] == rw.state_root()
+lock = rw.lock_path(repo, tip)
 assert replacement.settle(lock, info, now + 2, [], "lost")["outcome"] == "lost"
 assert not Path(lock).exists()
 
@@ -3245,17 +3274,20 @@ assert rw.Watcher("", "", world).take_lock(item, "handover", now + 3, 1) is None
 assert not Path(rw.lock_path(repo, tip)).exists(), "denied watcher retained a local lock"
 
 os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "replacement")
-assert rw.Watcher("", "", world).take_lock(item, "handover", now + 4, 2) is not None
+restarted = rw.Watcher("", "", world)
+with patch.object(restarted, "spawn", side_effect=OSError("fixture retry could not start")):
+    assert restarted.start(item, "handover", now + 4, 2) is None
+assert claims() == [claim], "failed retry revoked the owner of a previously launched review"
 
 item.tip = "c" * 40
 os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "second")
 local_lock = Path(rw.lock_path(repo, item.tip))
 refuses_local_lock(patch.object(rw.json, "dump", side_effect=PermissionError("cannot write lock")))
 assert not local_lock.exists()
-assert list(Path(locator).glob("review-owner-*.json")) == claims
+assert claims() == [claim]
 assert rw.Watcher("", "", world).take_lock(item, "handover", now + 5, 1) is not None
 PY
-check "W43 durable company review ownership requires a completed local lock" $? "see above"
+check "W43 a failed first launch releases its claim and a successful launch keeps ownership" $? "see above"
 
 echo
 echo "review-watch.test.sh: $PASS passed, $FAIL failed"
