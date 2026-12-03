@@ -74,7 +74,8 @@ impl Early {
         self.cancel();
         let mut results = self.results.lock().unwrap_or_else(|p| p.into_inner());
         while let Some((input, mut revision)) = results.pop_back() {
-            if let Some(text) = continuation::complete(&input, &revision.text, original) {
+            if let Some(text) = continuation::complete(&input, &revision.text, original)
+                .or_else(|| super::sentence_reuse::complete(&input, &revision.text, original)) {
                 revision.text = text;
                 return Some(revision);
             }

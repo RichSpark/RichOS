@@ -38,6 +38,7 @@ use tauri::Manager;
 mod automatic;
 mod continuation;
 mod early;
+mod sentence_reuse;
 mod writing;
 
 /// How long the tool waits for every connected app to answer `will-listen` with
