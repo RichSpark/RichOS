@@ -6,9 +6,35 @@ fn words(text: &str) -> Vec<&str> {
         .collect()
 }
 
+fn hesitation(word: &str) -> bool {
+    ["um", "uh", "erm", "umm", "uhh"]
+        .iter()
+        .any(|w| word.eq_ignore_ascii_case(w))
+        && word.chars().any(char::is_lowercase)
+}
+
+fn plain_numbers(text: &str) -> bool {
+    text.split_whitespace()
+        .filter(|w| w.bytes().any(|b| b.is_ascii_digit()))
+        .all(|w| {
+            let value = w.trim_end_matches([',', '.', '?', '!']);
+            value.len() <= 12 && value.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+// An ordinary-sounding alternative beside a technical name can be another
+// name. Ask the stronger editor instead of certifying unchanged spelling.
+pub fn competing_names(text: &str) -> bool {
+    words(text).windows(3).any(|w| {
+        let technical = |word: &str| word.chars().skip(1).any(char::is_uppercase);
+        w[1].eq_ignore_ascii_case("or") && technical(w[0]) != technical(w[2])
+    })
+}
+
 pub fn eligible(raw: &str) -> bool {
     if raw.len() > 600
-        || raw.bytes().any(|b| b.is_ascii_digit())
+        || !plain_numbers(raw)
+        || competing_names(raw)
         || raw.contains('-')
         || !raw
             .chars()
@@ -45,12 +71,20 @@ pub fn eligible(raw: &str) -> bool {
         "uppercase",
         "lowercase",
         "verbatim",
-        "uh",
-        "um",
-        "erm",
-        "uhh",
-        "umm",
     ];
+    if words.iter().any(|w| hesitation(w))
+        && (literal
+            || words.iter().any(|w| {
+                [
+                    "word", "words", "term", "letter", "say", "says", "said", "called", "means",
+                    "write", "typed", "verbatim",
+                ]
+                .iter()
+                .any(|term| w.eq_ignore_ascii_case(term))
+            }))
+    {
+        return false;
+    }
     if words
         .iter()
         .any(|w| ambiguous.iter().any(|cue| w.eq_ignore_ascii_case(cue)))
@@ -146,10 +180,22 @@ pub fn verified(raw: &str, proposal: &str) -> Option<String> {
     } else {
         proposal
     };
+    if raw.bytes().any(|b| b.is_ascii_digit()) && !plain_numbers(proposal) {
+        return None;
+    }
     let source = words(raw);
     let output = words(proposal);
+    if output.iter().any(|w| hesitation(w)) {
+        return None;
+    }
     let mut i = 0;
     for item in output {
+        while source
+            .get(i)
+            .is_some_and(|w| hesitation(w) && !w.eq_ignore_ascii_case(item))
+        {
+            i += 1;
+        }
         let word = source.get(i)?;
         if word.eq_ignore_ascii_case(item) {
             // Keep capitals carrying a technical spelling or an acronym.
@@ -167,6 +213,9 @@ pub fn verified(raw: &str, proposal: &str) -> Option<String> {
             i += 2;
         }
     }
+    while source.get(i).is_some_and(|w| hesitation(w)) {
+        i += 1;
+    }
     if i != source.len() || raw.matches('?').count() > proposal.matches('?').count() {
         return None;
     }
@@ -176,6 +225,35 @@ pub fn verified(raw: &str, proposal: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verifies_ordinary_counts_and_spontaneous_hesitations() {
+        let raw = "We sent, um, 78 invitations on Friday.";
+        assert_eq!(
+            verified(raw, "We sent 78 invitations on Friday.").unwrap(),
+            "We sent 78 invitations on Friday."
+        );
+        assert!(verified(raw, "We sent 87 invitations on Friday.").is_none());
+        assert!(verified(raw, raw).is_none());
+        assert!(verified("The price is 7.8 today.", "The price is 78 today.").is_none());
+        assert!(verified("Give them 7 8 separately.", "Give them 7.8 separately.").is_none());
+        assert!(verified("She said the word um again.", "She said the word again.").is_none());
+        assert!(
+            verified(
+                "We referred to UM in the minutes.",
+                "We referred to in the minutes."
+            )
+            .is_none()
+        );
+        assert!(verified("We use KVM or zen for this.", "We use KVM or zen for this.").is_none());
+        assert!(
+            verified(
+                "We should, uh, leave only if the door opens.",
+                "We should leave if the door opens."
+            )
+            .is_none()
+        );
+    }
+
     #[test]
     fn formatting_preserves_the_substance_and_technical_spellings() {
         assert!(verified("We use OpenBSD today.", "We use Openbsd today.").is_none());
