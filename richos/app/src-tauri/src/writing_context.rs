@@ -140,7 +140,8 @@ pub fn resolve(
         None => None,
     };
     let view = state.reader.snapshot();
-    let spoken = spans(dictation);
+    let mut spoken = spans(dictation);
+    spoken.dedup();
     let deadline = begun + LOOKUP_BUDGET;
     let keys: BTreeSet<_> = spoken.iter().map(|(key, _)| key.as_str()).collect();
     let anchors: Vec<_> = spoken.iter().map(|(key, _)| key)
@@ -306,29 +307,28 @@ type Score = (usize, Reverse<usize>);
 
 fn words(value: &str) -> impl Iterator<Item = &str> {
     value
-        .split(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '\'')
-        .map(|word| word.trim_matches(['-', '\'']))
+        .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '-' | '\'' | '’'))
+        .map(|word| word.trim_matches(['-', '\'', '’']))
+        // The vocabulary matcher preserves the original possessive when replacing the name.
+        .map(|word| word.strip_suffix("'s").or_else(|| word.strip_suffix("’s")).unwrap_or(word))
         .filter(|word| !word.is_empty())
 }
 
+// Keep occurrence counts for the final spelling check. Sort once so each
+// indexed title can look up only the relevant initials, even in long recordings.
 fn spans(value: &str) -> Vec<(String, String)> {
-    let words: Vec<_> = words(value).take(160).collect();
-    words
-        .iter()
-        .enumerate()
-        .flat_map(|(index, word)| {
-            [
-                (word.len() <= 48).then(|| (*word).to_owned()),
-                words
-                    .get(index + 1)
-                    .filter(|next| word.len() + next.len() <= 47)
-                    .map(|next| format!("{word} {next}")),
-            ]
-            .into_iter()
-            .flatten()
-        })
-        .map(|term| (normalized(&term), term))
-        .collect()
+    let words: Vec<_> = words(value).collect();
+    let mut terms = Vec::new();
+    for size in 1..=3 {
+        for group in words.windows(size) {
+            if group.iter().map(|w| w.len()).sum::<usize>() + size - 1 <= 48 {
+                let term = group.join(" ");
+                terms.push((normalized(&term), term));
+            }
+        }
+    }
+    terms.sort_unstable();
+    terms
 }
 
 fn normalized(term: &str) -> String {
@@ -367,11 +367,14 @@ fn candidates<'a>(
             } else {
                 usize::from(len >= 4 || corroborated_acronym)
             };
-            let best = spoken
+            let initial = key.chars().next()?;
+            let start = spoken.partition_point(|(sound, _)| sound.chars().next() < Some(initial));
+            let best = spoken[start..]
                 .iter()
+                .take_while(|(sound, _)| sound.starts_with(initial))
                 .filter(|(sound, typed)| {
                     typed != word
-                        && sound.starts_with(key.chars().next().unwrap_or_default())
+                        && (sound == &key || typed.matches(' ').count() < 2)
                         && sound.chars().count().abs_diff(len) <= allowance
                         // Keep a short acronym already present in this title. Only offer
                         // a fuzzy spelling for another acronym in a corroborated title.
@@ -419,6 +422,22 @@ mod tests {
             assert!(document_company(&registry, file).is_none());
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn long_recordings_keep_compound_names_and_possessives_through_the_last_word() {
+        let lead = "We discussed the new plan. ".repeat(40);
+        let original = format!("{lead}Ask North Star Labs's team about north star labs’s schedule.");
+        let sources = ["NorthStarLabs’s status".to_owned()];
+        let spoken = spans(&original);
+        let rules = canonical_rules(&sources, &spoken, &[], &[]);
+        let corrected = rules.apply(&original);
+        assert_eq!(corrected, format!("{lead}Ask NorthStarLabs's team about NorthStarLabs’s schedule."));
+        let hints = ["NorthStarLabs".to_owned()];
+        assert!(covers_new_spellings(&original, &corrected, &hints));
+        assert!(!covers_new_spellings(&original, &original.replacen("North Star Labs", "NorthStarLabs", 1), &hints));
+        assert_eq!(candidates(&sources[0], &spoken).next().unwrap().1, "NorthStarLabs");
+        assert_eq!(rules.apply("Keep `North Star Labs`."), "Keep `North Star Labs`.");
     }
 
     #[test]
