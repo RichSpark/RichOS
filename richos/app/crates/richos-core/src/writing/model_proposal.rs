@@ -17,6 +17,18 @@ fn hesitation(word: &str) -> bool {
 /// repeat. A word-preserving edit cannot decide what the speaker meant here.
 pub fn needs_full_edit(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
+    // These ordinary opening clauses have no earlier instruction to revise.
+    // Keep checking every subsequent cue, including repeats of the same words.
+    let opening: Vec<_> = lower.split_whitespace().take(6)
+        .map(|w| w.trim_end_matches(['.', '?', '!'])).collect();
+    let ordinary = match opening.as_slice() {
+        ["i", "meant", "to", _, ..] => Some(1),
+        ["can" | "could" | "would", "you", "switch", "it", "off" | "on", ..] => Some(3),
+        ["please", "ignore" | "disregard", "that", "email" | "message" | "warning" | "notification", ..] => Some(2),
+        ["we" | "you" | "they" | "i", "should" | "could" | "can", "change", "it", "before" | "after" | "when", _, ..] => Some(3),
+        _ => None,
+    };
+    let mut position = 0;
     let mut previous_sentence = "";
     let mut previous_word = "";
     for sentence in lower
@@ -32,13 +44,15 @@ pub fn needs_full_edit(raw: &str) -> bool {
         // occurring in unrelated sentences are ordinary prose.
         let mut at = None;
         for (index, word) in words(sentence).into_iter().enumerate() {
+            let ordinary_opening = ordinary == Some(position);
+            position += 1;
             match (previous_word, word) {
                 // A later instruction can revise an earlier sentence even if
                 // both read fluently. Let the editor see the entire draft.
                 ("change" | "switch", "that" | "it" | "this")
                 | ("forget" | "disregard" | "strike" | "ignore", "that")
-                | ("never", "mind")
-                | ("i", "meant")
+                | ("i", "meant") if !ordinary_opening => return true,
+                ("never", "mind")
                 | (_, "nevermind" | "correction") => return true,
                 (_, "indent" | "outdent" | "underscore" | "capitalize" | "capitalise")
                 | ("all", "caps" | "capitals")
@@ -284,6 +298,17 @@ pub fn verified(raw: &str, proposal: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_opening_clauses_do_not_hide_later_retractions() {
+        for raw in ["I meant to tell you earlier.", "Can you switch it off?", "Please ignore that email from yesterday.", "We should change it before lunch."] {
+            assert!(!needs_full_edit(raw), "{raw}");
+            assert!(needs_full_edit(&format!("{raw} Change that to Friday.")));
+        }
+        for raw in ["Meet Thursday. I meant Friday.", "Please ignore that.", "Send it. Please ignore that email.", "Can you switch it to Friday?"] {
+            assert!(needs_full_edit(raw), "{raw}");
+        }
+    }
 
     #[test]
     fn a_dot_in_a_separate_sentence_does_not_form_a_spoken_address() {
