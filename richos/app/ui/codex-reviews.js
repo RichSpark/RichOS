@@ -38,12 +38,12 @@
               'aria-label="About Codex reviews" aria-describedby="cx-tip-off" aria-expanded="false">' + INFO + '</button></span>' +
             '<div class="cx-tip" id="cx-tip" role="tooltip" hidden>' +
               '<div data-st="off" id="cx-tip-off">' +
-                '<p class="cx-p">Before your team’s finished work is accepted, a second AI reviews it. Claude does that now. Turn this on and Codex does it instead, so a model from a different company checks the work.</p>' +
+                '<p class="cx-p">Before your team’s finished work is accepted, a second AI reviews it. Claude does that now. Turn this on and Codex does it instead, so a model from a different company checks the work. If automatic cleanup is on in RichScribe, Codex can also clean up your text when Claude Code is unavailable.</p>' +
                 '<div class="cx-aware"><p><strong>Codex will read your team’s work,</strong> and each review uses a little of your Codex allowance.</p>' +
                   '<p class="cx-unseen">These reviews won’t show up in your ChatGPT or Codex app: no conversations or history appear there.</p></div>' +
               '</div>' +
               '<div data-st="on" id="cx-tip-on" hidden>' +
-                '<p class="cx-p">Codex reviews your team’s finished work before it’s accepted, through the Codex app on this Mac, signed in to ChatGPT.</p>' +
+                '<p class="cx-p">Codex reviews your team’s finished work before it’s accepted, through the Codex app on this Mac, signed in to ChatGPT. If automatic cleanup is on in RichScribe, Codex can also clean up your text when Claude Code is unavailable.</p>' +
                 '<div class="cx-aware"><p><strong>Codex reads your team’s work,</strong> and each review uses a little of your Codex allowance. Turn this off and Claude reviews it again.</p>' +
                   '<p class="cx-unseen">These reviews won’t show up in your ChatGPT or Codex app: no conversations or history appear there.</p></div>' +
               '</div>' +

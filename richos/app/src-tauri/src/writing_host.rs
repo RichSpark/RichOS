@@ -39,6 +39,7 @@ impl Operation {
     }
 }
 struct PreparedGrant {
+    codex: bool,
     request: String,
     sequence: u64,
     binding: WritingConsent,
@@ -326,6 +327,7 @@ fn confirm_prepared(app: &AppHandle, host: &Host, payload: &Value) -> Option<Val
         && sequence == g.sequence && current == g.binding)?;
     let grant = grants.remove(position)?;
     drop(grants);
+    if grant.codex && !richos_core::codex_reviews::read_on(&state.data_dir) { return None; }
     if grant.context.as_ref().is_some_and(|context| !context.current(&state)) {
         return None;
     }
@@ -419,6 +421,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let used_formatter = formatted.is_some();
         let local = rules.or(formatted);
         let on_device = local.is_some();
+        let mut used_codex = false;
         let result = (|| {
             if let Some(text) = local {
                 return Ok(writing::Revision { text, spawn_ms: 0, init_frame_ms: None,
@@ -426,21 +429,37 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
             }
             previous.finish();
             if flag.load(Ordering::Acquire) { return Err(Failure::Canceled); }
-            if let Some(failure) = availability(&worker_app, &operation.binding) { return Err(failure); }
-            let (bin, profile) = profile(&worker_app, &operation.binding)?;
-            let request = writing::Request {
-                mode, original: &original, instruction: &instruction, spelling_hints,
-            };
-            let remaining = budget.saturating_sub(began.elapsed());
-            if operation.automatic {
-                writing::revise_automatic(&bin, &profile, request, &flag, remaining)
-            } else {
-                writing::revise(&bin, &profile, request, &flag, remaining)
+            let request = writing::Request { mode, original: &original, instruction: &instruction, spelling_hints };
+            let enabled = operation.automatic && richos_core::codex_reviews::read_on(&state.data_dir);
+            let primary = (|| {
+                if let Some(failure) = availability(&worker_app, &operation.binding) { return Err(failure); }
+                let (bin, profile) = profile(&worker_app, &operation.binding)?;
+                let remaining = budget.saturating_sub(began.elapsed());
+                if operation.automatic {
+                    writing::revise_automatic(&bin, &profile, request, &flag, writing::codex::primary_budget(remaining, enabled))
+                } else {
+                    writing::revise(&bin, &profile, request, &flag, remaining)
+                }
+            })();
+            match primary {
+                Err(failure) if enabled && writing::codex::unavailable(failure) => {
+                    let permitted = || !flag.load(Ordering::Acquire) && binding(&worker_app) == operation.binding
+                        && automatic_allowed(&worker_app, &operation.binding) && richos_core::codex_reviews::read_on(&state.data_dir);
+                    if !permitted() { return Err(Failure::Canceled); }
+                    let engine = state.engine_dir.lock().map_err(|_| Failure::Unavailable)?.clone();
+                    richos_core::runtime::verify_engine(&engine).map_err(|_| Failure::Unavailable)?;
+                    let probe = richos_core::codex_reviews::Probe::system(&richos_core::codex_reviews::search_path());
+                    let answer = writing::codex::revise(&probe, &engine, &state.data_dir, request,
+                        budget.saturating_sub(began.elapsed()), permitted);
+                    used_codex = answer.is_ok();
+                    answer
+                }
+                result => result,
             }
         })();
         let valid=!flag.load(Ordering::Acquire) && owner.operation.lock().unwrap_or_else(|p|p.into_inner()).as_ref()
             .is_some_and(|op|op.permits(&worker_id,&binding(&worker_app),operation_allowed(&worker_app,op)));
-        if !valid {
+        if !valid || (used_codex && !richos_core::codex_reviews::read_on(&state.data_dir)) {
             if operation.automatic {
                 operation.reply(&worker_app, "failure", json!({"reason": Failure::Canceled}));
             }
@@ -455,12 +474,12 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 if let Some(sequence) = sequence.filter(|_| during_capture) {
                     let mut grants = owner.prepared.lock().unwrap_or_else(|p| p.into_inner());
                     if grants.len() >= 3 { grants.pop_front(); }
-                    grants.push_back(PreparedGrant { request: worker_id.clone(), sequence,
+                    grants.push_back(PreparedGrant { codex: used_codex, request: worker_id.clone(), sequence,
                         binding: operation.binding.clone(), context });
                 }
                 operation.reply(&worker_app, "proposal", json!({
                     "contextMs": context_ms, "spellingHints": hint_count, "locallyCorrected": locally_corrected,
-                    "memoryReady": memory_ready, "documentContext": document_context, "onDevice": on_device, "usedFormatter": used_formatter,
+                    "memoryReady": memory_ready, "documentContext": document_context, "onDevice": on_device, "usedFormatter": used_formatter, "usedCodex": used_codex,
                     "text": if operation.automatic { writing::format_automatic(&original, text) } else { text },
                     "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,
                     "initToResultMs": result.init_to_result_ms, "readyToResultMs": result.ready_to_result_ms,

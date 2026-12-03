@@ -1,5 +1,6 @@
 //! One consented text-only revision, on the current account. No conversation,
 //! warm-up, automatic retry, tools or resident provider. The caller owns consent.
+pub mod codex;
 mod grounded;
 mod local;
 pub mod model_proposal;
@@ -53,6 +54,7 @@ pub fn validate(mode:Mode, original:&str, instruction:&str)->Result<(),Failure> 
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub mode: Mode,
     pub original: &'a str,
@@ -205,6 +207,7 @@ fn answer(frame:&Value)->Result<String,String> {
         return Err(match category {
             "error_rate_limit"|"rate_limit_error"=>"writing-quota",
             "error_api_connection"|"api_connection_error"=>"writing-offline",
+            "authentication_error"|"error_authentication"|"server_error"|"overloaded_error"=>"writing-unavailable",
             _=>"writing-invalid",
         }.into())
     }
