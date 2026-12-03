@@ -119,6 +119,7 @@ final class CleanupRingView: NSView {
     private var keyboardTarget: URL?
     private var wheelNavigated = false
     private var lastWheelTime: TimeInterval?
+    private var wheelMonitor: Any?
     private var tracking: NSTrackingArea?
     private var dragStart: CGPoint = .zero
     private var dragRotation = 0.0
@@ -143,6 +144,20 @@ final class CleanupRingView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil { animation?.invalidate(); animation = nil }
         super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor); self.wheelMonitor = nil }
+        guard window != nil else { return }
+        // SwiftUI can deliver wheel events to the hosting view while the pointer is over
+        // a projected face. Route only events inside this visible chart in its own window.
+        wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, let window = self.window, event.window === window, window.isKeyWindow,
+                  window.attachedSheet == nil, !self.isHiddenOrHasHiddenAncestor,
+                  self.visibleRect.contains(self.convert(event.locationInWindow, from: nil)) else { return event }
+            return self.handleWheel(event) ? nil : event
+        }
     }
 
     override func updateTrackingAreas() {
@@ -613,7 +628,11 @@ final class CleanupRingView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard event.momentumPhase.isEmpty else { return }
+        if !handleWheel(event) { super.scrollWheel(with: event) }
+    }
+
+    private func handleWheel(_ event: NSEvent) -> Bool {
+        guard event.momentumPhase.isEmpty else { return wheelNavigated || zoom > 1.02 }
         let phase = event.phase
         let wheelIdle = lastWheelTime.map { event.timestamp - $0 > 0.24 } ?? true
         // Keep the latch through the zoom reset that follows folder navigation.
@@ -621,28 +640,30 @@ final class CleanupRingView: NSView {
             wheelNavigated = false
         }
         lastWheelTime = event.timestamp
-        guard !wheelNavigated, !phase.contains(.cancelled), !phase.contains(.ended) else { return }
+        guard !wheelNavigated, !phase.contains(.cancelled), !phase.contains(.ended) else {
+            return wheelNavigated || zoom > 1.02
+        }
 
         let point = convert(event.locationInWindow, from: nil)
         let delta = event.scrollingDeltaY
-        guard delta != 0 else { super.scrollWheel(with: event); return }
+        guard delta != 0, abs(delta) >= abs(event.scrollingDeltaX) else { return false }
         let id = zoomTarget ?? target(at: point)
         if zoom <= 1.01 && delta < 0 && (input?.canGoUp == true || event.modifierFlags.contains(.control)) {
             wheelNavigated = true
             input?.onUp()
-            return
+            return true
         }
         guard id != nil || zoom > 1.01 || event.modifierFlags.contains(.control) else {
-            super.scrollWheel(with: event)
-            return
+            return false
         }
         if zoom > 2.62, delta > 0, let id,
            input?.slices.first(where: { $0.id == id })?.folder == true {
             wheelNavigated = true
             input?.onOpen(id)
-            return
+            return true
         }
         applyZoom(exp(Double(delta) * (event.hasPreciseScrollingDeltas ? 0.019 : 0.20)), at: point, id: id)
+        return true
     }
 
     override func magnify(with event: NSEvent) {
