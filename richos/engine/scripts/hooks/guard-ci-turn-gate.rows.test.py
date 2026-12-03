@@ -471,6 +471,66 @@ exit 2
         self.assertEqual(why, "")
         self.assertEqual(seen, [])
 
+    def test_combined_bare_noop_does_not_hide_a_quiet_push(self):
+        self.check_combined_noop_with_quiet_push(same_remote=False)
+
+    def test_combined_porcelain_noop_does_not_hide_a_quiet_push(self):
+        self.check_combined_noop_with_quiet_push(same_remote=True)
+
+    def test_combined_noop_does_not_hide_a_quiet_push_before_a_shell_error(self):
+        self.check_combined_noop_with_quiet_push(same_remote=False, failed=True)
+
+    def test_combined_quiet_noop_creates_no_ci_obligation(self):
+        repo, _ = self.repo()
+        self.add_mirror(repo)
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"}):
+            self.git(repo, "push", "-q", "origin", "main")
+            self.git(repo, "push", "-q", "mirror", "main")
+        self.call("git push -q origin main && git push mirror main", repo)
+        self.assertEqual(self.git(repo, "push", "-q", "origin", "main").stderr, "")
+        visible = self.git(repo, "push", "mirror", "main")
+        self.assertIn("Everything up-to-date", visible.stderr)
+        self.result(visible.stderr)
+        with patch.object(gate, "verdict_for") as verdict:
+            self.assertEqual(gate.evaluate(self.payload, gate.Budget(5)), (0, "", ""))
+            verdict.assert_not_called()
+        self.assertFalse(gate.load_state("g3")["pushes"])
+
+    def check_combined_noop_with_quiet_push(self, same_remote, failed=False):
+        repo, bare = self.repo()
+        noop_remote, noop_repo = ("origin", bare) if same_remote else ("mirror", self.add_mirror(repo))
+        noop_branch = "main" if same_remote else "already-there"
+        if not same_remote:
+            self.git(repo, "branch", noop_branch)
+            self.git(repo, "push", "-q", noop_remote, noop_branch)
+        self.git(repo, "commit", "--allow-empty", "-qm", "quiet update")
+        sha = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+        noop_args = (["--porcelain"] if same_remote else []) + [noop_remote, noop_branch]
+
+        prior = sha if same_remote else self.git(noop_repo, "rev-parse", noop_branch).stdout.strip()
+        command = "git push -q origin main && git push " + shlex.join(noop_args)
+        if failed:
+            command += " && false"
+        self.call(command, repo)
+        result = subprocess.run(["bash", "-c", command], cwd=repo, capture_output=True, text=True,
+                                env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
+                                     "GIT_CONFIG_NOSYSTEM": "1"})
+        self.assertEqual(result.returncode, 1 if failed else 0, result)
+        output = result.stdout + result.stderr
+        self.assertIn("[up to date]" if same_remote else "Everything up-to-date", output)
+        self.assertNotIn("[new branch]", output)
+        self.result(output, error=bool(result.returncode))
+        self.assertEqual(self.git(bare, "rev-parse", "main").stdout.strip(), sha)
+        self.assertEqual(self.git(noop_repo, "rev-parse", noop_branch).stdout.strip(), prior)
+
+        with patch.object(gate, "verdict_for", return_value={"state": "red"}) as verdict:
+            rc, out, err = gate.evaluate(self.payload, gate.Budget(5))
+            self.assertEqual([call.args[:2] for call in verdict.call_args_list], [("fixture/repo", sha)])
+            self.assertEqual(rc, 2, (out, err))
+            self.assertEqual(out, "")
+            self.assertIn(sha, err)
+            self.assertEqual(list(gate.load_state("g3")["pushes"]), ["fixture/repo\tmain"])
+
     def test_v7_61_combined_push_keeps_both_remote_tips(self):
         repo, bare = self.repo()
         mirror = os.path.join(self.root, "mirror.git")

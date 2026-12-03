@@ -390,8 +390,9 @@ def parse_pushes(command, cwd):
     """
     out = []
     here = cwd or ""
-    for seg in _segments(command):
-        toks = _without_redirects(_tokens(seg))
+    for statement, seg in enumerate(_segments(command)):
+        words = _tokens(seg)
+        toks = _without_redirects(words)
         if not toks:
             continue
         if toks[0] == "cd" and len(toks) >= 2 and not toks[1].startswith("-"):
@@ -427,6 +428,7 @@ def parse_pushes(command, cwd):
         if "--delete" in rest or "-d" in rest or "--tags" in rest:
             continue
         positional = []
+        quiet = False
         j = 0
         while j < len(rest):
             t = rest[j]
@@ -434,6 +436,7 @@ def parse_pushes(command, cwd):
                 j += 2
                 continue
             if t.startswith("-"):
+                quiet = quiet or t == "--quiet" or bool(re.fullmatch(r"-[46fnquv]*q[46fnquv]*", t))
                 j += 1
                 continue
             positional.append(t)
@@ -454,8 +457,12 @@ def parse_pushes(command, cwd):
                 branches.append(branch)
         if _unreadable(where) or _unreadable(remote) or any(_unreadable(b) for b in branches):
             continue        # not readable literally: say nothing
+        redirects = (_REDIRECT.match(word) for word in words)
+        silent = ((quiet and "--porcelain" not in rest)
+                  or any(m and m[2].startswith(">") and not m[3] for m in redirects))
         for branch in branches or [branch]:
-            out.append({"dir": where, "remote": remote, "branch": branch})
+            out.append({"dir": where, "remote": remote, "branch": branch,
+                        "statement": statement, "silent": silent})
     return out
 
 
@@ -474,11 +481,13 @@ def push_updates(output):
     return updates
 
 
+BARE_NOOP = re.compile(r"^Everything up-to-date\r?$", re.MULTILINE)
+
 def push_result(output):
     return {
         "updates": push_updates(output),
         "unchanged": re.findall(r"^=\t[^\t:]+:refs/heads/([^\t]+)\t", output, re.MULTILINE),
-        "all_unchanged": "Everything up-to-date" in output,
+        "all_unchanged": bool(BARE_NOOP.search(output)),
     }
 
 
@@ -515,7 +524,7 @@ def reported_destination(url):
 
 def destination_observations(push, root, urls):
     reports = push["results_by_url"]
-    base = {k: v for k, v in push.items() if k not in ("results_by_url", "failed")}
+    base = {k: v for k, v in push.items() if k not in ("results_by_url", "bare_noop", "failed")}
     # All URLs on a named remote share a tracking reflog. A URL's own success
     # rows identify which refs it updated.
     require_update = push["failed"] or len(urls) > 1
@@ -524,7 +533,8 @@ def destination_observations(push, root, urls):
         if len(urls) > 1 and destination not in reports:
             continue
         candidate = dict(base, root=root, slug=slug_of(url))
-        for observation in push_observations(candidate, reports.get(destination, {}), require_update):
+        result = reports.get(destination, {"all_unchanged": push.get("bare_noop")})
+        for observation in push_observations(candidate, result, require_update):
             if len(urls) > 1:
                 observation["reported_update"] = True
             yield destination, observation
@@ -533,20 +543,28 @@ def destination_observations(push, root, urls):
 def completed_pushes(calls, output, failed, completed_at):
     if not calls:
         return
+    combined = len({p.get("statement", (p["dir"], p["remote"])) for p in calls}) > 1
+    result = push_result(output)
     # A tool result can contain reports for several destinations, including
-    # several push URLs on a single remote.
-    sections = re.split(r"^To ([^\r\n]+)\r?\n", output, flags=re.MULTILINE)
+    # several push URLs on a single remote. A bare no-op has no destination,
+    # even when it follows another command's report.
+    sections = re.split(r"^To ([^\r\n]+)\r?\n", BARE_NOOP.sub("", output), flags=re.MULTILINE)
     by_url = {}
     for url, section in zip(sections[1::2], sections[2::2]):
         by_url.setdefault(url, []).append(section)
-    if by_url:
-        results = {url: push_result("\n".join(parts)) for url, parts in by_url.items()}
-        for push in calls:
-            yield dict(push, completed_at=completed_at, results_by_url=results, failed=failed)
-        return
-    result = push_result(output)
+    results = {url: push_result("\n".join(parts)) for url, parts in by_url.items()}
+    execution_observed = not failed or any(result.values())
     for push in calls:
-        yield from push_observations(dict(push, completed_at=completed_at), result, failed)
+        observation = dict(push, completed_at=completed_at)
+        if combined and push.get("silent") and execution_observed:
+            # Another command's output cannot rule out a silent update, even
+            # when it names the same destination and ref. Check the reflog.
+            yield dict(observation, missing_push_ok=True)
+        elif results:
+            yield dict(observation, results_by_url=results,
+                       bare_noop=result["all_unchanged"], failed=failed)
+        else:
+            yield from push_observations(observation, result, failed)
 
 
 def observe_pushes(transcript_path, state, budget):
@@ -697,7 +715,8 @@ def slug_of(url):
     return "%s/%s" % (m.group(1), m.group(2))
 
 
-def head_of(root, remote, branch, budget, pushed_at=None, completed_at=None, tip=None, reported_update=False):
+def head_of(root, remote, branch, budget, pushed_at=None, completed_at=None, tip=None,
+            reported_update=False, missing_ok=False):
     """Read the push's reflog entry, never a later fetch's tracking tip.
 
     New observations supply the call/result interval and save the SHA. Git's
@@ -734,6 +753,8 @@ def head_of(root, remote, branch, budget, pushed_at=None, completed_at=None, tip
             sha, _, action = before_call
             if action == "update by push" and (not tip or sha.startswith(tip)):
                 return sha, ""
+        if missing_ok and not candidates:
+            return "", ""
         return "", "no unambiguous successful push is recorded for `%s` during this tool call" % ref
     return "", "the old push record has no commit identity or transcript evidence for `%s`" % ref
 
@@ -1207,7 +1228,7 @@ def evaluate(payload, budget):
                         err = "the branch that was pushed could not be determined"
                     elif not sha:
                         interval = ([push["at"], push["completed_at"], push.get("tip"),
-                                     push.get("reported_update", False)]
+                                     push.get("reported_update", False), push.get("missing_push_ok", False)]
                                     if "completed_at" in push else [])
                         head_key = ("push-head", root, remote, branch, *interval)
                         if head_key not in facts_cache:
@@ -1222,6 +1243,9 @@ def evaluate(payload, budget):
                         unreadable.append("%s: %s" % (context, err[len(TRANSIENT):]))
                     else:
                         permanent(key, "%s: %s" % (context, err))
+                    continue
+                if not sha:
+                    pushes.pop(key)  # a silent command may have made no update
                     continue
                 push["sha"] = sha
 
