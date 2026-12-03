@@ -255,7 +255,7 @@ fn sync_observation(file:&std::fs::File,scope:&StatusToolScope,role:&str,message
 }
 
 /// An inbox receipt can be retained history or belong to a pair the terminal now owns.
-pub(crate) fn inactive_codex_input(message: &Message) -> Result<bool, String> {
+pub(crate) fn inactive_codex_input(scope: &StatusToolScope, message: &Message) -> Result<bool, String> {
     let Some(reference) = &message.bridge else { return Ok(false) };
     if message.from == "codex-watch" && reference.connection_id.starts_with("legacy-") &&
             (matches!(reference.message_id.as_str(), "legacy-outbox" | "legacy-tail") ||
@@ -263,7 +263,9 @@ pub(crate) fn inactive_codex_input(message: &Message) -> Result<bool, String> {
                     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))) {
         return Ok(true);
     }
-    crate::codex_bridge::ownership::handed_to_terminal(Path::new(&reference.locator)).map_err(|e| e.to_string())
+    crate::codex_bridge::ownership::retained_input_handed_to_terminal(
+        Path::new(&reference.locator), &reference.connection_id, &scope.entity_id, &scope.thread_id,
+    ).map_err(|error| format!("Codex inbox ownership unavailable ({:?})", error.kind()))
 }
 
 /// Stu's Claude account is being switched (`account_switch`: something of his still runs on the
@@ -572,18 +574,35 @@ fn retain_legacy_handoffs(scope:&StatusToolScope)->Result<(),String> {
 
 /// Read unfinished input in durable order after this receiver's current scan position.
 pub fn pending_after(scope:&StatusToolScope,role:&str,after:u64)->Result<Option<(Message,u64)>,String> {
+    pending_after_with_held(scope, role, after, |_| {})
+}
+
+/// Tell the live receiver which rows it bypasses so its session can revisit them after
+/// handling later input. The durable cursor still retains every unaccepted row.
+pub(crate) fn pending_after_with_held(scope: &StatusToolScope, role: &str, after: u64,
+    mut hold_ownership: impl FnMut(u64),
+) -> Result<Option<(Message, u64)>, String> {
     let path=inbox(scope,role)?;let mut cursor=cursor_state(&path)?;
     if role=="stu" && cursor["handoffs_retained"]!=true && path.is_file() {
         retain_legacy_handoffs(scope)?;
         cursor=cursor_state(&path)?;
     }
     let accepted=cursor["through"].as_u64().unwrap();let mut unfinished=None;let mut retired=false;
+    let mut deferred = None;
     for input in cursor["active"].as_object().unwrap().keys() {
         let Some(offset)=input.strip_prefix("peer:") else{continue};
         let offset=offset.parse::<u64>().map_err(|_|"Invalid unfinished input identity")?;
         if role=="stu" {
             let message=input_at(&path,offset)?;
-            if inactive_codex_input(&message)? || (message.handoff && handoff_finished(scope,&message)?) {
+            let inactive = match inactive_codex_input(scope, &message) {
+                Ok(inactive) => inactive,
+                Err(error) => {
+                    hold_ownership(offset);
+                    deferred.get_or_insert(error);
+                    continue;
+                }
+            };
+            if inactive || (message.handoff && handoff_finished(scope,&message)?) {
                 acknowledge(scope,role,offset)?;retired=true;continue
             }
         }
@@ -602,12 +621,24 @@ pub fn pending_after(scope:&StatusToolScope,role:&str,after:u64)->Result<Option<
     loop {
         let mut line=String::new();let count=(&mut reader).take(256*1024+1).read_line(&mut line).map_err(|e|e.to_string())?;
         if count>256*1024{return Err("Saved peer input exceeds its frame limit".into())}
-        if count==0 || !line.ends_with('\n'){return Ok(None)}through+=count as u64;
+        if count==0 || !line.ends_with('\n'){return deferred.map_or(Ok(None), Err)}through+=count as u64;
         if cursor["accepted"].get(through.to_string()).is_some() && cursor["active"].get(format!("peer:{through}")).is_none(){continue}
         let message:Message=serde_json::from_str(&line).map_err(|e|e.to_string())?;
         sync_observation(reader.get_ref(),scope,role,&message)?;
-        if role=="stu" && (inactive_codex_input(&message)? || (message.handoff && handoff_finished(scope,&message)?)) {
-            acknowledge(scope,role,through)?;continue
+        if role=="stu" {
+            let inactive = match inactive_codex_input(scope, &message) {
+                Ok(inactive) => inactive,
+                Err(error) => {
+                    // Keep the durable cursor and any attempt for this row. A later row
+                    // can be acknowledged independently while ownership is unavailable.
+                    hold_ownership(through);
+                    deferred.get_or_insert(error);
+                    continue;
+                }
+            };
+            if inactive || (message.handoff && handoff_finished(scope,&message)?) {
+                acknowledge(scope,role,through)?;continue
+            }
         }
         return Ok(Some((message,through)))
     }
@@ -630,14 +661,24 @@ pub(crate) fn undelivered_where(scope:&StatusToolScope,role:&str,counts:&dyn Fn(
     let mut through=cursor["through"].as_u64().unwrap();
     if through>file.metadata().map_err(|e|e.to_string())?.len(){return Err("Message input is shorter than its saved cursor".into())}
     file.seek(SeekFrom::Start(through)).map_err(|e|e.to_string())?;let mut reader=BufReader::new(file);
+    let mut deferred = None;
     loop {
         let mut line=String::new();let count=(&mut reader).take(256*1024+1).read_line(&mut line).map_err(|e|e.to_string())?;
         if count>256*1024{return Err("Saved peer input exceeds its frame limit".into())}
-        if count==0 || !line.ends_with('\n'){return Ok(false)}through+=count as u64;
+        if count==0 || !line.ends_with('\n'){return deferred.map_or(Ok(false), Err)}through+=count as u64;
         if cursor["accepted"].get(through.to_string()).is_some(){continue}
         let message:Message=serde_json::from_str(&line).map_err(|e|e.to_string())?;
-        if role=="stu" && (inactive_codex_input(&message)? || (message.handoff && handoff_finished(scope,&message)?)) {continue}
         if !counts(through) {continue}
+        if role=="stu" {
+            match inactive_codex_input(scope, &message) {
+                Ok(inactive) if inactive || (message.handoff && handoff_finished(scope,&message)?) => continue,
+                Ok(_) => {}
+                Err(error) => {
+                    deferred.get_or_insert(error);
+                    continue;
+                }
+            }
+        }
         return Ok(true)
     }
 }
