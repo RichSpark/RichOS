@@ -2,6 +2,7 @@
 //! warm-up, automatic retry, tools or resident provider. The caller owns consent.
 mod grounded;
 mod local;
+pub mod model_proposal;
 mod plain;
 mod structure;
 mod umless;

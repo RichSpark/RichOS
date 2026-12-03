@@ -236,6 +236,8 @@ mod meetings;
 #[cfg(target_os = "macos")]
 mod writing_context;
 #[cfg(target_os = "macos")]
+mod writing_model;
+#[cfg(target_os = "macos")]
 mod writing_host;
 
 /// The live UI sink: forwards each spine turn event to the webview as a Tauri event.

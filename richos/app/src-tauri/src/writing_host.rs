@@ -52,6 +52,7 @@ pub struct Host {
     operation:Mutex<Option<Operation>>,
     worker:Mutex<Option<Worker>>,
     context: Mutex<Option<ContextWorker>>,
+    formatter: Arc<crate::writing_model::Model>,
 }
 
 impl Host {
@@ -62,6 +63,7 @@ impl Host {
         }
     }
     pub fn stop(&self) {
+        self.formatter.stop();
         self.cancel();
         let worker=self.worker.lock().unwrap_or_else(|p|p.into_inner()).take();
         if let Some(worker)=worker {worker.join.join().ok();}
@@ -215,6 +217,7 @@ pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<V
             s.automatic_cleanup_consent = on.then(|| current.clone());
             s.cleanup_during_capture = on;
             s.personal_spelling_context = on;
+            s.on_device_formatting = on;
         })?;
         if !on {
             if let Some(host) = host(&app) {
@@ -222,6 +225,7 @@ pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<V
                     .is_some_and(|op| op.automatic);
                 if automatic { host.cancel(); }
                 host.stop_context();
+                host.formatter.stop();
             }
         }
         if let Some(link) = app.try_state::<Arc<crate::dictation_app::Link>>() {
@@ -233,9 +237,12 @@ pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<V
 
 pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {
     let Some(host)=host(app) else{return};
-    let Some(message)=message else {host.cancel();host.stop_context();return};
-    if let ToolMessage::State {data_dir,..}=message {
+    let Some(message)=message else {host.cancel();host.stop_context();host.formatter.stop();return};
+    if let ToolMessage::State {data_dir,on,..}=message {
         if std::path::Path::new(data_dir)!=app.state::<AppState>().data_dir {return}
+        let can_warm = *on && store::read(&app.state::<AppState>().data_dir).is_ok_and(|s|
+            s.on_device_formatting && s.automatic_cleanup_consent.as_ref() == Some(&binding(app)));
+        if can_warm { host.formatter.prepare(); } else { host.formatter.stop(); }
         let changed=host.operation.lock().unwrap_or_else(|p|p.into_inner()).as_ref()
             .is_some_and(|op|op.binding!=binding(app) || op.consented && !operation_allowed(app,op));
         if changed {host.cancel();tell(app,"","revoked",json!({}));}
@@ -406,9 +413,11 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let memory_ready = context.as_ref().is_some_and(|context| context.memory_ready());
         let document_context = context.as_ref().is_some_and(|context| context.document_context());
         let spelling_hints = context.as_ref().map_or(&[][..], |context| context.hints.as_slice());
-        let local = if operation.automatic && spelling_hints.is_empty() {
-            writing::local_automatic(&original)
-        } else { None };
+        let use_local = operation.automatic && spelling_hints.is_empty();
+        let rules = use_local.then(|| writing::local_automatic(&original)).flatten();
+        let formatted = if use_local && rules.is_none() { owner.formatter.edit(&original) } else { None };
+        let used_formatter = formatted.is_some();
+        let local = rules.or(formatted);
         let on_device = local.is_some();
         let result = (|| {
             if let Some(text) = local {
@@ -451,7 +460,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 }
                 operation.reply(&worker_app, "proposal", json!({
                     "contextMs": context_ms, "spellingHints": hint_count, "locallyCorrected": locally_corrected,
-                    "memoryReady": memory_ready, "documentContext": document_context, "onDevice": on_device,
+                    "memoryReady": memory_ready, "documentContext": document_context, "onDevice": on_device, "usedFormatter": used_formatter,
                     "text": if operation.automatic { writing::format_automatic(&original, text) } else { text },
                     "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,
                     "initToResultMs": result.init_to_result_ms, "readyToResultMs": result.ready_to_result_ms,

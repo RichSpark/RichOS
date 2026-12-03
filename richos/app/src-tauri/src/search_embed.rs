@@ -26,10 +26,10 @@ const BUSY: &str = "The local search model is busy.";
 // worker starts the helper while Markdown search remains available.
 const START_BOUND: Duration = Duration::from_secs(45);
 
-struct SocketDirectory(PathBuf);
+pub(crate) struct SocketDirectory(PathBuf);
 
 impl SocketDirectory {
-    fn create() -> Result<Self, String> {
+    pub(crate) fn create() -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
         let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -42,7 +42,7 @@ impl SocketDirectory {
         Ok(Self(directory))
     }
 
-    fn socket(&self) -> PathBuf { self.0.join("m.sock") }
+    pub(crate) fn socket(&self) -> PathBuf { self.0.join("m.sock") }
 }
 
 impl Drop for SocketDirectory {
@@ -87,7 +87,7 @@ enum Helper {
     BulkIndex,
 }
 
-enum LookupError {
+pub(crate) enum LookupError {
     Busy,
     Retry(String),
     Input(String),
@@ -456,7 +456,7 @@ impl Embedder for SharedEmbedder {
     fn embed_query(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> { self.0.embed_query(texts) }
 }
 
-fn request(socket: &Path, method: &str, endpoint: &str, payload: Option<Value>, bound: Duration) -> Result<(u16, Value), LookupError> {
+pub(crate) fn request(socket: &Path, method: &str, endpoint: &str, payload: Option<Value>, bound: Duration) -> Result<(u16, Value), LookupError> {
     let body = payload.map_or_else(Vec::new, |value| value.to_string().into_bytes());
     let mut stream = UnixStream::connect(socket).map_err(transport_error)?;
     stream.set_read_timeout(Some(bound)).map_err(transport_error)?;

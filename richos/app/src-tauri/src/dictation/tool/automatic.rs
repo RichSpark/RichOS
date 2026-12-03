@@ -19,6 +19,7 @@ pub(super) type Replies = Mutex<Option<Pending>>;
 pub(super) struct Revision {
     pub request: String,
     pub on_device: bool,
+    pub used_formatter: bool,
     pub text: String,
     pub context_ms: Option<u64>,
     pub spelling_hints: Option<u64>,
@@ -47,6 +48,7 @@ pub(super) fn reply(replies: &Replies, client: u64, id: &str, payload: &Value) {
         Some(text) => Ok(Revision {
             request: id.to_owned(),
             on_device: payload["onDevice"].as_bool().unwrap_or(false),
+            used_formatter: payload["usedFormatter"].as_bool().unwrap_or(false),
             text: text.to_owned(),
             context_ms: payload["contextMs"].as_u64(),
             spelling_hints: payload["spellingHints"].as_u64(),

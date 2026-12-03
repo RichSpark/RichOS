@@ -77,6 +77,9 @@ pub struct Settings {
     /// Let already authorized RichFinder and Loro sources supply local-only spellings in any app.
     #[serde(default)]
     pub personal_spelling_context: bool,
+    /// Allow the pinned on-device text formatter to be downloaded and kept ready.
+    #[serde(default)]
+    pub on_device_formatting: bool,
 }
 
 impl Default for Settings {
@@ -97,6 +100,7 @@ impl Default for Settings {
             automatic_cleanup_consent: None,
             cleanup_during_capture: false,
             personal_spelling_context: false,
+            on_device_formatting: false,
         }
     }
 }
