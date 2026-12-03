@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import machine_storage as M
 import github_access
+from owned_command import external_wait
 from source_status import STATUS_ARGS, has_source_changes, is_finder_metadata
 import re
 import shutil
@@ -139,9 +140,15 @@ def release_step(function):
     return counted
 
 
+def service_wait(args):
+    return (external_wait() if args[0] in ("gh", "curl") or args[:2] == ("git", "push")
+            else contextlib.nullcontext())
+
+
 def run(*args, cwd=None, input=None, env=None):
-    return subprocess.check_output(args, cwd=cwd or ROOT, input=input, text=True,
-                                   env=env).strip()
+    with service_wait(args):
+        return subprocess.check_output(args, cwd=cwd or ROOT, input=input, text=True,
+                                       env=env).strip()
 
 
 class GitHubRefused(subprocess.CalledProcessError):
@@ -181,7 +188,8 @@ def github_read(argv, cwd=None, input=None, env=None):
 
 
 def execute(*args, cwd=None):
-    subprocess.run(args, cwd=cwd or ROOT, check=True)
+    with service_wait(args):
+        subprocess.run(args, cwd=cwd or ROOT, check=True)
 
 
 def succeeds(*args, cwd=None):
@@ -1024,7 +1032,8 @@ def candidate_engine_asset(digest):
 
 def github_json(path, missing_ok=False):
     args = ["gh", "api", path]
-    result = subprocess.run(args, text=True, capture_output=True)
+    with external_wait():
+        result = subprocess.run(args, text=True, capture_output=True)
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -1233,10 +1242,11 @@ def fetch_source_archive(url, path):
     # USER_AGENT note). The pinned sha256 is what is trusted, never the server. A stalled
     # connection fails in a minute and is retried: measured 2026-10-08, one zlib.net fetch
     # sat with no byte for minutes while the same URL answered a fresh request in 1.3 s.
-    subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error",
-                    "--retry", "3", "--retry-all-errors", "--connect-timeout", "30",
-                    "--speed-limit", "1024", "--speed-time", "60", "--max-time", "1800",
-                    "--user-agent", "richos-nightly", "--output", str(path), url], check=True)
+    with external_wait():
+        subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error",
+                        "--retry", "3", "--retry-all-errors", "--connect-timeout", "30",
+                        "--speed-limit", "1024", "--speed-time", "60", "--max-time", "1800",
+                        "--user-agent", "richos-nightly", "--output", str(path), url], check=True)
 
 
 def source_mirrors():

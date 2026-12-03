@@ -6,6 +6,11 @@ import ServiceManagement
 enum GlanceHelperControl {
     typealias Shortcut = GlanceHelper.Shortcut
 
+    protocol LoginItem {
+        var status: SMAppService.Status { get }
+        func unregister() throws
+    }
+
     enum LoginState: String, Encodable, Sendable {
         case off, on, approval, unavailable, stopped
 
@@ -85,25 +90,37 @@ enum GlanceHelperControl {
         guard installed else { return try status() }
         let lock = try store.lock("settings")
         defer { try? lock?.close() }
+        try restore(store: store, item: service, enableBackground: { record in
+            _ = try setBackground(true, record: record, userChoice: false)
+        }, startSession: {
+            _ = try startSessionIfNeeded()
+        })
+        return try status()
+    }
+
+    static func restore(store: GlanceHelper.Store, item: any LoginItem,
+                        enableBackground: (GlanceHelper.Store.Record) throws -> Void,
+                        startSession: () throws -> Void) throws {
         let record = try store.read()
         let preferences = record.preferences
         if record.migratedBackground { try store.write(preferences) }
-        let item = service
+        let loginStatus = item.status
         do {
-            if preferences.background && (item.status == .notRegistered || item.status == .notFound) {
-                return try setBackground(true, record: record, userChoice: false)
+            // A disable can be interrupted after saving Off but before unregistering.
+            if !preferences.background && (loginStatus == .enabled || loginStatus == .requiresApproval) {
+                try removeStaleLoginItem(item, store: store)
             }
-            if shouldRunSession(preferences, loginEnabled: item.status == .enabled) {
-                _ = try startSessionIfNeeded()
-            } else if item.status == .enabled {
-                if try backgroundIsRunning() { return try status() }
-                return try setBackground(true, record: record, userChoice: false)
+            if preferences.background && (loginStatus == .notRegistered || loginStatus == .notFound) {
+                try enableBackground(record)
+            } else if shouldRunSession(preferences, loginEnabled: loginStatus == .enabled) {
+                try startSession()
+            } else if preferences.background && loginStatus == .enabled, try !backgroundIsRunning(store: store) {
+                try enableBackground(record)
             }
         } catch {
             // Return the observed state even when automatic repair fails.
             logger.error("capture settings action=restore outcome=failed")
         }
-        return try status()
     }
 
     static func shouldRunSession(_ preferences: GlanceHelper.Preferences, loginEnabled: Bool) -> Bool {
@@ -117,7 +134,8 @@ enum GlanceHelperControl {
         return Status(available: installed, enabled: preference.enabled, registered: endpoint?.registered == true,
                       againRegistered: endpoint?.againRegistered == true, textRegistered: endpoint?.textRegistered == true,
                       running: endpoint != nil, shortcut: preference.shortcut,
-                      againShortcut: preference.againShortcut, textShortcut: preference.textShortcut, background: state == .on, menuBar: preference.menuBar,
+                      againShortcut: preference.againShortcut, textShortcut: preference.textShortcut,
+                      background: preference.background && state == .on, menuBar: preference.menuBar,
                       service: state)
     }
 
@@ -179,15 +197,13 @@ enum GlanceHelperControl {
         }
         if enabled {
             let next = original.settingBackground(true, firstUse: record.firstUse, userChoice: userChoice)
-            if item.status == .enabled && (try? backgroundIsRunning()) != true {
+            if item.status == .enabled && (try? backgroundIsRunning(store: store)) != true {
                 // Service Management starts login items on register, including one that exited cleanly.
                 // Respect a consent change that happened while the helper was starting.
                 if try waitForHelper(backgroundOnly: true) == false, item.status == .enabled {
                     try stopSession()
                     try item.unregister()
-                    guard try waitForStop() else {
-                        throw GlanceHelper.Problem("RichGlance Capture is still closing. Try again.")
-                    }
+                    try waitForStop(store: store)
                 }
             }
             if item.status == .notRegistered || item.status == .notFound {
@@ -218,9 +234,7 @@ enum GlanceHelperControl {
                     logger.error("login-item action=disable outcome=failed")
                     throw GlanceHelper.Problem("macOS could not turn off RichGlance Capture. Try again.")
                 }
-                guard try waitForStop() else {
-                    throw GlanceHelper.Problem("RichGlance Capture is still closing. Try again.")
-                }
+                try waitForStop(store: store)
             }
             if original.enabled { _ = try startSessionIfNeeded() }
         }
@@ -230,22 +244,39 @@ enum GlanceHelperControl {
         return result
     }
 
+    private static func removeStaleLoginItem(_ item: any LoginItem, store: GlanceHelper.Store) throws {
+        let started = ProcessInfo.processInfo.systemUptime
+        var outcome = RichFilesDiagnostics.Outcome.issues
+        defer {
+            RichFilesDiagnostics.record(.glanceCaptureHelperLogin, id: UUID(), outcome: outcome,
+                                        started: started, total: 1, confirmed: outcome == .complete ? 1 : 0)
+        }
+        try item.unregister()
+        // A session helper may already own the lock for the separately enabled shortcut.
+        if (try? store.send(.init(.status)))?.session != true {
+            try waitForStop(store: store)
+        }
+        let loginStatus = item.status
+        outcome = loginStatus == .notRegistered || loginStatus == .notFound ? .complete : .unavailable
+        logger.info("login-item action=restore-disable status=\(loginStatus.rawValue)")
+    }
+
     private static func stopSession() throws {
         guard try store.send(.init(.status))?.session == true else { return }
         _ = try store.send(.init(.stopSession))
-        guard try waitForStop() else { throw GlanceHelper.Problem("RichGlance Capture is still closing. Try again.") }
+        try waitForStop(store: store)
     }
 
-    private static func waitForStop() throws -> Bool {
+    private static func waitForStop(store: GlanceHelper.Store) throws {
         let end = ProcessInfo.processInfo.systemUptime + 2
         repeat {
             if let owner = try store.lock("owner", nonblocking: true) {
                 try owner.close()
-                return true
+                return
             }
             Thread.sleep(forTimeInterval: 0.05)
         } while ProcessInfo.processInfo.systemUptime < end
-        return false
+        throw GlanceHelper.Problem("RichGlance Capture is still closing. Try again.")
     }
 
     private static func startSessionIfNeeded() throws -> Bool {
@@ -264,7 +295,7 @@ enum GlanceHelperControl {
         return true
     }
 
-    private static func backgroundIsRunning() throws -> Bool {
+    private static func backgroundIsRunning(store: GlanceHelper.Store) throws -> Bool {
         try store.send(.init(.status))?.session == false
     }
 
@@ -277,3 +308,5 @@ enum GlanceHelperControl {
         return false
     }
 }
+
+extension SMAppService: GlanceHelperControl.LoginItem {}

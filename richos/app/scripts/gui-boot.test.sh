@@ -517,6 +517,8 @@ declare_rules() {
   # "not done", and "no verified engine yet" (a boot with no engine, B5) stay unaccounted.
   routine '^\[richos\] cleanup at start: deleted [0-9]+, undecidable 0, failures 0 \(verdict: .*\)$' \
     'the app swept its own leftovers at start and every item was decided and done; every other shape stays unaccounted'
+  routine '^\[richos\] quit: application and runtime cleanup complete \(status -?[0-9]+\)\.$' \
+    'the app finished explicit shutdown cleanup and recorded the exit status it will use'
   routine '^\[richos\] memory: this folder has no company partitions;' \
     'an unpartitioned corpus, which is a shape rather than a missing setting'
   routine '^\[richos\] loro corpus: in-repo layout at .+ - this is .+ own' \

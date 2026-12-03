@@ -216,6 +216,11 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -n "${RICHOS_PHASE_EXTERNAL_DIR:-}" ]; then
+  . "$here/lib/release-wait.sh"
+else
+  release_external() { "$@"; }
+fi
 app_dir="$(cd "$here/.." && pwd)"
 src_tauri="$app_dir/src-tauri"
 
@@ -1480,14 +1485,14 @@ else
     if [ "${RICHOS_NOTARIZE:-}" = "1" ]; then
       rd_zip="$(mktemp -d "${TMPDIR:?}/richdoctor-notary.XXXXXX")/RichDoctor.zip"
       /usr/bin/ditto -c -k --keepParent "$rd_app" "$rd_zip" || exit 1
-      rd_submit="$(xcrun notarytool submit "$rd_zip" "${notary_args[@]}" --wait --output-format json 2>&1 || true)"
+      rd_submit="$(release_external xcrun notarytool submit "$rd_zip" "${notary_args[@]}" --wait --output-format json 2>&1 || true)"
       rm -rf "$(dirname "$rd_zip")"
       printf '%s\n' "$rd_submit" | sed 's/^/    /'
       if [ "$(printf '%s' "$rd_submit" | sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' | head -1)" != "Accepted" ]; then
         warn "RichDoctor's notarization was not accepted — refusing to carry an un-notarized RichDoctor."
         exit 1
       fi
-      xcrun stapler staple "$rd_app" || { warn "RichDoctor's ticket would not staple."; exit 1; }
+      release_external xcrun stapler staple "$rd_app" || { warn "RichDoctor's ticket would not staple."; exit 1; }
     fi
   else
     codesign --force --sign - --timestamp=none "$rd_app" || { warn "RichDoctor could not be ad-hoc signed."; exit 1; }
@@ -1883,7 +1888,7 @@ if [ "$sign_mode" = "developer-id" ]; then
       exit 1
     fi
 
-    submit_out="$(xcrun notarytool submit "$zip_path" "${notary_args[@]}" --wait --output-format json 2>&1 || true)"
+    submit_out="$(release_external xcrun notarytool submit "$zip_path" "${notary_args[@]}" --wait --output-format json 2>&1 || true)"
     rm -rf "$(dirname "$zip_path")"
     printf '%s\n' "$submit_out" | sed 's/^/    /'
 
@@ -1896,7 +1901,7 @@ if [ "$sign_mode" = "developer-id" ]; then
       if [ -n "$sub_id" ]; then
         warn ""
         warn "Apple's own reasons, fetched rather than guessed at:"
-        xcrun notarytool log "$sub_id" "${notary_args[@]}" 2>&1 | sed 's/^/    /' >&2 || true
+        release_external xcrun notarytool log "$sub_id" "${notary_args[@]}" 2>&1 | sed 's/^/    /' >&2 || true
       fi
       warn ""
       warn "Refusing to continue. The bundle on disk is signed and NOT notarized, and"
@@ -1906,7 +1911,7 @@ if [ "$sign_mode" = "developer-id" ]; then
 
     say ""
     say "stapling the ticket into the bundle..."
-    if ! xcrun stapler staple "$app_bundle"; then
+    if ! release_external xcrun stapler staple "$app_bundle"; then
       warn ""
       warn "Apple accepted the submission and the ticket would not staple. The app is"
       warn "notarized on Apple's side but carries no ticket, so a machine that is"

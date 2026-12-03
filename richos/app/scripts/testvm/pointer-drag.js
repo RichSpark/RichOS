@@ -66,8 +66,8 @@ function run() {
   // P.cmd: Command held on the button's down, dragged and up events (kCGEventFlagMaskCommand),
   // the way a hand Command-clicks to add an item to a Finder selection. Set on those events only,
   // so no key is left down. Added with the Desktop Forward Delete walk (several Desktop items selected together).
-  function mouse(type, x, y, clicks) {
-    var ev = $.CGEventCreateMouseEvent($(), type, { x: x, y: y }, type === 5 ? 0 : button);
+  function mouse(type, x, y, clicks, which) {
+    var ev = $.CGEventCreateMouseEvent($(), type, { x: x, y: y }, type === 5 ? 0 : (which === undefined ? button : which));
     // Quartz can copy flags from a preceding synthetic keyboard event.
     // Post the exact modifiers requested for this pointer action.
     var flags = (P.fn ? 0x800000 : 0) | (P.cmd && type !== 5 ? 0x100000 : 0);
@@ -159,6 +159,17 @@ function run() {
     delay(P.rest);
   }
   var last = pts[pts.length - 1];
+  // P.rightDuring: the left button is still down; the RIGHT button (3 down, 4 up, button 1) is
+  // pressed and released at the last point, then the left comes up: a hand that right-clicks in
+  // the middle of a drag-select (RichFiles once left its drag box on screen after one).
+  if (P.rightDuring) {
+    blocked = clearBanners();
+    if (blocked) return blocked;
+    mouse(3, last[0], last[1], 0, 1);
+    delay(Math.max(P.rest, 0.3));
+    mouse(4, last[0], last[1], 0, 1);
+    delay(Math.max(P.rest, 0.3));
+  }
   mouse(UP, last[0], last[1]);
   // P.thenKey: a key pressed P.thenAfter seconds after the button comes up, from this same guest
   // process, so it lands inside a short window a key sent by a separate command cannot hit (the
@@ -171,5 +182,5 @@ function run() {
   }
   delay(0.3);
   return out({ dragged: true, button: P.right ? "right" : "left", points: pts, moves: sent, pid: pid,
-               thenKey: P.thenKey === undefined ? null : P.thenKey, cmd: !!P.cmd });
+               thenKey: P.thenKey === undefined ? null : P.thenKey, cmd: !!P.cmd, rightDuring: !!P.rightDuring });
 }

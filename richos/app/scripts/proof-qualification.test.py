@@ -135,6 +135,7 @@ class ProductionQualification(unittest.TestCase):
         rows, _aliases = evidence.ui_declaration(root / family["declaration"])
         self.assertGreater(len(rows), 50)
         self.assertFalse(set(family["unqualified"]) - set(rows), "an unqualified suite with no row")
+        self.assertFalse(set(family["source_only"]) - set(rows), "a source-only suite with no row")
         qualified = 0
         for label in rows:
             with self.subTest(label=label):
@@ -150,7 +151,11 @@ class ProductionQualification(unittest.TestCase):
                 self.assertEqual(recipe.get("family"), evidence.UI_FAMILY, recipe.get("fresh"))
                 evidence.qualify_recipe(root, recipe)
                 self.assertIn("richos/app/ui/tests/" + label, recipe["paths"])
-                self.assertIn("richos/app/ui/theme-boot.js", recipe["paths"])
+                if label in family["source_only"]:
+                    self.assertEqual(recipe["qualification_unit"], family["source_only"][label])
+                    self.assertNotIn("richos/app/ui/index.html", recipe["paths"])
+                else:
+                    self.assertIn("richos/app/ui/theme-boot.js", recipe["paths"])
         self.assertGreater(qualified, 60, "the family qualifies almost nothing: a resolver regression?")
         contract = json.loads((root / family["qualification"]).read_text())["units"][family["qualification_unit"]]
         recipe = evidence.contract_for(root, "setup.js")
@@ -189,6 +194,49 @@ class ProductionQualification(unittest.TestCase):
                 reason = evidence.contract_for(root, label).get("fresh", "")
                 self.assertIn("cannot follow everything", reason)
                 self.assertIn(call, reason)
+
+    def test_phone_qualifies_with_both_qr_implementations_and_the_desktop(self):
+        root = HERE.parents[2]
+        recipe = evidence.contract_for(root, "phone.js")
+        self.assertNotIn("fresh", recipe)
+        evidence.qualify_recipe(root, recipe)
+        self.assertTrue({
+            "richos/app/ui/index.html",
+            "richos/app/ui/qr.js",
+            "richos/app/src-tauri/src/phone/mod.rs",
+            "richos/tools/phone-probe/lib/qr.js",
+        }.issubset(recipe["paths"]))
+
+    def test_richpass_qualification_binds_the_exact_proof_runner_invocation(self):
+        spec = importlib.util.spec_from_file_location("richpass_proof", HERE / "proof-run.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        with tempfile.TemporaryDirectory() as logdir:
+            item, = runner.plan(
+                ["cd richos/app && scripts/run-tests.sh --no-host-screen --only richpass-standalone.test.sh"],
+                SimpleNamespace(), logdir, {},
+            )
+            recipe = runner.recipe_of(item, logdir)
+            self.assertEqual(recipe["qualification_unit"], "richpass-standalone")
+            evidence.qualify_recipe(Path(runner.ROOT), recipe)
+            self.assertIn("richos/tools/richpass", recipe["paths"])
+            self.assertNotIn("richos/app/ui/index.html", recipe["paths"])
+            self.assertIn("NODE_OPTIONS", evidence.recipe_identity(
+                runner.ROOT, recipe,
+                {"RICHOS_MACHINE_SETTINGS_RESOLVED": "1", "NODE_OPTIONS": "--require=extra.js"},
+            )["fresh"])
+            item.argv.insert(1, "--list")
+            self.assertIn("fresh", runner.recipe_of(item, logdir))
+
+    def test_richpass_pins_every_standalone_test_reader(self):
+        root = HERE.parents[2]
+        tests = root / "richos/tools/richpass/tests"
+        recipe = evidence.contract_for(root, "richpass-standalone")
+        contract = json.loads((root / recipe["qualification"]).read_text())
+        pins = contract["units"][recipe["qualification_unit"]]["sources"]
+        closure = evidence.require_closure(root, tests / "formatter.cjs", tests / "standalone.cjs")
+        readers = {path for path in closure if Path(path).suffix in (".js", ".cjs", ".mjs")}
+        self.assertTrue(readers.issubset(pins), sorted(readers - set(pins)))
 
     def test_every_environment_name_a_ui_suite_reads_is_bound_or_operational(self):
         """The family binds the environment names its review lists; a suite that starts reading

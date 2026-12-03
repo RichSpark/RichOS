@@ -878,18 +878,19 @@ def execution_environment(item, caller=None):
     return env
 
 
-def recipe_of(item):
+def recipe_of(item, logdir):
     """The item's reviewed recipe. A family recipe (the UI suites, proof_evidence.UI_FAMILY) holds
     only for the exact invocation its family qualifies, which only this caller can see."""
     recipe = proof_evidence.contract_for(ROOT, item.label)
     if recipe.get("family"):
-        recipe = proof_evidence.family_invocation(ROOT, recipe, item.cwd, item.argv)
+        command = proof_evidence.command_identity(item, ROOT, logdir)
+        recipe = proof_evidence.family_invocation(ROOT, recipe, item.cwd, command["argv"])
     return recipe
 
 
 def input_identity(item, args, logdir, snapshot=None, caller=None):
     environment = execution_environment(item, caller)
-    result = proof_evidence.recipe_identity(ROOT, recipe_of(item), environment, snapshot)
+    result = proof_evidence.recipe_identity(ROOT, recipe_of(item, logdir), environment, snapshot)
     native_toolchain_failed = False
     if item.label == "native-ios-ui" and not result.get("fresh"):
         # /usr/bin/xcodebuild is a shim: its bytes alone do not identify the selected
@@ -1010,7 +1011,7 @@ def identity_as_recorded(item, recorded, root, snapshot, args, logdir):
 IDENTITY_SETTINGS = ("capacity", "engine_shards", "max_cpu", "budget", "deadline", "fail_fast")
 
 
-def describe_input_change(item, baseline, items, limit=5):
+def describe_input_change(item, baseline, items, logdir, limit=5):
     """'; changed: <paths>; checks started by then: <labels>' for an invalidation note, or ''.
 
     The paths are what differs between the plan-time fingerprint (`baseline`, the snapshot the
@@ -1018,7 +1019,7 @@ def describe_input_change(item, baseline, items, limit=5):
     run that had started, the check itself included, because any of them could be the writer.
     Diagnosis only: it never changes a verdict, and a failure to explain explains nothing."""
     try:
-        recipe = recipe_of(item)
+        recipe = recipe_of(item, logdir)
         if recipe.get("fresh"):
             return ""
         root = Path(ROOT).resolve()
@@ -1485,6 +1486,18 @@ class HostSamples:
                 self.value = value
             return dict(self.value)
 
+    def reopened_after(self, refused_at, max_cpu):
+        """A newer monitor sample can end a host-admission backoff early."""
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            sample = self.value
+            if sample is None or self.measured <= refused_at or time.monotonic() - self.measured >= self.max_age:
+                return False
+        finally:
+            self.lock.release()
+        return not reserve._refusal(sample, max_cpu, 16, cpu_rule=True)
+
 
 class Monitor(threading.Thread):
     """The machine while the run is going: total CPU and the worker tokens held, every few
@@ -1835,6 +1848,7 @@ def schedule(items, order, running, args, logdir, tokens_dir, budget, reserved, 
     previous_loop = time.monotonic()
     backoff_reason = "ready"
     backoff_refusing = False
+    host_refused_at = 0.0
     slot_blocked = False  # the last pass held engine units back for the engine slot
     gave_way = False      # the last pass started nothing because an older run's checks wait (ahead_of)
     said_ahead = None     # the runs it last said it gives way to
@@ -1902,6 +1916,10 @@ def schedule(items, order, running, args, logdir, tokens_dir, budget, reserved, 
                 retry_contained = finish_attempt(it)
                 running.remove(it)
                 it.token.release()
+                if backoff_reason == "host":
+                    # The refused sample preceded an owned worker's exit. Recheck
+                    # the host after the release instead of waiting out its backoff.
+                    next_sample = min(next_sample, now)
                 checkpoint(items, logdir)
                 if getattr(args, "pool", None):
                     args.pool.finish(it)
@@ -2065,6 +2083,9 @@ def schedule(items, order, running, args, logdir, tokens_dir, budget, reserved, 
         for it in ready:
             if it not in eligible:
                 it.wait_reason = "ramp"
+        if (now < next_sample and backoff_reason == "host" and eligible
+                and sampler.reopened_after(host_refused_at, args.max_cpu)):
+            next_sample = now
         if now < next_sample:
             for it in eligible:
                 it.wait_reason = backoff_reason
@@ -2208,6 +2229,8 @@ def schedule(items, order, running, args, logdir, tokens_dir, budget, reserved, 
                     next_sample = now + (reserve.MIN_RETRY_SECONDS if s is not None else 0.2)
                     backoff_reason = refusal_kind
                     backoff_refusing = counted
+                    if refusal_kind == "host":
+                        host_refused_at = time.monotonic()
                     if not running and s is not None:
                         STALL.refused("proof-run: %s not admitted: %s" % (it.label, reserve.describe(s)))
                     else:
@@ -3130,7 +3153,7 @@ def run_main(argv, run_state):
         baseline = proof_evidence.InputSnapshot()
         args.evidence = proof_evidence.Record(ROOT, logdir, items, before,
             identities(items, baseline), args.resume, source_identity, identity, identities,
-            explain=lambda item: describe_input_change(item, baseline, items), current_commit=head_commit,
+            explain=lambda item: describe_input_change(item, baseline, items, logdir), current_commit=head_commit,
             selection=selected, seat=seat_reader, environment=recorded_environment(),
             as_recorded=lambda item, recorded, root, snapshot: identity_as_recorded(
                 item, recorded, root, snapshot, args, logdir))

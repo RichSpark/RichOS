@@ -13,12 +13,14 @@ reads come here (`ls-remote`, `fetch`); pushes are not retried.
 """
 import re
 from time import monotonic, sleep
+from owned_command import external_wait
 
 READS = ("ls-remote", "fetch")
 # Seconds before attempts 2, 3 and 4: about a minute of waiting in all.
 WAITS = (5, 15, 40)
 # One attempt's limit. The same budget nightly-local.py has always given `git fetch`.
 TIMEOUT = 120
+RETRY_BUDGET = (len(WAITS) + 1) * TIMEOUT + sum(WAITS)
 # What ssh and git print when the connection itself failed, rather than GitHub answering.
 CONNECTION_FAILURE = re.compile(
     r"Permission denied \(publickey|Could not read from remote repository|ssh: connect to host"
@@ -46,16 +48,17 @@ def read(once, argv, refuse, notice):
     `refuse(message)` builds what is raised when every attempt failed; `notice(text)` says
     each retry where the run's log shows it.
     """
-    started, attempts = monotonic(), len(WAITS) + 1
-    command = " ".join(str(a) for a in argv)
-    for attempt, wait in enumerate((0, *WAITS), 1):
-        if wait:
-            notice(f"GitHub access failed for `{command}` ({words(error)}); "
-                   f"attempt {attempt} of {attempts} in {wait}s")
-            sleep(wait)
-        try:
-            return once()
-        except Unreachable as failure:
-            error = failure
+    with external_wait():
+        started, attempts = monotonic(), len(WAITS) + 1
+        command = " ".join(str(a) for a in argv)
+        for attempt, wait in enumerate((0, *WAITS), 1):
+            if wait:
+                notice(f"GitHub access failed for `{command}` ({words(error)}); "
+                       f"attempt {attempt} of {attempts} in {wait}s")
+                sleep(wait)
+            try:
+                return once()
+            except Unreachable as failure:
+                error = failure
     raise refuse(f"GitHub access refused: `{command}` could not reach GitHub in {attempts} attempts "
                  f"over {monotonic() - started:.0f}s; ssh said: {words(error)}")

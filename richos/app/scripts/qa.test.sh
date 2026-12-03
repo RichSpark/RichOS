@@ -136,11 +136,13 @@ bad()  { printf '  FAIL  %s\n         %s\n' "$1" "${2:-}"; FAIL=$((FAIL + 1)); }
 skip() { printf '  SKIP  %s\n         %s\n' "$1" "${2:-}"; SKIP=$((SKIP + 1)); }
 run()  { OUT="$("$@" 2>&1)"; CODE=$?; return 0; }
 
+# Match captured output directly. A quiet grep can close a pipe early and make
+# the writer fail under pipefail even when the pattern matched.
 expect() {  # expect <name> <exit> <substring>
   local name="$1" want="$2" needle="$3"
   if [ "$CODE" != "$want" ]; then
     bad "$name" "exit $CODE, wanted $want. Output: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"
-  elif ! printf '%s' "$OUT" | grep -Fq -- "$needle"; then
+  elif ! grep -Fq -- "$needle" <<< "$OUT"; then
     bad "$name" "exit $want as wanted, but the output never said '$needle'. Output: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"
   else
     ok "$name"
@@ -236,7 +238,7 @@ img.fill_box(0, 0, 2, 2, (0, 0, 0))          # four black pixels, 0.02% of the f
 qaimg.save(img, sys.argv[2])
 PY
 run "$QA/contrast.py" "$TMP/stray.png" --box 0 0 240 80
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq "4.54:1"; then
+if [ "$CODE" = 0 ] && grep -Fq "4.54:1" <<< "$OUT"; then
   ok "C9 four stray black pixels do not become the text color"
 else
   bad "C9 a sub-floor artifact set the reported ratio" \
@@ -330,8 +332,8 @@ echo "=== F. frame: where things actually are ==="
 
 run "$QA/frame.py" px "$FIX/pair-pass.png" 120 40 5 5
 if [ "$CODE" = 0 ] \
-   && printf '%s' "$OUT" | grep -Fq "#767676" \
-   && printf '%s' "$OUT" | grep -Fq "#FFFFFF"; then
+   && grep -Fq "#767676" <<< "$OUT" \
+   && grep -Fq "#FFFFFF" <<< "$OUT"; then
   ok "F1 px reads the block color and the ground"
 else
   bad "F1 px read the wrong colors" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-200)"
@@ -342,8 +344,8 @@ expect "F2 a point outside the frame is refused" 1 "outside the"
 
 run "$QA/frame.py" extent "$FIX/pair-pass.png" 0 0 240 80
 if [ "$CODE" = 0 ] \
-   && printf '%s' "$OUT" | grep -Fq "content x 40..199" \
-   && printf '%s' "$OUT" | grep -Fq "content y 20..59"; then
+   && grep -Fq "content x 40..199" <<< "$OUT" \
+   && grep -Fq "content y 20..59" <<< "$OUT"; then
   ok "F3 extent finds the block the fixture was built with"
 else
   bad "F3 extent reported the wrong box" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-200)"
@@ -351,10 +353,10 @@ fi
 
 run "$QA/frame.py" inset "$FIX/pair-pass.png" 0 0 240 80
 if [ "$CODE" = 0 ] \
-   && printf '%s' "$OUT" | grep -Eq "inset left +40" \
-   && printf '%s' "$OUT" | grep -Eq "inset top +20" \
-   && printf '%s' "$OUT" | grep -Eq "inset right +40" \
-   && printf '%s' "$OUT" | grep -Eq "inset bottom +20"; then
+   && grep -Eq "inset left +40" <<< "$OUT" \
+   && grep -Eq "inset top +20" <<< "$OUT" \
+   && grep -Eq "inset right +40" <<< "$OUT" \
+   && grep -Eq "inset bottom +20" <<< "$OUT"; then
   ok "F4 inset measures all four gaps (the 18/18 settings-button check)"
 else
   bad "F4 inset reported the wrong gaps" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"
@@ -368,8 +370,8 @@ expect "F6 frames of different sizes are refused, not compared" 1 "cannot be com
 
 run "$QA/frame.py" lines "$FIX/pair-pass.png" '#767676' --min 160
 if [ "$CODE" = 0 ] \
-   && printf '%s' "$OUT" | grep -Fq "row line  y 20..59 (40 px thick)  x 40..199  longest run 160 px" \
-   && ! printf '%s' "$OUT" | grep -Fq "column line"; then
+   && grep -Fq "row line  y 20..59 (40 px thick)  x 40..199  longest run 160 px" <<< "$OUT" \
+   && ! grep -Fq "column line" <<< "$OUT"; then
   ok "F7 lines finds the rows the fixture's block runs across, and no column that short"
 else
   bad "F7 lines reported the wrong lines" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"
@@ -390,7 +392,7 @@ printf '[{"op": "push", "src": "/Users/qafixture/wt/frame.py", "dest": "/Users/a
 printf '[{"op": "push", "src": "richos/app/scripts/qa/frame.py", "dest": "/Users/admin/qa/frame.py"}]\n' > "$TMP/textgate/clean.json" # machine-path-exempt: negative or parser fixture; this literal is test input, never a storage default
 run "$QA/ocr-gate.sh" --text "$TMP/textgate/leak.json"
 expect "O7 the text gate refuses a step list carrying an operator home path" 1 "TEXT GATE: 1 of 1"
-if printf '%s' "$OUT" | grep -Fq "qafixture"; then
+if grep -Fq "qafixture" <<< "$OUT"; then
   bad "O8 the text gate does not echo the home path" "the match was printed verbatim"
 else
   ok "O8 the text gate names the hit by shape and length, never echoing it"
@@ -407,7 +409,7 @@ else
   run "$QA/ocr-gate.sh" "$FIX/ocr-control.png"
   expect "O1 the gate finds an address-shaped string and exits non-zero" 1 "OCR GATE: 1 of 1"
 
-  if printf '%s' "$OUT" | grep -Fq "qa-fixture@example.invalid"; then
+  if grep -Fq "qa-fixture@example.invalid" <<< "$OUT"; then
     bad "O2 the gate does not echo the thing it is protecting" \
         "the match was printed verbatim into the log"
   else
@@ -441,9 +443,9 @@ else
   expect "R1 an address is found and covered, and the output re-read" 0 "no address-shaped string survives"
 
   LEFT="$("$TESS" "$TMP/red.png" stdout 2>/dev/null || true)"
-  if printf '%s' "$LEFT" | grep -qi 'example.invalid'; then
+  if grep -qi 'example.invalid' <<< "$LEFT"; then
     bad "R2 the address is actually gone from the output" "it is still legible"
-  elif ! printf '%s' "$LEFT" | grep -qi 'nothing here is real'; then
+  elif ! grep -qi 'nothing here is real' <<< "$LEFT"; then
     bad "R2 the rest of the evidence survives" \
         "over-redaction: the unrelated lines were destroyed too. Read: $(printf '%s' "$LEFT" | tr '\n' ' ' | cut -c1-160)"
   else
@@ -467,7 +469,7 @@ else
   run "$QA/ocr-gate.sh" "$TMP/phone-red.png"
   expect "R7 the gate passes what the redactor produced" 0 "0 of 1"
   LEFT="$("$TESS" "$TMP/phone-red.png" stdout 2>/dev/null || true)"
-  if printf '%s' "$LEFT" | grep -qi 'nothing here is real'; then
+  if grep -qi 'nothing here is real' <<< "$LEFT"; then
     ok "R8 the rest of the phone card survives the redaction"
   else
     bad "R8 the rest of the phone card survives the redaction" "over-redaction. Read: $(printf '%s' "$LEFT" | tr '\n' ' ' | cut -c1-160)"
@@ -482,7 +484,7 @@ else
   run "$QA/ocr-gate.sh" "$TMP/home-red.png"
   expect "R11 the gate passes what the redactor produced" 0 "0 of 1"
   LEFT="$("$TESS" "$TMP/home-red.png" stdout 2>/dev/null || true)"
-  if printf '%s' "$LEFT" | grep -qi 'nothing here is real'; then
+  if grep -qi 'nothing here is real' <<< "$LEFT"; then
     ok "R12 the rest of the home card survives the redaction"
   else
     bad "R12 the rest of the home card survives the redaction" "over-redaction. Read: $(printf '%s' "$LEFT" | tr '\n' ' ' | cut -c1-160)"
@@ -560,8 +562,8 @@ PY
 
 run "$QA/timeline.py" report "$TMP/tl"
 if [ "$CODE" = 0 ] \
-   && printf '%s' "$OUT" | grep -Fq "first change    : frame 0005" \
-   && printf '%s' "$OUT" | grep -Fq "+250.0 ms"; then
+   && grep -Fq "first change    : frame 0005" <<< "$OUT" \
+   && grep -Fq "+250.0 ms" <<< "$OUT"; then
   ok "T1 the first change is dated from the action, against the frame before it"
 else
   bad "T1 the first change was mis-dated" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-280)"
@@ -577,9 +579,9 @@ expect "T3 a directory with no meta.tsv is refused — those frames have no cloc
 
 run "$QA/timeline.py" stats a=100 b=400 c=250 d=900 e=150
 if [ "$CODE" = 0 ] \
-   && printf '%s' "$OUT" | grep -Eq "min +100.0 ms" \
-   && printf '%s' "$OUT" | grep -Eq "median +250.0 ms" \
-   && printf '%s' "$OUT" | grep -Eq "max +900.0 ms"; then
+   && grep -Eq "min +100.0 ms" <<< "$OUT" \
+   && grep -Eq "median +250.0 ms" <<< "$OUT" \
+   && grep -Eq "max +900.0 ms" <<< "$OUT"; then
   ok "T4 stats reports min, median and max over the samples given"
 else
   bad "T4 stats computed the wrong summary" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"
@@ -809,7 +811,7 @@ else bad "K2 rounds are interleaved" "order was '$(tr -d '\n' < "$TMP/order" 2>/
 
 # Fails on its second run only: a real flake, and the failing log must survive with its words.
 run "$QA/flake-rate.sh" --runs 3 --log-dir "$TMP/fr3" flaky "n=\$(cat '$TMP/count' 2>/dev/null || echo 0); n=\$((n+1)); echo \$n > '$TMP/count'; [ \$n -ne 2 ] || { echo 'second run broke'; exit 1; }"
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq "flaky: pass=2 fail=1" && grep -Fq "second run broke" "$TMP/fr3/flaky-2.log" 2>/dev/null && [ ! -e "$TMP/fr3/flaky-1.log" ]; then
+if [ "$CODE" = 0 ] && grep -Fq "flaky: pass=2 fail=1" <<< "$OUT" && grep -Fq "second run broke" "$TMP/fr3/flaky-2.log" 2>/dev/null && [ ! -e "$TMP/fr3/flaky-1.log" ]; then
   ok "K3 a one-in-three failure is counted, its log kept and named, passing logs removed"
 else bad "K3 a one-in-three failure is counted and kept" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"; fi
 
@@ -897,7 +899,7 @@ run env -u RICHOS_DEVICE_VERB "$PA" --adb "$FAKE" --serial FAKE123 texts
 expect "A22 started without randroid device, it refuses before touching the phone" 3 "only through \`randroid device"
 : > "$TMP/adb.log"
 run env FAKE_PKG_FLAGS="DEBUGGABLE HAS_CODE" "$PA" --adb "$FAKE" --serial FAKE123 tap "Send message" --timeout 1
-if [ "$CODE" = 3 ] && printf '%s' "$OUT" | grep -q "DEBUGGABLE RichConnect" && [ ! -s "$TMP/adb.log" ]; then
+if [ "$CODE" = 3 ] && grep -q "DEBUGGABLE RichConnect" <<< "$OUT" && [ ! -s "$TMP/adb.log" ]; then
   ok "A23 a phone holding a debuggable RichConnect is refused, nothing tapped: only the release build is tested"
 else bad "A23 a debuggable build is refused" "exit $CODE, log: $(tr '\n' ' ' < "$TMP/adb.log"): $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-200)"; fi
 
@@ -955,11 +957,11 @@ run env FAKE_BIRTH=99999 "$PA" --adb "$FAKE" --serial FAKE123 state --package de
 run "$PA" compare "$TMP/s1.json" "$TMP/s3.json"
 expect "A9 a restarted process (new birth) is never subtracted from the old one" 0 '"sameProcess": []'
 run "$PA" --adb "$FAKE" --serial FAKE123 idle-frames --package dev.richos.connect --seconds 0.1
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -q '"totalFramesRendered": 3' && printf '%s' "$OUT" | tr -d ' \n' | grep -q '"gapsMs":\[500.0,500.0\]'; then
+if [ "$CODE" = 0 ] && grep -q '"totalFramesRendered": 3' <<< "$OUT" && grep -q '"gapsMs":\[500.0,500.0\]' <<< "$(tr -d ' \n' <<< "$OUT")"; then
   ok "A10 idle-frames counts the frames and reports their rhythm"
 else bad "A10 idle-frames counts the frames and reports their rhythm" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"; fi
 run "$PA" --adb "$FAKE" --serial FAKE123 field
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -q '"text": "draft words"'; then ok "A11 field reads the editable text back"
+if [ "$CODE" = 0 ] && grep -q '"text": "draft words"' <<< "$OUT"; then ok "A11 field reads the editable text back"
 else bad "A11 field reads the editable text back" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-200)"; fi
 printf '{"1":[40,1105]," ":[395,1470]}' > "$TMP/keymap.json"
 printf '1 x' > "$TMP/keys-bad.txt"
@@ -1027,7 +1029,7 @@ printf '{"pid": %s, "data": "%s"}' "$LPPID" "$TMP/lp/data" > "$TMP/lp/mac.json"
   echo 'PHONE_STEP {"detail":{"label":"hidden 1"}}' >> "$TMP/lp/run-test.log" ) &
 run python3 "$QA/lab-pause.py" --lab "$TMP/lp" --log "$TMP/lp/run-test.log" --stop-at 'PAUSE MAC {n}' --cont-at 'hidden {n}' --timeout 20
 HELD="$(tr -d ' \n' < "$TMP/lp/held" 2>/dev/null)"; NOW="$(ps -p "$LPPID" -o stat= | tr -d ' ')"
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -q '"continued"' && case "$HELD" in T*) true ;; *) false ;; esac \
+if [ "$CODE" = 0 ] && grep -q '"continued"' <<< "$OUT" && case "$HELD" in T*) true ;; *) false ;; esac \
    && case "$NOW" in T*) false ;; *) true ;; esac; then
   ok "LP1 the listener is stopped at the first mark (state $HELD) and running again after the second (state $NOW)"
 else
@@ -1044,7 +1046,7 @@ expect "LP3 a pid that is not the lab's listener is refused, never paused" 2 "is
 mkdir -p "$TMP/lp-stale"; printf '{"pid": %s, "data": "%s"}' "$LPFOREIGN" "$TMP/lp/data" > "$TMP/lp-stale/mac.json"
 run python3 "$QA/lab-pause.py" --lab "$TMP/lp-stale" --log "$TMP/lp/run-test.log" --stop-at x --cont-at y --timeout 2
 FSTAT="$(ps -p "$LPFOREIGN" -o stat= | tr -d ' ')"
-if [ "$CODE" = 2 ] && printf '%s' "$OUT" | grep -q 'listener of another lab' && case "$FSTAT" in T*) false ;; *) true ;; esac; then
+if [ "$CODE" = 2 ] && grep -q 'listener of another lab' <<< "$OUT" && case "$FSTAT" in T*) false ;; *) true ;; esac; then
   ok "LP5 a pid that is another lab's listener (same command name, other data directory) is refused and never paused"
 else
   bad "LP5 another lab's listener is refused, never paused" "exit $CODE, state '$FSTAT': $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-200)"
@@ -1053,7 +1055,7 @@ kill "$LPFOREIGN" 2>/dev/null; wait "$LPFOREIGN" 2>/dev/null
 echo 'PHONE_STEP {"detail":{"label":"PAUSE MAC 2"}}' >> "$TMP/lp/run-test.log"
 run python3 "$QA/lab-pause.py" --lab "$TMP/lp" --log "$TMP/lp/run-test.log" --stop-at 'PAUSE MAC 2' --cont-at 'never written' --timeout 3
 NOW="$(ps -p "$LPPID" -o stat= | tr -d ' ')"
-if [ "$CODE" = 1 ] && printf '%s' "$OUT" | grep -q 'continued anyway' && case "$NOW" in T*) false ;; *) true ;; esac; then
+if [ "$CODE" = 1 ] && grep -q 'continued anyway' <<< "$OUT" && case "$NOW" in T*) false ;; *) true ;; esac; then
   ok "LP4 a continue mark that never comes times out, exit 1, and the listener runs again (state $NOW)"
 else
   bad "LP4 a continue mark that never comes times out and the listener runs again" "exit $CODE, now '$NOW': $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-200)"
@@ -1070,15 +1072,15 @@ cat > "$TMP/ledger.jsonl" <<'LEDGER'
 {"event":"TurnCompleted","turn_id":"turn_aaaaaa","thread_id":"t","stop_reason":"end_turn","at":16000}
 LEDGER
 run python3 "$QA/ledger-timeline.py" "$TMP/ledger.jsonl"
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Eq '^ +14\.0 REPLY - aaaaaa On it!$' \
-   && [ "$(printf '%s\n' "$OUT" | grep -c REPLY)" = 1 ] && printf '%s' "$OUT" | grep -q 'PromptReceived internal bbbbbb \[re-prime\]'; then
+if [ "$CODE" = 0 ] && grep -Eq '^ +14\.0 REPLY - aaaaaa On it!$' <<< "$OUT" \
+   && [ "$(printf '%s\n' "$OUT" | grep -c REPLY)" = 1 ] && grep -q 'PromptReceived internal bbbbbb \[re-prime\]' <<< "$OUT"; then
   ok "LT1 a reply's pieces are joined once, at its first piece, and the hidden prompt is shown"
 else
   bad "LT1 a reply's pieces are joined once and the hidden prompt is shown" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-300)"
 fi
 run python3 "$QA/ledger-timeline.py" "$TMP/ledger.jsonl" --turns
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -q 'first reply 14.0s end 15.0s TurnCompleted | Go.' \
-   && ! printf '%s' "$OUT" | grep -q 're-prime'; then
+if [ "$CODE" = 0 ] && grep -q 'first reply 14.0s end 15.0s TurnCompleted | Go.' <<< "$OUT" \
+   && ! grep -q 're-prime' <<< "$OUT"; then
   ok "LT2 --turns gives the sent message's wait to its first reply and its end, internal prompts left out"
 else
   bad "LT2 --turns gives the sent message's wait" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-300)"
@@ -1105,15 +1107,15 @@ NTX
 printf '{"agentType":"x:mark","description":"Fix amounts"}\n' > "$TMP/np/proj/sess1111-aaaa/subagents/agent-abc123.meta.json"
 run python3 "$QA/native-transcript.py" "$TMP/np" --results
 if [ "$CODE" = 0 ] && [ "$(printf '%s\n' "$OUT" | grep -c 'USE  Agent')" = 1 ] \
-   && printf '%s' "$OUT" | grep -q '^10:00:06.000  sess1111  RESULT  Agent  ok Async agent launched' \
-   && printf '%s' "$OUT" | grep -q '^10:00:30.000  sess1111/abc123  USE  Bash  description=Commit command=git commit -m fix' \
-   && printf '%s' "$OUT" | grep -q 'skipped 1 line'; then
+   && grep -q '^10:00:06.000  sess1111  RESULT  Agent  ok Async agent launched' <<< "$OUT" \
+   && grep -q '^10:00:30.000  sess1111/abc123  USE  Bash  description=Commit command=git commit -m fix' <<< "$OUT" \
+   && grep -q 'skipped 1 line' <<< "$OUT"; then
   ok "NT1 the session's call is printed once with its result, the worker's commit on the same clock, an unfinished line skipped and counted"
 else
   bad "NT1 one timeline of the session and its worker" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-400)"
 fi
 run python3 "$QA/native-transcript.py" "$TMP/np" --sessions
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -q 'sess1111/abc123 .*agentType=x:mark description=Fix amounts calls: Bash=1'; then
+if [ "$CODE" = 0 ] && grep -q 'sess1111/abc123 .*agentType=x:mark description=Fix amounts calls: Bash=1' <<< "$OUT"; then
   ok "NT2 --sessions names each worker by its own meta and counts its calls"
 else
   bad "NT2 --sessions names each worker by its meta" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-300)"
@@ -1239,7 +1241,7 @@ sed -i '' -e 's/total_requests 4/total_requests 5/' -e 's/"200"} 4/"200"} 5/' "$
 T2="$(python3 -c 'import time; print("%.3f" % time.time())')"
 wait "$TRS"; CODE=$?
 run python3 "$QA/tunnel-requests.py" between "$TMP/tr.log" --from "$T1" --to "$T2"
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -q '"requests": 2' && [ "$(printf '%s' "$OUT" | grep -c '"by"')" = 2 ] \
+if [ "$CODE" = 0 ] && grep -q '"requests": 2' <<< "$OUT" && [ "$(printf '%s' "$OUT" | grep -c '"by"')" = 2 ] \
    && grep -Eq '^[0-9]+\.[0-9]{3} request_errors=0 response_by_code\[200\]=3 total_requests=3$' "$TMP/tr.log"; then
   ok "TR1 two requests that crossed the tunnel between two instants are counted as two rises, each bracketed by its readings"
 else
@@ -1253,7 +1255,7 @@ run python3 "$QA/tunnel-requests.py" between "$TMP/tr.log" --from 1000 --to 2000
 expect "TR3 a window the readings do not cover is refused, no count printed" 2 "do not cover"
 printf 'not metrics\n' > "$TMP/tr-metrics.txt"
 run python3 "$QA/tunnel-requests.py" sample --port "$TRPORT" --out "$TMP/tr-wrong.log" --seconds 1
-if [ "$CODE" = 2 ] && printf '%s' "$OUT" | grep -q 'not a tunnel helper' && [ ! -e "$TMP/tr-wrong.log" ]; then
+if [ "$CODE" = 2 ] && grep -q 'not a tunnel helper' <<< "$OUT" && [ ! -e "$TMP/tr-wrong.log" ]; then
   ok "TR4 a port that answers without the tunnel's request counter is refused before anything is written"
 else
   bad "TR4 a port without the tunnel counter is refused" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-200)"
@@ -1362,7 +1364,7 @@ SH
   chmod +x "$TMP/fakesyslog/idevicesyslog"
   run env PATH="$TMP/fakesyslog:$PATH" python3 "$QA/phone-ios.py" syslog --device 00008030-0000000000000001 --seconds 2 \
     --out "$SSDTMP/keep.txt" --keep IOHIDEventSystem
-  if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq '"kept": 2' && grep -Fq 'IsUnresponsive' "$SSDTMP/keep.txt" \
+  if [ "$CODE" = 0 ] && grep -Fq '"kept": 2' <<< "$OUT" && grep -Fq 'IsUnresponsive' "$SSDTMP/keep.txt" \
      && ! grep -Fq 'SpringBoard' "$SSDTMP/keep.txt"; then
     ok "I15c syslog --keep adds the named system lines and still drops every other line"
   else bad "I15c syslog --keep keeps the named lines only" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"; fi
@@ -1389,14 +1391,14 @@ else bad "I30 missing volume fixture exists" "$OFFSSD"; fi
   echo 'PHONE_STEP {"i": 1, "do": "wait", "ok": false, "error": "not on screen within 5 s"}'
 } > "$TMP/ios-test.log"
 run python3 "$QA/phone-ios.py" parse-log "$TMP/ios-test.log"
-if [ "$CODE" = 0 ] && [ "$(printf '%s' "$OUT" | grep -c '"do"')" = 2 ] && printf '%s' "$OUT" | grep -Fq "not on screen within 5 s"; then
+if [ "$CODE" = 0 ] && [ "$(printf '%s' "$OUT" | grep -c '"do"')" = 2 ] && grep -Fq "not on screen within 5 s" <<< "$OUT"; then
   ok "I7 parse-log keeps each step once and skips a line cut in half"
 else bad "I7 parse-log keeps each step once" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"; fi
 
 printf '{"pairLink":"https://c-x-g7.richos.ceo/#pair=abc","words":"orbit horizon cushion cabin mirror kitchen"}' > "$TMP/ios-lab.json"
 run python3 "$QA/phone-ios.py" pair-steps "$TMP/ios-lab.json" --v2-hold 45
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq '"label": "Word 6: "' && printf '%s' "$OUT" | grep -Fq '"seconds": 45' \
-   && ! printf '%s' "$OUT" | grep -Fq 'orbit' && ! printf '%s' "$OUT" | grep -Fq '"do": "count"'; then
+if [ "$CODE" = 0 ] && grep -Fq '"label": "Word 6: "' <<< "$OUT" && grep -Fq '"seconds": 45' <<< "$OUT" \
+   && ! grep -Fq 'orbit' <<< "$OUT" && ! grep -Fq '"do": "count"' <<< "$OUT"; then
   ok "I17 pair-steps --v2-hold waits for each word by label and holds before the press, never counting the v1 words"
 else bad "I17 pair-steps --v2-hold" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"; fi
 
@@ -1423,8 +1425,8 @@ mkdir -p "$TMP/ios-run/attachments"
 } > "$TMP/ios-run/steps.jsonl"
 printf '%s' '[{"attachments":[{"exportedFileName":"AAA.png","suggestedHumanReadableName":"01-first_0_7B3105CE-0805-41FF-93EF-D0BE0BB415E9.png"}]}]' > "$TMP/ios-run/attachments/manifest.json"
 run python3 "$QA/phone-ios.py" summary "$TMP/ios-run"
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq '"01-first.png"' && printf '%s' "$OUT" | grep -Fq 'Contrast failed||Hello' \
-   && printf '%s' "$OUT" | grep -Fq '"failed": 1' && printf '%s' "$OUT" | grep -Fq '"seconds": 2.5'; then
+if [ "$CODE" = 0 ] && grep -Fq '"01-first.png"' <<< "$OUT" && grep -Fq 'Contrast failed||Hello' <<< "$OUT" \
+   && grep -Fq '"failed": 1' <<< "$OUT" && grep -Fq '"seconds": 2.5' <<< "$OUT"; then
   ok "I22 summary reads a finished run back: each step's outcome and time, the audit's issues, each shot by its name"
 else bad "I22 summary reads a finished run back" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"; fi
 
@@ -1448,8 +1450,8 @@ expect "I25 a step the host accepts and the phone runner does not know FAILS, be
   echo 'Oct  1 08:20:16.000000 SpringBoard[60] <Notice>: someone else'
 } > "$TMP/ios-syslog.txt"
 run python3 "$QA/phone-ios.py" syslog-rate "$TMP/ios-syslog.txt" --bucket 10
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq '"entries": 2,' && printf '%s' "$OUT" | grep -Fq '"ofAllEntries": 4' \
-   && printf '%s' "$OUT" | grep -Fq '"at": "08:20:10"'; then
+if [ "$CODE" = 0 ] && grep -Fq '"entries": 2,' <<< "$OUT" && grep -Fq '"ofAllEntries": 4' <<< "$OUT" \
+   && grep -Fq '"at": "08:20:10"' <<< "$OUT"; then
   ok "I27 syslog-rate counts only the named process's entries per bucket: not the test runner, not continuation lines"
 else bad "I27 syslog-rate counts one process" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"; fi
 
@@ -1508,7 +1510,7 @@ run env RICHOS_IOS_DEVICE="$PHONE" RICHOS_APPLE_TEAM=y RICHOS_IOS_SESSION_LOGS="
 expect "J3 a run expected to ask is refused BEFORE any build until the CEO was told (--approval-announced)" 2 "Tell Rich so the CEO hears it BEFORE the run"
 if [ -e "$TMP/nonexistent-qa-test" ]; then bad "J3b the refused run wrote nothing" "it created $TMP/nonexistent-qa-test"
 else ok "J3b the refused run wrote nothing"; fi
-if printf '%s' "$OUT" | grep -qF "placeholder device id" && [ ! -s "$RICHOS_ESCALATION_LEDGER" ]; then
+if grep -qF "placeholder device id" <<< "$OUT" && [ ! -s "$RICHOS_ESCALATION_LEDGER" ]; then
   ok "J3c the all-zeros placeholder phone raises no escalation, and says so"
 else bad "J3c placeholder phone raises nothing" "ledger: $(cat "$RICHOS_ESCALATION_LEDGER" 2>/dev/null | head -c 200) out: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"; fi
 
@@ -1578,7 +1580,7 @@ rm -f "$SESS"/*.log "$SESS/ledger.jsonl"
 python3 -c 'import json,sys,time; t=time.time()-120; print(json.dumps({"device": sys.argv[1], "started": t-60, "ended": t, "log": sys.argv[2], "enableWaitSeconds": 0.6, "timedOut": False, "passcodeConfigured": False, "approvalNeeded": False, "error": None}))' \
   "$PHONE_COREDEVICE" "$SESS/deleted-checkout/physical/verify-script-1-test.log" > "$SESS/ledger.jsonl"
 run forecast
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -qF '"sessionsOnRecord": 1' && printf '%s' "$OUT" | grep -qF '"approvalExpected": false'; then
+if [ "$CODE" = 0 ] && grep -qF '"sessionsOnRecord": 1' <<< "$OUT" && grep -qF '"approvalExpected": false' <<< "$OUT"; then
   ok "FC5 a session recorded under the CoreDevice UUID is on record when asked by the hardware UDID"
 else bad "FC5 the hardware UDID finds the CoreDevice-spelled ledger row" "exit $CODE out: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"; fi
 rm -f "$SESS"/*.log "$SESS/ledger.jsonl"
@@ -1619,13 +1621,13 @@ phone_run() { (cd "$PWS" && env RICHOS_IOS_DEVICE="$PHONE2" RICHOS_APPLE_TEAM=y 
 run phone_run "$TMP/ios-ok.json"
 P01_ID="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("escalation") or "")' 2>/dev/null)"
 if [ "$CODE" = 2 ] && [ -n "$P01_ID" ] && [ "$(ledger_rows "$RICHOS_ESCALATION_LEDGER" Escalation ceo-hands)" = 1 ] \
-   && printf '%s' "$OUT" | grep -qF "Raised $P01_ID with needs=ceo-hands" && printf '%s' "$OUT" | grep -qF "do not raise another" \
+   && grep -qF "Raised $P01_ID with needs=ceo-hands" <<< "$OUT" && grep -qF "do not raise another" <<< "$OUT" \
    && [ ! -e "$TMP/nonexistent-qa-test" ]; then
   ok "P01 the approval refusal still refuses, and raises exactly one needs=ceo-hands escalation for its workspace"
 else bad "P01 the refusal raises one ceo-hands escalation" "exit $CODE id='$P01_ID' rows=$(ledger_rows "$RICHOS_ESCALATION_LEDGER" Escalation ceo-hands) out: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"; fi
 run phone_run "$TMP/ios-ok.json"
 if [ "$CODE" = 2 ] && [ "$(ledger_rows "$RICHOS_ESCALATION_LEDGER" Escalation)" = 1 ] && [ -n "$P01_ID" ] \
-   && printf '%s' "$OUT" | grep -qF "Already raised as $P01_ID"; then
+   && grep -qF "Already raised as $P01_ID" <<< "$OUT"; then
   ok "P02 a second refusal in the same workspace adds no row and names the first id"
 else bad "P02 one need, one id" "exit $CODE rows=$(ledger_rows "$RICHOS_ESCALATION_LEDGER" Escalation) first='$P01_ID' out: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"; fi
 if [ "$(ledger_rows "$REAL_LEDGER" Escalation)" = "$REAL_BEFORE" ]; then
@@ -1638,7 +1640,7 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 print(json.dumps({"closed": m.close_approval_escalations(sys.argv[2], "/fixture/verify-script-1-test.log")}))
 PY
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -qF "\"closed\": [\"$P01_ID\"]" && [ -n "$P01_ID" ] \
+if [ "$CODE" = 0 ] && grep -qF "\"closed\": [\"$P01_ID\"]" <<< "$OUT" && [ -n "$P01_ID" ] \
    && [ "$(ledger_rows "$RICHOS_ESCALATION_LEDGER" EscalationAck)" = 1 ] \
    && grep -qF "UI automation was allowed at the phone" "$RICHOS_ESCALATION_LEDGER"; then
   ok "P04 a run that reached its first step closes the approval escalation itself, saying so"
@@ -1650,8 +1652,8 @@ json.dump([{"do": "launch"}, {"do": "tap", "id": "pair.link"},
            {"do": "tap", "id": "pairlink.submit"}], open(sys.argv[1], "w"))
 PY
 run phone_run "$TMP/ios-pair.json" --approval-announced
-if [ "$CODE" = 2 ] && printf '%s' "$OUT" | grep -qF "pairing window lasts five minutes" \
-   && printf '%s' "$OUT" | grep -qF '[{\"do\": \"state\"}]' && [ ! -e "$TMP/nonexistent-qa-test" ]; then
+if [ "$CODE" = 2 ] && grep -qF "pairing window lasts five minutes" <<< "$OUT" \
+   && grep -qF '[{\"do\": \"state\"}]' <<< "$OUT" && [ ! -e "$TMP/nonexistent-qa-test" ]; then
   ok "P05 a pairing list while an approval is expected is refused even when announced: spend the approval first"
 else bad "P05 pairing waits for the approval" "exit $CODE out: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"; fi
 export PATH="$PATH_BEFORE_APPROVAL"
@@ -1743,7 +1745,7 @@ printf '%s' '{"rate_limits_available":true,"rate_limits":null,"session":{"secret
 printf '%s' '{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":41,"resets_at":"2099-01-01T00:00:00Z"},"seven_day":{"utilization":28}},"session":{"secret":"never printed"}}' > "$TMP/usage-ok.json"
 export FAKE_USAGE="$TMP/usage-null.json" RICHOS_QUOTA_FIXTURE_STORE="$TMP/usage-null-store"; run "$US" --claude "$TMP/fake-usage-claude" --wait 2
 expect "US1 rate_limits null is NO READING for the app's reader (NoReading, not an error), exit 1, naming the rule" 1 "verdict: NO READING: rate_limits is null (the reader calls this NoReading"
-if printf '%s' "$OUT" | grep -q "never printed"; then
+if grep -q "never printed" <<< "$OUT"; then
   bad "US1b the session field is never printed" "the output carried the session value"
 else
   ok "US1b the session field is never printed"
@@ -1925,7 +1927,7 @@ run "$SP" --mode interrupt --out "$TMP/sp-interrupt" --claude "$TMP/fake-stop-cl
 expect "SP1 an interrupt that also ends the worker is reported as such, exit 0" 0 '"worker_final_status": "stopped"'
 run "$SP" --mode stop_task --out "$TMP/sp-stop-task" --claude "$TMP/fake-stop-claude" --stop-after 0.3 --observe 8
 expect "SP2 stop_task ends the foreground command and the worker still answers, exit 0" 0 '"worker_answer_in_stream": true'
-if printf '%s' "$OUT" | grep -Fq '"foreground_ended_within_3s_of_stop": true'; then
+if grep -Fq '"foreground_ended_within_3s_of_stop": true' <<< "$OUT"; then
   ok "SP2b the foreground command's own process was gone 3 s after stop_task"
 else
   bad "SP2b the foreground command's own process was gone 3 s after stop_task" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)"
@@ -1982,7 +1984,7 @@ echo "=== PS. pointer-stops: where a drawn pointer rests, and how long ==="
 
 # Fourteen 100x60 frames 100 ms apart: a black 6x8 block (the pointer) at 10,10 for frames 0-5,
 # gliding through 30,10 and 50,10, then at 70,10 for frames 8-13. Two rests of 500 ms each.
-mkdir -p "$TMP/ps" "$TMP/ps-none" "$TMP/ps-nometa"
+mkdir -p "$TMP/ps" "$TMP/ps-none" "$TMP/ps-nometa" "$TMP/ps-gap"
 python3 - "$QA/lib" "$TMP" <<'PY'
 import os, sys
 sys.path.insert(0, sys.argv[1])
@@ -2002,11 +2004,17 @@ for n in range(3):
 with open(os.path.join(tmp, "ps-none", "meta.tsv"), "w") as meta:
     for n in range(3):
         meta.write("frame\t%d\t%.1f\n" % (n, 1000000.0 + n * 100))
+with open(os.path.join(tmp, "ps-gap", "meta.tsv"), "w") as meta:
+    for n in range(7):
+        color = (250, 250, 250) if n == 3 else (0, 0, 0)
+        qaimg.save(qaimg.render_blocks(100, 60, (250, 250, 250), color, (10, 10, 6, 8)),
+                   os.path.join(tmp, "ps-gap", "%04d.png" % n))
+        meta.write("frame\t%d\t%.1f\n" % (n, 1000000.0 + n * 500))
 PY
 run python3 "$QA/pointer-stops.py" "$TMP/ps" --box 0,0,100,60 --at Left=12,12 --at Right=72,12
-if [ "$CODE" = 0 ] && printf '%s' "$OUT" | grep -Fq "rest 1: +0..+500 ms  length 500 ms  tip 10,10" \
-   && printf '%s' "$OUT" | grep -Fq "rest 2: +800..+1300 ms  length 500 ms  tip 70,10" \
-   && printf '%s' "$OUT" | grep -Fq "at Right" && printf '%s' "$OUT" | grep -Fq "moved for 300 ms"; then
+if [ "$CODE" = 0 ] && grep -Fq "rest 1: +0..+500 ms  length 500 ms  tip 10,10" <<< "$OUT" \
+   && grep -Fq "rest 2: +800..+1300 ms  length 500 ms  tip 70,10" <<< "$OUT" \
+   && grep -Fq "at Right" <<< "$OUT" && grep -Fq "moved for 300 ms" <<< "$OUT"; then
   ok "PS1 two rests, each 500 ms on the capture's clock, at the nearest named place, the glide between"
 else
   bad "PS1 two rests with their lengths" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-400)"
@@ -2017,6 +2025,14 @@ run python3 "$QA/pointer-stops.py" "$TMP/ps-nometa" --box 0,0,100,60
 expect "PS3 no meta.tsv and no --clock mtime is refused, exit 2: the tool never picks a clock" 2 "has no meta.tsv"
 run python3 "$QA/pointer-stops.py" "$TMP/ps-nometa" --box 0,0,100,60 --clock mtime --min-ms 0
 expect "PS4 --clock mtime reads the frames' file times instead" 0 "clock: file times"
+run python3 "$QA/pointer-stops.py" "$TMP/ps-gap" --box 0,0,100,60 --min-ms 750
+if [ "$CODE" = 0 ] && grep -Fq "rest 1: +0..+1000 ms  length 1000 ms" <<< "$OUT" \
+   && grep -Fq "rest 2: +2000..+3000 ms  length 1000 ms" <<< "$OUT" \
+   && grep -Fq "gap of 1000 ms" <<< "$OUT"; then
+  ok "PS5 one missing frame splits rests even at the same position"
+else
+  bad "PS5 one missing frame splits rests" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-400)"
+fi
 
 echo ""
 echo "=== X. the fixtures are still the fixtures ==="

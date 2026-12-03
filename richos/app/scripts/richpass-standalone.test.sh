@@ -7,7 +7,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tool="$here/../../tools/richpass"
-python3 "$tool/scripts/verify-release.py"
+python3 -I -S "$tool/scripts/verify-release.py"
 node "$tool/tests/formatter.cjs"
 node "$tool/tests/standalone.cjs"
 RICHPASS_BROWSER=webkit node "$tool/tests/standalone.cjs"

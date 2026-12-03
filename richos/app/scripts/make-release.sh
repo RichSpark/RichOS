@@ -58,6 +58,11 @@
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -n "${RICHOS_PHASE_EXTERNAL_DIR:-}" ]; then
+  . "$here/lib/release-wait.sh"
+else
+  release_external() { "$@"; }
+fi
 app_dir="$(cd "$here/.." && pwd)"
 product_root="$(cd "$app_dir/.." && pwd)"
 repo_root="$(cd "$product_root/.." && pwd)"
@@ -350,7 +355,7 @@ cmd_verify_engine() {
   say "fetching the PUBLISHED asset — the bytes a customer's first run will get:"
   say "  $RICHOS_ENGINE_URL"
   local code
-  code="$(curl -sS -L -o "$tmp/asset" -w '%{http_code}' --max-time 300 "$RICHOS_ENGINE_URL" 2>"$tmp/curl.err")"
+  code="$(release_external curl -sS -L -o "$tmp/asset" -w '%{http_code}' --max-time 300 "$RICHOS_ENGINE_URL" 2>"$tmp/curl.err")"
   if [ "$code" != "200" ]; then
     warn ""
     warn "  HTTP $code. $(cat "$tmp/curl.err")"
@@ -692,7 +697,7 @@ cmd_verify_release() {
   while read -r want name; do
     [ -n "$name" ] || continue
     url="$DOWNLOAD_BASE/$name"
-    code="$(curl -sS -L -o "$tmp/$name" -w '%{http_code}' --max-time 600 "$url" 2>/dev/null)"
+    code="$(release_external curl -sS -L -o "$tmp/$name" -w '%{http_code}' --max-time 600 "$url" 2>/dev/null)"
     if [ "$code" != "200" ]; then
       warn "  MISSING  $name — HTTP $code at $url"
       fail=1
@@ -726,7 +731,7 @@ cmd_verify_release() {
   say ""
   say "fetching the updater endpoint itself:"
   say "  $ENDPOINT"
-  code="$(curl -sS -L -o "$tmp/endpoint.json" -w '%{http_code}' \
+  code="$(release_external curl -sS -L -o "$tmp/endpoint.json" -w '%{http_code}' \
           -H 'Accept: application/json' --max-time 120 "$ENDPOINT" 2>/dev/null)"
   if [ "$code" != "200" ]; then
     warn "  HTTP $code — every installed copy would report a manifest failure."
