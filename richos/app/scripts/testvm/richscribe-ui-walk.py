@@ -32,6 +32,16 @@ RICHOS_VOICE_INPUT_WAV. Never on the host's screen (CEO §65).
   vocabulary    Settings, RichScribe: choose the company, add a spelling, Save; it is listed and
                 survives closing and reopening the sheet
   preview       Settings, RichScribe, More options: Live preview off by default, switched on, kept
+  cleanup-switch     More options: Clean up automatically off by default, on and off by its switch;
+                     Learn spelling corrections shown only while it is on
+  cleanup-dictation  with cleanup on, --cleanup-wav (a filler, a false start, "no, make that 25") lands
+                     tidied with only the corrected value
+  original      RichScribe's menu, Original before edits…, shows the unedited words; Option-F1 at the
+                unchanged insertion puts them back
+  learning      Learn spelling corrections on; --name-wav dictated three times into one document, the
+                name corrected the same way after the first two: listed as Learned; Forget removes it
+  personal      in a home with no company: a personal spelling (heard as the guest model's own decode
+                of --personal-wav) saved and used in a dictation
 Exit 0 when every step passes.
 """
 import argparse
@@ -47,6 +57,10 @@ import time
 sys.dont_write_bytecode = True
 
 
+# The spelling the learning step corrects the dictated name to (see learning()).
+LEARNED = 'Catharine'
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('vm')
@@ -57,6 +71,9 @@ def main():
     p.add_argument('--post-key', type=Path, required=True)
     p.add_argument('--key-probe', type=Path, required=True)
     p.add_argument('--steps', default='identity,stage,relaunch,settle,bar-finish,bar-cancel,browser-sent,doctor,swearmeter,vocabulary,preview')
+    p.add_argument('--cleanup-wav', type=Path, help='for cleanup-dictation: a spoken sample with a filler, a false start and a spoken correction')
+    p.add_argument('--name-wav', type=Path, help='for learning: a spoken sample naming a person after a cue word ("Please email Catherine ...")')
+    p.add_argument('--personal-wav', type=Path, help='for personal: a spoken sample with a name the model mishears, ending "to NAME today"')
     a = p.parse_args()
     a.model_id, a.idle = 'small.en', 0
     a.long_wav = a.silent_wav = a.wav
@@ -76,6 +93,7 @@ def main():
         def stage(self):
             result = super().stage()
             command([here / 'guest.sh', self.vm, '--push', here / 'ax.py', self.payload + '/ui-ax.py'], 120)
+            result['extra_samples'] = self.stage_samples()
             return result
 
         def tool_ax(self, mode, title=None, role=None):
@@ -452,6 +470,243 @@ def main():
             self.shot('preview-1-on.png')
             saved = json.loads(guest(self.vm, 'cat ' + shlex.quote(self.data + '/dictation.json')))
             return dict(saved=saved)
+
+        # ---- automatic cleanup, the original, spelling learning, personal spellings ----------------
+        def stage_samples(self):
+            """The extra samples (--cleanup-wav, --name-wav, --personal-wav) copied into the guest home."""
+            pushed = {}
+            for name in ('cleanup_wav', 'name_wav', 'personal_wav'):
+                local = getattr(a, name)
+                if local:
+                    remote = self.home + '/dictation-' + name.split('_')[0] + '.wav'
+                    command([here / 'guest.sh', self.vm, '--push', local, remote], 120)
+                    pushed[name] = remote
+            self.samples = pushed
+            return pushed
+
+        def decode(self, remote):
+            """The guest's own decode of a sample with the model the tool writes with."""
+            whisper = self.engine + '/runtime/bin/whisper-cli'
+            models = f'{self.home}/.config/richos/models'
+            present = guest(self.vm, 'ls ' + shlex.quote(models)).split()
+            # The model the tool writes with: More accurate (the default) uses large-v3-turbo when it is there.
+            model = models + ('/ggml-large-v3-turbo-q5_0.bin' if 'ggml-large-v3-turbo-q5_0.bin' in present else '/ggml-small.en.bin')
+            raw = guest(self.vm, ' '.join([shlex.quote(whisper), '-m', shlex.quote(model), '-f', shlex.quote(remote),
+                                           *base.dictation_walk.DECODE_ARGS, '2>/dev/null']), 300)
+            return base.dictation_walk.strip_annotations(' '.join(line.strip() for line in raw.splitlines()))
+
+        def switch(self, title):
+            try:
+                found = self.ax('find', '--title', title, '--first')
+            except StepFailed as exc:
+                if axwait.not_yet(exc, 'find'):
+                    return None
+                raise
+            nodes = [n for n in found if not n.get('meta') and n.get('role') in ('AXCheckBox', 'AXSwitch', 'AXButton')]
+            return nodes[0] if nodes else None
+
+        def switch_on(self, title):
+            node = self.switch(title)
+            return None if node is None else str(node.get('value')) in ('1', 'True', 'true')
+
+        def more_options(self):
+            self.open_sheet()
+            if not self.shows_text('Clean up automatically'):
+                self.press_title('More options')
+                time.sleep(1)
+            self.until(lambda: self.switch('Clean up automatically'), 15, 'no Clean up automatically switch under More options')
+
+        def toggle(self, title, want, seconds=15):
+            self.ax('click', '--title', title, '--role', 'AXCheckBox', '--first')
+            return self.until(lambda: self.switch_on(title) is want or None, seconds, f'{title} did not turn {"on" if want else "off"}')
+
+        def dictate_here(self, sample, label, seconds=300):
+            """F1, the sample, F1 into the app in front, without opening anything; the finished log line."""
+            self.use_sample(sample)
+            since, before = len(self.dlog_lines()), self.samples_delivered()
+            self.press('122')
+            self.wait_dlog('listening (', since, 20)
+            self.wait_delivered(before)
+            self.press('122')
+            line = self.wait_dlog('dictation: model ', since, seconds)
+            time.sleep(4)
+            self.shot(label + '.png')
+            return since, line
+
+        def cleanup_switch(self):
+            """More options: Clean up automatically off by default, Learn spelling corrections shown only while it is on."""
+            self.more_options()
+            self.shot('clean-0-default.png')
+            seen = {'default_on': self.switch_on('Clean up automatically'), 'learn_shown_default': bool(self.switch('Learn spelling corrections'))}
+            self.toggle('Clean up automatically', True, 30)
+            time.sleep(1)
+            self.shot('clean-1-on.png')
+            seen['learn_shown_on'] = bool(self.switch('Learn spelling corrections'))
+            self.toggle('Clean up automatically', False)
+            time.sleep(1)
+            self.shot('clean-2-off.png')
+            seen['learn_shown_off'] = bool(self.switch('Learn spelling corrections'))
+            self.toggle('Clean up automatically', True, 30)
+            time.sleep(1)
+            self.shot('clean-3-on-again.png')
+            seen['saved'] = guest(self.vm, 'cat ' + shlex.quote(self.data + '/dictation.json'))[:1200]
+            self.close_settings()
+            problems = [k for k, bad in (('on by default', seen['default_on']), ('Learn shown while cleanup is off', seen['learn_shown_default'] or seen['learn_shown_off']),
+                                         ('Learn missing while cleanup is on', not seen['learn_shown_on'])) if bad]
+            if problems:
+                raise StepFailed('; '.join(problems) + ': ' + json.dumps(seen))
+            return seen
+
+        def cleanup_dictation(self):
+            """With cleanup on: "Um, the budget is, uh, the budget is twenty dollars, no, make that twenty five dollars." lands tidied."""
+            raw = self.decode(self.samples['cleanup_wav'])
+            self.open_textedit(self.home + '/ui-cleanup.txt')
+            since, line = self.dictate_here(self.samples['cleanup_wav'], 'clean-4-dictated')
+            text = self.textedit_text()
+            tail = '\n'.join(l for l in self.dlog_lines()[since:] if 'dictation' in l)[-1500:]
+            low = text.lower()
+            problems = []
+            if re.search(r'\b(um|uh|ah)\b', low):
+                problems.append('a filler word is still there')
+            if low.count('budget') > 1:
+                problems.append('the false start is still there')
+            if re.search(r'\b(20|twenty)\b(?!-)', low) and not re.search(r'twenty[- ]five', low):
+                problems.append('the corrected-away value 20 is still there')
+            if 'make that' in low or re.search(r'\bno,', low):
+                problems.append('the spoken correction words are still there')
+            if not re.search(r'\b25\b|twenty[- ]five', low):
+                problems.append('the corrected value 25 is missing')
+            self.facts['cleanup_text'] = text
+            self.save()
+            out = dict(spoken_decode=raw, landed=text, log=line, log_tail=tail)
+            if problems:
+                raise StepFailed('; '.join(problems) + ': ' + json.dumps(out))
+            return out
+
+        def original(self):
+            """RichScribe's menu: Original before edits… shows the unedited words; Option-F1 at the unchanged insertion puts them back."""
+            before = self.textedit_text()
+            since = len(self.dlog_lines())
+            opened = self.open_menu_from_item(since)
+            time.sleep(0.8)
+            self.grab('orig-0-menu')
+            menu_text = self.read('orig-0-menu')
+            rows = self.tool_ax('find', 'Original before edits…')
+            rows = [n for n in rows if n.get('w')]
+            if not rows:
+                self.key(53)
+                raise StepFailed('the RichScribe menu has no Original before edits… row: ' + menu_text[:400])
+            self.tool_ax('click', rows[0].get('title') or 'Original before edits…', rows[0].get('role'))
+            time.sleep(1.5)
+            self.grab('orig-1-panel')
+            panel = self.read('orig-1-panel')
+            texts = [n.get('value') or n.get('title') or '' for n in self.tool_ax('find', 'Draft text') if n.get('w')]
+            self.key(53)
+            time.sleep(1)
+            self.osa('tell application "TextEdit" to activate')
+            time.sleep(1)
+            guest(self.vm, 'osascript -e ' + shlex.quote('tell application "System Events" to key code 122 using {option down}'))
+            time.sleep(4)
+            after = self.textedit_text()
+            self.shot('orig-2-after-option-f1.png')
+            out = dict(menu=opened, before=before, panel_read=panel[:800], panel_text=texts, after_option_f1=after)
+            if base.read_contains(panel, 'Original before edits') is False:
+                raise StepFailed('the panel is not the Original before edits panel: ' + json.dumps(out))
+            restored = after != before and (bool(re.search(r'\b(um|uh|ah)\b', after.lower())) or after.lower().count('budget') > 1)
+            if not restored:
+                raise StepFailed('Option-F1 did not put back the unedited text: ' + json.dumps(out))
+            return out
+
+        def edit_last(self, wrong, right):
+            """The last `wrong` word in the TextEdit document retyped as `right` from the keyboard, as a
+            person corrects it: the caret to the end, Option-Left back to the word, Option-Shift-Right
+            over it, the new spelling typed, the caret to the end again. (Setting TextEdit's word by
+            AppleScript asks the guest for Automation consent and waits on that dialog.)"""
+            text = self.textedit_text()
+            words = re.findall(r"[A-Za-z0-9']+", text)
+            hits = [i for i, w in enumerate(words) if w == wrong]
+            if not hits:
+                raise StepFailed(f'no {wrong!r} to correct in {text!r}')
+            back = len(words) - hits[-1]
+            self.osa('tell application "TextEdit" to activate')
+            time.sleep(0.5)
+            keys = (['key code 125 using {command down}'] + ['key code 123 using {option down}'] * back
+                    + ['key code 124 using {option down, shift down}', f'keystroke "{right}"', 'key code 125 using {command down}'])
+            for k in keys:
+                guest(self.vm, 'osascript -e ' + shlex.quote(f'tell application "System Events" to {k}'))
+                time.sleep(0.15)
+            time.sleep(0.5)
+            return self.textedit_text()
+
+        def learning(self):
+            """Learn spelling corrections: a name corrected twice the same way after dictating is listed as Learned; Forget removes it.
+
+            RichScribe learns only a correction that keeps the first letter and changes at most two
+            letters (learning.rs plausible()): Catherine to Catharine is one, Catherine to Kathryn is not."""
+            self.more_options()
+            self.toggle('Learn spelling corrections', True)
+            time.sleep(1)
+            self.shot('learn-0-on.png')
+            self.close_settings()
+            sample = self.samples['name_wav']
+            self.open_textedit(self.home + '/ui-learn.txt')
+            steps, observations = [], []
+            for n in range(1, 4):
+                since, line = self.dictate_here(sample, f'learn-{n}-dictated')
+                obs = [l for l in self.dlog_lines()[since:] if 'spelling_observation' in l]
+                observations += obs
+                text = self.textedit_text()
+                steps.append(dict(dictation=n, landed=text, log=line, observations=obs))
+                if n < 3:
+                    wrong = next((w for w in ('Catherine', 'Katherine', 'Cathrine') if w in text), None)
+                    if wrong is None:
+                        raise StepFailed('the dictated name is not one to correct: ' + json.dumps(steps))
+                    steps[-1]['corrected_to'] = self.edit_last(wrong, LEARNED)
+            time.sleep(3)
+            self.more_options()
+            self.shot('learn-4-list.png')
+            listed = self.shows_text(LEARNED)
+            learned = self.shows_text('Learned')
+            forget = [self.switch(f'Forget {LEARNED}')] if self.switch(f'Forget {LEARNED}') else []
+            saved = guest(self.vm, 'cat ' + shlex.quote(self.data + '/dictation.json'))[:1500]
+            gone = None
+            if forget:
+                self.ax('click', '--title', f'Forget {LEARNED}', '--first')
+                time.sleep(2)
+                self.shot('learn-5-forgotten.png')
+                gone = not self.shows_text(f'Forget {LEARNED}')
+            self.close_settings()
+            out = dict(steps=steps, observations=observations, listed=listed, learned=learned, forget_button=bool(forget), gone_after_forget=gone, saved=saved)
+            if not (listed and learned and forget and gone):
+                raise StepFailed('the learned name was not listed as Learned and removed by Forget: ' + json.dumps(out)[:3000])
+            return out
+
+        def personal(self):
+            """Vocabulary with no company: a personal spelling saved and used in a dictation."""
+            sample = self.samples['personal_wav']
+            heard = self.decode(sample)
+            m = re.search(r'\bto (.+?) today', heard, re.I)
+            heard_as = (m.group(1) if m else '').strip(' ,.')
+            self.open_sheet()
+            self.shot('personal-0-sheet.png')
+            company_picker = bool(self.by_id('voc-company'))
+            self.press_title('Add spelling')
+            self.until(lambda: self.by_id('voc-spell'), 10, 'no spelling form without a company')
+            self.type_into('Siobhan', '--id', 'voc-spell')
+            self.type_into(heard_as.lower() or 'shiv on', '--id', 'voc-heard')
+            self.shot('personal-1-form.png')
+            self.ax('click', '--id', 'voc-save', '--first')
+            self.until(lambda: self.shows_text('Siobhan'), 15, 'the personal spelling is not listed')
+            self.shot('personal-2-saved.png')
+            vocab = guest(self.vm, 'cat ' + shlex.quote(self.data + '/dictation-vocabulary.json') + ' 2>/dev/null || ls ' + shlex.quote(self.data))
+            self.close_settings()
+            self.open_textedit(self.home + '/ui-personal.txt')
+            since, line = self.dictate_here(sample, 'personal-3-dictated')
+            text = self.textedit_text()
+            out = dict(guest_decode=heard, heard_as=heard_as, company_picker_shown=company_picker, saved=vocab[:600], landed=text, log=line)
+            if 'Siobhan' not in text:
+                raise StepFailed('the personal spelling was not used: ' + json.dumps(out))
+            return out
 
     walk = Walk(a)
     steps = a.steps.split(',')
