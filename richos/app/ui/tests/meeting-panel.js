@@ -21,15 +21,20 @@
 //   8. Round 124's head: "RichBrief" set as a name (16px, weight 500, no capitals, no caps
 //      tracking, the sub line's ink), the RichBrief icon in its own column two lines tall (a 50px
 //      box showing its 40px tile), a hairline light edge on it in dark only, a 420px card, and
-//      the card's buttons 40px tall as the round draws them.
+//      the card's buttons 40px tall as the round draws them. The edge is measured as painted in
+//      the Mac's own webview (`lib/mac-webview.swift`, the app's engine) at 1x and 2x, against the
+//      round's own ratio: Playwright's WebKit draws a sub-pixel blur that the Mac's drops.
 //   9. The primary button keeps 4.5:1 while pointed at, in both themes: its label against its
 //      fill as painted (opacity and the panel's surface composited), not only at rest.
 //
 // Run: node meeting-panel.js
 "use strict";
 const path = require("path");
+const fs = require("fs");
 const { loadPlaywright, createRun, assert, assertEqual, UI_DIR } = require("./lib/harness");
 const C = require("./lib/contrast");
+const { runPage } = require("./lib/mac-webview");
+const png = require("./lib/png");
 
 const PANEL = "file://" + path.join(UI_DIR, "meeting-panel.html");
 
@@ -349,6 +354,90 @@ async function main() {
       return got.map((m) => `tile ${m.tileTop.toFixed(1)}px below the name's line top, foot ${m.tileFoot.toFixed(1)}px from the title's line, gap ${m.gap.toFixed(1)}px`).join("; ");
     });
   }
+
+  await run.check("round 124's light edge on the icon SHOWS in dark, as the Mac's own webview paints it, at 1x and 2x", async () => {
+    // The declaration alone proved nothing: the round's `drop-shadow(0 0 .6px …)` is drawn by
+    // Playwright's WebKit (the round's captures, 1.54–1.55:1 at 1x) and dropped by the Mac's own
+    // (the app's window): it truncates a drop-shadow's blur to whole CSS pixels, so under 1px there
+    // is no blur and the shadow hides under the tile (the signed-VM captures of 64f04e226, 1.15:1).
+    // So the card is painted in the Mac's WKWebView (lib/mac-webview.swift) and the tile's left
+    // edge is measured as the review measured the round: the brightest of the edge columns against
+    // the card beside it, the median over rows clear of the corners. Round 124 at the same scales,
+    // Playwright WebKit: 1.55:1 at 1x, 1.46:1 at 2x; each must land within 0.15 of it.
+    const ROUND = { 1: 1.55, 2: 1.46 };
+    const init = BRIDGE + `
+      try { localStorage.setItem("richos-theme", "dark"); } catch (e) { /* none */ }
+      window.addEventListener("load", async () => {
+        const post = (o) => window.webkit.messageHandlers.suite.postMessage(JSON.stringify(o));
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        try {
+          for (let i = 0; !window.__calls.some((c) => c[0] === "meeting_panel_state"); i++) {
+            if (i > 600) throw new Error("the panel never reported its state");
+            await sleep(50);
+          }
+          window.__say("meeting-panel", ${JSON.stringify(UNSCHEDULED)});
+          const img = document.querySelector("#fl .fl-appicon");
+          await img.decode();
+          await sleep(900);   // the card's .4s entrance has ended
+          const b = img.getBoundingClientRect();
+          const shots = {};
+          const ratios = {};
+          for (const scale of [1, 2]) {
+            // painted as a display of this scale paints it (a Retina display is 2), media queries included
+            post({ deviceScale: scale });
+            for (let i = 0; window.devicePixelRatio !== scale; i++) {
+              if (i > 200) throw new Error("the webview never painted at " + scale + "x");
+              await sleep(25);
+            }
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            ratios[scale] = window.devicePixelRatio;
+            const name = "edge-" + scale + "x.png";
+            const got = new Promise((r) => { window.__suiteSnapped = r; });
+            post({ snapshot: { name, x: b.left - 10, y: b.top, width: b.width + 20, height: b.height } });
+            shots[scale] = { file: await got, dpr: ratios[scale], filter: getComputedStyle(img).filter };
+          }
+          post({ done: { shots, box: [b.left, b.top, b.width, b.height], theme: document.documentElement.dataset.theme } });
+        } catch (e) {
+          post({ done: { error: String(e) } });
+        }
+      });`;
+    const ran = await runPage(path.join(UI_DIR, "meeting-panel.html"), init, 60);
+    try {
+      assertEqual(ran.said.filter((m) => m.became_active), [], "the program became the active app");
+      assert(ran.code === 0 && ran.done && !ran.done.error, "the page did not finish (exit " + ran.code + "): " + JSON.stringify(ran.said.slice(-4)) + " " + (ran.stderr || "").slice(-300));
+      assertEqual(ran.done.theme, "dark", "the card is in the dark theme");
+      const lum = (r, g, b) => [r, g, b].map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+        .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const out = [];
+      for (const scale of [1, 2]) {
+        const shot = ran.done.shots[scale];
+        assertEqual([shot.file, shot.dpr], [`edge-${scale}x.png`, scale], `the ${scale}x picture was taken at devicePixelRatio ${scale}`);
+        const p = png.decode(fs.readFileSync(path.join(ran.dir, `edge-${scale}x.png`)));
+        assertEqual(p.width, Math.round((ran.done.box[2] + 20) * scale), `the ${scale}x picture's width`);
+        const at = (x, y) => { const i = (y * p.width + x) * p.channels; return lum(p.data[i], p.data[i + 1], p.data[i + 2]); };
+        // The tile is 824/1024 of the 50px box, centered: its left edge is 10px (the picture's
+        // margin) + 4.88px in. The edge columns are the CSS pixel it falls in and the next one
+        // (the review's columns 33 and 34 in its 16px-padded crop), at this scale.
+        const edge = 10 + ran.done.box[2] * (1 - 824 / 1024) / 2;
+        const cols = [];
+        for (let x = Math.floor(edge) * scale; x < (Math.floor(edge) + 2) * scale; x++) cols.push(x);
+        const surfaceX = Math.floor((edge - 4) * scale);
+        const mid = ran.done.box[3] / 2;
+        const ratios = [];
+        for (let y = Math.round((mid - 7) * scale); y < Math.round((mid + 7) * scale); y++) {
+          const e = Math.max(...cols.map((x) => at(x, y)));
+          ratios.push((e + 0.05) / (at(surfaceX, y) + 0.05));
+        }
+        ratios.sort((a, b) => a - b);
+        const median = ratios[Math.floor(ratios.length / 2)];
+        out.push(`${scale}x ${median.toFixed(2)}:1 (round ${ROUND[scale]}:1)`);
+        assert(Math.abs(median - ROUND[scale]) <= 0.15, `the icon's light edge at ${scale}x measures ${median.toFixed(2)}:1 against the card in the Mac's webview; round 124 draws ${ROUND[scale]}:1 (${shot.filter})`);
+      }
+      return out.join("; ");
+    } finally {
+      if (ran.dir) fs.rmSync(ran.dir, { recursive: true, force: true });
+    }
+  });
 
   await run.check("the card's buttons are 40px tall, as round 124 draws them; the pill's Stop is unchanged", async () => {
     const page = await open(browser);

@@ -10,6 +10,19 @@
 //   { say: ... }                      printed as one line of JSON
 //   { file: { name, base64 } }        written into <out dir>
 //   { done: ... }                     printed, and the program ends with exit 0
+//   { snapshot: { name, x, y, width, height } }
+//                                     the page as the webview paints it, that rectangle (CSS px)
+//                                     at the webview's device scale (below; 1 by default), written
+//                                     into <out dir> as PNG; then `window.__suiteSnapped(name)` is
+//                                     called in the page (an empty name when the webview gave no
+//                                     picture), so the page can wait for it. Added for
+//                                     meeting-panel.js (round 124): the Mac's WebKit drops a
+//                                     drop-shadow's blur under 1px, which Playwright's draws.
+//   { deviceScale: N }                the webview paints as a display of N pixels per point does
+//                                     (devicePixelRatio and `resolution` media queries follow; a
+//                                     Retina display is 2), so a snapshot after it is that
+//                                     display's own picture, not the 1x one enlarged; the page
+//                                     waits for devicePixelRatio itself.
 //
 // NOTHING OF IT IS ON THE SCREEN, IT NEVER TAKES THE KEYBOARD, AND IT PLAYS NO SOUND.
 // - Its window stands far outside every display (`screen` is nil), so a page in it paints at
@@ -64,6 +77,45 @@ final class Suite: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                 line(["wrote": safe, "bytes": bytes.count])
             } catch {
                 line(["could_not_write": safe])
+            }
+            return
+        }
+        if let scale = object["deviceScale"] as? Double, scale > 0, let view = message.webView {
+            let setter = NSSelectorFromString("_setOverrideDeviceScaleFactor:")
+            if view.responds(to: setter) {
+                typealias Setter = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+                unsafeBitCast(view.method(for: setter), to: Setter.self)(view, setter, CGFloat(scale))
+                line(["device_scale": scale])
+            } else {
+                line(["device_scale_unavailable": scale])
+            }
+            return
+        }
+        if let shot = object["snapshot"] as? [String: Any], let name = shot["name"] as? String,
+           let x = shot["x"] as? Double, let y = shot["y"] as? Double,
+           let width = shot["width"] as? Double, let height = shot["height"] as? Double, width > 0, height > 0,
+           let view = message.webView {
+            let safe = URL(fileURLWithPath: name).lastPathComponent
+            let configuration = WKSnapshotConfiguration()
+            configuration.rect = CGRect(x: x, y: y, width: width, height: height)
+            configuration.snapshotWidth = NSNumber(value: width)   // points; the picture comes at the device scale
+            configuration.afterScreenUpdates = true
+            view.takeSnapshot(with: configuration) { image, _ in
+                var wrote = ""
+                if let image = image, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+                   let png = rep.representation(using: .png, properties: [:]) {
+                    do {
+                        try png.write(to: outDir.appendingPathComponent(safe))
+                        line(["wrote": safe, "bytes": png.count, "pixels": [rep.pixelsWide, rep.pixelsHigh]])
+                        wrote = safe
+                    } catch {
+                        line(["could_not_write": safe])
+                    }
+                } else {
+                    line(["no_snapshot": safe])
+                }
+                let quoted = (try? JSONSerialization.data(withJSONObject: [wrote])).flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+                view.evaluateJavaScript("window.__suiteSnapped && window.__suiteSnapped(\(quoted)[0])", completionHandler: nil)
             }
             return
         }
