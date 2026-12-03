@@ -628,6 +628,7 @@ def write_pending_output(path, worker, repo):
                                 entry["commit"])
     written = witness_land(move["session"], worker, repo, move["worktree"], move["before"], move["after"])
     if marked and written:
+        entry["output_written"] = move["after"]
         del pending[repo]
         if not pending:
             del integration["output_pending"]
@@ -638,14 +639,39 @@ def write_pending_output(path, worker, repo):
             # Keep the move queued so the idempotent writer can try again.
             pending[repo] = move
             integration["output_pending"] = pending
+            entry.pop("output_written", None)
             print("RichOS output: the integration journal receipt could not be updated.", file=sys.stderr)
 
 
-def retry_pending_output(path, worker):
+def retry_pending_output(scope, path, worker):
     integration = worker.get("integration", {})
-    for repo in list(integration.get("output_pending", {})):
+    queued = set(integration.get("output_pending", {}))
+    for repo in sorted(queued):
         write_pending_output(path, worker, repo)
-    return sorted(integration.get("output_pending", {}))
+    unread = set()
+    if integration and not integration.get("verified"):
+        connected = repositories(scope)
+        for repo in request_repos(worker):
+            if repo in queued or repo not in connected:
+                continue
+            entry = landing_entry(integration, worker["request"]["repo"], repo)
+            if entry.get("output_written"):
+                continue
+            try:
+                tip, problem = W.branch_tip_read(repo, entry["branch"])
+                if problem:
+                    raise ValueError(problem)
+                move = recovered_output_move(scope, worker, repo, entry, tip) if tip else None
+                if move:
+                    session, after = move
+                    # Older intents still have the path in the canonical registration,
+                    # which retains its workspace entries after turn-end cleanup.
+                    worktree = entry.get("output_worktree") or os.path.realpath(target_workspaces(worker)[repo]["path"])
+                    record_output_move(path, worker, repo, session, worktree, entry["before"], after)
+            except (OSError, ValueError):
+                unread.add(repo)
+                print("RichOS output: the interrupted integration could not be replayed.", file=sys.stderr)
+    return unread | integration.get("output_pending", {}).keys()
 
 
 def record_output_move(path, worker, repo, session, worktree, before, after):
@@ -667,7 +693,7 @@ def recovered_output_move(scope, worker, repo, entry, tip):
         return None
     if session := entry.get("output_session"):
         trailer = land_receipt_trailer(worker["id"])
-        matches = git(repo, "log", "--first-parent", "--merges", "--format=%H %P",
+        matches = git(repo, "log", "--first-parent", "--merges", "--basic-regexp", "--format=%H %P",
                       "--grep=^" + trailer + "$", before + ".." + tip)
         for line in matches.splitlines():
             after, *parents = line.split()
@@ -2295,11 +2321,18 @@ def verification_evidence(scope, identity):
         canonical=registry_landed(worker)
         if canonical and canonical.get("end"):
             return landed_by_registry(canonical)
+        raise ValueError("integration must be verified before it can be used as completion evidence")
+    return reviewed_integration_evidence(scope, root, worker)
+
+
+def reviewed_integration_evidence(scope, root, worker):
+    """Check the review and its exact commits against the target refs without a checkout."""
+    integration = worker["integration"]
     if integration.get("automatic_reviews"):
         repo=worker["request"]["repo"]
         landed=[(repo,integration)]+sorted((integration.get("repos") or {}).items())
         commits={r:entry.get("commit") for r,entry in landed}
-        if (not integration.get("verified") or set(commits)!=set(request_repos(worker))
+        if (set(commits)!=set(request_repos(worker))
                 or any(not re.fullmatch(r"[a-f0-9]{40,64}",c or "") for c in commits.values())):
             raise ValueError("verified integration requires the automatic independent review of every commit")
         refs=automatic_reviews(worker,commits)
@@ -2315,10 +2348,10 @@ def verification_evidence(scope, identity):
     # 2). One repository: exactly the primary, as before.
     landed=[(repo,integration)]+sorted((integration.get("repos") or {}).items())
     commits={r:entry.get("commit") for r,entry in landed}
-    if (not integration.get("verified") or any(not re.fullmatch(r"[a-f0-9]{40,64}",c or "") for c in commits.values())
+    if (any(not re.fullmatch(r"[a-f0-9]{40,64}",c or "") for c in commits.values())
             or [r for r,_ in landed] != [repo]+sorted(request_repos(worker)[1:])
             or not observed.get("valid") or observed.get("report",{}).get("verdict") != "passed"
-            or observed["report"].get("commit") != commit or reviewer.get("review_target") != review_identity(identity,commits,repo)
+            or observed["report"].get("commit") != commit or reviewer.get("review_target") != review_identity(worker["id"],commits,repo)
             or observed["report"].get("commits") != reviewer["review_target"].get("commits")
             or observed.get("provider_agent_id") != reviewer.get("agent_id")):
         raise ValueError("verified integration requires the actual reviewer's receipt for this commit")
@@ -2756,10 +2789,14 @@ def integrate(scope_path,scope,args):
             if reviewer: require_current_assignment(scope,reviewer)
             if existing and existing.get("reviewer_id") != reviewer_id:
                 raise ValueError("integration already has a different reviewer; reconcile its receipt")
-            queued_output = set((existing or {}).get("output_pending", {}))
-            retry_pending_output(path, worker)
+            output_pending = retry_pending_output(scope, path, worker)
             if existing and existing.get("verified"):
                 verification_evidence(scope,worker["id"])
+            elif existing and (registry_landed(worker) or {}).get("end"):
+                # Turn-end cleanup may have removed both checkouts. Check the
+                # saved review against Git while preserving registry evidence
+                # already used by any completion receipt.
+                reviewed_integration_evidence(scope, root, worker)
             else:
                 if worker["status"]!="run-ended" or (reviewer and reviewer["status"]!="run-ended"):
                     raise ValueError("both provider runs must have an observed end before integration")
@@ -2831,12 +2868,15 @@ def integrate(scope_path,scope,args):
                 session = scope["binding"]["session_id"]
                 pending=[r for r in repositories_to_land if not plan[r]["already"]]
                 intent_changed = not existing
+                worktree_paths = {repo: os.path.realpath(target["path"]) for repo, target in targets.items()}
                 for repo in pending:
                     entry = landing_entry(worker["integration"], repository, repo)
                     tip = plan[repo]["tip"]
-                    # Save which session owns the actual attempt and the tip it will merge onto.
-                    if (entry["before"], entry.get("output_session")) != (tip, session):
-                        entry.update(before=tip, output_session=session)
+                    # Save the Output source before Git can land and cleanup can remove it.
+                    intended = {"before": tip, "output_session": session, "output_worktree": worktree_paths[repo]}
+                    if any(entry.get(key) != value for key, value in intended.items()):
+                        entry.update(intended)
+                        entry.pop("output_written", None)
                         intent_changed = True
                 if intent_changed:
                     save(path, worker)
@@ -2856,19 +2896,6 @@ def integrate(scope_path,scope,args):
                 # repeated integrate finds it already contains the reviewed commit and lands only
                 # the rest. What is the app's own stays here: the receipt checks above, the
                 # user's own Git settings (users_git_settings_applied), and the land record.
-                # Keep the real paths used by the command witness before cleanup can remove them.
-                worktree_paths={r:os.path.realpath(t["path"]) for r,t in targets.items()}
-
-                if existing:
-                    for repo, target in plan.items():
-                        if target["already"] and repo not in queued_output:
-                            entry = landing_entry(existing, repository, repo)
-                            move = recovered_output_move(scope, worker, repo, entry, target["tip"])
-                            if move:
-                                original_session, after = move
-                                record_output_move(path, worker, repo, original_session, worktree_paths[repo],
-                                                   entry["before"], after)
-
                 def record_merge(repo, _branch, before, after, _reviewed):
                     record_output_move(path, worker, repo, session, worktree_paths[repo], before, after)
 
@@ -2960,7 +2987,7 @@ def integrate(scope_path,scope,args):
             return {"work_integrated":True,"commit":worker["integration"]["commit"],
                 "cleanup_pending":failures,"evidence_ref":verification_evidence(scope,worker["id"]),
                 "obligation_closed":False,"published":False,"land_lock":dict(land),
-                "output_pending":sorted(worker["integration"].get("output_pending", {})),
+                "output_pending":sorted(output_pending | worker["integration"].get("output_pending", {}).keys()),
                 **({"land_locks":{r:dict(v) for r,v in lands.items()}} if len(lands)>1 else {})}
 
 
@@ -3226,7 +3253,7 @@ def complete(scope_path, scope, args):
         output_pending = set()
         for worker_id in ids:
             worker = read_record(root, worker_id)
-            output_pending.update(retry_pending_output(root / (worker_id + ".json"), worker))
+            output_pending.update(retry_pending_output(scope, root / (worker_id + ".json"), worker))
         # Only now that the completion stands are the receipts that never ran settled, and
         # their empty worktrees removed; a refused completion leaves them as they were.
         settled = settle_never_run(scope, folder(scope), obligation, COMPLETED_UNRUN)

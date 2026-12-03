@@ -184,6 +184,65 @@ class Recovery(DesktopWork):
         self.assertTrue(self.call("integrate", args)["work_integrated"])
         self.assertEqual([row["source"] for row in self.land_rows()], ["land-marker", "land"])
 
+    def interrupted_land_cleaned_at_turn_end(self, *, legacy_path=False):
+        args, worker, worktree = self.reviewed_change(
+            "output-after-cleanup", lambda target: (target / "result.txt").write_text("Fixture result")
+        )
+        save = self.app.save
+
+        def interrupt_receipt(path, record):
+            if integration := record.get("integration"):
+                if integration.get("output_pending"):
+                    raise OSError("fixture Output receipt write interrupted")
+                if legacy_path:
+                    integration = {key: value for key, value in integration.items() if key != "output_worktree"}
+                    record = {**record, "integration": integration}
+            save(path, record)
+
+        with patch.object(self.app, "save", side_effect=interrupt_receipt):
+            with self.assertRaisesRegex(OSError, "fixture Output receipt write interrupted"):
+                self.call("integrate", args)
+        landed = self.app.git(self.repo, "rev-parse", "main")
+        self.assertTrue(Path(worktree).is_dir())
+        self.assertEqual(self.land_rows(), [])
+        self.assertTrue(self.app.W.gate_stop({"session_id": self.session}, "depot")[0])
+        self.assertFalse(Path(worktree).exists())
+        self.assertTrue(self.app.registry_landed(self.record_of(worker)))
+        self.assertEqual(self.land_rows(), [])
+        return args, worktree, landed
+
+    def assert_replayed_after_turn_end(self, worktree, landed):
+        marker, row = self.land_rows()
+        self.assertEqual((marker["source"], marker["commit"]), ("land-marker", landed))
+        self.assertEqual((row["source"], row["from"], row["commit"]),
+                         ("land", str(Path(worktree) / "result.txt"), landed))
+        self.assertEqual(self.app.git(self.repo, "rev-parse", "main"), landed)
+        return [marker, row]
+
+    def test_recovery_integrate_after_turn_end_cleanup(self):
+        args, worktree, landed = self.interrupted_land_cleaned_at_turn_end(legacy_path=True)
+        with patch.object(self.app.W, "merge_and_land", side_effect=AssertionError("already merged")):
+            retry = self.call("integrate", args)
+            self.assertTrue(retry["work_integrated"])
+            self.assertEqual(retry["cleanup_pending"], [])
+            self.assertEqual(retry["output_pending"], [])
+            rows = self.assert_replayed_after_turn_end(worktree, landed)
+            self.assertTrue(self.call("integrate", args)["work_integrated"])
+        self.assertEqual(self.land_rows(), rows)
+
+    def test_recovery_complete_after_turn_end_cleanup(self):
+        args, worktree, landed = self.interrupted_land_cleaned_at_turn_end()
+        self.app.git(self.repo, "config", "grep.patternType", "fixed")
+        completion = {"worker_ids": [args["worker_id"]], "obligation_id": "fixture-task"}
+        done = self.call("complete", completion)
+        self.assertTrue(done["obligation_closed"])
+        self.assertEqual(done["output_pending"], [])
+        self.assertIn("landed-by-registry:", done["evidence"][0])
+        rows = self.assert_replayed_after_turn_end(worktree, landed)
+        self.assertTrue(self.call("integrate", args)["work_integrated"])
+        self.assertEqual(self.call("complete", completion)["evidence"], done["evidence"])
+        self.assertEqual(self.land_rows(), rows)
+
     def test_recovery_marker_acknowledgement_is_idempotent(self):
         args = self.reviewed_pair("output-marker")
         completion = {"worker_ids": [args["worker_id"]], "obligation_id": "fixture-task"}
