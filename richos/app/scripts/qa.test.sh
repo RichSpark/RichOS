@@ -37,6 +37,7 @@
 #   N1-N5   phone-client: a foreign Mac that refuses the credential is the
 #           answer, one that ACCEPTS it exits non-zero; argument refusals
 #   K1-K5   flake-rate: counts, interleaving, a kept failing log, refusals
+#   BE1-BE4 beside: two pictures at one height or at one scale; refusals
 #   MS1-MS3 mockup-shot: an element of a page from disk pictured at a scale; an
 #           unreadable page and a selector matching nothing exit 2, no picture written
 #   R5-R8   redact --phones: the gate flags a phone-shaped fixture, the redactor
@@ -190,6 +191,11 @@ if [ "$HAVE_PIL" = 1 ]; then
   expect "BE1 two pictures at one height, side by side" 0 "174 x 90"
   run "$QA/beside.py" "$TMP/missing.png" "$TMP/right.png" "$TMP/out.png"
   expect "BE2 an unreadable input exits 2 with a sentence" 2 "cannot read"
+  # --scale 1: a 200x100 and a 100x100 kept as they are, 200 + 24 + 100 wide, 100 + 40 high.
+  run "$QA/beside.py" "$TMP/left.png" "$TMP/right.png" "$TMP/same.png" --scale 1
+  expect "BE3 --scale keeps both at one scale, the shorter padded, not stretched" 0 "324 x 140"
+  run "$QA/beside.py" "$TMP/left.png" "$TMP/right.png" "$TMP/out.png" --scale 1 --height 50
+  expect "BE4 --scale with --height is refused" 2 "not both"
 else
   skip "BE beside.py" "Pillow is not installed"
 fi
