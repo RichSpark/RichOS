@@ -144,6 +144,35 @@ class WritePaths(unittest.TestCase):
         self.verdict('cd - && touch sample.txt', 2, linked)
         self.verdict(f'cd - && touch "{linked}/sample.txt"', 0, linked)
 
+    def test_logical_and_physical_directory_changes(self):
+        reference = self.work / 'reference'
+        reference.symlink_to(self.root / 'src/sub', target_is_directory=True)
+        for transition in (
+                'cd -L reference && cd -L ..',
+                'cd reference && cd ..',
+                'cd -L reference/..',
+                'set -P && cd -L reference && cd -L ..',
+                'cd reference && cd .. && cd - && cd ..'):
+            with self.subTest(transition=transition):
+                subprocess.run(['/bin/bash', '-c',
+                                f'{transition} && [ "$PWD" = "{self.work}" ] && touch sample.txt'],
+                               cwd=self.work, capture_output=True, check=True)
+                self.assertTrue((self.work / 'sample.txt').is_file())
+                (self.work / 'sample.txt').unlink()
+                self.verdict(f'{transition} && touch sample.txt', 0, self.work)
+
+        (self.root / 'src/physical-only').mkdir()
+        for transition in ('cd -L reference', 'cd -L reference && cd -P ..',
+                           'cd -P reference && cd -L ..', 'cd -LP reference/..',
+                           'set -o physical && cd reference && cd ..',
+                           'cd -L reference/../physical-only'):
+            with self.subTest(transition=transition):
+                self.verdict(f'{transition} && touch sample.txt', 2, self.work)
+        self.verdict('cd -L reference && printf x > ../sample.txt', 2, self.work)
+        (self.root / 'src/work').symlink_to(self.work / 'src', target_is_directory=True)
+        self.verdict(f'cd "{self.root}/src/work" && cd .. && touch sample.txt', 2, self.work)
+        self.assertFalse((self.root / 'src/sample.txt').exists())
+
     def test_32_physical_aliases(self):
         for target in (self.root / 'src/file', self.alias / 'src/file'):
             with self.subTest(target=target):

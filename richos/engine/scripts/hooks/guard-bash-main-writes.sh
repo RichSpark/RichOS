@@ -203,6 +203,55 @@ def resolve_path(base, path):
         return os.path.realpath(os.path.join(base, path))
     return None
 
+def cd_destination(base, previous, physical, args):
+    operands = iter(args)
+    target = None
+    for arg in operands:
+        if arg == '--':
+            target = next(operands, None)
+            break
+        if arg == '-' or not arg.startswith('-'):
+            target = arg
+            break
+        for option in arg[1:]:
+            if option in 'LP':
+                physical = option == 'P'
+
+    if target == '-':
+        path = previous
+    else:
+        path = os.path.expanduser(target if target is not None else '~')
+    if path is None:
+        return None
+    if physical:
+        return resolve_path(base, path)
+    if not os.path.isabs(path):
+        if base is None:
+            return None
+        path = os.path.join(base, path)
+
+    # Bash keeps the spelling of a logical cwd. It validates directory
+    # components before collapsing `..` and can fall back to the original
+    # physical path if entering the normalized directory fails.
+    logical = os.path.normpath(path)
+    parts = path.split(os.sep)
+    parents = [os.path.normpath(os.sep.join(parts[:i]) or os.sep)
+               for i, part in enumerate(parts) if part == '..']
+    if parents and (not all(os.path.isdir(parent) for parent in parents)
+                    or not os.path.isdir(logical) or not os.access(logical, os.X_OK)):
+        return resolve_path(None, path)
+    return logical
+
+def shell_directory_mode(args, physical):
+    operands = iter(args)
+    for arg in operands:
+        if len(arg) < 2 or arg[0] not in '+-' or arg == '--':
+            break
+        named = next(operands, None) if arg.endswith('o') else None
+        if 'P' in arg[1:] or named == 'physical':
+            physical = arg[0] == '-'
+    return physical
+
 def check_targets(tokens, base):
     for tok in tokens:
         if not tok or tok.startswith('-'):
@@ -550,7 +599,7 @@ def command_flow(text):
 
 
 def inspect(text, directories, depth=0, docs=None):
-    # Every reachable branch carries its own (cwd, previous cwd) pair.
+    # Every reachable branch carries its own cwd, previous cwd and cd mode.
     if depth > 6 or not directories:
         return
     if docs is None:
@@ -562,21 +611,20 @@ def inspect(text, directories, depth=0, docs=None):
         bodies = docs.get(tuple(st), [])
         body = bodies.pop(0) if bodies else None
         good, bad = set(), set()
-        for base, previous in incoming:
-            state = (base, previous)
+        for base, previous, physical in incoming:
+            state = (base, previous, physical)
             verb, args, location = verb_and_args(st, base)
             if body is not None and verb in ('bash', 'sh', 'zsh', 'dash', 'ksh'):
-                inspect(body, {(base, None)}, depth + 1)
+                inspect(body, {(base, None, False)}, depth + 1)
             hit = check_targets(redirects, base)
             if not hit and verb in ('mkdir', 'cp', 'mv', 'rm', 'tee', 'touch', 'rsync'):
                 hit = check_targets(write_targets(verb, args), location)
             if hit:
                 print('BLOCK ' + hit); raise SystemExit
             if verb == 'cd':
-                dest = [arg for arg in args if arg not in ('--', '-P', '-L')]
-                target = dest[0] if dest else os.path.expanduser('~')
-                destination = previous if target == '-' else resolve_path(base, os.path.expanduser(target))
-                good.add((destination, base))
+                good.add((cd_destination(base, previous, physical, args), base, physical))
+            elif verb == 'set':
+                good.add((base, previous, shell_directory_mode(args, physical)))
             elif literal != 'false':
                 good.add(state)
             if literal not in ('true', ':'):
@@ -648,7 +696,7 @@ def inspect(text, directories, depth=0, docs=None):
 
 try:
     # The tool payload provides cwd but does not provide the shell's OLDPWD.
-    inspect(cmd, {(cwd, None)})
+    inspect(cmd, {(cwd, None, False)})
 except ValueError:
     print('BLOCK unreadable-shell-syntax'); raise SystemExit
 
