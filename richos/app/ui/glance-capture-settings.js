@@ -85,7 +85,8 @@
     const confirmation = el("confirmation"), cancel = el("cancel"), remove = el("remove");
     const message = el("message"), shortcut = el("shortcut");
     const background = el("background"), menuBar = el("menuBar"), backgroundSummary = el("backgroundSummary");
-    const loginItems = el("loginItems");
+    const backgroundRow = background?.parentElement;
+    const loginActions = el("loginActions"), backgroundOff = el("backgroundOff");
     let listening = false;
 
     function paintSurface() {
@@ -107,11 +108,15 @@
       if (onPage) {
         const backgroundOn = view?.background === true;
         const approval = view?.service === "approval";
+        // WebKit can retain a hidden switch in its accessibility tree.
+        if (approval) background.remove();
+        else if (!background.isConnected) backgroundRow.append(background);
         background.disabled = toggle.disabled || approval;
         menuBar.disabled = toggle.disabled || !backgroundOn;
         background.setAttribute("aria-checked", String(backgroundOn));
         menuBar.setAttribute("aria-checked", String(backgroundOn && view?.menuBar === true));
-        loginItems.hidden = !approval;
+        loginActions.hidden = !approval;
+        backgroundOff.disabled = toggle.disabled;
         backgroundSummary.textContent = backgroundMessages[view?.service] ?? "Start at login and capture from any app.";
       }
       if (!view) return;
@@ -171,6 +176,9 @@
       try {
         view = await call(command, args);
         setText(saved, args.setting === "background" && args.enabled !== view.background ? "" : "Saved.");
+        if (args.setting === "background" && args.enabled && view.service === "approval") {
+          await call("glance_capture_open", { loginItems: true });
+        }
       } catch (error) {
         setText(saved, "");
         setText(feedback, String(error));
@@ -207,6 +215,7 @@
     toggle.addEventListener("click", () => updateShortcut(!view.enabled, view.shortcut));
     if (onPage) {
       background.addEventListener("click", () => saveCapture("glance_capture_set", { setting: "background", enabled: !view.background }));
+      backgroundOff.addEventListener("click", () => saveCapture("glance_capture_set", { setting: "background", enabled: false }));
       menuBar.addEventListener("click", () => saveCapture("glance_capture_set", { setting: "menuBar", enabled: !view.menuBar }));
     }
     record.addEventListener("click", () => {
@@ -379,7 +388,8 @@
     const surface = bind(page, {
       toggle: "gp-shortcut", record: "gp-change", feedback: "gp-key-error", saved: "gp-saved",
       keycaps: "gp-keys", keyHint: "gp-key-hint", summary: "gp-shortcut-summary", shortcut: "gp-cap",
-      background: "gp-background", menuBar: "gp-menu-bar", backgroundSummary: "gp-background-summary", loginItems: "gp-login-items",
+      background: "gp-background", menuBar: "gp-menu-bar", backgroundSummary: "gp-background-summary",
+      loginActions: "gp-login-actions", backgroundOff: "gp-background-off",
       open: "gp-after-edit", copy: "gp-after-copy", history: "gp-history", historySummary: "gp-history-summary",
       confirmation: "gp-history-confirm", cancel: "gp-history-keep", remove: "gp-history-remove", message: "gp-workflow-status",
     });

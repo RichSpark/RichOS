@@ -52,7 +52,14 @@ async function open(browser, theme, available = true, delayTools = false, shortc
               return structuredClone(state.shortcut);
             case "glance_capture_set":
               state.shortcut[args.setting] = args.enabled;
-              if (args.setting === "background") state.shortcut.service = args.enabled ? "on" : "off";
+              if (args.setting === "background") {
+                if (args.enabled && window.glanceNeedsApproval) {
+                  state.shortcut.background = false;
+                  state.shortcut.service = "approval";
+                } else {
+                  state.shortcut.service = args.enabled ? "on" : "off";
+                }
+              }
               return structuredClone(state.shortcut);
             case "glance_workflow_status": return structuredClone(state.workflow);
             case "glance_workflow_configure":
@@ -363,9 +370,17 @@ async function main() {
       }
       await page.evaluate(() => window.setGlanceLoginState("approval"));
       await loginItems.waitFor();
-      assertEqual(await background.getAttribute("aria-checked"), "false");
-      assert(await background.isDisabled(), "approval can only be granted in Login Items");
+      assertEqual(await page.locator("#gp-background").count(), 0, "pending approval replaces the switch");
       await loginItems.click();
+      await page.getByRole("button", { name: "Cancel Capture Request", exact: true }).click();
+      await loginItems.waitFor({ state: "hidden" });
+      await page.locator("#gp-background[aria-checked=false]:enabled").waitFor();
+      await page.evaluate(() => { window.glanceNeedsApproval = true; });
+      await background.click();
+      await loginItems.waitFor();
+      assertEqual(await page.locator("#gp-background").count(), 0, "approval is still pending");
+      await page.waitForFunction(() => window.glanceCalls.filter(call =>
+        call.command === "glance_capture_open" && call.args.loginItems).length === 2);
       await page.evaluate(() => window.setGlanceLoginState("on"));
       await page.locator("#gp-background[aria-checked=true]:enabled").waitFor();
 
@@ -387,10 +402,11 @@ async function main() {
       await page.locator("#gp-viewer[aria-checked=true]:enabled").waitFor();
       await page.click("#gp-richfiles");
       const calls = await page.evaluate(() => window.glanceCalls);
-      assertEqual(calls.filter(call => call.command === "glance_capture_open" && call.args.loginItems).length, 1);
+      assertEqual(calls.filter(call => call.command === "glance_capture_open" && call.args.loginItems).length, 2);
       assertEqual(calls.filter(call => call.command === "glance_capture_open" && !call.args.loginItems).length, 1);
       assertEqual(calls.filter(call => call.command === "glance_capture_set").map(call => call.args), [
         { setting: "menuBar", enabled: false }, { setting: "background", enabled: false }, { setting: "background", enabled: true },
+        { setting: "background", enabled: false }, { setting: "background", enabled: true },
       ]);
       assertEqual(calls.filter(call => call.command === "glance_workflow_configure").map(call => call.args), [
         { opensEditor: true, keepsHistory: null }, { opensEditor: false, keepsHistory: null },
