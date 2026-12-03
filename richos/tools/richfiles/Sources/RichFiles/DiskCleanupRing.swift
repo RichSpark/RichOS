@@ -597,11 +597,8 @@ final class CleanupRingView: NSView {
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         let next = target(at: point)
-        if zoom > 1.02, let next, next != zoomTarget, bounds.width > 0, bounds.height > 0 {
-            zoomTarget = next
-            input?.onAnchor(CGPoint(x: point.x / bounds.width, y: point.y / bounds.height))
-            input?.onZoom(next, true)
-        }
+        // The path to the card or inspector can cross other blocks. Hover may
+        // highlight those faces, but only an explicit selection can move the card.
         if hover != next {
             if next == CleanupRingSlice.otherItemsID, zoom <= 1.02, bounds.width > 0, bounds.height > 0 {
                 input?.onAnchor(CGPoint(x: point.x / bounds.width, y: point.y / bounds.height))
@@ -636,7 +633,14 @@ final class CleanupRingView: NSView {
         keyboardTarget = id
         if event.clickCount > 1 && sectors.contains(where: { $0.id == id && $0.folder }) {
             input?.onOpen(id)
-        } else { input?.onSelect(id) }
+        } else {
+            if zoom > 1.02, id != zoomTarget, bounds.width > 0, bounds.height > 0 {
+                zoomTarget = id
+                input?.onAnchor(CGPoint(x: point.x / bounds.width, y: point.y / bounds.height))
+                input?.onZoom(id, true)
+            }
+            input?.onSelect(id)
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -680,11 +684,11 @@ final class CleanupRingView: NSView {
 
     override func magnify(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        applyZoom(1 + event.magnification, at: point, id: target(at: point) ?? zoomTarget)
+        applyZoom(1 + event.magnification, at: point, id: zoomTarget ?? target(at: point))
     }
 
     private func applyZoom(_ factor: Double, at point: CGPoint, id: URL?) {
-        if zoom <= 1.02, bounds.width > 0, bounds.height > 0 {
+        if zoomTarget == nil, id != nil, bounds.width > 0, bounds.height > 0 {
             input?.onAnchor(CGPoint(x: point.x / bounds.width, y: point.y / bounds.height))
         }
         let previous = zoom
