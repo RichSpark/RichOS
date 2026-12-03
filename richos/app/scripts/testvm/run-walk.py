@@ -58,7 +58,7 @@ PHONE_WALKS={'delta-walk.py'}
 VOICE_WALKS={'voice-walk.py','garbage-walk.py','setup-walk.py'}
 # The call walks install their own virtual devices in a guest with only the null speaker
 # (BlackHole, the Mac call lab): never the host passthrough, so --audio is refused to them.
-CALL_WALKS={'meeting-walk.py','richbrief-walk.py'}
+CALL_WALKS={'meeting-walk.py','richbrief-walk.py','meeting-panel-looks-walk.py'}
 
 
 def boot_argv(vm,bundle,home,engine,tailnet,new_user=False,audio=False):
