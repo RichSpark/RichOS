@@ -16,7 +16,8 @@
 //!   keystroke on the Mac passes through.
 //!
 //! PRIVACY, by construction: the callback reads the key code, the auto-repeat flag and, for a
-//! system-defined event, its subtype and data word; compares them with the chosen key; and keeps,
+//! system-defined event, its subtype and data word. Only for the chosen key does it check Option.
+//! It keeps,
 //! logs and sends nothing about any other event. There is no buffer and no logging in it.
 //! Key capture (slice 2) adds one thing it may send: while the window is waiting for a key the
 //! person is choosing (`capture-next-key`, at most [`CAPTURE_FOR_MS`]), the F-number of the next
@@ -69,6 +70,7 @@ extern "C" {
     fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, callback: TapCallback, user: *mut c_void) -> CFMachPortRef;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
+    fn CGEventGetFlags(event: CGEventRef) -> u64;
     fn AXIsProcessTrusted() -> bool;
     fn CGWindowListCopyWindowInfo(options: u32, window: u32) -> *const c_void;
     fn CGWindowLevelForKey(key: i32) -> i32;
@@ -96,6 +98,7 @@ pub fn accessibility_allowed() -> bool {
 /// What the tap tells the tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TapEvent {
+    RestoreOriginal,
     WritingEscape,
     /// His key went down: start or finish a dictation.
     Toggle,
@@ -197,7 +200,12 @@ extern "C" fn callback(_proxy: *mut c_void, etype: u32, event: CGEventRef, user:
         }
         match judge_key(ctx.key.load(Ordering::Relaxed), &read) {
             KeyVerdict::Toggle => {
-                ctx.tx.send(TapEvent::Toggle).ok();
+                // Inspect modifiers only after the existing tap has claimed
+                // the dictation key. Ignore Caps Lock and the hardware Fn bit.
+                let modifiers = unsafe { CGEventGetFlags(event) } & (0xf << 17);
+                ctx.tx.send(if modifiers == 1 << 19 {
+                    TapEvent::RestoreOriginal
+                } else { TapEvent::Toggle }).ok();
                 true
             }
             KeyVerdict::Swallow => true,

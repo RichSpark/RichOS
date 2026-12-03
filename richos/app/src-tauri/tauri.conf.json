@@ -38,6 +38,8 @@
       "icons/icon.ico"
     ],
     "resources": {
+      "../crates/richos-core/src/writing/umless/LICENSE": "Umless/LICENSE",
+      "../third-party/fluidaudio/": "FluidAudio/",
       "../../../docs/legal/THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
       "../native/splash/starter/ruled-standard.mp4": "Splash/ruled-standard.mp4",
       "../native/splash/starter/ruled-standard.bar.json": "Splash/ruled-standard.bar.json",

@@ -88,17 +88,17 @@ window.RichDictationMenu = (function () {
     expanded = !!msg.vocabularyExpanded;
     m.className = recovering ? "rpanel recovery-panel" : "sbmenu";
     m.setAttribute("role", recovering ? "dialog" : "menu");
-    m.setAttribute("aria-label", recovering ? "Recover last draft" : "RichScribe");
+    m.setAttribute("aria-label", recovering ? (msg.recovery.original ? "Original before edits" : "Recover last draft") : "RichScribe");
     var focused = document.activeElement && document.activeElement.dataset;
     var focusAct = focused && focused.act, focusValue = focused && focused.v;
     if (recovering) {
-      m.innerHTML = recoveryHtml(msg.recovery);
+      m.innerHTML = recoveryHtml(msg.recovery, msg.key);
       var expiry = msg.recovery.expiresMs;
       if (msg.recovery.text != null && expiry != null) {
         var current = seq;
         expiryTimer = setTimeout(function () {
           if (seq !== current || !recovering) return;
-          m.innerHTML = recoveryHtml({status:"expired"});
+          m.innerHTML = recoveryHtml({status:"expired", original:msg.recovery.original});
           report();
         }, Math.max(0, expiry - Date.now()));
       }
@@ -129,6 +129,7 @@ window.RichDictationMenu = (function () {
       item("mode", "Faster", "fast", msg.choice === "fast", true) +
       '<div class="sb-hr" role="separator"></div>' +
       vocabulary + '<div class="sb-hr" role="separator"></div>' + recover +
+      (msg.originalAvailable ? item("original", "Original before edits…") : "") +
       (msg.recording ? "" : '<div class="sb-hr" role="separator"></div>' +
         (msg.cleanupAvailable ? item("clean-up", "Clean up last dictation") : '<button class="sb-item is-unavail" type="button" role="menuitem" aria-disabled="true"><span class="sb-check"></span>Clean up last dictation<span class="sb-aside">Nothing to clean up</span></button>') + // richscribe-action: approved action names the last spoken passage.
         (msg.on ? item("rewrite", "Rewrite selected text") : '<button class="sb-item is-unavail" type="button" role="menuitem" aria-disabled="true" data-act="rewrite"><span class="sb-check"></span>Rewrite selected text<span class="sb-aside">Turn RichScribe on</span></button>')) +
@@ -146,17 +147,18 @@ window.RichDictationMenu = (function () {
   function time(ms) {
     return new Date(ms).toLocaleTimeString("en", {hour:"numeric",minute:"2-digit"});
   }
-  function recoveryHtml(draft) {
+  function recoveryHtml(draft, key) {
     var copy = draft.status === "copied", text = draft.text;
     var meta = text != null ? "For " + esc(draft.destination || "the destination app") + " · Finished at " + esc(time(draft.completedMs)) : "";
-    var html = '<div class="rp-head"><span class="rp-ic">' + IC.draft + '</span><div><h2 class="rp-title">Recover last draft</h2><p class="rp-meta">' + meta + '</p></div><button class="rp-x" type="button" aria-label="Close" data-act="close">' + IC.close + '</button></div><div class="rp-body">';
+    var html = '<div class="rp-head"><span class="rp-ic">' + IC.draft + '</span><div><h2 class="rp-title">' + (draft.original ? "Original before edits" : "Recover last draft") + '</h2><p class="rp-meta">' + meta + '</p></div><button class="rp-x" type="button" aria-label="Close" data-act="close">' + IC.close + '</button></div><div class="rp-body">';
     if (text == null) {
       html += '<p class="rp-expired" role="status">' + (copy ? "Copied." : "This draft has expired.") + '</p>';
     } else {
       html += '<p class="rp-text" tabindex="0" aria-label="Draft text">' + esc(text) + '</p><p class="rp-life">This draft stays in memory until ' + esc(time(draft.expiresMs)) + ' or until you quit RichOS. It isn\'t saved after you quit.</p>';
+      if (draft.original) html += '<p class="rp-life">To restore this text, return to the unchanged insertion and press Option + ' + esc(key || "F1") + '. If RichScribe cannot verify the insertion, use Copy.</p>';
       if (draft.status === "copy-failed") html += '<p class="rp-status is-bad" role="alert">Couldn\'t copy. Your draft is still here.</p>';
     }
-    return html + '</div><div class="rp-acts">' + (text != null ? '<button class="dov-btn is-quiet" type="button" data-act="recovery-clear">Clear</button>' : '') + '<span class="rp-spacer"></span><button class="dov-btn is-quiet" type="button" data-act="close">Close</button>' + (text != null ? '<button class="dov-btn" type="button" data-act="recovery-copy">Copy</button>' : '') + '</div>';
+    return html + '</div><div class="rp-acts">' + (text != null && !draft.original ? '<button class="dov-btn is-quiet" type="button" data-act="recovery-clear">Clear</button>' : '') + '<span class="rp-spacer"></span><button class="dov-btn is-quiet" type="button" data-act="close">Close</button>' + (text != null ? '<button class="dov-btn" type="button" data-act="recovery-copy">Copy</button>' : '') + '</div>';
   }
 
   function writingHtml(w) {

@@ -427,10 +427,11 @@ impl Host {
         let settings = self.settings()?;
         let publication = self.vocabulary_publication();
         self.link.publish_vocabulary(0, publication.clone());
+        let personal = crate::dictation::vocabulary::Saved::read(&settings.vocabulary).unwrap_or_default().personal;
         Ok(crate::dictation::vocabulary::View {
             companies: publication.companies,
             selected_company: publication.active.as_ref().map(|s| s.company.id.clone()),
-            rules: publication.active.map(|s| s.rules).unwrap_or_default(),
+            rules: publication.active.map_or(personal, |s| s.rules),
             error: publication.error,
             preview_enabled: settings.live_preview,
             preview_available: self.voice.preview_available(),
@@ -450,19 +451,19 @@ impl Host {
         if company.as_ref().is_some_and(|id| !companies.iter().any(|c| &c.id == id)) {
             return Err("That company is no longer available. Choose a company again.".into());
         }
-        if rules.is_some() && company.is_none() {
-            return Err("Choose a company before saving its spelling rules.".into());
-        }
         if let Some(rules) = &rules { self.voice.check_vocabulary(rules.clone())?; }
         let writer = self.writing.lock().unwrap_or_else(|p| p.into_inner());
         let result = store::try_update(&self.data_dir, |settings| {
             let mut saved = Saved::read(&settings.vocabulary)?;
-            if rules.is_some() && saved.selected_company != company {
-                return Err("The vocabulary company changed. Choose it again before saving.".into());
-            }
-            saved.selected_company = company.clone();
-            if let (Some(id), Some(rules)) = (company, rules) {
-                saved.by_company.insert(id, rules);
+            match (company, rules) {
+                (None, Some(rules)) => saved.personal = rules,
+                (Some(id), Some(rules)) => {
+                    if saved.selected_company.as_ref() != Some(&id) {
+                        return Err("The vocabulary company changed. Choose it again before saving.".into());
+                    }
+                    saved.by_company.insert(id, rules);
+                }
+                (company, None) => saved.selected_company = company,
             }
             settings.vocabulary = serde_json::to_value(saved).map_err(|e| e.to_string())?;
             Ok(())
@@ -1152,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn vocabulary_writes_require_an_explicit_registered_company_and_keep_other_companies() {
+    fn personal_vocabulary_stores_rules_with_no_company_and_keeps_company_scopes() {
         use crate::dictation::vocabulary::Company;
         use richos_voice::dictation_vocabulary::Rule;
         struct Companies;
@@ -1168,7 +1169,7 @@ mod tests {
         let host = Host::new(Arc::new(Link::default()), dir.clone(), "test".into(), Arc::new(Companies));
         assert!(host.vocabulary_view().unwrap().selected_company.is_none());
         let rule = |spelling: &str| Rule { spelling: spelling.into(), heard_as: "rich scribe".into() };
-        assert!(host.change_vocabulary(None, Some(vec![rule("A")])).is_err());
+        assert_eq!(host.change_vocabulary(None, Some(vec![rule("Personal")])).unwrap().rules[0].spelling, "Personal");
         assert!(host.change_vocabulary(Some("unknown".into()), None).is_err());
         assert_eq!(host.change_vocabulary(Some("a".into()), None).unwrap().selected_company.as_deref(), Some("a"));
         host.change_vocabulary(Some("a".into()), Some(vec![rule("A")])).unwrap();
@@ -1180,6 +1181,7 @@ mod tests {
         assert_eq!(host.change_vocabulary(Some("a".into()), None).unwrap().rules[0].spelling, "A");
         host.change_vocabulary(None, None).unwrap();
         assert!(host.vocabulary_publication().active.is_none());
+        assert_eq!(host.vocabulary_view().unwrap().rules[0].spelling, "Personal");
         host.update(|s| s.vocabulary = serde_json::json!({"byCompany": "broken"})).unwrap();
         assert!(host.vocabulary_view().unwrap().error.is_some());
         assert!(!host.set_preview(false).unwrap().preview_enabled,

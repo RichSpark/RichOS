@@ -242,6 +242,11 @@ impl Corpus {
         self.roots.get(prefix).map(|root| (root.as_path(), relative))
     }
 
+    pub(crate) fn indexed_path(&self, key: &str) -> Option<PathBuf> {
+        let (root, relative) = self.origin(key)?;
+        Some(root.join(relative))
+    }
+
     pub fn resolve_key(&self, key: &str) -> Result<PathBuf, String> {
         let (root, relative) = self.origin(key).ok_or("That document is no longer in a search folder.")?;
         if self.excluded.iter().any(|prefix| root.starts_with(prefix)

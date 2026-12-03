@@ -328,6 +328,20 @@ async function main() {
     await page.close();
   });
 
+  await run.check("the original has a copy fallback and shows the current restore shortcut", async () => {
+    const page=await open(browser,MENU);
+    const msg={seq:9,on:true,key:"F6",theme:"dark",originalAvailable:true};
+    await say(page,"dictation-menu",msg);
+    await page.locator('[data-act="original"]').click();
+    assertEqual(await page.evaluate(()=>window.__calls.filter(c=>c[0]==="dictation_menu_act").pop()[1].act),"original");
+    await say(page,"dictation-menu",{...msg,seq:10,recovery:{original:true,text:"old <words>",destination:"Mail",completedMs:Date.now(),expiresMs:Date.now()+60000}});
+    assertEqual(await page.locator(".rp-text").textContent(),"old <words>");
+    assert((await text(page,"#sbMenu")).includes("Option + F6"));
+    assertEqual(await page.locator('[data-act="recovery-clear"]').count(),0);
+    assertEqual(await page.locator('[data-act="recovery-copy"]').count(),1);
+    await page.close();
+  });
+
   await run.check("recovery shows the complete selectable draft and removes its text on copy, close and expiry", async () => {
     const page=await open(browser,MENU);
     const draft="<not markup>\n"+"A full business sentence. ".repeat(2000)+"END OF DRAFT";

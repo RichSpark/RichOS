@@ -17,6 +17,7 @@ use objc2::runtime::{AnyClass, AnyObject};
 use richos_voice::dictation::{delivery_permission, insert_plan, restore_clipboard, spaced, DeliveryPermission, FieldIdentity, Insert, PLAIN_TEXT_TYPE, RESTORE_AFTER, TRANSIENT_TYPE};
 use richos_voice::dictation_bar::{words_range, Rect};
 use std::ffi::{c_void, CStr, CString};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 type AXUIElementRef = *const c_void;
@@ -29,6 +30,7 @@ extern "C" {
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: *mut CFTypeRef) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, seconds: f32) -> i32;
     fn AXUIElementSetAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: CFTypeRef) -> i32;
     fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
@@ -184,25 +186,7 @@ impl Anchor {
 
     pub fn can_replace(&self, proposal:&str)->bool {
         let Some(field)=self.destination.field.as_ref() else{return false};
-        // Prose applications with native edit/undo behavior. Other fields can
-        // still use the revision through explicit Copy. Browser/Slack behavior
-        // remains subject to the real per-app release matrix.
-        let prose=self.destination.pid.and_then(bundle_of).is_some_and(|id| {
-            if matches!(id.as_str(),"com.apple.TextEdit"|"com.apple.mail"|"com.tinyspeck.slackmacgap") {return true}
-            if !matches!(id.as_str(),"com.apple.Safari"|"com.google.Chrome") {return false}
-            // Read only target metadata, never page text. Unknown browser
-            // execution semantics, including terminals, remain explicit Copy.
-            let mut element=Some(field.clone());
-            for _ in 0..12 {
-                let Some(current)=element else {break};
-                if ["AXURL","AXDocument"].iter().filter_map(|key|string_attribute(current.0,key))
-                    .any(|url|prose_browser_url(&url)) {return true}
-                element=attribute(current.0,"AXParent");
-            }
-            false
-        });
-        let role=string_attribute(field.0,"AXRole");
-        prose && role.as_deref()==Some("AXTextArea") && !proposal.contains('\0') &&
+        self.destination.accepts_prose() && !proposal.contains('\0') &&
             self.destination.permission(false)==DeliveryPermission::Paste &&
             selected_range(field)==Some(self.selection) &&
             range_text(field,self.range.location,self.range.length).as_deref()==Some(&self.original)
@@ -231,6 +215,37 @@ impl Anchor {
             Replacement::Replaced {text,anchor}
         },
             Delivery::Sent|Delivery::Check=>Replacement::Check,_=>Replacement::CopyOnly})
+    }
+
+    // Learn only on a verified prose surface. Query the count and a bounded
+    // range, never AXValue, the clipboard or keystrokes. AX offsets are UTF-16.
+    fn learning_count(&self) -> Option<isize> {
+        let field = self.destination.field.as_ref()?;
+        if self.destination.secure || self.range.length > 2048 ||
+            self.destination.permission(false) != DeliveryPermission::Paste ||
+            !self.destination.accepts_prose() { return None; }
+        let value = attribute(field.0, "AXNumberOfCharacters")?;
+        // SAFETY: the owned attribute lives until the number has been copied.
+        let number = unsafe { CFType::wrap_under_get_rule(value.0 as _) }
+            .downcast::<core_foundation::number::CFNumber>()?;
+        isize::try_from(number.to_i64()?).ok().filter(|n| *n >= 0)
+    }
+
+    pub fn spelling_sample(&self, prior: Option<isize>) -> Option<(isize, String)> {
+        let field = self.destination.field.as_ref()?;
+        if unsafe { AXUIElementSetMessagingTimeout(field.0, 0.030) } != 0 { return None; }
+        let sample = (|| {
+            let count = self.learning_count()?;
+            let delta = count.checked_sub(prior.unwrap_or(count))?;
+            if delta.unsigned_abs() > 32 { return None; }
+            let length = self.range.length.checked_add(delta)?;
+            if !(1..=2048).contains(&length) || self.range.location.checked_add(length)? > count { return None; }
+            let text = range_text(field, self.range.location, length)?;
+            if (prior.is_none() && text != self.original) || self.learning_count()? != count { return None; }
+            Some((count, text))
+        })();
+        unsafe { AXUIElementSetMessagingTimeout(field.0, 0.0) };
+        sample
     }
 
     fn source_selected(&self)->bool {
@@ -277,6 +292,48 @@ impl Destination {
         Self { pid, name, window, field, secure }
     }
 
+    pub fn is_richos(&self) -> bool {
+        self.pid.and_then(bundle_of).as_deref() == Some("com.richos.app")
+    }
+
+    /// Read the destination window's document identity for context selection.
+    pub fn local_document(&self) -> Option<PathBuf> {
+        if self.secure { return None; }
+        let window = self.window.as_ref()?;
+        // The timeout applies only to this retained AX proxy and bounds the
+        // metadata read even if the destination application is unresponsive.
+        if unsafe { AXUIElementSetMessagingTimeout(window.0, 0.030) } != 0 { return None; }
+        let value = string_attribute(window.0, "AXDocument");
+        unsafe { AXUIElementSetMessagingTimeout(window.0, 0.0) };
+        local_document_path(value.as_deref()?)
+    }
+
+    /// Require a known prose editor before automatic paste of a multiline revision.
+    /// Some other apps treat newlines from a paste as a submission.
+    pub fn accepts_prose(&self) -> bool {
+        let Some(field) = self.field.as_ref() else { return false };
+        if string_attribute(field.0, "AXRole").as_deref() != Some("AXTextArea") {
+            return false;
+        }
+        let Some(bundle) = self.pid.and_then(bundle_of) else { return false };
+        if matches!(bundle.as_str(), "com.apple.TextEdit" | "com.apple.mail" | "com.tinyspeck.slackmacgap") {
+            return true;
+        }
+        if !matches!(bundle.as_str(), "com.apple.Safari" | "com.google.Chrome") {
+            return false;
+        }
+        let mut element = Some(field.clone());
+        for _ in 0..12 {
+            let Some(current) = element else { break };
+            if ["AXURL", "AXDocument"].iter().filter_map(|key| string_attribute(current.0, key))
+                .any(|url| prose_browser_url(&url)) {
+                return true;
+            }
+            element = attribute(current.0, "AXParent");
+        }
+        false
+    }
+
     pub fn permission(&self, navigated: bool) -> DeliveryPermission {
         let now = Self::capture();
         let same_app = self.pid.is_some() && self.pid == now.pid;
@@ -289,6 +346,14 @@ impl Destination {
         };
         delivery_permission(same_app, same_window, field, now.secure, navigated)
     }
+}
+
+fn local_document_path(value: &str) -> Option<PathBuf> {
+    let url = tauri::Url::parse(value).ok()?;
+    if url.scheme() != "file" || url.host_str().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    url.to_file_path().ok()
 }
 
 fn app_name(pid: i32) -> Option<String> {
@@ -920,6 +985,15 @@ pub fn front_is_finder()->bool {frontmost_pid().and_then(bundle_of).as_deref()==
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dictation_context_accepts_local_document_urls_only() {
+        let local = super::local_document_path("file:///Users/example/Status%20report.txt").unwrap();
+        assert_eq!(local, std::path::Path::new("/Users/example/Status report.txt"));
+        for value in ["https://example.test/Status.txt", "file://server/share/Status.txt", "file:///Status.txt#section", "Status.txt"] {
+            assert!(super::local_document_path(value).is_none());
+        }
+    }
+
     #[test]
     fn exact_replacement_preserves_paragraphs_and_opening_punctuation() {
         for (text,before,after) in [

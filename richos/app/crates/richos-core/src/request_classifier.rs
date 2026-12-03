@@ -22,6 +22,7 @@ pub(crate) struct Live {
     tools: bool,
     private_text: bool,
     rate_limit_error: Option<&'static str>,
+    pub(crate) quota_limit: Option<crate::claude_accounts::UsageLimit>,
     pub(crate) initialized_at: Option<Instant>,
 }
 impl Drop for Live {
@@ -151,7 +152,11 @@ impl Provider {
 
     /// Explicit text assistance retains the existing login and tool-free launch,
     /// with no automatic retries, diagnostics containing content or other traffic.
-    pub(crate) fn private_text(mut self)->Self { self.private_text=true; self }
+    pub(crate) fn private_text(mut self, model: Option<&str>)->Self {
+        self.private_text=true;
+        if let Some(model) = model { self.model = model.into(); }
+        self
+    }
 
     /// The same launch on `model` (a CLI alias) at high effort, with only the `tools` named.
     pub(crate) fn writing(mut self, model:&str, tools:&'static str)->Self {
@@ -176,7 +181,9 @@ impl Provider {
                 .env("CLAUDE_CODE_MAX_RETRIES","0")
                 .env("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK","1")
                 .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","1")
-                .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST","1")
+                // This request uses the selected Claude Code subscription's own
+                // login. Host-managed mode expects the embedding host to authenticate.
+                .env_remove("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST")
                 .env_remove("CLAUDE_CODE_ENABLE_TELEMETRY")
                 .env_remove("CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL")
                 .env("DISABLE_TELEMETRY","1");
@@ -236,16 +243,24 @@ impl Provider {
             None
         };
         Ok(Live {child,input:Some(input),frames,readers:vec![writer,reader],
-            model:(self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,initialized_at:None})
+            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_limit:None,initialized_at:None})
     }
 
 }
 
 impl Live {
-    /// One request, one answer. `answer` reads the provider's final `result` frame; another
-    /// model, a tool call or an error frame is refused before it is read.
+    /// One request, one answer from the requested model.
     pub(crate) fn exchange(&mut self, request:String, deadline:Instant, canceled:impl Fn()->bool,
         answer:fn(&Value)->Result<String,String>)->Result<String,String> {
+        self.exchange_with_fallback(request, deadline, canceled, answer, None)
+    }
+
+    pub(crate) fn model(&self) -> Option<&str> { self.model.as_deref() }
+
+    /// A private edit may accept one specific alternate model. Once an
+    /// assistant frame arrives, every further frame must use that same model.
+    pub(crate) fn exchange_with_fallback(&mut self, request:String, deadline:Instant, canceled:impl Fn()->bool,
+        answer:fn(&Value)->Result<String,String>, fallback:Option<&str>)->Result<String,String> {
         if canceled() || Instant::now()>=deadline {return Err("Classification canceled or slow".into())}
         self.input.as_ref().ok_or("Classifier closed")?.send(request).map_err(|e|e.to_string())?;
         let mut model_seen=false;
@@ -257,8 +272,11 @@ impl Live {
                 Ok(frame)=>frame?,Err(mpsc::RecvTimeoutError::Timeout)=>continue,
                 Err(_)=>return Err("Classifier disconnected".into()),
             };
-            if let Some(reason) = self.rate_limit_error.filter(|_| crate::native::usage_limit_signal(&frame).is_some()) {
-                return Err(reason.into());
+            if let Some(reason) = self.rate_limit_error {
+                if let Some(limit) = crate::native::usage_limit_signal(&frame) {
+                    self.quota_limit = Some(limit);
+                    return Err(reason.into());
+                }
             }
             if !self.tools && frame["type"]=="system" && frame["subtype"]=="init" && frame["tools"].as_array().is_some_and(|tools|!tools.is_empty()) {
                 return Err("Classifier unexpectedly has tools".into())
@@ -267,6 +285,11 @@ impl Live {
                 self.initialized_at.get_or_insert_with(Instant::now);
             }
             if frame["type"]=="assistant" {
+                if self.private_text && !model_seen {
+                    if let Some(other) = fallback.filter(|name| frame["message"]["model"] == *name) {
+                        self.model = Some(other.to_owned());
+                    }
+                }
                 if self.model.as_ref().is_some_and(|model|frame["message"]["model"]!=model.as_str()) || !self.tools && frame["message"]["content"].as_array()
                     .is_some_and(|blocks|blocks.iter().any(|b|b["type"]=="tool_use")) {return Err("Invalid classifier model or action".into())}
                 model_seen=true;

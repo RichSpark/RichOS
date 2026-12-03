@@ -1923,6 +1923,7 @@
   const vocabularyRules = {};
   let vocabularyCompany = null;
   let vocabularyPreview = false;
+  let automaticCleanup = false, spellingMemory = null;
   let writingAllowed = !!preset.writingAllowed;
   const vocabularyFixture = Object.assign({previewAvailable:true,error:null,failNextSave:null}, preset.dictationVocabulary || {});
   function vocabularyView() {
@@ -4021,9 +4022,10 @@
           }
           const company = args.company || null;
           if (company && !entityChoiceOf().options.some(c => c.id === company)) throw "That company is no longer available. Choose a company again.";
-          if (args.rules && !company) throw "Choose a company before saving its spelling rules.";
-          vocabularyCompany = company;
-          if (args.rules) vocabularyRules[company] = structuredClone(args.rules);
+          if (args.rules) {
+            if (company && vocabularyCompany !== company) throw "The vocabulary company changed. Choose it again before saving.";
+            vocabularyRules[company] = structuredClone(args.rules);
+          } else vocabularyCompany = company;
           return vocabularyView();
         }
         case "dictation_writing_allowed":
@@ -4032,6 +4034,15 @@
             writingAllowed = args.on;
           }
           return {allowed:writingAllowed};
+        case "dictation_automatic_cleanup":
+          if (typeof args.on === "boolean") {
+            dictationCalls.push({cmd,on:args.on});
+            automaticCleanup = args.on;
+          }
+          if (args.learn && automaticCleanup) spellingMemory = {generation:"fixture", pairs:[{from:"Karen", to:"Karin", confirmed:true}]};
+          if (!automaticCleanup || args.learn === false) spellingMemory = null;
+          if (spellingMemory && args.generation === spellingMemory.generation) spellingMemory.pairs.splice(args.forget, 1);
+          return {enabled:automaticCleanup, memory:spellingMemory};
         case "dictation_set_preview":
           dictationCalls.push({cmd,on:!!args.on});
           vocabularyPreview = !!args.on;

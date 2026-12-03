@@ -575,7 +575,7 @@ async fn fetch_rich_voice(dir: &std::path::Path) -> Result<(), String> {
         let n = n + 1;
         let mut last = String::new();
         for attempt in 1..=provision::MAX_ATTEMPTS {
-            match fetch_rich_voice_file(dir, &pin).await {
+            match fetch_pinned_file(dir, &pin).await {
                 Ok(()) => {
                     last.clear();
                     break;
@@ -596,7 +596,7 @@ async fn fetch_rich_voice(dir: &std::path::Path) -> Result<(), String> {
 
 /// One file: stream it to `<name>.part`, check its size and sha256 against the pin, and only then
 /// give it its real name, so the loader can never see a half-written or substituted file.
-async fn fetch_rich_voice_file(dir: &std::path::Path, pin: &richos_voice::pocket::PinnedFile) -> Result<(), String> {
+pub(crate) async fn fetch_pinned_file(dir: &std::path::Path, pin: &richos_voice::pocket::PinnedFile) -> Result<(), String> {
     use std::io::Write;
     let part = dir.join(format!("{}.part", pin.name));
     let dest = dir.join(pin.name);

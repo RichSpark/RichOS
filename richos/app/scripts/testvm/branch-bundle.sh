@@ -94,6 +94,11 @@ if [ "$RICHDESKTOP" -eq 1 ]; then
   ditto "$STAGE/richdesktop/RichDesktop.app" "$STAGE/RichOS.app/Contents/Applications/RichDesktop.app"
 fi
 if [ "$COMPANION" -eq 1 ]; then
+  # The shipping app includes this signed llama.cpp helper for local spelling and formatting.
+  SEARCH_RESOURCES="$(python3 "$APP_DIR/scripts/build-search-resources.py")"
+  mkdir -p "$STAGE/RichOS.app/Contents/Resources/RichFinder"
+  install -m 755 "$SEARCH_RESOURCES/llama-server" "$STAGE/RichOS.app/Contents/Resources/RichFinder/llama-server"
+  codesign --force --sign - --timestamp=none "$STAGE/RichOS.app/Contents/Resources/RichFinder/llama-server"
   COMPANION_BIN="$(python3 "$APP_DIR/scripts/prepare-companion.py" --binary)"
   install -m 755 "$COMPANION_BIN" "$STAGE/RichOS.app/Contents/MacOS/richos-companion"
   codesign --force --sign - --timestamp=none "$STAGE/RichOS.app/Contents/MacOS/richos-companion"

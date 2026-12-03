@@ -1,4 +1,4 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.2
 //
 // RichOS macOS capture companion (P2) — the system architecture §5.2, feeding P1's frozen
 // capture->pipeline contract (schemaVersion 2). See ./README.md.
@@ -19,17 +19,22 @@ let package = Package(
         // general system-audio capture usable from 14.4+ (architecture §5.2). Dev/host machine is 15.6.
         .macOS(.v14)
     ],
+    dependencies: [
+        .package(url: "https://github.com/FluidInference/FluidAudio.git",
+                 revision: "a6b826ce9a09028fc685a4b32a8927ec920c3188", traits: [])
+    ],
     targets: [
         .target(
             name: "RichOSCompanionCore"
         ),
         .executableTarget(
             name: "richos-companion",
-            dependencies: ["RichOSCompanionCore"]
+            dependencies: ["RichOSCompanionCore", .product(name: "FluidAudio", package: "FluidAudio")]
         ),
         .testTarget(
             name: "RichOSCompanionCoreTests",
             dependencies: ["RichOSCompanionCore"]
         ),
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )

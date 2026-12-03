@@ -69,6 +69,19 @@ pub struct Settings {
     pub live_preview: bool,
     #[serde(default,deserialize_with="optional_consent",skip_serializing_if="Option::is_none")]
     pub writing_consent: Option<WritingConsent>,
+    #[serde(default, deserialize_with = "optional_consent", skip_serializing_if = "Option::is_none")]
+    pub automatic_cleanup_consent: Option<WritingConsent>,
+    #[serde(default, deserialize_with = "super::learning::optional", skip_serializing_if = "Option::is_none")]
+    pub spelling_memory: Option<super::learning::Memory>,
+    /// Older grants permitted only finished dictations.
+    #[serde(default)]
+    pub cleanup_during_capture: bool,
+    /// Let already authorized RichFinder and Loro sources supply local-only spellings in any app.
+    #[serde(default)]
+    pub personal_spelling_context: bool,
+    /// Allow the pinned on-device text formatter to be downloaded and kept ready.
+    #[serde(default)]
+    pub on_device_formatting: bool,
 }
 
 impl Default for Settings {
@@ -86,6 +99,11 @@ impl Default for Settings {
             vocabulary: serde_json::Value::Null,
             live_preview: false,
             writing_consent: None,
+            automatic_cleanup_consent: None,
+            spelling_memory: None,
+            cleanup_during_capture: false,
+            personal_spelling_context: false,
+            on_device_formatting: false,
         }
     }
 }

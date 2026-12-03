@@ -195,7 +195,18 @@
 
   let vocabulary = null, vocabularyBusy = false, vocabularyError = null, vocabularyForm = null;
   let vocabularyPicker = false, moreOptions = false, vocabularySaved = false, vocabularyEpoch = 0;
-  let writingAllowed = false, writingBusy = false;
+  let spellingMemory = null;
+  function spellingOptions() {
+    if (!automaticCleanup) return "";
+    const pairs = spellingMemory?.pairs || [];
+    const rows = pairs.map((pair, index) => {
+      const conflict = pairs.some(other => (pair.signature && other.signature ? pair.heard === other.heard : other.from.toLowerCase() === pair.from.toLowerCase()) && other.to !== pair.to);
+      const status = conflict ? "Paused because spellings conflict" : pair.confirmed ? "Learned" : "Waiting for a second correction";
+      return `<div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">${esc([pair.from, ...(pair.variants || [])].join(" / "))} → ${esc(pair.to)}</span><span class="mo-row-s">${status}${pair.signature ? " · Sign-offs only" : ""}</span></span><button type="button" class="voc-edit" data-act="forget-spelling" data-index="${index}" aria-label="Forget ${esc(pair.to)}" ${writingBusy ? "disabled" : ""}>Forget</button></div>`;
+    }).join("");
+    return `<div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Learn spelling corrections</span><span class="mo-row-s">When you dictate again in the same supported field, RichScribe can check a short stretch of text around the last insertion. It saves up to 64 name changes on this Mac across companies and records whether the text changed. After two matching corrections it can reuse a spelling. Turning this or automatic cleanup off erases saved changes.</span></span><button class="dict-switch" type="button" role="switch" data-act="learn-spelling" aria-label="Learn spelling corrections" aria-checked="${!!spellingMemory}" ${writingBusy ? "disabled" : ""}></button></div>${rows}<p class="mo-note">${ICON.info}<span>To recover the original wording after cleanup, press Option + ${esc(keyName())} before you dictate again. If the text has changed, you can copy the original instead.</span></p>`;
+  }
+  let writingAllowed = false, writingBusy = false, automaticCleanup = false;
   window.addEventListener("richos:company-order-changed", () => {
     if (!sheet.hidden && vocabularyPicker) paintSheet();
   });
@@ -208,12 +219,14 @@
     if (sheet.hidden || vocabularyBusy || writingBusy) return;
     const epoch = ++vocabularyEpoch;
     try {
-      const replies = await Promise.allSettled([bridge.invoke("dictation_vocabulary", {}), bridge.invoke("dictation_writing_allowed", {on:null})]);
+      const replies = await Promise.allSettled([bridge.invoke("dictation_vocabulary", {}), bridge.invoke("dictation_writing_allowed", {on:null}), bridge.invoke("dictation_automatic_cleanup", {on:null})]);
       if (epoch !== vocabularyEpoch) return;
       if (replies[0].status !== "fulfilled") throw replies[0].reason;
       const next = replies[0].value;
       vocabulary = next;
       writingAllowed = replies[1].status === "fulfilled" && !!(replies[1].value && replies[1].value.allowed);
+      spellingMemory = replies[2].status === "fulfilled" ? replies[2].value?.memory || null : null;
+      automaticCleanup = replies[2].status === "fulfilled" && !!replies[2].value?.enabled;
       vocabularyError = null;
       if (vocabularyForm && vocabularyForm.company !== next.selectedCompany) {
         vocabularyForm.error = "The selected company changed. Choose the company again before saving this spelling.";
@@ -244,50 +257,42 @@
   }
 
   function vocabularyHtml() {
-    let html = `<section class="dict-sec" id="dict-vocabulary"><div class="dict-sec-h"><h4 class="dict-sec-t">Vocabulary</h4>${vocabularySaved ? '<span class="dict-saved" role="status">Saved.</span>' : ""}</div><p class="voc-lede">Fix the spelling of names you use often. Choose a company to keep its spelling rules separate.</p>`;
+    let html = `<section class="dict-sec" id="dict-vocabulary"><div class="dict-sec-h"><h4 class="dict-sec-t">Vocabulary</h4>${vocabularySaved ? '<span class="dict-saved" role="status">Saved.</span>' : ""}</div><p class="voc-lede">Personal spellings work anywhere you dictate. Use them for names or terms RichScribe consistently mishears.</p>`;
     if (!vocabulary) return html + `<p class="voc-state" role="status">${esc(vocabularyError || "Loading…")}</p></section>`;
     const companies = window.RichCompanyOrder(vocabulary.companies || []), selected = vocabulary.selectedCompany;
     const company = companies.find(c => c.id === selected);
-    if (!companies.length) {
-      html += `<div class="voc-empty">${ICON.info}<p class="voc-empty-t">Add a company in RichOS to save its vocabulary.</p><button class="dict-btn" type="button" data-act="voc-add-company">Add company</button></div>`;
-      if (vocabularyForm) html += spellingFormHtml();
-    } else {
-      html += `<div class="voc-pick"><span class="voc-pick-l" id="voc-company-label">Company</span><div class="voc-pop"><button class="voc-select" type="button" id="voc-company" aria-labelledby="voc-company-label voc-company-name" aria-haspopup="listbox" aria-expanded="${vocabularyPicker}" aria-controls="voc-companies" data-act="voc-picker" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}><span id="voc-company-name">${esc(company ? company.name : "None")}</span>${downChevron}</button>`;
+    if (companies.length) {
+      html += `<div class="voc-pick"><span class="voc-pick-l" id="voc-company-label">Spelling rules</span><div class="voc-pop"><button class="voc-select" type="button" id="voc-company" aria-labelledby="voc-company-label voc-company-name" aria-haspopup="listbox" aria-expanded="${vocabularyPicker}" aria-controls="voc-companies" data-act="voc-picker" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}><span id="voc-company-name">${esc(company ? company.name : "Personal")}</span>${downChevron}</button>`;
       if (vocabularyPicker) {
         html += '<div class="voc-list" id="voc-companies" role="listbox" aria-labelledby="voc-company-label">';
-        [{id:"",name:"None"}, ...companies].forEach(c => {
+        [{id:"",name:"Personal"}, ...companies].forEach(c => {
           const chosen = (selected || "") === c.id;
           html += `<button class="voc-opt" type="button" role="option" aria-selected="${chosen}" data-act="voc-company" data-company="${esc(c.id)}">${chosen ? ICON.check : '<span class="voc-nock"></span>'}${esc(c.name)}</button>`;
         });
         html += '</div>';
       }
       html += '</div></div>';
-      if (vocabularyError || vocabulary.error) html += `<div class="voc-warn" role="alert">${ICON.info}<p>${esc(vocabularyError || vocabulary.error)}</p></div>`;
-      if (!company) {
-        html += '<p class="voc-state">No vocabulary selected.</p>';
-        if (vocabularyForm) html += spellingFormHtml();
-      }
-      else {
-        const rules = vocabulary.rules || [];
-        if (rules.length) {
-          html += `<div class="voc-table" role="table" aria-label="Spelling rules for ${esc(company.name)}"><div class="voc-tr voc-th" role="row"><span role="columnheader">Correct spelling</span><span role="columnheader">Heard as</span><span role="columnheader" aria-label="Actions"></span></div>`;
-          rules.forEach((rule, index) => {
-            if (vocabularyForm && vocabularyForm.index === index) {
-              html += `<div role="row"><div role="cell" class="voc-edit-cell">${spellingFormHtml()}</div></div>`;
-              return;
-            }
-            html += `<div class="voc-tr" role="row"><span class="voc-spell" role="cell">${esc(rule.spelling)}</span><span class="voc-heard" role="cell">${esc(rule.heardAs || rule.spelling.toLowerCase())}</span><span class="voc-acts" role="cell"><button class="dict-btn dict-btn-quiet" type="button" data-act="voc-edit" data-index="${index}" aria-label="Edit ${esc(rule.spelling)}" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}>Edit</button><button class="dict-btn dict-btn-quiet" type="button" data-act="voc-remove" data-index="${index}" aria-label="Remove ${esc(rule.spelling)}" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}>Remove</button></span></div>`;
-          });
-          html += '</div>';
-        } else html += '<p class="voc-state">No spelling rules yet.</p>';
-        if (vocabularyForm && vocabularyForm.index === null) html += spellingFormHtml();
-        else if (!vocabularyForm) html += `<button class="dict-btn voc-add" type="button" data-act="voc-add" ${vocabularyBusy ? "disabled" : ""}>${plus}Add spelling</button>`;
-      }
     }
+    if (vocabularyError || vocabulary.error) html += `<div class="voc-warn" role="alert">${ICON.info}<p>${esc(vocabularyError || vocabulary.error)}</p></div>`;
+    const rules = vocabulary.rules || [];
+    if (rules.length) {
+      const label = company ? `Spelling rules for ${company.name}` : "Personal spelling rules";
+      html += `<div class="voc-table" role="table" aria-label="${esc(label)}"><div class="voc-tr voc-th" role="row"><span role="columnheader">Correct spelling</span><span role="columnheader">Heard as</span><span role="columnheader" aria-label="Actions"></span></div>`;
+      rules.forEach((rule, index) => {
+        if (vocabularyForm && vocabularyForm.index === index) {
+          html += `<div role="row"><div role="cell" class="voc-edit-cell">${spellingFormHtml()}</div></div>`;
+          return;
+        }
+        html += `<div class="voc-tr" role="row"><span class="voc-spell" role="cell">${esc(rule.spelling)}</span><span class="voc-heard" role="cell">${esc(rule.heardAs || rule.spelling.toLowerCase())}</span><span class="voc-acts" role="cell"><button class="dict-btn dict-btn-quiet" type="button" data-act="voc-edit" data-index="${index}" aria-label="Edit ${esc(rule.spelling)}" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}>Edit</button><button class="dict-btn dict-btn-quiet" type="button" data-act="voc-remove" data-index="${index}" aria-label="Remove ${esc(rule.spelling)}" ${vocabularyBusy || vocabularyForm ? "disabled" : ""}>Remove</button></span></div>`;
+      });
+      html += '</div>';
+    } else html += '<p class="voc-state">No spelling rules yet.</p>';
+    if (vocabularyForm && vocabularyForm.index === null) html += spellingFormHtml();
+    else if (!vocabularyForm) html += `<button class="dict-btn voc-add" type="button" data-act="voc-add" ${vocabularyBusy ? "disabled" : ""}>${plus}Add spelling</button>`;
     html += '</section>';
     const available = !!vocabulary.previewAvailable;
     html += `<section class="dict-sec"><button class="mo-toggle" type="button" data-act="voc-more" aria-expanded="${moreOptions}" aria-controls="dict-more-body">${chevron}More options<span class="mo-sum">Live preview ${!available ? "unavailable" : vocabulary.previewEnabled ? "on" : "off"}</span></button>`;
-    if (moreOptions) html += `<div class="mo-body" id="dict-more-body"><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Live preview</span><span class="mo-row-s">${available ? "See recent words while you speak. The final text may differ." : "Live preview isn't available on this Mac. RichScribe still works."}</span></span><button class="dict-switch" type="button" role="switch" data-act="voc-preview" aria-label="Live preview" aria-checked="${available && vocabulary.previewEnabled}" aria-disabled="${!available}" ${!available || vocabularyBusy ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Allow writing assistance with Claude</span><span class="mo-row-s">When you choose Clean up or Rewrite, your text and instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits. Permission is requested the first time you choose either action.</span></span><button class="dict-switch" type="button" role="switch" data-act="writing-allowed" aria-label="Allow writing assistance with Claude" aria-checked="${writingAllowed}" ${writingBusy || !writingAllowed ? "disabled" : ""}></button></div><p class="mo-note">${ICON.info}<span>Your recent draft stays in memory for up to 30 minutes while RichOS is open. It isn't saved after you quit.</span></p></div>`;
+    if (moreOptions) html += `<div class="mo-body" id="dict-more-body"><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Live preview</span><span class="mo-row-s">${available ? "See recent words while you speak. The final text may differ." : "Live preview isn't available on this Mac. RichScribe still works."}</span></span><button class="dict-switch" type="button" role="switch" data-act="voc-preview" aria-label="Live preview" aria-checked="${available && vocabulary.previewEnabled}" aria-disabled="${!available}" ${!available || vocabularyBusy ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Allow writing assistance with Claude</span><span class="mo-row-s">When you choose Clean up or Rewrite, your text and instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits. Permission is requested the first time you choose either action.</span></span><button class="dict-switch" type="button" role="switch" data-act="writing-allowed" aria-label="Allow writing assistance with Claude" aria-checked="${writingAllowed}" ${writingBusy || !writingAllowed ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Clean up automatically</span><span class="mo-row-s">RichScribe can send draft text while you speak and matching spelling hints to Claude Code using your current subscription. If Claude Code is unavailable and Codex reviews are enabled in RichOS, Codex can clean up the same text using your ChatGPT subscription. Longer recordings can use several requests. On Apple silicon, RichScribe downloads S1-mini by Superwhisper (484 MB) to format text on this Mac. RichScribe also checks spellings locally against your available RichFinder folders, Loro memory and saved vocabulary across companies. Your audio and file paths stay on this Mac.</span></span><button class="dict-switch" type="button" role="switch" data-act="automatic-cleanup" aria-label="Clean up automatically" aria-checked="${automaticCleanup}" ${writingBusy ? "disabled" : ""}></button></div>${spellingOptions()}<p class="mo-note">${ICON.info}<span>Your recent draft stays in memory for up to 30 minutes while RichOS is open. It isn't saved after you quit.</span></p></div>`;
     return html + '</section>';
   }
 
@@ -326,7 +331,7 @@
       }
       case "voc-cancel": {
         vocabularyForm = null; paint();
-        const next = $("voc-company") || col.querySelector('[data-act="voc-add-company"]');
+        const next = $("voc-company") || col.querySelector('[data-act="voc-add"]');
         if (next) next.focus({preventScroll:true});
         break;
       }
@@ -350,6 +355,25 @@
         finally { writingBusy = false; paint(); }
         break;
       }
+      case "learn-spelling":
+      case "forget-spelling":
+      case "automatic-cleanup": {
+        if (writingBusy) return;
+        writingBusy = true; vocabularyEpoch++; paint();
+        try {
+          const change = button.dataset.act === "forget-spelling" ? {forget:Number(button.dataset.index), generation:spellingMemory.generation}
+            : button.dataset.act === "learn-spelling" ? {learn:!spellingMemory} : {on:!automaticCleanup};
+          const next = await bridge.invoke("dictation_automatic_cleanup", change);
+          spellingMemory = next.memory || null;
+          automaticCleanup = !!next.enabled;
+          vocabularyError = null;
+        } catch (_error) {
+          vocabularyError = "Your change wasn't saved. Try again.";
+        } finally {
+          writingBusy = false; paint();
+        }
+        break;
+      }
       case "voc-preview": {
         vocabularyBusy = true; vocabularyEpoch++; paint();
         try { vocabulary = await bridge.invoke("dictation_set_preview", {on:!vocabulary.previewEnabled}); }
@@ -357,7 +381,6 @@
         finally { vocabularyBusy = false; paint(); }
         break;
       }
-      case "voc-add-company": close(); window.dispatchEvent(new CustomEvent("richos:add-company")); break;
     }
   }
 
@@ -447,7 +470,7 @@
     // accuracy
     html += `<section class="dict-sec"><div class="dict-sec-h"><h4 class="dict-sec-t" id="dict-acc-h">Accuracy</h4>${saved ? `<span class="dict-saved" role="status">Saved.</span>` : ""}</div>
       <div class="dict-choice" role="radiogroup" aria-labelledby="dict-acc-h">
-        <button class="dict-opt" type="button" role="radio" data-act="accuracy" data-v="accurate" aria-checked="${view.accuracy !== "fast"}"><span class="dict-radio"></span><span><span class="dict-opt-t">More accurate</span><span class="dict-opt-s">Gets names and jargon right more often. Your words appear a second or two after you stop.</span></span></button>
+        <button class="dict-opt" type="button" role="radio" data-act="accuracy" data-v="accurate" aria-checked="${view.accuracy !== "fast"}"><span class="dict-radio"></span><span><span class="dict-opt-t">More accurate</span><span class="dict-opt-s">Gets names and jargon right more often. With automatic cleanup on Apple silicon, RichScribe downloads a 630 MB model to transcribe while you speak.</span></span></button>
         <button class="dict-opt" type="button" role="radio" data-act="accuracy" data-v="fast" aria-checked="${view.accuracy === "fast"}"><span class="dict-radio"></span><span><span class="dict-opt-t">Faster</span><span class="dict-opt-s">Your words appear in about half a second. Names are misheard a little more often.</span></span></button>
       </div></section>`;
     html += vocabularyHtml();
@@ -682,7 +705,7 @@
     if (event.target === sheet) { close(); return; }
     const b = event.target.closest("[data-act]");
     if (!b || !sheet.contains(b)) return;
-    if (b.dataset.act.startsWith("voc-") || b.dataset.act === "writing-allowed") { await vocabularyAction(b); return; }
+    if (b.dataset.act.startsWith("voc-") || ["writing-allowed", "automatic-cleanup", "learn-spelling", "forget-spelling"].includes(b.dataset.act)) { await vocabularyAction(b); return; }
     switch (b.dataset.act) {
       case "toggle-on": {
         // Said at once, so a second press reads the switch it sees rather than the one in flight.

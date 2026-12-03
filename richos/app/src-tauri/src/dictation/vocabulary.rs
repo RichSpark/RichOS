@@ -1,4 +1,4 @@
-//! Company-scoped local settings and the Mac's English spelling safety check.
+//! Personal and company spelling settings and the Mac's English spelling safety check.
 //! The app supplies registry identities. This module never discovers companies.
 
 use objc2::{encode::{Encode, Encoding}, msg_send, runtime::{AnyClass, AnyObject, Bool}};
@@ -18,6 +18,8 @@ pub struct Company {
 pub struct Saved {
     pub selected_company: Option<String>,
     pub by_company: BTreeMap<String, Vec<Rule>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub personal: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +64,25 @@ impl Saved {
         let company = companies.iter().find(|c| &c.id == id)?.clone();
         let rules = self.by_company.get(id).cloned().unwrap_or_default();
         Some(Snapshot { company, rules })
+    }
+
+    pub fn apply(&self, text: &str, snapshot: Option<&Snapshot>) -> String {
+        // The app checks the spelling service on save. Loading rechecks the
+        // rule structure without waiting for the spelling service.
+        let company = snapshot.filter(|active| self.selected_company.is_some()
+            && self.by_company.contains_key(&active.company.id))
+            .filter(|active| Rules::checked(&active.rules, |_| Some(false)).is_ok());
+        let personal = Rules::checked(&self.personal, |_| Some(false)).ok();
+        let Some(company) = company else {
+            return personal.map_or_else(|| text.to_owned(), |rules| rules.apply(text));
+        };
+        let mut rules = company.rules.clone();
+        if personal.is_some() {
+            rules.extend(self.personal.iter().filter(|rule| !company.rules.iter().any(|other| {
+                rule.trigger().to_lowercase() == other.trigger().to_lowercase()
+            })).cloned());
+        }
+        Rules::checked(&rules, |_| Some(false)).map_or_else(|_| text.to_owned(), |rules| rules.apply(text))
     }
 }
 
@@ -179,6 +200,24 @@ mod tests {
         assert!(saved.snapshot(&[b]).is_none(), "company deletion never selects another dictionary");
         saved.by_company.clear();
         assert_eq!(snapshot.rules[0].spelling, "A", "the recording's snapshot is immutable");
+    }
+
+    #[test]
+    fn personal_rules_apply_without_a_company_and_scoped_rules_override_one_trigger() {
+        let saved = Saved::read(&serde_json::json!({
+            "personal": [
+                {"spelling": "CedarOps", "heardAs": "cedar ops"},
+                {"spelling": "MyProject", "heardAs": "my project"}
+            ],
+            "selectedCompany": "northwind",
+            "byCompany": {"northwind": [{"spelling": "Cedar OPS", "heardAs": "Cedar Ops"}]}
+        })).unwrap();
+        let input = "Send my project to cedar ops.";
+        assert_eq!(saved.apply(input, None), "Send MyProject to CedarOps.");
+        let snapshot = saved.snapshot(&[Company { id: "northwind".into(), name: "Northwind".into() }]).unwrap();
+        assert_eq!(saved.apply(input, Some(&snapshot)), "Send MyProject to Cedar OPS.");
+        let legacy = Saved::read(&serde_json::json!({"selectedCompany": "northwind", "byCompany": {}})).unwrap();
+        assert!(legacy.personal.is_empty());
     }
 
     #[test]

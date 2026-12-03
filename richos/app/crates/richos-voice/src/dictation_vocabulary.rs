@@ -33,6 +33,10 @@ pub enum Invalid {
 pub struct Rules(Vec<Rule>);
 
 impl Rules {
+    pub fn has_spelling(&self, word: &str) -> bool {
+        self.0.iter().any(|rule| rule.spelling == word)
+    }
+
     pub fn checked(rules: &[Rule], common_word: impl Fn(&str) -> Option<bool>) -> Result<Self, Invalid> {
         let mut checked: Vec<Rule> = Vec::new();
         for rule in rules {

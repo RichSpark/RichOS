@@ -21,7 +21,7 @@ use super::appkit::{self, Kind};
 use super::bar::{self, Bar, Menu, MenuMessage, UiEvent, UiTx, MENU};
 use super::ipc::{self, AppMessage, Hub, ToolMessage};
 use super::keytap::{self, KeyTap, TapEvent};
-use super::{insert, log, menubar, scratch::Scratch, store};
+use super::{insert, log, menubar, scratch::Scratch, store, timings};
 use richos_voice::capture::{self, AudioSource, Capture};
 use richos_voice::dictation::{
     decode_bound, judge_recording, judge_transcript, pick_model, Draft, Drafts, Insert, ModelPick, Phase, Problem, Recording, Session,
@@ -35,6 +35,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::Manager;
+mod automatic;
+mod continuation;
+mod early;
+mod original;
+mod sentence_reuse;
+mod aligned_tail;
 mod writing;
 
 /// How long the tool waits for every connected app to answer `will-listen` with
@@ -469,7 +475,9 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
         model: settings.model.clone(),
     }));
     let hub = Arc::new(Hub::default());
+    let automatic_replies = Arc::new(automatic::Replies::default());
     {
+        let automatic_replies = automatic_replies.clone();
         let shared = shared.clone();
         let tx = tx.clone();
         if let Err(e) = ipc::serve(
@@ -480,6 +488,10 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
                 // A voice-yielded is tied to the connection that sent it, by the id the Hub
                 // gave that connection (fourth review, finding 1); its bundle is for the log.
                 let control = match m {
+                    AppMessage::Writing { id, action, payload } if action == "automatic-result" => {
+                        automatic::reply(&automatic_replies, client, &id, &payload);
+                        return;
+                    }
                     AppMessage::Writing {id,action,payload}=>Control::WritingReply {client,id,action,payload},
                     AppMessage::Vocabulary { seq, publication } => Control::Vocabulary { seq, client, publication },
                     AppMessage::VoiceYielded { seq, bundle } => Control::Yielded { seq, client, bundle },
@@ -589,8 +601,9 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
             };
             let data_dir = args.data_dir.clone().unwrap_or_default();
             std::thread::Builder::new().name("dictation-control".into()).spawn(move || {
-                let mut tool = Tool::new(settings, data_dir, shared, hub, tx, handle, kind, tray, preview);
+                let mut tool = Tool::new(settings, data_dir, shared, hub, tx, handle, kind, tray, preview, automatic_replies);
                 tool.version = own_version;
+                tool.prepare_stream_models();
                 let code = tool.run(rx);
                 drop(owner);
                 std::process::exit(code);
@@ -612,9 +625,15 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
 struct Tool {
     assistance: Option<writing::Assistance>,
     cleanup_anchor: Option<insert::Anchor>,
+    learning_generation: Option<String>,
+    learning_count: Option<isize>,
     writing_client: Option<u64>,
+    automatic_replies: Arc<automatic::Replies>,
     timings: Option<super::timings::Timings>,
     live_preview: Option<Writing>,
+    streaming: Option<super::streaming::Stream>,
+    early: Option<early::Early>,
+    stream_models: super::streaming::Models,
     live_preview_enabled: bool,
     live_words: Option<(String, Instant)>,
     live_preview_paused: bool,
@@ -626,6 +645,7 @@ struct Tool {
     vocabulary_expanded: bool,
     notice: Option<bar::DeliveryMessage>,
     recovery_open: bool,
+    original_open: bool,
     recovery_status: Option<&'static str>,
     vocabulary: Option<super::vocabulary::Publication>,
     recording_vocabulary: Option<super::vocabulary::Snapshot>,
@@ -685,13 +705,20 @@ impl Tool {
         kind: Kind,
         tray: Option<tauri::tray::TrayIcon>,
         preview: Option<Problem>,
+        automatic_replies: Arc<automatic::Replies>,
     ) -> Tool {
         Tool {
             assistance: None,
             cleanup_anchor: None,
+            learning_generation: None,
+            learning_count: None,
             writing_client: None,
+            automatic_replies,
             timings: None,
             live_preview: None,
+            streaming: None,
+            early: None,
+            stream_models: Default::default(),
             live_preview_enabled: false,
             live_words: None,
             live_preview_paused: false,
@@ -703,6 +730,7 @@ impl Tool {
             vocabulary_expanded: false,
             notice: None,
             recovery_open: false,
+            original_open: false,
             recovery_status: None,
             vocabulary: None,
             recording_vocabulary: None,
@@ -828,9 +856,14 @@ impl Tool {
     }
 
     fn menu_message(&mut self, seq: u64) -> MenuMessage {
-        let draft = self.drafts.recovery(draft_now()).cloned();
+        let original = self.original_draft();
+        let available = original.is_some();
+        let draft = if self.original_open {
+            original.filter(|_| self.recovery_status != Some("copied"))
+        } else { self.drafts.recovery(draft_now()).cloned() };
         let recording = matches!(self.session.phase(), Phase::Listening { .. } | Phase::Writing);
         MenuMessage {
+            original_available: !recording && available,
             cleanup_available: !recording && self.drafts.cleanup_subject(draft_now()).is_some(),
             writing: self.writing_view(),
             seq,
@@ -846,10 +879,12 @@ impl Tool {
             recording,
             recover_available: draft.is_some() && !recording,
             recovery: self.recovery_open.then(|| bar::RecoveryMessage {
-                text: draft.as_ref().map(|d| d.text.clone()),
+                original: self.original_open,
+                text: draft.as_ref().map(|d| if self.original_open { d.original.clone() } else { d.text.clone() }),
                 destination: draft.as_ref().map(|d| d.destination.clone()),
                 completed_ms: draft.as_ref().map(|d| d.completed_ms),
-                expires_ms: self.drafts.recovery_lifetime(draft_now()).map(|remaining|
+                expires_ms: (if self.original_open { self.drafts.cleanup_lifetime(draft_now()) }
+                    else { self.drafts.recovery_lifetime(draft_now()) }).map(|remaining|
                     richos_core::util::now_millis().saturating_add(remaining.as_millis() as u64)),
                 status: self.recovery_status,
             }),
@@ -898,7 +933,8 @@ impl Tool {
             self.drafts.expire(draft_now());
             self.writing_expire();
             if self.recovery_open && matches!(self.recovery_status, None | Some("copy-failed"))
-                && self.drafts.recovery(draft_now()).is_none() {
+                && (if self.original_open { self.original_draft().is_none() }
+                    else { self.drafts.recovery(draft_now()).is_none() }) {
                 self.recovery_status = Some("expired");
                 let message = self.menu_message(0);
                 self.menu.redraw(&self.app, |seq| MenuMessage { seq, ..message });
@@ -994,6 +1030,7 @@ impl Tool {
                         self.publish();
                     }
                 }
+                Control::Tap(TapEvent::RestoreOriginal) => self.restore_original(),
                 Control::Tap(TapEvent::Toggle) | Control::App(AppMessage::Finish) => self.toggle(matches!(control, Control::App(_))),
                 Control::App(AppMessage::Listen) => self.listen_from_app(),
                 Control::Tap(TapEvent::WritingEscape)=>{
@@ -1069,10 +1106,16 @@ impl Tool {
                         w.stop_and_join();
                     }
                     self.end_navigation();
+                    self.prepare_stream_models();
                     if self.instruction_recording() {
                         self.instruction_done(result.instruction.take(),result.outcome);continue;
                     }
                     self.cleanup_anchor=result.anchor.take();
+                    self.learning_count = self.learning_generation.as_ref().and_then(|generation| {
+                        let settings = store::read(&self.data_dir).ok()?;
+                        if super::learning::active(&settings)?.generation != *generation { return None; }
+                        self.cleanup_anchor.as_ref()?.spelling_sample(None).map(|(count, _)| count)
+                    });
                     if let (Some(draft), Some(delivery)) = (result.draft.take(), result.delivery) {
                         let copied = if delivery == insert::Delivery::Check
                             && self.drafts.protects_unresolved(draft_now()) {
@@ -1210,6 +1253,7 @@ impl Tool {
                         Ok(s) => self.settings = s,
                         Err(why) => log::line(&why),
                     }
+                    self.prepare_stream_models();
                     if !self.settings.live_preview {
                         self.stop_live_preview();
                         self.live_preview_enabled = false;
@@ -1319,6 +1363,8 @@ impl Tool {
 
         self.capture = None;
         self.stop_live_preview();
+        self.streaming.take();
+        self.early.take();
         self.end_navigation();
         self.drafts.clear();
         self.tap = None;
@@ -1418,6 +1464,7 @@ impl Tool {
     fn close_menu(&mut self) {
         self.vocabulary_expanded = false;
         self.recovery_open = false;
+        self.original_open = false;
         self.recovery_status = None;
         if self.menu.close(&self.app, self.kind).is_some() || !self.menu.is_open() {
             self.menu_closed_at = Some(Instant::now());
@@ -1435,8 +1482,9 @@ impl Tool {
                 let message = self.menu_message(0);
                 self.menu.redraw(&self.app, |seq| MenuMessage { seq, ..message });
             }
-            "recover" if !matches!(self.session.phase(), Phase::Listening { .. } | Phase::Writing) => {
-                self.drafts.recovery(draft_now())?;
+            "recover" | "original" if !matches!(self.session.phase(), Phase::Listening { .. } | Phase::Writing) => {
+                if act == "original" { self.original_draft()?; } else { self.drafts.recovery(draft_now())?; }
+                self.original_open = act == "original";
                 self.recovery_open = true;
                 self.recovery_status = None;
                 let message = self.menu_message(0);
@@ -1449,7 +1497,13 @@ impl Tool {
                 }
             }
             "recovery-copy" if self.recovery_open => {
-                if let Some(draft) = self.drafts.recovery(draft_now()) {
+                if self.original_open {
+                    self.recovery_status = Some(match self.original_draft() {
+                        None => "expired",
+                        Some(draft) if insert::copy_only(&draft.original).is_ok() => "copied",
+                        Some(_) => "copy-failed",
+                    });
+                } else if let Some(draft) = self.drafts.recovery(draft_now()) {
                     if insert::copy_only(&draft.text).is_ok() {
                         self.drafts.copied_recovery();
                         self.recovery_status = Some("copied");
@@ -1461,7 +1515,7 @@ impl Tool {
                 let message = self.menu_message(0);
                 self.menu.redraw(&self.app, |seq| MenuMessage { seq, ..message });
             }
-            "recovery-clear" if self.recovery_open => {
+            "recovery-clear" if self.recovery_open && !self.original_open => {
                 self.cancel_assistance();self.cleanup_anchor=None;
                 self.drafts.clear();
                 self.close_menu();
@@ -1604,7 +1658,32 @@ impl Tool {
         if let Some(id)=self.reset_cleaner(){self.hub.broadcast(&ToolMessage::Cleaner{id,action:"canceled".into(),payload:serde_json::json!({})});}
     }
     fn listen(&mut self) {
-        if !self.instruction_recording() {self.cancel_assistance();self.cleanup_anchor=None;}
+        if !self.instruction_recording() {
+            self.cancel_assistance();
+            let previous = self.cleanup_anchor.take();
+            if let (Some(anchor), Some(count), Some(generation), Some(draft)) =
+                (previous, self.learning_count.take(), self.learning_generation.take(), self.drafts.cleanup_subject(draft_now()))
+            {
+                if self.secure.is_none() && self.cleaner_target.is_none() && draft.text == anchor.original {
+                    let dir = self.data_dir.clone();
+                    let seq = self.capture_seq;
+                    let hub = self.hub.clone();
+                    let heard = super::learning::last_name_token(&draft.original);
+                    // The optional observation must never hold up microphone startup.
+                    std::thread::Builder::new().name("dictation-spelling".into()).spawn(move || {
+                        let outcome = super::learning::observe(&dir, &generation, &anchor, count, heard).unwrap_or("unmeasured");
+                        timings::feedback(seq, "spelling_observation", outcome);
+                        if matches!(outcome, "possible_spelling" | "repeated_spelling" | "undone_spelling") {
+                            hub.broadcast(&ToolMessage::SettingsChanged);
+                        }
+                    }).ok();
+                }
+            }
+            self.learning_generation = self.settings.spelling_memory.as_ref().and_then(|_| {
+                let settings = store::read(&self.data_dir).ok()?;
+                Some(super::learning::active(&settings)?.generation.clone())
+            });
+        }
         self.capture_seq+=1;
         self.close_menu();
         self.show_bar(BarView::Hidden);
@@ -1689,16 +1768,81 @@ impl Tool {
         self.capture_microphone();
     }
 
+    fn prepare_stream_models(&mut self) {
+        if self.settings.on && self.settings.automatic_cleanup_consent.is_some()
+            && self.settings.model == richos_voice::dictation::MORE_ACCURATE {
+            if self.streaming.is_none() && self.writing.is_none() { self.stream_models.prepare(); }
+        } else {
+            self.stream_models = Default::default();
+        }
+    }
+
+    fn prepare_automatic_context(&self) {
+        if self.instruction_recording() { return; }
+        let (Some(client), Some(consent), Some(destination)) = (self.writing_client,
+            &self.settings.automatic_cleanup_consent, &self.destination) else { return };
+        let richos_target = destination.is_richos();
+        let company = self.recording_vocabulary.as_ref().map(|v| &v.company.id);
+        let document = if !richos_target && company.is_none() { destination.local_document() } else { None };
+        self.hub.send_to(client, &ToolMessage::Writing {
+            id: self.capture_seq.to_string(), action: "automatic-context".into(),
+            payload: serde_json::json!({"dataDir": self.data_dir, "account": consent.account,
+                "destination": consent.destination, "richosTarget": richos_target,
+                "company": company, "document": document}),
+        });
+    }
+
+    fn prepare_early_cleanup(&self) -> Option<(early::Early, std::sync::mpsc::SyncSender<String>)> {
+        if !self.settings.cleanup_during_capture { return None; }
+        let consent = self.settings.automatic_cleanup_consent.clone()?;
+        let destination = self.destination.clone()?;
+        if destination.secure { return None; }
+        let client = self.writing_client?;
+        let hub = self.hub.clone();
+        let replies = self.automatic_replies.clone();
+        let sequence = self.capture_seq;
+        let company = self.recording_vocabulary.as_ref().map(|v| v.company.id.clone());
+        let data_dir = self.data_dir.clone();
+        let navigated = self.navigated.clone();
+        let revoked = self.vocabulary_revoked.clone();
+        early::Early::start(move |input, cancel| {
+            if revoked.load(Ordering::Acquire) || destination.permission(navigated.load(Ordering::Acquire))
+                != richos_voice::dictation::DeliveryPermission::Paste { return None; }
+            let cleanup = automatic::Cleanup {
+                hub: &hub, client: Some(client), replies: &replies, consent: &consent,
+                capture_seq: sequence, company: company.as_deref(), richos_target: destination.is_richos(),
+                during_capture: true,
+            };
+            cleanup.revise(input, &data_dir, cancel, &destination).ok()
+        })
+    }
+
     fn capture_microphone(&mut self) {
         *self.recording.lock().unwrap_or_else(|p| p.into_inner()) = Some(Recording::new());
         let recording = self.recording.clone();
         let tx = self.tx.clone();
         let app = self.app.clone();
+        let mut feed = None;
+        if self.settings.automatic_cleanup_consent.is_some() && self.cleaner_target.is_none()
+            && !self.instruction_recording() && self.recording_model == richos_voice::dictation::MORE_ACCURATE
+        {
+            if let Some((stream, sender)) = self.stream_models.take() {
+                if let Some((early, drafts)) = self.prepare_early_cleanup() {
+                    stream.attach(drafts);
+                    self.early = Some(early);
+                }
+                self.streaming = Some(stream);
+                feed = Some(sender);
+            }
+        }
         let mut meter = MeterGate::default();
         let source = AudioSource::from_env();
         let capture_seq=self.capture_seq;
         let cleaner_id=self.cleaner_target.as_ref().map(|(id,_)|id.clone());let cleaner_hub=self.hub.clone();
         match capture::start(&source, move |frame| {
+            if feed.as_ref().is_some_and(|sender| sender.try_send(frame.to_vec()).is_err()) {
+                feed = None;
+            }
             let died = recording.lock().ok().and_then(|mut r| r.as_mut().map(|r| r.push(frame))).unwrap_or(false);
             if died {
                 tx.send(Control::InputDied(capture_seq)).ok();
@@ -1713,6 +1857,7 @@ impl Tool {
                 if !self.instruction_recording() {self.drafts.recording_started(draft_now());}
                 log::line(&format!("listening ({})", c.source_label));
                 self.capture = Some(c);
+                self.prepare_automatic_context();
                 if self.live_preview_enabled {
                     let recording = self.recording.clone();
                     let data_dir = self.data_dir.clone();
@@ -1738,6 +1883,8 @@ impl Tool {
                 if let Some((id,_))=&self.cleaner_target{self.hub.broadcast(&ToolMessage::Cleaner{id:id.clone(),action:"listening".into(),payload:serde_json::json!({"key":self.settings.key()})});}
             }
             Err(e) => {
+                self.streaming.take();
+                self.early.take();
                 log::line(&format!("the microphone could not be opened: {e}"));
                 self.session.finish(Err(Problem::NoMicrophone));
             }
@@ -1769,14 +1916,25 @@ impl Tool {
         let vocabulary_revoked = self.vocabulary_revoked.clone();
         let destination = self.destination.take();
         let navigated = self.navigated.clone();
+        let streaming = self.streaming.take();
+        let early = self.early.take();
+        let automatic_consent = self.settings.automatic_cleanup_consent.clone();
+        let automatic_client = self.writing_client;
+        let automatic_replies = self.automatic_replies.clone();
         if let Some(id)=&target{self.hub.broadcast(&ToolMessage::Cleaner{id:id.clone(),action:"writing".into(),payload:serde_json::json!({})});}
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         match std::thread::Builder::new().name("dictation-write".into()).spawn(move || {
             let mut timings = timings;
-            let text = TextContext { instruction, timings: timings.as_ref(), cleaner: target.as_deref().map(|id|(id,hub.as_ref())),
+            let automatic = automatic_consent.as_ref().map(|consent| automatic::Cleanup {
+                hub: &hub, client: automatic_client, replies: &automatic_replies, consent,
+                capture_seq, during_capture: false,
+                company: vocabulary.as_ref().map(|v| v.company.id.as_str()),
+                richos_target: destination.as_ref().is_some_and(insert::Destination::is_richos),
+            });
+            let text = TextContext { streaming, early, instruction, timings: timings.as_ref(), cleaner: target.as_deref().map(|id|(id,hub.as_ref())),
                                      vocabulary: vocabulary.as_ref(), vocabulary_revoked: &vocabulary_revoked,
-                                     destination: destination.as_ref(), navigated: &navigated };
+                                     destination: destination.as_ref(), navigated: &navigated, automatic };
             let result = write(recording, duration_ms, &model, &data_dir, &app, &flag, text);
             if let Some(t) = &mut timings {
                 t.finished(result.delivery.as_ref().map(|d| d.tag()).unwrap_or_else(|| match result.outcome { Ok(()) => "completed", Err(p) => p.tag() }));
@@ -1805,6 +1963,8 @@ impl Tool {
         self.timings.take();
         self.capture_seq += 1;
         self.capture = None;
+        self.streaming.take();
+        self.early.take();
         self.stop_live_preview();
         self.handover = None;
         if let Some(writing) = self.writing.take() { writing.stop_and_join(); }
@@ -1816,6 +1976,7 @@ impl Tool {
         self.live_preview_paused = false;
         self.notice = None;
         self.session.reset();
+        self.prepare_stream_models();
     }
 
     fn secure_notice(&mut self, captured: bool) {
@@ -1843,6 +2004,8 @@ fn v_code_on_main(app: &tauri::AppHandle) -> u16 {
 /// One dictation, from the recording to the words in place, and where they landed on screen
 /// when Accessibility says. Never logs the words.
 struct TextContext<'a> {
+    streaming: Option<super::streaming::Stream>,
+    early: Option<early::Early>,
     instruction: bool,
     timings: Option<&'a super::timings::Timings>,
     cleaner: Option<(&'a str, &'a Hub)>,
@@ -1850,6 +2013,7 @@ struct TextContext<'a> {
     vocabulary_revoked: &'a AtomicBool,
     destination: Option<&'a insert::Destination>,
     navigated: &'a AtomicBool,
+    automatic: Option<automatic::Cleanup<'a>>,
 }
 
 struct WriteResult {
@@ -1880,17 +2044,9 @@ fn pick_after_engine_lookup(
     pick_model(chosen, verified)
 }
 
-/// The words in place: `Ok` with the problem to say afterwards (if any) and what was pasted where.
-fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &std::path::Path, app: &tauri::AppHandle, stop: &AtomicBool, text: TextContext<'_>) -> Result<WriteResult, Problem> {
-    let timings = text.timings;
+fn recognize_finished(recording: Recording, chosen: &str, data_dir: &std::path::Path, stop: &AtomicBool,
+                          timings: Option<&super::timings::Timings>, then: Option<Problem>) -> Result<(String, String, u128), Problem> {
     let secs = recording.secs();
-    let then = match judge_recording(duration_ms, &recording) {
-        Stopped::Refuse(p) => {
-            log::line(&format!("dictation of {secs:.2} s ({duration_ms} ms tapped): nothing written, {}", p.tag()));
-            return Err(p);
-        }
-        Stopped::Transcribe { then } => then,
-    };
     // **The engine is looked for again BEFORE the models are checked.** A tool whose single look
     // at its own start found no verified runtime (the engine was being replaced as the app
     // started, 2026-11-01 16:43Z) kept looking at nothing for good, because
@@ -1949,6 +2105,42 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
             return Err(then.unwrap_or(p));
         }
     };
+    Ok((words, id.to_owned(), latency))
+}
+
+/// The words in place: `Ok` with the problem to say afterwards (if any) and what was pasted where.
+fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &std::path::Path, app: &tauri::AppHandle, stop: &AtomicBool, mut text: TextContext<'_>) -> Result<WriteResult, Problem> {
+    let timings = text.timings;
+    let secs = recording.secs();
+    let then = match judge_recording(duration_ms, &recording) {
+        Stopped::Refuse(p) => {
+            log::line(&format!("dictation of {secs:.2} s ({duration_ms} ms tapped): nothing written, {}", p.tag()));
+            return Err(p);
+        }
+        Stopped::Transcribe { then } => then,
+    };
+    let count = recording.samples().len();
+    let started = Instant::now();
+    let attempted_stream = text.streaming.is_some();
+    if let Some(t) = timings.filter(|_| attempted_stream) {
+        t.event("recognition_started", serde_json::json!({"model":"parakeet-ultra","streamed":true,
+            "model_ready_at_capture_start":text.streaming.as_ref().is_some_and(|stream| stream.ready_at_start)}));
+    }
+    let streamed = text.streaming.take().and_then(|stream| stream.finish(count, stop))
+        .and_then(|result| judge_transcript(&result.text).ok().map(|words| (words, result.whole_utterance)));
+    if stop.load(Ordering::Acquire) { return Err(Problem::CouldNotWrite); }
+    let (words, id, latency) = if let Some((words, whole_utterance)) = streamed {
+        let elapsed = started.elapsed().as_millis();
+        if let Some(t) = timings {
+            t.event("recognition_completed", serde_json::json!({"model":"parakeet-ultra","recognition_ms":elapsed,"streamed":true,"whole_utterance":whole_utterance}));
+        }
+        (words, "parakeet-ultra".to_owned(), elapsed)
+    } else {
+        if let Some(t) = timings.filter(|_| attempted_stream) {
+            t.event("streaming_recognition_fallback", serde_json::json!({"wait_ms":started.elapsed().as_millis()}));
+        }
+        recognize_finished(recording, chosen, data_dir, stop, timings, then)?
+    };
     if text.instruction {
         if text.destination.is_some_and(|d|d.permission(false)==richos_voice::dictation::DeliveryPermission::DiscardSecure) {
             return Err(Problem::NoTextBox);
@@ -1960,17 +2152,99 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
         if hub.broadcast(&ToolMessage::Cleaner{id:id.into(),action:"transcript".into(),payload:serde_json::json!({"note":words})})==0{return Err(Problem::CouldNotWrite)}
         return Ok(WriteResult { instruction: None, anchor: None, outcome: then.map_or(Ok(()), Err), words: None, draft: None, delivery: None });
     }
+    if text.automatic.is_some() && automatic::only_fillers(&words) {
+        if let Some(t) = timings {
+            t.event("automatic_cleanup_completed", serde_json::json!({"outcome": "filler-only"}));
+        }
+        return Err(then.unwrap_or(Problem::DidNotCatch));
+    }
     let original = words;
-    let words = if !text.vocabulary_revoked.load(Ordering::Acquire) {
-        text.vocabulary.filter(|snapshot| {
-            store::read(data_dir).ok().and_then(|s| super::vocabulary::Saved::read(&s.vocabulary).ok())
-                .is_some_and(|s| s.selected_company.is_some() && s.by_company.contains_key(&snapshot.company.id))
-        }).and_then(|snapshot| {
-            // The owning app already checked the local English dictionary before
-            // publishing. Re-check structure and protected common-word fixtures.
-            richos_voice::dictation_vocabulary::Rules::checked(&snapshot.rules, |_| Some(false)).ok()
-        }).map(|rules| rules.apply(&original)).unwrap_or_else(|| original.clone())
-    } else { original.clone() };
+    let settings = store::read(data_dir).ok();
+    let learning = settings.as_ref().and_then(super::learning::active).map(|m| m.generation.clone());
+    let saved = settings.and_then(|s| super::vocabulary::Saved::read(&s.vocabulary).ok());
+    let snapshot = text.vocabulary.filter(|_| !text.vocabulary_revoked.load(Ordering::Acquire));
+    let words = saved.map_or_else(|| original.clone(), |saved| saved.apply(&original, snapshot));
+    if words != original {
+        if let Some(t) = timings { t.event("vocabulary_applied", serde_json::json!({})); }
+    }
+    let words = match (text.automatic, text.destination) {
+        (Some(cleanup), Some(destination)) if !destination.secure
+            && destination.permission(text.navigated.load(Ordering::Acquire))
+                == richos_voice::dictation::DeliveryPermission::Paste =>
+        {
+            let started = Instant::now();
+            if let Some(t) = timings { t.event("automatic_cleanup_started", serde_json::json!({})); }
+            let mut preparation = early::Evidence::disabled();
+            let prepared = text.early.take().and_then(|early| {
+                if text.vocabulary_revoked.load(Ordering::Acquire) || !store::read(data_dir).is_ok_and(|settings|
+                    settings.on && settings.cleanup_during_capture && settings.automatic_cleanup_consent.as_ref() == Some(cleanup.consent)) {
+                    preparation.reason = "settings_changed";
+                    return None;
+                }
+                let revision = early.resolve_observed(&words, stop, started + richos_core::writing::DEADLINE, &mut preparation)?;
+                let confirmed = cleanup.confirm(&words, revision, data_dir, stop, destination);
+                if confirmed.is_none() { preparation.reason = "confirmation_failed"; }
+                confirmed
+            });
+            let reused = prepared.is_some();
+            let checked_at = Instant::now();
+            let mut learned_spelling = false;
+            let result = prepared.map_or_else(|| cleanup.revise_before(&words, data_dir, stop, destination, started + richos_core::writing::DEADLINE), Ok).and_then(|mut revision| {
+                if learning.is_some() && words == original && revision.provider_failure.is_none()
+                    && !revision.locally_corrected && revision.spelling_hints.unwrap_or(0) == 0
+                    && !text.vocabulary_revoked.load(Ordering::Acquire)
+                {
+                    let learned = store::read(data_dir).ok().and_then(|s| {
+                        if s.automatic_cleanup_consent.as_ref() != Some(cleanup.consent) { return None; }
+                        let memory = super::learning::active(&s)?;
+                        if learning.as_ref() != Some(&memory.generation) { return None; }
+                        memory.respecting_vocabulary(&words, &revision.text, &s.vocabulary)
+                    });
+                    if let Some(value) = learned.filter(|value| automatic::usable(destination, value) && destination.accepts_prose()) {
+                        revision.text = value;
+                        learned_spelling = true;
+                    }
+                }
+                automatic::usable(destination, &revision.text)
+                    .then_some(revision).ok_or(richos_core::writing::Failure::Invalid)
+            });
+            if let Some(t) = timings {
+                t.event("automatic_cleanup_completed", serde_json::json!({
+                    "cleanup_ms": started.elapsed().as_millis(),
+                    "learned_spelling": learned_spelling,
+                    "prepared_during_capture": reused,
+                    "preparation": preparation,
+                    "prepared_check_ms": checked_at.duration_since(started).as_millis(),
+                    "final_revision_ms": if reused { 0 } else { checked_at.elapsed().as_millis() },
+                    "on_device": result.as_ref().is_ok_and(|r| r.on_device),
+                    "used_formatter": result.as_ref().is_ok_and(|r| r.used_formatter),
+                    "used_codex": result.as_ref().is_ok_and(|r| r.used_codex),
+                    "reused_quota_rejection": result.as_ref().is_ok_and(|r| r.reused_quota_rejection),
+                    "used_fable": result.as_ref().is_ok_and(|r| r.used_fable),
+                    "context_ms": result.as_ref().ok().and_then(|r| r.context_ms),
+                    "spelling_hints": result.as_ref().ok().and_then(|r| r.spelling_hints),
+                    "locally_corrected": result.as_ref().is_ok_and(|r| r.locally_corrected),
+                    "memory_ready": result.as_ref().is_ok_and(|r| r.memory_ready),
+                    "document_context": result.as_ref().is_ok_and(|r| r.document_context),
+                    "provider_ms": result.as_ref().ok().and_then(|r| r.provider_ms),
+                    "outcome": match &result {
+                        Ok(revision) if revision.provider_failure.is_some() => serde_json::json!(revision.provider_failure),
+                        Ok(revision) if revision.text == words => serde_json::json!("unchanged"),
+                        Ok(_) => serde_json::json!("revised"),
+                        Err(reason) => serde_json::json!(reason),
+                    },
+                }));
+            }
+            result.map(|revision| revision.text).unwrap_or(words)
+        }
+        (Some(_), _) => {
+            if let Some(t) = timings {
+                t.event("automatic_cleanup_completed", serde_json::json!({"outcome": "target-unavailable"}));
+            }
+            words
+        }
+        (None, _) => words,
+    };
     let destination_name = text.destination.map(|d| d.name.clone()).unwrap_or_else(|| "the destination app".into());
     let mut draft = Draft { original, text: words.clone(), destination: destination_name,
         company: text.vocabulary.map(|v| v.company.id.clone()), completed_ms: now_ms(), range: None };

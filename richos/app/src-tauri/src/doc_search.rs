@@ -21,12 +21,12 @@ use richos_search::corpus::{FolderScope, MetadataSource};
 use richos_search::embed::Embedder;
 use richos_core::config::{SearchFolderMode, SearchFolderPreferences};
 use richos_core::machine_settings::Settings;
-use richos_core::{entity::PersonId, ledger::{Ledger, Message}, read_view::{ReadView, SpineReader, SpineView}, timeline::Timeline};
+use richos_core::{entity::{EntityId, PersonId}, ledger::{Ledger, Message}, read_view::{ReadView, SpineReader, SpineView}, timeline::Timeline};
 use richos_search::service::{Busy, Config, FolderSetConfig, Grant, Reranker, SearchRequest, SearchResponse, SearchService, Status, Tuning};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod folder_map;
 pub use folder_map::{FolderPage, FolderRow};
@@ -657,9 +657,26 @@ pub fn search_conversations(
 
 const LORO_READ: &str = r#"
 import { pathToFileURL } from 'node:url';
-const [module, kind, directory, scope] = process.argv.slice(1);
+const [module, kind, directory, scope, mode] = process.argv.slice(1);
 const { loadSearchProjection } = await import(pathToFileURL(module).href);
-const projection = loadSearchProjection({ [kind]: directory, grant: JSON.parse(scope) });
+const grant = JSON.parse(scope);
+const projection = loadSearchProjection({ [kind]: directory, grant });
+if (mode === 'dictation') {
+    if (!grant.includeCeo) projection.records = projection.records.filter(record => record.scope !== 'ceo-private');
+    for (const record of projection.records) {
+        const expires = Date.parse(record.validUntil);
+        if (Number.isFinite(expires) && (projection.expiresAtMs === undefined || expires < projection.expiresAtMs)) {
+            projection.expiresAtMs = expires;
+        }
+    }
+}
+if (mode === 'dictation' && grant.includeCeo) {
+    const { loadCorpus } = await import(new URL('./store.js', pathToFileURL(module)));
+    const { resolveCorpusRoot } = await import(new URL('./layout.js', pathToFileURL(module)));
+    const location = resolveCorpusRoot({ corpus: kind === 'corpusRoot' ? directory : undefined,
+                                         root: kind === 'root' ? directory : undefined });
+    projection.entities = loadCorpus({ ...location, now: Date.now(), sources: ['entities'] }).entities;
+}
 process.stdout.write(JSON.stringify(projection));
 "#;
 
@@ -696,17 +713,22 @@ impl MemoryGrant {
     }
 
     fn read(&self, obsolete: &dyn Fn() -> bool) -> Option<MemoryProjection> {
+        self.read_projection(true, false, obsolete)
+    }
+
+    fn read_projection(&self, include_ceo: bool, dictation: bool, obsolete: &dyn Fn() -> bool) -> Option<MemoryProjection> {
         use richos_core::owned_process::OwnedChild;
         use std::{io::Read, process::{Command, Stdio}, time::{Duration, Instant}};
         const OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;
         let (flag, directory) = self.root.args();
-        let mut grant = serde_json::json!({"audience": "rich", "includeCeo": true, "companyIds": self.companies});
+        let mut grant = serde_json::json!({"audience": "rich", "includeCeo": include_ceo, "companyIds": self.companies});
         if let Some(owner) = &self.repo_owner { grant["repoOwner"] = serde_json::json!(owner); }
         let mut command = Command::new(self.tools.node());
         command.args(["--input-type=module", "-e", LORO_READ, "--"])
             .arg(self.tools.dir().join("lib/search.js"))
             .arg(if flag == "--corpus" { "corpusRoot" } else { "root" }).arg(directory)
             .arg(grant.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if dictation { command.arg("dictation"); }
         OwnedChild::configure(&mut command);
         let mut child = command.spawn().ok()?;
         let stdout = child.stdout.take().expect("piped Loro output");
@@ -738,6 +760,107 @@ impl MemoryGrant {
 struct MemoryProjection {
     schema_version: u32,
     records: Vec<MemoryRecord>,
+    #[serde(default)]
+    entities: Vec<serde_json::Value>,
+    expires_at_ms: Option<u64>,
+}
+
+/// Holds the same Loro installation and read fence used to prepare a single
+/// dictation. A corpus edit invalidates the spelling data before use.
+pub struct DictationMemory {
+    grant: MemoryGrant,
+    changed: Arc<AtomicBool>,
+    _watcher: Mutex<notify::RecommendedWatcher>,
+    expires_at_ms: Option<u64>,
+    pub names: std::collections::BTreeSet<String>,
+    pub phrases: crate::writing_context::phrases::Phrases,
+    pub corrections: Vec<richos_voice::dictation_vocabulary::Rule>,
+}
+
+impl DictationMemory {
+    pub fn current(&self, install: &Mutex<Option<richos_core::loro::LoroInstall>>) -> bool {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        !self.changed.load(Ordering::Acquire)
+            && self.expires_at_ms.is_none_or(|expires| {
+                SystemTime::now().duration_since(UNIX_EPOCH).is_ok_and(|now| now < Duration::from_millis(expires))
+            })
+            && install.try_lock().ok().and_then(|guard| guard.as_ref().map(|install| {
+                install.root() == &self.grant.root && install.tools() == &self.grant.tools
+            })) == Some(true)
+    }
+}
+
+pub fn prepare_dictation_memory(
+    reader: &SpineReader,
+    install: &Mutex<Option<richos_core::loro::LoroInstall>>,
+    company: Option<&EntityId>,
+    include_ceo: bool,
+    obsolete: &dyn Fn() -> bool,
+) -> Option<DictationMemory> {
+    use notify::Watcher;
+    let mut grant = MemoryGrant::current(reader, install)?;
+    let view = reader.snapshot();
+    if let Some(company) = company {
+        let lanes = richos_core::loro::LaneMap::from_env(view.entity_registry()).ok()?;
+        let lane = lanes.lane_for(company.as_str());
+        grant.companies.retain(|company| Some(company.as_str()) == lane);
+    }
+    if grant.companies.is_empty() && !include_ceo { return None; }
+    let changed = Arc::new(AtomicBool::new(false));
+    let invalidate = changed.clone();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_err() || event.is_ok_and(|event| event.need_rescan() || matches!(event.kind,
+            notify::EventKind::Create(_) | notify::EventKind::Modify(_) | notify::EventKind::Remove(_)))
+        {
+            invalidate.store(true, Ordering::Release);
+        }
+    }).ok()?;
+    watcher.watch(&grant.root.path().canonicalize().ok()?, notify::RecursiveMode::Recursive).ok()?;
+    let projection = grant.read_projection(include_ceo, true, &|| obsolete() || changed.load(Ordering::Acquire))?;
+    let mut names = std::collections::BTreeSet::new();
+    // A canonical entity can be the only place the user has recorded a
+    // spelling. Index it before filling the bounded set from ordinary prose.
+    for entity in &projection.entities {
+        if let Some(name) = entity["canonical"].as_str() {
+            crate::writing_context::extend_names(&mut names, name);
+        }
+    }
+    let mut phrases = crate::writing_context::phrases::Phrases::default();
+    for check_conflicts in [false, true] {
+        for record in &projection.records {
+            if !include_ceo && record.scope == "ceo-private" { continue; }
+            if obsolete() || changed.load(Ordering::Acquire) { return None; }
+            for field in [&record.title, &record.text] {
+                if !check_conflicts { crate::writing_context::extend_names(&mut names, field); }
+                phrases.observe(field, check_conflicts);
+            }
+        }
+    }
+    let corrections = memory_corrections(&projection.entities);
+    let context = DictationMemory { grant, changed, _watcher: Mutex::new(watcher),
+        expires_at_ms: projection.expires_at_ms, names, phrases, corrections };
+    (!obsolete() && context.current(install)).then_some(context)
+}
+
+fn memory_corrections(entities: &[serde_json::Value]) -> Vec<richos_voice::dictation_vocabulary::Rule> {
+    use richos_voice::dictation_vocabulary::{Rule, Rules};
+    entities.iter().filter_map(|entity| {
+        let spelling = entity["canonical"].as_str()?.trim();
+        (spelling.len() <= 80).then(|| (spelling, entity["mangled"].as_array()))
+    }).flat_map(|(spelling, forms)| {
+        // Restore the capitalization of a full proper name even when the
+        // speaker pronounced it correctly and there is no recorded mishearing.
+        let full_name = (spelling.split_whitespace().filter(|part| part.starts_with(char::is_uppercase)).count() >= 2)
+            .then_some(spelling);
+        forms.into_iter().flatten().filter_map(|form| form.as_str()).chain(full_name)
+            .map(move |form| (spelling, form.trim()))
+    }).filter_map(|(spelling, heard_as)| {
+        // An explicit mangling is a spelling correction. Ordinary aliases can
+        // be intentional abbreviations or distinct names and keep their wording.
+        if !(5..=80).contains(&heard_as.len()) || !heard_as.contains(' ') { return None; }
+        let rule = Rule { spelling: spelling.to_owned(), heard_as: heard_as.to_owned() };
+        Rules::checked(std::slice::from_ref(&rule), |_| None).ok().map(|_| rule)
+    }).take(4_096).collect()
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -906,6 +1029,47 @@ pub fn resolve_search_memory(
 #[cfg(test)]
 pub fn search(service: &DocumentSearch, request: SearchRequest) -> SearchResponse {
     search_palette(service, request, None, None).unwrap()
+}
+
+pub fn dictation_folder_revision(search: &DocumentSearch) -> Option<u64> {
+    Some(search.folder_controls.as_ref()?.access_revision.load(Ordering::SeqCst))
+}
+
+/// Read relevant names from already indexed documents inside the current
+/// company's RichFinder scope. A changed grant invalidates all returned names.
+pub fn dictation_names(
+    search: &DocumentSearch,
+    registry: &richos_core::entity::EntityRegistry,
+    company: Option<&richos_core::entity::Entity>,
+    deadline: std::time::Instant,
+    anchors: &[String],
+    relevant: impl FnMut(&str) -> bool,
+    body_names: impl FnMut(&str) -> Vec<String>,
+) -> (Vec<String>, Vec<String>) {
+    use richos_core::entity::EntityResolveError;
+    let Some(controls) = &search.folder_controls else { return (Vec::new(), Vec::new()) };
+    let Ok(access) = controls.access.try_read() else { return (Vec::new(), Vec::new()) };
+    let revision = controls.access_revision.load(Ordering::SeqCst);
+    let limits = access.company_limits.clone();
+    let scope = company.map(|c| FolderScope::normalized(limits.get(c.id.as_str()).unwrap_or(&c.roots).clone()));
+    drop(access);
+    if scope.as_ref().is_some_and(FolderScope::is_empty) { return (Vec::new(), Vec::new()); }
+    let Ok(active) = search.active.try_lock() else { return (Vec::new(), Vec::new()) };
+    let current = || !search.closed.load(Ordering::Acquire)
+        && controls.access_revision.load(Ordering::SeqCst) == revision
+        && *active.location == (search.location)();
+    if !current() {
+        return (Vec::new(), Vec::new());
+    }
+    let names = active.service.indexed_names(scope.as_ref(), deadline, anchors, |path| match registry.resolve_root(path) {
+        Ok(owner) => owner.status == richos_core::entity::EntityStatus::Active && match company {
+            Some(company) => owner.id == company.id,
+            None => limits.get(owner.id.as_str()).is_none_or(|roots| roots.iter().any(|root| path.starts_with(root))),
+        },
+        Err(EntityResolveError::UnknownRoot(_)) => company.is_none_or(|c| limits.contains_key(c.id.as_str())),
+        Err(_) => false,
+    }, relevant, body_names);
+    if current() { names } else { (Vec::new(), Vec::new()) }
 }
 
 pub fn cancel_palette(service: &DocumentSearch, generation: u64) {
@@ -1333,6 +1497,55 @@ mod tests {
     }
 
     #[test]
+    fn dictation_names_use_only_the_current_company_and_current_folder_grant() {
+        let base = std::env::temp_dir().join(richos_core::util::new_id("dictation-names"));
+        let owned = base.join("owned");
+        let other = base.join("other");
+        let nested = owned.join("other-project");
+        for (folder, title, body) in [(&owned, "KestrelOps", "HarborDesk"), (&other, "KestrelOther", "HarborOther"),
+            (&nested, "KestrelNested", "HarborNested")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("project.md"), format!("# {title}\n\nReview {body}.")).unwrap();
+        }
+        let base = base.canonicalize().unwrap();
+        let owned = base.join("owned");
+        let other = base.join("other");
+        let nested = owned.join("other-project");
+        let chosen = SearchFolderPreferences {
+            mode: SearchFolderMode::Chosen,
+            chosen: vec![owned.clone(), other.clone()],
+            ..SearchFolderPreferences::default()
+        };
+        let controls = Arc::new(FolderControls::new(&base, &base.join("app-data"), Ok(Some(chosen))));
+        let source = controls.clone();
+        let service = DocumentSearch::new(
+            move || source.locate(Ok(richos_core::machine_settings::Settings::default())),
+            || Ok(Box::new(ConceptEmbedder::stand_in())),
+            None, None, None, Some(controls),
+        );
+        service.current().service.wait_idle();
+        use richos_core::entity::{Entity, EntityRegistry};
+        let company = Entity::try_new("owned", "Owned", vec![owned]).unwrap();
+        let other = Entity::try_new("other", "Other", vec![other, nested]).unwrap();
+        let registry = EntityRegistry::new(vec![company.clone(), other]).unwrap();
+        let names = |scope| dictation_names(&service, &registry, scope,
+            std::time::Instant::now() + std::time::Duration::from_secs(1), &["review".into()],
+            |name| name.starts_with("Kestrel"), |body| body.split_whitespace()
+                .filter(|word| word.starts_with("Harbor")).map(|word| word.trim_end_matches('.').to_owned()).collect());
+        assert_eq!(names(Some(&company)), (vec!["KestrelOps".into()], vec!["HarborDesk".into()]));
+        let (titles, terms) = names(None);
+        assert_eq!(titles.into_iter().collect::<std::collections::BTreeSet<_>>(),
+            ["KestrelOps", "KestrelOther"].into_iter().map(str::to_owned).collect());
+        // Nested ownership is ambiguous even when both companies are active.
+        assert_eq!(terms, ["HarborDesk", "HarborOther"]);
+        service.apply_folder_preferences(SearchFolderPreferences::default());
+        assert_eq!(names(Some(&company)), (Vec::new(), Vec::new()));
+        assert_eq!(names(None), (Vec::new(), Vec::new()));
+        service.shutdown();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn palette_sources_only_narrow_the_current_folder_grant() {
         let base = std::env::temp_dir().join(richos_core::util::new_id("search-sources"));
         for name in ["archive", "notes", "private"] {
@@ -1447,6 +1660,9 @@ mod tests {
         let base = std::env::temp_dir().join(richos_core::util::new_id("search-company-memory"));
         let corpus = base.join("corpus");
         std::fs::create_dir_all(corpus.join("ceo")).unwrap();
+        std::fs::write(corpus.join("ceo/entities.json"), br#"{"entities":[{
+          "canonical":"Cobalt Harbor", "mangled":["co bolt harbor", "harbor"], "aliases":["Cobalt"]
+        },{"canonical":"CedarWorks","aliases":["cedar"]}]}"#).unwrap();
         let write_company = |company: &str, body: &str| {
             let path = corpus.join("companies").join(company);
             std::fs::create_dir_all(path.join("records")).unwrap();
@@ -1487,6 +1703,24 @@ mod tests {
         write_company("northwind", "---\nkind: decision\nscope: org-shared\nsupersededBy: rec:companies/northwind/records/replacement\n---\n\nA member asked for a refund.\n");
         assert!(resolve_search_memory(&reader, &install, &hit.source_id).is_none());
         assert!(search_company_memory(&service, &reader, &install, query, 3).unwrap().unwrap().hits.is_empty());
+        write_company("northwind", "---\nkind: decision\nscope: org-shared\n---\n\nNorthWind reviewed a refund.\n");
+        write_company("rival", "---\nkind: decision\nscope: org-shared\n---\n\nRivalCompany reviewed a refund.\n");
+        let company = EntityId::parse("northwind").unwrap();
+        let external = prepare_dictation_memory(&reader, &install, Some(&company), false, &|| false).unwrap();
+        assert!(external.names.contains("NorthWind"));
+        assert!(!external.names.contains("RivalCompany"));
+        assert!(!external.names.contains("CedarWorks"));
+        assert!(external.corrections.is_empty());
+        let native = prepare_dictation_memory(&reader, &install, Some(&company), true, &|| false).unwrap();
+        assert!(native.names.contains("CedarWorks"));
+        assert_eq!(native.corrections.len(), 2);
+        assert_eq!(native.corrections[0].trigger(), "co bolt harbor");
+        let rules = richos_voice::dictation_vocabulary::Rules::checked(&native.corrections, |_| None).unwrap();
+        assert_eq!(rules.apply("Send cobalt harbor to Cobalt and keep the harbor open."),
+            "Send Cobalt Harbor to Cobalt and keep the harbor open.");
+        assert!(native.current(&install));
+        *install.lock().unwrap() = None;
+        assert!(!native.current(&install));
         service.shutdown();
         drop(spine);
         std::fs::remove_dir_all(base).unwrap();

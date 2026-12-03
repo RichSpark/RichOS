@@ -363,6 +363,7 @@ pub struct BarDetails {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryMessage {
+    pub original: bool,
     pub text: Option<String>,
     pub destination: Option<String>,
     pub completed_ms: Option<u64>,
@@ -514,6 +515,7 @@ pub fn land(app: &AppHandle) {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MenuMessage {
+    pub original_available: bool,
     pub cleanup_available: bool,
     pub writing: Option<serde_json::Value>,
     pub seq: u64,

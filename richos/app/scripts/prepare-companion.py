@@ -41,12 +41,13 @@ TRIPLES = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}
 # bundle that carries one, and the first candidate with the companion, 2026-10-13, was refused:
 # 19 source paths, 18 object paths in the debug map and the toolchain's LC_RPATH, all of this Mac).
 #   -file-prefix-map  the package's own path becomes "companion-macos" in #file/#filePath strings
-#   -Xlinker -S       no debug map (its N_OSO entries name every object file on this disk)
+#   swiftbuild        relocatable resource lookups for SwiftPM dependencies
+#   strip -S          remove debug-map object paths before signing
 #   delete_rpath      SwiftPM adds the toolchain's swift-6.x directory; the system's /usr/lib/swift
 #                     (macOS 14, Package.swift) is what runs, and it stays
 # Part of the cache key, so a change here never reuses a binary built the old way.
-SWIFT_FLAGS = ["-Xswiftc", "-file-prefix-map", "-Xswiftc", "{package}=companion-macos", "-Xlinker", "-S"]
-RECIPE = "2"
+SWIFT_FLAGS = ["-Xswiftc", "-file-prefix-map", "-Xswiftc", "{package}=companion-macos"]
+RECIPE = "3"
 
 
 def source_key():
@@ -66,15 +67,17 @@ def prepare(directory, triple):
         return target
     scratch = directory / "build"
     flags = [f.replace("{package}", str(PACKAGE)) for f in SWIFT_FLAGS]
-    subprocess.run([sys.executable, str(NATIVE_WORK), "--", "swift", "build", "-c", "release",
+    subprocess.run([sys.executable, str(NATIVE_WORK), "--", "swift", "build", "--build-system", "swiftbuild",
+                    "--arch", platform.machine(), "--product", "richos-companion", "-c", "release",
                     "--package-path", str(PACKAGE), "--scratch-path", str(scratch), *flags],
                    check=True, stdout=sys.stderr, stderr=sys.stderr)
-    built = scratch / "release" / "richos-companion"
+    built = scratch / (platform.machine() + "-apple-macosx") / "Products/Release/richos-companion"
     if not built.is_file():
         raise SystemExit(f"the companion did not build: no {built}")
     pending = target.with_suffix(".pending")
     shutil.copyfile(built, pending)
     pending.chmod(0o755)
+    subprocess.run(["strip", "-S", str(pending)], check=True)
     for rpath in toolchain_rpaths(pending):
         subprocess.run(["install_name_tool", "-delete_rpath", rpath, str(pending)], check=True)
     leaked = host_paths(pending.read_bytes())

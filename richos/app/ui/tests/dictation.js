@@ -382,10 +382,15 @@ async function main() {
   });
 
   // ---- 7. accuracy --------------------------------------------------------------------------
-  await run.check("company vocabulary starts at None, keeps failed edits and saves only the chosen company's spelling", async () => {
+  await run.check("vocabulary starts with personal rules and keeps company edits separate", async () => {
     const page=await open("dark",ALLOWED);
     await sheet(page);
-    await waitText(page,"#voc-company-name","None");
+    await waitText(page,"#voc-company-name","Personal");
+    await page.locator('[data-act="voc-add"]').click();
+    await page.locator('#voc-spell').fill('CedarOps');
+    await page.locator('#voc-heard').fill('cedar ops');
+    await page.locator('#voc-save').click();
+    await waitText(page,'.voc-spell','CedarOps');
     assertEqual(await page.locator("#dict-more-body").count(),0,"advanced choices start collapsed");
     await page.locator('#voc-company').click();
     const company=page.locator('.voc-opt').nth(1);
@@ -416,7 +421,8 @@ async function main() {
     assertEqual(await page.locator('.voc-spell').count(),0,"another company has no inherited rule");
     await page.locator('#voc-company').click();
     await page.locator('.voc-opt').first().click();
-    await waitText(page,'#voc-company-name','None');
+    await waitText(page,'#voc-company-name','Personal');
+    await waitText(page,'.voc-spell','CedarOps');
     await page.close();
   });
 
@@ -443,8 +449,8 @@ async function main() {
     assertEqual(await page.locator('#voc-spell').inputValue(),'Monday');
     assert((await text(page,'#voc-error')).includes('selected company changed'));
     await page.evaluate(async()=>{await window.RichBridge.invoke('dictation_set_vocabulary',{company:null,rules:null});window.__RICHOS_MOCK__.dictationVocabularySet({});});
-    await waitText(page,'#voc-company-name','None');
-    assertEqual(await page.locator('#voc-spell').inputValue(),'Monday',"disabling vocabulary keeps the unsaved input accessible");
+    await waitText(page,'#voc-company-name','Personal');
+    assertEqual(await page.locator('#voc-spell').inputValue(),'Monday',"switching scopes keeps the unsaved input accessible");
     assert(await page.locator('[data-act="voc-cancel"]').isVisible(),"the stale editor retains a way out");
     assert(await page.locator('#voc-save').isDisabled());
     await page.locator('[data-act="voc-cancel"]').click();
@@ -466,10 +472,38 @@ async function main() {
     await page.evaluate(()=>window.__RICHOS_MOCK__.dictationVocabularySet({previewAvailable:false}));
     await page.waitForFunction(()=>document.querySelector('[data-act="voc-preview"]').disabled);
     assert((await text(page,'#dict-more-body')).includes("Live preview isn't available on this Mac. RichScribe still works."));
-    assertEqual(await page.locator('#dict-more-body button').count(),2,"preview and writing permission, no model or download setup");
+    assertEqual(await page.locator('#dict-more-body button').count(),3,"preview and two independent writing controls");
     const writing=page.getByRole('switch',{name:'Allow writing assistance with Claude',exact:true});
     assertEqual(await writing.getAttribute('aria-checked'),'false');
     assert(await writing.isDisabled(),"first consent belongs to the explicit action, not a settings shortcut");
+    const automatic = page.getByRole("switch", {name:"Clean up automatically", exact:true});
+    assertEqual(await automatic.getAttribute("aria-checked"),"false");
+    const disclosure = await text(page, "#dict-more-body");
+    for (const detail of [
+      "draft text while you speak and matching spelling hints to Claude Code",
+      "If Claude Code is unavailable and Codex reviews are enabled in RichOS",
+      "using your ChatGPT subscription",
+      "Longer recordings can use several requests.",
+      "S1-mini by Superwhisper (484 MB)",
+      "RichFinder folders, Loro memory and saved vocabulary across companies",
+      "Your audio and file paths stay on this Mac."
+    ]) assert(disclosure.includes(detail), "automatic cleanup explains " + detail);
+    await automatic.click();
+    await page.waitForFunction(() => document.querySelector('[data-act="automatic-cleanup"]').getAttribute("aria-checked") === "true");
+    assert((await calls(page)).includes("dictation_automatic_cleanup:true"));
+    assert((await text(page, "#dict-more-body")).includes("To recover the original wording"));
+    const learning = page.getByRole("switch", {name:"Learn spelling corrections", exact:true});
+    assertEqual(await learning.getAttribute("aria-checked"), "false");
+    await learning.click();
+    const forget = page.getByRole("button", {name:"Forget Karin"});
+    await forget.click();
+    await forget.waitFor({state:"detached"});
+    await learning.click();
+    assertEqual(await learning.getAttribute("aria-checked"), "false");
+    assertEqual(await writing.getAttribute("aria-checked"),"false");
+    await automatic.click();
+    await page.waitForFunction(() => document.querySelector('[data-act="automatic-cleanup"]').getAttribute("aria-checked") === "false");
+    assert((await calls(page)).includes("dictation_automatic_cleanup:false"));
     await page.close();
     const permitted=await open("light",ALLOWED,{preset:{writingAllowed:true}});
     await sheet(permitted);

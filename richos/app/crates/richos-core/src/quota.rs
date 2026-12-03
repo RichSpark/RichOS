@@ -1900,6 +1900,16 @@ impl Service {
         self.fable_switch.lock().unwrap().on_opus(account, crate::util::now_millis())
     }
 
+    /// Automatic edits may use Fable only when this account has room in its
+    /// included window. Use the same observations and forecast as RichOS.
+    pub fn included_fable_available(&self, account: &str) -> bool {
+        let readings = self.observed_readings();
+        let Some(reading) = readings.get(account) else { return false };
+        let now = crate::util::now_millis();
+        self.fable_switch.lock().unwrap().week(account, reading, now)
+            .is_some_and(|week| week.has_room)
+    }
+
     pub(crate) fn fable_refusal_until(&self, account: &str, now: u64) -> Option<u64> {
         self.fable_switch.lock().unwrap().fable_refusal_until(account, now)
     }
@@ -2488,6 +2498,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn automatic_fable_needs_an_unexpired_included_window_with_room() {
+        let root = Scratch::new();
+        let service = Service::open(root.path()).unwrap();
+        let account = crate::claude_accounts::ACCOUNT_ONE;
+        let now = crate::util::now_millis();
+        let window = |id: &str, used_percent: f64, reset: u64| Window {
+            id: id.into(), label: id.into(), used_percent,
+            resets_at: Some(reset), duration_ms: 604_800_000,
+        };
+        let check = |observed, windows: Vec<Window>| {
+            service.snapshot.lock().unwrap().observe(&windows, observed);
+            service.included_fable_available(account)
+        };
+        assert!(!service.included_fable_available(account));
+        assert!(!check(now - 4, vec![window("seven_day", 12., now + 60_000)]));
+        assert!(!check(now - 3, vec![window("seven_day_fable", 100., now + 60_000)]));
+        assert!(!check(now - 2, vec![window("seven_day_fable", 10., now - 1)]));
+        assert!(check(now - 1, vec![window("seven_day_fable", 65., now + 90_000)]));
+    }
+
+    #[test]
     fn fable_week_learns_its_own_tokens_and_switches_during_a_provider_refusal() {
         let root = Scratch::new();
         fs::write(root.path().join(TOKEN_POINTS_FILE), json!({"1":[{
@@ -2528,6 +2559,8 @@ pub(crate) mod tests {
             snapshot.shared_interval_ms = Some(REFRESH_INTERVAL_MS);
             snapshot.shared_next_at = Some(now + REFRESH_INTERVAL_MS);
         }
+        assert!(service.included_fable_available(one));
+        assert!(!service.included_fable_available("unknown"));
         add("opus-after", "claude-opus-5-5", 100_000_000, now - 71_000);
         service.before_turn(one, None);
         assert_eq!(fable_used(), 43., "Opus does not spend the Fable allowance");
@@ -2536,6 +2569,7 @@ pub(crate) mod tests {
         service.before_turn(one, None);
         assert!((fable_used() - 99.92).abs() < 1e-8, "use the Fable window's own episode");
         assert!(service.fable_switch.lock().unwrap().on_opus(one, now + 10), "switch before the first refused turn");
+        assert!(!service.included_fable_available(one));
         let view = service.view();
         assert!((view.fable_estimated_used.unwrap() - 99.92).abs() < 1e-8);
         assert_eq!(view.windows.iter().find(|w| fable::is_window(&w.id)).unwrap().used_percent,

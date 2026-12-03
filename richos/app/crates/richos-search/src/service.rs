@@ -1139,6 +1139,59 @@ impl SearchService {
         }
     }
 
+    /// Suggest names from the existing index without opening documents,
+    /// embedding the query or waiting for a reader or writer to release it.
+    pub fn indexed_names(
+        &self,
+        scope: Option<&corpus::FolderScope>,
+        deadline: Instant,
+        anchors: &[String],
+        allow_path: impl Fn(&Path) -> bool,
+        mut relevant: impl FnMut(&str) -> bool,
+        mut body_names: impl FnMut(&str) -> Vec<String>,
+    ) -> (Vec<String>, Vec<String>) {
+        if scope.is_some_and(corpus::FolderScope::is_empty) || self.stopping() || self.0.projection.is_some() {
+            return (Vec::new(), Vec::new());
+        }
+        let Ok(_access) = self.0.access.try_lock() else { return (Vec::new(), Vec::new()) };
+        let Ok(corpus) = self.0.corpus.try_read() else { return (Vec::new(), Vec::new()) };
+        let Some(snapshot) = corpus.as_ref().map(CorpusState::snapshot) else { return (Vec::new(), Vec::new()) };
+        drop(corpus);
+        let corpus = &snapshot.corpus;
+        let path_for = |document: &Document| {
+            if scope.is_some_and(|limit| !corpus.in_scope(&document.rel_path, limit)) { return None; }
+            corpus.indexed_path(&document.rel_path).filter(|path| allow_path(path))
+        };
+        let candidates = snapshot.lexical.dictation_documents(anchors, 24);
+        let mut local = std::collections::BTreeSet::new();
+        for &index in candidates.iter().take(24) {
+            if local.len() >= 24 || Instant::now() >= deadline { break; }
+            let document = &corpus.docs[index];
+            if path_for(document).is_none() || !still_current(corpus, document) { continue; }
+            let end = document.text.floor_char_boundary(8_192.min(document.text.len()));
+            local.extend(body_names(&document.text[..end]));
+        }
+        let mut names = Vec::new();
+        let mut scanned = std::collections::BTreeSet::new();
+        for index in candidates.into_iter().chain(0..snapshot.docs().len()) {
+            if names.len() >= 12 || Instant::now() >= deadline {
+                break;
+            }
+            if !scanned.insert(index) { continue; }
+            let document = &snapshot.docs()[index];
+            let Some(path) = path_for(document) else { continue };
+            let stem = path.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
+            for source in [document.title.as_str(), stem] {
+                if source.len() <= 160 && relevant(source) && !names.iter().any(|name| name == source)
+                    && still_current(corpus, document) {
+                    names.push(source.to_owned());
+                }
+            }
+        }
+        names.truncate(12);
+        if self.stopping() { (Vec::new(), Vec::new()) } else { (names, local.into_iter().take(24).collect()) }
+    }
+
     pub fn search(&self, request: &SearchRequest) -> SearchResponse {
         self.search_while_current(request, &|| false).expect("a search without cancellation returns a response")
     }

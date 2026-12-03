@@ -573,6 +573,14 @@ ONNX Runtime listed under Rich's voice above.
 |---|---|---|---|---|
 | Silero VAD model (`richos/app/crates/richos-voice/third_party/silero-vad/silero_vad.onnx`) | Silero Team, <https://github.com/snakers4/silero-vad>, `src/silero_vad/data/silero_vad.onnx` | 5.1.2, tag `v5.1.2`; sha256 `2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f` | MIT; `LICENSE` in that directory | compiled in, unmodified |
 
+### RichScribe streaming dictation on Apple silicon
+
+The macOS companion links FluidAudio at revision `a6b826ce9a09028fc685a4b32a8927ec920c3188`. The app ships the upstream Apache 2.0 license and third-party notices in `Resources/FluidAudio`. [FluidAudio source](https://github.com/FluidInference/FluidAudio/tree/a6b826ce9a09028fc685a4b32a8927ec920c3188)
+
+Automatic cleanup in More accurate mode downloads the separate CC BY 4.0 Parakeet Ultra Core ML weights from FluidInference. FluidInference converted and quantized Moondream's post-training of NVIDIA's Parakeet TDT 0.6B v3. [Model and attribution](https://huggingface.co/FluidInference/parakeet-ultra-coreml) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+RichScribe uses the Umless everyday-word, question punctuation and explicit self-correction rules at revision `ea8b9e7e6c41939a34f5492a1ac96d819fd809a1`. The source module identifies the selected portions and the app ships the upstream Apache 2.0 license in `Resources/Umless`. [Umless source](https://github.com/jatinbishla/Umless/tree/ea8b9e7e6c41939a34f5492a1ac96d819fd809a1)
+
 ## Copywriting regression test fixture
 
 `richos/engine/scripts/hooks/fixtures/third_party/copywriting/natural-transitions.md`

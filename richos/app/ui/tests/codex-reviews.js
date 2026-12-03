@@ -16,12 +16,12 @@ const { loadPlaywright, createRun, assert, assertEqual, UI_DIR } = require("./li
 // Round 20.2's words, per state, as its index.html carries them (apostrophes compared plain).
 const WORDS = {
   off: [
-    "Before your team's finished work is accepted, a second AI reviews it. Claude does that now. Turn this on and Codex does it instead, so a model from a different company checks the work.",
+    "Before your team's finished work is accepted, a second AI reviews it. Claude does that now. Turn this on and Codex does it instead, so a model from a different company checks the work. If automatic cleanup is on in RichScribe, Codex can also clean up your text when Claude Code is unavailable.",
     "Codex will read your team's work, and each review uses a little of your Codex allowance.",
     "These reviews won't show up in your ChatGPT or Codex app: no conversations or history appear there.",
   ],
   on: [
-    "Codex reviews your team's finished work before it's accepted, through the Codex app on this Mac, signed in to ChatGPT.",
+    "Codex reviews your team's finished work before it's accepted, through the Codex app on this Mac, signed in to ChatGPT. If automatic cleanup is on in RichScribe, Codex can also clean up your text when Claude Code is unavailable.",
     "Codex reads your team's work, and each review uses a little of your Codex allowance. Turn this off and Claude reviews it again.",
     "These reviews won't show up in your ChatGPT or Codex app: no conversations or history appear there.",
   ],

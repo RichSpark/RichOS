@@ -25,6 +25,18 @@ fn preview_pause_detail(reason: &'static str, input_ms: Option<u64>) -> Value {
     json!({"reason":reason,"input_ms":input_ms})
 }
 
+// A later action relates to the previous capture. Keep its sequence ID and
+// report only a fixed outcome, without inventing a new delivery timestamp.
+fn feedback_entry(seq: u64, stage: &'static str, outcome: &'static str) -> Value {
+    json!({"schema":1,"pid":std::process::id(),"seq":seq,
+        "source":crate::engine::source_commit(),"stage":stage,"detail":{"outcome":outcome}})
+}
+
+pub(super) fn feedback(seq: u64, stage: &'static str, outcome: &'static str) {
+    let entry = feedback_entry(seq, stage, outcome);
+    log::line(&format!("dictation timing {entry}"));
+}
+
 pub struct Timings {
     seq: u64,
     version: String,
@@ -130,8 +142,13 @@ mod tests {
             Duration::from_secs(69), &SttError::Io("decoder deadline".into()));
         let failure = t.entry("recognition_failed", 73000, Some(69012), timeout);
         let pause = t.entry("preview_paused", 3200, None, preview_pause_detail("decoder_deadline", Some(16000)));
+        let cleaned = t.entry("automatic_cleanup_completed", 4400, Some(810),
+            json!({"cleanup_ms":390,"outcome":"revised","document_context":true,
+                "preparation":{"reason":"unsafe_join","attempts":2,"cloud_results":1,"rejected":1,"in_flight":false}}));
+        let observation = feedback_entry(7, "spelling_observation", "other_edit");
+        let recovery = feedback_entry(7, "restore_original", "copy_offered");
         let stamp = richdoctor_core::util::utc_stamp(at);
-        std::fs::write(data.join("dictation.log"), format!("{stamp} dictation timing {entry}\n{stamp} dictation timing {finish}\n{stamp} dictation timing {failure}\n{stamp} dictation timing {pause}\n")).unwrap();
+        std::fs::write(data.join("dictation.log"), format!("{stamp} dictation timing {entry}\n{stamp} dictation timing {finish}\n{stamp} dictation timing {failure}\n{stamp} dictation timing {pause}\n{stamp} dictation timing {cleaned}\n{stamp} dictation timing {observation}\n{stamp} dictation timing {recovery}\n")).unwrap();
         let scope = Scope { home: home.clone(), window: Window::around(at), claude_bin: None, diagnostics: true };
         let collected = collect(Category::Richscribe, &scope, &Context::default(), 0);
         assert_eq!(collected[0].status, Status::Collected);
@@ -155,6 +172,16 @@ mod tests {
         let pause = records.next().unwrap();
         assert_eq!(pause["stage"], "preview_paused");
         assert_eq!(pause["detail"], json!({"reason":"decoder_deadline","input_ms":16000}));
+        let cleaned = records.next().unwrap();
+        assert_eq!(cleaned["stage"], "automatic_cleanup_completed");
+        assert_eq!(cleaned["since_finish_ms"], 810);
+        assert_eq!(cleaned["detail"]["cleanup_ms"], 390);
+        assert_eq!(cleaned["detail"]["outcome"], "revised");
+        assert_eq!(cleaned["detail"]["document_context"], true);
+        assert_eq!(cleaned["detail"]["preparation"], json!({"reason":"unsafe_join","attempts":2,
+            "cloud_results":1,"rejected":1,"in_flight":false}));
+        assert_eq!(records.next().unwrap(), observation);
+        assert_eq!(records.next().unwrap(), recovery);
         assert_eq!(record["preview_enabled"], true);
         t.complete = true;
         std::fs::remove_dir_all(home).unwrap();

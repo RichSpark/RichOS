@@ -240,6 +240,11 @@ guard let cmd = argv.first else { usage(); exit(2) }
 let rest = Array(argv.dropFirst())
 do {
     switch cmd {
+    case "dictation-prepare": try await prepareDictationModels()
+    case "dictation-stream":
+        let standby = rest == ["--standby"]
+        let sessions = rest == ["--sessions"]
+        try await transcribeDictationStream(updates: sessions || standby || rest == ["--updates"], standby: standby, sessions: sessions)
     case "doctor": cmdDoctor()
     case "ingest": try cmdIngest(rest)
     case "capture": cmdCapture(rest)
