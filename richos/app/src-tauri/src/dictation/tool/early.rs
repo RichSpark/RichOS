@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 struct Progress {
     attempts: u32,
     cloud_results: u32,
+    advanced: bool,
     failed: bool,
     active: Option<String>,
     finished: bool,
@@ -27,13 +28,14 @@ pub(super) struct Evidence {
     pub reason: &'static str,
     attempts: u32,
     cloud_results: u32,
+    advanced: bool,
     rejected: u32,
     in_flight: bool,
 }
 
 impl Evidence {
     pub fn disabled() -> Self {
-        Self { reason: "not_started", attempts: 0, cloud_results: 0, rejected: 0, in_flight: false }
+        Self { reason: "not_started", attempts: 0, cloud_results: 0, advanced: false, rejected: 0, in_flight: false }
     }
 }
 
@@ -91,6 +93,16 @@ fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
         .filter(|joined| !richos_core::writing::contains_retraction(joined))
 }
 
+// Give a newly completed short utterance one earlier opportunity. A local
+// result costs no provider turn. Never start concurrent edits or relax the
+// final comparison. The ordinary six-second interval still applies thereafter.
+fn due(elapsed: Duration, advanced: bool, input: &str) -> bool {
+    elapsed >= Duration::from_secs(6)
+        || (!advanced && elapsed >= Duration::from_secs(3)
+            && input.len() <= 600 && input.split_whitespace().count() <= 100
+            && input.trim_end().ends_with(['.', '?', '!']) && !pending_correction(input))
+}
+
 pub(super) struct Early {
     progress: Arc<(Mutex<Progress>, Condvar)>,
     stop: Arc<AtomicBool>,
@@ -110,6 +122,7 @@ impl Early {
             .name("dictation-early-cleanup".into())
             .spawn(move || {
                 let mut last_provider = None;
+                let mut advanced = false;
                 let mut latest = None;
                 while !flag.load(Ordering::Acquire) {
                     match drafts.recv_timeout(Duration::from_millis(40)) {
@@ -117,7 +130,7 @@ impl Early {
                         Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
-                    if last_provider.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(6))
+                    if last_provider.is_some_and(|t: Instant| latest.as_deref().is_none_or(|input| !due(t.elapsed(), advanced, input)))
                     {
                         continue;
                     }
@@ -132,6 +145,9 @@ impl Early {
                         let mut pending = lock.lock().unwrap_or_else(|p| p.into_inner());
                         if pending.finished {
                             break;
+                        }
+                        if pending.results.iter().any(|(previous, _)| previous == &input) {
+                            continue;
                         }
                         pending.attempts += 1;
                         pending.active = Some(input.clone());
@@ -149,6 +165,8 @@ impl Early {
                     // partial can start a provider request as soon as it needs one.
                     if !revision.on_device {
                         pending.cloud_results += 1;
+                        advanced |= last_provider.is_some_and(|t| began.duration_since(t) < Duration::from_secs(6));
+                        pending.advanced = advanced;
                         last_provider = Some(began);
                     }
                     if pending.results.len() == 3 {
@@ -200,6 +218,7 @@ impl Early {
         loop {
             evidence.attempts = progress.attempts;
             evidence.cloud_results = progress.cloud_results;
+            evidence.advanced = progress.advanced;
             if progress.failed { evidence.reason = "preparation_failed"; }
             while let Some((input, mut revision)) = progress.results.pop_back() {
                 if let Some(text) = complete(&input, &revision.text, original) {
@@ -261,6 +280,18 @@ impl Drop for Early {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_finished_short_draft_can_advance_the_normal_interval() {
+        let short = "Please send the final version of the report to the team.";
+        assert!(!due(Duration::from_millis(2999),false,short));
+        assert!(due(Duration::from_secs(3),false,short));
+        assert!(!due(Duration::from_secs(3),true,short));
+        assert!(due(Duration::from_secs(6),true,short));
+        for input in [short.trim_end_matches('.'),"Thursday, I mean.",&short.repeat(12)] {
+            assert!(!due(Duration::from_secs(4),false,input));
+        }
+    }
 
     #[test]
     fn a_late_correction_cannot_be_appended_to_a_prepared_sentence() {
