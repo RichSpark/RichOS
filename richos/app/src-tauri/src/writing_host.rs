@@ -393,7 +393,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let document_context = context.as_ref().is_some_and(|context| context.document_context());
         let spelling_hints = context.as_ref().map_or(&[][..], |context| context.hints.as_slice());
         let local = if operation.automatic && !during_capture && spelling_hints.is_empty() {
-            writing::short_automatic(&original)
+            writing::local_automatic(&original)
         } else { None };
         let on_device = local.is_some();
         let result = (|| {

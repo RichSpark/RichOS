@@ -2,12 +2,13 @@
 //! warm-up, automatic retry, tools or resident provider. The caller owns consent.
 mod grounded;
 mod local;
+mod plain;
+mod structure;
 mod umless;
 
-/// Only closed-vocabulary short replies are eligible. Named entities and
-/// structural edits still go through the context-aware writing provider.
-pub fn short_automatic(text: &str) -> Option<String> {
-    local::short_text(text)
+/// Finish a grounded spoken edit or fluent everyday English on the device.
+pub fn local_automatic(text: &str) -> Option<String> {
+    local::short_text(text).or_else(|| structure::edit(text)).or_else(|| plain::edit(text))
 }
 
 /// Use the upstream retraction rule as a hypothesis. The caller checks its
