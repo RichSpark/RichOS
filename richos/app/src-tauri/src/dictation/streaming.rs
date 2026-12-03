@@ -60,6 +60,8 @@ struct Packet {
     text: String,
     #[serde(default)]
     ready: bool,
+    #[serde(default)]
+    whole_utterance: bool,
 }
 
 struct Process {
@@ -271,6 +273,11 @@ impl Drop for Server {
     }
 }
 
+pub struct Recognition {
+    pub text: String,
+    pub whole_utterance: bool,
+}
+
 pub struct Stream {
     pub ready_at_start: bool,
     state: Arc<Session>,
@@ -283,7 +290,7 @@ impl Stream {
         self.state.drafts.set(sender).ok();
     }
 
-    pub fn finish(self, samples: usize, cancel: &AtomicBool) -> Option<String> {
+    pub fn finish(self, samples: usize, cancel: &AtomicBool) -> Option<Recognition> {
         let warm = self.process.ready.load(Ordering::Acquire);
         let deadline = if self.state.progress.load(Ordering::Acquire) {
             Duration::from_secs(3)
@@ -295,7 +302,12 @@ impl Stream {
         let started = Instant::now();
         while started.elapsed() < deadline && !cancel.load(Ordering::Acquire) {
             match self.output.recv_timeout(Duration::from_millis(15)) {
-                Ok(frame) if frame.samples == Some(samples) => return Some(frame.text),
+                Ok(frame) if frame.samples == Some(samples) => {
+                    return Some(Recognition {
+                        text: frame.text,
+                        whole_utterance: frame.whole_utterance,
+                    });
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 _ => return None,
             }
@@ -346,7 +358,7 @@ while True:
         feed.send(vec![0.; n]).unwrap();
         drop(feed);
         assert_eq!(received.recv().unwrap(), "draft");
-        stream.finish(want, &AtomicBool::new(false))
+        stream.finish(want, &AtomicBool::new(false)).map(|r| r.text)
     }
     #[test]
     fn keeps_one_process_for_two_independent_complete_recordings() {
@@ -371,7 +383,7 @@ while True:
         cmd.stdin(Stdio::piped());
         let server = Server::spawn(cmd).unwrap();
         let (stream, _feed) = server.begin().unwrap();
-        assert_eq!(stream.finish(1, &AtomicBool::new(true)), None);
+        assert!(stream.finish(1, &AtomicBool::new(true)).is_none());
         drop(server);
     }
 }

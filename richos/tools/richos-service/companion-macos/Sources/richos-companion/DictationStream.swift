@@ -57,16 +57,19 @@ private func sendPacket(_ value: [String: Any]) throws {
 func transcribeDictationStream(updates: Bool, standby: Bool, sessions: Bool) async throws {
     if standby || sessions { try await prepareDictationModels() }
     let models = try await loadDictationModels()
+    let whole = AsrManager(config: ASRConfig(tdtConfig: TdtConfig(blankId: models.version.blankId),
+        encoderHiddenSize: models.version.encoderHiddenSize))
+    try await whole.loadModels(models)
     var first = true
     repeat {
-        let open = try await transcribeSession(models: models, updates: updates,
+        let open = try await transcribeSession(models: models, whole: whole, updates: updates,
             sessions: sessions, announce: first && (standby || sessions))
         first = false
         if !open { return }
     } while sessions
 }
 
-private func transcribeSession(models: AsrModels, updates: Bool, sessions: Bool, announce: Bool) async throws -> Bool {
+private func transcribeSession(models: AsrModels, whole: AsrManager, updates: Bool, sessions: Bool, announce: Bool) async throws -> Bool {
     let manager = SlidingWindowAsrManager(config: SlidingWindowAsrConfig(
         chunkSeconds: 2, hypothesisChunkSeconds: 1, leftContextSeconds: 2,
         rightContextSeconds: 1, minContextForConfirmation: 6))
@@ -78,6 +81,10 @@ private func transcribeSession(models: AsrModels, updates: Bool, sessions: Bool,
     let input = FileHandle.standardInput
     var received = 0
     var pending = Data()
+    // One uninterrupted pass on short speech resolves artificial word or
+    // sentence breaks introduced by overlapping live windows.
+    let maxWholeSamples = 24 * 16_000
+    var completeAudio: [Float] = []
     var nextUpdate = 0
     var lastDraft = ""
     while true {
@@ -106,6 +113,11 @@ private func transcribeSession(models: AsrModels, updates: Bool, sessions: Bool,
         pending.removeFirst(size)
         buffer.frameLength = AVAudioFrameCount(count)
         received += count
+        if received <= maxWholeSamples {
+            completeAudio.append(contentsOf: UnsafeBufferPointer(start: channel, count: count))
+        } else if !completeAudio.isEmpty {
+            completeAudio.removeAll(keepingCapacity: false)
+        }
         await manager.streamAudio(buffer)
         if updates && received >= nextUpdate {
             nextUpdate = received + 3200
@@ -119,7 +131,18 @@ private func transcribeSession(models: AsrModels, updates: Bool, sessions: Bool,
         }
     }
     guard pending.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-    let text = try await manager.finish()
-    try sendPacket(["samples": received, "text": text])
+    let liveText = try await manager.finish()
+    var text = liveText
+    var wholeUtterance = false
+    if completeAudio.count >= 3 * 16_000 {
+        var state = TdtDecoderState.make(decoderLayers: await whole.decoderLayerCount)
+        if let final = try? await whole.transcribe(completeAudio, decoderState: &state),
+           final.confidence >= 0.75, !final.text.isEmpty,
+           final.text.split(whereSeparator: \.isWhitespace).count * 4 >= liveText.split(whereSeparator: \.isWhitespace).count * 3 {
+            text = final.text
+            wholeUtterance = true
+        }
+    }
+    try sendPacket(["samples": received, "text": text, "whole_utterance": wholeUtterance])
     return true
 }
