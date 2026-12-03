@@ -28,7 +28,10 @@ on its fill (4.5:1) and its fill against what is around it (3:1), and each Cance
 Change the File Extension? alert, drawn by macOS, is measured as a finding in notes.json.
 
 --disk-usage follows an ordinary wheel into a measured folder and back in both themes
-and checks the rendered chart stays inside its pane.
+and checks the rendered chart stays inside its pane; it also pictures the ring in 3D, reads the
+hover card's facts (size, share, last change, largest item), pictures the 3D ring with folder
+contents and, on the guest's /System/Library, whether free space shows while the folder is still
+being measured.
 
 --menu-position uses a single long filename to check the menu anchor and the
 window and display edges in the signed guest.
@@ -54,6 +57,7 @@ sort_menu_verdict, tested in test/richfiles-sort-menu.test.py).
 """
 import argparse
 import json
+import re
 from statistics import median
 from pathlib import Path
 import shlex
@@ -1510,6 +1514,8 @@ class Walk:
         if code:
             raise RuntimeError(detail)
         button("Look inside Projects")
+        time.sleep(3)  # the ring lifts into 3D by itself when the scan finishes
+        self.shot(f"{theme}-disk-3d-overview")
         flat = button("2D")
         send(self.click, *self.center(flat))
         ring = self.node("Disk usage ring", "--contains", "--role", "AXGroup")
@@ -1556,6 +1562,12 @@ class Walk:
         send(self.hover, *point)
         wait_node(root + "/Projects", "--role", "AXStaticText", "--value")
         self.record(f"{theme}: pointing at either ring shows that folder’s own path", True)
+        texts = [n.get("value") or n.get("title") or "" for n in self.nodes("--role", "AXStaticText")]
+        facts = {label: any(label in t for t in texts) for label in ("Share", "Modified", "Largest inside")}
+        facts["size"] = any(re.search(r"\d+(\.\d+)? ?(KB|MB|GB)", t) for t in texts)
+        frame("hover-card")
+        self.record(f"{theme}: the hover card shows size, share, last change and the largest item", all(facts.values()),
+                    json.dumps({"facts": facts, "texts": [t for t in texts if t][:40]}))
         send(self.wheel, *point, 2)
         button("Reset Zoom")
         wait_node("Keep scrolling in to reach full zoom", "--role", "AXStaticText", "--value")
@@ -1648,6 +1660,37 @@ class Walk:
         send(self.hover, *face)
         wait_node("Scroll in to enlarge these items", "--role", "AXStaticText", "--value")
         self.record(f"{theme}: ordinary wheel reveals the remaining ranked items and returns to the overview", True)
+
+        # The 3D ring holding folder contents, beside round 101.1's Rings 3D.
+        send(self.click, *self.center(button("3D")))
+        time.sleep(3)
+        self.shot(f"{theme}-disk-3d-contents")
+        send(self.click, *self.center(button("2D")))
+
+        # Free space while a large folder is still being measured: the guest's
+        # /System/Library, hundreds of thousands of items, so the measuring lasts long enough to watch.
+        self.quit()
+        self.guest("open -a /Applications/RichFiles.app /System/Library")
+        wait_node("Frameworks", "--title")
+        code, detail = self.menu("Files", "Disk Usage…")
+        if code:
+            raise RuntimeError(detail)
+        samples, began = [], time.monotonic()
+        while time.monotonic() - began < 60:
+            texts = [n.get("value") or n.get("title") or "" for n in self.nodes("--role", "AXStaticText")]
+            scanning = any(t.startswith("Measuring") for t in texts)
+            free = [t for t in texts if re.search(r"\d+(\.\d+)? ?(GB|TB)", t)]
+            labels = [t for t in texts if t in ("available", "Measuring…", "Unavailable", "Free space")
+                      or t.startswith("available of") or t.startswith("Measuring")]
+            samples.append({"t": round(time.monotonic() - began, 1), "scanning": scanning, "sizes": free[:4], "labels": labels})
+            if scanning and not any(x["scanning"] for x in samples[:-1]):
+                frame("measuring")
+            if not scanning and any(x["scanning"] for x in samples):
+                break
+        during = [x for x in samples if x["scanning"]]
+        shown = [x for x in during if any(l.startswith("available") for l in x["labels"])]
+        self.record(f"{theme}: free space shows while a large folder is still being measured",
+                    bool(during) and len(shown) == len(during), json.dumps(samples)[:2400])
 
 
     def window_title(self):
