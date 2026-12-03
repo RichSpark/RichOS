@@ -263,6 +263,8 @@ class AppProtocolTests(unittest.TestCase):
             publication_fact(condition, current, lambda _: None)
 
     def test_waiting_notice_keeps_its_scope_and_does_not_reset_on_restart(self):
+        from publication import API, ASSETS
+
         seat = "ceo-thread:thread-a"
         self.binding = self.call("bind", seat=seat,
             scope={"entity_id": "depot", "thread_id": "thread-a", "session_id": "session-a",
@@ -270,22 +272,38 @@ class AppProtocolTests(unittest.TestCase):
             source_ref="ledger:thread-a:turn-1")["binding"]
         instruction = {"ledger_ref": "ledger:thread-a:turn-1", "sha256": "a" * 64}
         version = "1.3.4-nightly.20261116.103"
-        for item, target in [("ready", "103"), ("skipped", "102")]:
-            self.call("checkpoint", seat=seat, instruction=instruction, request_id=item,
-                checkpoint={"wait_for": [
-                    {"kind": "publication", "channel": "nightly", "match": "exact", "release": target},
+        store = EventStore(self.store, clock=lambda: "2026-11-16T10:00:00Z")
+        for item, comparison, target in [("ready", "exact", "103"), ("skipped", "exact", "102"), ("later", "later", "101")]:
+            execute(self.store, {
+                "protocol": 1, "command": "checkpoint", "binding": self.binding,
+                "seat": seat, "instruction": instruction, "request_id": item,
+                "checkpoint": {"wait_for": [
+                    {"kind": "publication", "channel": "nightly", "match": comparison, "release": target},
                     {"kind": "installation", "release": "published"},
                 ], "statements": [{"verb": "commitment", "fields": {
-                    "id": item, "title": "Check the nightly", "next": "Check the installed build"}}]})
-        def publication(wait, served):
-            return {"state": "ready", "publication": served} if wait["release"] == "103" else {"state": "skipped"}
-        with patch("app.served_version", return_value=version), patch("app.publication_fact", side_effect=publication):
+                    "id": item, "title": "Check the nightly", "next": "Check the installed build"}}]},
+            }, store=store)
+        publication_reads = {
+            f"{ASSETS}/nightly/latest.json": {
+                "version": version, "pub_date": "2026-11-16T12:00:00Z", "platforms": {
+                    "darwin-aarch64": {"signature": "fixture", "url": f"{ASSETS}/v{version}/RichOS.app.tar.gz"},
+                },
+            },
+            f"{API}/commits?sha=nightly&per_page=100": [
+                {"commit": {"message": f"Publish v{tag}"}}
+                for tag in (version, "1.3.4-nightly.20261116.101")
+            ],
+        }
+        with patch("app.read_publication", side_effect=publication_reads.__getitem__):
             rows = {row["item_id"]: row for row in execute(self.store,
                     {"protocol": 1, "command": "waiting-work"})["items"]}
         self.assertEqual(rows["ready"]["conditions"][1]["condition"]["release"], version)
+        self.assertEqual(rows["ready"]["armed_at_ms"], 1794823200000)
+        self.assertEqual(rows["ready"]["conditions"][0]["ready_not_before_ms"], 1794830400000)
+        self.assertNotIn("ready_not_before_ms", rows["later"]["conditions"][0])
         self.assertIsNone(rows["skipped"]["conditions"][1]["condition"]["release"])
-        for status in ("ready", "skipped"):
-            notice = dict(thread_id="thread-a", item_id=status, state=status, evidence="inbox:rich:10")
+        for item, status in (("ready", "ready"), ("skipped", "skipped"), ("later", "ready")):
+            notice = dict(thread_id="thread-a", item_id=item, state=status, evidence="inbox:rich:10")
             self.call("waiting-noticed", entity_id="unrelated", **notice, ok=False)
             self.assertEqual(self.call("waiting-noticed", entity_id="depot", **notice),
                              {"changed": True, "deliver": True})

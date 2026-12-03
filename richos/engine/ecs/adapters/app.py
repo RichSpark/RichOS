@@ -2,6 +2,7 @@
 """Explicit app scope over the vendor-neutral ECS store. No cwd inference."""
 from contextlib import closing
 from dataclasses import asdict
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ import sqlite3
 from ecs_core import (CEO_SEAT_PREFIX, EventStore, PERSON_ID, ScopeError, ValidationError,
                       ECSError, canonical_json, ceo_seat, is_ceo_row)
 from ecs_inspect import inspect_records
-from publication import publication_fact, served_version
+from publication import ASSETS, publication_fact, read as read_publication, served_version
 
 PROTOCOL_VERSION = 1
 BINDING_FIELDS = ("entity_id", "thread_id", "session_id", "turn_id", "audience", "revision")
@@ -407,6 +408,7 @@ def prepare_waiting_checkpoint(store, document, context, instruction, request_id
         condition = {
             "instruction": {"ledger_ref": prefix, "sha256": instruction["sha256"]},
             "all": waits,
+            "armed_at": store.clock(),
             "request_sha256": digest,
             "source_ref": source,
             "launch": launch,
@@ -421,6 +423,20 @@ def wake_waiting(state_root):
     messages = Path(state_root) / "messages"
     if messages.is_dir():
         (messages / "reconcile-waiting.json").touch()
+
+
+def _timestamp_ms(value):
+    if not isinstance(value, str):
+        return None
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    try:
+        instant = datetime.fromisoformat(value)
+        if instant.tzinfo is not None:
+            return int(instant.timestamp() * 1000)
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
 
 
 def waiting_work(store):
@@ -439,10 +455,21 @@ def waiting_work(store):
     channel_failed = False
     served = None
     facts = {}
+    package_dates = {}
+
+    def fetch_publication(url):
+        result = read_publication(url)
+        if url.startswith(f"{ASSETS}/") and isinstance(result, dict):
+            version = result.get("version")
+            if isinstance(version, str):
+                package_dates[version] = _timestamp_ms(result.get("pub_date"))
+        return result
+
     for row in rows:
         condition = json.loads(row.pop("condition_json"))
         row["instruction"] = condition["instruction"]
         row["launch"] = condition.get("launch", False)
+        row["armed_at_ms"] = _timestamp_ms(condition.get("armed_at"))
         observations = []
         for wait in condition["all"]:
             if wait["kind"] != "publication":
@@ -453,8 +480,13 @@ def waiting_work(store):
                 try:
                     if channel_failed:
                         raise ValueError("channel unavailable")
-                    served = served or served_version()
-                    facts[key] = publication_fact(wait, served)
+                    served = served or served_version(fetch_publication)
+                    fact = publication_fact(wait, served, fetch_publication)
+                    if wait["match"] == "exact" and fact["state"] == "ready":
+                        # A release could only have been served after it was packaged.
+                        # For "later", an earlier release may already have met the condition.
+                        fact["ready_not_before_ms"] = package_dates.get(fact["publication"])
+                    facts[key] = fact
                 except (OSError, ValueError, TypeError, KeyError):
                     channel_failed = served is None
                     facts[key] = {"state": "waiting", "reason": "The publication source is unavailable."}

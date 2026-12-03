@@ -3,6 +3,7 @@ use crate::AppState;
 use richos_core::read_view::SpineView;
 use notify::Watcher;
 use richos_core::{session_tools, status_tools::StatusToolScope};
+use std::collections::HashSet;
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
@@ -48,7 +49,7 @@ fn waiting_bridge(state: &AppState) -> Result<richos_core::ecs::EcsBridge, Strin
         .map_err(|error| error.to_string())
 }
 
-fn reconcile_waiting(app: &AppHandle, at_launch: bool) -> Result<(), String> {
+fn reconcile_waiting(app: &AppHandle, origins: &mut WaitingOrigins) -> Result<(), String> {
     let state = app.state::<AppState>();
     let ecs = state.data_dir.join("ecs");
     if !ecs.join("ecs.sqlite3").try_exists().map_err(|error| error.to_string())? { return Ok(()); }
@@ -75,7 +76,11 @@ fn reconcile_waiting(app: &AppHandle, at_launch: bool) -> Result<(), String> {
     }
     let result = bridge.request("waiting-work", json!({})).map_err(|e| e.to_string())?;
     let installed = app.package_info().version.to_string();
-    for item in result["items"].as_array().ok_or("missing waiting conditions")? {
+    let items = result["items"].as_array().ok_or("missing waiting conditions")?;
+    let pending_ids: HashSet<_> = items.iter().filter_map(|item| item["item_id"].as_str()).collect();
+    origins.observed_waiting.retain(|id| pending_ids.contains(id.as_str()));
+    origins.observed_unskipped.retain(|id| pending_ids.contains(id.as_str()));
+    for item in items {
         let (Some(entity), Some(thread), Some(id), Some(conditions)) = (
             item["entity_id"].as_str(), item["thread_id"].as_str(), item["item_id"].as_str(), item["conditions"].as_array(),
         ) else { continue };
@@ -85,21 +90,17 @@ fn reconcile_waiting(app: &AppHandle, at_launch: bool) -> Result<(), String> {
             entity_id: entity.into(), thread_id: thread.into() };
         if session_tools::terminal_handover_active(&scope) { continue; }
         let skipped = conditions.iter().any(|condition| condition["state"] == "skipped");
-        let ready = if skipped {
-            false
-        } else {
-            match conditions.iter().try_fold(true, |ready, condition| {
-                if ready { waiting_condition_satisfied(&scope, condition, &installed) } else { Ok(false) }
-            }) {
-                Ok(ready) => ready,
-                Err(error) => {
-                    deferred.get_or_insert_with(|| format!("waiting work {id} could not be read: {error}"));
-                    continue;
-                }
+        let at_launch = match origins.notice_found_at_launch(id, item["armed_at_ms"].as_u64(), conditions, skipped,
+            |condition| waiting_condition(&scope, condition, &installed))
+        {
+            Ok(Some(at_launch)) => at_launch,
+            Ok(None) => continue,
+            Err(error) => {
+                deferred.get_or_insert_with(|| format!("waiting work {id} could not be read: {error}"));
+                continue;
             }
         };
-        if (!ready && !skipped) || conditions.is_empty() { continue; }
-        let original = if ready && !skipped {
+        let original = if !skipped {
             let Ok(instruction) = serde_json::from_value::<richos_core::ecs::UserInstruction>(item["instruction"].clone()) else {
                 eprintln!("[richos] waiting work {id} has no readable original order");
                 continue;
@@ -122,10 +123,7 @@ fn reconcile_waiting(app: &AppHandle, at_launch: bool) -> Result<(), String> {
             };
             action = Some(next);
         }
-        // THE ONE RULE (richos-core `turn_gate`): an order whose condition the first look at
-        // launch finds already true came true while the app was closed, so its notice says so
-        // and waits for the user in its chat (`drain_inboxes`); one that comes true while the
-        // app is open runs at once.
+        // The inbox applies the turn gate using this notice's origin.
         if let Err(error) = session_tools::observe_waiting(&scope, json!({
             "event": "waiting_condition", "input_id": format!("{id}:{status}"),
             "obligation_id": id, "status": status, "conditions": conditions,
@@ -137,24 +135,91 @@ fn reconcile_waiting(app: &AppHandle, at_launch: bool) -> Result<(), String> {
     deferred.map_or(Ok(()), Err)
 }
 
-fn waiting_condition_satisfied(scope: &StatusToolScope, observation: &Value, installed: &str) -> Result<bool, String> {
+struct WaitingOrigins {
+    since_ms: u64,
+    observed_waiting: HashSet<String>,
+    observed_unskipped: HashSet<String>,
+}
+
+impl WaitingOrigins {
+    fn new(since_ms: u64) -> Self {
+        Self { since_ms, observed_waiting: HashSet::new(), observed_unskipped: HashSet::new() }
+    }
+
+    /// A wakeup can mean several different owners changed. Use evidence for this order:
+    /// it was armed this run, a condition was still unmet this run, or an owner can date
+    /// the readiness. With no such evidence the notice waits for activity in its chat.
+    fn notice_found_at_launch(&mut self, id: &str, armed_at: Option<u64>, conditions: &[Value], skipped: bool,
+        mut observe: impl FnMut(&Value) -> Result<ConditionState, String>,
+    ) -> Result<Option<bool>, String> {
+        if conditions.is_empty() { return Ok(None); }
+        let since_ms = self.since_ms;
+        let mut new = armed_at.is_some_and(|at| at > since_ms);
+        if skipped {
+            return Ok(Some(!new && !self.observed_unskipped.contains(id)));
+        }
+        let mut publications = conditions.iter().filter(|row| row["condition"]["kind"] == "publication").peekable();
+        if publications.peek().is_some() && publications.all(|row|
+            row["state"] == "ready" || (row["state"] == "waiting" && row["reason"].is_null()))
+        {
+            self.observed_unskipped.insert(id.into());
+        }
+        new |= self.observed_waiting.contains(id);
+        let mut ready = true;
+        for condition in conditions {
+            match observe(condition)? {
+                ConditionState::Ready(at) => new |= at.is_some_and(|at| at > since_ms),
+                ConditionState::Waiting => {
+                    self.observed_waiting.insert(id.into());
+                    return Ok(None);
+                }
+                ConditionState::Unknown => ready = false,
+            }
+        }
+        Ok(ready.then_some(!new))
+    }
+}
+
+enum ConditionState {
+    Ready(Option<u64>),
+    Waiting,
+    Unknown,
+}
+
+fn waiting_condition(scope: &StatusToolScope, observation: &Value, installed: &str) -> Result<ConditionState, String> {
     let condition = &observation["condition"];
     let id = condition["id"].as_str().unwrap_or_default();
     let owner_thread = condition["thread_id"].as_str().unwrap_or(&scope.thread_id);
     match condition["kind"].as_str() {
-        Some("publication") => Ok(observation["state"] == "ready"),
-        Some("installation") => Ok(condition["release"].as_str().is_some_and(|release| {
-            release.strip_prefix('v').unwrap_or(release) == installed || release.parse::<u64>().is_ok_and(|counter| {
+        Some("publication") => Ok(match observation["state"].as_str() {
+            Some("ready") => ConditionState::Ready(observation["ready_not_before_ms"].as_u64()),
+            Some("waiting") if observation["reason"].is_null() => ConditionState::Waiting,
+            _ => ConditionState::Unknown,
+        }),
+        Some("installation") => {
+            let Some(release) = condition["release"].as_str() else { return Ok(ConditionState::Unknown) };
+            let matches = release.strip_prefix('v').unwrap_or(release) == installed
+                || release.parse::<u64>().is_ok_and(|counter| {
                 installed.split_once("-nightly.").and_then(|(_, serial)| serial.split_once('.'))
                     .and_then(|(_, value)| value.parse::<u64>().ok()) == Some(counter)
-            })
-        })),
+            });
+            Ok(if matches { ConditionState::Ready(None) } else { ConditionState::Waiting })
+        }
         Some("assignment") => richos_core::assignment::read(&scope.state_root, &scope.entity_id, owner_thread, id)
-            .map(|assignment| assignment.state == richos_core::assignment::AssignmentState::Settled)
+            .map(|assignment| if assignment.state == richos_core::assignment::AssignmentState::Settled {
+                ConditionState::Ready(Some(assignment.updated_at_ms))
+            } else { ConditionState::Waiting })
             .map_err(|error| error.to_string()),
         Some("question") => richos_core::questions::Store::new(&scope.state_root).list(&scope.entity_id, owner_thread)
-            .map(|questions| questions.iter().any(|q| q.id == id && q.state == richos_core::questions::State::Answered)),
-        _ => Ok(false),
+            .map(|questions| {
+                match questions.iter().find(|q| q.id == id) {
+                    Some(q) if q.state == richos_core::questions::State::Answered =>
+                        ConditionState::Ready(q.answer.as_ref().map(|answer| answer.at)),
+                    Some(_) => ConditionState::Waiting,
+                    None => ConditionState::Unknown,
+                }
+            }),
+        _ => Ok(ConditionState::Unknown),
     }
 }
 
@@ -283,14 +348,16 @@ fn wire_continuations(app:&AppHandle) {
 
 pub fn start(app:AppHandle)->Result<(),Box<dyn std::error::Error>> {
     wire_continuations(&app);
-    let root=app.state::<AppState>().data_dir.join("engine-state");
+    let state = app.state::<AppState>();
+    let root = state.data_dir.join("engine-state");
+    let mut origins = WaitingOrigins::new(state.turn_gate.since_ms());
     std::fs::create_dir_all(root.join("messages"))?;
     let (tx,rx)=mpsc::sync_channel(1);
     let (waiting_tx, waiting_rx) = mpsc::sync_channel(1);
     let watcher = watch(&root, vec![tx, waiting_tx])?;
     let waiting_app = app.clone();
     std::thread::Builder::new().name("richos-waiting-work".into()).spawn(move || {
-        reconcile_until_closed(&root, waiting_rx, |at_launch| reconcile_waiting(&waiting_app, at_launch));
+        reconcile_until_closed(&root, waiting_rx, || reconcile_waiting(&waiting_app, &mut origins));
     })?;
     // Keep the kernel watch alive with the application, not a detached polling process.
     app.manage(Watch {_watcher:Mutex::new(watcher)});
@@ -309,7 +376,7 @@ fn waiting_revision(path: &std::path::Path) -> Result<Option<SystemTime>, String
 }
 
 fn reconcile_until_closed(root: &std::path::Path, rx: mpsc::Receiver<()>,
-    mut reconcile: impl FnMut(bool) -> Result<(), String>,
+    mut reconcile: impl FnMut() -> Result<(), String>,
 ) {
     // Reconcile on startup and after owner signals. Keep a failed revision pending even
     // when there are no more filesystem events. This worker never holds the peer drain.
@@ -319,8 +386,7 @@ fn reconcile_until_closed(root: &std::path::Path, rx: mpsc::Receiver<()>,
     loop {
         let result = waiting_revision(&signal).and_then(|revision| {
             if settled != Some(revision) {
-                // Until a revision settles, even a retry is still the first look at launch.
-                reconcile(settled.is_none())?;
+                reconcile()?;
                 settled = Some(revision);
             }
             Ok(())
@@ -370,27 +436,26 @@ mod tests {
         let watcher = watch(&root, vec![wake]).unwrap();
         let (proof, seen) = mpsc::channel();
         let result = std::thread::scope(|threads| {
-            threads.spawn(|| reconcile_until_closed(&root, receiver, |at_launch| {
-                proof.send(at_launch).unwrap();
+            threads.spawn(|| reconcile_until_closed(&root, receiver, || {
+                proof.send(()).unwrap();
                 Ok(())
             }));
             // load-bound: the message is the proof. This only limits a dead kernel watch.
             let observed = || seen.recv_timeout(Duration::from_secs(30));
             let result = (|| {
-                let startup = observed()?;
+                observed()?;
                 std::fs::write(root.join("messages/reconcile-waiting.json"), b"from publisher").unwrap();
-                let publisher = observed()?;
+                observed()?;
                 wake_waiting(&root).unwrap();
-                let first_app_wake = observed()?;
+                observed()?;
                 wake_waiting(&root).unwrap();
-                Ok::<_, mpsc::RecvTimeoutError>([startup, publisher, first_app_wake, observed()?])
+                observed()
             })();
             drop(watcher);
             result
         });
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(result.expect("startup, the publisher and the app must each wake the same running receiver"),
-            [true, false, false, false]);
+        assert!(result.is_ok(), "startup, the publisher and the app must each wake the same running receiver");
     }
 
     #[test]
@@ -420,7 +485,11 @@ print(json.dumps({"protocol": 1, "ok": True, "result": {"items": []}}))
         wake.send(()).unwrap();
         drop(wake);
         let mut attempts = Vec::new();
-        reconcile_until_closed(&root, receiver, |at_launch| {
+        let mut origins = WaitingOrigins::new(2_000);
+        let ready = [json!({"condition": {"kind":"publication"}, "state":"ready", "ready_not_before_ms": 1_000})];
+        reconcile_until_closed(&root, receiver, || {
+            let at_launch = origins.notice_found_at_launch("first-read", None, &ready, false,
+                |observation| waiting_condition(&scope, observation, "")).unwrap().unwrap();
             attempts.push(at_launch);
             // An item saved before a later read fails must be safe to process again.
             session_tools::observe_waiting(&scope, json!({
@@ -440,6 +509,73 @@ print(json.dumps({"protocol": 1, "ok": True, "result": {"items": []}}))
         let facts: Value = serde_json::from_str(&notice.text).unwrap();
         assert_eq!(facts["input_id"], "first-read:ready", "the retry filed a duplicate");
         assert_eq!(facts["found_at_launch"], true);
+        assert!(session_tools::pending_after(&scope, "rich", through).unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_owner_wakeup_during_a_failed_launch_check_keeps_each_notices_origin() {
+        use std::time::UNIX_EPOCH;
+
+        let root = std::env::temp_dir().join(format!(
+            "richos-waiting-origins-{}-{}", std::process::id(), richos_core::util::now_millis(),
+        ));
+        let scope = StatusToolScope { version: 1, state_root: root.clone(), entity_id: "company".into(), thread_id: "chat".into() };
+        wake_waiting(&root).unwrap();
+        let signal = std::fs::File::options().write(true).open(waiting_signal(&root)).unwrap();
+        signal.set_modified(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+        let (wake, receiver) = mpsc::channel();
+        wake.send(()).unwrap();
+        drop(wake);
+        let mut origins = WaitingOrigins::new(2_000);
+        let mut attempts = 0;
+        reconcile_until_closed(&root, receiver, || {
+            attempts += 1;
+            let publication = |state, ready_not_before_ms| json!({
+                "condition": {"kind":"publication"}, "state": state, "ready_not_before_ms": ready_not_before_ms,
+            });
+            let notice = |origins: &mut WaitingOrigins, id, armed_at, condition| {
+                origins.notice_found_at_launch(id, armed_at, &[condition], false,
+                    |observation| waiting_condition(&scope, observation, ""))
+            };
+            if attempts == 1 {
+                assert_eq!(notice(&mut origins, "observed-waiting", None, publication("waiting", None))?, None);
+                let unavailable = json!({"condition": {"kind":"publication"}, "state":"waiting", "reason":"source unavailable"});
+                assert_eq!(origins.notice_found_at_launch("unknown", None, &[unavailable,
+                    json!({"condition":{"kind":"installation","release":null}})], false,
+                    |observation| waiting_condition(&scope, observation, ""))?, None);
+                signal.set_modified(UNIX_EPOCH + Duration::from_secs(3)).unwrap();
+                return Err("fixture: waiting-work service temporarily unavailable".into());
+            }
+            let skipped = [publication("skipped", None)];
+            assert_eq!(origins.notice_found_at_launch("observed-waiting", None, &skipped, true,
+                |_| unreachable!())?, Some(false));
+            assert_eq!(origins.notice_found_at_launch("unknown", None, &skipped, true,
+                |_| unreachable!())?, Some(true));
+            for (id, armed_at, ready_at) in [
+                ("already-ready", None, Some(1_500)),
+                ("new-release", None, Some(2_500)),
+                ("observed-waiting", None, None),
+                ("unknown", None, None),
+                ("new-order", Some(2_400), None),
+            ] {
+                let found_at_launch = notice(&mut origins, id, armed_at, publication("ready", ready_at))?.unwrap();
+                session_tools::observe_waiting(&scope, json!({
+                    "input_id": id, "found_at_launch": found_at_launch,
+                }), None)?;
+            }
+            Ok(())
+        });
+        assert_eq!(attempts, 2);
+        let mut through = 0;
+        for (id, at_launch) in [("already-ready", true), ("new-release", false),
+            ("observed-waiting", false), ("unknown", true), ("new-order", false)]
+        {
+            let (message, next) = session_tools::pending_after(&scope, "rich", through).unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&message.text).unwrap(),
+                json!({"input_id": id, "found_at_launch": at_launch}));
+            through = next;
+        }
         assert!(session_tools::pending_after(&scope, "rich", through).unwrap().is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
