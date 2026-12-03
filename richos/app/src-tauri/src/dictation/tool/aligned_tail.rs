@@ -39,6 +39,23 @@ fn matches_anchor(candidate: &[Word<'_>], anchor: &[Word<'_>]) -> bool {
         .all(|(a, b)| a.text.eq_ignore_ascii_case(b.text))
 }
 
+// A streaming chunk can begin with punctuation belonging to the last word
+// of the preceding chunk. Keep the mark itself and all numeric separators.
+fn attach_marks(text: &str) -> std::borrow::Cow<'_, str> {
+    if ![" ,", " .", " ?", " !"].iter().any(|mark| text.contains(mark)) {
+        return text.into();
+    }
+    let mut joined = String::with_capacity(text.len());
+    for token in text.split_whitespace() {
+        let attached = matches!(token, "," | "." | "?" | "!") && joined.ends_with(char::is_alphabetic);
+        if !joined.is_empty() && !attached {
+            joined.push(' ');
+        }
+        joined.push_str(token);
+    }
+    joined.into()
+}
+
 /// Ignore only punctuation attached to the end of ordinary words. Preserve
 /// numbers, addresses, spellings, quotation and literal code exactly.
 pub(super) fn same_speech(left: &str, right: &str) -> bool {
@@ -59,6 +76,8 @@ pub(super) fn same_speech(left: &str, right: &str) -> bool {
             word
         }
     }
+    let left = attach_marks(left);
+    let right = attach_marks(right);
     let mut before = left.split_whitespace();
     let mut after = right.split_whitespace().peekable();
     loop {
@@ -171,6 +190,14 @@ pub(super) fn complete(draft: &str, revision: &str, original: &str) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detached_stream_punctuation_can_reuse_the_whole_edit() {
+        assert!(same_speech("Thanks , Sam . Are you coming ?", "Thanks, Sam. Are you coming?"));
+        assert!(!same_speech("No , more work.", "No more work."));
+        assert!(!same_speech("We need 12 . 50 today.", "We need 12. 50 today."));
+        assert!(!same_speech("Keep `word , value` here.", "Keep `word, value` here."));
+    }
+
     #[test]
     fn punctuation_between_words_can_settle_while_decimals_and_identifiers_stay_exact() {
         assert!(same_speech(
