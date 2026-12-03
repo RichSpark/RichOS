@@ -74,7 +74,7 @@ fn reconcile_waiting(app: &AppHandle, origins: &mut WaitingOrigins) -> Result<()
             }
         }
     }
-    let result = bridge.request("waiting-work", json!({})).map_err(|e| e.to_string())?;
+    let result = bridge.request("waiting-work", json!({"since_ms": origins.since_ms})).map_err(|e| e.to_string())?;
     let installed = app.package_info().version.to_string();
     let items = result["items"].as_array().ok_or("missing waiting conditions")?;
     let pending_ids: HashSet<_> = items.iter().filter_map(|item| item["item_id"].as_str()).collect();
