@@ -55,7 +55,47 @@ fn connector(words: &[Word<'_>]) -> Option<usize> {
     })
 }
 
+// An editor can carry "let's" from one request into the next, turning
+// a direct instruction into an offer. Require a unique three-word match
+// immediately after the same connective in the original speech.
+fn keep_direct_requests(original: &str, mut proposed: String) -> String {
+    if !proposed.contains("let's") && !proposed.contains("let’s") {
+        return proposed;
+    }
+    let input = words(original);
+    let output = words(&proposed);
+    let mut removals = Vec::new();
+    for clause in output.windows(5) {
+        if !matches!(clause[0].key.as_str(), "and" | "then" | "but")
+            || !matches!(clause[1].key.as_str(), "let's" | "let’s")
+            || !proposed[clause[0].end..clause[1].start]
+                .chars()
+                .all(char::is_whitespace)
+            || !proposed[clause[1].end..clause[2].start]
+                .chars()
+                .all(char::is_whitespace)
+        {
+            continue;
+        }
+        let mut matches = input
+            .windows(3)
+            .enumerate()
+            .filter(|(_, phrase)| phrase.iter().zip(&clause[2..]).all(|(a, b)| a.key == b.key));
+        let Some((i, _)) = matches.next() else {
+            continue;
+        };
+        if i > 0 && input[i - 1].key == clause[0].key && matches.next().is_none() {
+            removals.push(clause[1].start..clause[2].start);
+        }
+    }
+    for range in removals.into_iter().rev() {
+        proposed.replace_range(range, "");
+    }
+    proposed
+}
+
 pub(super) fn keep_introductions(original: &str, proposed: String) -> String {
+    let proposed = keep_direct_requests(original, proposed);
     if !original.contains(',') || !proposed.contains(',') {
         return proposed;
     }
@@ -118,6 +158,33 @@ pub(super) fn keep_introductions(original: &str, proposed: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_direct_requests_only_when_the_same_words_identify_one_instruction() {
+        let edited = "Let's check the logs. Then let's send the final report.";
+        assert_eq!(
+            keep_introductions(
+                "Let's check the logs and then send the final report.",
+                edited.into()
+            ),
+            "Let's check the logs. Then send the final report."
+        );
+        for original in [
+            edited,
+            "Then send the final report. Actually, then let's send the final report.",
+            "Then request the final report.",
+            "We can send the final report.",
+        ] {
+            assert_eq!(keep_introductions(original, edited.into()), edited);
+        }
+        assert_eq!(
+            keep_introductions(
+                "Take notes and list the main risks.",
+                "Take notes. And let’s list the main risks.".into()
+            ),
+            "Take notes. And list the main risks."
+        );
+    }
 
     #[test]
     fn keeps_the_actual_spoken_connector_next_to_a_named_example() {
