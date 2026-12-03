@@ -38,6 +38,7 @@ use tauri::Manager;
 mod automatic;
 mod continuation;
 mod early;
+mod original;
 mod sentence_reuse;
 mod aligned_tail;
 mod writing;
@@ -642,6 +643,7 @@ struct Tool {
     vocabulary_expanded: bool,
     notice: Option<bar::DeliveryMessage>,
     recovery_open: bool,
+    original_open: bool,
     recovery_status: Option<&'static str>,
     vocabulary: Option<super::vocabulary::Publication>,
     recording_vocabulary: Option<super::vocabulary::Snapshot>,
@@ -724,6 +726,7 @@ impl Tool {
             vocabulary_expanded: false,
             notice: None,
             recovery_open: false,
+            original_open: false,
             recovery_status: None,
             vocabulary: None,
             recording_vocabulary: None,
@@ -849,9 +852,14 @@ impl Tool {
     }
 
     fn menu_message(&mut self, seq: u64) -> MenuMessage {
-        let draft = self.drafts.recovery(draft_now()).cloned();
+        let original = self.original_draft();
+        let available = original.is_some();
+        let draft = if self.original_open {
+            original.filter(|_| self.recovery_status != Some("copied"))
+        } else { self.drafts.recovery(draft_now()).cloned() };
         let recording = matches!(self.session.phase(), Phase::Listening { .. } | Phase::Writing);
         MenuMessage {
+            original_available: !recording && available,
             cleanup_available: !recording && self.drafts.cleanup_subject(draft_now()).is_some(),
             writing: self.writing_view(),
             seq,
@@ -867,10 +875,12 @@ impl Tool {
             recording,
             recover_available: draft.is_some() && !recording,
             recovery: self.recovery_open.then(|| bar::RecoveryMessage {
-                text: draft.as_ref().map(|d| d.text.clone()),
+                original: self.original_open,
+                text: draft.as_ref().map(|d| if self.original_open { d.original.clone() } else { d.text.clone() }),
                 destination: draft.as_ref().map(|d| d.destination.clone()),
                 completed_ms: draft.as_ref().map(|d| d.completed_ms),
-                expires_ms: self.drafts.recovery_lifetime(draft_now()).map(|remaining|
+                expires_ms: (if self.original_open { self.drafts.cleanup_lifetime(draft_now()) }
+                    else { self.drafts.recovery_lifetime(draft_now()) }).map(|remaining|
                     richos_core::util::now_millis().saturating_add(remaining.as_millis() as u64)),
                 status: self.recovery_status,
             }),
@@ -919,7 +929,8 @@ impl Tool {
             self.drafts.expire(draft_now());
             self.writing_expire();
             if self.recovery_open && matches!(self.recovery_status, None | Some("copy-failed"))
-                && self.drafts.recovery(draft_now()).is_none() {
+                && (if self.original_open { self.original_draft().is_none() }
+                    else { self.drafts.recovery(draft_now()).is_none() }) {
                 self.recovery_status = Some("expired");
                 let message = self.menu_message(0);
                 self.menu.redraw(&self.app, |seq| MenuMessage { seq, ..message });
@@ -1015,6 +1026,7 @@ impl Tool {
                         self.publish();
                     }
                 }
+                Control::Tap(TapEvent::RestoreOriginal) => self.restore_original(),
                 Control::Tap(TapEvent::Toggle) | Control::App(AppMessage::Finish) => self.toggle(matches!(control, Control::App(_))),
                 Control::App(AppMessage::Listen) => self.listen_from_app(),
                 Control::Tap(TapEvent::WritingEscape)=>{
@@ -1443,6 +1455,7 @@ impl Tool {
     fn close_menu(&mut self) {
         self.vocabulary_expanded = false;
         self.recovery_open = false;
+        self.original_open = false;
         self.recovery_status = None;
         if self.menu.close(&self.app, self.kind).is_some() || !self.menu.is_open() {
             self.menu_closed_at = Some(Instant::now());
@@ -1460,8 +1473,9 @@ impl Tool {
                 let message = self.menu_message(0);
                 self.menu.redraw(&self.app, |seq| MenuMessage { seq, ..message });
             }
-            "recover" if !matches!(self.session.phase(), Phase::Listening { .. } | Phase::Writing) => {
-                self.drafts.recovery(draft_now())?;
+            "recover" | "original" if !matches!(self.session.phase(), Phase::Listening { .. } | Phase::Writing) => {
+                if act == "original" { self.original_draft()?; } else { self.drafts.recovery(draft_now())?; }
+                self.original_open = act == "original";
                 self.recovery_open = true;
                 self.recovery_status = None;
                 let message = self.menu_message(0);
@@ -1474,7 +1488,13 @@ impl Tool {
                 }
             }
             "recovery-copy" if self.recovery_open => {
-                if let Some(draft) = self.drafts.recovery(draft_now()) {
+                if self.original_open {
+                    self.recovery_status = Some(match self.original_draft() {
+                        None => "expired",
+                        Some(draft) if insert::copy_only(&draft.original).is_ok() => "copied",
+                        Some(_) => "copy-failed",
+                    });
+                } else if let Some(draft) = self.drafts.recovery(draft_now()) {
                     if insert::copy_only(&draft.text).is_ok() {
                         self.drafts.copied_recovery();
                         self.recovery_status = Some("copied");
@@ -1486,7 +1506,7 @@ impl Tool {
                 let message = self.menu_message(0);
                 self.menu.redraw(&self.app, |seq| MenuMessage { seq, ..message });
             }
-            "recovery-clear" if self.recovery_open => {
+            "recovery-clear" if self.recovery_open && !self.original_open => {
                 self.cancel_assistance();self.cleanup_anchor=None;
                 self.drafts.clear();
                 self.close_menu();
