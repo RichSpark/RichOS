@@ -434,7 +434,7 @@ for name in sorted(found):
 # Inline hooks that run no script contribute nothing, exactly as above.
 # --host-only excludes rules expanded from the live dispatcher manifest.
 # --with-host-order also emits comment rows with the host command order
-# inside each event, for the staleness snapshot and comparison.
+# inside each event and the effective command timeouts, for staleness only.
 #
 # WHY A SECOND FUNCTION RATHER THAN A RICHER FIRST ONE
 # ----------------------------------------------------
@@ -470,12 +470,27 @@ registered_hook_rows() {
     command -v python3 >/dev/null 2>&1 || return 2
 
     out="$(PYTHONPATH="$_RH_LIB_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
-import json, os, sys
+import json, math, os, sys
 from hook_command import executed_hooks, dispatch_keys
 host_only = sys.argv[3] == "--host-only"
 with_host_order = sys.argv[3] == "--with-host-order"
 with open(sys.argv[1], encoding="utf-8") as fh:
     doc = json.load(fh)
+
+# Command timeouts are in seconds. See the common hook fields and SessionEnd
+# in https://code.claude.com/docs/en/hooks.
+default_timeouts = {"UserPromptSubmit": 30, "PreModelSwitch": 30,
+                    "PostModelSwitch": 30, "MessageDisplay": 10, "SessionEnd": 1.5}
+
+def effective_timeout(event, hook):
+    if hook.get("async") is True:
+        return "unbounded"
+    value = hook.get("timeout", default_timeouts.get(event, 600))
+    if type(value) is float and math.isfinite(value) and value.is_integer():
+        value = int(value)
+    if type(value) not in (int, float) or (type(value) is float and not math.isfinite(value)):
+        raise SystemExit(2)
+    return str(value) + "s"
 
 # The dispatcher expands into its rules, each inheriting the dispatcher own
 # event and matcher — which is exactly where each rule was registered before
@@ -543,7 +558,7 @@ if isinstance(hooks, dict):
                     row = "%s\t%s\t%s" % (event, matcher, m)
                     rows.add(row)
                     if with_host_order:
-                        host_order.append((event, row))
+                        host_order.append((event, row + "\t" + effective_timeout(event, h)))
                 if host_only:
                     continue
                 for dk in dispatch_keys(cmd):
@@ -557,6 +572,7 @@ if used_dispatcher and not (found_manifest and manifest_ok):
     raise SystemExit(3)
 if with_host_order and rows:
     print("# host-order-count=%d" % len(host_order))
+    print("# host-timeouts=tracked")
     # Events dispatch independently. Keep matcher and command order within
     # each event, without depending on the order of JSON object keys.
     for _, row in sorted(host_order, key=lambda item: item[0]):
