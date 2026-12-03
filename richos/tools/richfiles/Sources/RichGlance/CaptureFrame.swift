@@ -427,6 +427,12 @@ enum CaptureFrame {
         }) else { throw Failure.displayUnavailable }
         let scale = screen.backingScaleFactor
         let excluded = content.windows.filter { !ids.contains($0.windowID) && $0.isOnScreen }
+        let capturePID = getpid()
+        let captureApp = content.applications.first { $0.processID == capturePID }
+        // The selector can be created after these requests are submitted.
+        // Exclude its process, with exceptions for selected RichGlance windows.
+        let exceptions = excluded.filter { $0.owningApplication?.processID != capturePID }
+            + windows.filter { $0.owningApplication?.processID == capturePID }
         // WindowServer lists the newest submenu first. Paint the menu stack
         // from its root forward beneath the display composite.
         let popups = group.popups.reversed().map { popup in
@@ -438,7 +444,8 @@ enum CaptureFrame {
                              useDisplayColors: popup.useDisplayColors)
         }
         let requested = parts.map { display, rect in
-            requestPart(display: display, rect: rect, scale: scale, windows: windows, excluded: excluded, pointer: pointer)
+            requestPart(display: display, rect: rect, scale: scale, windows: windows,
+                        captureApp: captureApp, exceptions: exceptions, pointer: pointer)
         }
         return PendingWindowImage(parts: requested, popups: popups, scale: scale)
     }
@@ -456,20 +463,25 @@ enum CaptureFrame {
     }
 
     private static func requestPart(display: SCDisplay, rect: CGRect, scale: CGFloat, windows: [SCWindow],
-                                    excluded: [SCWindow], pointer: Bool) -> WindowPart {
+                                    captureApp: SCRunningApplication?, exceptions: [SCWindow], pointer: Bool) -> WindowPart {
         let size = CGSize(width: (rect.width * scale).rounded(), height: (rect.height * scale).rounded())
         let source = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
-        let appearance = SCContentFilter(display: display, excludingWindows: excluded)
         let shape = SCContentFilter(display: display, including: windows)
         let colorConfig = configuration(size: size, pointer: pointer)
         let maskConfig = configuration(size: size, pointer: false)
         colorConfig.sourceRect = source
         maskConfig.sourceRect = source
         if #available(macOS 14.2, *) {
-            appearance.includeMenuBar = false
             colorConfig.includeChildWindows = false
             maskConfig.includeChildWindows = false
         }
+        // A window-less RichGlance process might not be enumerated yet.
+        // The include-only capture is safe even if it creates a window later.
+        guard let captureApp else {
+            return WindowPart(frame: rect, colors: submit(filter: shape, config: colorConfig), shape: nil)
+        }
+        let appearance = SCContentFilter(display: display, excludingApplications: [captureApp], exceptingWindows: exceptions)
+        if #available(macOS 14.2, *) { appearance.includeMenuBar = false }
         // The display compositor supplies the backdrop for translucent AppKit menus.
         // The include-only pass supplies the alpha of just the selected windows.
         return WindowPart(frame: rect, colors: submit(filter: appearance, config: colorConfig),
