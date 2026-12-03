@@ -818,6 +818,13 @@ pub fn prepare_dictation_memory(
     watcher.watch(&grant.root.path().canonicalize().ok()?, notify::RecursiveMode::Recursive).ok()?;
     let projection = grant.read_projection(include_ceo, true, &|| obsolete() || changed.load(Ordering::Acquire))?;
     let mut names = std::collections::BTreeSet::new();
+    // A canonical entity can be the only place the user has recorded a
+    // spelling. Index it before filling the bounded set from ordinary prose.
+    for entity in &projection.entities {
+        if let Some(name) = entity["canonical"].as_str() {
+            crate::writing_context::extend_names(&mut names, name);
+        }
+    }
     let mut phrases = crate::writing_context::phrases::Phrases::default();
     for check_conflicts in [false, true] {
         for record in &projection.records {
@@ -840,14 +847,20 @@ fn memory_corrections(entities: &[serde_json::Value]) -> Vec<richos_voice::dicta
     entities.iter().filter_map(|entity| {
         let spelling = entity["canonical"].as_str()?.trim();
         (spelling.len() <= 80).then(|| (spelling, entity["mangled"].as_array()))
-    }).flat_map(|(spelling, forms)| forms.into_iter().flatten().filter_map(move |form| {
-        let heard_as = form.as_str()?.trim();
+    }).flat_map(|(spelling, forms)| {
+        // Restore the capitalization of a full proper name even when the
+        // speaker pronounced it correctly and there is no recorded mishearing.
+        let full_name = (spelling.split_whitespace().filter(|part| part.starts_with(char::is_uppercase)).count() >= 2)
+            .then_some(spelling);
+        forms.into_iter().flatten().filter_map(|form| form.as_str()).chain(full_name)
+            .map(move |form| (spelling, form.trim()))
+    }).filter_map(|(spelling, heard_as)| {
         // An explicit mangling is a spelling correction. Ordinary aliases can
         // be intentional abbreviations or distinct names and keep their wording.
         if !(5..=80).contains(&heard_as.len()) || !heard_as.contains(' ') { return None; }
         let rule = Rule { spelling: spelling.to_owned(), heard_as: heard_as.to_owned() };
         Rules::checked(std::slice::from_ref(&rule), |_| None).ok().map(|_| rule)
-    })).take(4_096).collect()
+    }).take(4_096).collect()
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1649,7 +1662,7 @@ mod tests {
         std::fs::create_dir_all(corpus.join("ceo")).unwrap();
         std::fs::write(corpus.join("ceo/entities.json"), br#"{"entities":[{
           "canonical":"Cobalt Harbor", "mangled":["co bolt harbor", "harbor"], "aliases":["Cobalt"]
-        }]}"#).unwrap();
+        },{"canonical":"CedarWorks","aliases":["cedar"]}]}"#).unwrap();
         let write_company = |company: &str, body: &str| {
             let path = corpus.join("companies").join(company);
             std::fs::create_dir_all(path.join("records")).unwrap();
@@ -1696,10 +1709,15 @@ mod tests {
         let external = prepare_dictation_memory(&reader, &install, Some(&company), false, &|| false).unwrap();
         assert!(external.names.contains("NorthWind"));
         assert!(!external.names.contains("RivalCompany"));
+        assert!(!external.names.contains("CedarWorks"));
         assert!(external.corrections.is_empty());
         let native = prepare_dictation_memory(&reader, &install, Some(&company), true, &|| false).unwrap();
-        assert_eq!(native.corrections.len(), 1);
+        assert!(native.names.contains("CedarWorks"));
+        assert_eq!(native.corrections.len(), 2);
         assert_eq!(native.corrections[0].trigger(), "co bolt harbor");
+        let rules = richos_voice::dictation_vocabulary::Rules::checked(&native.corrections, |_| None).unwrap();
+        assert_eq!(rules.apply("Send cobalt harbor to Cobalt and keep the harbor open."),
+            "Send Cobalt Harbor to Cobalt and keep the harbor open.");
         assert!(native.current(&install));
         *install.lock().unwrap() = None;
         assert!(!native.current(&install));
