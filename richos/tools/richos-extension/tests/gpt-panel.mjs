@@ -15,6 +15,9 @@ function element() {
 for (const match of html.matchAll(/id="([^"]+)"/g)) elements.set(match[1], element());
 elements.get('formatMarkdown').checked = true;
 let initialize, jobStatus = 'running';
+let finishingEarly = false;
+const archive = Promise.withResolvers();
+const pause = Promise.withResolvers();
 let resumeAt = Date.now() + 90000;
 const audit = { projectEntries: 1, mainEntries: 2, uniqueConversations: 2, repeatedEntries: 1,
   inBothLists: 1, examples: [{ title: 'Fixture' }] };
@@ -31,14 +34,17 @@ const chrome = {
       else if (message.action === 'getCurrentConversationTarget') response = { available: true, conversationId: 'test' };
       else if (message.action === 'getStats') response = { totalExported: 2, lastSyncTime: null };
       else if (message.action === 'getExportState') response = {
-        id: 'job', status: jobStatus, phase: jobStatus === 'running' ? 'saving' : jobStatus,
+        id: 'job', status: jobStatus, phase: jobStatus === 'running' ? (finishingEarly ? 'exporting' : 'saving') : jobStatus,
         current: 1, total: 2, listed: 2, projects: 1, fetched: 1, pending: 1, saved: 0, excluded: 0,
         isRunning: ['running', 'cooldown'].includes(jobStatus), canCancel: jobStatus !== 'complete',
         canResume: jobStatus === 'paused' || jobStatus === 'partial', canEnd: jobStatus === 'cooldown',
         spacingMs: 6100, retryLevel: 0, listingComplete: true, processed: 1,
-        resumeAt: jobStatus === 'cooldown' ? resumeAt : null, partial: jobStatus === 'partial', remaining: 1
+        resumeAt: jobStatus === 'cooldown' ? resumeAt : null, partial: jobStatus === 'partial', remaining: 1,
+        finishingEarly
       };
       else if (message.action === 'getListingAudit') response = { audit };
+      else if (message.action === 'endAndExport') return archive.promise;
+      else if (message.action === 'pauseExport') return pause.promise;
       else response = { totalExported: 1, success: true };
       if (callback) { queueMicrotask(() => callback(response)); return; }
       return Promise.resolve(response);
@@ -71,9 +77,27 @@ assert.match(elements.get('listingAuditCounts').textContent, /2 unique chats/);
 resumeAt = Date.now() + 60000;
 await vm.runInContext('checkExportState()', context);
 assert.match(elements.get('jobRetryTime').textContent, /Resuming in 60 seconds/);
-jobStatus = 'paused';
+const pauseButton = elements.get('btnPauseProcess');
+const cancelButton = elements.get('btnCancelProcess');
+const ending = elements.get('btnEndExport').handlers.click();
 await vm.runInContext('checkExportState()', context);
+assert.equal(pauseButton.disabled, true, 'pause is locked while switching to the archive');
+assert.equal(cancelButton.disabled, true);
+finishingEarly = true;
+jobStatus = 'running';
+await vm.runInContext('checkExportState()', context);
+assert.equal(pauseButton.disabled, false, 'pause is available while the archive saves');
+assert.equal(cancelButton.disabled, false, 'cancel is available while the archive saves');
+const pausing = pauseButton.handlers.click();
+archive.resolve({ ending: true });
+await ending;
+assert.equal(pauseButton.disabled, true, 'an older response cannot unlock a newer action');
+assert.equal(cancelButton.disabled, true);
+jobStatus = 'paused';
+pause.resolve({ success: true });
+await pausing;
 assert.equal(elements.get('btnResume').disabled, false);
+finishingEarly = false;
 jobStatus = 'complete';
 const idleLogCount = elements.get('logOutput').children.length;
 await vm.runInContext('checkExportState()', context);

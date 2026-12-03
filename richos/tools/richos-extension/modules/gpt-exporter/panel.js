@@ -48,7 +48,7 @@ let state;
 let auditJob;
 let refresh;
 let pendingRefresh = false;
-let actionPending = false;
+let pendingAction = null;
 let currentAvailable = false;
 const loggedEvents = new Set();
 
@@ -231,7 +231,7 @@ function hideProgress() {
 
 function updateButtons() {
     const canStart = connectionStatus.classList.contains('connected') && state && (!state.error || state.status)
-        && !state.canCancel && !actionPending;
+        && !state.canCancel && !pendingAction;
     btnExportNew.disabled = btnExportAll.disabled = !canStart;
     btnExportCurrent.disabled = !canStart || !currentAvailable;
     for (const [button, available] of [
@@ -239,7 +239,7 @@ function updateButtons() {
         [btnCancelProcess, state?.canCancel], [btnPauseProcess, state?.isRunning]
     ]) {
         button.classList.toggle('hidden', !available);
-        button.disabled = !available || actionPending;
+        button.disabled = !available || Boolean(pendingAction);
     }
     btnResume.textContent = state?.partial ? 'Export Remaining' : state?.finishingEarly ? 'Retry Saving' : 'Resume Export';
 }
@@ -269,6 +269,10 @@ function renderCountdown() {
 function renderJob(job) {
     const previous = state;
     state = job;
+    // The worker has finished switching from fetching to saving. Let the user stop the save.
+    if (pendingAction?.action === 'endAndExport' && job.finishingEarly && job.isRunning) {
+        pendingAction = null;
+    }
     if (job.id !== previous?.id) {
         auditPanel.classList.add('hidden');
         auditJob = null;
@@ -340,18 +344,18 @@ function checkExportState() {
 }
 
 async function runAction(message) {
-    actionPending = true;
+    pendingAction = message;
     updateButtons();
     const operation = sendMessage(message);
     // Long-running exports remain controllable while the request is in flight.
     if (!['pauseExport', 'cancelExport', 'endAndExport'].includes(message.action)) {
-        actionPending = false;
+        pendingAction = null;
     }
     try {
         const result = await operation;
         if (result.error) log(result.error, 'error');
     } finally {
-        actionPending = false;
+        if (pendingAction === message) pendingAction = null;
         await checkExportState();
     }
 }
