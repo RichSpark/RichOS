@@ -1,4 +1,6 @@
 //! Resolve spoken spellings from the active company and locally permitted sources.
+pub(crate) mod phrases;
+
 use crate::{
     dictation::{store, vocabulary},
     doc_search, AppState,
@@ -137,12 +139,13 @@ pub fn resolve(
     let keys: BTreeSet<_> = spoken.iter().map(|(key, _)| key.as_str()).collect();
     let anchors: Vec<_> = spoken.iter().map(|(key, _)| key)
         .filter(|key| key.len() >= 4).cloned().collect();
-    let thread_names = scope.binding.as_ref().map(|binding| active_thread_names(view.ledger(), binding, &keys, deadline));
+    let heard_phrases = phrases::Heard::new(dictation);
+    let thread_names = scope.binding.as_ref().map(|binding| active_thread_names(view.ledger(), binding, &keys, &heard_phrases, deadline));
     let mut sources: Vec<String> = scope.company.iter().map(|c| c.display_name.clone()).collect();
     let folder_revision = doc_search::dictation_folder_revision(&state.search);
     let indexed = |company| doc_search::dictation_names(&state.search, view.entity_registry(), company,
         deadline, &anchors, |title| candidates(title, &spoken).next().is_some(),
-        |body| matching_names(body, &keys).collect());
+        |body| matching_names(body, &keys).chain(heard_phrases.matching(body)).collect());
     let (titles, from_documents) = scope.company.as_ref().map_or_else(Default::default, |c| indexed(Some(c)));
     sources.extend(titles);
     let mut hints = Vec::new();
@@ -185,7 +188,15 @@ pub fn resolve(
             }
         }
     }
-    let rules = canonical_rules(&sources, &spoken, &explicit, &personal_rules);
+    let mut document_phrases = phrases::Phrases::default();
+    for pass in [false, true] {
+        for source in &sources { document_phrases.observe(source, pass); }
+    }
+    let mut protected = explicit.clone();
+    protected.extend(personal_rules.iter().cloned());
+    let mut from_files = personal_rules.clone();
+    from_files.extend(document_phrases.rules(dictation, None, &protected));
+    let rules = canonical_rules(&sources, &spoken, &explicit, &from_files);
     let memory_rules = memory.filter(|memory| memory.current(&state.loro_install))
         .map(|memory| {
             sources.extend(memory.names.iter().filter(|name| {
@@ -195,6 +206,8 @@ pub fn resolve(
             let heard = dictation.to_lowercase();
             let mut corrections = personal_rules;
             corrections.extend(memory.corrections.iter().filter(|rule| heard.contains(&rule.trigger().to_lowercase())).cloned());
+            protected.extend(corrections.iter().cloned());
+            corrections.extend(document_phrases.rules(dictation, Some(&memory.phrases), &protected));
             let rules = canonical_rules(&sources, &spoken, &explicit, &corrections);
             (memory, rules)
         });
@@ -205,7 +218,7 @@ fn matching_names<'a>(text: &'a str, keys: &'a BTreeSet<&str>) -> impl Iterator<
     words(text).filter(|word| distinctive(word) && keys.contains(normalized(word).as_str())).map(str::to_owned)
 }
 
-fn active_thread_names(ledger: &richos_core::ledger::Ledger, binding: &ThreadBinding, keys: &BTreeSet<&str>, deadline: Instant) -> Vec<String> {
+fn active_thread_names(ledger: &richos_core::ledger::Ledger, binding: &ThreadBinding, keys: &BTreeSet<&str>, phrases: &phrases::Heard, deadline: Instant) -> Vec<String> {
     use richos_core::ledger::Source;
     if Instant::now() >= deadline { return Vec::new(); }
     let Ok(turns) = ledger.thread_turns_scoped(binding) else { return Vec::new(); };
@@ -215,7 +228,8 @@ fn active_thread_names(ledger: &richos_core::ledger::Ledger, binding: &ThreadBin
         .take(6)
         .flat_map(|turn| {
             let text = &turn.user_text;
-            matching_names(&text[..text.floor_char_boundary(text.len().min(2_048))], keys)
+            let excerpt = &text[..text.floor_char_boundary(text.len().min(2_048))];
+            matching_names(excerpt, keys).chain(phrases.matching(excerpt))
         }).collect()
 }
 
@@ -424,7 +438,7 @@ mod tests {
         let other = ledger.thread_binding(&other).unwrap();
         ledger.record_prompt_received(&other, "Ask OtherOps", Source::Text).unwrap();
         let keys = BTreeSet::from(["cedarops", "inventedops", "otherops"]);
-        assert_eq!(active_thread_names(&ledger, &binding, &keys, Instant::now() + LOOKUP_BUDGET), ["CedarOps"]);
+        assert_eq!(active_thread_names(&ledger, &binding, &keys, &phrases::Heard::new(""), Instant::now() + LOOKUP_BUDGET), ["CedarOps"]);
         drop(ledger);
         std::fs::remove_dir_all(directory).unwrap();
     }

@@ -773,6 +773,7 @@ pub struct DictationMemory {
     _watcher: Mutex<notify::RecommendedWatcher>,
     expires_at_ms: Option<u64>,
     pub names: std::collections::BTreeSet<String>,
+    pub phrases: crate::writing_context::phrases::Phrases,
     pub corrections: Vec<richos_voice::dictation_vocabulary::Rule>,
 }
 
@@ -817,14 +818,20 @@ pub fn prepare_dictation_memory(
     watcher.watch(&grant.root.path().canonicalize().ok()?, notify::RecursiveMode::Recursive).ok()?;
     let projection = grant.read_projection(include_ceo, true, &|| obsolete() || changed.load(Ordering::Acquire))?;
     let mut names = std::collections::BTreeSet::new();
-    for record in projection.records {
-        if !include_ceo && record.scope == "ceo-private" { continue; }
-        crate::writing_context::extend_names(&mut names, &record.title);
-        crate::writing_context::extend_names(&mut names, &record.text);
+    let mut phrases = crate::writing_context::phrases::Phrases::default();
+    for check_conflicts in [false, true] {
+        for record in &projection.records {
+            if !include_ceo && record.scope == "ceo-private" { continue; }
+            if obsolete() || changed.load(Ordering::Acquire) { return None; }
+            for field in [&record.title, &record.text] {
+                if !check_conflicts { crate::writing_context::extend_names(&mut names, field); }
+                phrases.observe(field, check_conflicts);
+            }
+        }
     }
     let corrections = memory_corrections(&projection.entities);
     let context = DictationMemory { grant, changed, _watcher: Mutex::new(watcher),
-        expires_at_ms: projection.expires_at_ms, names, corrections };
+        expires_at_ms: projection.expires_at_ms, names, phrases, corrections };
     (!obsolete() && context.current(install)).then_some(context)
 }
 
