@@ -94,50 +94,8 @@ fn keep_direct_requests(original: &str, mut proposed: String) -> String {
     proposed
 }
 
-// A short, connected introduction to a numbered list can finish the opening
-// paragraph. Preserve existing layout and explicit spoken breaks.
-fn keep_list_lead_attached(original: &str, mut proposed: String) -> String {
-    let Some((before, _)) = proposed.split_once("\n1. ") else {
-        return proposed;
-    };
-    let Some((opening, lead)) = before.trim_end().split_once("\n\n") else {
-        return proposed;
-    };
-    if original.contains(['\r', '\n'])
-        || opening.contains(['\r', '\n'])
-        || !opening.ends_with(['.', '!', '?'])
-        || !lead.ends_with(':')
-        || lead.contains(['\r', '\n', '.', '!', '?'])
-    {
-        return proposed;
-    }
-    let cue = words(lead);
-    if !(3..=12).contains(&cue.len()) || !matches!(cue[0].key.as_str(), "and" | "then" | "also") {
-        return proposed;
-    }
-    let input = words(original);
-    if input.iter().any(|w| {
-        matches!(
-            w.key.as_str(),
-            "paragraph" | "line" | "newline" | "break" | "section"
-        )
-    }) {
-        return proposed;
-    }
-    let matches = input
-        .windows(cue.len())
-        .filter(|span| span.iter().zip(&cue).all(|(a, b)| a.key == b.key))
-        .take(2)
-        .count();
-    if matches == 1 {
-        let start = opening.len();
-        proposed.replace_range(start..start + 2, " ");
-    }
-    proposed
-}
-
 pub(super) fn keep_introductions(original: &str, proposed: String) -> String {
-    let proposed = keep_list_lead_attached(original, keep_direct_requests(original, proposed));
+    let proposed = keep_direct_requests(original, proposed);
     if !original.contains(',') || !proposed.contains(',') {
         return proposed;
     }
@@ -200,25 +158,6 @@ pub(super) fn keep_introductions(original: &str, proposed: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_connected_list_lead_stays_in_its_paragraph_unless_the_speaker_requests_layout() {
-        let edited = "Check the site.\n\nThen review these items:\n1. Links\n2. Images";
-        let spoken = "Check the site and then review these items. One links, two images.";
-        assert_eq!(
-            keep_introductions(spoken, edited.into()),
-            edited.replace("\n\n", " ")
-        );
-        for raw in [
-            "Check the site. New paragraph. Then review these items. One links, two images.",
-            "Check the site.\n\nThen review these items. One links, two images.",
-            "Check the site. The following is a new topic. One links, two images.",
-        ] {
-            assert_eq!(keep_introductions(raw, edited.into()), edited);
-        }
-        let prose = "Check the site.\n\nThen review these items tomorrow.";
-        assert_eq!(keep_introductions(spoken, prose.into()), prose);
-    }
 
     #[test]
     fn preserves_direct_requests_only_when_the_same_words_identify_one_instruction() {
