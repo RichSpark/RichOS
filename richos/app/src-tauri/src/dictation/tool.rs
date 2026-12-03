@@ -2141,6 +2141,7 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                     "used_formatter": result.as_ref().is_ok_and(|r| r.used_formatter),
                     "used_codex": result.as_ref().is_ok_and(|r| r.used_codex),
                     "reused_quota_rejection": result.as_ref().is_ok_and(|r| r.reused_quota_rejection),
+                    "used_fable": result.as_ref().is_ok_and(|r| r.used_fable),
                     "context_ms": result.as_ref().ok().and_then(|r| r.context_ms),
                     "spelling_hints": result.as_ref().ok().and_then(|r| r.spelling_hints),
                     "locally_corrected": result.as_ref().is_ok_and(|r| r.locally_corrected),

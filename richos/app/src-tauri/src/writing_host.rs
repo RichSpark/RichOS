@@ -432,7 +432,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let mut reused_quota_rejection = false;
         let result = (|| {
             if let Some(text) = local {
-                return Ok(writing::Revision { text, spawn_ms: 0, init_frame_ms: None,
+                return Ok(writing::Revision { text, used_fable: false, spawn_ms: 0, init_frame_ms: None,
                     init_to_result_ms: None, ready_to_result_ms: 0 });
             }
             previous.finish();
@@ -451,7 +451,16 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 let (bin, profile) = profile(&worker_app, &operation.binding)?;
                 let remaining = budget.saturating_sub(began.elapsed());
                 if operation.automatic {
-                    owner.editor.revise(&bin, &profile, request, &flag, writing::codex::primary_budget(remaining, enabled))
+                    let account = &operation.binding.account;
+                    let allow_fable = !state.quota.using_opus_for_fable(account)
+                        && state.quota.fable_refusal_until(account, richos_core::util::now_millis()).is_none();
+                    let retry_allowed = || binding(&worker_app) == operation.binding
+                        && automatic_allowed(&worker_app, &operation.binding)
+                        && availability(&worker_app, &operation.binding).is_none()
+                        && (spelling_hints.is_empty() || context.as_ref().is_some_and(|c| c.current(&state)));
+                    owner.editor.revise_permitted(&bin, &profile, request, &flag,
+                        writing::codex::primary_budget(remaining, enabled),
+                        writing::AutomaticPolicy { allow_fable, retry_allowed: &retry_allowed })
                 } else {
                     writing::revise(&bin, &profile, request, &flag, remaining)
                 }
@@ -497,6 +506,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                     "contextMs": context_ms, "spellingHints": hint_count, "locallyCorrected": locally_corrected,
                     "memoryReady": memory_ready, "documentContext": document_context, "onDevice": on_device, "usedFormatter": used_formatter, "usedCodex": used_codex,
                     "reusedQuotaRejection": reused_quota_rejection,
+                    "usedFable": result.used_fable,
                     "text": if operation.automatic { writing::format_automatic(&original, text) } else { text },
                     "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,
                     "initToResultMs": result.init_to_result_ms, "readyToResultMs": result.ready_to_result_ms,

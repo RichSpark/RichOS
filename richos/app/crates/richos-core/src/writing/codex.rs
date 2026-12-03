@@ -211,6 +211,7 @@ pub fn revise(
     }
     Ok(Revision {
         text: revision_text(source, &proposal)?,
+        used_fable: false,
         spawn_ms,
         init_frame_ms: None,
         init_to_result_ms: None,

@@ -1900,7 +1900,7 @@ impl Service {
         self.fable_switch.lock().unwrap().on_opus(account, crate::util::now_millis())
     }
 
-    pub(crate) fn fable_refusal_until(&self, account: &str, now: u64) -> Option<u64> {
+    pub fn fable_refusal_until(&self, account: &str, now: u64) -> Option<u64> {
         self.fable_switch.lock().unwrap().fable_refusal_until(account, now)
     }
 

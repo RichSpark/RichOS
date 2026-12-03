@@ -1,5 +1,5 @@
 //! One consented text-only revision, on the current account. No conversation,
-//! warm-up, automatic retry, tools or resident provider. The caller owns consent.
+//! warm-up, tools or resident provider. The caller owns consent.
 pub mod codex;
 mod email;
 mod grounded;
@@ -34,7 +34,14 @@ use std::{path::Path, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Ins
 pub const MAX_CHARACTERS: usize = 12_000;
 pub const DEADLINE: Duration = Duration::from_secs(10);
 pub const DESTINATION: &str = "https://api.anthropic.com";
-const AUTOMATIC_MODEL: &str = "claude-opus-5-5";
+const FABLE: &str = "claude-fable-5-2";
+const OPUS: &str = "claude-opus-5-5";
+
+// Choose on each available draft, including while capture is still running.
+// Long replies favor Opus. Cap characters too for speech without word spaces.
+fn short_draft(text: &str) -> bool {
+    text.split_whitespace().nth(100).is_none() && text.chars().nth(600).is_none()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all="kebab-case")]
@@ -47,6 +54,7 @@ pub enum Failure { Empty, Instruction, TooLong, Canceled, Timeout, Quota, Offlin
 /// Numeric endpoints only. Full text remains in the calling operation's memory.
 pub struct Revision {
     pub text: String,
+    pub used_fable: bool,
     pub spawn_ms: u64,
     pub init_frame_ms: Option<u64>,
     pub init_to_result_ms: Option<u64>,
@@ -81,8 +89,7 @@ pub fn revise(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&
     revise_with_model(bin, profile, request, canceled, budget, None)
 }
 
-/// Automatic cleanup uses the measured low-effort editor on the selected
-/// subscription. The same consent and deadline apply to the single turn.
+/// Automatic cleanup uses low effort on the selected subscription.
 pub fn revise_automatic(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&AtomicBool,
     budget:Duration)->Result<Revision,Failure> {
     AutomaticEditor::default().revise(bin, profile, request, canceled, budget)
@@ -93,13 +100,27 @@ pub fn revise_automatic(bin:&Path, profile:&EngineProfile, request:Request<'_>, 
 /// user's account or placing other Claude work on hold.
 #[derive(Default)]
 pub struct AutomaticEditor {
-    rejected: std::sync::Mutex<Option<(String, u64)>>,
+    rejected: AccountHold,
+    fable: AccountHold,
 }
 
-impl AutomaticEditor {
-    pub fn waiting_for_reset(&self, account: &str, now: u64) -> bool {
-        self.rejected.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+pub struct AutomaticPolicy<'a> {
+    pub allow_fable: bool,
+    pub retry_allowed: &'a dyn Fn() -> bool,
+}
+
+#[derive(Default)]
+struct AccountHold(std::sync::Mutex<Option<(String, u64)>>);
+
+impl AccountHold {
+    fn active(&self, account: &str, now: u64) -> bool {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
             .is_some_and(|(id, until)| id == account && now < *until)
+    }
+
+    fn clear(&self, account: &str) {
+        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if held.as_ref().is_some_and(|(id, _)| id == account) { *held = None; }
     }
 
     fn remember(&self, account: &str, reset: Option<u64>, now: u64) {
@@ -107,41 +128,78 @@ impl AutomaticEditor {
         // occasionally in case the subscription changes before its reset.
         let until = reset.unwrap_or_else(|| now.saturating_add(30_000))
             .min(now.saturating_add(300_000));
-        *self.rejected.lock().unwrap_or_else(|p| p.into_inner()) = Some((account.into(), until));
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some((account.into(), until));
+    }
+}
+
+impl AutomaticEditor {
+    pub fn waiting_for_reset(&self, account: &str, now: u64) -> bool {
+        self.rejected.active(account, now)
     }
 
     pub fn revise(&self, bin: &Path, profile: &EngineProfile, request: Request<'_>,
         canceled: &AtomicBool, budget: Duration) -> Result<Revision, Failure> {
+        self.revise_permitted(bin, profile, request, canceled, budget,
+            AutomaticPolicy { allow_fable: true, retry_allowed: &|| true })
+    }
+
+    pub fn revise_permitted(&self, bin: &Path, profile: &EngineProfile, request: Request<'_>,
+        canceled: &AtomicBool, budget: Duration, policy: AutomaticPolicy<'_>,
+    ) -> Result<Revision, Failure> {
         if request.mode != Mode::Cleanup || !request.instruction.is_empty() { return Err(Failure::Invalid); }
-        revise_with_model(bin, profile, request, canceled, budget, Some(self))
+        let began = Instant::now();
+        let budget = budget.min(DEADLINE);
+        let held = profile.claude_account.as_ref().is_some_and(|account|
+            self.fable.active(&account.id, crate::util::now_millis()));
+        if policy.allow_fable && !held && short_draft(request.original) {
+            match revise_with_model(bin, profile, request, canceled, budget, Some((self, FABLE))) {
+                Err(Failure::Unavailable) => {
+                    if !(policy.retry_allowed)() { return Err(Failure::Canceled); }
+                }
+                result => return result,
+            }
+        }
+        let mut result = revise_with_model(bin, profile, request, canceled,
+            budget.saturating_sub(began.elapsed()), Some((self, OPUS)))?;
+        result.ready_to_result_ms = began.elapsed().as_millis() as u64;
+        Ok(result)
     }
 }
 
 fn revise_with_model(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&AtomicBool,
-    budget:Duration, automatic:Option<&AutomaticEditor>)->Result<Revision,Failure> {
+    budget:Duration, automatic:Option<(&AutomaticEditor, &str)>)->Result<Revision,Failure> {
     let original = request.original;
     validate(request.mode,original,request.instruction)?;
     let began=Instant::now();
     let deadline=began+budget.min(DEADLINE);
     if canceled.load(Ordering::Acquire) {return Err(Failure::Canceled)}
     if Instant::now()>=deadline {return Err(Failure::Timeout)}
-    let model = automatic.map(|_| AUTOMATIC_MODEL);
+    let model = automatic.map(|(_, model)| model);
     let mut live=Provider::new(bin,profile,"app/writing.md","writing").private_text(model).start()
         .map_err(|_|Failure::Unavailable)?;
     let spawn_ms=began.elapsed().as_millis() as u64;
     let request=json!({"type":"user","message":{"role":"user","content":
         request_text(request)}}).to_string();
-    let result=live.exchange(request,deadline,||canceled.load(Ordering::Acquire),answer)
+    let mut result=live.exchange(request,deadline,||canceled.load(Ordering::Acquire),answer)
         .map_err(|error|match error.as_str() {
             "writing-quota"=>Failure::Quota,"writing-offline"=>Failure::Offline,
             "writing-invalid"=>Failure::Invalid,_=>Failure::Unavailable,
         });
     let received=Instant::now();
-    if let (Some(editor), Some(account)) = (automatic, &profile.claude_account) {
+    let fable_limit = model == Some(FABLE) && live.quota_limit.is_some_and(|limit|
+        limit.window == crate::claude_accounts::LimitWindow::Fable);
+    if fable_limit { result = Err(Failure::Unavailable); }
+    if let (Some((editor, model)), Some(account)) = (automatic, &profile.claude_account) {
+        let now = crate::util::now_millis();
+        let reset = live.quota_limit.and_then(|limit| limit.resets_at);
         if matches!(result, Err(Failure::Quota)) {
-            editor.remember(&account.id, live.quota_reset_ms, crate::util::now_millis());
+            editor.rejected.remember(&account.id, reset, now);
+        } else if model == FABLE && matches!(result, Err(Failure::Unavailable))
+            && !canceled.load(Ordering::Acquire) && received < deadline {
+            editor.fable.remember(&account.id, reset.or(Some(now.saturating_add(300_000))), now);
         } else if result.is_ok() {
-            *editor.rejected.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            editor.rejected.clear(&account.id);
+            if model == FABLE { editor.fable.clear(&account.id); }
         }
     }
     let init_frame_ms=live.initialized_at.map(|at|at.saturating_duration_since(began).as_millis() as u64);
@@ -151,7 +209,7 @@ fn revise_with_model(bin:&Path, profile:&EngineProfile, request:Request<'_>, can
     if canceled.load(Ordering::Acquire) {return Err(Failure::Canceled)}
     if Instant::now()>=deadline {return Err(Failure::Timeout)}
     let text=revision_text(original,&result?)?;
-    Ok(Revision {text,spawn_ms,init_frame_ms,init_to_result_ms,ready_to_result_ms:began.elapsed().as_millis() as u64})
+    Ok(Revision {text,used_fable:model==Some(FABLE),spawn_ms,init_frame_ms,init_to_result_ms,ready_to_result_ms:began.elapsed().as_millis() as u64})
 }
 
 fn revision_text(original:&str, proposal:&str)->Result<String,Failure> {
@@ -249,7 +307,9 @@ fn answer(frame:&Value)->Result<String,String> {
         return Err(match category {
             "error_rate_limit"|"rate_limit_error"=>"writing-quota",
             "error_api_connection"|"api_connection_error"=>"writing-offline",
-            "authentication_error"|"error_authentication"|"server_error"|"overloaded_error"=>"writing-unavailable",
+            "authentication_error"|"error_authentication"|"server_error"|"overloaded_error"|
+            "not_found_error"|"model_not_found"|"permission_error"=>"writing-unavailable",
+            _ if matches!(frame["api_error_status"].as_u64(), Some(403 | 404))=>"writing-unavailable",
             _=>"writing-invalid",
         }.into())
     }
@@ -376,13 +436,13 @@ for line in sys.stdin:
     #[test]
     fn automatic_cleanup_uses_pinned_low_effort_editor_even_without_init_frame() {
         let (root,bin,profile,_)=fixture(r#"
-assert sys.argv[sys.argv.index('--model')+1]=='claude-opus-5-5'
+assert sys.argv[sys.argv.index('--model')+1]=='claude-fable-5-2'
 assert sys.argv[sys.argv.index('--effort')+1]=='low'
 assert sys.argv[sys.argv.index('--tools')+1]==''
 for line in sys.stdin:
     request=json.loads(json.loads(line)['message']['content'])
     assert request=={'action':'cleanup','original':'Keep the refusal.','instruction':'','spellingHints':['HarborDesk']}
-    print(json.dumps({'type':'assistant','message':{'model':'claude-opus-5-5','content':[{'type':'text','text':'Keep the refusal.'}]}}),flush=True)
+    print(json.dumps({'type':'assistant','message':{'model':'claude-fable-5-2','content':[{'type':'text','text':'Keep the refusal.'}]}}),flush=True)
     print(json.dumps({'type':'result','is_error':False,'result':'Keep the refusal.'}),flush=True)
 "#);
         let result=revise_automatic(&bin,&profile,Request {mode:Mode::Cleanup,original:"Keep the refusal.",instruction:"",spelling_hints:&["HarborDesk".into()]},&AtomicBool::new(false),DEADLINE).unwrap();
@@ -437,6 +497,76 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn short_drafts_use_fable_and_long_or_held_drafts_use_opus() {
+        assert!(short_draft(&"word ".repeat(100)));
+        assert!(!short_draft(&"word ".repeat(101)));
+        assert!(!short_draft(&"語".repeat(601)));
+        let (root, bin, profile, _) = fixture(r#"
+model=sys.argv[sys.argv.index('--model')+1]
+assert model=='claude-opus-5-5'
+assert sys.argv[sys.argv.index('--effort')+1]=='low'
+sys.stdin.readline()
+print(json.dumps({'type':'assistant','message':{'model':model,'content':[]}}),flush=True)
+print(json.dumps({'type':'result','is_error':False,'result':'Edited.'}),flush=True)
+"#);
+        let editor = AutomaticEditor::default();
+        let long = "word ".repeat(101);
+        for (original, allow_fable) in [(long.trim(), true), ("Short.", false)] {
+            let request = Request { mode: Mode::Cleanup, original, instruction: "", spelling_hints: &[] };
+            let result = editor.revise_permitted(&bin, &profile, request, &AtomicBool::new(false),
+                DEADLINE, AutomaticPolicy { allow_fable, retry_allowed: &|| false }).unwrap();
+            assert!(!result.used_fable);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fable_only_limit_uses_opus_and_remembers_only_that_account() {
+        let (root, bin, mut profile, _) = fixture(r#"
+model=sys.argv[sys.argv.index('--model')+1]
+sys.stdin.readline()
+with open('models','a') as log: log.write(model+'\n')
+if model=='claude-fable-5-2':
+    print(json.dumps({'type':'rate_limit_event','rate_limit_info':{
+        'status':'rejected','rateLimitType':'seven_day_fable'}}),flush=True)
+else:
+    print(json.dumps({'type':'assistant','message':{'model':model,'content':[]}}),flush=True)
+    print(json.dumps({'type':'result','is_error':False,'result':'Edited.'}),flush=True)
+"#);
+        profile.claude_account = Some(crate::claude_accounts::Account {
+            id: "first".into(), label: "First".into(), folder: None,
+        });
+        let editor = AutomaticEditor::default();
+        let request = Request { mode: Mode::Cleanup, original: "Keep it.", instruction: "", spelling_hints: &[] };
+        for _ in 0..2 {
+            let result = editor.revise(&bin, &profile, request, &AtomicBool::new(false), DEADLINE).unwrap();
+            assert_eq!(result.text, "Edited.");
+            assert!(!result.used_fable);
+        }
+        let now = crate::util::now_millis();
+        assert!(!editor.waiting_for_reset("first", now));
+        assert!(!editor.fable.active("second", now));
+        assert_eq!(std::fs::read_to_string(profile.state.join("writing/models")).unwrap(),
+            "claude-fable-5-2\nclaude-opus-5-5\nclaude-opus-5-5\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unavailable_fable_rechecks_permission_before_another_submission() {
+        let (root, bin, profile, _) = fixture(r#"
+sys.stdin.readline()
+with open('requests','a') as log: log.write('request\n')
+print(json.dumps({'type':'result','is_error':True,'api_error_status':404}),flush=True)
+"#);
+        let request = Request { mode: Mode::Cleanup, original: "Keep it.", instruction: "", spelling_hints: &[] };
+        let result = AutomaticEditor::default().revise_permitted(&bin, &profile, request,
+            &AtomicBool::new(false), DEADLINE, AutomaticPolicy { allow_fable: true, retry_allowed: &|| false });
+        assert!(matches!(result, Err(Failure::Canceled)));
+        assert_eq!(std::fs::read_to_string(profile.state.join("writing/requests")).unwrap(),"request\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn automatic_rejection_expires_at_the_reported_reset_for_this_account_only() {
         let (root, bin, mut profile, _) = fixture(r#"
 import time
@@ -454,10 +584,10 @@ for line in sys.stdin:
         assert!(editor.waiting_for_reset("first", now + 60_000));
         assert!(!editor.waiting_for_reset("first", now + 90_000));
         assert!(!editor.waiting_for_reset("second", now));
-        editor.remember("first", None, now);
+        editor.rejected.remember("first", None, now);
         assert!(editor.waiting_for_reset("first", now + 29_999));
         assert!(!editor.waiting_for_reset("first", now + 30_000));
-        editor.remember("first", Some(now - 1), now);
+        editor.rejected.remember("first", Some(now - 1), now);
         assert!(!editor.waiting_for_reset("first", now));
         std::fs::remove_dir_all(root).unwrap();
     }

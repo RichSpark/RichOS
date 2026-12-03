@@ -22,7 +22,7 @@ pub(crate) struct Live {
     tools: bool,
     private_text: bool,
     rate_limit_error: Option<&'static str>,
-    pub(crate) quota_reset_ms: Option<u64>,
+    pub(crate) quota_limit: Option<crate::claude_accounts::UsageLimit>,
     pub(crate) initialized_at: Option<Instant>,
 }
 impl Drop for Live {
@@ -243,7 +243,7 @@ impl Provider {
             None
         };
         Ok(Live {child,input:Some(input),frames,readers:vec![writer,reader],
-            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_reset_ms:None,initialized_at:None})
+            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_limit:None,initialized_at:None})
     }
 
 }
@@ -266,7 +266,7 @@ impl Live {
             };
             if let Some(reason) = self.rate_limit_error {
                 if let Some(limit) = crate::native::usage_limit_signal(&frame) {
-                    self.quota_reset_ms = limit.resets_at;
+                    self.quota_limit = Some(limit);
                     return Err(reason.into());
                 }
             }
