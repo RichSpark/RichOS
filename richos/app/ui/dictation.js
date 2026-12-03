@@ -200,9 +200,9 @@
     if (!automaticCleanup) return "";
     const pairs = spellingMemory?.pairs || [];
     const rows = pairs.map((pair, index) => {
-      const conflict = pairs.some(other => other.from.toLowerCase() === pair.from.toLowerCase() && other.to !== pair.to);
+      const conflict = pairs.some(other => (pair.signature && other.signature ? pair.heard === other.heard : other.from.toLowerCase() === pair.from.toLowerCase()) && other.to !== pair.to);
       const status = conflict ? "Paused because spellings conflict" : pair.confirmed ? "Learned" : "Waiting for a second correction";
-      return `<div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">${esc(pair.from)} → ${esc(pair.to)}</span><span class="mo-row-s">${status}${pair.signature ? " · Sign-offs only" : ""}</span></span><button type="button" class="voc-edit" data-act="forget-spelling" data-index="${index}" aria-label="Forget ${esc(pair.to)}" ${writingBusy ? "disabled" : ""}>Forget</button></div>`;
+      return `<div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">${esc([pair.from, ...(pair.variants || [])].join(" / "))} → ${esc(pair.to)}</span><span class="mo-row-s">${status}${pair.signature ? " · Sign-offs only" : ""}</span></span><button type="button" class="voc-edit" data-act="forget-spelling" data-index="${index}" aria-label="Forget ${esc(pair.to)}" ${writingBusy ? "disabled" : ""}>Forget</button></div>`;
     }).join("");
     return `<div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Learn spelling corrections</span><span class="mo-row-s">When you dictate again in the same supported field, RichScribe can check a short stretch of text around the last insertion. It saves up to 64 name changes on this Mac across companies and records whether the text changed. After two matching corrections it can reuse a spelling. Turning this or automatic cleanup off erases saved changes.</span></span><button class="dict-switch" type="button" role="switch" data-act="learn-spelling" aria-label="Learn spelling corrections" aria-checked="${!!spellingMemory}" ${writingBusy ? "disabled" : ""}></button></div>${rows}<p class="mo-note">${ICON.info}<span>To recover the original wording after cleanup, press Option + ${esc(keyName())} before you dictate again. If the text has changed, you can copy the original instead.</span></p>`;
   }

@@ -18,23 +18,50 @@ struct Pair {
     confirmed: bool,
     #[serde(default)]
     signature: bool,
+    #[serde(default)]
+    heard: Option<String>,
+    #[serde(default)]
+    variants: Vec<String>,
 }
 
 impl Pair {
     fn valid(&self) -> bool {
         if !self.signature {
-            return plausible(&self.from, &self.to);
+            return self.heard.is_none()
+                && self.variants.is_empty()
+                && plausible(&self.from, &self.to);
         }
-        self.from != self.to
-            && [&self.from, &self.to].iter().all(|s| {
-                (2..=36).contains(&s.chars().count())
-                    && s.starts_with(char::is_uppercase)
-                    && s.chars().all(char::is_alphabetic)
-            })
-            && self.from.chars().next() == self.to.chars().next()
-            && richos_core::spoken::levenshtein(&self.from.to_lowercase(), &self.to.to_lowercase())
-                <= 2
+        let close = |s: &str| {
+            (2..=36).contains(&s.chars().count())
+                && s.chars().all(char::is_alphabetic)
+                && s.to_lowercase().chars().next() == self.to.to_lowercase().chars().next()
+                && richos_core::spoken::levenshtein(&s.to_lowercase(), &self.to.to_lowercase()) <= 2
+        };
+        self.to.starts_with(char::is_uppercase)
+            && close(&self.to)
+            && self.variants.len() <= 3
+            && self.heard.as_deref().is_some_and(close)
+            && std::iter::once(&self.from)
+                .chain(&self.variants)
+                .all(|s| s != &self.to && s.starts_with(char::is_uppercase) && close(s))
     }
+
+    fn same_source(&self, other: &Self) -> bool {
+        if self.signature && other.signature {
+            self.heard == other.heard
+        } else {
+            self.from.eq_ignore_ascii_case(&other.from)
+        }
+    }
+}
+
+pub fn last_name_token(raw: &str) -> Option<String> {
+    let word = raw
+        .trim_end_matches(|c: char| c.is_whitespace() || ".,!?".contains(c))
+        .split_whitespace()
+        .next_back()?;
+    ((2..=36).contains(&word.chars().count()) && word.chars().all(char::is_alphabetic))
+        .then(|| word.to_lowercase())
 }
 
 // A short name at the end of a signed message can also be an ordinary word.
@@ -111,7 +138,17 @@ impl Memory {
         true
     }
 
-    pub fn observe(&mut self, before: &str, after: &str) -> &'static str {
+    #[cfg(test)]
+    fn observe(&mut self, before: &str, after: &str) -> &'static str {
+        self.observe_with_source(before, after, last_name_token(before))
+    }
+
+    fn observe_with_source(
+        &mut self,
+        before: &str,
+        after: &str,
+        heard: Option<String>,
+    ) -> &'static str {
         if before == after {
             return "unchanged";
         }
@@ -137,16 +174,31 @@ impl Memory {
             from,
             to,
             signature,
+            heard: if signature { heard } else { None },
+            variants: Vec::new(),
             confirmed: false,
         };
         if !candidate.valid() {
             return "other_edit";
         }
-        if let Some(pair) = self
-            .pairs
-            .iter_mut()
-            .find(|p| p.signature == signature && p.from == candidate.from && p.to == candidate.to)
-        {
+        if let Some(pair) = self.pairs.iter_mut().find(|p| {
+            p.signature == signature
+                && (if signature {
+                    p.same_source(&candidate)
+                } else {
+                    p.from == candidate.from
+                })
+                && p.to == candidate.to
+        }) {
+            if pair.signature
+                && pair.from != candidate.from
+                && !pair.variants.contains(&candidate.from)
+            {
+                if pair.variants.len() >= 3 {
+                    return "other_edit";
+                }
+                pair.variants.push(candidate.from);
+            }
             pair.confirmed = true;
             return "repeated_spelling";
         }
@@ -191,7 +243,7 @@ impl Memory {
                 || self
                     .pairs
                     .iter()
-                    .any(|p| p.from.eq_ignore_ascii_case(&pair.from) && p.to != pair.to)
+                    .any(|p| p.same_source(pair) && p.to != pair.to)
             {
                 continue;
             }
@@ -199,11 +251,11 @@ impl Memory {
                 let Some((head, name, _)) = signature(edited) else {
                     continue;
                 };
-                let heard = original
-                    .trim_end_matches(|c: char| !c.is_alphabetic())
-                    .split_whitespace()
-                    .next_back();
-                if name == pair.from && heard.is_some_and(|w| w.eq_ignore_ascii_case(name)) {
+                // Different provider spellings can come from the same spoken
+                // ending. Only reuse a form the person actually corrected.
+                if last_name_token(original) == pair.heard
+                    && (name == pair.from || pair.variants.iter().any(|v| v == name))
+                {
                     changes.push((head.len(), head.len() + name.len(), pair.to.as_str()));
                 }
                 continue;
@@ -241,6 +293,7 @@ pub fn observe(
     generation: &str,
     anchor: &super::insert::Anchor,
     count: isize,
+    heard: Option<String>,
 ) -> Option<&'static str> {
     let allowed = |s: &Settings| active(s).is_some_and(|m| m.generation == generation);
     if !allowed(&super::store::read(dir).ok()?) {
@@ -252,10 +305,11 @@ pub fn observe(
     if !allowed(&settings) {
         return None;
     }
-    let result = settings
-        .spelling_memory
-        .as_mut()?
-        .observe(&anchor.original, &edited);
+    let result =
+        settings
+            .spelling_memory
+            .as_mut()?
+            .observe_with_source(&anchor.original, &edited, heard);
     if matches!(
         result,
         "possible_spelling" | "repeated_spelling" | "undone_spelling"
@@ -268,7 +322,7 @@ pub fn observe(
 fn reversed(before: &str, after: &str, pair: &Pair) -> bool {
     if pair.signature {
         return signature_change(before, after)
-            .is_some_and(|(a, b)| a == pair.to && b == pair.from);
+            .is_some_and(|(a, b)| a == pair.to && (b == pair.from || pair.variants.contains(&b)));
     }
     matches_for(before, &pair.to).any(|i| {
         after
@@ -452,6 +506,39 @@ mod tests {
         }
         assert_eq!(m.observe(edited, raw), "undone_spelling");
         assert!(m.pairs.is_empty());
+    }
+
+    #[test]
+    fn two_visible_variants_of_one_spoken_signature_count_together() {
+        let mut m = Memory::default();
+        let raw = "Good work. Best rose.";
+        for variant in ["Rose", "Roze"] {
+            m.observe_with_source(
+                &format!("Good work.\nBest, {variant}"),
+                "Good work.\nBest, Ro",
+                last_name_token(raw),
+            );
+        }
+        assert_eq!(m.pairs.len(), 1);
+        assert_eq!(
+            m.apply(raw, "Good work.\nBest, Rose").as_deref(),
+            Some("Good work.\nBest, Ro")
+        );
+        assert_eq!(
+            m.apply(raw, "Good work.\nBest, Roze").as_deref(),
+            Some("Good work.\nBest, Ro")
+        );
+        assert_eq!(m.apply(raw, "Good work.\nBest, Ron"), None);
+        assert_eq!(
+            m.apply("Good work. Best Ron.", "Good work.\nBest, Rose"),
+            None
+        );
+        m.observe_with_source(
+            "Good work.\nBest, Rose",
+            "Good work.\nBest, Rosa",
+            last_name_token(raw),
+        );
+        assert_eq!(m.apply(raw, "Good work.\nBest, Rose"), None);
     }
 
     #[test]

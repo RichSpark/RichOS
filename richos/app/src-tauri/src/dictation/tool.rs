@@ -1668,9 +1668,10 @@ impl Tool {
                     let dir = self.data_dir.clone();
                     let seq = self.capture_seq;
                     let hub = self.hub.clone();
+                    let heard = super::learning::last_name_token(&draft.original);
                     // The optional observation must never hold up microphone startup.
                     std::thread::Builder::new().name("dictation-spelling".into()).spawn(move || {
-                        let outcome = super::learning::observe(&dir, &generation, &anchor, count).unwrap_or("unmeasured");
+                        let outcome = super::learning::observe(&dir, &generation, &anchor, count, heard).unwrap_or("unmeasured");
                         timings::feedback(seq, "spelling_observation", outcome);
                         if matches!(outcome, "possible_spelling" | "repeated_spelling" | "undone_spelling") {
                             hub.broadcast(&ToolMessage::SettingsChanged);
