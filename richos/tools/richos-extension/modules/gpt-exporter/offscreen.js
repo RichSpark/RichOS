@@ -1,5 +1,6 @@
-/** Own only export workers and export URLs. Never touch recorder streams or core URLs. */
-const urls = new Set(), workers = new Set();
+/** Own only export workers and export URLs. Recorder lifetime is managed in core. */
+const urls = new Set();
+const workers = new Map();
 export function busy() { return urls.size > 0 || workers.size > 0; }
 export function handleExportFile(message) {
   if (message.module !== 'gptExporter') return undefined;
@@ -7,20 +8,33 @@ export function handleExportFile(message) {
     if (urls.delete(message.url)) URL.revokeObjectURL(message.url);
     return Promise.resolve({ success: true });
   }
-  if (!['create-blob-url', 'create-zip-blob-url'].includes(message.action)) return undefined;
+  if (message.action === 'abort-packaging') {
+    for (const entry of workers.values()) {
+      if (entry.jobId === message.jobId) entry.abort();
+    }
+    return Promise.resolve({ success: true });
+  }
+  if (!['create-blob-url', 'create-zip-blob-url', 'create-saved-archive'].includes(message.action)) return undefined;
   return new Promise(resolve => {
-    const worker = new Worker(new URL('./packaging-worker.js', import.meta.url));
-    workers.add(worker);
+    const worker = new Worker(new URL('./packaging-worker.js', import.meta.url), { type: 'module' });
     const finish = result => {
-      clearTimeout(timer); workers.delete(worker); worker.terminate(); resolve(result);
+      if (!workers.delete(worker)) return;
+      clearTimeout(timer);
+      worker.terminate();
+      resolve(result);
     };
-    const timer = setTimeout(() => finish({ success: false, error: 'Export packaging timed out; recording continues' }), 120000);
-    worker.onerror = () => finish({ success: false, error: 'Export packaging worker failed' });
-    worker.onmessage = ({ data }) => {
-      if (data.error) return finish({ success: false, error: data.error });
-      const url = URL.createObjectURL(data.blob);
-      urls.add(url); finish({ success: true, url });
+    workers.set(worker, { jobId: message.jobId,
+      abort: () => finish({ success: false, error: 'Export packaging stopped.' }) });
+    const timer = setTimeout(() => finish({ success: false, error: 'Export packaging timed out. Progress is saved.' }), 120000);
+    worker.onerror = () => finish({ success: false, error: 'Export packaging worker failed.' });
+    worker.onmessage = ({ data: { blob, error, ...receipt } }) => {
+      if (!workers.has(worker)) return;
+      if (error || !blob) return finish({ success: false, error: error || 'Packaging returned no file.' });
+      const url = URL.createObjectURL(blob);
+      urls.add(url);
+      finish({ success: true, url, ...receipt });
     };
-    worker.postMessage(message);
+    try { worker.postMessage(message); }
+    catch { finish({ success: false, error: 'Could not start export packaging.' }); }
   });
 }

@@ -2,7 +2,7 @@
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 
 export function createDownloadManager({ downloads, revokeBlobUrl, isCancelled = () => false,
-    timeoutMs = DOWNLOAD_TIMEOUT_MS, onStarted = async () => {} }) {
+    timeoutMs = DOWNLOAD_TIMEOUT_MS }) {
     const pending = new Map();
 
     function revoke(url) {
@@ -41,35 +41,33 @@ export function createDownloadManager({ downloads, revokeBlobUrl, isCancelled = 
         }
     }
 
-    async function download(url, filename) {
-        if (isCancelled()) {
+    async function download(url, filename, { existingId, onStarted = async () => {}, waitTimeoutMs = timeoutMs,
+        isCancelled: jobCancelled = isCancelled } = {}) {
+        if (jobCancelled()) {
             revoke(url);
             throw new Error('Export cancelled by user (USER_CANCELED)');
         }
         let id;
         try {
-            id = await downloads.download({ url, filename, saveAs: false, conflictAction: 'uniquify' });
+            id = existingId ?? await downloads.download({ url, filename, saveAs: false, conflictAction: 'uniquify' });
             if (!Number.isInteger(id)) throw new Error('Chrome did not return a download ID');
+            // Persist the receipt before waiting. A replacement worker can then
+            // reconcile this same download instead of starting it over.
+            await onStarted(id);
         } catch (error) {
+            if (Number.isInteger(id)) {
+                try { await downloads.cancel(id); } catch { /* already ended */ }
+            }
             revoke(url);
             throw error;
         }
-        await onStarted(id, url, filename).catch(error => {
-            try { Promise.resolve(downloads.cancel(id)).catch(() => {}); } catch {}
-            revoke(url);
-            throw error;
-        });
-        return waitForDownload(id, url);
-    }
-
-    function waitForDownload(id, url) {
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 cancel(id, new Error(`Download ${id} did not finish within 10 minutes; export history was not updated`));
-            }, timeoutMs);
+            }, waitTimeoutMs);
             pending.set(id, { url, resolve, reject, timer });
-            if (isCancelled()) {
-                cancelPending();
+            if (jobCancelled()) {
+                cancel(id, new Error('Export cancelled by user (USER_CANCELED)'));
                 return;
             }
             // A small download can finish before download() returns its ID. Querying after
@@ -90,5 +88,5 @@ export function createDownloadManager({ downloads, revokeBlobUrl, isCancelled = 
         });
     }
 
-    return { download, waitForDownload, cancelPending };
+    return { download, cancelPending };
 }

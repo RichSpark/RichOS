@@ -1,1125 +1,529 @@
-/**
- * Background Service Worker
- * Handles extension messaging, API calls via content script, and downloads
- */
-
-import { conversationToMarkdown } from './export/markdown.js';
-import { createBackupJson } from './export/json.js';
-import { filterNeedingExport, markMultipleExported, getStats, clearHistory } from './sync/tracker.js';
-import { parseChatGPTConversationUrl } from './lib/chatgpt-url.js';
+import { acquireOffscreen, callOffscreen, closeOffscreen } from '../../core/offscreen-host.js';
+import { buildExportFiles } from './export/files.js';
 import { createDownloadManager } from './lib/downloads.js';
-import { ensureOffscreen, callOffscreen } from '../../core/offscreen-host.js';
-import { getJob, cacheRequest, cachedRequest, waitPacing, saveOutput, savedOutput, updateJob } from './jobs.js';
+import { createExportRunner, recordJobEvent, ZIP_THRESHOLD } from './lib/export-job.js';
+import { parseChatGPTConversationUrl } from './lib/chatgpt-url.js';
+import { createExportStore } from './jobs.js';
 import { validateDownloadPath } from './migration.js';
 import { isChatGPTPage } from './sites.js';
+import { filterNeedingExport, getStats, markMultipleExported } from './sync/tracker.js';
 
-const RATE_LIMIT_DELAY = 4000; // 4 seconds between requests (avoid rate limiting)
-const ZIP_THRESHOLD = 3; // Bundle into ZIP if more than this many files
-const MAX_RETRIES = 3; // Retry failed requests
-const RETRY_BACKOFF = 10000; // 10 seconds base backoff on retry
+export const ORIGINS = ['https://chatgpt.com/*'];
+const BRIDGE = 'gptExporterBridge';
+const MODULE = 'gptExporter';
+const JOB_ALARM = 'richos.gptExporter.resume';
+const AUTOMATIC = ['running', 'waiting', 'cooldown'];
+const TERMINAL = ['complete', 'partial', 'cancelled'];
+const store = createExportStore();
 
-// Export state tracking - allows popup to query current progress
-let exportState = {
-    isRunning: false,
-    phase: null,
-    current: 0,
-    total: 0,
-    startTime: null,
-    cancelRequested: false
-};
+let activeRun;
+let pendingControl;
+let restoration;
 
-/**
- * Service worker keepalive.
- *
- * MV3 suspends idle service workers after ~30s. Long exports spend most of
- * their time sleeping between API requests, which counts as idle. Calling
- * any extension API resets the idle timer, so while an export is running
- * we ping a cheap API every 20s to keep the worker alive.
- */
-let keepAliveIntervalId = null;
+export async function selectedTab() {
+  const tabs = (await chrome.tabs.query({ url: ORIGINS })).filter(tab => isChatGPTPage(tab.url));
+  const tab = tabs.filter(tab => tab.active).sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0] || tabs[0];
+  if (!tab) throw new Error('Open chatgpt.com to export conversations.');
+  return tab;
+}
 
-function startKeepAlive() {
-    if (keepAliveIntervalId) {
-        return;
+function conversationTarget(tab) {
+  const parsed = isChatGPTPage(tab?.url) && parseChatGPTConversationUrl(tab.url);
+  return parsed ? { ...parsed, tabId: tab.id } : null;
+}
+
+export async function currentTarget() {
+  const [focused] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const target = conversationTarget(focused);
+  if (target) return target;
+  const matches = (await chrome.tabs.query({ active: true })).map(conversationTarget).filter(Boolean);
+  if (matches.length === 1) return matches[0];
+  throw new Error(matches.length ? 'Focus the ChatGPT conversation you want to export.'
+    : 'Open the ChatGPT conversation you want to export.');
+}
+
+async function pinnedTab(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!isChatGPTPage(tab?.url)) {
+    throw Object.assign(new Error('The original ChatGPT tab is gone or left chatgpt.com.'), { blocking: true });
+  }
+  return tab;
+}
+
+async function restoredTabId(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  return isChatGPTPage(tab?.url) ? tab.id : (await selectedTab()).id;
+}
+
+export async function requestTab(tab, message, signal) {
+  signal?.throwIfAborted();
+  const request = { ...message, module: BRIDGE };
+  try {
+    return await chrome.tabs.sendMessage(tab.id, request, { frameId: 0 });
+  } catch (error) {
+    signal?.throwIfAborted();
+    // A vanished receiver can be installed. A closed reply channel could
+    // mean the old receiver already sent the backend request.
+    if (!error.message.includes('Receiving end does not exist')) throw error;
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['modules/gpt-exporter/content.js'] });
+    signal?.throwIfAborted();
+    return chrome.tabs.sendMessage(tab.id, request, { frameId: 0 });
+  }
+}
+
+function projectKey(id) {
+  return id?.match(/^g-p-[a-f0-9]{32}/)?.[0] || id;
+}
+
+async function projects(request, report = async () => {}) {
+  const items = new Map();
+  const seen = new Set();
+  const add = entries => {
+    for (const item of entries || []) {
+      const id = projectKey(item.gizmo?.id || item.id);
+      if (id) items.set(id, item);
     }
-    keepAliveIntervalId = setInterval(() => {
-        chrome.runtime.getPlatformInfo().catch(() => {});
-    }, 20000);
-}
-
-function stopKeepAlive() {
-    if (keepAliveIntervalId) {
-        clearInterval(keepAliveIntervalId);
-        keepAliveIntervalId = null;
+  };
+  let cursor = null;
+  do {
+    const response = await request({ action: 'getProjectsList', cursor }, true, [404]);
+    if (response.status === 404) {
+      const fallback = await request({ action: 'getProjectsList', source: 'discovery' }, true, [404]);
+      if (!fallback.error) add(fallback.items);
+      break;
     }
+    add(response.items);
+    await report(items.size);
+    cursor = response.cursor;
+    if (cursor && seen.has(cursor)) throw new Error('Project pagination repeated a cursor. Export paused.');
+    seen.add(cursor);
+  } while (cursor);
+  if (!items.size) add((await request({ action: 'getProjectsList', source: 'dom' })).items);
+  return items;
 }
 
-/**
- * Update export state and broadcast to any open popups
- */
-function updateExportState(phase, current, total) {
-    exportState.phase = phase;
-    exportState.current = current;
-    exportState.total = total;
-    updateJob({ phase, current, total }).catch(() => { exportState.cancelRequested = true; });
+async function discover(job, request, report) {
+  if (job.kind === 'current') {
+    if (!job.target) throw new Error('This interrupted export predates saved chat targets. Cancel it and export the original chat again.');
+    const { conversationId, projectId } = job.target;
+    if (!projectId) return [{ id: conversationId }];
+    const project = (await projects(request)).get(projectKey(projectId));
+    return [{ id: conversationId, _projectId: projectId,
+      _projectName: project?.gizmo?.display?.name || project?.display?.name || projectId }];
+  }
 
-    // Broadcast to popup
-    chrome.runtime.sendMessage({ target: 'ui', module: 'gptExporter', type: 'gpt:progress', phase, current, total }).catch(() => {
-        // Popup not open, ignore
-    });
-}
-
-/**
- * Get current export state
- */
-function getExportState() {
-    return { ...exportState };
-}
-
-/**
- * Request cancellation of the current export
- */
-function cancelExport() {
-    if (!exportState.isRunning) {
-        return { success: false, error: 'No export is currently running' };
-    }
-    exportState.cancelRequested = true;
-    downloadManager.cancelPending();
-    return { success: true };
-}
-
-/**
- * Check if cancellation was requested and throw if so
- */
-function checkCancellation() {
-    if (exportState.cancelRequested) {
-        throw new Error('Export cancelled by user');
-    }
-}
-
-/**
- * Sleep utility
- */
-function sleep(ms) {
-    return waitPacing(ms, checkCancellation);
-}
-
-/**
- * Get a random delay between min and max milliseconds
- */
-function randomDelay(minMs, maxMs) {
-    return Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
-}
-
-/**
- * Find a ChatGPT tab to communicate with
- * Prefers: 1) Active tab in current window, 2) Regular chat tabs over Custom GPT tabs
- */
-async function findChatGPTTab() {
-    // First try to find tabs in the current/focused window
-    const currentWindowTabs = await chrome.tabs.query({
-        url: ['https://chatgpt.com/*'],
-        currentWindow: true
-    });
-
-
-    if (currentWindowTabs.length > 0) {
-        // Prefer regular chat tabs (not Custom GPTs which have /g/ in URL)
-        const regularTabs = currentWindowTabs.filter(t => !t.url.includes('/g/'));
-        const activeTab = currentWindowTabs.find(t => t.active);
-
-        if (activeTab) {
-            return activeTab;
-        }
-        if (regularTabs.length > 0) {
-            return regularTabs[0];
-        }
-        return currentWindowTabs[0];
-    }
-
-    // Fallback: check all windows, prefer regular chat tabs
-    const allTabs = await chrome.tabs.query({ url: ['https://chatgpt.com/*'] });
-    if (allTabs.length === 0) {
-        throw new Error('No ChatGPT tab found. Please open chatgpt.com first.');
-    }
-
-    const regularTabs = allTabs.filter(t => !t.url.includes('/g/'));
-    const selected = regularTabs.length > 0 ? regularTabs[0] : allTabs[0];
-    return selected;
-}
-/**
- * Cached tab for current export session
- * This prevents tab switching from breaking an ongoing export
- */
-let cachedExportTab = null;
-let pinnedTab = null;
-export function pinExportTab(tab) { pinnedTab = tab; cachedExportTab = tab; }
-
-/**
- * Clear the cached tab (call at start of new export)
- */
-function clearCachedTab() {
-    cachedExportTab = pinnedTab;
-}
-
-/**
- * Get or find a ChatGPT tab for the export session
- * Uses cached tab if available and valid, otherwise finds a new one
- */
-async function getExportTab() {
-    // If we have a cached tab, verify it still exists
-    if (cachedExportTab) {
-        try {
-            const tab = await chrome.tabs.get(cachedExportTab.id);
-            if (tab && isChatGPTPage(tab.url)) return tab;
-            throw new Error('The export tab left chatgpt.com');
-        } catch (e) {
-            if (pinnedTab) throw new Error('The original export tab is gone or left chatgpt.com');
-        }
-        cachedExportTab = null;
-    }
-
-    // Find a new tab
-    const tab = await findChatGPTTab();
-    cachedExportTab = tab;
-    return tab;
-}
-
-/**
- * Send message to a specific ChatGPT tab
- */
-async function sendToTab(tab, message) {
-    if (!isChatGPTPage(tab?.url)) throw new Error('Exporter is restricted to chatgpt.com');
-    const prior = message.action !== 'ping' ? await cachedRequest(message) : null;
-    if (prior) return prior;
-    const response = await requestTab(tab, message);
-    if (message.action !== 'ping' && !response?.error) await cacheRequest(message, response);
-    return response;
-}
-
-export async function requestTab(tab, message) {
-    if (!tab?.id || !isChatGPTPage(tab.url)) {
-        throw new Error('No valid ChatGPT tab available.');
-    }
-
-    // First try to send message directly
-    try {
-        const response = await chrome.tabs.sendMessage(tab.id, { module: 'gptExporter', ...message, contextKey: (await getJob())?.contextKey });
-        return response;
-    } catch (error) {
-        // Content script not loaded, try to inject it
-
-        try {
-            await chrome.scripting.executeScript({
-                target: { tabId: tab.id },
-                files: ['modules/gpt-exporter/content.js']
-            });
-
-            // Wait for script to initialize
-            await new Promise(r => setTimeout(r, 500));
-
-            // Try again
-            const response = await chrome.tabs.sendMessage(tab.id, { module: 'gptExporter', ...message, contextKey: (await getJob())?.contextKey });
-            return response;
-        } catch (injectError) {
-            throw new Error('Failed to connect to ChatGPT tab. Please ensure you have a ChatGPT page open and try again.');
-        }
-    }
-}
-
-/**
- * Send message to content script using cached tab
- */
-async function sendToContentScript(message) {
-    const tab = await getExportTab();
-    try {
-        return await sendToTab(tab, message);
-    } catch (error) {
-        // Clear the cached tab so we try a different one next time
-        cachedExportTab = null;
-        throw error;
-    }
-}
-
-/**
- * Wrapper to call content script with retry logic
- * Handles rate limiting and temporary failures during list fetching
- */
-async function sendWithRetry(message, description = 'API call') {
-    let lastError = null;
-
-    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-        try {
-            const response = await sendToContentScript(message);
-
-            if (response.error) {
-                lastError = response.error;
-                const backoffTime = RETRY_BACKOFF * (attempt + 1);
-                await sleep(backoffTime);
-                continue;
-            }
-
-            return response;
-        } catch (error) {
-            lastError = error.message || String(error);
-            const backoffTime = RETRY_BACKOFF * (attempt + 1);
-            await sleep(backoffTime);
-        }
-    }
-
-    return { error: lastError };
-}
-
-/**
- * Get conversation list via content script (with retry)
- */
-async function getConversationsList(offset = 0, limit = 28) {
-    return sendWithRetry(
-        { action: 'getConversationsList', offset, limit },
-        `getConversationsList(offset=${offset})`
-    );
-}
-
-/**
- * Get list of projects (with retry)
- */
-async function getProjectsList() {
-    return sendWithRetry(
-        { action: 'getProjectsList' },
-        'getProjectsList'
-    );
-}
-
-/**
- * Get conversations within a project (with retry)
- */
-async function getProjectConversations(projectId, cursor = '0') {
-    return sendWithRetry(
-        { action: 'getProjectConversations', projectId, cursor },
-        `getProjectConversations(${projectId})`
-    );
-}
-
-/**
- * Get all conversations from a specific project
- * Uses cursor-based pagination
- * @param {number} maxItems - Optional limit on number of items to fetch (0 = unlimited)
- */
-async function getAllProjectConversationsMeta(projectId, projectName, onProgress = null, maxItems = 0) {
-    const conversations = [];
+  // Project entries win when an ID also appears in the main listing.
+  const all = new Map();
+  const fetchLimit = job.kind === 'new' && job.limit && (await getStats()).totalExported > 0
+    ? Math.max(job.limit * 3, job.limit + 100) : job.limit;
+  const projectList = await projects(request, count => report(0, count));
+  for (const [id, project] of projectList) {
+    const projectId = project.gizmo?.id || project.id || id;
+    const projectName = project.gizmo?.display?.name || project.display?.name || projectId;
+    const seen = new Set();
     let cursor = '0';
-    let totalFetched = 0;
+    do {
+      const response = await request({ action: 'getProjectConversations', projectId, cursor });
+      if (!Array.isArray(response.items)) throw new Error('Invalid project conversation list. Export paused.');
+      for (const item of response.items) {
+        if (item.id && !all.has(item.id)) all.set(item.id, { ...item, _projectId: projectId, _projectName: projectName });
+      }
+      await report(all.size, projectList.size);
+      cursor = response.cursor;
+      if (cursor && seen.has(cursor)) throw new Error('Conversation pagination repeated a cursor. Export paused.');
+      seen.add(cursor);
+    } while (cursor && (!fetchLimit || all.size < fetchLimit));
+    if (fetchLimit && all.size >= fetchLimit) break;
+  }
 
-    while (true) {
-        // Check for cancellation
-        checkCancellation();
-
-        const response = await getProjectConversations(projectId, cursor);
-
-        if (response.error) {
-            break;
-        }
-
-        if (!response.items || response.items.length === 0) {
-            break;
-        }
-
-        // Mark conversations with their project info
-        const itemsWithProject = response.items.map(item => ({
-            ...item,
-            _projectId: projectId,
-            _projectName: projectName
-        }));
-
-        conversations.push(...itemsWithProject);
-        totalFetched += response.items.length;
-
-
-        if (onProgress) {
-            onProgress(conversations.length, response.total || conversations.length);
-        }
-
-        // Check if we've reached the limit
-        if (maxItems > 0 && conversations.length >= maxItems) {
-            break;
-        }
-
-        // Check if there's a next page
-        if (!response.cursor) {
-            break;
-        }
-
-        cursor = response.cursor;
-        await sleep(randomDelay(2000, 4000));
+  const seenPages = new Set();
+  for (let offset = 0; !fetchLimit || all.size < fetchLimit; offset += 28) {
+    const response = await request({ action: 'getConversationsList', offset, limit: 28 });
+    if (!Array.isArray(response.items)) throw new Error('Invalid conversation list. Export paused.');
+    if (!response.items.length) break;
+    const ids = JSON.stringify(response.items.map(item => item.id));
+    if (seenPages.has(ids)) throw new Error('The main conversation listing repeated a page. Export paused.');
+    seenPages.add(ids);
+    for (const item of response.items) {
+      if (item.id && !all.has(item.id)) all.set(item.id, item);
     }
-
-    return conversations;
+    await report(all.size, projectList.size);
+  }
+  const meta = [...all.values()];
+  return job.kind === 'new' ? filterNeedingExport(meta) : meta;
 }
 
-
-/**
- * Get all conversation metadata (including from projects)
- * Projects are fetched FIRST because they tend to be more important
- * @param {function} onProgress - Progress callback
- * @param {number} fetchLimit - Optional limit on total items to fetch (0 = unlimited)
- */
-async function getAllConversationsMeta(onProgress = null, fetchLimit = 0) {
-    const allConversations = [];
-
-    // FIRST: Fetch projects and their conversations (higher priority)
-    const projectsResponse = await getProjectsList();
-
-    if (projectsResponse.items && projectsResponse.items.length > 0) {
-
-        for (const project of projectsResponse.items) {
-            // Check for cancellation
-            checkCancellation();
-
-            // Check if we've reached the limit
-            if (fetchLimit > 0 && allConversations.length >= fetchLimit) {
-                break;
-            }
-
-            const projectId = project.gizmo?.id || project.id;
-            const projectName = project.gizmo?.display?.name || project.display?.name || projectId;
-
-            if (!projectId) continue;
-
-            // Random delay 2-4 seconds between project fetches
-            await sleep(randomDelay(2000, 4000));
-
-            // Calculate remaining items we can fetch
-            const remainingLimit = fetchLimit > 0 ? fetchLimit - allConversations.length : 0;
-
-            const projectConversations = await getAllProjectConversationsMeta(
-                projectId,
-                projectName,
-                (current, projectTotal) => {
-                    if (onProgress) {
-                        // Report progress as we fetch project conversations
-                        onProgress(allConversations.length + current, allConversations.length + current);
-                    }
-                },
-                remainingLimit
-            );
-
-            if (projectConversations.length > 0) {
-                allConversations.push(...projectConversations);
-            }
-        }
-    } else {
-    }
-
-    // Check if we've already reached the limit from projects
-    if (fetchLimit > 0 && allConversations.length >= fetchLimit) {
-        return allConversations;
-    }
-
-    // SECOND: Get main/regular conversations
-    let offset = 0;
-    const pageSize = 28;
-
-    while (true) {
-        // Check for cancellation
-        checkCancellation();
-
-        const response = await getConversationsList(offset, pageSize);
-
-        if (response.error) {
-            throw new Error(response.error);
-        }
-
-        // Continue until API returns no more items (don't trust 'total' - it may be capped)
-        if (!response.items || response.items.length === 0) {
-            break;
-        }
-
-        allConversations.push(...response.items);
-
-        if (onProgress) {
-            onProgress(allConversations.length, allConversations.length);
-        }
-
-        // Check if we've reached the limit
-        if (fetchLimit > 0 && allConversations.length >= fetchLimit) {
-            break;
-        }
-
-        offset += pageSize;
-        // Random delay 2-4 seconds between list pages
-        await sleep(randomDelay(2000, 4000));
-    }
-
-    return allConversations;
+function notify() {
+  // The UI reads the checkpoint. No conversation data is broadcast.
+  chrome.runtime.sendMessage({ type: 'gpt:progress', module: MODULE }).catch(() => {});
 }
 
-/**
- * Get single conversation via content script
- */
-async function getConversation(id) {
-    return sendToContentScript({ action: 'getConversation', id });
+export function stateFromJob(job) {
+  if (!job) return { isRunning: Boolean(activeRun), phase: null };
+  const lastOutput = job.results.at(-1);
+  const unfinished = !TERMINAL.includes(job.status);
+  return {
+    id: job.id, status: job.status, phase: job.phase, isRunning: AUTOMATIC.includes(job.status),
+    current: job.phase === 'fetching_list' ? job.listed || 0 : job.cursor, total: job.total,
+    fetched: job.fetched, pending: job.status === 'cancelled' ? 0 : Math.max(0, job.total - job.cursor),
+    saved: job.saved, processed: job.cursor, excluded: job.exceptions.length,
+    failed: Number(job.status === 'paused' && Boolean(job.error) && !job.error.startsWith('Export paused by user')),
+    exceptionsReport: job.exceptionsReportSaved && lastOutput
+      ? (lastOutput.exceptionsReport ? `${lastOutput.exceptionsReport} inside ${lastOutput.filename}` : lastOutput.filename) : null,
+    error: job.error, resumeAt: job.resumeAt, cooldownUntil: job.rate.cooldownUntil,
+    retryLevel: job.rate.level, spacingMs: job.rate.spacingMs, events: job.events,
+    listed: job.listed || 0, projects: job.projects || 0, activity: job.activity,
+    listingComplete: Boolean(job.metaSaved), partial: job.status === 'partial',
+    finishingEarly: Boolean(job.finishEarly), remaining: Math.max(0, job.total - job.saved),
+    canEnd: unfinished && !job.finishEarly && job.fetched > 0 && job.phase !== 'exporting' && !job.saving,
+    canResume: job.status === 'paused' || job.status === 'partial', canCancel: unfinished
+  };
 }
 
-function extractProjectUUID(projectId) {
-    if (!projectId || typeof projectId !== 'string') {
-        return null;
-    }
-
-    const match = projectId.match(/^(g-p-[a-f0-9]{32})/);
-    return match ? match[1] : projectId;
+function stopError(mode) {
+  const [code, message] = {
+    cancel: ['EXPORT_CANCELLED', 'Export cancelled by user. Downloaded files are kept.'],
+    end: ['EXPORT_END', 'Ending fetches and exporting saved conversations.'],
+    pause: ['EXPORT_PAUSED', 'Export paused by user. Progress is saved.']
+  }[mode];
+  return Object.assign(new Error(message), { code });
 }
 
-function getConversationTargetFromTab(tab) {
-    if (!tab?.id || !isChatGPTPage(tab.url)) {
-        return null;
-    }
-
-    const parsed = parseChatGPTConversationUrl(tab.url);
-    if (!parsed) {
-        return null;
-    }
-
-    return {
-        tab,
-        conversationId: parsed.conversationId,
-        projectId: parsed.projectId
-    };
+function exporterOffscreen(message) {
+  return callOffscreen({ module: MODULE, ...message });
 }
 
-async function getCurrentConversationTarget() {
-    if (pinnedTab) {
-        const tab = await chrome.tabs.get(pinnedTab.id);
-        const target = getConversationTargetFromTab(tab);
-        if (!target) throw new Error('The original ChatGPT conversation is no longer open');
-        return target;
-    }
-    const focusedTabs = await chrome.tabs.query({
-        active: true,
-        lastFocusedWindow: true
-    });
-    const focusedTarget = getConversationTargetFromTab(focusedTabs[0]);
-    if (focusedTarget) {
-        return focusedTarget;
-    }
-
-    const activeTabs = await chrome.tabs.query({ active: true });
-    const matchingTargets = activeTabs
-        .map(getConversationTargetFromTab)
-        .filter(Boolean);
-
-    if (matchingTargets.length === 1) {
-        return matchingTargets[0];
-    }
-
-    if (matchingTargets.length > 1) {
-        throw new Error('Multiple active ChatGPT conversations found in different windows. Focus the one you want, then try again.');
-    }
-
-    throw new Error('No active ChatGPT conversation found. Open the chat you want to export, then try again.');
-}
-
-async function getProjectNameForCurrentConversation(tab, projectId) {
-    if (!projectId) {
-        return null;
-    }
-
-    try {
-        const response = await sendToTab(tab, { action: 'getProjectsList' });
-        if (response?.error) {
-            return null;
-        }
-
-        const apiProjectId = extractProjectUUID(projectId);
-
-        for (const project of response.items || []) {
-            const candidateId = project.gizmo?.id || project.id;
-            if (!candidateId) {
-                continue;
-            }
-
-            if (candidateId === projectId || extractProjectUUID(candidateId) === apiProjectId) {
-                return project.gizmo?.display?.name || project.display?.name || null;
-            }
-        }
-    } catch (error) {
-    }
-
-    return null;
-}
-
-async function buildExportFiles(fullConversations, formats, reportProgress) {
-    const filesToBundle = [];
-
-    if (formats.markdown) {
-        const markdownOptions = { includeAboveBranchedFrom: !!formats.includeAboveBranchedFrom };
-        for (let i = 0; i < fullConversations.length; i++) {
-            const md = conversationToMarkdown(fullConversations[i], markdownOptions);
-            filesToBundle.push({ filename: md.filename, content: md.content, mimeType: 'text/markdown' });
-            reportProgress('exporting', i + 1, fullConversations.length);
-        }
-    }
-
-    if (formats.json) {
-        const json = createBackupJson(fullConversations);
-        filesToBundle.push({ filename: json.filename, content: json.content, mimeType: 'application/json' });
-    }
-
-    return filesToBundle;
-}
-
-async function downloadExportFiles(filesToBundle, folder = '') {
-    const job = await getJob();
-    if (job?.files) filesToBundle = job.files;
-    else if (job) { job.files = filesToBundle; await saveOutput(null, job); }
-    const results = [];
-
-    if (filesToBundle.length > ZIP_THRESHOLD) {
-        updateExportState('zipping', 0, filesToBundle.length);
-        const today = new Date((await getJob())?.startedAt || Date.now()).toISOString().split('T')[0];
-        const zipFilename = `ChatGPT_Export_${today}.zip`;
-        await createZipBundle(filesToBundle, zipFilename, folder);
-        results.push({ type: 'zip', filename: zipFilename, fileCount: filesToBundle.length });
-        updateExportState('complete', filesToBundle.length, filesToBundle.length);
-        return results;
-    }
-
-    for (const file of filesToBundle) {
-        await downloadFile(file.filename, file.content, file.mimeType, folder);
-        results.push({ type: file.mimeType.includes('markdown') ? 'markdown' : 'json', filename: file.filename });
-    }
-
-    updateExportState('complete', filesToBundle.length, filesToBundle.length);
-    return results;
-}
-
-async function markConversationsAsExported(fullConversations) {
-    const exportedData = fullConversations.map(c => ({
-        id: c.conversation_id || c.id,
-        updateTime: c.update_time
-            ? (typeof c.update_time === 'number'
-                ? new Date(c.update_time * 1000).toISOString()
-                : c.update_time)
-            : new Date().toISOString()
-    }));
-
-    await markMultipleExported(exportedData);
-}
-
-/**
- * Get multiple conversations with rate limiting, retry logic, and batch pauses
- */
-async function getConversations(conversationIds, onProgress = null) {
-    const conversations = [];
-    let consecutiveErrors = 0;
-    const totalCount = conversationIds.length;
-    const startTime = Date.now();
-
-
-    for (let i = 0; i < conversationIds.length; i++) {
-        // Check for cancellation
-        checkCancellation();
-
-        const conversationNum = i + 1;
-        let conversation = null;
-        let lastError = null;
-
-        // Every 100 conversations, take a longer break (2-4 minutes)
-        if (i > 0 && i % 100 === 0) {
-            const pauseMinutes = randomDelay(2 * 60 * 1000, 4 * 60 * 1000);
-            const pauseMinutesDisplay = (pauseMinutes / 60000).toFixed(1);
-            await sleep(pauseMinutes);
-        }
-
-        // Retry logic with exponential backoff
-        for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try {
-                conversation = await getConversation(conversationIds[i]);
-
-                if (conversation.error) {
-                    lastError = conversation.error;
-                    conversation = null;
-
-                    // Wait with backoff before retry
-                    const backoffTime = RETRY_BACKOFF * (attempt + 1);
-                    await sleep(backoffTime);
-                    continue;
-                }
-
-                // Success - reset consecutive error counter
-                consecutiveErrors = 0;
-                break;
-            } catch (error) {
-                lastError = error.message || String(error);
-                const backoffTime = RETRY_BACKOFF * (attempt + 1);
-                await sleep(backoffTime);
-            }
-        }
-
-        if (!conversation) {
-            consecutiveErrors++;
-
-            // If we get 5 consecutive errors, something is seriously wrong - abort
-            if (consecutiveErrors >= 5) {
-                const elapsed = ((Date.now() - startTime) / 60000).toFixed(1);
-                throw new Error(`Export aborted after ${consecutiveErrors} consecutive failures. Fetched ${conversations.length} conversations. Try again later.`);
-            }
-            continue;
-        }
-
-        conversations.push(conversation);
-
-        if (onProgress) {
-            onProgress(conversationNum, totalCount);
-        }
-
-        // Random delay between 2-4 seconds before next request
-        if (i < conversationIds.length - 1) {
-            const delay = randomDelay(2000, 4000);
-            await sleep(delay);
-        }
-
-        // Log progress every 25 conversations
-        if (conversationNum % 25 === 0) {
-            const elapsed = ((Date.now() - startTime) / 60000).toFixed(1);
-            const rate = (conversationNum / (Date.now() - startTime) * 60000).toFixed(1);
-        }
-    }
-
-    const totalElapsed = ((Date.now() - startTime) / 60000).toFixed(1);
-
-    return conversations;
-}
-
-/**
- * Offscreen document helpers.
- *
- * Chrome's download system rejects data: URLs larger than ~2MB - the download
- * fails with NETWORK_FAILED ("Check internet connection" in the UI). MV3
- * service workers can't call URL.createObjectURL, so we delegate Blob URL
- * creation to an offscreen document. This makes downloads work regardless
- * of file size (fixes long conversations failing in "Export Current Chat").
- */
-async function ensureOffscreenDocument() { await ensureOffscreen(); }
-
-/**
- * Create a Blob URL in the offscreen document.
- * @param {string} content - File content (text, or base64 if isBase64 is true)
- * @param {string} mimeType
- * @param {boolean} isBase64
- * @returns {Promise<string>} blob: URL
- */
-async function createBlobUrl(content, mimeType, isBase64 = false) {
-    await ensureOffscreenDocument();
-    const response = await chrome.runtime.sendMessage({
-        target: 'offscreen', module: 'gptExporter',
-        action: 'create-blob-url',
-        content,
-        mimeType,
-        isBase64
-    });
-    if (!response || !response.success) {
-        throw new Error(`Failed to create blob URL: ${response ? response.error : 'no response from offscreen document'}`);
-    }
-    return response.url;
-}
-
-const downloadManager = createDownloadManager({
-    downloads: chrome.downloads,
-    isCancelled: () => exportState.cancelRequested,
-    onStarted: (id, url, path) => saveOutput({ path, id }),
-    revokeBlobUrl: url => chrome.runtime.sendMessage({
-        target: 'offscreen', module: 'gptExporter',
-        action: 'revoke-blob-url',
-        url
-    })
+const manager = createDownloadManager({
+  downloads: chrome.downloads,
+  revokeBlobUrl: url => url && exporterOffscreen({ action: 'revoke-blob-url', url })
 });
 
-/**
- * Download a blob and wait for successful terminal completion, including cleanup.
- */
-async function downloadBlobUrl(blobUrl, fullPath) {
-    validateDownloadPath(fullPath);
-    checkCancellation();
-    updateExportState('saving', 0, 1);
-    const prior = await savedOutput(fullPath);
-    if (prior) {
-        const item = (await chrome.downloads.search({ id: prior.id }))[0];
-        if (item?.state === 'in_progress' || (item?.state === 'complete' && item.exists !== false)) {
-            await callOffscreen({ module: 'gptExporter', action: 'revoke-blob-url', url: blobUrl });
-            return downloadManager.waitForDownload(prior.id, null);
-        }
-    }
-    const id = await downloadManager.download(blobUrl, fullPath);
-    await saveOutput({ path: fullPath, id });
-    return id;
+function outputPath(job, filename) {
+  const folder = job.folder.replace(/^[/\\]+|[/\\]+$/g, '');
+  return validateDownloadPath(folder ? `${folder}/${filename}` : filename);
 }
 
-/**
- * Download a file using Chrome downloads API
- */
-async function downloadFile(filename, content, mimeType = 'text/plain', folder = '') {
+async function saveOutput(job, filename, message, signal) {
+  signal.throwIfAborted();
+  const path = outputPath(job, filename);
+  const key = `download:${job.saved}:${path}`;
+  const receipt = await store.get(job, key);
+  const item = receipt && (await chrome.downloads.search({ id: receipt.id })).find(item => item.id === receipt.id);
+  if (item?.state === 'complete' && item.exists !== false && receipt.output) {
+    if (receipt.url) await exporterOffscreen({ action: 'revoke-blob-url', url: receipt.url });
+    return receipt.output;
+  }
 
-    let fullPath = filename;
-    if (folder) {
-        folder = folder.replace(/^[/\\]+|[/\\]+$/g, '');
-        fullPath = `${folder}/${filename}`;
+  const makeBlob = item?.state !== 'in_progress' || !receipt.output;
+  const abortPackaging = () => {
+    void exporterOffscreen({ action: 'abort-packaging', jobId: job.id });
+    manager.cancelPending();
+  };
+  signal.addEventListener('abort', abortPackaging, { once: true });
+  let release;
+  let url;
+  let delegated = false;
+  // Large ZIPs and Chrome saves can outlast the MV3 worker's idle window.
+  const keepAlive = setInterval(() => {
+    void chrome.runtime.getPlatformInfo().catch(() => {});
+  }, 20_000);
+  try {
+    let output = receipt?.output;
+    if (makeBlob) {
+      release = await acquireOffscreen(MODULE, () => activeRun?.controller.abort(
+        new Error('Recorder recovery reset the export document. Resume to retry saving.')));
+      signal.throwIfAborted();
+      const response = await exporterOffscreen({ ...message, jobId: job.id });
+      if (!response?.success) {
+        signal.throwIfAborted();
+        throw new Error(response?.error || 'The archive builder did not respond. Your progress is saved.');
+      }
+      const { url: blobUrl, success, ...outputReceipt } = response;
+      url = blobUrl;
+      output = outputReceipt;
     }
+    signal.throwIfAborted();
+    // Legacy receipts have no packaging result. Rebuild that result but still
+    // reuse the completed download if its file exists.
+    if (item?.state === 'complete' && item.exists !== false) return output;
+    const existingId = item?.state === 'in_progress' ? item.id : undefined;
+    const startedAt = existingId === undefined ? Date.now() : receipt.startedAt;
+    delegated = true;
+    await manager.download(url, path, {
+      existingId,
+      isCancelled: () => signal.aborted,
+      waitTimeoutMs: Math.max(1, 600_000 - (Date.now() - startedAt)),
+      onStarted: id => store.put(job, key, { id, url: existingId === undefined ? url : receipt.url, startedAt, output })
+    });
+    return output;
+  } finally {
+    clearInterval(keepAlive);
+    signal.removeEventListener('abort', abortPackaging);
+    const urls = new Set([!delegated && url, receipt?.url].filter(Boolean));
+    await Promise.all([...urls].map(url => exporterOffscreen({ action: 'revoke-blob-url', url })));
+    await release?.().catch(() => {});
+    if (!release && receipt?.url) await closeOffscreen().catch(() => {});
+  }
+}
 
+function reportFile(job, exported) {
+  return {
+    filename: '000_EXCEPTIONS.json', mimeType: 'application/json',
+    content: JSON.stringify({ jobId: job.id, generatedAt: new Date().toISOString(),
+      requested: job.total, exported, notExported: job.exceptions.length, exceptions: job.exceptions }, null, 2)
+  };
+}
 
+async function acknowledge(conversations) {
+  await markMultipleExported(conversations.map(c => ({
+    id: c.conversation_id || c.id,
+    updateTime: typeof c.update_time === 'number' ? new Date(c.update_time * 1000).toISOString()
+      : c.update_time || new Date().toISOString()
+  })));
+}
+
+async function matchingLegacyFiles(job, ids) {
+  const oldIds = new Set(await store.get(job, 'legacy:ids'));
+  if (oldIds.size !== ids.length || !ids.every(id => oldIds.has(id))) return null;
+  return store.get(job, 'legacy:files');
+}
+
+async function saveFiles(files, job, signal) {
+  if (files.length > ZIP_THRESHOLD) {
+    const date = new Date(job.startedAt).toISOString().slice(0, 10);
+    const filename = `ChatGPT_Export_${date}.zip`;
+    await saveOutput(job, filename, { action: 'create-zip-blob-url', files }, signal);
+    return [{ type: 'zip', filename, fileCount: files.length }];
+  }
+  const results = [];
+  for (const file of files) {
+    await saveOutput(job, file.filename, { ...file, action: 'create-blob-url' }, signal);
+    results.push({ type: file.mimeType === 'text/markdown' ? 'markdown' : 'json', filename: file.filename });
+  }
+  return results;
+}
+
+const runner = createExportRunner({
+  store, discover, notify,
+  send: async (message, signal) => requestTab(await pinnedTab(activeRun.tabId), message, signal),
+  schedule: when => chrome.alarms.create(JOB_ALARM, { when }),
+  async finishBatch(batch, job, signal) {
+    // A stored plan fixes JSON filenames across midnight and preserves 1.1 receipts.
+    let files = await store.get(job, 'output:files')
+      || await matchingLegacyFiles(job, batch.map(c => c.conversation_id || c.id));
+    if (!files) {
+      files = buildExportFiles(batch, job.formats);
+      await store.put(job, 'output:files', files);
+    }
+    const results = await saveFiles(files, job, signal);
+    signal.throwIfAborted();
+    await acknowledge(batch);
+    return results;
+  },
+  async finishArchive(metas, job, signal) {
+    const legacy = !job.finishEarly && !job.exceptions.length
+      ? await matchingLegacyFiles(job, metas.map(({ id }) => id)) : null;
+    if (legacy?.length > ZIP_THRESHOLD) {
+      const [result] = await saveFiles(legacy, job, signal);
+      const batch = await Promise.all(metas.map(({ id }) => store.get(job, `conversation:${id}`)));
+      signal.throwIfAborted();
+      await acknowledge(batch);
+      return result;
+    }
+    const filename = `ChatGPT_Export_${job.id.slice(0, 8)}.zip`;
+    const report = job.exceptions.length && !job.exceptionsReportSaved ? reportFile(job, job.saved + metas.length) : null;
+    const { exported, fileCount } = await saveOutput(job, filename, {
+      action: 'create-saved-archive', ids: metas.map(({ id }) => id), formats: job.formats, report
+    }, signal);
+    signal.throwIfAborted();
+    if (exported.length) await acknowledge(exported);
+    return { type: 'zip', filename, fileCount, exceptionsReport: report?.filename };
+  },
+  async finishExceptions(job, signal) {
+    const file = reportFile(job, job.saved);
+    await saveOutput(job, file.filename, { ...file, action: 'create-blob-url' }, signal);
+    return { type: 'exceptions', filename: file.filename };
+  }
+});
+
+async function requireAccess() {
+  if (!await chrome.permissions.contains({ origins: ORIGINS })) {
+    throw new Error('Enable ChatGPT access before exporting.');
+  }
+}
+
+async function execute(job, { rebindTab = false } = {}) {
+  const controller = new AbortController();
+  const run = { controller, tabId: job.tabId, jobId: job.id };
+  activeRun = run;
+  run.promise = (async () => {
     try {
-        // Use a Blob URL created in the offscreen document. Unlike data:
-        // URLs, blob: URLs have no size limit in the downloads system.
-        const blobUrl = await createBlobUrl(content, mimeType, false);
-        const downloadId = await downloadBlobUrl(blobUrl, fullPath);
-
-
-        return downloadId;
+      // If Chrome terminates the worker between checkpoints, this wakes it again.
+      await chrome.alarms.create(JOB_ALARM, { when: Date.now() + 120_000 });
+      if (!job.finishEarly) {
+        await requireAccess();
+        // Chrome can restore the original site in a tab with a new ID.
+        // The runner verifies account and workspace before resuming.
+        if (rebindTab) run.tabId = job.tabId = await restoredTabId(job.tabId);
+      }
+      const { job: checkpoint, ...result } = await runner.run(job, { signal: controller.signal });
+      if (!AUTOMATIC.includes((checkpoint || job).status)) {
+        await chrome.alarms.clear(JOB_ALARM).catch(() => {});
+      }
+      if (['complete', 'partial'].includes(job.status)) await store.clearResponses().catch(() => {});
+      return result;
     } catch (error) {
-        throw error;
-    }
-}
-
-/**
- * Create a ZIP bundle from multiple files
- * @param {Array} files - Array of {filename, content, mimeType} objects
- * @param {string} zipFilename - Name of the output ZIP file
- * @param {string} folder - Optional folder path
- */
-async function createZipBundle(files, zipFilename, folder = '') {
-
-    let fullPath = zipFilename;
-    if (folder) {
-        folder = folder.replace(/^[/\\]+|[/\\]+$/g, '');
-        fullPath = `${folder}/${zipFilename}`;
-    }
-
-    try {
-        // ZIP is built with real JSZip (DEFLATE compression) in the offscreen
-        // document, which returns a Blob URL (no data: URL size limit).
-        await ensureOffscreenDocument();
-        const response = await chrome.runtime.sendMessage({
-            target: 'offscreen', module: 'gptExporter',
-            action: 'create-zip-blob-url',
-            files: files.map(f => ({ filename: f.filename, content: f.content }))
-        });
-        if (!response || !response.success) {
-            throw new Error(`ZIP creation failed: ${response ? response.error : 'no response from offscreen document'}`);
-        }
-        const downloadId = await downloadBlobUrl(response.url, fullPath);
-
-
-        return downloadId;
-    } catch (error) {
-        throw error;
-    }
-}
-
-/**
- * Check connection by pinging content script
- */
-async function checkConnection() {
-    try {
-        const response = await sendToContentScript({ action: 'ping' });
-        const connected = response && response.success;
-        return connected;
-    } catch (e) {
-        return false;
-    }
-}
-
-/**
- * Export all conversations
- */
-async function exportAll(formats, onProgress, folder = '', limit = 0) {
-    // Clear cached tab at start of new export to get a fresh, valid tab
-    clearCachedTab();
-
-    // Track export state
-    exportState.isRunning = true;
-    exportState.cancelRequested = false;
-    exportState.startTime = Date.now();
-    startKeepAlive();
-
-    const reportProgress = (phase, current, total) => {
-        updateExportState(phase, current, total);
-        onProgress({ phase, current, total });
-    };
-
-    try {
-        reportProgress('fetching_list', 0, 0);
-
-        // Pass limit to avoid fetching more metadata than needed
-        const allMeta = await getAllConversationsMeta((current, total) => {
-            reportProgress('fetching_list', current, total);
-        }, limit);
-
-        let toExport = allMeta;
-        if (limit > 0 && limit < allMeta.length) {
-            toExport = allMeta.slice(0, limit);
-        }
-
-        reportProgress('fetching_conversations', 0, toExport.length);
-
-        // Build lookup map for project metadata before fetching full conversations
-        const projectLookup = new Map();
-        for (const meta of toExport) {
-            if (meta._projectId) {
-                projectLookup.set(meta.id, {
-                    _projectId: meta._projectId,
-                    _projectName: meta._projectName
-                });
-            }
-        }
-
-        const conversationIds = toExport.map(c => c.id);
-        const fullConversations = await getConversations(conversationIds, (current, total) => {
-            reportProgress('fetching_conversations', current, total);
-        });
-
-        // Merge project metadata into full conversations
-        for (const conv of fullConversations) {
-            const projectInfo = projectLookup.get(conv.conversation_id || conv.id);
-            if (projectInfo) {
-                conv._projectId = projectInfo._projectId;
-                conv._projectName = projectInfo._projectName;
-            }
-        }
-
-        reportProgress('exporting', 0, fullConversations.length);
-
-        const filesToBundle = await buildExportFiles(fullConversations, formats, reportProgress);
-        const results = await downloadExportFiles(filesToBundle, folder);
-
-        await markConversationsAsExported(fullConversations);
-
-        return {
-            totalExported: fullConversations.length,
-            results
-        };
+      job.status = job.phase = 'paused';
+      job.error = error.message;
+      job.resumeAt = null;
+      await store.save(job);
+      await chrome.alarms.clear(JOB_ALARM);
+      notify();
+      return { error: error.message };
     } finally {
-        exportState.isRunning = false;
-        exportState.phase = null;
-        stopKeepAlive();
+      activeRun = null;
     }
+  })();
+  return run.promise;
 }
 
-/**
- * Export only new or updated conversations
- */
-async function exportNewUpdated(formats, onProgress, folder = '', limit = 0) {
-    // Clear cached tab at start of new export to get a fresh, valid tab
-    clearCachedTab();
+function control(work) {
+  if (pendingControl) return Promise.reject(new Error('An export action is already in progress.'));
+  pendingControl = Promise.resolve().then(work).finally(() => { pendingControl = null; });
+  return pendingControl;
+}
 
-    // Track export state
-    exportState.isRunning = true;
-    exportState.cancelRequested = false;
-    exportState.startTime = Date.now();
-    startKeepAlive();
+export function startExport(kind, message) {
+  return control(async () => {
+    if (activeRun) throw new Error('An export is already running.');
+    await requireAccess();
+    const formats = message.formats;
+    if (!formats?.markdown && !formats?.json) throw new Error('Select at least one export format.');
+    const folder = (message.downloadFolder || '').trim().replace(/^[/\\]+|[/\\]+$/g, '');
+    if (folder) validateDownloadPath(`${folder}/export`);
+    const target = kind === 'current' ? await currentTarget() : null;
+    const tabId = target?.tabId ?? (await selectedTab()).id;
+    const limit = kind !== 'current' && Number.isSafeInteger(message.limit) ? Math.max(0, message.limit) : 0;
+    const job = await runner.create({ kind, formats, folder, limit, target, tabId, startedAt: Date.now() });
+    notify();
+    // Release admission immediately so the panel can pause or cancel this run.
+    return { run: execute(job) };
+  }).then(({ run }) => run);
+}
 
-    const reportProgress = (phase, current, total) => {
-        updateExportState(phase, current, total);
-        onProgress({ phase, current, total });
-    };
+async function resume(job) {
+  if (job.status === 'partial') {
+    const excluded = new Set(job.exceptions.map(item => item.id));
+    const saved = new Set(job.meta.filter(item => !excluded.has(item.id)).slice(0, job.saved).map(item => item.id));
+    const remaining = job.meta.filter(item => !saved.has(item.id));
+    const meta = [...remaining.filter(item => !excluded.has(item.id)), ...remaining.filter(item => excluded.has(item.id))];
+    return runner.create({ kind: 'remaining', meta, formats: job.formats, folder: job.folder, limit: 0,
+      accountKey: job.accountKey, tabId: await restoredTabId(job.tabId),
+      listed: meta.length, projects: job.projects, startedAt: Date.now() });
+  }
+  job.rate.consecutive429 = 0;
+  job.transient = null;
+  job.authRetry = null;
+  return job;
+}
 
-    try {
-        reportProgress('fetching_list', 0, 0);
+export function resumeExport() {
+  return control(async () => {
+    if (activeRun) throw new Error('An export is already running.');
+    const job = await store.getJob();
+    if (!job || !stateFromJob(job).canResume) throw new Error('No paused or partial export to resume.');
+    if (!job.finishEarly) await requireAccess();
+    return { run: execute(await resume(job), { rebindTab: true }) };
+  }).then(({ run }) => run);
+}
 
-        // Determine fetch limit based on export history
-        // If user has never exported, all conversations need export - no buffer needed
-        // If user has history, some will be filtered out - use buffer
-        let fetchLimit = 0;
-        if (limit > 0) {
-            const stats = await getStats();
-            if (stats.totalExported === 0) {
-                // First time export - no filtering will occur, use limit directly
-                fetchLimit = limit;
-            } else {
-                // Has history - some will be filtered, use 3x buffer
-                fetchLimit = Math.max(limit * 3, limit + 100);
-            }
-        }
-
-        const allMeta = await getAllConversationsMeta((current, total) => {
-            reportProgress('fetching_list', current, total);
-        }, fetchLimit);
-
-        let needExport = await filterNeedingExport(allMeta);
-
-        if (needExport.length === 0) {
-            return {
-                totalExported: 0,
-                message: 'All conversations are already up to date!',
-                results: []
-            };
-        }
-
-        if (limit > 0 && limit < needExport.length) {
-            needExport = needExport.slice(0, limit);
-        }
-
-        reportProgress('fetching_conversations', 0, needExport.length);
-
-        // Build lookup map for project metadata before fetching full conversations
-        const projectLookup = new Map();
-        for (const meta of needExport) {
-            if (meta._projectId) {
-                projectLookup.set(meta.id, {
-                    _projectId: meta._projectId,
-                    _projectName: meta._projectName
-                });
-            }
-        }
-
-        const conversationIds = needExport.map(c => c.id);
-        const fullConversations = await getConversations(conversationIds, (current, total) => {
-            reportProgress('fetching_conversations', current, total);
-        });
-
-        // Merge project metadata into full conversations
-        for (const conv of fullConversations) {
-            const projectInfo = projectLookup.get(conv.conversation_id || conv.id);
-            if (projectInfo) {
-                conv._projectId = projectInfo._projectId;
-                conv._projectName = projectInfo._projectName;
-            }
-        }
-
-        reportProgress('exporting', 0, fullConversations.length);
-
-        const filesToBundle = await buildExportFiles(fullConversations, formats, reportProgress);
-        const results = await downloadExportFiles(filesToBundle, folder);
-
-        await markConversationsAsExported(fullConversations);
-
-        return {
-            totalExported: fullConversations.length,
-            results
-        };
-    } finally {
-        exportState.isRunning = false;
-        exportState.phase = null;
-        stopKeepAlive();
+export function stopExport(mode) {
+  return control(async () => {
+    let job = await store.getJob();
+    const state = stateFromJob(job);
+    if (!state.canCancel || (mode === 'end' && !state.canEnd)) {
+      throw new Error(mode === 'end' ? 'No fetched conversations are available to export.' : 'No unfinished export.');
     }
-}
-
-/**
- * Export only the currently active conversation tab
- */
-async function exportCurrentConversation(formats, onProgress, folder = '') {
-    clearCachedTab();
-
-    exportState.isRunning = true;
-    exportState.cancelRequested = false;
-    exportState.startTime = Date.now();
-    startKeepAlive();
-
-    const reportProgress = (phase, current, total) => {
-        updateExportState(phase, current, total);
-        onProgress({ phase, current, total });
-    };
-
-    try {
-        reportProgress('fetching_conversations', 0, 1);
-
-        const target = await getCurrentConversationTarget();
-        const conversation = await sendToTab(target.tab, {
-            action: 'getConversation',
-            id: target.conversationId
-        });
-
-        if (conversation.error) {
-            throw new Error(conversation.error);
-        }
-
-        if (target.projectId) {
-            conversation._projectId = target.projectId;
-            conversation._projectName = await getProjectNameForCurrentConversation(target.tab, target.projectId);
-        }
-
-        reportProgress('fetching_conversations', 1, 1);
-        reportProgress('exporting', 0, 1);
-
-        const fullConversations = [conversation];
-        const filesToBundle = await buildExportFiles(fullConversations, formats, reportProgress);
-        const results = await downloadExportFiles(filesToBundle, folder);
-
-        await markConversationsAsExported(fullConversations);
-
-        return {
-            totalExported: 1,
-            results
-        };
-    } finally {
-        exportState.isRunning = false;
-        exportState.phase = null;
-        stopKeepAlive();
+    const reason = stopError(mode);
+    const run = activeRun;
+    if (run) {
+      run.controller.abort(reason);
+      if (run.tabId) await chrome.tabs.sendMessage(run.tabId, {
+        module: BRIDGE, action: 'abortExportRequests', jobId: run.jobId
+      }, { frameId: 0 }).catch(() => {});
+      manager.cancelPending();
+      await run.promise;
     }
+    job = await store.getJob();
+    if (['complete', 'partial'].includes(job.status)) return { success: true };
+    for (const receipt of await store.getDownloads(job)) {
+      const items = await chrome.downloads.search({ id: receipt.id }).catch(() => []);
+      if (items.some(item => item.state === 'in_progress')) await chrome.downloads.cancel(receipt.id).catch(() => {});
+      if (receipt.url) await exporterOffscreen({ action: 'revoke-blob-url', url: receipt.url });
+    }
+    job.status = job.phase = mode === 'cancel' ? 'cancelled' : 'paused';
+    job.error = mode === 'pause' ? reason.message : null;
+    job.activity = reason.message;
+    job.resumeAt = null;
+    if (mode === 'end') job.finishEarly = true;
+    if (job.events.at(-1)?.message !== reason.message) recordJobEvent(job, reason.message);
+    await store.save(job);
+    await chrome.alarms.clear(JOB_ALARM);
+    if (mode === 'cancel') await store.clearResponses();
+    notify();
+    return mode === 'end' ? { run: execute(job) } : { success: true };
+  }).then(result => result.run || result);
 }
 
-/**
- * Handle messages from popup
- */
-export async function handleAction(message) {
-    const handleAsync = async () => {
-        try {
-            switch (message.action) {
-                case 'checkConnection':
-                    return { connected: await checkConnection() };
-
-                case 'getStats':
-                    return await getStats();
-
-                case 'getExportState':
-                    return getExportState();
-
-                case 'getCurrentConversationTarget': {
-                    const target = await getCurrentConversationTarget();
-                    return {
-                        available: true,
-                        conversationId: target.conversationId,
-                        projectId: target.projectId
-                    };
-                }
-
-                case 'exportAll':
-                    return await exportAll(
-                        message.formats,
-                        () => {},
-                        message.downloadFolder || '',
-                        message.limit || 0
-                    );
-
-                case 'exportNewUpdated':
-                    return await exportNewUpdated(
-                        message.formats,
-                        () => {},
-                        message.downloadFolder || '',
-                        message.limit || 0
-                    );
-
-                case 'exportCurrentConversation':
-                    return await exportCurrentConversation(
-                        message.formats,
-                        () => {},
-                        message.downloadFolder || ''
-                    );
-
-                case 'clearHistory':
-                    await clearHistory();
-                    return { success: true };
-
-                case 'cancelExport':
-                    return cancelExport();
-
-                default:
-                    throw new Error(`Unknown action: ${message.action}`);
-            }
-        } catch (error) {
-            return { error: error.message };
-        }
-    };
-
-    return handleAsync();
+export function editHistory(work) {
+  return control(async () => {
+    const job = await store.getJob(false);
+    if (activeRun || stateFromJob(job).canCancel) throw new Error('Finish or cancel the export first.');
+    return work();
+  });
 }
 
-export { getExportState, cancelExport, downloadManager };
+export async function exportStatus() {
+  return stateFromJob(await store.getJob(false));
+}
+
+export async function discoveryAudit(jobId) {
+  const job = await store.getJob(false);
+  return job?.id === jobId && job.metaSaved ? store.getDiscoveryAudit(job) : null;
+}
+
+export function restoreExports() {
+  if (restoration) return restoration;
+  // Chrome may deliver onInstalled or onStartup while the cold boot is still
+  // restoring checkpoints. Join that restoration and wait for any user action.
+  restoration = (async () => {
+    while (pendingControl) await pendingControl.catch(() => {});
+    await control(async () => {
+      if (activeRun) return;
+      const job = await store.getJob(false);
+      if (!job || !AUTOMATIC.includes(job.status)) return;
+      if (!await chrome.alarms.get(JOB_ALARM)) {
+        await chrome.alarms.create(JOB_ALARM, { when: Math.max(Date.now() + 1000, job.resumeAt || 0,
+          job.finishEarly ? 0 : job.rate.cooldownUntil) });
+      }
+    });
+  })().finally(() => { restoration = null; });
+  return restoration;
+}
+
+// Register during service-worker evaluation so Chrome can deliver the alarm
+// after eviction. The job and the cooldown survive worker restarts.
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name !== JOB_ALARM) return;
+  return (async () => {
+    if (pendingControl || activeRun) {
+      await chrome.alarms.create(JOB_ALARM, { when: Date.now() + 120_000 });
+      return;
+    }
+    const result = await control(async () => {
+      const job = await store.getJob();
+      return job && AUTOMATIC.includes(job.status) ? { run: execute(job, { rebindTab: true }) } : {};
+    });
+    await result.run;
+  })().catch(error => console.warn('[RichOS Helper] Export alarm failed', error.message));
+});

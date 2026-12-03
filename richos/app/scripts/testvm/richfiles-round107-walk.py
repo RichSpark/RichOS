@@ -27,6 +27,9 @@ Disk Cleanup's Move to Trash, and measures from the guest's pixels each default 
 on its fill (4.5:1) and its fill against what is around it (3:1), and each Cancel's label. The
 Change the File Extension? alert, drawn by macOS, is measured as a finding in notes.json.
 
+--disk-usage follows an ordinary wheel into a measured folder and back in both themes
+and checks the rendered chart stays inside its pane.
+
 --menu-position uses a single long filename to check the menu anchor and the
 window and display edges in the signed guest.
 
@@ -1470,6 +1473,183 @@ class Walk:
         if not self.quit():
             self.record(f"{t}: RichFiles quit", False)
 
+    def disk_usage(self, theme):
+        """An unmodified wheel must enter a folder and come back without crossing pane boundaries."""
+        from PIL import Image, ImageChops, ImageFilter
+
+        root = f"{REMOTE}/Wheel fixture {theme}"
+        code, detail = self.guest("mkdir -p " + shlex.quote(root + "/Projects/Exports") +
+            " && dd if=/dev/urandom bs=1m count=4 of=" + shlex.quote(root + "/Projects/Exports/Clip.mov") +
+            f" 2>/dev/null && defaults write {BUNDLE} richfiles.theme -string {shlex.quote(theme)}" +
+            " && open -a /Applications/RichFiles.app " + shlex.quote(root))
+        if code:
+            raise RuntimeError(detail)
+        def wait_node(name, *matchers):
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                matches = self.nodes(*matchers, name)
+                if matches:
+                    return matches[0]
+                time.sleep(0.2)
+            self.shot(f"{theme}-disk-failure")
+            windows = self.nodes("--role", "AXWindow")
+            raise RuntimeError(f"missing {name} in {[w['title'] for w in windows]}")
+
+        def send(pointer_action, *args):
+            code, detail = pointer_action(*args)
+            if code:
+                raise RuntimeError(f"{pointer_action.__name__} {args}: {detail}")
+
+        def button(name):
+            return wait_node(name, "--role", "AXButton", "--title")
+
+        wait_node("Projects", "--title")
+        self.guest("osascript -e " + shlex.quote('tell application "System Events" to tell process "RichFiles" '
+                   'to set size of window 1 to {1240, 780}'))
+        code, detail = self.menu("Files", "Disk Usage…")
+        if code:
+            raise RuntimeError(detail)
+        button("Look inside Projects")
+        flat = button("2D")
+        send(self.click, *self.center(flat))
+        ring = self.node("Disk usage ring", "--contains", "--role", "AXGroup")
+        if not ring:
+            raise RuntimeError("missing ring")
+        win = self.nodes("--role", "AXWindow")[0]
+        x, y, w, h = (round(ring[k]) for k in ("x", "y", "w", "h"))
+        rgb = (127, 178, 240) if theme == "sovereign" else (47, 111, 181)
+
+        def color_mask(image, color=rgb):
+            mask = Image.new("L", image.size)
+            mask.putdata([255 if sum((a - b) ** 2 for a, b in zip(pixel, color)) < 42 ** 2 else 0
+                          for pixel in image.getdata()])
+            return mask
+
+        def frame(name):
+            label = f"{theme}-disk-{name}"
+            self.shot(label)
+            with Image.open(self.out / (label + ".png")) as image:
+                return image.convert("RGB")
+
+        def bands(image):
+            # Find both folder faces on a horizontal ray, even after zoom moves the outer one.
+            chart = image.crop((x, y, x+w, y+h))
+            core = color_mask(chart).filter(ImageFilter.MinFilter(13))
+            spans = []
+            for dx in range(w // 2, w):
+                if core.getpixel((dx, h // 2)):
+                    if not spans or dx > spans[-1][-1] + 1:
+                        spans.append([])
+                    spans[-1].append(dx)
+            if len(spans) != 2:
+                raise RuntimeError(f"expected two distinct folder bands, found {len(spans)}")
+            return [(x + span[len(span) // 2], y + h // 2) for span in spans]
+
+        def card_button():
+            buttons = self.nodes("--title", "Look Inside", "--role", "AXButton")
+            return next(self.center(b) for b in buttons if x <= b["x"] < x+w)
+
+        overview = frame("overview")
+        point, child = bands(overview)
+        send(self.hover, *child)
+        wait_node(root + "/Projects/Exports", "--role", "AXStaticText", "--value")
+        send(self.hover, *point)
+        wait_node(root + "/Projects", "--role", "AXStaticText", "--value")
+        self.record(f"{theme}: pointing at either ring shows that folder’s own path", True)
+        send(self.wheel, *point, 2)
+        button("Reset Zoom")
+        wait_node("Keep scrolling in to reach full zoom", "--role", "AXStaticText", "--value")
+        zoom = frame("zoom")
+        card = card_button()
+        _, outer = bands(zoom)
+        for destination in (outer, (x+w+40, y+h//2), card):
+            send(self.hover, *destination)
+            wait_node(root + "/Projects", "--role", "AXStaticText", "--value")
+            selected = self.node("Disk usage ring", "--contains", "--role", "AXGroup")
+            if card_button() != card or selected["value"] != "Projects":
+                raise RuntimeError("crossing a child moved the card or changed the selected folder")
+        self.record(f"{theme}: the card and its item stay fixed across the outer band and inspector", True)
+        frame("pinned")
+        for left, right in [(win["x"] + 8, x-4), (x+w+4, win["x"]+win["w"]-8)]:
+            box = (left, y, right, y+h)
+            # A new solid patch wider than 24 points in a neighbouring pane is the spill.
+            new_pixels = ImageChops.subtract(color_mask(zoom.crop(box)), color_mask(overview.crop(box)))
+            self.record(f"{theme}: zoom stays within chart at x={left}",
+                        new_pixels.resize((max(1, new_pixels.width//4), max(1, h//4))).filter(
+                            ImageFilter.MinFilter(7)).getbbox() is None)
+        send(self.wheel, *point, 12)
+        button("Reset Zoom")
+        button("Look inside Projects")
+        wait_node("Full zoom · Pause, then scroll in to enter", "--role", "AXStaticText", "--value")
+        frame("full-zoom")
+        send(self.wheel, *point, 1)
+        button("Look inside Projects")
+        send(self.wheel, *point, 5)
+        button("Look inside Exports")
+        send(self.wheel, *point, 12)
+        button("Reset Zoom")
+        send(self.wheel, *point, -16)
+        button("Look inside Exports")
+        if self.node("Reset Zoom", "--role", "AXButton"):
+            raise RuntimeError("outward wheel did not restore the full view")
+        frame("full-view")
+        send(self.wheel, *point, -1)
+        button("Look inside Exports")
+        self.record(f"{theme}: long gestures stop at both limits and a stray notch stays in place", True)
+        # The hole has no hit target. At full view the entire chart must accept a return.
+        send(self.wheel, x + w // 2, y + h // 2, -5)
+        button("Look inside Projects")
+        self.record(f"{theme}: ordinary wheel entered Projects and returned over the empty center", True)
+        send(self.hover, *child)
+        wait_node(root + "/Projects/Exports", "--role", "AXStaticText", "--value")
+        send(self.wheel, *child, 12)
+        button("Reset Zoom")
+        send(self.wheel, *child, 5)
+        button("Add Clip.mov to review")
+        send(self.wheel, *child, -12)
+        button("Look inside Exports")
+        send(self.wheel, *child, -12)
+        button("Look inside Projects")
+        self.record(f"{theme}: outer folder opens directly and scrolling out visits both ancestors", True)
+
+        send(self.wheel, *point, 2)
+        button("Reset Zoom")
+        card = card_button()
+        send(self.hover, *outer)
+        send(self.click, *card)
+        button("Look inside Exports")
+        self.record(f"{theme}: the original card button still opens Projects after crossing Exports", True)
+        send(self.wheel, *point, -6)
+        button("Look inside Projects")
+
+        # Add enough equal allocations for the remainder to have a substantial face.
+        code, detail = self.guest("cd " + shlex.quote(root) +
+            ' && for n in $(seq 1 34); do dd if=/dev/urandom of="Entry-$n.txt" bs=256k count=1 2>/dev/null || exit 1; done')
+        if code:
+            raise RuntimeError(detail)
+        send(self.click, *self.center(button("Scan Again")))
+        button("Largest here 35")
+        crowded = frame("many-items").crop((x, y, x+w, y+h))
+        group_color = (126, 146, 184) if theme == "sovereign" else (93, 113, 153)
+        group_mask = color_mask(crowded, group_color).filter(ImageFilter.MinFilter(13))
+        face = next(((x+dx, y+dy) for dy in range(h//5, 4*h//5, 3) for dx in range(8, w-8, 3)
+                     if group_mask.getpixel((dx, dy))), None)
+        if not face:
+            raise RuntimeError("missing measured remainder in the crowded ring")
+        send(self.hover, *face)
+        wait_node("Scroll in to enlarge these items", "--role", "AXStaticText", "--value")
+        send(self.wheel, *face, 12)
+        button("Reset Zoom")
+        wait_node("Full zoom · Pause, then scroll in to explore", "--role", "AXStaticText", "--value")
+        send(self.wheel, *face, 5)
+        button("Earlier items")
+        frame("inside-other-items")
+        send(self.wheel, *face, -12)
+        send(self.hover, *face)
+        wait_node("Scroll in to enlarge these items", "--role", "AXStaticText", "--value")
+        self.record(f"{theme}: ordinary wheel reveals the remaining ranked items and returns to the overview", True)
+
+
     def window_title(self):
         code, text = self.guest("osascript -e " + shlex.quote(
             'tell application "System Events" to tell process "RichFiles" to get name of window 1'))
@@ -1492,6 +1672,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fixes", action="store_true", help="walk only the handover review's fixes")
     mode.add_argument("--transfers", action="store_true", help="walk real paste and drag selection between two panes")
+    mode.add_argument("--disk-usage", action="store_true", help="verify wheel exploration and zoom containment")
     mode.add_argument("--sheets", action="store_true", help="open every sheet with a default button and measure it")
     mode.add_argument("--menu-position", action="store_true", help="check context menu placement")
     mode.add_argument("--sort-menu", action="store_true",
@@ -1506,7 +1687,10 @@ def main():
         walk.prepare(args.standalone_zip)
         for theme in args.themes.split(","):
             try:
-                if args.transfers:
+                if args.disk_usage:
+                    walk.disk_usage(theme)
+                    walk.quit()
+                elif args.transfers:
                     walk.transfers(theme)
                     walk.quit()
                 elif args.sort_menu:

@@ -7,27 +7,26 @@ import { isChatGPTPage } from '../modules/gpt-exporter/sites.js';
 import { validateMigration, validateDownloadPath } from '../modules/gpt-exporter/migration.js';
 import { shouldAutoArm, isExcludedCapturePage } from '../modules/call-capture/platforms.js';
 
-// Small transactional fixture; the browser suite separately exercises actual IndexedDB.
-const stores = new Map();
-globalThis.indexedDB = { open() {
-  const request = {};
-  const db = {
-    createObjectStore(name) { stores.set(name, new Map()); },
-    transaction(name) {
-      const tx = { objectStore() { return {
-        get(key) { return operation(() => structuredClone(stores.get(name).get(key))); },
-        put(value, key) { return operation(() => { stores.get(name).set(key, structuredClone(value)); return key; }); },
-        clear() { return operation(() => stores.get(name).clear()); }
-      }; } };
-      function operation(fn) { const r = {}; queueMicrotask(() => { r.result = fn(); tx.oncomplete?.(); }); return r; }
-      return tx;
-    }
-  };
-  queueMicrotask(() => { request.result = db; request.onupgradeneeded?.(); request.onsuccess?.(); });
-  return request;
-} };
+import { createIndexedDB } from './gpt-idb-fixture.mjs';
+
+globalThis.indexedDB = createIndexedDB();
+const realNow = Date.now;
+const realSetTimeout = setTimeout;
+let timeAdvance = 0;
+Date.now = () => realNow() + timeAdvance;
+globalThis.setTimeout = (callback, ms, ...args) => {
+  if (ms >= 500 && ms <= 25_000) {
+    timeAdvance += ms;
+    return realSetTimeout(callback, 0, ...args);
+  }
+  return realSetTimeout(callback, ms, ...args);
+};
+const alarms = new Map();
+let alarmWrites = 0;
+let onAlarm;
 const storage = { 'richos.settings': { callCapture: { enabled: true }, core: { notifyOnFailure: true } } };
 const downloads = [], listeners = [], generated = [], requests = [];
+let rateLimit = false, failItem = null, blockedItem = null;
 let recording = true, offscreen = false, closeCount = 0, allowed = true, account = 'test-user:personal', count = 1;
 const conversations = Array.from({ length: 4 }, (_, i) => ({
   id: `1234567${i}-1234-5678-9abc-def012345678`, conversation_id: `1234567${i}-1234-5678-9abc-def012345678`,
@@ -35,22 +34,46 @@ const conversations = Array.from({ length: 4 }, (_, i) => ({
 }));
 const tab = { id: 7, active: true, lastAccessed: 1, url: `https://chatgpt.com/c/${conversations[0].id}` };
 globalThis.chrome = {
+  alarms: {
+    onAlarm: { addListener(fn) { onAlarm = fn; } },
+    async get(name) { return alarms.get(name); },
+    async create(name, { when }) {
+      alarmWrites++;
+      alarms.set(name, { name, scheduledTime: when });
+    },
+    async clear(name) { return alarms.delete(name); }
+  },
   permissions: { async contains() { return allowed; } },
   storage: { local: { async get(key) { return { [key]: structuredClone(storage[key]) }; }, async set(data) { Object.assign(storage, structuredClone(data)); } } },
   runtime: { id: 'test', getURL: path => `chrome-extension://test/${path}`, async getPlatformInfo() { return {}; }, async getContexts() { return offscreen ? [{}] : []; }, async sendMessage(message) {
     if (message.type === 'core:resource-status') return { ok: true, busy: recording };
-    if (message.action?.startsWith('create-')) { generated.push(message); return { success: true, url: `blob:${generated.length}` }; }
+    if (message.action?.startsWith('create-')) {
+      generated.push(message);
+      return { success: true, url: `blob:${generated.length}`,
+        exported: (message.ids || []).map(id => conversations.find(c => c.id === id)),
+        fileCount: (message.ids?.length || 0) + Number(Boolean(message.report)) };
+    }
     return { ok: true, success: true };
   } },
   offscreen: { async createDocument() { offscreen = true; }, async closeDocument() { offscreen = false; closeCount++; } },
   scripting: { async executeScript() {} },
-  tabs: { async query() { return [tab]; }, async get() { return tab; }, async sendMessage(id, message) {
-    assert.equal(message.module, 'gptExporter');
+  tabs: { async query() { return [tab]; }, async get(id) {
+    if (id !== tab.id) throw new Error('The tab no longer exists');
+    return tab;
+  }, async sendMessage(id, message) {
+    assert.equal(id, tab.id);
+    assert.equal(message.module, 'gptExporterBridge');
     requests.push(message);
-    if (message.action === 'ping') return { hasToken: true, contextKey: account };
+    if (message.action === 'ping' || message.action === 'abortExportRequests') return { success: true };
+    if (message.action === 'getAccountContext') return { accountKey: account };
+    if (rateLimit) { rateLimit = false; return { error: 'Rate limited', status: 429, retryAfter: '90' }; }
     if (message.action === 'getProjectsList') return { items: [] };
     if (message.action === 'getConversationsList') return { items: message.offset === 0 ? conversations.slice(0, count) : [] };
-    if (message.action === 'getConversation') return structuredClone(conversations.find(c => c.id === message.id));
+    if (message.action === 'getConversation') {
+      if (message.id === failItem) return { error: 'Missing', status: 404 };
+      if (message.id === blockedItem) return new Promise(() => {});
+      return structuredClone(conversations.find(c => c.id === message.id));
+    }
     throw new Error('Unexpected request');
   } },
   downloads: { onChanged: { addListener(fn) { listeners.push(fn); } }, async download(options) {
@@ -63,13 +86,14 @@ function finish(id, state, error) {
   listeners.forEach(fn => fn({ id, state: { current: state }, error: { current: error } }));
 }
 const { gptExporterModule: module } = await import('../modules/gpt-exporter/controller.js');
-const { getJob } = await import('../modules/gpt-exporter/jobs.js');
+const { createExportStore } = await import('../modules/gpt-exporter/jobs.js');
+const { getJob } = createExportStore();
 const { acquireOffscreen, closeOffscreen } = await import('../core/offscreen-host.js');
 const sender = { id: 'test', url: 'chrome-extension://test/popup/popup.html' };
 const send = msg => module.onMessage(msg, sender);
 async function until(fn, timeout = 2000) {
-  const end = Date.now() + timeout;
-  while (!fn()) { if (Date.now() > end) throw new Error('Fixture timed out'); await delay(10); }
+  const end = realNow() + timeout;
+  while (!fn()) { if (realNow() > end) throw new Error('Fixture timed out'); await delay(10); }
 }
 const history = () => Object.keys(storage['richos.gptExporter.history']?.exportedConversations || {});
 const start = (action, formats = { markdown: true }, limit = 1) => send({ action, formats, limit });
@@ -95,12 +119,13 @@ for (const action of ['exportCurrentConversation', 'exportAll', 'exportNewUpdate
     assert.match((await running).error, /FILE_FAILED/);
     assert.deepEqual(history(), []);
     assert.equal(closeCount, 0);
-    const beforeRequests = requests.filter(x => x.action !== 'ping').length;
+    const beforeRequests = requests.filter(x => x.action === 'getConversation').length;
     const resumed = send({ action: 'resumeExport' });
     await until(() => downloads.length === firstId + 1);
-    assert.equal(requests.filter(x => x.action !== 'ping').length, beforeRequests, 'resume reuses fetched output');
+    assert.equal(requests.filter(x => x.action === 'getConversation').length, beforeRequests, 'resume reuses fetched output');
     finish(firstId + 1, 'complete');
-    assert.equal((await resumed).totalExported, 1);
+    const resumedResult = await resumed;
+    assert.equal(resumedResult.totalExported, 1, JSON.stringify(resumedResult));
     assert.deepEqual(history(), [conversations[0].id]);
     assert.equal((await getJob()).status, 'complete');
     assert.equal(closeCount, 0, 'export completion must not close an active recorder');
@@ -129,28 +154,148 @@ test('ZIP completion acknowledges every conversation only after save', { timeout
   assert.deepEqual(history(), []); finish(id, 'complete');
   assert.equal((await result).totalExported, 4); assert.equal(history().length, 4); count = 1;
 });
-test('cancel and forced recorder recovery leave an export resumable', { timeout: 10000 }, async () => {
+test('pause and forced recorder recovery leave an export resumable', { timeout: 10000 }, async () => {
   const id = downloads.length + 1;
   const result = start('exportCurrentConversation');
   await until(() => downloads.length === id);
-  await send({ action: 'cancelExport' });
-  assert.match((await result).error, /USER_CANCELED/);
-  assert.equal((await getJob()).status, 'interrupted');
+  assert.equal((await send({ action: 'pauseExport' })).success, true);
+  assert.match((await result).error, /paused by user/);
+  assert.equal((await getJob()).status, 'paused');
   const next = send({ action: 'resumeExport' });
   await until(() => downloads.length === id + 1);
   await closeOffscreen({ force: true });
-  assert.match((await next).error, /USER_CANCELED/);
-  assert.equal((await getJob()).status, 'interrupted');
+  assert.match((await next).error, /Recorder recovery reset/);
+  assert.equal((await getJob()).status, 'paused');
 });
+
 test('resume rejects changed account and page without mutating recording settings', async () => {
   account = 'other-user:personal';
   assert.match((await send({ action: 'resumeExport' })).error, /account or workspace changed/);
   account = 'test-user:personal';
   tab.url = 'https://chatgpt.com.evil.test/';
-  assert.match((await send({ action: 'resumeExport' })).error, /left chatgpt.com/);
+  assert.match((await send({ action: 'resumeExport' })).error, /Open chatgpt.com/);
   tab.url = `https://chatgpt.com/c/${conversations[0].id}`;
   assert.deepEqual(storage['richos.settings'].callCapture, { enabled: true });
+  assert.equal((await send({ action: 'cancelExport' })).success, true);
+  assert.equal((await getJob()).status, 'cancelled');
 });
+test('End & Export makes one partial ZIP and continuation fetches pending chats first', { timeout: 5000 }, async () => {
+  count = 4;
+  failItem = conversations[0].id;
+  // Hold the next request until End & Export can act on the committed prefix.
+  blockedItem = conversations[2].id;
+  const before = requests.length;
+  const running = start('exportAll', { markdown: true }, 4);
+  await until(() => requests.slice(before).some(request => request.id === blockedItem));
+  const checkpoint = await send({ action: 'getExportState' });
+  assert.equal(checkpoint.fetched, 1);
+  assert.equal(checkpoint.excluded, 1);
+  const nextId = downloads.length + 1;
+  const ending = send({ action: 'endAndExport' });
+  await until(() => downloads.length === nextId);
+  const archive = generated.at(-1);
+  assert.equal(archive.action, 'create-saved-archive');
+  assert.equal(archive.report.filename, '000_EXCEPTIONS.json');
+  assert.deepEqual(JSON.parse(archive.report.content).exceptions.map(item => item.id), [failItem]);
+  assert.deepEqual(archive.ids, [conversations[1].id]);
+  finish(nextId, 'complete');
+  assert.equal((await ending).partial, true);
+  await running;
+  blockedItem = null;
+  const continuedAt = requests.length;
+  const continuation = send({ action: 'resumeExport' });
+  await until(() => downloads.length === nextId + 1);
+  assert.deepEqual(requests.slice(continuedAt).filter(request => request.action === 'getConversation').map(request => request.id),
+    [conversations[2].id, conversations[3].id, conversations[0].id]);
+  finish(nextId + 1, 'complete');
+  assert.equal((await continuation).totalExported, 2);
+  assert.equal((await send({ action: 'getExportState' })).excluded, 1);
+  count = 1;
+  failItem = null;
+});
+
+test('rate limit waits for Retry-After and the startup alarm resumes on a restored tab', { timeout: 5000 }, async () => {
+  rateLimit = true;
+  const result = await start('exportAll');
+  assert.equal(result.deferred, true);
+  const state = await send({ action: 'getExportState' });
+  assert.equal(state.status, 'cooldown');
+  assert.ok(state.resumeAt >= Date.now() + 89_000);
+  const calls = requests.length;
+  assert.equal((await send({ action: 'checkConnection' })).connected, true);
+  assert.deepEqual(requests.slice(calls).map(request => request.action), ['ping']);
+  assert.equal([...alarms.values()][0].scheduledTime, state.resumeAt);
+  alarms.clear();
+  tab.id += 1;
+  const writesBeforeBoot = alarmWrites;
+  // Cold boot, onInstalled and onStartup all call the same initializer.
+  await Promise.all([module.init(), module.init(), module.init()]);
+  assert.equal(alarmWrites, writesBeforeBoot + 1);
+  const [alarm] = alarms.values();
+  assert.equal(alarm.scheduledTime, state.resumeAt);
+  timeAdvance += state.resumeAt - Date.now();
+  const originalId = downloads.length + 1;
+  const firstRequest = requests.length;
+  const wake = onAlarm(alarm).then(() => { if (downloads.length !== originalId) throw new Error('Alarm did not start a download'); });
+  await Promise.race([until(() => downloads.length === originalId), wake]);
+  finish(originalId, 'complete');
+  await wake;
+  const job = await getJob();
+  assert.equal(job.status, 'complete');
+  assert.equal(job.tabId, tab.id);
+  assert.equal(requests[firstRequest].action, 'getAccountContext');
+});
+
+test('a restored tab in a different workspace pauses before fetching', async () => {
+  rateLimit = true;
+  assert.equal((await start('exportCurrentConversation')).deferred, true);
+  const previousAccount = account;
+  account = 'test-user:other-workspace';
+  tab.id += 1;
+  const [alarm] = alarms.values();
+  timeAdvance += alarm.scheduledTime - Date.now();
+  const firstRequest = requests.length;
+  try {
+    await onAlarm(alarm);
+    assert.deepEqual(requests.slice(firstRequest).map(request => request.action), ['getAccountContext']);
+    const job = await getJob();
+    assert.equal(job.status, 'paused');
+    assert.equal(job.accountKey, previousAccount);
+    assert.match(job.error, /account or workspace changed/);
+  } finally {
+    account = previousAccount;
+    await send({ action: 'cancelExport' });
+  }
+});
+
+test('version 1 checkpoint upgrades cached conversations, output receipts and settings', async () => {
+  const prior = createIndexedDB();
+  const open = prior.open('richos-gpt-exporter', 1);
+  open.onupgradeneeded = () => {
+    open.result.createObjectStore('jobs');
+    open.result.createObjectStore('cache');
+    open.transaction.objectStore('jobs').put({
+      id: 'legacy', options: { action: 'exportCurrentConversation', formats: { markdown: true }, downloadFolder: 'Archive' },
+      contextKey: 'test-user:personal', startedAt: 100, nextRequestAt: 200, total: 1, tabId: 7,
+      status: 'running', files: [{ filename: 'fixture.md', content: 'data' }],
+      outputs: { 'Archive/fixture.md': { id: 42, path: 'Archive/fixture.md' } }
+    }, 'current');
+    open.transaction.objectStore('cache').put(conversations[0],
+      JSON.stringify({ action: 'getConversation', id: conversations[0].id }));
+  };
+  await new Promise(resolve => { open.onsuccess = resolve; });
+  const upgraded = createExportStore(prior);
+  const job = await upgraded.getJob();
+  assert.equal(job.status, 'paused');
+  assert.equal(job.folder, 'Archive');
+  assert.equal(job.accountKey, 'test-user:personal');
+  assert.equal(job.rate.nextRequestAt, 200);
+  assert.equal(job.target.conversationId, conversations[0].id);
+  assert.deepEqual(await upgraded.get(job, `conversation:${conversations[0].id}`), conversations[0]);
+  assert.equal((await upgraded.get(job, 'download:0:Archive/fixture.md')).id, 42);
+  assert.deepEqual(await upgraded.get(job, 'legacy:ids'), [conversations[0].id]);
+});
+
 test('permission denial and page-origin messages cannot start exports', async () => {
   allowed = false;
   assert.match((await start('exportAll')).error, /Enable ChatGPT access/);
@@ -182,20 +327,22 @@ test('content bridge installs once, runs only on ChatGPT and ignores other modul
   const handlers = [], calls = [];
   const context = vm.createContext({ location: { origin: 'https://chatgpt.com' }, window: { location: { href: 'https://chatgpt.com/' } },
     document: { cookie: '', querySelectorAll: () => [] }, console, AbortController, setTimeout, clearTimeout,
-    chrome: { runtime: { onMessage: { addListener: fn => handlers.push(fn) } } },
+    chrome: { runtime: { id: 'test', onMessage: { addListener: fn => handlers.push(fn) } } },
     fetch: async url => { calls.push(url); return { ok: true, json: async () => ({ accessToken: 'synthetic-token', user: { id: 'synthetic-user' } }) }; }
   });
   vm.runInContext(source, context); vm.runInContext(source, context);
   assert.equal(handlers.length, 1);
   assert.equal(handlers[0]({ module: 'callCapture', action: 'ping' }, {}, () => {}), false);
-  let ping;
-  handlers[0]({ module: 'gptExporter', action: 'ping' }, {}, response => { ping = response; });
-  await until(() => ping); assert.equal(ping.contextKey, 'synthetic-user:personal');
-  let denied;
-  handlers[0]({ module: 'gptExporter', action: 'getConversation', contextKey: 'different:personal', id: 'test' }, {}, response => { denied = response; });
-  await until(() => denied); assert.match(denied.error, /account or workspace changed/); assert.equal(calls.length, 1);
+  const request = message => new Promise(resolve => handlers[0](
+    { module: 'gptExporterBridge', ...message }, { id: 'test' }, resolve));
+  assert.equal((await request({ action: 'ping' })).success, true);
+  assert.equal(calls.length, 0, 'panel polling makes no ChatGPT requests');
+  assert.equal((await request({ action: 'getAccountContext' })).accountKey, 'synthetic-user:personal');
+  const denied = await request({ action: 'getConversation', accountKey: 'different:personal', id: 'test' });
+  assert.match(denied.error, /account or workspace changed/);
+  assert.equal(calls.length, 1);
   const other = vm.createContext({ location: { origin: 'https://meet.google.com' } });
-  vm.runInContext(source, other); assert.equal(other.__richosGptExporterBridge, undefined);
+  vm.runInContext(source, other); assert.equal(other.__richosGptExporterBridgeV2, undefined);
 });
 
 test('core registry routes exporter separately and retains an active call warning', async () => {

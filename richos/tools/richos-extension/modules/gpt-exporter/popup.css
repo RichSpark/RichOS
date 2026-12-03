@@ -395,3 +395,15 @@ footer {
 }
 /* Author display rules must not override permission/recovery visibility. */
 [hidden] { display: none !important; }
+
+/* Persisted job status remains visible when the popup is reopened. */
+.hidden { display: none !important; }
+.log-entry.warning { color: #fbbf24; }
+.job-status { margin: 12px 0; padding: 12px; border: 2px solid #64748b; border-radius: 8px; background: #f1f5f9; color: #0f172a; font-size: 13px; }
+.job-status[data-status="cooldown"] { border-color: #b45309; background: #fffbeb; }
+.job-status[data-status="paused"] { border-color: #b91c1c; background: #fef2f2; }
+.job-status[data-status="complete"] { border-color: #15803d; background: #f0fdf4; }
+.job-status p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.job-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.job-controls .btn-secondary { background: #e2e8f0; border-color: #64748b; color: #0f172a; }
+#btnCancelProcess { background: #fee2e2; border-color: #b91c1c; color: #991b1b; }
