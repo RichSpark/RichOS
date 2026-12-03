@@ -136,7 +136,7 @@ pub fn resolve(
     let deadline = begun + LOOKUP_BUDGET;
     let keys: BTreeSet<_> = spoken.iter().map(|(key, _)| key.as_str()).collect();
     let anchors: Vec<_> = spoken.iter().map(|(key, _)| key)
-        .filter(|key| key.len() >= 4).take(64).cloned().collect();
+        .filter(|key| key.len() >= 4).cloned().collect();
     let thread_names = scope.binding.as_ref().map(|binding| active_thread_names(view.ledger(), binding, &keys, deadline));
     let mut sources: Vec<String> = scope.company.iter().map(|c| c.display_name.clone()).collect();
     let folder_revision = doc_search::dictation_folder_revision(&state.search);

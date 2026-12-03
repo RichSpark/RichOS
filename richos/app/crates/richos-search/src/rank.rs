@@ -93,11 +93,22 @@ pub(crate) struct LexicalIndex {
 }
 
 impl LexicalIndex {
-    /// Short postings provide specific document anchors for an interactive
-    /// spelling lookup. Common words with long postings provide no anchor.
-    pub(crate) fn exact_documents(&self, word: &str, limit: usize) -> impl Iterator<Item = usize> + '_ {
-        self.words.get(word).filter(|hits| hits.len() <= limit).into_iter()
-            .flatten().map(|hit| hit.doc)
+    /// Prefer a title named by the speaker and rare corroborating words.
+    /// Common words have no influence and never expand the candidate set.
+    pub(crate) fn dictation_documents(&self, anchors: &[String], limit: usize) -> Vec<usize> {
+        let mut scores = HashMap::<usize, (usize, usize)>::new();
+        let unique: std::collections::BTreeSet<_> = anchors.iter().collect();
+        for word in unique {
+            let Some(hits) = self.words.get(word).filter(|hits| hits.len() <= limit) else { continue };
+            for hit in hits {
+                let score = scores.entry(hit.doc).or_default();
+                score.0 += usize::from(hit.title);
+                score.1 += limit + 1 - hits.len();
+            }
+        }
+        let mut candidates: Vec<_> = scores.into_iter().collect();
+        candidates.sort_unstable_by_key(|(doc, score)| (std::cmp::Reverse(*score), *doc));
+        candidates.into_iter().map(|(doc, _)| doc).collect()
     }
 
     pub(crate) fn build(corpus: &Corpus, stopped: impl Fn() -> bool) -> Option<Self> {
@@ -458,6 +469,18 @@ pub fn crosses_into_next(doc: &Document, query: &ParsedQuery, p: usize) -> bool 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dictation_ranks_named_titles_before_many_incidental_body_matches() {
+        let hit = |doc, title| super::WordHit { doc, title, body: !title };
+        let index = super::LexicalIndex { words: std::collections::HashMap::from([
+            ("kestrel".into(), vec![hit(2,false), hit(18,true)]),
+            ("project".into(), (0..30).map(|i| hit(i,false)).collect()),
+            ("launch".into(), vec![hit(2,false), hit(4,false), hit(18,false)])
+        ])};
+        let words = ["project","launch","launch","kestrel"].map(str::to_owned);
+        assert_eq!(index.dictation_documents(&words, 24), [18,2,4]);
+    }
+
     use super::*;
     use crate::corpus::Document;
     use crate::query::parse;

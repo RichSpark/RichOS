@@ -1162,20 +1162,23 @@ impl SearchService {
             if scope.is_some_and(|limit| !corpus.in_scope(&document.rel_path, limit)) { return None; }
             corpus.indexed_path(&document.rel_path).filter(|path| allow_path(path))
         };
-        let mut visited = std::collections::BTreeSet::new();
+        let candidates = snapshot.lexical.dictation_documents(anchors, 24);
         let mut local = std::collections::BTreeSet::new();
-        for index in anchors.iter().take(64).flat_map(|word| snapshot.lexical.exact_documents(word, 24)) {
-            if visited.len() >= 24 || local.len() >= 24 || Instant::now() >= deadline { break; }
+        for &index in candidates.iter().take(24) {
+            if local.len() >= 24 || Instant::now() >= deadline { break; }
             let document = &corpus.docs[index];
-            if !visited.insert(index) || path_for(document).is_none() || !still_current(corpus, document) { continue; }
+            if path_for(document).is_none() || !still_current(corpus, document) { continue; }
             let end = document.text.floor_char_boundary(8_192.min(document.text.len()));
             local.extend(body_names(&document.text[..end]));
         }
         let mut names = Vec::new();
-        for document in snapshot.docs().iter() {
+        let mut scanned = std::collections::BTreeSet::new();
+        for index in candidates.into_iter().chain(0..snapshot.docs().len()) {
             if names.len() >= 12 || Instant::now() >= deadline {
                 break;
             }
+            if !scanned.insert(index) { continue; }
+            let document = &snapshot.docs()[index];
             let Some(path) = path_for(document) else { continue };
             let stem = path.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
             for source in [document.title.as_str(), stem] {
