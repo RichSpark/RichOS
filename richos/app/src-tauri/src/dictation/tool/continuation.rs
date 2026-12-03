@@ -371,6 +371,78 @@ fn next_list_item(
     Some(format!("{revision}\n{next}. {fragment}"))
 }
 
+/// A provider can finish while the speaker is halfway through an explicitly
+/// numbered item. Rebuild that item from final speech using the same checks
+/// as a newly added list item. All earlier rows and the partial row must agree.
+fn finish_list_fragment(
+    prefix: &[Token<'_>],
+    full: &[Token<'_>],
+    revision: &str,
+    original: &str,
+) -> Option<String> {
+    let (earlier, row) = revision.rsplit_once('\n')?;
+    let (_, fragment) = row.split_once(". ")?;
+    if !(2..=18).contains(&fragment.split_whitespace().count())
+        || !fragment.ends_with(char::is_alphabetic)
+    {
+        return None;
+    }
+    let first = prefix.len().saturating_sub(22);
+    for i in first..prefix.len() {
+        if !matches!(full[i].text, "." | "," | ";" | "and")
+            && !integer(full[i].text)
+            && ![
+                "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+                "tenth", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            ]
+            .iter()
+            .any(|marker| full[i].text.eq_ignore_ascii_case(marker))
+        {
+            continue;
+        }
+        let before = original[..full[i].span.start].trim_end();
+        if let Some(finished) = next_list_item(before, earlier, original, &full[i..]) {
+            if finished
+                .strip_prefix(revision)
+                .is_some_and(|extra| extra.starts_with(' '))
+            {
+                return Some(finished);
+            }
+        }
+    }
+    None
+}
+
+/// A draft may end in the middle of "no, make that ...". The earlier
+/// revision must still end in the old number. Only a complete new value in
+/// the final audio can replace it.
+fn complete_pending_number(
+    prefix: &[Token<'_>],
+    full: &[Token<'_>],
+    revision: &str,
+) -> Option<String> {
+    let i = prefix.iter().rposition(|word| integer(word.text))?;
+    if i + 1 >= prefix.len()
+        || !prefix[i + 1..]
+            .iter()
+            .any(|t| t.text.chars().all(char::is_alphabetic))
+    {
+        return None;
+    }
+    let corrected = last_number_correction(&full[i + 1..])?;
+    let output = tokens(revision);
+    let last = output.iter().rev().find(|word| word.text != ".")?;
+    if last.text != prefix[i].text
+        || !matches!(&revision[last.span.end..], "" | ".")
+        || !revision[..last.span.start].ends_with(char::is_whitespace)
+    {
+        return None;
+    }
+    let mut result = revision.to_owned();
+    result.replace_range(last.span.clone(), corrected);
+    Some(result)
+}
+
 pub(super) fn complete(partial: &str, revision: &str, original: &str) -> Option<String> {
     let prefix = tokens(partial);
     let full = tokens(original);
@@ -384,7 +456,10 @@ pub(super) fn complete(partial: &str, revision: &str, original: &str) -> Option<
     if tail.is_empty() {
         return Some(revision.into());
     }
-    if let Some(text) = next_list_item(partial, revision, original, tail) {
+    if let Some(text) = next_list_item(partial, revision, original, tail)
+        .or_else(|| finish_list_fragment(&prefix, &full, revision, original))
+        .or_else(|| complete_pending_number(&prefix, &full, revision))
+    {
         return Some(text);
     }
     let word = |t: &&Token<'_>| !matches!(t.text, "." | "," | "!" | "?");
@@ -463,6 +538,36 @@ pub(super) fn complete(partial: &str, revision: &str, original: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finishes_only_a_grounded_partial_item_or_a_completed_spoken_number_change() {
+        let prefix = "Items to check. One, visitor hours. Two, badges for the west entrance. And 3 how maintenance";
+        let edited = "Items to check:\n1. Visitor hours\n2. Badges for the west entrance\n3. How maintenance";
+        assert_eq!(complete(prefix, edited, &format!("{prefix} costs have changed since 2002. No, make that 2012.")).as_deref(),
+            Some("Items to check:\n1. Visitor hours\n2. Badges for the west entrance\n3. How maintenance costs have changed since 2012"));
+        assert!(complete(
+            prefix,
+            &edited.replace("How maintenance", "Why maintenance"),
+            &format!("{prefix} costs have changed.")
+        )
+        .is_none());
+        let draft = "The package should arrive on day 24. Sorry, I mean";
+        assert_eq!(
+            complete(
+                draft,
+                "The package should arrive on day 24.",
+                &format!("{draft} 27.")
+            )
+            .as_deref(),
+            Some("The package should arrive on day 27.")
+        );
+        assert!(complete(
+            draft,
+            "The package should arrive on day 24.",
+            &format!("{draft} 27 or 28.")
+        )
+        .is_none());
+    }
 
     #[test]
     fn extends_an_existing_numbered_list_only_with_the_explicit_next_fragment() {
