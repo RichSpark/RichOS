@@ -2126,6 +2126,7 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                 early.resolve(&words, stop, started + richos_core::writing::DEADLINE).and_then(|revision| cleanup.confirm(&words, revision, data_dir, stop, destination))
             });
             let reused = prepared.is_some();
+            let checked_at = Instant::now();
             let result = prepared.map_or_else(|| cleanup.revise_before(&words, data_dir, stop, destination, started + richos_core::writing::DEADLINE), Ok).and_then(|revision| {
                 automatic::usable(destination, &revision.text)
                     .then_some(revision).ok_or(richos_core::writing::Failure::Invalid)
@@ -2134,6 +2135,8 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                 t.event("automatic_cleanup_completed", serde_json::json!({
                     "cleanup_ms": started.elapsed().as_millis(),
                     "prepared_during_capture": reused,
+                    "prepared_check_ms": checked_at.duration_since(started).as_millis(),
+                    "final_revision_ms": if reused { 0 } else { checked_at.elapsed().as_millis() },
                     "on_device": result.as_ref().is_ok_and(|r| r.on_device),
                     "used_formatter": result.as_ref().is_ok_and(|r| r.used_formatter),
                     "used_codex": result.as_ref().is_ok_and(|r| r.used_codex),
