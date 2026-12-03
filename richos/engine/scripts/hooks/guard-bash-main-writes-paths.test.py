@@ -16,7 +16,8 @@ class WritePaths(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='g9-writes-')
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        # Bash starts in the physical cwd even if TMPDIR used a symlink.
+        self.root = Path(self.tmp.name).resolve()
         (self.root / 'src/sub').mkdir(parents=True)
         (self.root / 'src/file').write_text('unchanged')
         (self.root / 'orchestration.config').write_text('PROTECTED_PATHS="src"\n')
@@ -143,6 +144,53 @@ class WritePaths(unittest.TestCase):
                      ' && cd - && touch sample.txt', 0, linked)
         self.verdict('cd - && touch sample.txt', 2, linked)
         self.verdict(f'cd - && touch "{linked}/sample.txt"', 0, linked)
+
+    def test_logical_and_physical_directory_changes(self):
+        reference = self.work / 'reference'
+        reference.symlink_to(self.root / 'src/sub', target_is_directory=True)
+        for transition in (
+                'cd -L reference && cd -L ..',
+                'cd reference && cd ..',
+                'cd -L reference/..',
+                'set -P && cd -L reference && cd -L ..',
+                'cd reference && cd .. && cd - && cd ..'):
+            with self.subTest(transition=transition):
+                subprocess.run(['/bin/bash', '-c',
+                                f'{transition} && [ "$PWD" = "{self.work}" ] && touch sample.txt'],
+                               cwd=self.work, capture_output=True, check=True)
+                self.assertTrue((self.work / 'sample.txt').is_file())
+                (self.work / 'sample.txt').unlink()
+                self.verdict(f'{transition} && touch sample.txt', 0, self.work)
+
+        (self.root / 'src/physical-only').mkdir()
+        for transition in ('cd -L reference', 'cd -L reference && cd -P ..',
+                           'cd -P reference && cd -L ..', 'cd -LP reference/..',
+                           'set -o physical && cd reference && cd ..',
+                           'cd -L reference/../physical-only'):
+            with self.subTest(transition=transition):
+                self.verdict(f'{transition} && touch sample.txt', 2, self.work)
+        self.verdict('cd -L reference && printf x > ../sample.txt', 2, self.work)
+        (self.root / 'src/work').symlink_to(self.work / 'src', target_is_directory=True)
+        self.verdict(f'cd "{self.root}/src/work" && cd .. && touch sample.txt', 2, self.work)
+        self.assertFalse((self.root / 'src/sample.txt').exists())
+
+    def test_logical_cd_into_a_directory_created_by_mkdir(self):
+        (self.work / 'reference').symlink_to(self.root / 'src/sub', target_is_directory=True)
+        for path, destination in (('output', 'output'), ('nested/child', 'nested')):
+            with self.subTest(path=path):
+                (self.root / 'src' / destination).mkdir()
+                transition = f'mkdir -p {path} && cd -L reference/../{destination}'
+                self.assertFalse((self.work / destination).exists())
+                self.verdict(f'{transition} && touch sample.txt', 0, self.work)
+                subprocess.run(['/bin/bash', '-c',
+                                f'{transition} && [ "$PWD" = "{self.work / destination}" ]'
+                                ' && touch sample.txt'],
+                               cwd=self.work, capture_output=True, check=True)
+                self.assertTrue((self.work / destination / 'sample.txt').is_file())
+                self.assertFalse((self.root / 'src' / destination / 'sample.txt').exists())
+        (self.root / 'src' / 'removed').mkdir()
+        self.verdict('mkdir -p removed && rmdir removed && cd -L reference/../removed'
+                     ' && touch sample.txt', 2, self.work)
 
     def test_32_physical_aliases(self):
         for target in (self.root / 'src/file', self.alias / 'src/file'):
