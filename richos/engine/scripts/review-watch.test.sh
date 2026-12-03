@@ -3289,6 +3289,55 @@ assert rw.Watcher("", "", world).take_lock(item, "handover", now + 5, 1) is not 
 PY
 check "W43 a failed first launch releases its claim and a successful launch keeps ownership" $? "see above"
 
+# W44: READY revisions at one tip have separate claims and task instructions.
+python3 - "$LIB" "$SB/w44" "$REPO" "$CTIP" "$BASE" <<'PY'
+import os, sys
+from pathlib import Path
+
+lib, directory, repo, tip, base = sys.argv[1:]
+sys.path.insert(0, lib)
+import review_watch as rw
+
+os.environ["REVIEW_WATCH_STATE_DIR"] = directory
+os.environ["CODEX_COORDINATION_ROOT"] = str(Path(directory) / "coord")
+scope = {"entity_id": "fixture-company", "thread_id": "fixture-chat"}
+locator = rw.channels.connect("Original instructions", "fixture", scope=scope)["locator"]
+connection = [rw.channels.connection(locator)]
+world = object.__new__(rw.World)
+world.repos = ["richos"]
+world.repo_named = lambda name: repo if name == "richos" else ""
+world.merge_base_for = lambda *_: base
+state = {}
+
+
+def ready(message_id, claim):
+    rw.channels.send(locator, message_id, f"READY TO LAND: codex/fixture\nRepository: richos\nCommit: {tip}\n{claim}")
+
+
+ready("first", "Original claim")
+[first], _ = world.channel_items(100, state, connection)
+first_words = Path(first.words[0]).read_text()
+first_claims = Path(first.claims[0]).read_text()
+assert "Original instructions" in first_words and "Original claim" in first_claims
+rw.channels.send(locator, "amendment", "Revised instructions", scope=scope, reply_to="task-context")
+ready("revision", "Revised claim")
+[first, revision], _ = world.channel_items(101, state, connection)
+assert first.work == revision.work and first.tip == revision.tip == tip
+assert [first.channel["message_id"], revision.channel["message_id"]] == ["first", "revision"]
+assert first.words != revision.words and first.claims != revision.claims
+assert Path(first.words[0]).read_text() == first_words
+assert Path(first.claims[0]).read_text() == first_claims
+assert "Revised instructions" in Path(revision.words[0]).read_text()
+assert "Revised claim" in Path(revision.claims[0]).read_text()
+
+rw.channels.send(locator, "later-amendment", "Later instructions", scope=scope, reply_to="task-context")
+state["channels"].clear()
+replayed, _ = world.channel_items(102, state, connection)
+assert [item.channel["message_id"] for item in replayed] == ["first", "revision"]
+assert all("Later instructions" not in Path(item.words[0]).read_text() for item in replayed)
+PY
+check "W44 each READY keeps its own claims and instructions through revision and replay" $? "see above"
+
 echo
 echo "review-watch.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

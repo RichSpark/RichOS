@@ -717,7 +717,7 @@ class World(object):
         itip, _why = self.integration_tip([], repo)
         return self.merge_base(repo, itip, tip) if itip else None
 
-    def codex_handover(self, header, body, to_rich, to_codex, now, words=None, repo_map=None, origin="", *, skip_work=()):
+    def codex_handover(self, header, body, to_rich, to_codex, now, words=None, repo_map=None, *, ready=(), skip_work=()):
         """A pending review for a READY entry naming a codex/ branch; a string
         saying why one cannot start; or None for any other entry."""
         if not header or "READY" not in header.upper():
@@ -798,8 +798,9 @@ class World(object):
                            work)
         wdir = _p("codex-words")
         os.makedirs(wdir, exist_ok=True)
-        if origin:
-            stem = "%s-%s-%s" % (re.sub(r"[^A-Za-z0-9._-]", "_", branch), tip[:12], origin)
+        if ready:
+            # Each READY gets its own snapshot, even when its job and tip match an earlier one.
+            stem = hashlib.sha256(json.dumps([*ready, work, tip]).encode()).hexdigest()
         else:
             # Branches such as codex/a_b and codex/a/b must have separate evidence files.
             stem = hashlib.sha256((work + ":" + tip).encode("utf-8")).hexdigest()
@@ -871,7 +872,8 @@ class World(object):
                             text = "## " + text.lstrip()
                         for header, body in split_entries(text):
                             got = self.codex_handover(header, body, str(source), str(path / "to-codex.jsonl"), now,
-                                                      words=words, repo_map=repos, origin=endpoint["connection_id"],
+                                                      words=words, repo_map=repos,
+                                                      ready=(endpoint["connection_id"], row["message_id"]),
                                                       skip_work=queued)
                             if isinstance(got, str):
                                 channel_reply(path, row["message_id"], "review-held", got, self)
