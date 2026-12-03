@@ -241,8 +241,10 @@ mod mac {
     use super::{CaptureSetting, Preference, ShortcutStatus};
     use objc2::{class, msg_send, runtime::{AnyObject, Bool}};
     use ring::rand::{SecureRandom, SystemRandom};
+    use std::ffi::{CStr, OsStr};
     use std::fs::{self, DirBuilder, OpenOptions};
     use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -339,10 +341,22 @@ mod mac {
         serde_json::from_slice(&output.stdout).map_err(|_| "RichGlance Capture could not read its settings.".into())
     }
 
+    fn capture_request_directory() -> Option<PathBuf> {
+        // Match GlanceHelper.applicationSupport in the native receiver. A
+        // HOME override in RichOS must not change the ticket's location.
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let manager: *mut AnyObject = msg_send![class!(NSFileManager), defaultManager];
+            let home: *mut AnyObject = msg_send![manager, homeDirectoryForCurrentUser];
+            let path: *const libc::c_char = msg_send![home, fileSystemRepresentation];
+            if path.is_null() { return None; }
+            let home = Path::new(OsStr::from_bytes(CStr::from_ptr(path).to_bytes()));
+            home.is_absolute().then(|| home.join("Library/Application Support/app.richos.richglance/Capture Requests"))
+        })
+    }
+
     pub(super) fn open_capture(origin: libc::pid_t, settings: bool) -> std::io::Result<()> {
         let app = application().ok_or_else(|| std::io::Error::other("RichGlance is unavailable"))?;
-        let home = std::env::home_dir().ok_or_else(|| std::io::Error::other("home directory is unavailable"))?;
-        let directory = home.join("Library/Application Support/app.richos.richglance/Capture Requests");
+        let directory = capture_request_directory().ok_or_else(|| std::io::Error::other("account home directory is unavailable"))?;
         DirBuilder::new().recursive(true).mode(0o700).create(&directory)?;
         let metadata = fs::symlink_metadata(&directory)?;
         if !metadata.is_dir() || metadata.mode() & 0o077 != 0 || metadata.uid() != unsafe { libc::getuid() } {
