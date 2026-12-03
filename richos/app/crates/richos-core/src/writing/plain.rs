@@ -107,7 +107,7 @@ fn plain(raw: &str, is_known: impl Fn(&str) -> bool) -> Option<String> {
     let mut previous = String::new();
     let mut new_sentence = true;
     let mut subjects = HashSet::new();
-    for token in tokens {
+    for (index, &token) in tokens.iter().enumerate() {
         let word = token.trim_end_matches(['.', ',', '?', '!']);
         let lower = word.to_ascii_lowercase();
         let ordinal_modifier = matches!(lower.as_str(), "first" | "second" | "third")
@@ -121,12 +121,30 @@ fn plain(raw: &str, is_known: impl Fn(&str) -> bool) -> Option<String> {
                 previous.as_str(),
                 "the" | "separate" | "first" | "second" | "third" | "same"
             );
+        let object_follows = tokens.get(index + 1).is_some_and(|next| {
+            [
+                "the", "a", "an", "this", "that", "my", "our", "your", "their", "both",
+            ]
+            .iter()
+            .any(|object| next.eq_ignore_ascii_case(object))
+        });
+        let transitive_like = lower == "like"
+            && word == token
+            && object_follows
+            && matches!(previous.as_str(), "i" | "we" | "you" | "they");
+        if previous == "you" && lower == "know" {
+            let starts_clause =
+                index == 1 || index >= 2 && tokens[index - 2].ends_with(['.', '?', '!']);
+            if !starts_clause || !object_follows || word != token {
+                return None;
+            }
+        }
         if word.is_empty()
             || !word.bytes().all(|c| c.is_ascii_alphabetic() || c == b'\'')
             || word.starts_with('\'')
             || word.ends_with('\'')
             || word.chars().skip(1).any(char::is_uppercase)
-            || (suspicious(&lower) && !ordinal_modifier && !paragraph_noun)
+            || (suspicious(&lower) && !ordinal_modifier && !paragraph_noun && !transitive_like)
             || (!is_known(&lower) && !weekday(&lower))
         {
             return None;
@@ -185,7 +203,6 @@ fn plain(raw: &str, is_known: impl Fn(&str) -> bool) -> Option<String> {
     }
     let lowered = raw.to_ascii_lowercase();
     if [
-        "you know",
         "i don't know",
         "make that",
         "make it ",
@@ -230,6 +247,10 @@ mod tests {
                 "We can leave on Monday or on Thursday. Ask both visitors for feedback.",
             ),
             (
+                "We like the quiet room. You know the layout better than we do.",
+                "We like the quiet room. You know the layout better than we do.",
+            ),
+            (
                 "Can we take the other route.",
                 "Can we take the other route?",
             ),
@@ -247,6 +268,8 @@ mod tests {
             "Please book two adjacent seats.",
             "There is silence. everything is fine.",
             "I was, actually, quite sure.",
+            "We should, you know, try again.",
+            "I was like, the room is huge.",
             "Please use the new line after this one.",
         ] {
             assert!(plain(s, |w| w != "kubelet").is_none(), "{s}");
