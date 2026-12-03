@@ -4,6 +4,7 @@ pub mod codex;
 mod grounded;
 mod local;
 pub mod model_proposal;
+pub use plain::{editing_cue, fluent_tail};
 mod plain;
 mod structure;
 mod sections;

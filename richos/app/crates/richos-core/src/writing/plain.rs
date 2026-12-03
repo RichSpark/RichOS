@@ -227,6 +227,71 @@ fn plain(raw: &str, is_known: impl Fn(&str) -> bool) -> Option<String> {
     Some(umless::mark_questions(&text))
 }
 
+/// A final phrase can keep its exact spelling after a provider has finished
+/// the beginning. Reject identifiers, editing instructions and uncertain names.
+pub fn fluent_tail(tail: &str) -> bool {
+    let Some(entries) = dictionary() else {
+        return false;
+    };
+    if !tail.starts_with(char::is_whitespace) && !tail.starts_with(", ") {
+        return false;
+    }
+    let Some(body) = tail
+        .trim_start_matches([',', ' '])
+        .strip_suffix(['.', '?', '!'])
+    else {
+        return false;
+    };
+    let words: Vec<_> = body.split_whitespace().collect();
+    if words.is_empty() || words.len() > 24 {
+        return false;
+    }
+    let mut preceding = String::new();
+    for word in words {
+        let word = word.trim_end_matches(',');
+        let lower = word.to_ascii_lowercase();
+        if word.is_empty() || editing_cue(word) || lower == preceding {
+            return false;
+        }
+        if !word.bytes().all(|b| b.is_ascii_digit()) {
+            if !word.bytes().all(|b| b.is_ascii_alphabetic() || b == b'\'')
+                || (!known(&lower, entries) && !weekday(&lower))
+                || word.chars().any(char::is_uppercase) && word != "I" && !weekday(&lower)
+            {
+                return false;
+            }
+        } else if word.len() > 6
+            || preceding.bytes().all(|b| b.is_ascii_digit()) && !preceding.is_empty()
+        {
+            return false;
+        }
+        preceding = lower;
+    }
+    true
+}
+
+pub fn editing_cue(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    suspicious(&lower)
+        || matches!(
+            lower.as_str(),
+            "no" | "not"
+                | "never"
+                | "except"
+                | "replace"
+                | "remove"
+                | "forget"
+                | "delete"
+                | "cancel"
+                | "only"
+                | "new"
+                | "point"
+                | "slashed"
+                | "hyphen"
+                | "underscore"
+        )
+}
+
 pub(super) fn edit(raw: &str) -> Option<String> {
     let entries = dictionary()?;
     plain(raw, |w| known(w, entries))

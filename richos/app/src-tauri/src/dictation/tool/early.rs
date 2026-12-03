@@ -19,7 +19,7 @@ struct Progress {
 
 fn ready_to_prepare(input: &str) -> bool {
     let words: Vec<_> = input.split_whitespace().take(18).collect();
-    words.len() == 18
+    words.len() >= 10
         || (words.len() >= 8
             && (words.iter().any(|w| {
                 w.bytes().any(|b| b.is_ascii_digit()) || w.chars().skip(1).any(char::is_uppercase)
@@ -36,6 +36,7 @@ fn ready_to_prepare(input: &str) -> bool {
 fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
     continuation::complete(input, revision, original)
         .or_else(|| super::sentence_reuse::complete(input, revision, original))
+        .or_else(|| super::aligned_tail::complete(input, revision, original))
 }
 
 pub(super) struct Early {
@@ -136,7 +137,11 @@ impl Early {
                 {
                     deadline
                 } else if complete(input, input, original).is_some() {
-                    deadline.min(Instant::now() + Duration::from_millis(650))
+                    // This partial already covers the final words or has a verified
+                    // continuation. Leave half of the remaining budget for a new
+                    // edit if the provider rewrites the candidate alignment.
+                    let now = Instant::now();
+                    now + deadline.saturating_duration_since(now) / 2
                 } else {
                     Instant::now()
                 }

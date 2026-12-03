@@ -456,6 +456,17 @@ pub(super) fn complete(partial: &str, revision: &str, original: &str) -> Option<
     if tail.is_empty() {
         return Some(revision.into());
     }
+    if let [end] = tail {
+        if matches!(end.text, "." | "?" | "!") && !partial.ends_with(['.', '?','!']) {
+            let edited = revision.trim_end();
+            if edited.contains('\n') || edited.ends_with(['?', '!']) || edited.ends_with('.') && end.text=="." {
+                return Some(edited.into());
+            }
+            if edited.ends_with(char::is_alphanumeric) || edited.ends_with('.') {
+                return Some(format!("{}{ending}",edited.trim_end_matches('.'),ending=end.text));
+            }
+        }
+    }
     if let Some(text) = next_list_item(partial, revision, original, tail)
         .or_else(|| finish_list_fragment(&prefix, &full, revision, original))
         .or_else(|| complete_pending_number(&prefix, &full, revision))
