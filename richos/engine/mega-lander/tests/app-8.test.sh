@@ -71,6 +71,49 @@ class Recovery(DesktopWork):
         self.assertEqual(self.record_of(draft)["status"], "blocked")
         self.assertFalse(draft_workspace.exists())
 
+    def test_recovery_output_on_completion(self):
+        def edit(workspace):
+            (workspace / "first.txt").write_text("First fixture result")
+            (workspace / "second.txt").write_text("Second fixture result")
+
+        args, worker, worktree = self.reviewed_change("output-completion", edit)
+        load = self.app.load
+
+        def interrupt_file_write(name, path):
+            module = load(name, path)
+            if name == "richos_app_evidence":
+                append = module.append
+
+                def append_row(path, row):
+                    if row["source"] == "land" and Path(row["path"]).name == "second.txt":
+                        raise OSError("fixture Output journal write interrupted")
+                    append(path, row)
+
+                module.append = append_row
+            return module
+
+        with patch.object(self.app, "load", side_effect=interrupt_file_write):
+            integrated = self.call("integrate", args)
+        self.assertTrue(integrated["work_integrated"])
+        self.assertEqual(integrated["cleanup_pending"], [])
+        self.assertEqual(integrated["output_pending"], [str(self.repo)])
+        self.assertFalse(Path(worktree).exists())
+        partial = self.land_rows()
+        self.assertEqual([row["source"] for row in partial], ["land-marker", "land"])
+        self.assertEqual(partial[-1]["path"], str(self.repo / "first.txt"))
+
+        completion = {"worker_ids": [worker["id"]], "obligation_id": "fixture-task"}
+        done = self.call("complete", completion)
+        self.assertTrue(done["obligation_closed"])
+        self.assertEqual(done["output_pending"], [])
+        self.assertNotIn("output_pending", self.record_of(worker)["integration"])
+        rows = self.land_rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[:2], partial)
+        self.assertEqual(rows[-1]["path"], str(self.repo / "second.txt"))
+        self.assertTrue(self.call("complete", completion)["obligation_closed"])
+        self.assertEqual(self.land_rows(), rows)
+
 
 loader = unittest.defaultTestLoader
 methods = sys.argv[2:] or [name for name in loader.getTestCaseNames(Recovery)

@@ -594,7 +594,21 @@ def write_pending_land_rows(path, worker, repo):
         del pending[repo]
         if not pending:
             del integration["output_pending"]
-        save(path, worker)
+        try:
+            save(path, worker)
+        except OSError:
+            # A journal write can succeed while its acknowledgement fails.
+            # Keep the move queued so the idempotent writer can try again.
+            pending[repo] = move
+            integration["output_pending"] = pending
+            print("RichOS output: the landed file receipt could not be updated.", file=sys.stderr)
+
+
+def retry_pending_output(path, worker):
+    integration = worker.get("integration", {})
+    for repo in list(integration.get("output_pending", {})):
+        write_pending_land_rows(path, worker, repo)
+    return sorted(integration.get("output_pending", {}))
 
 
 def admitted(record):
@@ -2662,8 +2676,7 @@ def integrate(scope_path,scope,args):
             if reviewer: require_current_assignment(scope,reviewer)
             if existing and existing.get("reviewer_id") != reviewer_id:
                 raise ValueError("integration already has a different reviewer; reconcile its receipt")
-            for repo in list((existing or {}).get("output_pending", {})):
-                write_pending_land_rows(path, worker, repo)
+            retry_pending_output(path, worker)
             if existing and existing.get("verified"):
                 verification_evidence(scope,worker["id"])
             else:
@@ -2861,6 +2874,7 @@ def integrate(scope_path,scope,args):
             return {"work_integrated":True,"commit":worker["integration"]["commit"],
                 "cleanup_pending":failures,"evidence_ref":verification_evidence(scope,worker["id"]),
                 "obligation_closed":False,"published":False,"land_lock":dict(land),
+                "output_pending":sorted(worker["integration"].get("output_pending", {})),
                 **({"land_locks":{r:dict(v) for r,v in lands.items()}} if len(lands)>1 else {})}
 
 
@@ -3121,8 +3135,12 @@ def complete(scope_path, scope, args):
     instruction = (assignment_instruction(scope, obligation) or {}).get("ledger_ref")
     if not instruction: raise ValueError("completion requires the current visible user turn")
     identity = hashlib.sha256(json.dumps([obligation, ids], separators=(",", ":")).encode()).hexdigest()
-    with locked(scope):
+    with locked(scope) as root:
         evidence = completion_evidence(scope, obligation, ids)
+        output_pending = set()
+        for worker_id in ids:
+            worker = read_record(root, worker_id)
+            output_pending.update(retry_pending_output(root / (worker_id + ".json"), worker))
         # Only now that the completion stands are the receipts that never ran settled, and
         # their empty worktrees removed; a refused completion leaves them as they were.
         settled = settle_never_run(scope, folder(scope), obligation, COMPLETED_UNRUN)
@@ -3143,7 +3161,8 @@ def complete(scope_path, scope, args):
         receipt["verified"] = True
         save(path, receipt)
         report_assignment(scope, obligation, "settled", "Verified local integration and cleanup.")
-        return {**result, "evidence":evidence, "published":False, "settled_receipts":settled}
+        return {**result, "evidence":evidence, "published":False, "settled_receipts":settled,
+                "output_pending":sorted(output_pending)}
 
 
 def quarantine_foreign_record(name, reason):
