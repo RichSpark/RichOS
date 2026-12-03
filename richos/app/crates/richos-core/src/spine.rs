@@ -1502,10 +1502,27 @@ impl Spine {
                         | crate::ledger::TurnState::Interrupted
                         | crate::ledger::TurnState::Stopped))
             }
-            // A Stop names a turn; a turn the ledger cannot place keeps every desk.
-            IntakeRecord::Stop { turn_id, .. } => self.ledger.turn(turn_id).is_none_or(|turn| turn.thread_id == thread),
+            IntakeRecord::Stop { id, turn_id, at } => self.ledger.turn(turn_id).is_none_or(|turn| {
+                if turn.thread_id != thread { return false; }
+                let claim = StopClaim { turn_id: turn_id.clone(), intake_id: *id, requested_at: *at };
+                // An earlier intake can keep a settled Stop on disk. Only work the Stop
+                // can still affect needs this desk.
+                self.stop_waits_for_turn(&claim, Some(thread)) || self.stop_has_open_delivery(turn_id)
+            }),
             IntakeRecord::Drained { .. } => false,
         }
+    }
+
+    fn stop_waits_for_turn(&self, claim: &StopClaim, thread: Option<&str>) -> bool {
+        self.control.has_active_turn_id(&claim.turn_id) || self.ledger.pending_turns().iter()
+            .any(|turn| Some(turn.thread_id.as_str()) == thread && claim.covers(&turn.id, turn.intake_id))
+    }
+
+    fn stop_has_open_delivery(&self, turn_id: &str) -> bool {
+        self.ledger.delivery_chain(turn_id).iter().any(|id| {
+            self.ledger.turn(id).is_some_and(|turn| matches!(turn.state,
+                crate::ledger::TurnState::Received | crate::ledger::TurnState::InFlight))
+        })
     }
 
     /// End one parked desk: the cap's eviction and the idle retirement share this.
@@ -3260,16 +3277,11 @@ impl Spine {
                 IntakeRecord::Stop { id, turn_id, at } => {
                     let thread = self.ledger.turn(&turn_id).map(|turn| turn.thread_id.clone());
                     let claim = StopClaim { turn_id: turn_id.clone(), intake_id: id, requested_at: at };
-                    if self.control.has_active_turn_id(&turn_id) || self.ledger.pending_turns().iter()
-                        .any(|turn| Some(&turn.thread_id) == thread.as_ref() && claim.covers(&turn.id, turn.intake_id)) {
+                    if self.stop_waits_for_turn(&claim, thread.as_deref()) {
                         deferred_stop=true;
                         continue;
                     }
-                    let open = self.ledger.delivery_chain(&turn_id).iter().any(|id| {
-                        self.ledger.turn(id).is_some_and(|turn| matches!(turn.state,
-                            crate::ledger::TurnState::Received | crate::ledger::TurnState::InFlight))
-                    });
-                    if open {
+                    if self.stop_has_open_delivery(&turn_id) {
                         self.ledger.stop_turn(&turn_id, at)?;
                     }
                     if !deferred_stop {self.control.mark_drained(id).map_err(|e| SpineError::Steering(e.to_string()))?;}
