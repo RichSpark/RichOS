@@ -415,12 +415,14 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let memory_ready = context.as_ref().is_some_and(|context| context.memory_ready());
         let document_context = context.as_ref().is_some_and(|context| context.document_context());
         let spelling_hints = context.as_ref().map_or(&[][..], |context| context.hints.as_slice());
-        let use_local = operation.automatic && spelling_hints.is_empty();
+        let resolved = |candidate: &str| context.as_ref().is_none_or(|c| c.resolves_hints(&state, &original, candidate));
+        let use_local = operation.automatic && resolved(&original);
         let rules = use_local.then(|| writing::local_automatic(&original)).flatten();
         let formatted = if use_local && rules.is_none() { owner.formatter.edit(&original) } else { None };
-        let used_formatter = formatted.is_some();
-        let local = rules.or(formatted);
+        let attempted_formatter_edit = formatted.is_some();
+        let local = rules.or(formatted).filter(|candidate| resolved(candidate));
         let on_device = local.is_some();
+        let used_formatter = on_device && attempted_formatter_edit;
         let mut used_codex = false;
         let result = (|| {
             if let Some(text) = local {
@@ -429,6 +431,9 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
             }
             previous.finish();
             if flag.load(Ordering::Acquire) { return Err(Failure::Canceled); }
+            if !spelling_hints.is_empty() && context.as_ref().is_some_and(|c| !c.current(&state)) {
+                return Err(Failure::Canceled);
+            }
             let request = writing::Request { mode, original: &original, instruction: &instruction, spelling_hints };
             let enabled = operation.automatic && richos_core::codex_reviews::read_on(&state.data_dir);
             let primary = (|| {
@@ -444,7 +449,8 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
             match primary {
                 Err(failure) if enabled && writing::codex::unavailable(failure) => {
                     let permitted = || !flag.load(Ordering::Acquire) && binding(&worker_app) == operation.binding
-                        && automatic_allowed(&worker_app, &operation.binding) && richos_core::codex_reviews::read_on(&state.data_dir);
+                        && automatic_allowed(&worker_app, &operation.binding) && richos_core::codex_reviews::read_on(&state.data_dir)
+                        && (spelling_hints.is_empty() || context.as_ref().is_some_and(|c| c.current(&state)));
                     if !permitted() { return Err(Failure::Canceled); }
                     let engine = state.engine_dir.lock().map_err(|_| Failure::Unavailable)?.clone();
                     richos_core::runtime::verify_engine(&engine).map_err(|_| Failure::Unavailable)?;

@@ -49,6 +49,12 @@ impl Context {
         self.memory_rules.is_some()
     }
 
+    /// A company hint needs the external editor only when the local rules
+    /// cannot settle its spelling. Check the candidate again after formatting.
+    pub fn resolves_hints(&self, state: &AppState, original: &str, candidate: &str) -> bool {
+        self.hints.is_empty() || covers_new_spellings(original, &self.correct(state, candidate), &self.hints)
+    }
+
     pub fn correct(&self, state: &AppState, text: &str) -> String {
         if !self.scope.current(state) || doc_search::dictation_folder_revision(&state.search) != self.folder_revision {
             return text.to_owned();
@@ -218,6 +224,16 @@ fn matching_names<'a>(text: &'a str, keys: &'a BTreeSet<&str>) -> impl Iterator<
     words(text).filter(|word| distinctive(word) && keys.contains(normalized(word).as_str())).map(str::to_owned)
 }
 
+fn covers_new_spellings(original: &str, corrected: &str, hints: &[String]) -> bool {
+    let heard = spans(original);
+    hints.iter().all(|hint| {
+        let key = normalized(hint);
+        let count = heard.iter().filter(|(sound, _)| *sound == key).count();
+        let exact = |text: &str| words(text).filter(|word| *word == hint).count();
+        count > exact(original) && exact(corrected) == count
+    })
+}
+
 fn active_thread_names(ledger: &richos_core::ledger::Ledger, binding: &ThreadBinding, keys: &BTreeSet<&str>, phrases: &phrases::Heard, deadline: Instant) -> Vec<String> {
     use richos_core::ledger::Source;
     if Instant::now() >= deadline { return Vec::new(); }
@@ -372,6 +388,19 @@ fn candidates<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_spelling_must_resolve_every_hint_in_the_actual_candidate() {
+        let original = "Ask Cedar Ops whether CedarOps should contact Mira.";
+        let hints = vec!["CedarOps".to_owned()];
+        let corrected = "Ask CedarOps whether CedarOps should contact Mira.";
+        assert!(covers_new_spellings(original, corrected, &hints));
+        assert!(!covers_new_spellings(original, original, &hints));
+        assert!(!covers_new_spellings(original, "Ask CedarOpsLab whether CedarOps should contact Mira.", &hints));
+        assert!(!covers_new_spellings(original, "Ask Cedarops whether CedarOps should contact Mira.", &hints));
+        assert!(!covers_new_spellings(original, corrected, &["CedarOps".into(), "Myra".into()]));
+        assert!(!covers_new_spellings("Please contact Mira.", "Please contact Myra.", &["Myra".into()]));
+    }
 
     #[test]
     fn document_scope_uses_registered_canonical_roots() {
