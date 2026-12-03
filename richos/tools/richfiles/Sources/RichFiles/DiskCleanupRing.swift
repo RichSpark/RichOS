@@ -139,6 +139,7 @@ final class CleanupRingView: NSView {
     private var rotation = -0.48
     private var rotations: [URL: Double] = [:]
     private var zoom = 1.0
+    private var isZoomed: Bool { zoom > 1 }
     private var displayedZoom = 1.0
     private var displayedOffset = CGPoint.zero
     private var lift = 0.0
@@ -192,6 +193,7 @@ final class CleanupRingView: NSView {
         input = next
         if latestReset != next.resetZoom || scopeChanged {
             latestReset = next.resetZoom
+            limitTravel = 0
             zoom = 1
             displayedZoom = 1
             displayedOffset = .zero
@@ -607,7 +609,7 @@ final class CleanupRingView: NSView {
         // The path to the card or inspector can cross other blocks. Hover may
         // highlight those faces, but only an explicit selection can move the card.
         if hover != next {
-            if next == CleanupRingSlice.otherItemsID, zoom <= 1.02, bounds.width > 0, bounds.height > 0 {
+            if next == CleanupRingSlice.otherItemsID, !isZoomed, bounds.width > 0, bounds.height > 0 {
                 input?.onAnchor(CGPoint(x: point.x / bounds.width, y: point.y / bounds.height))
             }
             hover = next
@@ -641,7 +643,8 @@ final class CleanupRingView: NSView {
         if event.clickCount > 1 && sectors.contains(where: { $0.id == id && $0.folder }) {
             input?.onOpen(id)
         } else {
-            if zoom > 1.02, id != zoomTarget, bounds.width > 0, bounds.height > 0 {
+            if isZoomed, id != zoomTarget, bounds.width > 0, bounds.height > 0 {
+                limitTravel = 0
                 zoomTarget = id
                 input?.onAnchor(CGPoint(x: point.x / bounds.width, y: point.y / bounds.height))
                 input?.onZoom(id, true)
@@ -655,7 +658,7 @@ final class CleanupRingView: NSView {
     }
 
     private func handleWheel(_ event: NSEvent) -> Bool {
-        guard event.momentumPhase.isEmpty else { return wheelNavigated || zoom > 1.02 }
+        guard event.momentumPhase.isEmpty else { return wheelNavigated || isZoomed }
         let phase = event.phase
         let idle = lastWheelTime.map { event.timestamp - $0 } ?? .infinity
         // Trackpads delimit gestures explicitly. Treat a pause between wheel
@@ -663,27 +666,32 @@ final class CleanupRingView: NSView {
         if phase.contains(.began) || (phase.isEmpty && idle > 0.24) {
             wheelNavigated = false
             wheelChangedZoom = false
-            if phase.contains(.began) || idle > 0.7 { limitTravel = 0 }
+            // Slow mechanical notches can be almost a second apart.
+            let travelTimeout = event.hasPreciseScrollingDeltas ? 0.7 : 1.2
+            if phase.contains(.began) || idle > travelTimeout { limitTravel = 0 }
         }
         lastWheelTime = event.timestamp
         let sinceNavigation = lastNavigation.map { event.timestamp - $0 } ?? .infinity
         guard sinceNavigation >= 0.6 else { return true }
         guard !wheelNavigated, !phase.contains(.cancelled), !phase.contains(.ended) else {
-            return wheelNavigated || zoom > 1.02
+            return wheelNavigated || isZoomed
         }
 
         let point = convert(event.locationInWindow, from: nil)
         let delta = event.scrollingDeltaY
         guard delta != 0, abs(delta) >= abs(event.scrollingDeltaX) else { return false }
+        // AppKit may report a fraction of a line for one slow wheel notch.
+        // Keep every discrete notch useful while preserving precise pixel input.
+        let precise = event.hasPreciseScrollingDeltas
+        let amount = precise ? abs(delta) : max(1, abs(delta))
         let id = zoomTarget ?? target(at: point)
-        let returning = zoom == 1 && delta < 0 && input?.canGoUp == true
+        let returning = !isZoomed && delta < 0 && input?.canGoUp == true
         let entering = zoom == Self.maximumZoom && delta > 0 && sectors.contains { $0.id == id && $0.folder }
         if returning || entering {
             // Let users stop at the overview or read the fully enlarged card.
             // Crossing a folder boundary takes a separate, deliberate scroll.
             guard !wheelChangedZoom else { return true }
-            let distance = abs(delta) * (event.hasPreciseScrollingDeltas ? 1 : 60)
-            limitTravel += min(60, distance)
+            limitTravel += precise ? min(60, amount) : 60
             guard limitTravel > 200, sinceNavigation >= 0.7 else { return true }
             wheelNavigated = true
             lastNavigation = event.timestamp
@@ -692,12 +700,12 @@ final class CleanupRingView: NSView {
             else if let id { input?.onOpen(id) }
             return true
         }
-        limitTravel = 0
-        guard id != nil || zoom > 1.01 || event.modifierFlags.contains(.control) else {
+        guard id != nil || isZoomed || event.modifierFlags.contains(.control) else {
             return false
         }
         let previous = zoom
-        applyZoom(exp(Double(delta) * (event.hasPreciseScrollingDeltas ? 0.019 : 0.20)), at: point, id: id)
+        let step = amount * (precise ? 0.019 : 0.20)
+        applyZoom(exp(delta > 0 ? step : -step), at: point, id: id)
         if previous != zoom { wheelChangedZoom = true }
         return true
     }
@@ -711,10 +719,20 @@ final class CleanupRingView: NSView {
         if zoomTarget == nil, id != nil, bounds.width > 0, bounds.height > 0 {
             input?.onAnchor(CGPoint(x: point.x / bounds.width, y: point.y / bounds.height))
         }
+        limitTravel = 0
         let previous = zoom
-        zoom = min(Self.maximumZoom, max(1, zoom * factor))
+        // Snap only on approach so small wheel and pinch movements can always
+        // leave either limit. The card and navigation use the same zoom state.
+        let proposed = previous * factor
+        if factor < 1 && proposed <= 1.02 {
+            zoom = 1
+        } else if factor > 1 && proposed >= Self.maximumZoom / 1.02 {
+            zoom = Self.maximumZoom
+        } else {
+            zoom = proposed
+        }
         let effectiveRatio = zoom / previous
-        if zoom > 1.02 {
+        if isZoomed {
             let anchor = CGPoint(x: bounds.midX, y: bounds.midY + min(bounds.height * 0.09, 44) * ease(lift))
             let limit = bounds.width * 0.8
             filterOffset.x = max(-limit, min(limit, filterOffset.x * effectiveRatio + (1 - effectiveRatio) * (point.x - anchor.x)))
@@ -728,7 +746,7 @@ final class CleanupRingView: NSView {
             displayedZoom = zoom
             displayedOffset = filterOffset
         } else { animate() }
-        input?.onZoom(zoomTarget, zoom > 1.02)
+        input?.onZoom(zoomTarget, isZoomed)
         needsDisplay = true
     }
 

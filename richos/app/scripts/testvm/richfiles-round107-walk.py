@@ -1594,9 +1594,10 @@ class Walk:
         send(self.wheel, *point, -1)
         button("Look inside Exports")
         self.record(f"{theme}: long gestures stop at both limits and a stray notch stays in place", True)
-        send(self.wheel, *point, -5)
+        # The hole has no hit target. At full view the entire chart must accept a return.
+        send(self.wheel, x + w // 2, y + h // 2, -5)
         button("Look inside Projects")
-        self.record(f"{theme}: ordinary wheel zoomed, entered Projects and returned to its parent", True)
+        self.record(f"{theme}: ordinary wheel entered Projects and returned over the empty center", True)
         send(self.hover, *child)
         wait_node(root + "/Projects/Exports", "--role", "AXStaticText", "--value")
         send(self.wheel, *child, 12)
