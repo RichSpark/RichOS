@@ -478,7 +478,16 @@ async function main() {
     assert(await writing.isDisabled(),"first consent belongs to the explicit action, not a settings shortcut");
     const automatic = page.getByRole("switch", {name:"Clean up automatically", exact:true});
     assertEqual(await automatic.getAttribute("aria-checked"),"false");
-    assert((await text(page,"#dict-more-body")).includes("RichScribe can send draft text while you speak and matching spelling hints to Claude Code using your current subscription. Longer recordings can use several requests. Your audio and file paths stay on this Mac."));
+    const disclosure = await text(page, "#dict-more-body");
+    for (const detail of [
+      "draft text while you speak and matching spelling hints to Claude Code",
+      "If Claude Code is unavailable and Codex reviews are enabled in RichOS",
+      "using your ChatGPT subscription",
+      "Longer recordings can use several requests.",
+      "S1-mini by Superwhisper (484 MB)",
+      "RichFinder folders, Loro memory and saved vocabulary across companies",
+      "Your audio and file paths stay on this Mac."
+    ]) assert(disclosure.includes(detail), "automatic cleanup explains " + detail);
     await automatic.click();
     await page.waitForFunction(() => document.querySelector('[data-act="automatic-cleanup"]').getAttribute("aria-checked") === "true");
     assert((await calls(page)).includes("dictation_automatic_cleanup:true"));
