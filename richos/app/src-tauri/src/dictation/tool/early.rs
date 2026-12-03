@@ -64,7 +64,7 @@ impl Early {
         let worker = thread::Builder::new()
             .name("dictation-early-cleanup".into())
             .spawn(move || {
-                let mut last_call = None;
+                let mut last_provider = None;
                 let mut latest = None;
                 while !flag.load(Ordering::Acquire) {
                     match drafts.recv_timeout(Duration::from_millis(40)) {
@@ -72,7 +72,8 @@ impl Early {
                         Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
-                    if last_call.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(6)) {
+                    if last_provider.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(6))
+                    {
                         continue;
                     }
                     let Some(input) = latest.take() else {
@@ -89,7 +90,7 @@ impl Early {
                         }
                         pending.active = Some(input.clone());
                     }
-                    last_call = Some(Instant::now());
+                    let began = Instant::now();
                     let result = revise(&input, &flag).filter(|r| r.provider_failure.is_none());
                     let mut pending = lock.lock().unwrap_or_else(|p| p.into_inner());
                     pending.active = None;
@@ -97,6 +98,11 @@ impl Early {
                     let Some(revision) = result else {
                         break;
                     };
+                    // Local formatting consumes no subscription turn. A later
+                    // partial can start a provider request as soon as it needs one.
+                    if !revision.on_device {
+                        last_provider = Some(began);
+                    }
                     if pending.results.len() == 3 {
                         pending.results.pop_front();
                     }
@@ -179,6 +185,47 @@ impl Drop for Early {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_draft_allows_the_next_cloud_candidate_without_throttling() {
+        let first = "We have 40 seats available for our visitors today.";
+        let second = "We have 40 seats available for our visitors today. Actually make that 30.";
+        let (seen, ready) = mpsc::channel();
+        let (go, permit) = mpsc::channel();
+        let (mut early, feed) = Early::start(move |s, _| {
+            let local = s == first;
+            if local {
+                seen.send(()).unwrap();
+                permit.recv().unwrap();
+            }
+            Some(automatic::Revision {
+                request: s.into(),
+                text: s.into(),
+                on_device: local,
+                used_formatter: false,
+                used_codex: !local,
+                context_ms: None,
+                spelling_hints: None,
+                locally_corrected: false,
+                memory_ready: false,
+                document_context: false,
+                provider_failure: None,
+                provider_ms: Some(0),
+            })
+        })
+        .unwrap();
+        feed.send(first.into()).unwrap();
+        ready.recv().unwrap();
+        feed.send(second.into()).unwrap();
+        drop(feed);
+        go.send(()).unwrap();
+        early.worker.take().unwrap().join().unwrap();
+        let result = early
+            .resolve(second, &AtomicBool::new(false), Instant::now())
+            .unwrap();
+        assert_eq!(result.request, second);
+        assert!(result.used_codex);
+    }
 
     #[test]
     fn finish_joins_the_matching_request_that_has_already_started() {
