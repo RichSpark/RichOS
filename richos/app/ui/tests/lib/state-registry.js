@@ -155,6 +155,7 @@ module.exports = [
   {"s":"Used when Capture from any app is on.","c":"INFORMATIONAL","why":"Clarifies that editing the saved chord alone does not register a global shortcut."},
   {"s":"capture request folder is not private","c":"NOT-RENDERED","why":"An internal permission check reported as a generic native launch failure."},
   {"s":"home directory is unavailable","c":"NOT-RENDERED","why":"An internal filesystem error reported as a generic native launch failure."},
+  {"s":"account home directory is unavailable","c":"NOT-RENDERED","why":"The capture bridge handles this account lookup failure and shows its generic launch error with the retry control."},
   {"s":"macOS could not open RichGlance","c":"NOT-RENDERED","why":"An internal Launch Services failure reported as a generic native log entry."},
 
   // RichPass page, round 65.1.
