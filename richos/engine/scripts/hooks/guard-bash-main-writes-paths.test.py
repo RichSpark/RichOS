@@ -173,6 +173,24 @@ class WritePaths(unittest.TestCase):
         self.verdict(f'cd "{self.root}/src/work" && cd .. && touch sample.txt', 2, self.work)
         self.assertFalse((self.root / 'src/sample.txt').exists())
 
+    def test_logical_cd_into_a_directory_created_by_mkdir(self):
+        (self.work / 'reference').symlink_to(self.root / 'src/sub', target_is_directory=True)
+        for path, destination in (('output', 'output'), ('nested/child', 'nested')):
+            with self.subTest(path=path):
+                (self.root / 'src' / destination).mkdir()
+                transition = f'mkdir -p {path} && cd -L reference/../{destination}'
+                self.assertFalse((self.work / destination).exists())
+                self.verdict(f'{transition} && touch sample.txt', 0, self.work)
+                subprocess.run(['/bin/bash', '-c',
+                                f'{transition} && [ "$PWD" = "{self.work / destination}" ]'
+                                ' && touch sample.txt'],
+                               cwd=self.work, capture_output=True, check=True)
+                self.assertTrue((self.work / destination / 'sample.txt').is_file())
+                self.assertFalse((self.root / 'src' / destination / 'sample.txt').exists())
+        (self.root / 'src' / 'removed').mkdir()
+        self.verdict('mkdir -p removed && rmdir removed && cd -L reference/../removed'
+                     ' && touch sample.txt', 2, self.work)
+
     def test_32_physical_aliases(self):
         for target in (self.root / 'src/file', self.alias / 'src/file'):
             with self.subTest(target=target):
