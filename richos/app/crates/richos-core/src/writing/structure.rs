@@ -122,8 +122,6 @@ fn punctuate_request(text: String) -> String {
     umless::mark_questions(&text)
 }
 
-// The upstream rule supplies the repair. Require proof that it copied all
-// words following the replacement, including the reason or a condition.
 /// Only splice a short replacement into the preceding phrase. A new
 /// proposition may explain an earlier mistake several sentences back.
 pub fn short_replacement<'a>(words: impl Iterator<Item = &'a str>) -> bool {
@@ -140,6 +138,45 @@ pub fn short_replacement<'a>(words: impl Iterator<Item = &'a str>) -> bool {
         }
     }
     count > 0
+}
+
+// A bare replacement count edits a single quantity in place. Keep the
+// entire object, including units and destinations. Defer compound values,
+// competing quantities and changes that may need singular agreement.
+fn replace_count(before: &[&str], replacement: &str) -> Option<String> {
+    let value = replacement.trim_end_matches(['.', '!', '?']);
+    if value.parse::<u64>().ok()? <= 1 {
+        return None;
+    }
+    let mut words = before.to_vec();
+    let last = words.last_mut()?;
+    *last = last.trim_end_matches(['.', ',']);
+    let mut index = None;
+    for (i, word) in words.iter().enumerate() {
+        if let Ok(count) = word.parse::<u64>() {
+            if count <= 1 || index.is_some() {
+                return None;
+            }
+            index = Some(i);
+        } else if !word.bytes().all(|c| c.is_ascii_alphabetic())
+            || matches!(
+                key(word).as_str(),
+                "and" | "or" | "not" | "hundred" | "thousand" | "million"
+            )
+        {
+            return None;
+        }
+    }
+    let index = index?;
+    if words.len() - index > 6 {
+        return None;
+    }
+    words[index] = value;
+    Some(format!(
+        "{}{}",
+        words.join(" "),
+        &replacement[value.len()..]
+    ))
 }
 
 fn explicit_repair(raw: &[&str], keys: &[String]) -> Option<String> {
@@ -170,6 +207,12 @@ fn explicit_repair(raw: &[&str], keys: &[String]) -> Option<String> {
     // explicit whole-sentence restart may decide how much to remove.
     if keys[cue] == "scratch" && raw[cue + len - 1].ends_with(['.', '!', '?']) {
         return None;
+    }
+    if keys[cue + 1] == "make"
+        && cue + len + 1 == raw.len()
+        && keys[cue + len].bytes().all(|c| c.is_ascii_digit())
+    {
+        return replace_count(&raw[..cue], raw[cue + len]);
     }
     let mut source = raw.to_vec();
     source[cue - 1] = source[cue - 1].trim_end_matches(['.', ',']);
@@ -433,6 +476,52 @@ pub(super) fn edit(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_count_preserves_the_object_unit_and_recipient() {
+        for (spoken, expected) in [
+            (
+                "We need 3 laptops for the new hires, actually make that 4.",
+                "We need 4 laptops for the new hires.",
+            ),
+            (
+                "Transfer 200 dollars to savings, no make that 300.",
+                "Transfer 300 dollars to savings.",
+            ),
+            ("Order 5 boxes, no make that 6.", "Order 6 boxes."),
+            (
+                "Set the timer for 20 minutes. Actually, make it 25.",
+                "Set the timer for 25 minutes.",
+            ),
+            ("Invite 30 guests, no make it 40.", "Invite 40 guests."),
+            (
+                "Book the room for 10 people, actually make it 12.",
+                "Book the room for 12 people.",
+            ),
+        ] {
+            assert_eq!(
+                crate::writing::local_automatic(spoken).as_deref(),
+                Some(expected),
+                "{spoken}"
+            );
+        }
+    }
+
+    #[test]
+    fn uncertain_quantity_scope_requires_the_editor() {
+        for spoken in [
+            "Send 30 tickets to the office, no make that 40 tickets.",
+            "Order 3 boxes for 8 guests, actually make it 5.",
+            "Set the timer for 20 minutes, actually make it 1.",
+            "Order three boxes, no make that four.",
+        ] {
+            assert!(
+                crate::writing::local_automatic(spoken).is_none(),
+                "{spoken}"
+            );
+            assert_eq!(crate::writing::retract_ending(spoken), spoken);
+        }
+    }
 
     #[test]
     fn keeps_the_entire_replacement_and_its_condition() {

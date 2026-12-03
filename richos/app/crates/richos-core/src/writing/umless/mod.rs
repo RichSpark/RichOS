@@ -1,6 +1,7 @@
 //! Adapted from Umless at ea8b9e7e6c41939a34f5492a1ac96d819fd809a1.
 //! Only the everyday-word classification, question punctuation and explicit
 //! retraction rules are included. One let chain is expressed with Option::filter for Rust 2021. RichScribe chooses when to apply them.
+//! RichScribe also rejects numeric retractions that would discard the object.
 
 const FUNCTION_WORDS: &[&str] = &[
     "a", "an", "the", "and", "or", "but", "so", "to", "of", "in", "on", "at", "for", "with", "by",
@@ -238,12 +239,15 @@ const WEEKDAYS: &[&str] = &[
 /// Words that can stand in for each other in a correction: a phrase starting with "the"
 /// replaces one starting with "my", "on Friday" replaces "to Thursday".
 fn same_slot(a: &str, b: &str) -> bool {
-    let number = |w: &str| w.chars().all(|c| c.is_ascii_digit()) || numbers_word(w);
     a == b
         || [DETERMINERS, PREPOSITIONS, WEEKDAYS]
             .iter()
             .any(|set| set.contains(&a) && set.contains(&b))
         || (number(a) && number(b))
+}
+
+fn number(word: &str) -> bool {
+    !word.is_empty() && (word.bytes().all(|c| c.is_ascii_digit()) || numbers_word(word))
 }
 
 fn numbers_word(w: &str) -> bool {
@@ -307,6 +311,14 @@ pub(super) fn retract(raw: &str) -> String {
             i += 1;
             continue;
         };
+        // Both final cleanup and prepared speech use this rule. A numeric
+        // anchor alone cannot authorize dropping its unit, object or qualifier.
+        let suffix = &words[a + 1..i];
+        if words[a..i].iter().any(|word| number(word))
+            && (!number(&words[a]) || !words[fix + 1..].starts_with(suffix))
+        {
+            return raw.to_owned();
+        }
         // Keep what the dropped phrase's first word was carrying in front ("(my" → "(").
         let lead: String = toks[a]
             .chars()
