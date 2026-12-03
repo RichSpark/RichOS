@@ -74,6 +74,7 @@ struct DiskCleanupRing: NSViewRepresentable {
     let onReview: (URL) -> Void
     let onZoom: (URL?, Bool) -> Void
     var scope: URL? = nil
+    var previewBytes: Int64? = nil
     var availableFraction: Double? = nil
     var canGoUp = false
     var onInspect: (URL?) -> Void = { _ in }
@@ -181,9 +182,9 @@ final class CleanupRingView: NSView {
     }
 
     func update(_ next: DiskCleanupRing) {
-        let changed = input?.slices != next.slices
+        let changed = input?.slices != next.slices || input?.previewBytes != next.previewBytes
         if input?.settledSlices != next.settledSlices {
-            settledSectors = next.settledSlices.map(Self.layout)
+            settledSectors = next.settledSlices.map { Self.layout($0) }
         }
         if let scope = input?.scope, scope != next.scope { rotations[scope] = rotation }
         let previousScope = input?.scope
@@ -204,7 +205,7 @@ final class CleanupRingView: NSView {
             let deleted = Set(next.slices.filter { $0.disposition == .deleted }.map(\.id))
             if !deleted.subtracting(previousDeleted).isEmpty { sink = next.reduceMotion ? 1 : 0 }
             previousDeleted = deleted
-            sectors = Self.layout(next.slices)
+            sectors = Self.layout(next.slices, previewBytes: next.previewBytes)
         }
         if scopeChanged, !next.reduceMotion, let previousScope, let scope = next.scope {
             if scope.deletingLastPathComponent().standardizedFileURL == previousScope.standardizedFileURL {
@@ -230,9 +231,11 @@ final class CleanupRingView: NSView {
         needsDisplay = true
     }
 
-    private static func layout(_ slices: [CleanupRingSlice]) -> [Sector] {
+    private static func layout(_ slices: [CleanupRingSlice], previewBytes: Int64? = nil) -> [Sector] {
         let slices = slices.filter { $0.bytes > 0 }
-        let total = slices.reduce(0.0) { $0 + Double($1.bytes) }
+        // Leave unlisted space empty until the remaining entries arrive.
+        let shown = slices.reduce(0.0) { $0 + Double($1.bytes) }
+        let total = max(shown, Double(previewBytes ?? 0))
         guard total > 0 else { return [] }
         let tau = Double.pi * 2
         var angle = -Double.pi / 2

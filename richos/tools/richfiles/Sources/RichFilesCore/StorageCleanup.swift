@@ -115,9 +115,14 @@ public struct CleanupInventory: Sendable {
     /// Largest immediate children of a measured folder, including each child's descendants.
     /// Reading this summary never starts a second filesystem walk.
     public func largestChildren(of url: URL) -> [CleanupCandidate] {
-        guard let branch = branches[url.lastPathComponent], branch.row?.url == url,
-              branch.row?.isFolder == true else { return [] }
-        return branch.topChildren
+        folderPreview(of: url)?.rows ?? []
+    }
+
+    public func folderPreview(of url: URL) -> (rows: [CleanupCandidate], allocated: Int64)? {
+        guard let branch = branches[url.lastPathComponent], let folder = branch.row,
+              folder.url == url, folder.isFolder, !branch.topChildren.isEmpty else { return nil }
+        // A scan inside the folder counts its contents and excludes the directory entry itself.
+        return (branch.topChildren, branch.allocated - folder.allocated)
     }
 
     /// Returns nil when no affected path is in this scan. A path at or above

@@ -61,7 +61,8 @@ final class DiskCleanupModel: ObservableObject {
     @Published private(set) var scan = ScanState.scanning
     @Published private(set) var inventory: CleanupInventory?
     // Give the wheel an immediate landing view while the full child scan is running.
-    @Published private(set) var openingRows: [CleanupCandidate] = []
+    @Published private(set) var opening: (rows: [CleanupCandidate], allocated: Int64)?
+    var measuredAllocation: Int64? { inventory?.allocated ?? opening?.allocated }
     @Published private(set) var space: Space?
     @Published private(set) var duplicateState: ScanState?
     @Published private(set) var duplicates: DuplicateFileReport?
@@ -132,7 +133,7 @@ final class DiskCleanupModel: ObservableObject {
     var ready: Bool { !preparing && !actions.busy && !measuringSpace }
 
     func entries(_ filter: Filter) -> [CleanupCandidate] {
-        guard let inventory else { return filter == .largest ? openingRows : [] }
+        guard let inventory else { return filter == .largest ? (opening?.rows ?? []) : [] }
         let cutoff = Calendar.current.date(byAdding: .day, value: -minimumDays, to: Date()) ?? Date()
         let minimum = Int64(minimumMB) * 1_000_000
         switch filter {
@@ -165,7 +166,7 @@ final class DiskCleanupModel: ObservableObject {
             breadcrumbs.append(parent)
         }
         filter = .largest
-        let preview = inventory?.largestChildren(of: item.url) ?? []
+        let preview = inventory?.folderPreview(of: item.url)
         visit(item.url, preview: preview)
     }
 
@@ -177,11 +178,11 @@ final class DiskCleanupModel: ObservableObject {
         if scan == .scanning { reselect = child }
     }
 
-    private func visit(_ url: URL, preview: [CleanupCandidate] = []) {
+    private func visit(_ url: URL, preview: (rows: [CleanupCandidate], allocated: Int64)? = nil) {
         guard url != folder else { return }
         folder = url
         reselect = nil
-        openingRows = preview
+        opening = preview
         selected = nil
         space = nil
         reviewing = false
@@ -197,8 +198,8 @@ final class DiskCleanupModel: ObservableObject {
         let prior = fresh ? nil : cache[location]
         let changed = pending[location] ?? []
         inventory = prior
+        if prior != nil { opening = nil }
         if prior != nil && changed.isEmpty {
-            openingRows = []
             scan = .complete
             refreshSpace()
             return
@@ -233,7 +234,7 @@ final class DiskCleanupModel: ObservableObject {
                     guard let self, !Task.isCancelled, self.scanID == id else { break }
                     switch update {
                     case .progress(let report):
-                        if self.openingRows.isEmpty { self.inventory = report }
+                        if self.opening == nil { self.inventory = report }
                         total = report.visited
                         if firstRows == nil, !report.rows.isEmpty { firstRows = RichFilesDiagnostics.milliseconds(since: started) }
                     case .complete(let report):
@@ -241,7 +242,7 @@ final class DiskCleanupModel: ObservableObject {
                         total = report.visited
                         outcome = report.unavailable == 0 && report.otherVolumes == 0 ? .complete : .issues
                         self.inventory = report
-                        self.openingRows = []
+                        self.opening = nil
                         if self.cache.count >= 8, self.cache[location] == nil, let oldest = self.cache.keys.first {
                             self.cache.removeValue(forKey: oldest)
                             self.pending.removeValue(forKey: oldest)
@@ -254,7 +255,7 @@ final class DiskCleanupModel: ObservableObject {
                         }
                         self.scan = .complete
                     case .unavailable(let message):
-                        self.openingRows = []
+                        self.opening = nil
                         outcome = .unavailable
                         self.scan = .unavailable(message)
                     }

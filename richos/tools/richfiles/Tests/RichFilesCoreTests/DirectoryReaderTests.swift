@@ -181,6 +181,22 @@ final class DirectoryReaderTests: XCTestCase {
         }
     }
 
+    func testOpeningSummaryKeepsTheFullAllocationWhenOnlySixChildrenFit() throws {
+        try fixture { root in
+            let folder = root.appendingPathComponent("Projects", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for index in 0..<12 {
+                try write("entry-\(index).txt", in: folder, text: String(repeating: "x", count: 16_384))
+            }
+            let parent = try StorageAnalysis.cleanup(in: root)
+            let preview = try XCTUnwrap(parent.folderPreview(of: folder))
+            let complete = try StorageAnalysis.cleanup(in: folder)
+            XCTAssertEqual(preview.rows.count, 6)
+            XCTAssertEqual(preview.allocated, complete.allocated)
+            XCTAssertGreaterThan(preview.allocated, preview.rows.reduce(0) { $0 + $1.allocated })
+        }
+    }
+
     func testCleanupReviewRefusesEditedFilesAndChangedDuplicateKeeper() throws {
         try fixture { root in
             try write("keep.txt", in: root, text: "original")

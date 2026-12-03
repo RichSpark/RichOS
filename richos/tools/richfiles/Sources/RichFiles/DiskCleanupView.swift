@@ -60,7 +60,7 @@ struct DiskCleanupView: View {
         return model.availableBytes
     }
     private var available: String { displayedAvailableBytes.map(formattedBytes) ?? "Unavailable" }
-    private var allocated: String { model.inventory.map { formattedBytes($0.allocated) } ?? "" }
+    private var allocated: String { model.measuredAllocation.map { formattedBytes($0) } ?? "" }
     private var inspected: CleanupCandidate? {
         (zoomTarget ?? hovered).flatMap(find) ?? model.selected ?? model.displayed.first
     }
@@ -69,7 +69,7 @@ struct DiskCleanupView: View {
         return Double(free) / Double(total)
     }
     private var scale: CGFloat { textSize.scale }
-    private var canUse3D: Bool { model.scan == .complete || !model.openingRows.isEmpty || model.inTrash }
+    private var canUse3D: Bool { model.scan == .complete || model.opening != nil || model.inTrash }
 
     var body: some View {
         GeometryReader { geometry in
@@ -102,7 +102,7 @@ struct DiskCleanupView: View {
         .onDisappear { model.close(); previewTask?.cancel() }
         .onChange(of: title) { titleChanged($0) }
         .onChange(of: model.scan) { value in
-            if value == .scanning && model.openingRows.isEmpty { raised = false }
+            if value == .scanning && model.opening == nil { raised = false }
             if value == .complete && !flatRequested { raised = true }
         }
         .onChange(of: model.folder) { _ in
@@ -719,7 +719,8 @@ struct DiskCleanupView: View {
                                 zoomed = isZoomed
                                 if let id, id != model.selected?.id, let item = find(id) { model.selected = item }
                             },
-                            scope: model.folder, availableFraction: availableFraction, canGoUp: model.canGoUp || hasEarlier,
+                            scope: model.folder, previewBytes: model.opening?.allocated,
+                            availableFraction: availableFraction, canGoUp: model.canGoUp || hasEarlier,
                             onInspect: { hovered = $0 }, onAnchor: { zoomAnchor = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(RadialGradient(colors: [palette.floating, palette.pane], center: .center,
@@ -774,9 +775,9 @@ struct DiskCleanupView: View {
     }
 
     private func share(_ item: CleanupCandidate) -> String {
-        guard let report = model.inventory, report.allocated > 0,
+        guard let total = model.measuredAllocation, total > 0,
               item.url.path.hasPrefix(model.folder.path == "/" ? "/" : model.folder.path + "/") else { return "" }
-        let fraction = Double(item.allocated) / Double(report.allocated)
+        let fraction = Double(item.allocated) / Double(total)
         return "\(fraction.formatted(.percent.precision(.fractionLength(0...1)))) of \(model.name)"
     }
 
