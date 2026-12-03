@@ -3170,11 +3170,22 @@ Watcher("", "", World()).look(now, {})
 assert starts == [(item.work, "handover", 2)], starts
 assert len(rw.channels.read(locator)["records"]) == 1
 starts.clear()
-for _ in range(rw.MAX_LOSSES - 1):
-    rw.append_jsonl(rw._p("attempts.jsonl"), same)
+watcher = rw.Watcher("", "", World())
+foreign = dict(other, id="foreign-verdict", at=rw.iso(now), verdict="passed")
+foreign_hold = dict(foreign, id="foreign-hold", verdict=None, quota_held=True)
+lock, info = watcher.take_lock(item, "handover", now, 2)
+lost = watcher.settle(lock, info, now + 1, [foreign, foreign_hold])
+assert lost["outcome"] == "lost" and lost["work"] == item.work, lost
+rw.append_jsonl(rw.review_ledger(), dict(foreign, trigger="handover"))
 Watcher("", "", World()).look(now + cooldown, {})
 assert not starts, starts
 assert any("NO VERDICT TWICE" in row["text"] for row in rw.channels.read(locator)["records"])
+
+lock, info = watcher.take_lock(item, "handover", now, 2)
+own = dict(foreign, id="own-verdict", work=item.work)
+verdict = watcher.settle(lock, info, now + 1, [foreign, own])
+assert verdict["outcome"] == "verdict" and verdict["work"] == item.work, verdict
+assert not rw.Book([], {}, [same, lost, verdict], app=True).losses
 
 native = rw.Item("teammate:fixture", "worker", repo, tip, base, "ended", source="app")
 native_loss = dict(other, work=native.work, ended_at=now)
@@ -3184,8 +3195,8 @@ assert rw.due([native], book, now + cooldown, {}, 3600) == [(native, "handover",
 PY
 check "W42 desktop retries dedicated Codex handovers per job and keeps app-native cooldown" $? "see above"
 
-# W43: a watcher that cannot finish acquiring its local lock must leave the
-# company review available. Once acquired, the owner survives a restart.
+# W43: failures before launch leave the company review available. After a
+# successful launch, the owner survives a restart and a failed retry.
 python3 - "$LIB" "$SB/w43" "$REPO" "$CTIP" "$BASE" <<'PY'
 import os, sys
 from pathlib import Path
@@ -3203,6 +3214,8 @@ item = rw.Item(f"branch:{repo}:codex/fixture", "codex", repo, tip, base, "ended"
                branch="codex/fixture", source="codex")
 item.channel = {"locator": locator, "message_id": "fixture-ready"}
 world = object.__new__(rw.AppWorld)
+world.app_state = directory
+(root / "turn-gate.json").write_text(rw.json.dumps({"open": [scope]}))
 watcher = rw.Watcher("", "", world)
 now = 1800000000
 
@@ -3219,13 +3232,40 @@ def refuses_local_lock(operation):
 os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "first")
 refuses_local_lock(patch.object(rw, "lock_path", side_effect=PermissionError("cannot resolve lock")))
 
+
+def claims():
+    return list(Path(locator).glob("review-owner-*.json"))
+
+
+assert not claims()
+
+os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "failed")
+
+
+def failed_launch(*_args, **_kwargs):
+    with patch.dict(os.environ, REVIEW_WATCH_STATE_DIR=str(root / "replacement")):
+        assert rw.Watcher("", "", world).take_lock(item, "handover", now, 1) is None
+    raise OSError("fixture launcher could not start")
+
+
+with patch.object(watcher, "spawn", side_effect=failed_launch) as launch:
+    assert watcher.start(item, "handover", now, 1) is None
+    launch.assert_called_once()
+assert not claims(), "failed launch left a company claim"
+assert not Path(rw.lock_path(repo, tip)).exists()
+assert [attempt["outcome"] for attempt in rw.read_jsonl(rw._p("attempts.jsonl"))] == ["lost"]
+
 os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "replacement")
+launcher = root / "launcher.sh"
+launcher.write_text("exit 0\n")
+os.environ["REVIEW_WATCH_SECOND_REVIEW"] = str(launcher)
 replacement = rw.Watcher("", "", world)
-got = replacement.take_lock(item, "handover", now + 1, 1)
-assert got is not None, "failed start kept the replacement from acquiring the review"
-lock, info = got
-claims = list(Path(locator).glob("review-owner-*.json"))
-assert len(claims) == 1 and rw.channels.load(claims[0])["owner"] == rw.state_root(), claims
+info = replacement.start(item, "handover", now + 1, 1)
+assert info is not None, "failed start kept the replacement from launching"
+assert replacement.children[info["pid"]].wait(timeout=5) == 0
+[claim] = claims()
+assert rw.channels.load(claim)["owner"] == rw.state_root()
+lock = rw.lock_path(repo, tip)
 assert replacement.settle(lock, info, now + 2, [], "lost")["outcome"] == "lost"
 assert not Path(lock).exists()
 
@@ -3234,17 +3274,134 @@ assert rw.Watcher("", "", world).take_lock(item, "handover", now + 3, 1) is None
 assert not Path(rw.lock_path(repo, tip)).exists(), "denied watcher retained a local lock"
 
 os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "replacement")
-assert rw.Watcher("", "", world).take_lock(item, "handover", now + 4, 2) is not None
+restarted = rw.Watcher("", "", world)
+with patch.object(restarted, "spawn", side_effect=OSError("fixture retry could not start")):
+    assert restarted.start(item, "handover", now + 4, 2) is None
+assert claims() == [claim], "failed retry revoked the owner of a previously launched review"
 
 item.tip = "c" * 40
 os.environ["REVIEW_WATCH_STATE_DIR"] = str(root / "second")
 local_lock = Path(rw.lock_path(repo, item.tip))
 refuses_local_lock(patch.object(rw.json, "dump", side_effect=PermissionError("cannot write lock")))
 assert not local_lock.exists()
-assert list(Path(locator).glob("review-owner-*.json")) == claims
+assert claims() == [claim]
 assert rw.Watcher("", "", world).take_lock(item, "handover", now + 5, 1) is not None
 PY
-check "W43 durable company review ownership requires a completed local lock" $? "see above"
+check "W43 a failed first launch releases its claim and a successful launch keeps ownership" $? "see above"
+
+# W44: READY revisions at one tip have separate claims and task instructions.
+python3 - "$LIB" "$SB/w44" "$REPO" "$CTIP" "$BASE" <<'PY'
+import os, sys
+from pathlib import Path
+
+lib, directory, repo, tip, base = sys.argv[1:]
+sys.path.insert(0, lib)
+import review_watch as rw
+
+os.environ["REVIEW_WATCH_STATE_DIR"] = directory
+os.environ["CODEX_COORDINATION_ROOT"] = str(Path(directory) / "coord")
+scope = {"entity_id": "fixture-company", "thread_id": "fixture-chat"}
+locator = rw.channels.connect("Original instructions", "fixture", scope=scope)["locator"]
+connection = [rw.channels.connection(locator)]
+world = object.__new__(rw.World)
+world.repos = ["richos"]
+world.repo_named = lambda name: repo if name == "richos" else ""
+world.merge_base_for = lambda *_: base
+state = {}
+
+
+def ready(message_id, claim):
+    rw.channels.send(locator, message_id, f"READY TO LAND: codex/fixture\nRepository: richos\nCommit: {tip}\n{claim}")
+
+
+ready("first", "Original claim")
+[first], _ = world.channel_items(100, state, connection)
+first_words = Path(first.words[0]).read_text()
+first_claims = Path(first.claims[0]).read_text()
+assert "Original instructions" in first_words and "Original claim" in first_claims
+rw.channels.send(locator, "amendment", "Revised instructions", scope=scope, reply_to="task-context")
+ready("revision", "Revised claim")
+[first, revision], _ = world.channel_items(101, state, connection)
+assert first.work == revision.work and first.tip == revision.tip == tip
+assert [first.channel["message_id"], revision.channel["message_id"]] == ["first", "revision"]
+assert first.words != revision.words and first.claims != revision.claims
+assert Path(first.words[0]).read_text() == first_words
+assert Path(first.claims[0]).read_text() == first_claims
+assert "Revised instructions" in Path(revision.words[0]).read_text()
+assert "Revised claim" in Path(revision.claims[0]).read_text()
+
+rw.channels.send(locator, "later-amendment", "Later instructions", scope=scope, reply_to="task-context")
+state["channels"].clear()
+replayed, _ = world.channel_items(102, state, connection)
+assert [item.channel["message_id"] for item in replayed] == ["first", "revision"]
+assert all("Later instructions" not in Path(item.words[0]).read_text() for item in replayed)
+PY
+check "W44 each READY keeps its own claims and instructions through revision and replay" $? "see above"
+
+# W45: the exact commit can arrive after the original READY has been read.
+python3 - "$LIB" "$SB/w45" "$REPO" "$CTIP" "$BASE" <<'PY'
+import os, subprocess, sys
+from pathlib import Path
+
+lib, directory, repo, tip, base = sys.argv[1:]
+sys.path.insert(0, lib)
+import review_watch as rw
+
+root = Path(directory)
+root.mkdir()
+producer = root / "producer.git"
+subprocess.run(["git", "clone", "--bare", "-q", repo, str(producer)], check=True)
+
+
+def git(directory, *args):
+    return subprocess.check_output(["git", "-C", str(directory), "-c", "user.name=Fixture",
+                                    "-c", "user.email=fixture@example.invalid", *args], text=True).strip()
+
+
+tree = git(producer, "rev-parse", tip + "^{tree}")
+declared = git(producer, "commit-tree", tree, "-p", tip, "-m", "Commit absent from the review checkout")
+assert rw.git(repo, "rev-parse", "--verify", "-q", declared + "^{commit}") is None
+assert rw.git(repo, "rev-parse", "--verify", "refs/heads/codex/fixture") != declared
+
+os.environ["REVIEW_WATCH_STATE_DIR"] = directory
+os.environ["CODEX_COORDINATION_ROOT"] = str(root / "coord")
+scope = {"entity_id": "fixture-company", "thread_id": "fixture-chat"}
+locator = rw.channels.connect("Original instructions", "fixture", scope=scope)["locator"]
+connection = [rw.channels.connection(locator)]
+world = object.__new__(rw.World)
+world.repos = ["richos"]
+world.repo_named = lambda name: repo if name == "richos" else ""
+world.merge_base_for = lambda repo, tip: git(repo, "merge-base", base, tip)
+state = {}
+
+ready = f"READY TO LAND: codex/fixture\nRepository: richos\nCommit: {declared}"
+rw.channels.send(locator, "waiting", ready)
+assert world.channel_items(100, state, connection) == ([], [])
+assert len(state["channel_pending"]) == 1
+assert state["channels"][locator]["through"] > 0
+
+rw.channels.send(locator, "amendment", "Later instructions", scope=scope, reply_to="task-context")
+assert world.channel_items(101, state, connection) == ([], [])
+[hold] = [row for row in rw.channels.read(locator)["records"] if row.get("kind") == "review_result"]
+assert hold["reply_to"] == "waiting" and f"commit {declared} is not in" in hold["text"]
+rw.stall_watch._write_json(rw._p("shared.json"), {"codex": state})
+
+git(repo, "fetch", "-q", "--no-tags", str(producer), declared)
+state = rw.stall_watch._read_json(rw._p("shared.json"))["codex"]
+[item], problems = world.channel_items(102, state, connection)
+assert not problems and item.tip == declared and item.base == base
+assert item.channel == {"locator": locator, "message_id": "waiting"}
+assert "Later instructions" not in Path(item.words[0]).read_text()
+assert ready in Path(item.claims[0]).read_text()
+assert len(rw.due([item], rw.Book([], {}, []), 102, {}, 3600)) == 1
+
+state["channels"].clear()
+replayed, _ = world.channel_items(103, state, connection)
+assert [(entry.channel, entry.tip) for entry in replayed] == [(item.channel, declared)]
+assert len(state["channel_pending"]) == 1
+assert [row for row in rw.channels.read(locator)["records"] if row.get("kind") == "review_result"] == [hold]
+PY
+check "W45 a pending READY recovers its exact commit once after a local fetch" $? "see above"
 
 echo
 echo "review-watch.test.sh: $PASS passed, $FAIL failed"

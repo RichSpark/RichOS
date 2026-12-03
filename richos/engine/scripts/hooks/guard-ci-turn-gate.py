@@ -390,8 +390,9 @@ def parse_pushes(command, cwd):
     """
     out = []
     here = cwd or ""
-    for seg in _segments(command):
-        toks = _without_redirects(_tokens(seg))
+    for statement, seg in enumerate(_segments(command)):
+        words = _tokens(seg)
+        toks = _without_redirects(words)
         if not toks:
             continue
         if toks[0] == "cd" and len(toks) >= 2 and not toks[1].startswith("-"):
@@ -427,6 +428,7 @@ def parse_pushes(command, cwd):
         if "--delete" in rest or "-d" in rest or "--tags" in rest:
             continue
         positional = []
+        quiet = False
         j = 0
         while j < len(rest):
             t = rest[j]
@@ -434,12 +436,13 @@ def parse_pushes(command, cwd):
                 j += 2
                 continue
             if t.startswith("-"):
+                quiet = quiet or t == "--quiet" or bool(re.fullmatch(r"-[46fnquv]*q[46fnquv]*", t))
                 j += 1
                 continue
             positional.append(t)
             j += 1
         branch = ""
-        remote = positional[0] if positional else "origin"
+        remote = positional[0] if positional else ""
         if remote.startswith(("http", "git@", "ssh://", "/", ".")):
             remote = "origin"       # a URL pushed to directly has no tracking ref
         # <remote> <refspec>...; the DESTINATION side of `src:dst` is the
@@ -454,8 +457,12 @@ def parse_pushes(command, cwd):
                 branches.append(branch)
         if _unreadable(where) or _unreadable(remote) or any(_unreadable(b) for b in branches):
             continue        # not readable literally: say nothing
+        redirects = (_REDIRECT.match(word) for word in words)
+        silent = ((quiet and "--porcelain" not in rest)
+                  or any(m and m[2].startswith(">") and not m[3] for m in redirects))
         for branch in branches or [branch]:
-            out.append({"dir": where, "remote": remote, "branch": branch})
+            out.append({"dir": where, "remote": remote, "branch": branch,
+                        "statement": statement, "silent": silent})
     return out
 
 
@@ -474,11 +481,13 @@ def push_updates(output):
     return updates
 
 
+BARE_NOOP = re.compile(r"^Everything up-to-date\r?$", re.MULTILINE)
+
 def push_result(output):
     return {
         "updates": push_updates(output),
         "unchanged": re.findall(r"^=\t[^\t:]+:refs/heads/([^\t]+)\t", output, re.MULTILINE),
-        "all_unchanged": "Everything up-to-date" in output,
+        "all_unchanged": bool(BARE_NOOP.search(output)),
     }
 
 
@@ -513,24 +522,49 @@ def reported_destination(url):
     return url
 
 
+def destination_observations(push, root, urls):
+    reports = push["results_by_url"]
+    base = {k: v for k, v in push.items() if k not in ("results_by_url", "bare_noop", "failed")}
+    # All URLs on a named remote share a tracking reflog. A URL's own success
+    # rows identify which refs it updated.
+    require_update = push["failed"] or len(urls) > 1
+    for url in urls:
+        destination = reported_destination(url)
+        if len(urls) > 1 and destination not in reports:
+            continue
+        candidate = dict(base, root=root, slug=slug_of(url))
+        result = reports.get(destination, {"all_unchanged": push.get("bare_noop")})
+        for observation in push_observations(candidate, result, require_update):
+            if len(urls) > 1:
+                observation["reported_update"] = True
+            yield destination, observation
+
+
 def completed_pushes(calls, output, failed, completed_at):
     if not calls:
         return
+    combined = len({p.get("statement", (p["dir"], p["remote"])) for p in calls}) > 1
     result = push_result(output)
-    if result["updates"] and len({(p["dir"], p["remote"]) for p in calls}) > 1:
-        # A tool result can contain reports from several pushes. A same-named
-        # branch in another destination's report is no evidence for this one.
-        sections = re.split(r"^To ([^\r\n]+)\r?\n", output, flags=re.MULTILINE)
-        by_url = {}
-        for url, section in zip(sections[1::2], sections[2::2]):
-            by_url.setdefault(url, []).append(section)
-        results = {url: push_result("\n".join(parts)) for url, parts in by_url.items()}
-        if results or not failed:
-            for push in calls:
-                yield dict(push, completed_at=completed_at, results_by_url=results, failed=failed)
-        return
+    # A tool result can contain reports for several destinations, including
+    # several push URLs on a single remote. A bare no-op has no destination,
+    # even when it follows another command's report.
+    sections = re.split(r"^To ([^\r\n]+)\r?\n", BARE_NOOP.sub("", output), flags=re.MULTILINE)
+    by_url = {}
+    for url, section in zip(sections[1::2], sections[2::2]):
+        by_url.setdefault(url, []).append(section)
+    results = {url: push_result("\n".join(parts)) for url, parts in by_url.items()}
+    execution_observed = not failed or any(result.values())
     for push in calls:
-        yield from push_observations(dict(push, completed_at=completed_at), result, failed)
+        observation = dict(push, completed_at=completed_at)
+        if combined and push.get("silent") and execution_observed:
+            # Another command's output cannot rule out a silent update, even
+            # when it names the same destination and ref. Check the reflog.
+            yield dict(observation, missing_push_ok=True)
+        elif results:
+            yield dict(observation, results_by_url=results,
+                       bare_noop=result["all_unchanged"], failed=failed)
+        else:
+            yield from push_observations(observation, result, failed)
 
 
 def observe_pushes(transcript_path, state, budget):
@@ -651,18 +685,19 @@ def repo_facts(directory, remote, budget, cache):
         cache[key] = res
         return res
     root = out.strip()
-    rc, out, err = run(["git", "-C", root, "remote", "get-url", "--push", remote], budget)
+    rc, out, err = run(["git", "-C", root, "remote", "get-url", "--push", "--all", remote], budget)
     if rc == TIMEOUT_RC:
         return (root, "", TRANSIENT + err)
     if rc != 0:
         res = (root, "", "it has no `%s` remote (%s)" % (remote, err))
         cache[key] = res
         return res
-    push_url = out.strip()
-    cache[("push-url", root, remote)] = push_url
-    slug = slug_of(push_url)
+    urls = tuple(dict.fromkeys(out.splitlines()))
+    cache[("push-urls", root, remote)] = urls
+    slug = slug_of(urls[0]) if urls else ""
     if not slug:
-        res = (root, "", "its `%s` is not a GitHub remote: %s" % (remote, out.strip()))
+        res = (root, "", "its `%s` is not a GitHub remote: %s" %
+               (remote, reported_destination(urls[0]) if urls else "<no push URL>"))
         cache[key] = res
         return res
     res = (root, slug, "")
@@ -680,7 +715,8 @@ def slug_of(url):
     return "%s/%s" % (m.group(1), m.group(2))
 
 
-def head_of(root, remote, branch, budget, pushed_at=None, completed_at=None, tip=None):
+def head_of(root, remote, branch, budget, pushed_at=None, completed_at=None, tip=None,
+            reported_update=False, missing_ok=False):
     """Read the push's reflog entry, never a later fetch's tracking tip.
 
     New observations supply the call/result interval and save the SHA. Git's
@@ -693,16 +729,32 @@ def head_of(root, remote, branch, budget, pushed_at=None, completed_at=None, tip
         if rc == TIMEOUT_RC:
             return "", TRANSIENT + err
         candidates = set()
+        changed_during_call = False
+        before_call = None
         for line in out.splitlines():
             parts = line.split("\t", 2)
-            if len(parts) != 3 or parts[2] != "update by push":
+            if len(parts) != 3:
                 continue
-            stamp = re.search(r"@\{(\d+)\}$", parts[1])
-            if stamp and int(pushed_at) <= int(stamp.group(1)) <= int(completed_at):
-                if not tip or parts[0].startswith(tip):
+            date = re.search(r"@\{(\d+)\}$", parts[1])
+            if not date:
+                continue
+            stamp = int(date[1])
+            if int(pushed_at) <= stamp <= int(completed_at):
+                changed_during_call = True
+                if parts[2] == "update by push" and (not tip or parts[0].startswith(tip)):
                     candidates.add(parts[0])
+            elif stamp < int(pushed_at) and before_call is None:
+                before_call = parts
         if len(candidates) == 1:
             return candidates.pop(), ""
+        if reported_update and not changed_during_call and before_call:
+            # Git reports the second URL's update even when the shared
+            # tracking ref already has that SHA and does not log it again.
+            sha, _, action = before_call
+            if action == "update by push" and (not tip or sha.startswith(tip)):
+                return sha, ""
+        if missing_ok and not candidates:
+            return "", ""
         return "", "no unambiguous successful push is recorded for `%s` during this tool call" % ref
     return "", "the old push record has no commit identity or transcript evidence for `%s`" % ref
 
@@ -714,6 +766,36 @@ def current_branch(root, budget):
     if rc == TIMEOUT_RC:
         return None
     return out.strip() if rc == 0 else ""
+
+
+def default_push_remote(directory, budget, cache):
+    """Apply Git's remote selection for a push with no repository argument."""
+    key = ("default-push-remote", directory)
+    if key in cache:
+        return cache[key], ""
+    branch = current_branch(directory, budget)
+    if branch is None:
+        return "", TRANSIENT + "the branch's push remote could not be read inside the budget"
+    rc, out, err = run(["git", "-C", directory, "config", "--null", "--get-regexp",
+                        r"^branch\..*\.(pushremote|remote)$|^remote\.pushdefault$"], budget)
+    if rc == TIMEOUT_RC:
+        return "", TRANSIENT + err
+    if rc not in (0, 1):
+        return "", err
+    config = dict(entry.split("\n", 1) for entry in out.split("\0") if "\n" in entry)
+    keys = ["remote.pushdefault"]
+    if branch:
+        keys = ["branch.%s.pushremote" % branch, *keys, "branch.%s.remote" % branch]
+    for name in keys:
+        if name in config:
+            cache[key] = config[name]
+            return cache[key], ""
+    rc, out, err = run(["git", "-C", directory, "remote"], budget)
+    if rc:
+        return "", (TRANSIENT if rc == TIMEOUT_RC else "") + err
+    remotes = out.splitlines()
+    cache[key] = remotes[0] if len(remotes) == 1 else "origin"
+    return cache[key], ""
 
 
 # ---------------------------------------------------------------------------
@@ -1103,21 +1185,36 @@ def evaluate(payload, budget):
             if not (slug and branch and sha):
                 if budget.left() <= 0.05:  # run() needs this much time to start
                     continue
-                remote = push.get("remote") or "origin"
-                root, slug, err = repo_facts(push["dir"], remote, budget, facts_cache)
-                push_url = facts_cache.get(("push-url", root, remote))
-                if "results_by_url" in push and push_url:
-                    # Consume the selected report before resolving the reflog.
-                    # An unreported destination may have been pushed quietly.
-                    push = dict(push)
-                    result = push.pop("results_by_url").get(reported_destination(push_url), {})
-                    failed = push.pop("failed")
-                    pushes.pop(key)
-                    for index, observation in enumerate(push_observations(push, result, failed)):
-                        pending_key = "%s\t%d" % (key, index)
-                        pushes[pending_key] = observation
-                        queued.append((pending_key, observation))
-                    continue
+                remote = push.get("remote", "origin")
+                if remote == "":
+                    remote, err = default_push_remote(push["dir"], budget, facts_cache)
+                    if err:
+                        context = os.path.basename(push["dir"] or "?")
+                        if err.startswith(TRANSIENT):
+                            unreadable.append("%s: %s" % (context, err[len(TRANSIENT):]))
+                        else:
+                            permanent(key, "%s: %s" % (context, err))
+                        continue
+                    push["remote"] = remote
+                root, err = push.get("root"), ""
+                if not (root and slug):
+                    root, slug, err = repo_facts(push["dir"], remote, budget, facts_cache)
+                    urls = facts_cache.get(("push-urls", root, remote), ())
+                    if urls and ("results_by_url" in push or len(urls) > 1):
+                        pushes.pop(key)
+                        if "results_by_url" not in push:
+                            permanent(key, "%s: the push output did not identify which URLs on `%s` were updated"
+                                      % (os.path.basename(root), remote))
+                            continue
+                        for index, (destination, observation) in enumerate(destination_observations(push, root, urls)):
+                            pending_key = "%s\t%d" % (key, index)
+                            if not observation["slug"]:
+                                permanent(pending_key, "%s: its `%s` is not a GitHub remote: %s"
+                                          % (os.path.basename(root), remote, destination))
+                                continue
+                            pushes[pending_key] = observation
+                            queued.append((pending_key, observation))
+                        continue
                 if slug and pause_for(slug):
                     continue
                 if err:
@@ -1130,15 +1227,25 @@ def evaluate(payload, budget):
                     elif not branch:
                         err = "the branch that was pushed could not be determined"
                     elif not sha:
-                        interval = ([push["at"], push["completed_at"], push.get("tip")]
+                        interval = ([push["at"], push["completed_at"], push.get("tip"),
+                                     push.get("reported_update", False), push.get("missing_push_ok", False)]
                                     if "completed_at" in push else [])
-                        sha, err = head_of(root, remote, branch, budget, *interval)
+                        head_key = ("push-head", root, remote, branch, *interval)
+                        if head_key not in facts_cache:
+                            sha, err = head_of(root, remote, branch, budget, *interval)
+                            if not err.startswith(TRANSIENT):
+                                facts_cache[head_key] = sha, err
+                        else:
+                            sha, err = facts_cache[head_key]
                     push.update(root=root, slug=slug, branch=branch)
                 if err:
                     if err.startswith(TRANSIENT):
                         unreadable.append("%s: %s" % (context, err[len(TRANSIENT):]))
                     else:
                         permanent(key, "%s: %s" % (context, err))
+                    continue
+                if not sha:
+                    pushes.pop(key)  # a silent command may have made no update
                     continue
                 push["sha"] = sha
 

@@ -4,9 +4,9 @@ import Foundation
 /// An edit owns a value copy. Discarding it leaves the original library and every real window alone.
 public struct CanvasArrangement {
     public private(set) var workspace: Workspace
-    private var previous: Workspace?
+    private var history: [Workspace] = []
 
-    public var canUndo: Bool { previous != nil }
+    public var canUndo: Bool { !history.isEmpty }
 
     public init(_ workspace: Workspace) { self.workspace = workspace }
 
@@ -48,17 +48,23 @@ public struct CanvasArrangement {
         }
     }
 
-    public mutating func move(_ id: UUID, by distance: CGVector) {
-        alter(id) { $0.withFrame($0.frame.offsetBy(dx: distance.dx, dy: distance.dy)) }
+    public mutating func move(_ selection: Set<UUID>, by distance: CGVector) {
+        change(Self.editFrames(workspace.items) { item, toCanvas in
+            guard selection.contains(item.id) else { return item }
+            return item.withFrame(item.frame.offsetBy(dx: distance.dx / toCanvas.a, dy: distance.dy / toCanvas.d))
+        })
     }
 
     public mutating func resize(_ id: UUID, to size: CGSize) {
         let native = workspace.windows.first(where: { $0.id == id })?.nativeSize
-        alter(id) {
+        change(Self.editFrames(workspace.items) { item, toCanvas in
+            guard item.id == id else { return item }
             let clamped = CGSize(width: max(24, size.width), height: max(24, size.height))
             let nearNative = native.map { abs($0.width - clamped.width) <= 12 && abs($0.height - clamped.height) <= 12 } ?? false
-            return $0.withFrame(CGRect(origin: $0.frame.origin, size: nearNative ? native ?? clamped : clamped))
-        }
+            let snapped = nearNative ? native ?? clamped : clamped
+            let local = CGSize(width: snapped.width / toCanvas.a, height: snapped.height / toCanvas.d)
+            return item.withFrame(CGRect(origin: item.frame.origin, size: local))
+        })
     }
 
     public mutating func add(_ members: [WorkspaceWindow], items: [CanvasItem]) {
@@ -66,7 +72,7 @@ public struct CanvasArrangement {
         let additions = items.filter { known.isDisjoint(with: $0.windowIDs) }
         guard !additions.isEmpty else { return }
         let incoming = members.filter { member in !workspace.windows.contains(where: { $0.id == member.id }) }
-        previous = workspace
+        history.append(workspace)
         workspace.windows.append(contentsOf: incoming)
         workspace.items.insert(contentsOf: additions, at: 0)
     }
@@ -79,32 +85,52 @@ public struct CanvasArrangement {
         change(items)
     }
 
-    public mutating func moveWindow(_ id: UUID, into groupID: UUID?) {
-        guard id != groupID, let window = Self.item(id, in: workspace.items),
-              case .window = window else { return }
-        let without = Self.editLevel(workspace.items, containing: [id]) { $0.filter { $0.id != id } }
+    public mutating func moveWindow(_ id: UUID, into groupID: UUID?, by distance: CGVector) {
+        guard id != groupID, let member = CanvasGeometry.members(in: workspace.items).first(where: { $0.id == id })
+        else { return }
+        let frame = member.frame.offsetBy(dx: distance.dx, dy: distance.dy)
         if let groupID {
-            let updated = Self.editLevel(without, containing: [groupID]) { items in
-                items.map { item in
-                    guard case .group(groupID, let name, let frame, let children) = item else { return item }
-                    let bounds = CanvasGeometry.enclosingFrame(children.map(\.frame))
-                    let origin = bounds.isNull ? CGPoint.zero : CGPoint(x: bounds.maxX + 16, y: bounds.minY)
-                    return .group(id: groupID, name: name, frame: frame,
-                                  items: [window.withFrame(CGRect(origin: origin, size: window.frame.size))] + children)
-                }
-            }
-            if updated != without { change(updated) }
+            guard case .group? = Self.item(groupID, in: workspace.items) else { return }
+            change(Self.editFrames(workspace.items, insertingIn: groupID, insertion: .window(id: id, frame: frame)) { item, _ in
+                item.id == id ? nil : item
+            })
         } else {
-            guard !workspace.items.contains(where: { $0.id == id }),
-                  let transformed = CanvasGeometry.members(in: workspace.items).first(where: { $0.id == id }) else { return }
-            change([window.withFrame(CGRect(origin: transformed.frame.origin, size: window.frame.size))] + without)
+            let without = Self.editFrames(workspace.items) { item, _ in
+                item.id == id ? nil : item
+            }
+            change([.window(id: id, frame: frame)] + without)
+        }
+    }
+
+    /// Keep each group's old projection while its children move. Fitting again
+    /// into the old box would recenter and scale all the siblings on every drop.
+    private static func editFrames(_ items: [CanvasItem], toCanvas: CGAffineTransform = .identity,
+                                   insertingIn destination: UUID? = nil, insertion: CanvasItem? = nil,
+                                   _ edit: (CanvasItem, CGAffineTransform) -> CanvasItem?) -> [CanvasItem] {
+        items.compactMap { item in
+            guard let result = edit(item, toCanvas) else { return nil }
+            guard result == item, case .group(let id, let name, let frame, let children) = item else { return result }
+            let bounds = CanvasGeometry.enclosingFrame(children.map(\.frame))
+            let fit = CanvasGeometry.fitted(bounds, within: frame)
+            guard CanvasGeometry.usable(fit) else { return result }
+            let scale = fit.width / bounds.width
+            let toParent = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                             tx: fit.minX - bounds.minX * scale, ty: fit.minY - bounds.minY * scale)
+            let childToCanvas = toParent.concatenating(toCanvas)
+            var revised = editFrames(children, toCanvas: childToCanvas, insertingIn: destination, insertion: insertion, edit)
+            if id == destination, let insertion {
+                revised.insert(insertion.withFrame(insertion.frame.applying(childToCanvas.inverted())), at: 0)
+            }
+            if revised == children { return result }
+            guard !revised.isEmpty else { return nil }
+            let revisedFrame = CanvasGeometry.enclosingFrame(revised.map(\.frame)).applying(toParent)
+            return .group(id: id, name: name, frame: revisedFrame, items: revised)
         }
     }
 
     public mutating func undo() {
-        guard let previous else { return }
+        guard let previous = history.popLast() else { return }
         workspace = previous
-        self.previous = nil
     }
 
     private mutating func alter(_ id: UUID, transform: (CanvasItem) -> CanvasItem) {
@@ -134,7 +160,7 @@ public struct CanvasArrangement {
     @discardableResult
     private mutating func change(_ updated: [CanvasItem]) -> Bool {
         guard updated != workspace.items else { return false }
-        previous = workspace
+        history.append(workspace)
         workspace.items = updated
         return true
     }
