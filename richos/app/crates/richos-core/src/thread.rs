@@ -11,7 +11,7 @@
 //! single-thread-locked. Full Rich-organized-proactive threading + per-thread loro
 //! slice compilation are later legs.
 
-use crate::ledger::Ledger;
+use crate::{entity::ThreadEntity, ledger::{GroupedThreadHistory, Ledger}};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,32 +38,33 @@ pub struct ThreadSummary {
 /// actually read it returns `LedgerError::UnboundThread`. Listing cannot leak across the
 /// boundary because an unbound thread is in no entity to leak from.
 pub fn summaries(ledger: &Ledger) -> Vec<ThreadSummary> {
-    ledger
-        .threads()
-        .iter()
-        .map(|t| {
-            // Scoped read: an unbound thread reports 0 rather than serving its contents.
-            let message_count = ledger.messages(&t.id).map(|m| m.len()).unwrap_or(0);
-            let last = ledger
-                .turns()
-                .iter()
-                .filter(|tn| tn.thread_id == t.id)
-                .map(|tn| tn.created_at)
-                .max()
-                .unwrap_or(t.created_at);
-            let (entity_id, binding_revision) = match ledger.thread_binding(&t.id) {
-                Ok(b) => (Some(b.entity_id().to_string()), b.binding_revision()),
-                Err(_) => (None, 0),
+    ledger.grouped_thread_history().summaries()
+}
+
+impl GroupedThreadHistory<'_> {
+    /// Build summaries using the same grouping used for scoped sidebar turn facts.
+    pub fn summaries(&self) -> Vec<ThreadSummary> {
+        self.records.iter().map(|thread| {
+            let history = &self.threads[thread.id.as_str()];
+            let message_count = history.turns.iter().map(|turn| {
+                let (user, assistant) = turn.message_roles();
+                usize::from(user) + usize::from(assistant)
+            }).sum();
+            let (entity_id, binding_revision) = match history.entity {
+                ThreadEntity::Bound { entity_id, binding_revision, .. } => {
+                    (Some(entity_id.to_string()), *binding_revision)
+                }
+                ThreadEntity::Unbound => (None, 0),
             };
             ThreadSummary {
-                id: t.id.clone(),
-                title: t.title.clone(),
-                created_at: t.created_at,
+                id: thread.id.clone(),
+                title: thread.title.clone(),
+                created_at: thread.created_at,
                 message_count,
-                last_activity: last,
+                last_activity: history.last_activity.unwrap_or(thread.created_at),
                 entity_id,
                 binding_revision,
             }
-        })
-        .collect()
+        }).collect()
+    }
 }

@@ -46,8 +46,7 @@ pub(super) fn chat(app: &AppHandle, target: Option<ChatState>, explicit: bool) -
     let fail = json!({"accepted": false});
     let Some(window) = crate::conversation_window(app) else { return fail };
     let state = app.state::<AppState>();
-    let accessible = |thread: &str| state.reader.snapshot().threads().iter().any(|row|
-        row.id == thread && row.entity_id.is_some());
+    let accessible = |thread: &str| state.reader.snapshot().ledger().thread_binding(thread).is_ok();
     if target.as_ref().is_some_and(|target| !accessible(&target.thread)
         || target.output.as_ref().is_some_and(|id| id.len() > 512)
         || target.start_ms.is_some_and(|time| time > 86_400_000)) {

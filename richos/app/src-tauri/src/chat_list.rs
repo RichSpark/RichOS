@@ -2,7 +2,7 @@
 use crate::{AppState, NavigationTree, ThreadRow};
 use richos_core::{
     assignment::{self, AssignmentState, NoticeKind},
-    ledger::{AttentionTier, Source, Turn, TurnState},
+    ledger::{AttentionTier, GroupedThreadHistory, Source, Turn, TurnState},
     questions::{Question, State},
     quota::{self, holds::Hold},
     read_view::SpineView,
@@ -295,7 +295,7 @@ fn project(prefs: &Preferences, facts: &Facts, now: u64) -> Preferences {
     next
 }
 
-pub(crate) fn snapshot(state: &AppState, view: &dyn SpineView, tree: &mut NavigationTree) {
+pub(crate) fn snapshot(state: &AppState, history: &GroupedThreadHistory<'_>, tree: &mut NavigationTree) {
     let started = std::time::Instant::now();
     let now = now_millis();
     let state_root = state.data_dir.join("engine-state");
@@ -319,11 +319,10 @@ pub(crate) fn snapshot(state: &AppState, view: &dyn SpineView, tree: &mut Naviga
         }
     }
     let reset = quota_reset(&state.quota.view());
-    let turns_by_thread = view.ledger().turns_by_thread();
     let facts: Vec<_> = rows(tree)
         .map(|row| {
             facts(
-                turns_by_thread.get(row.id.as_str()).map_or(&[], Vec::as_slice),
+                history.turns_for(&row.id),
                 &state_root,
                 &state.work,
                 &state.turn_gate,
@@ -493,7 +492,7 @@ pub(crate) fn set_chat_list_state(
     seen_at: Option<u64>,
 ) -> Result<(), String> {
     let view = state.reader.snapshot();
-    if !view.threads().iter().any(|thread| thread.id == thread_id) {
+    if !view.ledger().threads().iter().any(|thread| thread.id == thread_id) {
         return Err("This chat could not be found".into());
     }
     if !matches!(
@@ -559,6 +558,7 @@ pub(crate) fn watch(app: AppHandle) {
         "rich://ceo-message",
         "rich://turn-error",
         "rich://turn-completed",
+        "rich://thread-summary-updated",
         "rich://work-notice",
         "rich://assignment-activity-changed",
         "rich://question-upserted",
@@ -601,8 +601,7 @@ pub(crate) fn watch(app: AppHandle) {
             }
             let mut reported = HashMap::<String, [u64; 4]>::new();
             loop {
-                let view = state.reader.snapshot();
-                let tree = crate::navigation_snapshot(&state, &*view);
+                let tree = crate::navigation_snapshot(&state);
                 let mut next_due = activity_recheck(rows(&tree).map(|row| &row.chat.facts), now_millis());
                 for row in rows(&tree) {
                     let chat = &row.chat;
@@ -626,7 +625,9 @@ pub(crate) fn watch(app: AppHandle) {
                         earliest(&mut next_due, at);
                     }
                 }
-                drop(app.emit("rich://chat-list-changed", ()));
+                if let Some(window) = crate::conversation_window(&app) {
+                    drop(window.emit_to(window.label(), "rich://chat-list-changed", &tree));
+                }
                 // Questions, turns and receipt changes also wake the observer. Re-evaluate the
                 // next reminder and the current activity after the Mac sleeps.
                 let pause = next_due
