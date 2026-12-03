@@ -9,11 +9,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from affected_units import (DEPENDENCY_MAP, FULL_INPUT_CHECK, GLOBAL_CONFIG, PIN_CHECK, SECTIONED,
-                            Selection, digest_only_change, validate_config, validate_pins)
+                            WORKSPACE_SUITE, Selection, digest_only_change, validate_config, validate_pins)
 from verification_inputs import Unsupported
 
 
@@ -230,6 +231,22 @@ class Planner(unittest.TestCase):
         plan.ordinary("shared.sh")
         self.assertEqual(set(plan.selected), {SECTIONED + ":A", SECTIONED + ":B"})
         self.assertTrue(all("ALL sections" in " ".join(reasons) for reasons in plan.selected.values()))
+
+    def test_workspace_sections_are_read_from_the_target_revision(self):
+        legacy = "python3 workspaces.test.py\n"
+        partitioned = ("# ci-units: sectioned\nif _section cases-1; then\nrun_section\nfi  # _section\n"
+                       "if _section cases-2; then\nrun_section\nfi  # _section\n")
+        for source, mutations, expected in (
+            (legacy, "0", {WORKSPACE_SUITE}),
+            (partitioned, "0", {WORKSPACE_SUITE + ":cases-1", WORKSPACE_SUITE + ":cases-2"}),
+            (partitioned, "1", {WORKSPACE_SUITE}),
+        ):
+            with self.subTest(mutations=mutations, expected=expected), \
+                    patch.dict(os.environ, {"RICHOS_MUTATION_PASSES": mutations}):
+                self.sources[WORKSPACE_SUITE] = source
+                plan = Selection(self.root, [WORKSPACE_SUITE], self.sources.get, self.map)
+                plan.ordinary(WORKSPACE_SUITE)
+                self.assertEqual(set(plan.selected), expected)
 
     def test_global_validation_rejects_unknown_keys_and_executable_syntax(self):
         directory = self.root / "scripts/lib"

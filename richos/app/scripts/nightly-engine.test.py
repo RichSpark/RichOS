@@ -24,6 +24,8 @@ ENGINE = HERE.parents[1] / "engine"
 
 UNITS = """#!/usr/bin/env bash
 # Stand-in inventory: three units, one a scoped section.
+[ "$RICHOS_MUTATION_PASSES" = 1 ] && [ "$RICHOS_FOURTEEN_MUTANTS" = 1 ] ||
+    { echo 'inventory was read without mutation mode' >&2; exit 2; }
 printf 'scripts/a.test.sh\\tsuite\\t0\\t12\\n'
 printf 'scripts/b.test.sh\\tsuite\\t0\\t30\\n'
 printf 'scripts/hooks/c.test.sh:SEC\\tsection\\t3\\t5\\n'
@@ -112,7 +114,7 @@ class NightlyEngine(unittest.TestCase):
         return [l for l in self.git("worktree", "list", "--porcelain").splitlines() if l.startswith("worktree ")]
 
     def test_every_unit_runs_with_every_mutation_pass_and_no_cap_in_a_checkout_it_removes(self):
-        out = self.run_job()
+        out = self.run_job(env={"RICHOS_MUTATION_PASSES": "0", "RICHOS_FOURTEEN_MUTANTS": "0"})
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         [call] = self.calls()
         commands = Path(call["argv"][call["argv"].index("--commands") + 1]).read_text().splitlines()

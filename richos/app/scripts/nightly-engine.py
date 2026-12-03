@@ -153,10 +153,10 @@ def run_yielding(argv, cwd, env, app_state, poll, grace):
             stop_group(proc, grace)
 
 
-def engine_units(src):
+def engine_units(src, env):
     """Every unit id the engine's own inventory lists at this commit."""
     listed = subprocess.run(["bash", "scripts/ci-units.sh", "units"], cwd=src / "richos/engine",
-                            capture_output=True, text=True)
+                            env=env, capture_output=True, text=True)
     if listed.returncode:
         raise RuntimeError("ci-units.sh units exited %d: %s" % (listed.returncode, listed.stderr.strip()[-400:]))
     units = [row.split("\t", 1)[0] for row in listed.stdout.splitlines() if row.strip()]
@@ -233,8 +233,9 @@ def main(argv=None):
     say("commit %s; run folder %s" % (commit, run_dir))
     git(repo, "worktree", "add", "--detach", str(src), commit)
     try:
+        mutation_env = {**os.environ, **PASSES_ON}
         try:
-            units = engine_units(src)
+            units = engine_units(src, mutation_env)
         except RuntimeError as exc:
             say("NO VERDICT: %s" % exc)
             escalate(repo, src, "Nightly engine run at %s produced no verdict" % commit[:12],
@@ -251,7 +252,7 @@ def main(argv=None):
             say("dry run: " + " ".join(argv_run))
             return 0
         started = datetime.datetime.now(datetime.timezone.utc)
-        code, yielded = run_yielding(argv_run, src, {**os.environ, **PASSES_ON}, args.app_state_dir,
+        code, yielded = run_yielding(argv_run, src, mutation_env, args.app_state_dir,
                                      args.yield_poll, args.stop_grace)
         minutes = (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds() / 60
         if code is None:

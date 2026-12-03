@@ -33,10 +33,8 @@
 #   everything else, 119 suites                     4133.4 s
 #
 # With one unit per suite the floor is 39 minutes however many machines are
-# used. contract-integrity.test.sh, alone among the suites, already takes
-# `--only <section>` and carries 24 sections, so it contributes 24 units rather
-# than one. That moves the floor to reconcile-terminal-worktrees at 16 minutes,
-# and 16 minutes is a verdict somebody will wait for.
+# used. Suites with independently runnable sections contribute one unit per
+# section. This gives the planner room to schedule those checks separately.
 #
 # A SCOPED SECTION IS GREEN AT EXIT 3, NOT 0 — that suite's own deliberate
 # design, so no gate can read a partial run as a full one. This file records
@@ -84,8 +82,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WEIGHTS="$ENGINE_ROOT/scripts/lib/ci-unit-weights.tsv"
 
-# The suite that carries sections. Named once; every other suite is one unit.
-SECTIONED_SUITE="scripts/hooks/contract-integrity.test.sh"
+_sectioned_suite() {
+    case "$1" in
+        scripts/hooks/contract-integrity.test.sh) return 0 ;;
+        # The mutation gate needs the no-argument suite, which runs all
+        # workspace tests before invoking its mutation harness.
+        mega-lander/tests/workspaces.test.sh)
+            [ "${RICHOS_MUTATION_PASSES:-0}" != 1 ] &&
+                grep -Fxq '# ci-units: sectioned' "$ENGINE_ROOT/$1"
+            ;;
+        *) return 1 ;;
+    esac
+}
 
 # ---------------------------------------------------------------------------
 # THE DEFAULT SHARD COUNT — declared here, read by the workflow, never typed
@@ -137,7 +145,7 @@ _discover_suites() {
 # source its --list uses, so a section added there becomes a unit here with no
 # edit.
 _discover_sections() {
-    local s="$ENGINE_ROOT/$SECTIONED_SUITE"
+    local s="$ENGINE_ROOT/$1"
     [ -f "$s" ] || return 0
     awk '/^if _section [A-Za-z0-9_.-]+; then$/ { id=$3; sub(/;$/, "", id); print id }' "$s"
 }
@@ -204,22 +212,22 @@ _emit_unit_ids() {
     while IFS= read -r rel; do
         [ -n "$rel" ] || continue
         found=1
-        if [ "$rel" = "$SECTIONED_SUITE" ]; then
+        if _sectioned_suite "$rel"; then
             local nsec=0
             while IFS= read -r sec; do
                 [ -n "$sec" ] || continue
                 nsec=$((nsec + 1))
                 printf '%s:%s\tsection\t3\n' "$rel" "$sec"
-            done < <(_discover_sections)
+            done < <(_discover_sections "$rel")
             if [ "$nsec" -eq 0 ]; then
                 # Not a degradation to a whole-suite unit: a sectioned suite
                 # whose markers cannot be read is a broken parser, and packing
                 # it as one 39-minute unit would hide that behind a slow but
                 # green run.
-                echo "ERROR: ci-units.sh: $SECTIONED_SUITE exists but NO section markers could be read from it." >&2
+                echo "ERROR: ci-units.sh: $rel exists but NO section markers could be read from it." >&2
                 echo "       Refusing to silently fall back to one whole-suite unit: that would hide a broken" >&2
                 echo "       section parser behind a run that is merely slow. Fix the markers or retire the" >&2
-                echo "       SECTIONED_SUITE declaration in this file." >&2
+                echo "       sectioned suite declaration in this file." >&2
                 exit 2
             fi
         else

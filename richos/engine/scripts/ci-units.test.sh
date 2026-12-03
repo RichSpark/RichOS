@@ -80,27 +80,36 @@ else
 fi
 
 # --- U2 / U3: one unit per suite, one per section ---------------------------
-SECTIONED="scripts/hooks/contract-integrity.test.sh"
 N_SUITES="$(bash "$UNITS" suites | grep -c . || true)"
-N_UNITS="$(bash "$UNITS" units | grep -c . || true)"
-if [ -f "$ENGINE_ROOT/$SECTIONED" ]; then
-    N_SECT="$(bash "$ENGINE_ROOT/$SECTIONED" --list 2>/dev/null | grep -vc '^    ' || true)"
-    WANT=$(( N_SUITES - 1 + N_SECT ))
-    if [ "$N_UNITS" -eq "$WANT" ]; then
-        ok "U2   $N_SUITES suite(s) - 1 sectioned + $N_SECT section(s) = $N_UNITS unit(s)"
-    else
-        bad "U2   expected $WANT units ($N_SUITES suites, $N_SECT sections), got $N_UNITS"
+N_UNITS="$(RICHOS_MUTATION_PASSES=0 bash "$UNITS" units | grep -c . || true)"
+WANT="$N_SUITES"
+for SECTIONED in scripts/hooks/contract-integrity.test.sh mega-lander/tests/workspaces.test.sh; do
+    if [ ! -f "$ENGINE_ROOT/$SECTIONED" ]; then
+        bad "U3   the sectioned suite $SECTIONED is missing"
+        continue
     fi
-    FROM_UNITS="$(bash "$UNITS" units | cut -f1 | grep "^$SECTIONED:" | sed "s|^$SECTIONED:||" | LC_ALL=C sort | tr '\n' ' ')"
+    N_SECT="$(bash "$ENGINE_ROOT/$SECTIONED" --list 2>/dev/null | grep -vc '^    ' || true)"
+    WANT=$(( WANT - 1 + N_SECT ))
+    FROM_UNITS="$(RICHOS_MUTATION_PASSES=0 bash "$UNITS" units | cut -f1 | grep "^$SECTIONED:" | sed "s|^$SECTIONED:||" | LC_ALL=C sort | tr '\n' ' ')"
     FROM_SUITE="$(bash "$ENGINE_ROOT/$SECTIONED" --list 2>/dev/null | grep -v '^    ' | LC_ALL=C sort | tr '\n' ' ')"
     if [ "$FROM_UNITS" = "$FROM_SUITE" ]; then
-        ok "U3   the section ids come from the suite's own markers, not from a list here"
+        ok "U3   the section ids for $SECTIONED agree with its own list"
     else
         bad "U3   section ids differ: planner='$FROM_UNITS' suite='$FROM_SUITE'"
     fi
+done
+if [ "$N_UNITS" -eq "$WANT" ]; then
+    ok "U2   $N_SUITES suite(s) expand to $N_UNITS unit(s)"
 else
-    bad "U2   the sectioned suite $SECTIONED is missing"
-    bad "U3   the sectioned suite $SECTIONED is missing"
+    bad "U2   expected $WANT units from $N_SUITES suites, got $N_UNITS"
+fi
+WORKSPACES="mega-lander/tests/workspaces.test.sh"
+MUTATION_UNITS="$(RICHOS_MUTATION_PASSES=1 bash "$UNITS" units |
+    awk -F '\t' -v suite="$WORKSPACES" '$1 == suite || index($1, suite ":") == 1 {print $1, $2, $3}')"
+if [ "$MUTATION_UNITS" = "$WORKSPACES suite 0" ]; then
+    ok "U3   the mutation gate plans the whole workspace suite once"
+else
+    bad "U3   the mutation gate expected the whole workspace suite, got '$MUTATION_UNITS'"
 fi
 
 # --- U4 / U5: the shard plan covers everything, exactly once, repeatably ----

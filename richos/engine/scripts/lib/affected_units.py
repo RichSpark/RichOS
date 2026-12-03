@@ -6,6 +6,7 @@ this module does not infer independence from an absent grep match.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -15,7 +16,9 @@ import sys
 from verification_inputs import (Dependencies, Snapshot, Unsupported, config, config_change,
                                  hook_command_path, hook_entries, hook_reader, hooks_change, revisions)
 
+WORKSPACE_SUITE = "mega-lander/tests/workspaces.test.sh"
 SECTIONED = "scripts/hooks/contract-integrity.test.sh"
+WORKSPACE_SECTION_MARKER = "# ci-units: sectioned"
 GLOBAL_CONFIG = "scripts/verification-config.test.sh"
 # The suite that checks verification-dependencies.json's reviewed reader pins against the
 # readers' bytes. A change to a pinned reader selects it, so a stale pin fails at the land
@@ -195,9 +198,15 @@ class Selection:
         self.suites = {path: read(path) for path in suites}
         if any(text is None for text in self.suites.values()):
             raise Unsupported("suite disappeared while planning")
-        self.bodies = sections(self.suites[SECTIONED]) if SECTIONED in self.suites else {}
+        sectioned = {SECTIONED}
+        # Historical target snapshots still contain the whole workspace suite.
+        # Section it only when the target declares the split.
+        if (os.environ.get("RICHOS_MUTATION_PASSES") != "1" and
+                WORKSPACE_SECTION_MARKER in self.suites.get(WORKSPACE_SUITE, "").splitlines()):
+            sectioned.add(WORKSPACE_SUITE)
+        self.bodies = {suite: sections(text) for suite, text in self.suites.items() if suite in sectioned}
         self.units = [unit for suite in self.suites for unit in
-                      ([suite + ":" + part for part in self.bodies] if suite == SECTIONED else [suite])]
+                      ([suite + ":" + part for part in self.bodies[suite]] if suite in self.bodies else [suite])]
         self.selected, self.unmapped, self.removed = {}, [], []
         self.pinned = pinned_sources(declaration)
 
@@ -205,11 +214,12 @@ class Selection:
         self.selected.setdefault(unit, set()).add(reason)
 
     def suite(self, suite, path, reason, all_sections=False):
-        if suite == SECTIONED:
+        if suite in self.bodies:
+            bodies = self.bodies[suite]
             basename = Path(path).name
-            hits = list(self.bodies) if all_sections else [
-                part for part, body in self.bodies.items() if basename in body]
-            for part in hits or self.bodies:
+            hits = list(bodies) if all_sections else [
+                part for part, body in bodies.items() if basename in body]
+            for part in hits or bodies:
                 why = reason if hits else reason + "; ALL sections: named outside any section body"
                 self.add(suite + ":" + part, path + ": " + why)
         else:

@@ -8330,7 +8330,14 @@ def _delete(rec, workspaces, branches, why, processes=None, deadline=None, memo=
                 break
             if out_of_time("%s was deleted" % w.get("path")):
                 break
-            caches = workspace_build_caches(w.get("path"))
+            path = w["path"]
+            # Git can remove the checkout before its confirmation runs out of time.
+            # Keep its cache inventory on the workspace record until retirement runs.
+            caches = w.get("pending_build_caches") or []
+            if os.path.isdir(path):
+                caches = list(dict.fromkeys(caches + workspace_build_caches(path)))
+            if caches:
+                w["pending_build_caches"] = caches
             try:
                 ok, err = remove_workspace(w, deadline=deadline)
             except Deadline as e:
@@ -8338,8 +8345,11 @@ def _delete(rec, workspaces, branches, why, processes=None, deadline=None, memo=
                 held = True
                 break
             if ok:
+                if caches and out_of_time("the build caches for %s were retired" % path):
+                    break
+                discard_build_caches(rec["key"], path, caches)
+                w.pop("pending_build_caches", None)
                 w["deleted_at"] = iso()
-                discard_build_caches(rec["key"], w.get("path"), caches)
             else:
                 failures.append(err)
     untouched = []
@@ -8397,8 +8407,11 @@ def _delete(rec, workspaces, branches, why, processes=None, deadline=None, memo=
             fresh["deletion"] = d
             outcome = "deletion-deferred"
         elif failures:
-            d = fresh.get("deletion") or {"attempts": 0, "first_failed_at": now()}
-            d["attempts"] = d.get("attempts", 0) + 1
+            d = fresh.get("deletion") or {}
+            attempts = d.get("attempts", 0)
+            if not attempts:
+                d["first_failed_at"] = now()
+            d["attempts"] = attempts + 1
             d["last_error"] = "; ".join(failures)[:2000]
             d["next_at"] = now() + min(RETRY_CAP_SECONDS, RETRY_BASE_SECONDS * (2 ** (d["attempts"] - 1)))
             d["branches"] = bool(branches)
@@ -9445,11 +9458,12 @@ def fallback_notice(sid, items=None, *, emit=None):
     return text
 
 
-def gate_stop(payload, entity):
+def gate_stop(payload, entity, *, emit=None):
     """(True, message for the person, message for the lead). Never refuses a turn end
     (orchestration reliability R2/R3): finished work stays owned in the registry and
     the watcher (or, while none runs, fallback_notice) tells the lead what is due.
-    Landed work is still landed here on its own (point 4), inside the budget."""
+    Landed work is still landed here on its own (point 4), inside the budget.
+    An emit callback writes the response before the due-work receipt is saved."""
     sid = str(payload.get("session_id") or "")
     if not sid:
         return True, "", ""
@@ -9457,7 +9471,10 @@ def gate_stop(payload, entity):
     if s and s.get("forbidden"):
         why = forbidden_now(sid, s)
         if why:
-            return True, _refused_session_notice(sid, why), ""
+            msg = _refused_session_notice(sid, why)
+            if emit is not None:
+                emit(msg, "")
+            return True, msg, ""
     deadline = _gate_deadline(GATE_STOP_BUDGET)
     retry_due(deadline=deadline)
     items = pending(sid, entity, scan=True, deadline=deadline, report={})
@@ -9467,8 +9484,29 @@ def gate_stop(payload, entity):
     # over 10 hours and no session ever saw the line (2026-11-13).
     # Told to the lead once per session per failure state: a model-channel line continues the
     # lead's turn, so an unchanged stuck deletion must not wake it again on every Stop.
-    lead = "\n".join(_new_deletion_lines(sid, person) + [fallback_notice(sid, items) or ""]).strip()
-    return True, "\n".join(person), lead
+    msg = "\n".join(person)
+    lead = "\n".join(_new_deletion_lines(sid, person))
+
+    def deliver_due(text):
+        nonlocal lead
+        lead = "\n".join(filter(None, (lead, text)))
+        if emit is not None:
+            emit(msg, lead)
+
+    due = fallback_notice(sid, items, emit=deliver_due)
+    if not due and emit is not None:
+        emit(msg, lead)
+    return True, msg, lead
+
+
+def _emit_stop_response(msg, lead):
+    out = {}
+    if msg:
+        out["systemMessage"] = msg
+    if lead:
+        out["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext": lead}
+    if out:
+        print(json.dumps(out), flush=True)
 
 
 def _new_deletion_lines(sid, lines, record=True):
@@ -9490,9 +9528,14 @@ def _new_deletion_lines(sid, lines, record=True):
 
 
 def failing_deletion_lines():
-    return ["TELL THE CEO: deleting %s has failed %d times since %s: %s" % (
-        r.get("name"), r["deletion"].get("attempts"), iso(r["deletion"].get("first_failed_at")),
-        r["deletion"].get("last_error")) for r in keeps_failing()]
+    lines = []
+    for rec in keeps_failing():
+        deletion = rec["deletion"]
+        first = deletion.get("first_failed_at")
+        since = " since %s" % iso(first) if first is not None else ""
+        lines.append("TELL THE CEO: deleting %s has failed %d times%s: %s" %
+                     (rec.get("name"), deletion.get("attempts"), since, deletion.get("last_error")))
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -10037,14 +10080,7 @@ def main(argv):
                 print("REGISTERED\t%s" % rec["key"])
                 return 0
             if a.cmd == "gate-stop":
-                _ok, msg, lead = gate_stop(payload, entity)
-                out = {}
-                if msg:
-                    out["systemMessage"] = msg
-                if lead:
-                    out["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext": lead}
-                if out:
-                    print(json.dumps(out))
+                gate_stop(payload, entity, emit=_emit_stop_response)
                 return 0
             ctx, notices = lifecycle(payload, entity)
             out = {}

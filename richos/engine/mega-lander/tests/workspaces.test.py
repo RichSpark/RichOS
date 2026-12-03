@@ -1459,6 +1459,45 @@ class Point05_Guarantee(Base):
         self.assertIn("zach-opus-p5", ws.gate_stop({"session_id": self.sid}, self.entity)[2])  # watcher gone: again
         self.assertIsNone(self.rec("zach-opus-p5")["disposition"])                        # still owned
 
+    def test_turn_end_retries_due_work_after_stdout_fails(self):
+        import io
+        from contextlib import redirect_stdout
+
+        class BrokenOutput(io.StringIO):
+            def __init__(self, stage):
+                super().__init__()
+                self.stage = stage
+
+            def write(self, text):
+                if self.stage == "write":
+                    raise BrokenPipeError("controlled write failure")
+                return super().write(text)
+
+            def flush(self):
+                raise BrokenPipeError("controlled flush failure")
+
+        self._pending_one()
+        payload = json.dumps({"session_id": self.sid, "cwd": self.entity})
+        with patch.object(ws, "_monitor_health", return_value=(False, "stall-watch: unavailable")):
+            for stage in ("write", "flush"):
+                with self.subTest(stage=stage), patch.object(sys, "stdin", io.StringIO(payload)), \
+                        redirect_stdout(BrokenOutput(stage)):
+                    with self.assertRaisesRegex(BrokenPipeError, stage):
+                        ws.main(["--entity", self.entity, "gate-stop"])
+                    self.assertNotIn("fallback_notice", ws.load_session(self.sid))
+
+            delivered = io.StringIO()
+            with patch.object(sys, "stdin", io.StringIO(payload)), redirect_stdout(delivered):
+                self.assertEqual(ws.main(["--entity", self.entity, "gate-stop"]), 0)
+            lead = json.loads(delivered.getvalue())["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("zach-opus-p5", lead)
+            self.assertIn("fallback_notice", ws.load_session(self.sid))
+
+            repeated = io.StringIO()
+            with patch.object(sys, "stdin", io.StringIO(payload)), redirect_stdout(repeated):
+                self.assertEqual(ws.main(["--entity", self.entity, "gate-stop"]), 0)
+            self.assertEqual(repeated.getvalue(), "")
+
     def test_point_05_the_gate_answers_inside_its_budget(self):
         """"This is a guarantee, not a habit: it holds whether or not Rich
         remembers." The gate runs inside hook timeouts the platform enforces by
@@ -4664,6 +4703,79 @@ class HuntV2_03_TheBudgetBoundsEveryCleanupStage(Base):
                 self.assertFalse(os.path.exists(path))
                 self.assertNotIn(path, [w["path"] for w in ws.worktree_list(self.entity)])
                 self.assertNotIn(branch, branches(self.entity))
+
+    def test_cleanup_retires_nested_cargo_cache_after_git_removal_spends_budget(self):
+        import hashlib
+
+        rec, path = self._discarded("zach-opus-cache-budget")
+        branch = "worktree-agent-" + rec["agent_id"]
+        crate = os.path.join(path, "nested-crate")
+        os.makedirs(crate)
+        with open(os.path.join(crate, "Cargo.toml"), "w") as f:
+            f.write('[package]\nname = "fixture"\nversion = "0.1.0"\n')
+        run("git", "-C", path, "add", "nested-crate/Cargo.toml")
+
+        def cargo_cache(anchor):
+            key = hashlib.sha256(anchor.encode()).hexdigest()[:24]
+            folder = os.path.join(self.env.caches, "cargo-target", "workspaces", key)
+            os.makedirs(folder)
+            return folder
+
+        mine, neighbor = cargo_cache(crate), cargo_cache(self.other)
+        self.assertEqual(ws.workspace_build_caches(path), [mine])
+        clock = [100.0]
+        real_git = ws.git
+        calls = []
+
+        def controlled_git(repo, *args, **kwargs):
+            if args[0] in ("worktree", "branch"):
+                calls.append((args[:2], clock[0]))
+            reply = real_git(repo, *args, **kwargs)
+            if args[:2] == ("worktree", "remove"):
+                self.assertEqual(reply[0], 0, reply)
+                clock[0] = 101.0
+            return reply
+
+        with patch.object(ws, "stop_containers", return_value={}), \
+                patch.object(ws, "stop_test_instances", return_value={}), \
+                patch.object(ws, "now", side_effect=lambda: clock[0]):
+            with patch.object(ws, "git", side_effect=controlled_git):
+                self.assertFalse(ws._delete(rec, ws.live_workspaces(rec), branches=True, why="discarded",
+                                           processes={}, deadline=100.04))
+            self.assertEqual(calls, [(("worktree", "list"), 100.0), (("worktree", "remove"), 100.0)])
+            self.assertFalse(os.path.lexists(path))
+            self.assertTrue(os.path.isdir(mine))
+            self.assertEqual(ws.workspace_build_caches(path), [])
+            self.assertEqual(self.rec(rec["name"])["deletion"]["attempts"], 0)
+
+            self.assertEqual(ws.retry_due(), [(rec["key"], True)])
+        self.assertFalse(os.path.lexists(mine))
+        self.assertTrue(os.path.isdir(neighbor))
+        self.assertNotIn(branch, branches(self.entity))
+
+    def test_first_cleanup_failure_time_survives_deferral_retries_and_reads(self):
+        rec, _path = self._discarded("zach-opus-failure-time")
+        clock = [100.0]
+        with patch.object(ws, "now", side_effect=lambda: clock[0]), \
+                patch.object(ws, "stop_processes", return_value={}), \
+                patch.object(ws, "stop_containers", return_value={}), \
+                patch.object(ws, "stop_test_instances", return_value={}):
+            self.assertFalse(ws._delete(rec, ws.live_workspaces(rec), branches=True, why="discarded",
+                                       processes={}, deadline=100.0))
+            deferred = self.rec(rec["name"])["deletion"]
+            self.assertEqual(deferred["attempts"], 0)
+            self.assertNotIn("first_failed_at", deferred)
+            clock[0] = first = 200.0
+            with patch.object(ws, "remove_workspace", return_value=(False, "controlled disk failure")):
+                for _ in range(ws.RETRY_TELL_CEO_AFTER):
+                    self.assertEqual(ws.retry_due(), [(rec["key"], False)])
+                    clock[0] += 60
+            self.assertEqual(self.rec(rec["name"])["deletion"]["first_failed_at"], first)
+            lines = ws.failing_deletion_lines()
+            self.assertEqual(len(lines), 1)
+            self.assertIn("since %s" % ws.iso(first), lines[0])
+            clock[0] += 120
+            self.assertEqual(ws.failing_deletion_lines(), lines)
 
     def test_recovered_lock_does_not_admit_a_branch_retry_after_the_deadline(self):
         branch = "cc/zach-opus-recovered"
@@ -8606,6 +8718,22 @@ class HuntV3_07_NoTestIsCollectedTwice(unittest.TestCase):
                  if owner is not c and owner in collected]
         self.assertEqual(twice, [])
 
+    def test_workspace_partitions_cover_the_default_suite_once(self):
+        from collections import Counter
+
+        loader = unittest.defaultTestLoader
+        suite = loader.loadTestsFromModule(sys.modules[type(self).__module__])
+        whole = Counter(test.id() for group in suite for test in group)
+        command = ("bash", os.path.join(HERE, "workspaces.test.sh"), "--list")
+        sections = run(*command).stdout.splitlines()
+        partitioned = Counter()
+        for section in sections:
+            part = _workspace_partition(suite, int(section.removeprefix("cases-")), len(sections))
+            self.assertGreater(part.countTestCases(), 0)
+            partitioned.update(test.id() for test in part)
+        self.assertTrue(whole)
+        self.assertEqual(partitioned, whole)
+
 
 
 class NoSilentHolds(Base):
@@ -9558,15 +9686,32 @@ class HuntV5_06_PartialMerge(Base):
         self.assertIn("cc/" + name, error)
 
 
+def _workspace_partition(suite, index, count):
+    # Spread neighboring tests from each class across engine units. Each unit
+    # keeps the default unittest order for its own tests.
+    tests = [test for group in suite for test in group]
+    if not 1 <= index <= count <= len(tests):
+        raise ValueError("workspace test partition must be between 1 and %d" % count)
+    return unittest.TestSuite(tests[index - 1::count])
+
+
 if __name__ == "__main__":
     # No arguments: every point. Arguments: the named classes or tests only,
     # e.g. `workspaces.test.py Point05_Guarantee` -- one point's proof -- or a
     # test method's name (or its start), e.g. `test_point_05_`.
     runner = unittest.TextTestRunner(stream=sys.stdout, verbosity=0, resultclass=_Result)
     loader = unittest.defaultTestLoader
-    names = _resolve_names([a for a in sys.argv[1:] if a], loader)
-    suite = (loader.loadTestsFromNames(names, sys.modules[__name__]) if names
-             else loader.loadTestsFromModule(sys.modules[__name__]))
+    args = sys.argv[1:]
+    if args[:1] == ["--partition"]:
+        try:
+            index, count = map(int, args[1:])
+            suite = _workspace_partition(loader.loadTestsFromModule(sys.modules[__name__]), index, count)
+        except ValueError as exc:
+            sys.exit(str(exc))
+    else:
+        names = _resolve_names([a for a in args if a], loader)
+        suite = (loader.loadTestsFromNames(names, sys.modules[__name__]) if names
+                 else loader.loadTestsFromModule(sys.modules[__name__]))
     result = runner.run(suite)
     print("=== workspaces spec tests: %d run, %d failed ===" % (
         result.testsRun, len(result.failures) + len(result.errors)))
