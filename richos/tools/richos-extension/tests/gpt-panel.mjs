@@ -7,14 +7,17 @@ const source = await readFile(new URL('panel.js', root), 'utf8');
 const elements = new Map(), messages = [], timers = [], listeners = [], windows = [];
 function element() {
   const classes = new Set();
-  return { value: '', checked: false, disabled: true, hidden: false, style: {}, children: [], handlers: {}, textContent: '',
-    classList: { add: x => classes.add(x), remove: (...x) => x.forEach(y => classes.delete(y)), contains: x => classes.has(x) },
+  return { value: '', checked: false, disabled: true, hidden: false, style: {}, dataset: {}, children: [], handlers: {}, textContent: '',
+    classList: { add: x => classes.add(x), remove: (...x) => x.forEach(y => classes.delete(y)), contains: x => classes.has(x), toggle: (x, on) => on ? classes.add(x) : classes.delete(x) },
     appendChild(child) { this.children.push(child); }, addEventListener(type, fn) { this.handlers[type] = fn; }, querySelector() { return this; },
     get firstChild() { return this.children[0]; }, remove() {}, click() {} };
 }
 for (const match of html.matchAll(/id="([^"]+)"/g)) elements.set(match[1], element());
 elements.get('formatMarkdown').checked = true;
-let initialize, jobRunning = true;
+let initialize, jobStatus = 'running';
+let resumeAt = Date.now() + 90000;
+const audit = { projectEntries: 1, mainEntries: 2, uniqueConversations: 2, repeatedEntries: 1,
+  inBothLists: 1, examples: [{ title: 'Fixture' }] };
 const chrome = {
   permissions: { async contains() { return true; }, async request() { return true; } },
   runtime: { lastError: null, getURL: p => 'chrome-extension://test/'+p,
@@ -27,7 +30,15 @@ const chrome = {
       else if (message.action === 'checkConnection') response = { connected: true };
       else if (message.action === 'getCurrentConversationTarget') response = { available: true, conversationId: 'test' };
       else if (message.action === 'getStats') response = { totalExported: 2, lastSyncTime: null };
-      else if (message.action === 'getExportState') response = { isRunning: jobRunning, state: { phase: 'saving', current: 0, total: 1 }, job: { status: jobRunning ? 'running' : 'complete' } };
+      else if (message.action === 'getExportState') response = {
+        id: 'job', status: jobStatus, phase: jobStatus === 'running' ? 'saving' : jobStatus,
+        current: 1, total: 2, listed: 2, projects: 1, fetched: 1, pending: 1, saved: 0, excluded: 0,
+        isRunning: ['running', 'cooldown'].includes(jobStatus), canCancel: jobStatus !== 'complete',
+        canResume: jobStatus === 'paused' || jobStatus === 'partial', canEnd: jobStatus === 'cooldown',
+        spacingMs: 6100, retryLevel: 0, listingComplete: true, processed: 1,
+        resumeAt: jobStatus === 'cooldown' ? resumeAt : null, partial: jobStatus === 'partial', remaining: 1
+      };
+      else if (message.action === 'getListingAudit') response = { audit };
       else response = { totalExported: 1, success: true };
       if (callback) { queueMicrotask(() => callback(response)); return; }
       return Promise.resolve(response);
@@ -50,7 +61,20 @@ assert.equal(elements.get('exportLimit').value, 7);
 assert.equal(elements.get('includeAboveBranchedFrom').checked, false);
 assert.equal(elements.get('btnExportAll').disabled, true, 'reopened panel must show existing export');
 assert.equal(elements.get('progressText').textContent, 'Saving export... waiting for Chrome to finish');
-jobRunning = false;
+jobStatus = 'cooldown';
+await vm.runInContext('checkExportState()', context);
+assert.equal(elements.get('jobStatusTitle').textContent, 'ChatGPT rate limit');
+assert.match(elements.get('jobRetryTime').textContent, /Resuming in \d+ seconds/);
+assert.equal(elements.get('btnPauseProcess').disabled, false);
+assert.equal(elements.get('btnEndExport').disabled, false);
+assert.match(elements.get('listingAuditCounts').textContent, /2 unique chats/);
+resumeAt = Date.now() + 60000;
+await vm.runInContext('checkExportState()', context);
+assert.match(elements.get('jobRetryTime').textContent, /Resuming in 60 seconds/);
+jobStatus = 'paused';
+await vm.runInContext('checkExportState()', context);
+assert.equal(elements.get('btnResume').disabled, false);
+jobStatus = 'complete';
 const idleLogCount = elements.get('logOutput').children.length;
 await vm.runInContext('checkExportState()', context);
 assert.equal(elements.get('logOutput').children.length, idleLogCount, 'current-target polling must stay quiet');
@@ -61,10 +85,15 @@ assert.equal(start.module, 'gptExporter'); assert.equal(start.target, 'sw');
 assert.equal(start.downloadFolder, '中文'); assert.equal(start.limit, 7);
 assert.equal(start.formats.markdown, true); assert.equal(start.formats.json, false);
 assert.equal(start.formats.includeAboveBranchedFrom, false);
-listeners[0]({ module: 'callCapture', type: 'gpt:progress', phase: 'saving' });
-assert.ok(elements.get('progressText').textContent.includes('Exported 1'));
-listeners[0]({ module: 'gptExporter', type: 'gpt:progress', phase: 'saving', current: 0, total: 1 });
-assert.equal(elements.get('progressText').textContent, 'Saving export... waiting for Chrome to finish');
+const beforeOther = messages.length;
+listeners[0]({ module: 'callCapture', type: 'gpt:progress' });
+assert.equal(messages.length, beforeOther);
+jobStatus = 'partial';
+listeners[0]({ module: 'gptExporter', type: 'gpt:progress' });
+await vm.runInContext('checkExportState()', context);
+assert.equal(elements.get('btnResume').textContent, 'Export Remaining');
+await elements.get('btnResume').handlers.click();
+assert.ok(messages.some(message => message.action === 'resumeExport'));
 assert.ok(html.includes('btnResume') && html.includes('historyFile') && html.includes('btnEnableAccess'));
 const css = await readFile(new URL('popup.css', root), 'utf8');
 assert.match(css, /\[hidden\]\s*\{\s*display:\s*none\s*!important/);

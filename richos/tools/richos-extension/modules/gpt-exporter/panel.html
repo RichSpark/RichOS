@@ -23,6 +23,25 @@
 
         <p id="accessHint">Enable ChatGPT access once, then use the existing manual export controls.</p>
         <button id="btnEnableAccess" class="btn btn-primary">Enable ChatGPT export</button>
+        <section id="jobStatus" class="job-status hidden" aria-labelledby="jobStatusTitle">
+            <strong id="jobStatusTitle"></strong>
+            <p id="jobCounts"></p>
+            <details id="jobListingAudit" class="hidden">
+                <summary>Conversation listing counts</summary>
+                <p id="listingAuditCounts"></p>
+                <p id="listingAuditExamples"></p>
+            </details>
+            <p id="jobMessage" role="status"></p>
+            <p id="jobPacing"></p>
+            <p id="jobRetryTime"></p>
+            <div class="job-controls">
+                <button id="btnResume" class="btn btn-primary hidden">Resume Export</button>
+                <button id="btnPauseProcess" class="btn btn-secondary hidden">Pause Export</button>
+                <button id="btnEndExport" class="btn btn-secondary hidden">End &amp; Export</button>
+                <button id="btnCancelProcess" class="btn btn-secondary hidden">Cancel Export</button>
+            </div>
+        </section>
+
         <section class="stats">
             <div class="stat-item">
                 <span class="stat-value" id="exportedCount">—</span>
@@ -99,8 +118,6 @@
         </section>
 
         <footer>
-            <button id="btnResume" class="btn-link" hidden>Resume interrupted export</button>
-            <button id="btnCancelProcess" class="btn-link">Cancel Current Process</button>
             <button id="btnClearHistory" class="btn-link">Clear Export History</button>
         </footer>
     </div>

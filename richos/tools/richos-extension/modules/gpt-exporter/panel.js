@@ -27,13 +27,6 @@ const logOutput = document.getElementById('logOutput');
 /**
  * Check if running in a popup or a window
  */
-function isPopup() {
-    return window.innerWidth < 400;
-}
-
-/**
- * Open this popup as a detached window
- */
 function handlePopout() {
     chrome.windows.create({
         url: chrome.runtime.getURL('modules/gpt-exporter/panel.html'),
@@ -46,20 +39,30 @@ function handlePopout() {
     if (window === window.top) window.close();
 }
 
-let locallyRunning = false;
+const jobStatus = document.getElementById('jobStatus');
+const btnResume = document.getElementById('btnResume');
+const btnPauseProcess = document.getElementById('btnPauseProcess');
+const btnEndExport = document.getElementById('btnEndExport');
+const auditPanel = document.getElementById('jobListingAudit');
+let state;
+let auditJob;
+let refresh;
+let pendingRefresh = false;
+let actionPending = false;
+let currentAvailable = false;
+const loggedEvents = new Set();
 
 /**
  * Add entry to visible log
  */
-function log(message, type = 'info') {
+function log(message, type = 'info', at = Date.now()) {
     const entry = document.createElement('div');
     entry.className = `log-entry ${type}`;
-    const time = new Date().toLocaleTimeString();
+    const time = new Date(at).toLocaleTimeString();
     entry.textContent = `[${time}] ${message}`;
     logOutput.appendChild(entry);
     while (logOutput.children.length > 500) logOutput.firstChild.remove();
     logOutput.scrollTop = logOutput.scrollHeight;
-    console.log(`[GPT Exporter] ${message}`);
 }
 
 /**
@@ -73,33 +76,10 @@ function clearLog() {
  * Send message to background script with logging
  */
 async function sendMessage(message) {
-    const quiet = ['getExportState', 'getCurrentConversationTarget'].includes(message.action);
-    if (!quiet) log(`Sending: ${message.action}`, 'info');
     try {
-        const response = await new Promise((resolve, reject) => {
-            chrome.runtime.sendMessage({ target: 'sw', module: 'gptExporter', ...message }, (response) => {
-                if (chrome.runtime.lastError) {
-                    reject(new Error(chrome.runtime.lastError.message));
-                } else {
-                    resolve(response);
-                }
-            });
-        });
-
-        if (response === undefined) {
-            log(`Response undefined - service worker may not be running`, 'error');
-            return { error: 'No response from background script' };
-        }
-
-        if (response.error) {
-            log(`Error: ${response.error}`, 'error');
-        } else {
-            if (!quiet) log(`Response received for ${message.action}`, 'success');
-        }
-
-        return response;
+        return await chrome.runtime.sendMessage({ target: 'sw', module: 'gptExporter', ...message })
+            || { error: 'No response from RichOS Helper.' };
     } catch (error) {
-        log(`Send failed: ${error.message}`, 'error');
         return { error: error.message };
     }
 }
@@ -116,7 +96,6 @@ async function loadSettings() {
     // Default unchecked: exports omit content above the "Branched from"
     // divider unless the user opts back in.
     includeAboveBranchedFrom.checked = settings.includeAboveBranchedFrom || false;
-    log('Settings loaded');
 }
 
 /**
@@ -129,7 +108,6 @@ async function saveSettings() {
         includeAboveBranchedFrom: includeAboveBranchedFrom.checked
     };
     await chrome.runtime.sendMessage({ target: 'sw', type: 'core:update-settings', moduleId: 'gptExporter', patch: settings });
-    log('Settings saved');
     return settings;
 }
 
@@ -158,45 +136,19 @@ function formatRelativeTime(dateString) {
  * Update connection status display
  */
 async function updateConnectionStatus() {
-    log('Checking connection...');
     const result = await sendMessage({ action: 'checkConnection' });
-
-    connectionStatus.classList.remove('connected', 'disconnected');
-
-    if (result && result.connected) {
-        connectionStatus.classList.add('connected');
-        connectionStatus.querySelector('.status-text').textContent = 'Connected';
-        btnExportNew.disabled = false;
-        btnExportAll.disabled = false;
-        btnExportCurrent.disabled = false;
-        log('Connected to ChatGPT', 'success');
-    } else {
-        connectionStatus.classList.add('disconnected');
-        connectionStatus.querySelector('.status-text').textContent = 'Not logged in';
-        btnExportNew.disabled = true;
-        btnExportAll.disabled = true;
-        btnExportCurrent.disabled = true;
-        log('Not connected - please log in to chatgpt.com', 'error');
-    }
+    connectionStatus.classList.toggle('connected', Boolean(result.connected));
+    connectionStatus.classList.toggle('disconnected', !result.connected);
+    connectionStatus.querySelector('.status-text').textContent = result.connected ? 'ChatGPT tab ready' : 'ChatGPT tab unavailable';
+    updateButtons();
 }
 
-/**
- * Enable current-chat export only when the active tab is a concrete conversation
- */
 async function updateCurrentConversationAvailability() {
-    if (!connectionStatus.classList.contains('connected')) {
-        btnExportCurrent.disabled = true;
-        btnExportCurrent.title = 'Log in to ChatGPT first';
-        return;
-    }
-
     const result = await sendMessage({ action: 'getCurrentConversationTarget' });
-    const isAvailable = !!(result && result.available && result.conversationId);
-
-    btnExportCurrent.disabled = !isAvailable;
-    btnExportCurrent.title = isAvailable
-        ? 'Export only the active ChatGPT conversation tab'
-        : (result?.error || 'Open the ChatGPT conversation you want to export');
+    currentAvailable = Boolean(result.available && result.conversationId);
+    btnExportCurrent.title = currentAvailable ? 'Export the active ChatGPT conversation'
+        : (result.reason || 'Open the ChatGPT conversation you want to export');
+    updateButtons();
 }
 
 /**
@@ -277,192 +229,198 @@ function hideProgress() {
     progressFill.style.width = '0%';
 }
 
-/**
- * Show completion message
- */
-function showComplete(message) {
-    progressSection.classList.remove('hidden');
-    progressFill.style.width = '100%';
-    progressText.textContent = message;
-    log(message, 'success');
-
-    setTimeout(() => {
-        hideProgress();
-        updateStats();
-    }, 3000);
+function updateButtons() {
+    const canStart = connectionStatus.classList.contains('connected') && state && (!state.error || state.status)
+        && !state.canCancel && !actionPending;
+    btnExportNew.disabled = btnExportAll.disabled = !canStart;
+    btnExportCurrent.disabled = !canStart || !currentAvailable;
+    for (const [button, available] of [
+        [btnResume, state?.canResume], [btnEndExport, state?.canEnd],
+        [btnCancelProcess, state?.canCancel], [btnPauseProcess, state?.isRunning]
+    ]) {
+        button.classList.toggle('hidden', !available);
+        button.disabled = !available || actionPending;
+    }
+    btnResume.textContent = state?.partial ? 'Export Remaining' : state?.finishingEarly ? 'Retry Saving' : 'Resume Export';
 }
 
-/**
- * Handle export button click
- */
-async function handleExport(exportType) {
-    const options = getExportOptions();
-    log(`Starting export: ${exportType}, limit: ${options.limit}, folder: ${options.downloadFolder || '(default)'}`);
+async function showListingAudit(job) {
+    if (!job.listingComplete || job.id === auditJob) return;
+    auditJob = job.id;
+    const { audit, error } = await sendMessage({ action: 'getListingAudit', jobId: job.id });
+    if (state?.id !== job.id) return;
+    if (error) { log(error, 'error'); return; }
+    if (!audit || !(audit.projectEntries || audit.mainEntries)) return;
+    document.getElementById('listingAuditCounts').textContent =
+        `${audit.projectEntries} project entries + ${audit.mainEntries} main entries. ${audit.uniqueConversations} unique chats, ${audit.repeatedEntries} repeated entries and ${audit.inBothLists} chats in both lists.`;
+    document.getElementById('listingAuditExamples').textContent =
+        audit.examples.map(example => example.title || 'Untitled').join(' · ');
+    auditPanel.classList.remove('hidden');
+}
 
-    if (!options.formats.markdown && !options.formats.json) {
-        alert('Please select at least one export format.');
-        return;
+function renderCountdown() {
+    const retryAt = state?.finishingEarly ? 0 : state?.resumeAt || state?.cooldownUntil;
+    const seconds = Math.max(0, Math.ceil(((retryAt || 0) - Date.now()) / 1000));
+    document.getElementById('jobRetryTime').textContent = seconds > 0 && (state.isRunning || state.status === 'paused')
+        ? `${state.isRunning ? 'Resuming' : 'Next request available'} in ${seconds} seconds`
+        : ['waiting', 'cooldown'].includes(state?.status) ? 'Resuming…' : '';
+}
+
+function renderJob(job) {
+    const previous = state;
+    state = job;
+    if (job.id !== previous?.id) {
+        auditPanel.classList.add('hidden');
+        auditJob = null;
+        loggedEvents.clear();
     }
+    jobStatus.classList.toggle('hidden', !job.status);
+    jobStatus.dataset.status = job.status || '';
+    updateButtons();
+    if (!job.status) { hideProgress(); return; }
 
-    // Save settings before export
-    await saveSettings();
+    const titles = {
+        running: 'Export in progress', cooldown: 'ChatGPT rate limit',
+        waiting: job.error ? 'Waiting to retry' : 'Scheduled pause', paused: 'Export paused',
+        partial: 'Partial export saved', complete: 'Export complete', cancelled: 'Export cancelled'
+    };
+    document.getElementById('jobStatusTitle').textContent = job.status === 'complete' && job.excluded
+        ? 'Export finished with exceptions' : titles[job.status];
+    const pending = !job.listingComplete && job.canCancel ? '?' : job.pending;
+    document.getElementById('jobCounts').textContent = `${job.listed} listed · ${job.projects} projects · ${job.fetched} fetched · ${pending} pending · ${job.saved} saved · ${job.excluded} skipped`;
+    const result = job.status === 'partial'
+        ? `${job.remaining} conversations remain. Choose Export Remaining to continue.`
+        : job.status === 'complete'
+            ? (job.saved ? `${job.saved} conversations saved.` : 'No conversations to save.')
+            : job.finishingEarly ? 'Saving fetched conversations in one ZIP.' : job.activity;
+    const detail = job.error && ['waiting', 'cooldown'].includes(job.status) && job.activity
+        ? `${job.activity}. ${job.error}` : job.error || result;
+    document.getElementById('jobMessage').textContent =
+        [detail, job.exceptionsReport ? `See ${job.exceptionsReport}.` : null].filter(Boolean).join(' ');
+    document.getElementById('jobPacing').textContent = job.canCancel
+        ? `Request spacing ${job.spacingMs / 1000} seconds · Backoff stage ${job.retryLevel}` : '';
+    renderCountdown();
 
-    locallyRunning = true;
-    btnExportNew.disabled = true;
-    btnExportCurrent.disabled = true;
-    btnExportAll.disabled = true;
+    if (job.canCancel) {
+        const phase = ['paused', 'cooldown', 'waiting'].includes(job.phase)
+            ? (job.finishingEarly || job.listingComplete && job.processed >= job.total ? 'exporting'
+                : job.listingComplete ? 'fetching_conversations' : 'fetching_list')
+            : job.phase;
+        showProgress(phase, phase === 'fetching_list' ? job.listed : job.processed, job.total);
+    } else hideProgress();
 
+    for (const event of job.events || []) {
+        if (!loggedEvents.has(event.id)) {
+            log(event.message, event.type, event.at);
+            loggedEvents.add(event.id);
+        }
+    }
+    if (loggedEvents.size > 200) {
+        const retained = new Set(job.events.map(event => event.id));
+        for (const id of loggedEvents) if (!retained.has(id)) loggedEvents.delete(id);
+    }
+    void showListingAudit(job);
+    if (previous?.status !== job.status && ['complete', 'partial'].includes(job.status)) void updateStats();
+}
+
+function checkExportState() {
+    if (refresh) { pendingRefresh = true; return refresh; }
+    refresh = (async () => {
+        do {
+            pendingRefresh = false;
+            const job = await sendMessage({ action: 'getExportState' });
+            if (job.error && !job.status) {
+                if (state?.error !== job.error) log(job.error, 'error');
+                state = job;
+                updateButtons();
+            } else renderJob(job);
+        } while (pendingRefresh);
+    })().finally(() => { refresh = null; });
+    return refresh;
+}
+
+async function runAction(message) {
+    actionPending = true;
+    updateButtons();
+    const operation = sendMessage(message);
+    // Long-running exports remain controllable while the request is in flight.
+    if (!['pauseExport', 'cancelExport', 'endAndExport'].includes(message.action)) {
+        actionPending = false;
+    }
     try {
-        const actionMap = {
-            all: 'exportAll',
-            new: 'exportNewUpdated',
-            current: 'exportCurrentConversation'
-        };
-        const action = actionMap[exportType];
-        log(`Calling action: ${action}`);
-
-        const result = await sendMessage({
-            action,
-            formats: options.formats,
-            downloadFolder: options.downloadFolder,
-            limit: options.limit
-        });
-
-        log(`Result: ${JSON.stringify(result)}`, result?.error ? 'error' : 'info');
-
-        if (result?.error) {
-            throw new Error(result.error);
-        }
-
-        if (result?.totalExported === 0) {
-            showComplete(result.message || 'Nothing to export!');
-        } else if (result?.totalExported > 0) {
-            showComplete(`✓ Exported ${result.totalExported} conversation(s)`);
-        } else {
-            log('Unexpected result format', 'error');
-        }
-    } catch (error) {
-        console.error('Export error:', error);
-        log(`Export failed: ${error.message}`, 'error');
-        hideProgress();
-        alert(`Export failed: ${error.message}`);
+        const result = await operation;
+        if (result.error) log(result.error, 'error');
     } finally {
-        locallyRunning = false;
-        btnExportNew.disabled = false;
-        btnExportAll.disabled = false;
-        await updateCurrentConversationAvailability();
+        actionPending = false;
+        await checkExportState();
     }
 }
 
-/**
- * Handle cancel current process
- */
-async function handleCancelProcess() {
-    if (!confirm('Cancel the current export process? Progress will be lost.')) {
+async function handleExport(action) {
+    const options = getExportOptions();
+    if (!options.formats.markdown && !options.formats.json) {
+        log('Select at least one export format.', 'error');
         return;
     }
-
-    const result = await sendMessage({ action: 'cancelExport' });
-    if (result && !result.error) {
-        log('Export cancelled', 'info');
-        hideProgress();
-        btnExportNew.disabled = false;
-        btnExportAll.disabled = false;
-        await updateCurrentConversationAvailability();
-    } else {
-        log(result?.error || 'No export running to cancel', 'info');
-    }
+    await saveSettings();
+    await runAction({ action, ...options });
 }
 
-/**
- * Handle clear history
- */
 async function handleClearHistory() {
-    if (!confirm('Clear all export history? This will not delete any downloaded files.')) {
-        return;
-    }
-
-    await sendMessage({ action: 'clearHistory' });
-    log('Export history cleared');
-    await updateStats();
+    if (!confirm('Clear all export history? Downloaded files will be kept.')) return;
+    const result = await sendMessage({ action: 'clearHistory' });
+    log(result.error || 'Export history cleared', result.error ? 'error' : 'success');
+    if (!result.error) await updateStats();
 }
 
-// Listen for progress updates from background
-chrome.runtime.onMessage.addListener((message) => {
-    if (message.module === 'gptExporter' && message.type === 'gpt:progress') {
-        showProgress(message.phase, message.current, message.total);
-        log(`Progress: ${message.phase} ${message.current}/${message.total}`);
-    }
+chrome.runtime.onMessage.addListener(message => {
+    if (message.module === 'gptExporter' && message.type === 'gpt:progress') void checkExportState();
 });
 
-// Auto-save settings on change
 downloadFolder.addEventListener('change', saveSettings);
 exportLimit.addEventListener('change', saveSettings);
 includeAboveBranchedFrom.addEventListener('change', saveSettings);
-
-// Event listeners
-btnExportNew.addEventListener('click', () => handleExport('new'));
-btnExportCurrent.addEventListener('click', () => handleExport('current'));
-btnExportAll.addEventListener('click', () => handleExport('all'));
-btnCancelProcess.addEventListener('click', handleCancelProcess);
+btnExportNew.addEventListener('click', () => handleExport('exportNewUpdated'));
+btnExportCurrent.addEventListener('click', () => handleExport('exportCurrentConversation'));
+btnExportAll.addEventListener('click', () => handleExport('exportAll'));
+btnResume.addEventListener('click', () => runAction({ action: 'resumeExport' }));
+btnPauseProcess.addEventListener('click', () => runAction({ action: 'pauseExport' }));
+btnEndExport.addEventListener('click', () => runAction({ action: 'endAndExport' }));
+btnCancelProcess.addEventListener('click', () => {
+    if (confirm('Cancel this export and discard its pending progress? Downloaded files will be kept.')) {
+        return runAction({ action: 'cancelExport' });
+    }
+});
 btnClearHistory.addEventListener('click', handleClearHistory);
 btnClearLog.addEventListener('click', clearLog);
-if (btnPopout) {
-    btnPopout.addEventListener('click', handlePopout);
-}
+btnPopout.addEventListener('click', handlePopout);
 
-/**
- * Check if an export is currently running and show progress
- */
-async function checkExportState() {
-    const state = await sendMessage({ action: 'getExportState' });
-
-    const job = state?.job;
-    document.getElementById('btnResume').hidden = !job || job.status !== 'interrupted';
-    if (job?.error && !state.isRunning) { progressSection.classList.remove('hidden'); progressText.textContent = job.error; }
-    const current = state?.state || {};
-    if (!state?.isRunning && !locallyRunning && connectionStatus.classList.contains('connected')) {
-        btnExportNew.disabled = false;
-        btnExportAll.disabled = false;
-        await updateCurrentConversationAvailability();
-    }
-    if (state?.isRunning && current.phase) {
-        showProgress(current.phase, current.current, current.total);
-
-        // Disable buttons while export is running
-        btnExportNew.disabled = true;
-        btnExportCurrent.disabled = true;
-        btnExportAll.disabled = true;
-    }
-}
-
-// Initialize
-document.addEventListener('DOMContentLoaded', async () => {
-    log('GPT Exporter popup initialized');
-    await loadSettings();
+async function updateAccess() {
     const enabled = await chrome.permissions.contains({ origins: ['https://chatgpt.com/*'] });
     document.getElementById('btnEnableAccess').hidden = enabled;
     document.getElementById('accessHint').hidden = enabled;
     if (enabled) await updateConnectionStatus();
+    else {
+        connectionStatus.classList.remove('connected');
+        connectionStatus.classList.add('disconnected');
+        connectionStatus.querySelector('.status-text').textContent = 'Access disabled';
+        updateButtons();
+    }
     await updateCurrentConversationAvailability();
-    await updateStats();
-    await checkExportState(); // Check if export is already running
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    await Promise.all([loadSettings(), checkExportState(), updateAccess(), updateStats()]);
 });
 
-// Permission request remains directly attached to the user gesture.
+// The optional permission request must be made directly from this gesture.
 document.getElementById('btnEnableAccess').addEventListener('click', async () => {
-    if (await chrome.permissions.request({ origins: ['https://chatgpt.com/*'] })) {
-        document.getElementById('btnEnableAccess').hidden = true;
-        document.getElementById('accessHint').hidden = true;
-        await updateConnectionStatus();
-        await updateCurrentConversationAvailability();
-    } else log('ChatGPT access was not granted. You can enable it when ready.', 'info');
+    await chrome.permissions.request({ origins: ['https://chatgpt.com/*'] });
+    await updateAccess();
 });
-document.getElementById('btnResume').addEventListener('click', async () => {
-    const result = await sendMessage({ action: 'resumeExport' });
-    if (result.error) log(result.error, 'error');
-    await updateStats(); await checkExportState();
-});
+chrome.tabs?.onActivated?.addListener(updateAccess);
+chrome.tabs?.onUpdated?.addListener((id, change) => { if (change.url) void updateAccess(); });
+chrome.windows.onFocusChanged?.addListener(updateAccess);
 document.getElementById('btnExportHistory').addEventListener('click', async () => {
     const result = await sendMessage({ action: 'exportMigration' });
     if (result.error) { log(result.error, 'error'); return; }
@@ -482,5 +440,8 @@ document.getElementById('historyFile').addEventListener('change', async event =>
     } catch (error) { log(error.message, 'error'); }
     event.target.value = '';
 });
-// Reopened panels recover status even if the original response channel disappeared.
-setInterval(() => { if (!locallyRunning) checkExportState(); }, 1000);
+// Update the countdown locally. Poll only active exports as a fallback for a lost notification.
+setInterval(() => {
+    if (state?.isRunning && !refresh) void checkExportState();
+    renderCountdown();
+}, 1000);

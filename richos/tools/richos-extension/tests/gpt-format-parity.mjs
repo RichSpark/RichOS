@@ -9,7 +9,7 @@ const upstream = JSON.parse(await readFile(new URL('UPSTREAM.json', root), 'utf8
 for (const [name, hash] of Object.entries(upstream.unchangedFiles)) {
   assert.equal(createHash('sha256').update(await readFile(new URL(name, root))).digest('hex'), hash, `${name} matches reviewed standalone source`);
 }
-assert.equal(upstream.version, '2.2.1');
+assert.equal(upstream.version, '2.4.4');
 const conversation = { conversation_id: '12345678-1234-5678-9abc-def012345678', title: '中文 Tëster',
   create_time: 1700000000, update_time: 1700000100, current_node: 'a', _projectName: 'Unicode Project',
   mapping: { r: { id: 'r', parent: null, children: ['u'], message: null },
