@@ -17,29 +17,36 @@ fn hesitation(word: &str) -> bool {
 /// repeat. A word-preserving edit cannot decide what the speaker meant here.
 pub fn needs_full_edit(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
-    let mut previous = "";
-    for sentence in lower.split(['.', '?', '!']).map(str::trim).filter(|s| !s.is_empty()) {
-        if sentence == previous && sentence.split_whitespace().nth(2).is_some() {
+    let mut previous_sentence = "";
+    let mut previous_word = "";
+    for sentence in lower
+        .split(['.', '?', '!', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if sentence == previous_sentence && sentence.split_whitespace().nth(2).is_some() {
             return true;
         }
-        previous = sentence;
-    }
-    let mut previous = "";
-    let mut spoken_dot = false;
-    let mut spoken_at = false;
-    for word in words(&lower) {
-        match (previous, word) {
-            (_, "indent" | "outdent" | "underscore" | "capitalize" | "capitalise")
-            | ("all", "caps" | "capitals")
-            | ("snake" | "camel" | "pascal" | "kebab" | "title" | "upper" | "lower", "case")
-            | (_, "snakecase" | "camelcase" | "pascalcase" | "kebabcase") => return true,
-            (_, "dot") => spoken_dot = true,
-            (_, "at") => spoken_at = true,
-            _ => {}
+        previous_sentence = sentence;
+        // A spoken domain follows "at" in the same phrase. The two words
+        // occurring in unrelated sentences are ordinary prose.
+        let mut at = None;
+        for (index, word) in words(sentence).into_iter().enumerate() {
+            match (previous_word, word) {
+                (_, "indent" | "outdent" | "underscore" | "capitalize" | "capitalise")
+                | ("all", "caps" | "capitals")
+                | ("snake" | "camel" | "pascal" | "kebab" | "title" | "upper" | "lower", "case")
+                | (_, "snakecase" | "camelcase" | "pascalcase" | "kebabcase") => return true,
+                (_, "at") => at = Some(index),
+                (_, "dot") if at.is_some_and(|start| (2..=6).contains(&(index - start))) => {
+                    return true
+                }
+                _ => {}
+            }
+            previous_word = word;
         }
-        previous = word;
     }
-    spoken_dot && spoken_at
+    false
 }
 
 // Word matching alone cannot distinguish "re-sign" from "re sign", or
@@ -270,6 +277,12 @@ pub fn verified(raw: &str, proposal: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dot_in_a_separate_sentence_does_not_form_a_spoken_address() {
+        assert!(!needs_full_edit("Meet at the gate. Look for the red dot on the map."));
+        assert!(needs_full_edit("Mail Jo at north bank dot org today."));
+    }
     #[test]
     fn structured_values_can_finish_locally_only_when_preserved() {
         let raw = "We paid, um, $14.50 for the add-on to AB-704 at 9:15.";
