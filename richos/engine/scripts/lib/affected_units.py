@@ -17,7 +17,8 @@ from verification_inputs import (Dependencies, Snapshot, Unsupported, config, co
                                  hook_command_path, hook_entries, hook_reader, hooks_change, revisions)
 
 WORKSPACE_SUITE = "mega-lander/tests/workspaces.test.sh"
-SECTIONED = {"scripts/hooks/contract-integrity.test.sh", WORKSPACE_SUITE}
+SECTIONED = "scripts/hooks/contract-integrity.test.sh"
+WORKSPACE_SECTION_MARKER = "# ci-units: sectioned"
 GLOBAL_CONFIG = "scripts/verification-config.test.sh"
 # The suite that checks verification-dependencies.json's reviewed reader pins against the
 # readers' bytes. A change to a pinned reader selects it, so a stale pin fails at the land
@@ -197,9 +198,12 @@ class Selection:
         self.suites = {path: read(path) for path in suites}
         if any(text is None for text in self.suites.values()):
             raise Unsupported("suite disappeared while planning")
-        sectioned = SECTIONED
-        if os.environ.get("RICHOS_MUTATION_PASSES") == "1":
-            sectioned = sectioned - {WORKSPACE_SUITE}
+        sectioned = {SECTIONED}
+        # Historical target snapshots still contain the whole workspace suite.
+        # Section it only when the target declares the split.
+        if (os.environ.get("RICHOS_MUTATION_PASSES") != "1" and
+                WORKSPACE_SECTION_MARKER in self.suites.get(WORKSPACE_SUITE, "").splitlines()):
+            sectioned.add(WORKSPACE_SUITE)
         self.bodies = {suite: sections(text) for suite, text in self.suites.items() if suite in sectioned}
         self.units = [unit for suite in self.suites for unit in
                       ([suite + ":" + part for part in self.bodies[suite]] if suite in self.bodies else [suite])]

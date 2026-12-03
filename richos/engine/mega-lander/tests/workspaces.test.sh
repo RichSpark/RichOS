@@ -3,6 +3,7 @@
 # the mutation harness that proves each of them can fail (workspaces.mutation.sh).
 # It also proves scripts/lib/hold_words.py, the words that hold work, through the
 # SendMessage parser (workspaces.test.py NoSilentHolds; no silent holds, 2026-10-22).
+# ci-units: sectioned
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

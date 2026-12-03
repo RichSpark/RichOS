@@ -87,7 +87,10 @@ _sectioned_suite() {
         scripts/hooks/contract-integrity.test.sh) return 0 ;;
         # The mutation gate needs the no-argument suite, which runs all
         # workspace tests before invoking its mutation harness.
-        mega-lander/tests/workspaces.test.sh) [ "${RICHOS_MUTATION_PASSES:-0}" != 1 ] ;;
+        mega-lander/tests/workspaces.test.sh)
+            [ "${RICHOS_MUTATION_PASSES:-0}" != 1 ] &&
+                grep -Fxq '# ci-units: sectioned' "$ENGINE_ROOT/$1"
+            ;;
         *) return 1 ;;
     esac
 }

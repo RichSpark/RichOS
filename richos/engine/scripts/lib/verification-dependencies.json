@@ -675,7 +675,7 @@
     },
     "scripts/lib/affected_units.py#validate-config": {
       "source": "scripts/lib/affected_units.py",
-      "sha256": "03c515d1988ab7ca3f23150a261f8281c383a1a47a5c26f75b724ecb5ce638d1",
+      "sha256": "ded34076c8c133524515442ed20304db118d4ebfaf4973e29169a9b752711924",
       "evidence": "validate_config reads the real config and its declared key registry, rejecting unsupported syntax and unknown keys. Renewed 2026-10-05: digest-only declaration comparison reads base/target JSON as data and retains every non-digest field; --validate-pins reuses Dependencies.node and hook_reader, reading the same reviewed source, inventory and external bindings as the existing validators.",
       "keys": [],
       "edges": [
@@ -1155,7 +1155,7 @@
     },
     "scripts/lib/affected_units.py": {
       "source": "scripts/lib/affected_units.py",
-      "sha256": "03c515d1988ab7ca3f23150a261f8281c383a1a47a5c26f75b724ecb5ce638d1",
+      "sha256": "ded34076c8c133524515442ed20304db118d4ebfaf4973e29169a9b752711924",
       "evidence": "The selector can validate a supplied engine configuration and can compute config/hook/ordinary selections from supplied snapshots. Its only subprocesses are read-only Git operations. Renewed 2026-09-28: ordinary selection also names scripts/verification-inputs.test.sh for a path this same declaration pins (pinned_sources reads the already-loaded declaration only; no new file, setting or subprocess). Renewed 2026-10-01: ordinary selection also reads the change's base side through the same read-only Snapshot (a path the base had and the selected tree lacks is listed as removed, never unmapped), and an unmapped path is listed once; no new file, setting or subprocess kind. Renewed 2026-10-05: digest-only declaration comparison reads base/target JSON as data and retains every non-digest field; --validate-pins reuses Dependencies.node and hook_reader, reading the same reviewed source, inventory and external bindings as the existing validators. The existing RICHOS_MUTATION_PASSES switch selects the whole workspace suite for the nightly mutation gate.",
       "keys": [],
       "edges": [
@@ -1180,7 +1180,7 @@
     },
     "scripts/affected-units.test.py": {
       "source": "scripts/affected-units.test.py",
-      "sha256": "3c20b418d9d91eaf2f1b8f0de1b01874536097b93439fe521350d33c2a694c0f",
+      "sha256": "268085776d290b412f6a776fcdecf146d951a37a3d57d9f627c60544fd8670a5",
       "evidence": "All config reads use newly written fixture files or literal before/after text. The real-file planning case reads only hooks.json and source-bound registration declarations. Nested CLI invocations use a newly created Git repository, and selected commands are never executed. The added real dependency/selection cases only read bound source and hook JSON as data and use synthetic config deltas; they never launch selected suites. Renewed 2026-09-28: the pinned-reader case reads the real declaration and every suite's text as data and adds one synthetic node in memory; nothing is executed. Renewed 2026-10-01: the removal case runs the selector on a newly created Git repository with an inert owner suite, and the two-roads case reads hooks.json as data; nothing is executed. Renewed 2026-10-05: pin-renewal controls use private reader/map/Git fixtures and invoke only read-only selection/validation; they never execute planned suites.",
       "keys": [],
       "edges": [
@@ -9029,7 +9029,7 @@
     },
     "mega-lander/tests/workspaces.test.sh": {
       "source": "mega-lander/tests/workspaces.test.sh",
-      "sha256": "4728e63e59c4b4b162a4e52b49b662e9f7a945fc92ee24da11e3c1b0ecd30011",
+      "sha256": "6777fb05ff69214ad20fb44114d4e5a066f75b5ac5cc53f6b4f25f6794fbe010",
       "evidence": "Fixed Python unit suite and optional finite mutation driver. Renewed 2026-09-30 (hunt part 4 finding 19): the mutation driver now runs only when RICHOS_MUTATION_PASSES=1 (the nightly's gates/workspace-mutants) and otherwise prints NOT RUN; its edge is kept because that run executes it. No configuration read is added.",
       "keys": [],
       "edges": [
@@ -12066,7 +12066,7 @@
     },
     "scripts/ci-units.sh": {
       "source": "scripts/ci-units.sh",
-      "sha256": "40547a3b4e9dc689331e66bba6db8ea76789b33f7bde6a39cb0d625c585f4f56",
+      "sha256": "ff526ff6eebf88179c983736c2f394ba8368dd5b1c24d5f467ecba7932ac0959",
       "evidence": "Reviewed every command: discovers test paths and section markers, reads numeric TSV weights (the optional CI_UNIT_WEIGHTS_MEASURED file of measured medians first, then lib/ci-unit-weights.tsv) and prints units, commands or schedules. Inline Python packs parsed rows. It never executes discovered suites or sources configuration. The existing RICHOS_MUTATION_PASSES switch selects the whole workspace suite for the nightly mutation gate.",
       "keys": [],
       "edges": []
