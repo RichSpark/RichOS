@@ -85,6 +85,8 @@ struct Inner {
     pressed: HashSet<String>,
     /// Chats a turn has been let through in, with their company, as [`RECORD`] lists them.
     open: BTreeSet<(String, String)>,
+    /// The last attempt to publish the open chats failed.
+    open_snapshot_pending: bool,
     /// Chats where work the app's end cut off was asked for and held ([`TurnGate::cut_off`]).
     cut_off: HashSet<String>,
     /// Chats whose listeners were told of his words ([`TurnGate::user_acted`]).
@@ -120,7 +122,7 @@ impl TurnGate {
             inner: Mutex::new(Inner::default()),
             opened: Mutex::new(Vec::new()),
         };
-        gate.write(&BTreeSet::new());
+        gate.publish_open(&mut gate.inner.lock().unwrap());
         gate
     }
 
@@ -187,10 +189,12 @@ impl TurnGate {
                 return false;
             }
         }
-        if inner.open.insert((binding.entity_id().as_str().to_string(), thread.to_string())) {
-            // Publish under the same lock as insertion so an earlier snapshot cannot
-            // overwrite a later one or write to its temporary file.
-            self.write(&inner.open);
+        let newly_opened = inner
+            .open
+            .insert((binding.entity_id().as_str().to_string(), thread.to_string()));
+        if newly_opened || inner.open_snapshot_pending {
+            // Keep insertion and publication under the same lock, including retries.
+            self.publish_open(&mut inner);
         }
         true
     }
@@ -267,20 +271,26 @@ impl TurnGate {
     }
 
     /// The record is replaced whole, so the watcher never reads half of one.
-    fn write(&self, open: &BTreeSet<(String, String)>) {
+    fn publish_open(&self, inner: &mut Inner) {
         let body = json!({
             "version": 1,
             "since_ms": self.since_ms,
-            "open": open.iter().map(|(entity, thread)| json!({"entity_id": entity, "thread_id": thread})).collect::<Vec<_>>(),
+            "open": inner.open.iter().map(|(entity, thread)| json!({"entity_id": entity, "thread_id": thread})).collect::<Vec<_>>(),
         });
         let partial = self.record.with_extension("json.partial");
         let written = std::fs::create_dir_all(self.record.parent().unwrap_or(Path::new(".")))
             .and_then(|()| std::fs::write(&partial, body.to_string()))
             .and_then(|()| std::fs::rename(&partial, &self.record));
-        if let Err(error) = written {
-            // The watcher then starts no review in a chat it cannot see open: it waits.
-            eprintln!("[richos] the open chats could not be written for the review watcher: {error}");
+        match (&written, inner.open_snapshot_pending) {
+            (Err(error), false) => {
+                eprintln!("[richos] the open chats could not be written for the review watcher: {error}");
+            }
+            (Ok(()), true) => {
+                eprintln!("[richos] the open chats were written for the review watcher after a retry");
+            }
+            _ => {}
         }
+        inner.open_snapshot_pending = written.is_err();
     }
 }
 

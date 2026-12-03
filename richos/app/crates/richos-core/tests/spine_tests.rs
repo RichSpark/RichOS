@@ -75,6 +75,80 @@ fn full_roundtrip_persists_and_renders_clean() {
 }
 
 #[test]
+fn held_report_releases_a_settled_stop_but_retains_its_unsettled_delivery() {
+    use richos_core::{
+        spine::KeptAlive,
+        steering::{ConversationControl, IntakeRecord, StopOutcome, TurnControl},
+        turn_gate::TurnGate,
+    };
+    use std::{fs, time::Duration};
+
+    struct Desk(ConversationControl);
+    impl Cognition for Desk {
+        fn session_id(&self) -> &str { "fixture-desk" }
+        fn requires_thread_isolation(&self) -> bool { true }
+        fn prompt(&mut self, _: &str, _: &mut dyn FnMut(TurnItem)) -> Result<String, CognitionError> {
+            assert!(matches!(self.0.request_stop().unwrap(), StopOutcome::Requested { .. }));
+            Ok("end_turn".into())
+        }
+        fn keep_chat_alive(&mut self) -> Result<PendingReply, CognitionError> {
+            Ok(PendingReply::new(|_| Ok("end_turn".into())))
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("richos-held-stop-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let ledger_path = root.join("conversation-ledger.jsonl");
+    let intake_path = root.join("intake.jsonl");
+    let control = TurnControl::open(&intake_path).unwrap();
+    let mut spine = support::spine(Ledger::open(&ledger_path).unwrap());
+    spine.set_turn_control(control.clone());
+    let entity = femcboost();
+    let untouched = spine.create_thread("Untouched", &entity).unwrap();
+    let work = spine.create_thread("Stopped", &entity).unwrap();
+    let current = spine.create_thread("Visible", &entity).unwrap();
+    let gate = Arc::new(TurnGate::at_launch(&root.join("engine-state")));
+    let held = control.submit_agent_message_written_at(
+        &untouched, Some(entity), "Old report", "fixture", "old-report", gate.since_ms() - 1,
+    ).unwrap();
+    spine.set_turn_gate(gate);
+    spine.switch_thread(&work).unwrap();
+    spine.attach_lease(Box::new(Desk(control.for_thread(&work))));
+    let turn_id = spine.submit_prompt("A turn to stop", Source::Text).unwrap();
+    spine.poll_intake().unwrap();
+    assert_eq!(spine.ledger().turn(&turn_id).unwrap().state, TurnState::Completed);
+    let pending = control.pending_intake();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].id(), held.id());
+    assert!(matches!(&pending[1], IntakeRecord::Stop { turn_id: stopped, .. } if stopped == &turn_id));
+    spine.switch_thread(&current).unwrap();
+    let expiry = Duration::from_secs(1);
+    assert!(matches!(spine.keep_front_desk_alive(&work), KeptAlive::Sent { spawned: false, .. }));
+    let retired = spine.retire_idle_front_desks(u64::MAX, expiry, &|_| false);
+    assert_eq!(retired.as_slice(), std::slice::from_ref(&work));
+    drop(spine);
+    drop(control);
+
+    // A replay linked to the same stopped delivery still needs the desk. The only
+    // pending row for this chat is the Stop, so ordinary queued intake cannot mask it.
+    let mut ledger = Ledger::open(&ledger_path).unwrap();
+    let binding = ledger.thread_binding(&work).unwrap();
+    let replay = ledger.replay_turn(&binding, &turn_id).unwrap();
+    assert_eq!(ledger.turn(&replay).unwrap().state, TurnState::Received);
+    let mut spine = support::spine(ledger);
+    let control = TurnControl::open(&intake_path).unwrap();
+    spine.set_turn_control(control.clone());
+    spine.switch_thread(&work).unwrap();
+    spine.attach_lease(Box::new(Desk(control.for_thread(&work))));
+    spine.switch_thread(&current).unwrap();
+    assert!(matches!(spine.keep_front_desk_alive(&work), KeptAlive::Busy));
+    assert!(spine.retire_idle_front_desks(u64::MAX, expiry, &|_| false).is_empty());
+    drop(spine);
+    drop(control);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn held_report_does_not_keep_finished_input_busy_in_another_chat() {
     use richos_core::{
         spine::KeptAlive, steering::TurnControl, turn_gate::TurnGate,

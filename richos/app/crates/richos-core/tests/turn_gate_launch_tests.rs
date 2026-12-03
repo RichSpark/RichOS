@@ -212,6 +212,46 @@ fn fresh_words_after_a_damaged_history_row_resume_cut_off_work() {
 }
 
 #[test]
+fn same_chat_activity_retries_a_failed_snapshot_and_leaves_a_current_one_alone() {
+    use richos_core::turn_gate::{Origin, RECORD};
+    use serde_json::{json, Value};
+
+    let (root, path) = opened();
+    let mut ledger = Ledger::open(&path).unwrap();
+    let entity = EntityId::parse("femcboost").unwrap();
+    let thread = ledger.create_thread("fixture", &entity).unwrap();
+    let binding = ledger.thread_binding(&thread).unwrap();
+    let state = root.join("engine-state");
+    let snapshot = state.join(RECORD);
+    let partial = snapshot.with_extension("json.partial");
+    let gate = TurnGate::at_launch(&state);
+    let initial = std::fs::read(&snapshot).unwrap();
+
+    // A directory at the temporary file path blocks publication without touching the last record.
+    std::fs::create_dir(&partial).unwrap();
+    assert!(gate.may_start(&binding, Origin::Now));
+    gate.user_acted(&binding);
+    assert_eq!(std::fs::read(&snapshot).unwrap(), initial);
+    std::fs::remove_dir(&partial).unwrap();
+
+    gate.user_acted(&binding);
+    let recovered = std::fs::read(&snapshot).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&recovered).unwrap(), json!({
+        "version": 1,
+        "since_ms": gate.since_ms(),
+        "open": [{"entity_id": entity.as_str(), "thread_id": thread}],
+    }));
+
+    // A distinct file at the temporary path would be overwritten by another publication.
+    std::fs::write(&partial, b"untouched").unwrap();
+    assert!(gate.may_start(&binding, Origin::FromBefore));
+    gate.user_acted(&binding);
+    assert_eq!(std::fs::read(&partial).unwrap(), b"untouched");
+    assert_eq!(std::fs::read(&snapshot).unwrap(), recovered);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn concurrent_chat_openings_publish_every_chat_to_the_review_watcher() {
     use richos_core::turn_gate::{Origin, RECORD};
     use serde_json::{json, Value};
@@ -230,9 +270,16 @@ fn concurrent_chat_openings_publish_every_chat_to_the_review_watcher() {
     let expected = bindings.iter().map(|binding| binding.thread_id()).collect::<BTreeSet<_>>();
 
     let state = root.join("engine-state");
+    let partial = state.join(RECORD).with_extension("json.partial");
     let mut failed = Vec::new();
     for round in 0..32 {
         let gate = TurnGate::at_launch(&state);
+        if round % 2 == 0 {
+            // Retry one chat while the other chats open in parallel.
+            std::fs::create_dir(&partial).unwrap();
+            assert!(gate.may_start(&bindings[0], Origin::Now));
+            std::fs::remove_dir(&partial).unwrap();
+        }
         let barrier = Barrier::new(CHATS);
         std::thread::scope(|workers| {
             for binding in &bindings {

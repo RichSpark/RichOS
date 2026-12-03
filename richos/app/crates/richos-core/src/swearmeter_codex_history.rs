@@ -187,7 +187,7 @@ fn parse(mut reader: impl BufRead) -> io::Result<(Vec<Submission>, bool)> {
         } else {
             continue;
         };
-        if text.trim().is_empty() {
+        if !is_codex_submission(&text) {
             continue;
         }
         let Some(at) = row["timestamp"]
@@ -276,6 +276,54 @@ fn image_wrapper(content: &[Value], index: usize) -> bool {
     index >= 2 && text_at(index) == Some("</image>") && image_at(index - 1) && opening_at(index - 2)
 }
 
+/// Codex records RichOS's stdin dispatch as a user item in its index and
+/// rollouts. Recognize the transport framing from engine/scripts/lib/codex_channels.py
+/// after joining text parts. A source citation or quoted sentence alone is ordinary input.
+pub(crate) fn is_codex_submission(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && !is_richos_dispatch(text)
+}
+
+fn is_richos_dispatch(text: &str) -> bool {
+    const CONNECTION: &str = "Use this dedicated RichOS connection: ";
+    const RECOVERY: &str = concat!(
+        "Continue the pending RichOS task in this chat. ",
+        "Check prior progress before repeating any effects. Pending request follows.\n\n"
+    );
+    let text = text.strip_prefix(RECOVERY).unwrap_or(text);
+    let (frame, initial) = if let Some(frame) = text.strip_prefix(CONNECTION) {
+        (frame, false)
+    } else {
+        let Some((body, frame)) = text.rsplit_once("\n\nUse this dedicated RichOS connection: ") else {
+            return false;
+        };
+        if !body.lines().any(|line| line.starts_with("Original source: ")) {
+            return false;
+        }
+        (frame, true)
+    };
+
+    let mut lines = frame.lines();
+    let Some(locator) = lines.next() else { return false; };
+    if !locator.starts_with('/') || !locator.contains("/connections/") {
+        return false;
+    }
+    if !lines.next().is_some_and(|line| line.starts_with("Helper: ")
+        && line.contains("codex_channels.py")
+        && line.contains("Use send/read with this locator; connect creates a NEW pair."))
+    {
+        return false;
+    }
+    if initial {
+        lines.next() == Some("Send updates and results to Rich via this connection.")
+    } else {
+        lines.find(|line| !line.is_empty())
+            .and_then(|line| line.strip_prefix("Message "))
+            .and_then(|line| line.strip_suffix(" from Rich:"))
+            .is_some_and(|id| !id.is_empty() && !id.chars().any(char::is_whitespace))
+    }
+}
+
 fn user_kind(kind: &Value) -> bool {
     matches!(
         kind.as_str(),
@@ -286,6 +334,36 @@ fn user_kind(kind: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_archive_excludes_both_renderings_of_richos_dispatches() {
+        use serde_json::json;
+
+        let body = "Task brief with a quoted shit.";
+        let wrapper = concat!(
+            "Original source: test fixture\n\n",
+            "Use this dedicated RichOS connection: /home/example/.richos-coordination/connections/team/codex/0123456789abcdef0123456789abcdef\n",
+            "Helper: python3 -B /opt/richos/codex_channels.py. Use send/read with this locator; connect creates a NEW pair.\n",
+            "Send updates and results to Rich via this connection."
+        );
+        let rows = [
+            json!({"type":"session_meta","payload":{"source":"exec"}}),
+            json!({"timestamp":"2026-12-01T15:00:00.000Z","type":"response_item","payload":{
+                "type":"message","role":"user","content":[
+                    {"type":"input_text","text":format!("{body}\n")},
+                    {"type":"input_text","text":wrapper}],
+                "internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.text"]}}}),
+            json!({"timestamp":"2026-12-01T15:00:00.002Z","type":"event_msg","payload":{
+                "type":"user_message","message":format!("{body}\n\n{wrapper}")}}),
+            json!({"timestamp":"2026-12-01T15:00:01.000Z","type":"event_msg","payload":{
+                "type":"user_message","message":"This shit is my own input."}}),
+        ];
+        let raw = rows.map(|row| row.to_string()).join("\n");
+        let (items, complete) = parse(raw.as_bytes()).unwrap();
+        assert!(complete);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].count, 1);
+    }
 
     #[test]
     fn older_messages_are_read_once_and_generated_items_are_excluded() {
