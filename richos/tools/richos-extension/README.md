@@ -1,15 +1,17 @@
-## RichOS Helper 1.1.0
+## RichOS Helper 1.2.0
 
 Call capture and manual ChatGPT export are independent modules under
 `modules/call-capture/` and `modules/gpt-exporter/`. Call capture excludes ChatGPT,
 including audible tabs. GPT Exporter runs only on `https://chatgpt.com` after you
 grant that optional site permission in its panel. Open **ChatGPT export** in the
-Helper popup for the existing Current, All and New/Updated workflows. Markdown,
-JSON, branch handling and ZIP exports retain the standalone defaults. Settings
-and export history stay separate from recorder data.
+Helper popup for Current Chat, All and New/Updated exports. GPT Exporter 2.4.4
+adds automatic recovery from scheduled waits, pause and continuation, partial
+ZIP export and an exceptions report. Markdown, JSON and branch handling retain
+the standalone defaults. Settings and export history stay separate from recorder
+data.
 
 See [the exporter module documentation](modules/gpt-exporter/README.md) for
-manual migration from standalone GPT Exporter 2.2.1 and explicit job recovery.
+standalone settings and history migration and job recovery.
 There is no automatic conversation sync into RichOS. Export progress does not
 replace recording status, its badge or its alerts. ZIP packaging runs in a
 dedicated worker while core manages ownership of Chrome’s one offscreen document.
@@ -68,7 +70,7 @@ Three design choices carry that guarantee:
    process can see — instead of an absence nobody notices until they go looking for a
    transcript.
 3. **The watchdog is not the recorder.** The service worker evaluates the recorder's own
-   reported numbers every second, and both are recovered from disk on restart.
+   reported numbers every second and both are recovered from disk on restart.
 
 ---
 
@@ -90,8 +92,8 @@ A pure MV3 extension can protect a lot, but not everything. This table is delibe
 | Digital silence (wrong input, muted at OS level) | **Yes** | Red alarm in ≤20 s | You are told *during* the call |
 | Disk full / storage write fails | **Yes** | Chunk write error alarms immediately | Alarmed at once |
 | Browser is quit or killed mid-call | **Partly** | Everything already committed is recovered and exported on next launch, with an alarm | ≤ one chunk, plus the rest of the call is not captured until you re-arm |
-| **Whole-browser crash, OS kill, power loss** | **NO** | Recovery happens on next launch, but nothing captures the remainder of the call, and an OS-level kill between two commits can cost that chunk | The remainder of the call |
-| **Calls in a desktop app** (Zoom/Teams native, FaceTime, phone) | **NO** | A browser extension cannot hear them at all | Everything — join calls in the browser, or wait for the native companion |
+| **Whole-browser crash, OS kill, power loss** | **NO** | Recovery happens on next launch, but nothing captures the remainder of the call and an OS-level kill between two commits can cost that chunk | The remainder of the call |
+| **Calls in a desktop app** (Zoom/Teams native, FaceTime, phone) | **NO** | A browser extension cannot hear them at all | Everything — join calls in the browser or wait for the native companion |
 | **Chrome itself being terminated by the OS** | **NO** | No process outside the browser is watching | Detected only at next launch |
 
 The last three rows are the honest ceiling of an extension-only design. Closing them needs a
@@ -118,7 +120,7 @@ That is the whole setup. Identical on macOS, Windows and Linux.
 ### Arming — one thing you should know
 
 Chrome will not hand a tab's audio to any extension until the extension has been *invoked* for
-that tab. This is a browser security boundary, and RichOS does not try to work around it — but
+that tab. This is a browser security boundary and RichOS does not try to work around it — but
 it no longer means "nothing is recorded until you click". The exact refusal, measured on this
 machine, is:
 
@@ -133,11 +135,11 @@ So the hybrid automatic flow is:
   click.** Your microphone needs a one-time permission grant (below); after that, mic + captions
   start on every call with zero gesture.
 - It also tries to arm tab audio. Chrome refuses without an invocation, so **the badge turns red
-  (`ARM`) and you get one alert within ~10 s**: click the RichOS icon on the call tab, or press
+  (`ARM`) and you get one alert within ~10 s**: click the RichOS icon on the call tab or press
   **Alt+Shift+L**. That click *upgrades* the running mic + captions session to full tab-audio
   ground truth — it does not start capture from scratch, because capture is already running.
 - If the microphone permission is missing, RichOS degrades to **captions only** and stays loud
-  about the missing audio — it is never silent, and the badge tells the two cases apart (CEO
+  about the missing audio — it is never silent and the badge tells the two cases apart (CEO
   decision 2026-08-23): **amber `ARM`** while captions are actually landing ("degraded, but
   working — get ground truth"), **red `ARM`** if not one caption has landed either (or the
   caption adapter itself breaks) — the true "nothing is being captured" failure.
@@ -154,9 +156,9 @@ other party or appear in a screenshare.
 |---|---|
 | grey / empty | idle |
 | green `REC` | capturing, all channels healthy |
-| amber `...` | degraded (warming up, quiet, or microphone-only failover) |
-| amber `ARM` | **captions-only, and captions ARE flowing** — no audio yet, but the call is not going uncaptured; click to add audio (ground truth) |
-| red `!` / `ARM` | true failure — something is wrong, mic + captions ARE running and one click will add tab-audio ground truth, OR captions-only with nothing captured at all (no caption has landed, or the caption adapter broke) |
+| amber `...` | degraded (warming up, quiet or microphone-only failover) |
+| amber `ARM` | **captions-only and captions ARE flowing** — no audio yet, but the call is not going uncaptured; click to add audio (ground truth) |
+| red `!` / `ARM` | true failure — something is wrong, mic + captions ARE running and one click will add tab-audio ground truth, OR captions-only with nothing captured at all (no caption has landed or the caption adapter broke) |
 
 `ARM` no longer means "nothing is recorded" — in the hybrid flow your microphone and the captions
 are already being captured; the click adds the other side's tab audio. In captions-only mode, the
@@ -165,7 +167,7 @@ being captured at all (red). Click the icon for the exact state (including live 
 speaker labels).
 
 Click the icon for detail: elapsed time, MB and chunks written, per-channel health
-(microphone / tab audio / levels / audio graph), where the session is being saved, and the
+(microphone / tab audio / levels / audio graph), where the session is being saved and the
 result of the last call.
 
 ### Notifications
@@ -213,7 +215,7 @@ with no diarization model involved.
 
 `session.json` carries the schema version, extension version, platform, timings, capture
 settings, per-part byte/chunk accounting, the health tally (green/amber/red seconds), every
-alert raised, every recovery attempted, and a self-verification verdict. Anything not
+alert raised, every recovery attempted and a self-verification verdict. Anything not
 trustworthy is stated in the file rather than smoothed over.
 
 Size: roughly **43 MB per hour** at the default 96 kbps.
@@ -229,8 +231,8 @@ node sync/richos-sync.mjs --to ~/richos/wiki/raw/meetings --dry-run --purge-afte
 ```
 
 The helper moves finished sessions and **refuses to quietly move anomalies** — a session still
-marked `open`, one with no audio, one whose own verification failed, or one that captured
-**captions but no audio** is reported, left in place, and the script exits non-zero. That last
+marked `open`, one with no audio, one whose own verification failed or one that captured
+**captions but no audio** is reported, left in place and the script exits non-zero. That last
 case is the caption-failsafe reconciliation: captions prove a call happened, so missing audio is
 a flagged failure, never silent success and never silent loss. (Shared logic:
 `sync/reconcile.js`, unit-tested and exercised against the real CLI by `tests/sync-reconcile.mjs`.)
@@ -239,7 +241,7 @@ a flagged failure, never silent success and never silent loss. (Shared logic:
 
 ## Transcription (v0 seam)
 
-A pure MV3 extension cannot run Whisper — there is no native binary, no filesystem, and no way
+A pure MV3 extension cannot run Whisper — there is no native binary, no filesystem and no way
 to spawn a process. Pretending otherwise would be the dishonest part of this design, so the
 seam is explicit:
 
@@ -259,7 +261,7 @@ There are now **two transports**, chosen automatically at call start:
   remain finite, so export recordings before clearing the profile or removing the extension.
 
 Post-call transcription is the *right* default either way: transcription is a pure function of the
-audio, the audio is already safe, and running ASR live would heat the machine during the call for no
+audio, the audio is already safe and running ASR live would heat the machine during the call for no
 reliability gain. The native host is specified in [ARCHITECTURE.md](ARCHITECTURE.md) and lives in
 `richos/tools/richos-service/`; install it with `richos/tools/richos-service/host/install-host.sh <extension-id>`.
 
@@ -268,7 +270,7 @@ reliability gain. The native host is specified in [ARCHITECTURE.md](ARCHITECTURE
 Captions are collected as a **secondary** channel (`captions.ndjson`) alongside the audio. At
 loro-ingest they enable two things the audio alone cannot: (a) merging the platform's
 **per-remote-speaker names** into the Whisper transcript (audio gives "you vs. them"; captions add
-*which* of them), and (b) a **caption-vs-transcript agreement score** that turns accuracy into a
+*which* of them) and (b) a **caption-vs-transcript agreement score** that turns accuracy into a
 measured number. The extension does not compute the score — it just lands the caption data with
 enough structure (`speaker`, `text`, `t`, `revision`, `id`) to make it possible post-call. Meet is
 the first adapter (`modules/call-capture/captions/meet.js`) behind a generic, cross-platform seam
@@ -288,7 +290,7 @@ node tests/native-transport-e2e.mjs  # real Chrome → real native host → real
 
 `native-transport-e2e.mjs` is the end-to-end proof of the **native-messaging transport** (below):
 it launches real Chrome for Testing with the extension loaded, registers the real local service as
-a native-messaging host, and proves that the extension's own recorder streams captured audio over
+a native-messaging host and proves that the extension's own recorder streams captured audio over
 `chrome.runtime.connectNative` → the host → the transcription pipeline → `transcript.md` — asserting
 the transcript contains the spoken words and that **nothing** was written to Downloads. It also
 proves the runtime fallback (no host reachable → browser capture continues and an explicit ZIP contains the audio) and
@@ -301,7 +303,7 @@ On macOS with an external SSD, native helpers have their own privacy identity. S
 `RICHOS_NATIVE_LAUNCHER_PYTHON` to the absolute path of a Python interpreter already permitted
 to access that SSD. The fixture uses it to execute the real Node host directly, preserving
 stdio and avoiding a broad disk-access grant to `/bin/sh`. The default launcher remains a shell.
-When the checkout, TMPDIR or the model is under `/Volumes` and the host's executable (node, and
+When the checkout, TMPDIR or the model is under `/Volumes` and the host's executable (node and
 the launcher interpreter if set) has no Removable Volumes permission in the user's TCC database,
 the harness refuses before Chrome starts and says how to grant it once, instead of leaving a
 macOS dialog on screen (`tests/native-host-privacy.mjs`, 2026-10-08).
@@ -314,7 +316,7 @@ The live harness launches a throwaway Chrome profile with the extension loaded, 
 the real platform detection and the real caption content script run. It verifies that mic +
 captions auto-start with no gesture, that captions land with speaker labels + timestamps through
 the same collector path that persists them, that breaking the caption feature never touches the
-audio, restarts the service worker mid-session, closes the call tab, and then verifies the
+audio, restarts the service worker mid-session, closes the call tab and then verifies the
 exported files — including decoding the audio and measuring that it contains actual sound. It also
 collects everything the extension logs or throws. (Last run on this Mac: 37/37 checks passed.)
 
@@ -354,7 +356,7 @@ alarm fire — see [TEST-PROTOCOL.md](TEST-PROTOCOL.md).
 ## Layout
 
 ```
-manifest.json            MV3 shell (name: RichOS Helper, version: 1.1.0)
+manifest.json            MV3 shell (name: RichOS Helper, version: 1.2.0)
 background.js            service worker: registers modules, routes messages
 core/                    shared by every module
   constants.js           product identity, storage keys, badge colors, core settings

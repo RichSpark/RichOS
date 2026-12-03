@@ -112,6 +112,19 @@ public struct CleanupInventory: Sendable {
     let identity: FileIdentity
     fileprivate let branches: [String: CleanupBranch]
 
+    /// Largest immediate children of a measured folder, including each child's descendants.
+    /// Reading this summary never starts a second filesystem walk.
+    public func largestChildren(of url: URL) -> [CleanupCandidate] {
+        folderPreview(of: url)?.rows ?? []
+    }
+
+    public func folderPreview(of url: URL) -> (rows: [CleanupCandidate], allocated: Int64)? {
+        guard let branch = branches[url.lastPathComponent], let folder = branch.row,
+              folder.url == url, folder.isFolder, !branch.topChildren.isEmpty else { return nil }
+        // A scan inside the folder counts its contents and excludes the directory entry itself.
+        return (branch.topChildren, branch.allocated - folder.allocated)
+    }
+
     /// Returns nil when no affected path is in this scan. A path at or above
     /// the root invalidates the entire inventory.
     public func affectedChildren(_ paths: [URL]) -> Set<String>? {
@@ -132,6 +145,37 @@ public struct CleanupInventory: Sendable {
 
 private struct CleanupBranch: Sendable {
     var row: CleanupCandidate?
+    var topChildren: [CleanupCandidate] = []
+    var childFolders: [String: CleanupCandidate] = [:]
+
+    mutating func measureChild(_ entry: FileInventory.Entry, parts: [Substring], bytes: Int64) {
+        guard parts.count >= 2, row?.isFolder == true else { return }
+        let name = String(parts[1])
+        if parts.count == 2 {
+            let child = CleanupCandidate(entry, package: entry.package)
+            if entry.isDirectory { childFolders[name] = child }
+            else { retainChild(child) }
+        } else if let allocated = childFolders[name]?.allocated {
+            let sum = allocated.addingReportingOverflow(bytes)
+            childFolders[name]?.allocated = sum.overflow ? .max : sum.partialValue
+        }
+    }
+
+    mutating func retainChild(_ child: CleanupCandidate) {
+        guard child.allocated > 0 else { return }
+        if topChildren.count == 6, let last = topChildren.last,
+           !StorageAnalysis.cleanupOrder(child, last) { return }
+        topChildren.append(child)
+        topChildren.sort(by: StorageAnalysis.cleanupOrder)
+        if topChildren.count > 6 { topChildren.removeLast() }
+    }
+
+    mutating func finish() {
+        for child in childFolders.values { retainChild(child) }
+        childFolders.removeAll()
+        trim()
+    }
+
     var files: [CleanupCandidate] = []
     var installers: [CleanupCandidate] = []
     var allocated: Int64 = 0
@@ -181,12 +225,13 @@ extension StorageAnalysis {
         var cloudFiles = 0
         let scan = try FileInventory.walk(root.url, trackPackages: true, onlyChildren: refresh,
                                           isCancelled: isCancelled) { entry in
-            let parts = entry.relativePath.split(separator: "/", maxSplits: 1)
+            let parts = entry.relativePath.split(separator: "/", maxSplits: 2)
             guard let key = parts.first.map(String.init) else { return }
             let bytes = CleanupCandidate.allocatedBytes(entry.status)
             if parts.count == 1 {
                 branches[key, default: CleanupBranch()].row = CleanupCandidate(entry, package: entry.package)
             }
+            branches[key, default: CleanupBranch()].measureChild(entry, parts: parts, bytes: bytes)
             let sum = branches[key, default: CleanupBranch()].allocated.addingReportingOverflow(bytes)
             branches[key, default: CleanupBranch()].allocated = sum.overflow ? .max : sum.partialValue
             branches[key, default: CleanupBranch()].visited += 1
@@ -205,7 +250,7 @@ extension StorageAnalysis {
             }
         }
         try root.verifyLocation()
-        for key in Array(branches.keys) { branches[key]?.trim() }
+        for key in Array(branches.keys) { branches[key]?.finish() }
         return cleanupReport(root, branches: branches,
             unavailable: max(scan.unavailable + cloudFiles, refresh == nil ? 0 : (previous?.unavailable ?? 0)),
             otherVolumes: max(scan.otherVolumes, refresh == nil ? 0 : (previous?.otherVolumes ?? 0)))

@@ -183,6 +183,7 @@ struct WindowBrowserView: View {
         ZStack {
             GitBrowserSplit(git: workspace.git) { browserLayout }
                 .opacity(workspace.cleanupFolder == nil ? 1 : 0)
+                .disabled(workspace.cleanupFolder != nil)
                 .allowsHitTesting(workspace.cleanupFolder == nil)
                 .accessibilityHidden(workspace.cleanupFolder != nil)
             if let folder = workspace.cleanupFolder {

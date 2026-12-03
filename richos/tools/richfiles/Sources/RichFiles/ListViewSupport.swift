@@ -67,6 +67,7 @@ struct PaneScrollBridge: NSViewRepresentable {
 
     func updateNSView(_ view: Bridge, context: Context) {
         view.horizontal = horizontal
+        view.acceptsWheel = context.environment.isEnabled
         view.colors = colors
         view.scrolled = scrolled
         view.applyStyle()
@@ -74,6 +75,7 @@ struct PaneScrollBridge: NSViewRepresentable {
 
     final class Bridge: NSView {
         var horizontal = true
+        var acceptsWheel = true
         var colors = PaneScroller.Colors()
         var scrolled: () -> Void = {}
         private weak var scrollView: NSScrollView?
@@ -136,7 +138,8 @@ struct PaneScrollBridge: NSViewRepresentable {
         }
 
         private func handle(_ event: NSEvent) -> Bool {
-            guard let scrollView, let window, event.window === window, !isHiddenOrHasHiddenAncestor,
+            // Disk Usage covers the browser but keeps its native list and scroll position alive.
+            guard acceptsWheel, let scrollView, let window, event.window === window, !isHiddenOrHasHiddenAncestor,
                   window.attachedSheet == nil,
                   scrollView.bounds.contains(scrollView.convert(event.locationInWindow, from: nil)) else { return false }
             scrolled()

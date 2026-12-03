@@ -1,6 +1,6 @@
 (() => {
-if (location.origin !== 'https://chatgpt.com' || globalThis.__richosGptExporterBridge) return;
-globalThis.__richosGptExporterBridge = true;
+if (location.origin !== 'https://chatgpt.com' || globalThis.__richosGptExporterBridgeV2) return;
+globalThis.__richosGptExporterBridgeV2 = true;
 /**
  * Content Script - runs in the context of chatgpt.com
  * This script can access the page's cookies for authenticated API calls
@@ -11,21 +11,27 @@ globalThis.__richosGptExporterBridge = true;
 const API_BASE = 'https://chatgpt.com/backend-api';
 const SESSION_API = 'https://chatgpt.com/api/auth/session';
 
-// Cached access token
+// Cached only within this page's authenticated session.
 let cachedAccessToken = null;
-let accountContext = null;
-let exportContext = null;
+let cachedUserId = null;
+
+function httpError(response, detail = '') {
+    return Object.assign(new Error(`API Error: ${response.status} ${response.statusText}`), {
+        status: response.status, retryAfter: response.headers.get('Retry-After'),
+        detail: detail.slice(0, 500)
+    });
+}
 
 /**
  * Fetch session to get access token
  */
-async function fetchSession() {
+async function fetchSession(signal) {
     const response = await fetch(SESSION_API, {
-        credentials: 'include'
+        credentials: 'include', signal
     });
 
     if (!response.ok) {
-        throw new Error(`Session fetch failed: ${response.status}`);
+        throw httpError(response);
     }
 
     const session = await response.json();
@@ -36,14 +42,15 @@ async function fetchSession() {
  * Get access token (cached)
  * @param {boolean} forceRefresh - Bypass the cache (e.g. after a 401)
  */
-async function getAccessToken(forceRefresh = false) {
-    if (cachedAccessToken && !forceRefresh) {
+async function getAccessToken(forceRefresh = false, signal) {
+    if (cachedAccessToken && cachedUserId && !forceRefresh) {
         return cachedAccessToken;
     }
 
-    const session = await fetchSession();
+    const session = await fetchSession(signal);
     cachedAccessToken = session.accessToken;
-    accountContext = String(session.user?.id || session.user?.email || 'unknown') + ':' + (getWorkspaceAccountId() || 'personal');
+    cachedUserId = session.user?.id || session.user?.email;
+    if (!cachedAccessToken || !cachedUserId) throw Object.assign(new Error('Sign in to ChatGPT, then resume the export.'), { blocking: true });
     return cachedAccessToken;
 }
 
@@ -60,17 +67,15 @@ function getWorkspaceAccountId() {
  */
 const FETCH_TIMEOUT_MS = 30000;
 
-async function apiRequest(endpoint, isRetryAfter401 = false, expectedContext = exportContext) {
+async function apiRequest(endpoint, expectedAccount, signal) {
     const url = `${API_BASE}${endpoint}`;
 
-    // Abort hung requests so exports don't stall indefinitely
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
     try {
-        const accessToken = await getAccessToken(true);
-        if (expectedContext && accountContext !== expectedContext) throw new Error('ChatGPT account or workspace changed; start a new export');
+        const accessToken = await getAccessToken(false, signal);
         const accountId = getWorkspaceAccountId();
+        if (expectedAccount && expectedAccount !== `${cachedUserId}:${accountId || 'personal'}`) {
+            throw Object.assign(new Error('ChatGPT account or workspace changed. Switch back before resuming.'), { blocking: true });
+        }
 
         const headers = {
             'Accept': 'application/json',
@@ -88,173 +93,55 @@ async function apiRequest(endpoint, isRetryAfter401 = false, expectedContext = e
             method: 'GET',
             credentials: 'include',
             headers: headers,
-            signal: controller.signal
+            signal
         });
 
 
-        // Stale cached token: refresh it once and retry
-        if (response.status === 401 && !isRetryAfter401) {
+        // The worker schedules a paced retry with a fresh session after a 401.
+        if (response.status === 401) {
             cachedAccessToken = null;
-            clearTimeout(timeoutId);
-            return apiRequest(endpoint, true, expectedContext);
+            throw Object.assign(httpError(response), { refreshToken: true });
         }
 
         if (!response.ok) {
             const errorText = await response.text();
-            throw new Error(`API Error: ${response.status} ${response.statusText}`);
+            throw httpError(response, errorText);
         }
 
         const data = await response.json();
+        // Conversation bodies stay out of console logs.
         return data;
     } catch (error) {
         if (error.name === 'AbortError') {
-            const timeoutError = new Error(`Request timed out after ${FETCH_TIMEOUT_MS / 1000}s: ${endpoint}`);
+            const timeoutError = new Error(`ChatGPT request timed out after ${FETCH_TIMEOUT_MS / 1000} seconds.`);
             throw timeoutError;
         }
         throw error;
-    } finally {
-        clearTimeout(timeoutId);
     }
 }
 
-/**
- * Get conversation list (main/non-project conversations)
- */
-async function getConversationsList(offset = 0, limit = 28) {
-    return apiRequest(`/conversations?offset=${offset}&limit=${limit}`);
-}
-
-/**
- * Get single conversation
- */
-async function getConversation(id) {
-    return apiRequest(`/conversation/${id}`);
-}
-
-/**
- * Fetch all projects from the snorlax/sidebar API with cursor pagination
- * This endpoint returns all projects, not just the visible 5
- */
-async function fetchAllProjectsFromSidebar() {
-    const projects = [];
-    let cursor = null;
-    const seenIds = new Set();
-
-    while (true) {
-        let url = '/gizmos/snorlax/sidebar?conversations_per_gizmo=5&owned_only=true';
-        if (cursor) {
-            url += `&cursor=${encodeURIComponent(cursor)}`;
-        }
-
-        const response = await apiRequest(url);
-
-
-        // Response has 'items' array with gizmo objects
-        // Structure is: item.gizmo.gizmo.id (double-nested!)
-        if (response.items && Array.isArray(response.items)) {
-            for (const item of response.items) {
-                // Handle double-nested structure: item.gizmo.gizmo
-                const innerGizmo = item.gizmo?.gizmo || item.gizmo || item;
-                const id = innerGizmo.id || item.gizmo?.id || item.id;
-
-                // Only include projects (IDs starting with g-p-)
-                if (id && id.startsWith('g-p-') && !seenIds.has(id)) {
-                    seenIds.add(id);
-                    const displayName = innerGizmo.display?.name || innerGizmo.name || id;
-                    projects.push({
-                        id: id,
-                        gizmo: {
-                            id: id,
-                            display: { name: displayName }
-                        }
-                    });
-                }
-            }
-        }
-
-        // Check for next page
-        if (response.cursor) {
-            cursor = response.cursor;
-        } else {
-            break;
-        }
+// Each message performs at most one backend request. Pagination and fallback
+// decisions live in the worker so they share its pacing and durable cooldown.
+async function getProjectsPage(message, signal) {
+    if (message.source === 'dom') return { items: extractProjectsFromDOM() };
+    if (message.source === 'discovery') {
+        const response = await apiRequest('/gizmos/discovery', message.accountKey, signal);
+        const items = response.cuts
+            ? response.cuts.flatMap(cut => cut.list?.items || []).map(item => ({ gizmo: item.resource?.gizmo || item.gizmo || item }))
+            : response.items || response.projects || response.list || [];
+        return { items: items.filter(item => (item.gizmo?.id || item.id || '').startsWith('g-p-')) };
     }
-
-    return projects;
-}
-
-/**
- * Get list of projects (GPT Projects use gizmo infrastructure)
- * Projects have IDs starting with "g-p-"
- * Uses the snorlax/sidebar endpoint which returns all projects with pagination
- */
-async function getProjectsList() {
-    // First try the snorlax/sidebar endpoint which returns all projects
-    try {
-        const allProjects = await fetchAllProjectsFromSidebar();
-        if (allProjects.length > 0) {
-            return { items: allProjects };
-        }
-    } catch (error) {
-    }
-
-    // Fallback to other endpoints
-    const endpoints = [
-        { url: '/gizmos/discovery', parse: 'cuts' },
-    ];
-
-    for (const endpoint of endpoints) {
-        try {
-            const response = await apiRequest(endpoint.url);
-
-
-            let items = [];
-
-            // Parse based on response structure
-            if (endpoint.parse === 'cuts' && response.cuts) {
-                for (const cut of response.cuts) {
-                    if (cut.list?.items) {
-                        for (const item of cut.list.items) {
-                            if (item.resource?.gizmo) {
-                                items.push({ gizmo: item.resource.gizmo });
-                            } else if (item.gizmo) {
-                                items.push(item);
-                            } else {
-                                items.push(item);
-                            }
-                        }
-                    }
-                }
-            } else {
-                items = response.items || response.projects || response.list || [];
-            }
-
-            if (!Array.isArray(items)) continue;
-
-            // Filter to only include projects (IDs starting with g-p-)
-            const projects = items.filter(item => {
-                const id = item.id || item.gizmo?.id || item.project_id || '';
-                return id.startsWith('g-p-');
-            });
-
-
-            if (projects.length > 0) {
-                return { items: projects };
-            }
-        } catch (error) {
-        }
-    }
-
-    // FALLBACK: Extract project IDs from sidebar DOM
-    try {
-        const projectsFromDOM = extractProjectsFromDOM();
-        if (projectsFromDOM.length > 0) {
-            return { items: projectsFromDOM };
-        }
-    } catch (error) {
-    }
-
-    return { items: [] };
+    let endpoint = '/gizmos/snorlax/sidebar?conversations_per_gizmo=5&owned_only=true';
+    if (message.cursor) endpoint += `&cursor=${encodeURIComponent(message.cursor)}`;
+    const response = await apiRequest(endpoint, message.accountKey, signal);
+    if (!Array.isArray(response.items)) throw new Error('Invalid project list response. Export paused.');
+    return {
+        items: (response.items || []).map(item => {
+            const gizmo = item.gizmo?.gizmo || item.gizmo || item;
+            return { id: gizmo.id, gizmo: { id: gizmo.id, display: { name: gizmo.display?.name || gizmo.name || gizmo.id } } };
+        }).filter(item => item.id?.startsWith('g-p-')),
+        cursor: response.cursor || null
+    };
 }
 
 /**
@@ -310,76 +197,63 @@ function extractProjectUUID(fullProjectId) {
 }
 
 /**
- * Get conversations within a specific project
- * Uses the /gizmos/{id}/conversations endpoint with cursor-based pagination
- */
-async function getProjectConversations(projectId, cursor = '0') {
-    // Extract just the UUID part for the API call
-    const apiProjectId = extractProjectUUID(projectId);
-    const endpoint = `/gizmos/${apiProjectId}/conversations?cursor=${cursor}`;
-
-    try {
-        const response = await apiRequest(endpoint);
-
-
-        // Response has 'items' array and 'cursor' for next page
-        if (response.items) {
-            return {
-                items: response.items,
-                cursor: response.cursor || null,
-                total: response.total || response.items.length
-            };
-        }
-
-        return { items: [], cursor: null, total: 0 };
-    } catch (error) {
-        return { items: [], cursor: null, total: 0 };
-    }
-}
-
-
-/**
  * Listen for messages from the extension
  */
+const activeRequests = new Set();
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message?.module !== 'gptExporter') return false;
+    if (message?.module !== 'gptExporterBridge' || sender.id !== chrome.runtime.id) return false;
+    if (message.action === 'abortExportRequests') {
+        for (const request of activeRequests) {
+            if (request.jobId === message.jobId) request.controller.abort();
+        }
+        sendResponse({ success: true });
+        return false;
+    }
 
+    if (message.action === 'ping') {
+        sendResponse({ success: true });
+        return false;
+    }
     const handleAsync = async () => {
+        const controller = new AbortController();
+        const request = { jobId: message.jobId, controller };
+        activeRequests.add(request);
+        const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+        const signal = controller.signal;
         try {
-            if (message.action !== 'ping' && message.contextKey && (accountContext !== message.contextKey || message.contextKey.split(':').slice(1).join(':') !== (getWorkspaceAccountId() || 'personal'))) throw new Error('ChatGPT account or workspace changed; start a new export');
-            if (message.action !== 'ping') exportContext = message.contextKey || null;
             switch (message.action) {
                 case 'getConversationsList':
-                    return await getConversationsList(message.offset || 0, message.limit || 28);
+                    return await apiRequest(`/conversations?offset=${message.offset || 0}&limit=${message.limit || 28}`, message.accountKey, signal);
 
                 case 'getConversation':
-                    return await getConversation(message.id);
+                    return await apiRequest(`/conversation/${encodeURIComponent(message.id)}`, message.accountKey, signal);
 
                 case 'getProjectsList':
-                    return await getProjectsList();
+                    return await getProjectsPage(message, signal);
 
                 case 'getProjectConversations':
-                    return await getProjectConversations(message.projectId, message.cursor || '0');
+                    return await apiRequest(`/gizmos/${encodeURIComponent(extractProjectUUID(message.projectId))}/conversations?cursor=${encodeURIComponent(message.cursor || '0')}`, message.accountKey, signal);
 
-                case 'ping':
-                    // Also verify we can get a token
-                    try {
-                        await getAccessToken(true);
-                        return { success: true, url: window.location.href, hasToken: Boolean(cachedAccessToken), contextKey: accountContext };
-                    } catch (e) {
-                        return { success: true, url: window.location.href, hasToken: false, tokenError: e.message };
-                    }
+                case 'getAccountContext':
+                    await getAccessToken(true, signal);
+                    return { accountKey: `${cachedUserId}:${getWorkspaceAccountId() || 'personal'}` };
 
                 default:
                     throw new Error(`Unknown action: ${message.action}`);
             }
         } catch (error) {
-            return { error: error.message };
+            return { error: error.message, status: error.status || null,
+                retryAfter: error.retryAfter || null, detail: error.detail || null,
+                blocking: error.blocking, refreshToken: error.refreshToken };
+        } finally {
+            clearTimeout(timeoutId);
+            activeRequests.delete(request);
         }
     };
 
     handleAsync().then(sendResponse);
     return true;
 });
+
 
 })();

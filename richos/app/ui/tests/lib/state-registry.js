@@ -6543,6 +6543,7 @@ module.exports = [
   {"s":"Allow RichGlance Capture in Login Items to use it when RichOS is quit.","c":"ACTIONABLE","why":"The button goes directly to macOS Login Items settings.","control":"#gp-login-items","fixture":"richglance-rail-page"},
   {"s":"Open Login Items Settings","c":"CONTROL","why":"Opens the macOS settings for the registered login item."},
   {"s":"Opening Login Items Settings…","c":"INFORMATIONAL","why":"Reports that macOS settings are opening."},
+  {"s":"Cancel Capture Request","c":"CONTROL","why":"Withdraws the request to run RichGlance Capture while macOS approval is pending."},
   {"s":"Login Items settings are available on macOS.","c":"UNREACHABLE","why":"The button appears only when macOS's RichGlance Capture helper reports that it needs approval."},
   {"s":"RichGlance Capture could not be registered. Turn it on to try again.","c":"ACTIONABLE","why":"The switch can retry registration.","control":"#gp-background","fixture":"richglance-rail-unregistered"},
   {"s":"RichGlance Capture could not start. Turn it on to try again.","c":"ACTIONABLE","why":"The switch can retry starting the login item.","control":"#gp-background","fixture":"richglance-rail-stopped"},

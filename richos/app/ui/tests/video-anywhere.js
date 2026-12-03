@@ -30,7 +30,8 @@ const { launchGuardedWebKit } = require("./lib/browser-watchdog");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawn } = require("child_process");
+const { once } = require("events");
 const { loadPlaywright, createRun, assert, assertEqual, SEED_THEME, UI_DIR } = require("./lib/harness");
 const png = require("./lib/png");
 
@@ -250,6 +251,40 @@ function frameOf(file, seconds) {
   execFileSync("ffmpeg", ["-v", "error", "-y", "-ss", seconds.toFixed(2), "-i", file.at, "-frames:v", "1", "-pix_fmt", "rgb24", out]);
   return png.decode(fs.readFileSync(out));
 }
+/// Find scenes in file order. MediaRecorder's presentation times need not line up with browser
+/// performance.now(). Stream the decoded frames without keeping the whole recording in memory.
+async function recordedScenes(file, scenes) {
+  const { width, height } = file.video;
+  const image = { width, height, channels: 3, data: Buffer.alloc(width * height * 3) };
+  const decoder = spawn("ffmpeg", ["-v", "error", "-i", file.at, "-map", "0:v:0",
+    "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(decoder, "close");
+  const found = [];
+  let frame = 0;
+  let filled = 0;
+  const read = async () => {
+    for await (const chunk of decoder.stdout) {
+      for (let offset = 0; offset < chunk.length;) {
+        const copied = chunk.copy(image.data, filled, offset, offset + image.data.length - filled);
+        offset += copied;
+        filled += copied;
+        if (filled === image.data.length) {
+          frame++;
+          if (scenes[found.length]?.matches(image)) found.push(frame);
+          filled = 0;
+        }
+      }
+    }
+  };
+  const [[exit, signal]] = await Promise.all([closed, read()]);
+  assertEqual(exit, 0, `the saved video stopped decoding (${signal || exit})`);
+  assertEqual(filled, 0, "the saved video has a partial decoded frame");
+  assert(found.length === scenes.length, `missing ${scenes[found.length]?.name} after ${frame} decoded frames (matched frames: ${found.join(", ") || "none"})`);
+  return found;
+}
+
 /// The window as it stands, decoded (a picture taken by the browser, never put on a screen).
 async function windowOf(page) {
   return png.decode(await page.screenshot({ fullPage: false }));
@@ -596,28 +631,17 @@ async function main() {
   await run.check("the muted Settings recording saves the RichDesktop rail tooltip, pointer and page", async () => {
     const page = await open(browser, "light", { preset: { richDesktop: true, videoAnywhereSoftware: true } });
     try {
-      await page.evaluate(() => {
-        const start = MediaRecorder.prototype.start;
-        MediaRecorder.prototype.start = function (...args) {
-          const result = start.apply(this, args);
-          window.__richDesktopRecordingStart = performance.now();
-          return result;
-        };
-      });
-      const elapsed = () => page.evaluate(() => (performance.now() - window.__richDesktopRecordingStart) / 1000 - 0.25);
       await openChoices(page);
       assertEqual([await chosen(page, "Microphone"), await chosen(page, "Mouse pointer")], ["Off", "Shown"]);
       await page.click("#video-anywhere-choices .rv-go");
       await until(page, "rec");
       await page.mouse.move(600, 300);
       await painted(page, 12);
-      const beforeAt = await elapsed();
       const beforeWindow = await windowOf(page);
       const item = page.locator("#nr-richdesktop");
       await item.hover();
       assertEqual(await text(page, "#nr-tip"), "RichDesktop");
       await painted(page, 12);
-      const hoverAt = await elapsed();
       const hoverWindow = await windowOf(page);
       const tooltip = await page.locator("#nr-tip").boundingBox();
       const glyph = await item.boundingBox();
@@ -625,7 +649,6 @@ async function main() {
       await page.locator("#richdesktop-page").waitFor();
       assertEqual(await text(page, "#page-crumb"), "RichDesktop");
       await painted(page, 12);
-      const pageAt = await elapsed();
       const desktopWindow = await windowOf(page);
       await page.click("#video-anywhere-stop");
       await until(page, "sheet");
@@ -634,9 +657,6 @@ async function main() {
       if (await page.evaluate(() => MediaRecorder.isTypeSupported("video/webm"))) {
         assert(file.name.endsWith(".webm"), "the software encoder saves WebM");
       }
-      const hoverFrame = frameOf(file, hoverAt);
-      const beforeFrame = frameOf(file, beforeAt);
-      const desktopFrame = frameOf(file, pageAt);
       const crop = image => {
         const { x, y, width, height } = tooltip;
         const left = Math.ceil(x), top = Math.ceil(y);
@@ -648,16 +668,26 @@ async function main() {
         }
         return { width: w, height: h, channels: image.channels, data };
       };
-      assert(apart(crop(hoverFrame), crop(hoverWindow)) < apart(crop(hoverFrame), crop(beforeWindow)),
-        "the hover frame must match the RichDesktop tooltip rather than the uncovered sidebar");
-      assert(apart(crop(beforeFrame), crop(beforeWindow)) < apart(crop(beforeFrame), crop(hoverWindow)),
-        "the tooltip is absent before the pointer arrives");
-      const pointer = arrowAt(hoverFrame, Math.floor(glyph.x + glyph.width / 2), Math.floor(glyph.y + glyph.height / 2));
-      assert(pointer.there, "the pointer is on the RichDesktop icon in the hover frame");
-      assert(apart(desktopFrame, desktopWindow) < apart(desktopFrame, hoverWindow),
-        "the frame after the click matches the RichDesktop page");
+      const beforeCrop = crop(beforeWindow);
+      const hoverCrop = crop(hoverWindow);
+      const tooltipVisible = (frame) => {
+        const actual = crop(frame);
+        return apart(actual, hoverCrop) < apart(actual, beforeCrop);
+      };
+      const pointerX = Math.floor(glyph.x + glyph.width / 2);
+      const pointerY = Math.floor(glyph.y + glyph.height / 2);
+      const [beforeFrame, hoverFrame, desktopFrame] = await recordedScenes(file, [
+        { name: "the uncovered sidebar", matches: (frame) => {
+          const actual = crop(frame);
+          return apart(actual, beforeCrop) < apart(actual, hoverCrop);
+        } },
+        { name: "the RichDesktop tooltip and pointer together", matches: (frame) =>
+          tooltipVisible(frame) && arrowAt(frame, pointerX, pointerY).there },
+        { name: "the RichDesktop page", matches: (frame) =>
+          apart(frame, desktopWindow) < apart(frame, hoverWindow) },
+      ]);
       assertEqual(await page.evaluate(() => window.__micAsked), 0);
-      return `tooltip and pointer at ${hoverAt.toFixed(2)} s, RichDesktop page at ${pageAt.toFixed(2)} s`;
+      return `uncovered sidebar on frame ${beforeFrame}, tooltip and pointer on frame ${hoverFrame}, RichDesktop page on frame ${desktopFrame}`;
     } finally {
       await page.close();
     }

@@ -111,7 +111,7 @@
 # ZERO FALSE POSITIVES — WHY THAT IS ACHIEVABLE HERE AND NOT MERELY HOPED FOR
 # ===========================================================================
 # The comparison uses the same parser (registered_hook_rows) for the recorded
-# and current inventory and for the host command order within each event.
+# and current inventory, including host command order and timeouts.
 # There is no threshold, no heuristic, no prose, and nothing to tune. If a
 # design for this needed a threshold it had taken a wrong branch. A session in
 # which hooks/hooks.json did not change produces the empty delta and this hook
@@ -481,10 +481,10 @@ done <<REM_EOF
 $REMOVED
 REM_EOF
 
-# Compare only surviving host registrations, so appending or removing a hook
-# reports inventory drift without implying the surviving hooks changed order.
-# Neither live dispatcher modules nor the order of event keys enters this check.
+# Compare order and timeouts for surviving host registrations. An append or
+# removal is already reported by the inventory comparison above.
 ORDER_LINES=""
+TIMEOUT_LINES=""
 LEGACY_KEYS=""
 LEGACY_TEXT=""
 if [ -n "$LEGACY_MODULES" ]; then
@@ -498,11 +498,30 @@ if grep -q '^# host-order-count=' "$SNAP_PATH"; then
     [ -n "$BASE_ORDER_CLAIMED" ] && [ "$BASE_ORDER_CLAIMED" -eq "$BASE_ORDER_N" ] 2>/dev/null \
         || cannot_compare "the session-start baseline host hook order is truncated or corrupt"
     CUR_ORDER="$(printf '%s\n' "$CUR_INVENTORY" | sed -n $'s/^# host-order\t//p')"
-    ORDER_EVENTS=""
+    # Earlier snapshots recorded order without retaining the original timeouts.
+    BASE_TIMEOUTS="legacy"
+    grep -qx '# host-timeouts=tracked' "$SNAP_PATH" && BASE_TIMEOUTS="tracked"
+    HOST_CHANGES=""
     if [ "$BASE_ORDER" != "$CUR_ORDER" ] \
-        && ! ORDER_EVENTS="$(printf '%s\n\n%s' "$BASE_ORDER" "$CUR_ORDER" | python3 -c '
+        && ! HOST_CHANGES="$(printf '%s\n\n%s' "$BASE_ORDER" "$CUR_ORDER" | python3 -c '
+from collections import Counter, defaultdict
 import sys
-before, after = (part.splitlines() for part in sys.stdin.read().split("\n\n", 1))
+
+def read_rows(text, has_timeouts):
+    order = []
+    timeouts = defaultdict(Counter)
+    for line in text.splitlines():
+        if has_timeouts:
+            line, timeout = line.rsplit("\t", 1)
+            if not timeout:
+                raise ValueError("empty host timeout")
+            timeouts[line][timeout] += 1
+        order.append(line)
+    return order, timeouts
+
+baseline, current = sys.stdin.read().split("\n\n", 1)
+before, baseline_timeouts = read_rows(baseline, sys.argv[1] == "tracked")
+after, current_timeouts = read_rows(current, True)
 common = set(before) & set(after)
 sequences = []
 for rows in (before, after):
@@ -514,15 +533,28 @@ for rows in (before, after):
     sequences.append(by_event)
 for event, rows in sequences[0].items():
     if rows != sequences[1][event]:
-        print(event)
-')"; then
-        cannot_compare "could not compare the session-start and current host hook order"
+        print("ORDER", event, sep="\t")
+for row in sorted(baseline_timeouts.keys() & current_timeouts.keys()):
+    previous, current = baseline_timeouts[row], current_timeouts[row]
+    removed, added = previous - current, current - previous
+    if removed and added:
+        print("TIMEOUT", row, ", ".join(sorted(removed.elements())),
+              ", ".join(sorted(added.elements())), sep="\t")
+' "$BASE_TIMEOUTS")"; then
+        cannot_compare "could not compare the session-start and current host hook order and timeouts"
     fi
-    while IFS= read -r event; do
-        [ -n "$event" ] || continue
-        ORDER_LINES="$ORDER_LINES    $event"$'\n'
-        KEYS="$KEYS$(printf 'ORDER\t%s' "$event")"$'\n'
-    done <<<"$ORDER_EVENTS"
+    while IFS=$'\t' read -r change event matcher script previous current; do
+        case "$change" in
+            ORDER)
+                ORDER_LINES="$ORDER_LINES    $event"$'\n'
+                KEYS="$KEYS$(printf 'ORDER\t%s' "$event")"$'\n' ;;
+            TIMEOUT)
+                where="$event"
+                [ "$matcher" = "-" ] || where="$event[$matcher]"
+                TIMEOUT_LINES="$TIMEOUT_LINES    $script on $where ($previous to $current)"$'\n'
+                KEYS="$KEYS$(printf 'TIMEOUT\t%s\t%s\t%s\t%s\t%s' "$event" "$matcher" "$script" "$previous" "$current")"$'\n' ;;
+        esac
+    done <<<"$HOST_CHANGES"
 else
     LEGACY_KEYS="${LEGACY_KEYS}missing-order-baseline"$'\n'
     LEGACY_TEXT="${LEGACY_TEXT:+$LEGACY_TEXT$'\n'}This session-start snapshot predates host hook order tracking."
@@ -569,6 +601,13 @@ if [ -n "$ORDER_LINES" ]; then
   Host hook order changed for:
 ${ORDER_LINES%$'\n'}
 RESTART THIS SESSION (or use /reload-plugins) to load the current order."
+fi
+
+if [ -n "$TIMEOUT_LINES" ]; then
+    MSG="$MSG
+  Host hook timeout changed for:
+${TIMEOUT_LINES%$'\n'}
+RESTART THIS SESSION (or use /reload-plugins) to load the current timeout."
 fi
 
 if [ "${N_INERT:-0}" -gt 0 ]; then
