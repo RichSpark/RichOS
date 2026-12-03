@@ -29,9 +29,20 @@ body { font-family: var(--font); }
   --line-soft: rgba(76, 96, 135, .14);
   --sh-pop: 0 24px 60px -30px rgba(0, 0, 0, .7);
   --sw-off: rgba(223, 228, 238, .62);
-  /* the icon's hairline light edge, dark only: its navy tile would melt into the navy panel */
-  --icon-edge: drop-shadow(0 0 .6px rgba(223, 228, 238, .55));
+  /* the icon's hairline light edge, dark only: its navy tile would melt into the navy panel.
+     The round draws it as drop-shadow(0 0 .6px rgba(223,228,238,.55)), and Playwright's WebKit
+     paints that: 1.55:1 against the card at 1x, 1.46:1 at 2x (the tile's left edge, the brightest
+     of its two edge columns, the median over rows clear of the corners). The Mac's own WebKit,
+     the app's window, truncates a drop-shadow's blur to whole CSS pixels (.6, .8 and .9 drew
+     nothing, 1, 1.2 and 1.5 the same), so under 1px the shadow hides under the tile: 1.15:1 in the
+     signed-VM captures of 64f04e226. So the blur is 1px and the alpha is set per scale to land on
+     the round as the Mac paints it: .62 gives 1.53:1 at 1x, .3 gives 1.46:1 at 2x (measured in
+     WKWebView, tests/meeting-panel.js). */
+  --icon-edge: drop-shadow(0 0 1px rgba(223, 228, 238, .62));
   --fl-w: 420px;
+}
+@media (min-resolution: 2dppx) {
+  #fl { --icon-edge: drop-shadow(0 0 1px rgba(223, 228, 238, .3)); }
 }
 :root[data-theme="light"] #fl {
   --surface: #F7F5EF;
