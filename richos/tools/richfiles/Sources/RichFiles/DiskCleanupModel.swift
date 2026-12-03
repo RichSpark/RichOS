@@ -60,6 +60,9 @@ final class DiskCleanupModel: ObservableObject {
     @Published private(set) var folder: URL
     @Published private(set) var scan = ScanState.scanning
     @Published private(set) var inventory: CleanupInventory?
+    // Give the wheel an immediate landing view while the full child scan is running.
+    @Published private(set) var opening: (rows: [CleanupCandidate], allocated: Int64)?
+    var measuredAllocation: Int64? { inventory?.allocated ?? opening?.allocated }
     @Published private(set) var space: Space?
     @Published private(set) var duplicateState: ScanState?
     @Published private(set) var duplicates: DuplicateFileReport?
@@ -89,6 +92,7 @@ final class DiskCleanupModel: ObservableObject {
     let origin: URL
     let actions: BrowserActions
     private var breadcrumbs: [URL] = []
+    private var spaceTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var scanID = UUID()
     private var duplicateTask: Task<Void, Never>?
@@ -130,7 +134,7 @@ final class DiskCleanupModel: ObservableObject {
     var ready: Bool { !preparing && !actions.busy && !measuringSpace }
 
     func entries(_ filter: Filter) -> [CleanupCandidate] {
-        guard let inventory else { return [] }
+        guard let inventory else { return filter == .largest ? (opening?.rows ?? []) : [] }
         let cutoff = Calendar.current.date(byAdding: .day, value: -minimumDays, to: Date()) ?? Date()
         let minimum = Int64(minimumMB) * 1_000_000
         switch filter {
@@ -156,19 +160,30 @@ final class DiskCleanupModel: ObservableObject {
     }
 
     func drill(_ item: CleanupCandidate) {
-        guard item.isFolder else { return }
+        guard item.isFolder, item.url != folder else { return }
         breadcrumbs.append(folder)
-        visit(item.url)
+        let parent = item.url.deletingLastPathComponent()
+        if inventory?.largestChildren(of: parent).contains(where: { $0.id == item.id }) == true {
+            breadcrumbs.append(parent)
+        }
+        filter = .largest
+        let preview = inventory?.folderPreview(of: item.url)
+        visit(item.url, preview: preview)
     }
 
     func goUp() {
         guard let parent = breadcrumbs.popLast() else { return }
+        let child = folder
         visit(parent)
+        selected = inventory?.rows.first { $0.url == child }
+        if scan == .scanning { reselect = child }
     }
 
-    private func visit(_ url: URL) {
+    private func visit(_ url: URL, preview: (rows: [CleanupCandidate], allocated: Int64)? = nil) {
         guard url != folder else { return }
         folder = url
+        reselect = nil
+        opening = preview
         selected = nil
         space = nil
         reviewing = false
@@ -184,9 +199,12 @@ final class DiskCleanupModel: ObservableObject {
         let prior = fresh ? nil : cache[location]
         let changed = pending[location] ?? []
         inventory = prior
+        if prior != nil { opening = nil }
+        // Volume capacity is independent of the directory walk. Publish it as
+        // soon as the volume responds, even while only the first rows are visible.
+        refreshSpace()
         if prior != nil && changed.isEmpty {
             scan = .complete
-            refreshSpace()
             return
         }
         scan = .scanning
@@ -206,7 +224,6 @@ final class DiskCleanupModel: ObservableObject {
                     continuation.yield(.unavailable(error.localizedDescription))
                 }
             }
-            let volume = Task.detached(priority: .utility) { try? Space(location) }
             var firstRows: Int?
             var outcome = RichFilesDiagnostics.Outcome.cancelled
             var total = 0
@@ -219,7 +236,7 @@ final class DiskCleanupModel: ObservableObject {
                     guard let self, !Task.isCancelled, self.scanID == id else { break }
                     switch update {
                     case .progress(let report):
-                        self.inventory = report
+                        if self.opening == nil { self.inventory = report }
                         total = report.visited
                         if firstRows == nil, !report.rows.isEmpty { firstRows = RichFilesDiagnostics.milliseconds(since: started) }
                     case .complete(let report):
@@ -227,6 +244,7 @@ final class DiskCleanupModel: ObservableObject {
                         total = report.visited
                         outcome = report.unavailable == 0 && report.otherVolumes == 0 ? .complete : .issues
                         self.inventory = report
+                        self.opening = nil
                         if self.cache.count >= 8, self.cache[location] == nil, let oldest = self.cache.keys.first {
                             self.cache.removeValue(forKey: oldest)
                             self.pending.removeValue(forKey: oldest)
@@ -239,15 +257,13 @@ final class DiskCleanupModel: ObservableObject {
                         }
                         self.scan = .complete
                     case .unavailable(let message):
+                        self.opening = nil
                         outcome = .unavailable
                         self.scan = .unavailable(message)
                     }
                 }
-                let measured = await volume.value
-                if let self, self.scanID == id, !Task.isCancelled { self.space = measured }
             } onCancel: {
                 worker.cancel()
-                volume.cancel()
                 continuation.finish()
             }
         }
@@ -606,11 +622,11 @@ final class DiskCleanupModel: ObservableObject {
     }
 
     private func refreshSpace() {
+        spaceTask?.cancel()
         let location = folder
-        let worker = Task.detached(priority: .utility) { try? Space(location) }
-        Task { [weak self] in
-            let measured = await worker.value
-            guard let self, self.folder == location else { return }
+        spaceTask = Task { [weak self] in
+            let measured = await Task.detached(priority: .utility) { try? Space(location) }.value
+            guard let self, !Task.isCancelled, self.folder == location else { return }
             self.space = measured
         }
     }

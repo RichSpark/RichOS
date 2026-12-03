@@ -162,6 +162,9 @@ final class DirectoryReaderTests: XCTestCase {
             XCTAssertFalse(app.isFolder)
             XCTAssertGreaterThanOrEqual(app.allocated, 11_000_000)
             XCTAssertFalse(app.canReview)
+            XCTAssertEqual(scan.largestChildren(of: downloads).map(\.url), [installer])
+            XCTAssertEqual(scan.largestChildren(of: projects).first?.allocated, scan.largeFiles.first?.allocated)
+            XCTAssertTrue(scan.largestChildren(of: package).isEmpty)
             XCTAssertEqual(scan.affectedChildren([installer]), ["Downloads"])
 
             try FileManager.default.removeItem(at: installer)
@@ -171,8 +174,26 @@ final class DirectoryReaderTests: XCTestCase {
             let updated = try StorageAnalysis.cleanup(in: root, previous: scan, changed: [installer])
             XCTAssertEqual(updated.largeFiles.map { $0.url.lastPathComponent }, ["movie.mov"])
             XCTAssertTrue(updated.installers.isEmpty)
+            XCTAssertTrue(updated.largestChildren(of: downloads).isEmpty)
+            XCTAssertEqual(updated.largestChildren(of: projects).map(\.url), [movie])
             let rescanned = try StorageAnalysis.cleanup(in: root)
             XCTAssertEqual(rescanned.installers.map { $0.url.lastPathComponent }, ["new.pkg"])
+        }
+    }
+
+    func testOpeningSummaryKeepsTheFullAllocationWhenOnlySixChildrenFit() throws {
+        try fixture { root in
+            let folder = root.appendingPathComponent("Projects", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for index in 0..<12 {
+                try write("entry-\(index).txt", in: folder, text: String(repeating: "x", count: 16_384))
+            }
+            let parent = try StorageAnalysis.cleanup(in: root)
+            let preview = try XCTUnwrap(parent.folderPreview(of: folder))
+            let complete = try StorageAnalysis.cleanup(in: folder)
+            XCTAssertEqual(preview.rows.count, 6)
+            XCTAssertEqual(preview.allocated, complete.allocated)
+            XCTAssertGreaterThan(preview.allocated, preview.rows.reduce(0) { $0 + $1.allocated })
         }
     }
 

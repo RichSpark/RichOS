@@ -25,7 +25,11 @@ struct DiskCleanupView: View {
     @State private var raised = false
     @State private var flatRequested = false
     @State private var zoomTarget: URL?
-    @State private var zoomed = false
+    @State private var zoomLevel: CleanupZoomLevel = .overview
+    private var zoomed: Bool { zoomLevel != .overview }
+    @State private var hovered: URL?
+    @State private var earlierGroups: [URL: [Set<URL>]] = [:]
+    @State private var zoomAnchor = CGPoint(x: 0.5, y: 0.5)
     @State private var resetRing = UUID()
     @State private var preview: FileEntry?
     @State private var inspectorEntry: FileEntry?
@@ -56,10 +60,21 @@ struct DiskCleanupView: View {
         if model.inTrash && model.measuringSpace, let before = model.availableBeforeDeletion { return before }
         return model.availableBytes
     }
-    private var available: String { displayedAvailableBytes.map(formattedBytes) ?? "Unavailable" }
-    private var allocated: String { model.inventory.map { formattedBytes($0.allocated) } ?? "" }
+    private var available: String { displayedAvailableBytes.map(formattedBytes) ?? "Free space" }
+    private var capacityCaption: String {
+        if displayedAvailableBytes != nil { return "available" }
+        return !model.inTrash && model.scan == .scanning ? "Measuring…" : "Unavailable"
+    }
+    private var allocated: String { model.measuredAllocation.map { formattedBytes($0) } ?? "" }
+    private var inspected: CleanupCandidate? {
+        (zoomTarget ?? hovered).flatMap(find) ?? model.selected ?? model.displayed.first
+    }
+    private var availableFraction: Double? {
+        guard let free = displayedAvailableBytes, let total = model.space?.volume.totalBytes, total > 0 else { return nil }
+        return Double(free) / Double(total)
+    }
     private var scale: CGFloat { textSize.scale }
-    private var canUse3D: Bool { model.scan == .complete || model.inTrash }
+    private var canUse3D: Bool { model.scan == .complete || model.opening != nil || model.inTrash }
 
     var body: some View {
         GeometryReader { geometry in
@@ -84,6 +99,7 @@ struct DiskCleanupView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(palette.pane)
+        .buttonStyle(BrowserButtonStyle(bordered: true))
         .foregroundStyle(palette.ink)
         .font(BrowserTypography.reading(16 * scale))
         .accessibilityIdentifier("richfiles-disk-cleanup")
@@ -91,17 +107,22 @@ struct DiskCleanupView: View {
         .onDisappear { model.close(); previewTask?.cancel() }
         .onChange(of: title) { titleChanged($0) }
         .onChange(of: model.scan) { value in
-            if value == .scanning { raised = false }
+            if value == .scanning && model.opening == nil { raised = false }
             if value == .complete && !flatRequested { raised = true }
         }
-        .onChange(of: model.folder) { _ in clearZoom() }
-        .onChange(of: model.filter) { _ in clearZoom() }
+        .onChange(of: model.folder) { _ in
+            hovered = nil
+            zoomTarget = nil
+            zoomLevel = .overview
+        }
+        .onChange(of: model.filter) { _ in earlierGroups = [:]; clearZoom() }
         .onChange(of: actions.mutationRevision) { _ in
             if model.inTrash { model.loadTrash() }
         }
-        .task(id: model.selected?.id) {
+        .onChange(of: model.inTrash) { _ in earlierGroups = [:]; clearZoom() }
+        .task(id: inspected?.id) {
             inspectorEntry = nil
-            if let url = model.selected?.url {
+            if let url = inspected?.url {
                 let worker = Task.detached(priority: .utility) { try? FileEntry(url: url) }
                 let entry = await worker.value
                 if !Task.isCancelled { inspectorEntry = entry }
@@ -147,7 +168,7 @@ struct DiskCleanupView: View {
                 .accessibilityIdentifier("cleanup-back")
             if wide || model.inTrash {
                 Text(model.inTrash ? "Trash" : "Disk Usage")
-                    .font(.system(size: 24 * scale, design: .serif))
+                    .font(BrowserTypography.heading(26 * scale))
             }
             if !model.inTrash { scopeMenu.layoutPriority(1) }
             Spacer(minLength: 5)
@@ -200,6 +221,18 @@ struct DiskCleanupView: View {
     private func leftPanel(wide: Bool) -> some View {
         VStack(spacing: 0) {
             if model.inTrash {
+                if !wide, let change = model.capacityChange {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("\(signedBytes(change.observed)) available after clearing")
+                            .fontWeight(.semibold)
+                        Text("\(formattedBytes(change.before)) before · \(formattedBytes(change.after)) now")
+                            .foregroundStyle(palette.hint)
+                        if let gap = change.unaccounted, gap > 0 {
+                            Text("\(formattedBytes(gap)) of the deleted allocation is unaccounted for.")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    rule
+                }
                 trashPanel
             } else {
                 HStack(spacing: 0) {
@@ -279,7 +312,7 @@ struct DiskCleanupView: View {
             }.background(palette.controlLine)
                 .clipShape(RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(palette.controlLine))
-            if model.filter != .duplicates {
+            if model.filter == .files || model.filter == .installers {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 5) { sizeFilter; ageFilter }
                     VStack(alignment: .leading, spacing: 5) { sizeFilter; ageFilter }
@@ -343,7 +376,7 @@ struct DiskCleanupView: View {
     }
 
     private var reviewTotal: some View {
-        Text("\(formattedBytes(model.batchBytes)) · \(model.batch.count) in review")
+        Text("\(model.batch.isEmpty ? "0 bytes" : formattedBytes(model.batchBytes)) · \(model.batch.count) in review")
             .fontWeight(.semibold).lineLimit(1)
     }
 
@@ -624,7 +657,21 @@ struct DiskCleanupView: View {
     }
 
     private func visualPanel(wide: Bool) -> some View {
-        let slices = ringSlices
+        let page = ringPage
+        let slices = page.slices
+        let hasEarlier = earlierGroups[model.folder]?.isEmpty == false
+        func returnFromRing() {
+            if hasEarlier {
+                earlierGroups[model.folder]?.removeLast()
+                clearZoom()
+            } else { model.goUp() }
+        }
+        func openGroup() {
+            guard !page.shown.isEmpty, page.remainder != nil else { return }
+            earlierGroups[model.folder, default: []].append(page.shown)
+            model.selected = page.next
+            clearZoom()
+        }
         return VStack(spacing: 6) {
             HStack(alignment: .top, spacing: 5) {
                 HStack(spacing: 0) {
@@ -632,6 +679,13 @@ struct DiskCleanupView: View {
                     tab("3D", selected: raised, id: "cleanup-ring-3d") { flatRequested = false; raised = true }
                         .disabled(!canUse3D)
                 }.fixedSize()
+                if hasEarlier && !zoomed {
+                    Button { returnFromRing() } label: { Image(systemName: "chevron.backward") }
+                        .accessibilityLabel("Earlier items").help("Earlier items")
+                }
+                if zoomed {
+                    Button("Reset Zoom", action: clearZoom).controlSize(.small)
+                }
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 2) {
                     Group {
@@ -645,7 +699,9 @@ struct DiskCleanupView: View {
                     }.font(.system(size: (wide ? 31 : 20) * scale, weight: .semibold)).monospacedDigit()
                         .lineLimit(1).minimumScaleFactor(0.65)
                         .accessibilityIdentifier("cleanup-available-space")
-                    if wide {
+                    if displayedAvailableBytes == nil {
+                        Text(capacityCaption).foregroundStyle(palette.hint)
+                    } else if wide {
                         if let change = model.observedChange, model.inTrash {
                             Text("available · \(signedBytes(change)) observed").foregroundStyle(palette.hint)
                         } else if let total = model.space?.volume.totalBytes, !model.inTrash {
@@ -656,34 +712,45 @@ struct DiskCleanupView: View {
             }.padding(.horizontal, 12).padding(.top, 12)
             DiskCleanupRing(slices: slices, settledSlices: settledRing(slices), raised: raised && canUse3D, dark: scheme == .dark,
                             selected: model.selected?.id, resetZoom: resetRing,
-                            available: available, allocation: allocated.isEmpty ? "Available" : "\(allocated) measured",
+                            available: available, allocation: allocated.isEmpty ? "" : "\(allocated) measured",
                             reduceMotion: reduceMotion,
-                            onSelect: { if let item = find($0) { model.selected = item } },
-                            onOpen: { if let item = find($0) { model.drill(item) } },
-                            onUp: model.goUp,
+                            onSelect: { if $0 == CleanupRingSlice.otherItemsID { hovered = $0 }
+                                else if let item = find($0) { model.selected = item } },
+                            onOpen: { if $0 == CleanupRingSlice.otherItemsID { openGroup() }
+                                else if let item = find($0) { model.drill(item) } },
+                            onUp: returnFromRing,
                             onPreview: { if let item = find($0) { showPreview(item) } },
                             onReview: { if let item = find($0) { model.toggle(item) } },
-                            onZoom: { zoomTarget = $0; zoomed = $1 })
+                            onZoom: { id, level in
+                                zoomTarget = id
+                                zoomLevel = level
+                                if let id, id != model.selected?.id, let item = find(id) { model.selected = item }
+                            },
+                            scope: model.folder, previewBytes: model.opening?.allocated,
+                            availableFraction: availableFraction, capacityCaption: capacityCaption,
+                            canGoUp: model.canGoUp || hasEarlier,
+                            onInspect: { hovered = $0 }, onAnchor: { zoomAnchor = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(RadialGradient(colors: [palette.floating, palette.pane], center: .center,
                                            startRadius: 8, endRadius: wide ? 395 : 175))
-                .overlay(alignment: .bottomTrailing) {
-                    if zoomed {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let zoomTarget, let item = find(zoomTarget) {
-                                Text(item.url.lastPathComponent).fontWeight(.semibold).lineLimit(1)
-                                Button("Preview") { showPreview(item) }.disabled(item.isCloudOnly)
-                                if item.isFolder { Button("Look Inside") { model.drill(item) } }
-                                else {
-                                    Button(model.contains(item) ? "Remove from Review" : "Add to Review") { model.toggle(item) }
-                                        .disabled(!model.contains(item) && !model.canAdd(item))
-                                }
-                                Button("Open in Browser") { openItem(item) }
-                            }
-                            Button("Reset Zoom", action: clearZoom)
-                        }.padding(10).background(palette.floating, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(palette.controlLine))
-                            .padding(10)
+                .clipped()
+                .overlay {
+                    if !model.inTrash, (zoomTarget ?? hovered) == CleanupRingSlice.otherItemsID,
+                       let group = page.remainder, let next = page.next {
+                        RingCardLayout(anchor: zoomAnchor) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("\(group.name) · \(formattedBytes(group.bytes))").fontWeight(.semibold)
+                                Text("Largest: \(next.url.lastPathComponent) · \(formattedBytes(next.allocated))")
+                                    .lineLimit(2).truncationMode(.middle)
+                                Text(zoomLevel == .maximum ? "Full zoom · Pause, then scroll in to explore" : "Scroll in to enlarge these items")
+                                    .foregroundStyle(palette.hint)
+                                if zoomed { Button("Show Items", action: openGroup) }
+                            }.modifier(RingCardSurface(palette: palette))
+                        }
+                    } else if zoomed, !model.inTrash, let id = zoomTarget, let item = find(id) {
+                        RingCardLayout(anchor: zoomAnchor) {
+                            zoomCard(item, wide: wide)
+                        }
                     }
                 }
             if model.inTrash {
@@ -699,13 +766,65 @@ struct DiskCleanupView: View {
                             HStack(spacing: 7) { legend([.archive, .document, .image]) }
                         }
                     }
-                    if raised {
-                        Text("Drag to turn. Scroll over a block to zoom. Scroll farther to look inside a folder.")
-                            .foregroundStyle(palette.hint).multilineTextAlignment(.center)
+                    if !model.batch.isEmpty {
+                        Label("In review · lifted", systemImage: "square.fill").foregroundStyle(palette.signal)
                     }
+                    let navigation = model.canGoUp || hasEarlier
+                        ? (zoomed ? "Scroll out for the full view" : "Full view · Pause, then scroll out to return")
+                        : "Hover to inspect · Scroll to zoom"
+                    Text(raised ? navigation + " · Drag to rotate" : navigation)
+                        .foregroundStyle(palette.hint).multilineTextAlignment(.center)
                 }.padding(10)
+            } else if let item = inspected {
+                Label("\(item.url.lastPathComponent) · \(formattedBytes(item.allocated))", systemImage: symbol(item.kind))
+                    .lineLimit(2).padding(8)
+            } else {
+                Text(model.canGoUp || hasEarlier ? "Scroll out to return" : "Scroll over a block to explore")
+                    .foregroundStyle(palette.hint).padding(8)
             }
         }
+    }
+
+    private func share(_ item: CleanupCandidate) -> String {
+        guard let total = model.measuredAllocation, total > 0,
+              item.url.path.hasPrefix(model.folder.path == "/" ? "/" : model.folder.path + "/") else { return "" }
+        let fraction = Double(item.allocated) / Double(total)
+        return "\(fraction.formatted(.percent.precision(.fractionLength(0...1)))) of \(model.name)"
+    }
+
+    private func zoomCard(_ item: CleanupCandidate, wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label(item.url.lastPathComponent, systemImage: symbol(item.kind))
+                .fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+            Text([formattedBytes(item.allocated), share(item)].filter { !$0.isEmpty }.joined(separator: " · "))
+                .foregroundStyle(palette.ink)
+            Text("Modified \(item.modified.formatted(date: .abbreviated, time: .omitted))")
+                .foregroundStyle(palette.hint)
+            if item.isFolder, let child = model.inventory?.largestChildren(of: item.url).first {
+                Text("Largest inside: \(child.url.lastPathComponent) · \(formattedBytes(child.allocated))")
+                    .lineLimit(2).foregroundStyle(palette.hint)
+            }
+            if item.isFolder {
+                Text(zoomLevel == .maximum ? "Full zoom · Pause, then scroll in to enter" : "Keep scrolling in to reach full zoom")
+                    .foregroundStyle(palette.hint)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { zoomActions(item, wide: wide) }
+                VStack(alignment: .leading) { zoomActions(item, wide: wide) }
+            }.buttonStyle(BrowserButtonStyle(bordered: true, compact: true))
+        }.modifier(RingCardSurface(palette: palette))
+    }
+
+    @ViewBuilder private func zoomActions(_ item: CleanupCandidate, wide: Bool) -> some View {
+        if item.isFolder { Button("Look Inside") { model.drill(item) } }
+        else {
+            Button("Preview") { showPreview(item) }.disabled(item.isCloudOnly)
+            if item.canReview {
+                Button(model.contains(item) ? "Remove from Review" : "Add to Review") { model.toggle(item) }
+                    .disabled(!model.contains(item) && !model.canAdd(item))
+            }
+        }
+        if wide { Button("Open in Browser") { openItem(item) } }
     }
 
     private func legend(_ kinds: [CleanupCandidate.Kind]) -> some View {
@@ -719,21 +838,43 @@ struct DiskCleanupView: View {
         }
     }
 
-    private var ringSlices: [CleanupRingSlice] {
+    private struct RingPage {
+        let slices: [CleanupRingSlice]
+        let shown: Set<URL>
+        let next: CleanupCandidate?
+        var remainder: CleanupRingSlice? { slices.last.flatMap { $0.disposition == .remainder ? $0 : nil } }
+    }
+
+    private var ringPage: RingPage {
         let special = model.inTrash ? model.moved.map { slice($0.candidate, .trash) } +
             model.deleted.map { slice($0, .deleted) } : []
-        let specialIDs = Set(special.map(\.id))
-        let live = model.entries(model.filter == .duplicates ? .largest : model.filter).filter { !specialIDs.contains($0.id) }
-        var seen = specialIDs
-        let priority = model.batch.map(\.candidate) + (model.selected.map { [$0] } ?? []) + Array(live.prefix(17))
-        let visible = priority.filter { seen.insert($0.id).inserted }.prefix(22)
-        return special + visible.sorted { $0.allocated > $1.allocated }
-            .map { slice($0, model.contains($0) ? .reviewed : .live) }
+        let excluded = (earlierGroups[model.folder] ?? []).reduce(into: Set(special.map(\.id))) { $0.formUnion($1) }
+        let live = model.entries(model.filter == .duplicates ? .largest : model.filter).filter { !excluded.contains($0.id) }
+        let priority = Set(model.batch.map(\.id) + [model.selected?.id].compactMap { $0 })
+        var visible = live.prefix(17).map { $0 }
+        visible.append(contentsOf: live.dropFirst(17).filter { priority.contains($0.id) }.prefix(5))
+        var result = special + visible.map { slice($0, model.contains($0) ? .reviewed : .live) }
+        let shown = Set(visible.map(\.id))
+        let remaining = live.dropFirst(17).lazy.filter { !shown.contains($0.id) }
+        if let next = remaining.first {
+            let bytes = remaining.reduce(Int64(0)) { total, item in
+                let sum = total.addingReportingOverflow(item.allocated)
+                return sum.overflow ? .max : sum.partialValue
+            }
+            result.append(CleanupRingSlice(id: CleanupRingSlice.otherItemsID, name: "\(live.count - shown.count) other items",
+                kind: .document, bytes: bytes, days: 0, folder: !model.inTrash, disposition: .remainder))
+            return RingPage(slices: result, shown: shown, next: next)
+        }
+        return RingPage(slices: result, shown: shown, next: nil)
     }
 
     private func slice(_ candidate: CleanupCandidate, _ state: CleanupRingSlice.Disposition) -> CleanupRingSlice {
         CleanupRingSlice(id: candidate.id, name: candidate.url.lastPathComponent, kind: candidate.kind,
-                         bytes: candidate.allocated, days: age(candidate), folder: candidate.isFolder, disposition: state)
+                         bytes: candidate.allocated, days: age(candidate), folder: candidate.isFolder, disposition: state,
+                         children: model.inventory?.largestChildren(of: candidate.url).map {
+                             CleanupRingSlice.Child(id: $0.id, folder: $0.isFolder, reviewed: model.contains($0),
+                                                   kind: $0.kind, bytes: $0.allocated, days: age($0))
+                         } ?? [])
     }
 
     private func settledRing(_ slices: [CleanupRingSlice]) -> [CleanupRingSlice]? {
@@ -741,19 +882,21 @@ struct DiskCleanupView: View {
         let result = CleanupRingSlice.deletionResult(change)
         guard !result.isEmpty else { return nil }
         return slices.filter { $0.disposition == .trash } + result
-            + slices.filter { $0.interactive }
+            + slices.filter { $0.interactive || $0.disposition == .remainder }
     }
 
     private func find(_ id: URL) -> CleanupCandidate? {
-        model.displayed.first { $0.id == id }
+        model.inventory?.largestChildren(of: id.deletingLastPathComponent()).first { $0.id == id }
+            ?? model.displayed.first { $0.id == id }
             ?? model.batch.first { $0.id == id }?.candidate
             ?? model.entries(model.filter == .duplicates ? .largest : model.filter).first { $0.id == id }
     }
 
     private func clearZoom() {
+        hovered = nil
         resetRing = UUID()
         zoomTarget = nil
-        zoomed = false
+        zoomLevel = .overview
     }
 
     private var rightPanel: some View {
@@ -766,13 +909,19 @@ struct DiskCleanupView: View {
                     if model.batch.isEmpty {
                         Text("Select a file or block, then add it to review.").foregroundStyle(palette.hint)
                     } else {
-                        ForEach(Array(model.batch.prefix(4))) { entry in
-                            HStack {
-                        Text(entry.candidate.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 2)
-                                iconButton("Remove \(entry.candidate.url.lastPathComponent) from review", "xmark") { model.remove(entry.id) }
+                        ScrollView {
+                            LazyVStack(spacing: 6) {
+                                ForEach(model.batch) { entry in
+                                    HStack {
+                                        Button(entry.candidate.url.lastPathComponent) { model.selected = entry.candidate }
+                                            .buttonStyle(.plain).lineLimit(1).truncationMode(.middle)
+                                        Spacer(minLength: 2)
+                                        Text(formattedBytes(entry.candidate.allocated)).monospacedDigit()
+                                        iconButton("Remove \(entry.candidate.url.lastPathComponent) from review", "xmark") { model.remove(entry.id) }
+                                    }
+                                }
                             }
-                        }
+                        }.frame(height: min(126, CGFloat(model.batch.count) * 28 * scale))
                     }
                     ViewThatFits(in: .horizontal) {
                         HStack {
@@ -793,7 +942,7 @@ struct DiskCleanupView: View {
         VStack(alignment: .leading, spacing: 10) {
             if model.inTrash {
                 Text(trashResultTitle)
-                    .font(.system(size: 23 * scale, design: .serif))
+                    .font(BrowserTypography.heading(24 * scale))
                 if let bytes = model.deletedAllocated { fact("Deleted (allocated)", formattedBytes(bytes)) }
                 if let bytes = model.capacityChange?.unaccounted, bytes > 0 {
                     fact("Unaccounted for", formattedBytes(bytes))
@@ -820,7 +969,7 @@ struct DiskCleanupView: View {
                     Button("Undo Move") { model.undoMove() }.disabled(!model.ready)
                 }
                 Button("Back to Disk Usage") { narrowDetail = false; model.leaveTrash() }
-            } else if let item = model.selected {
+            } else if let item = inspected {
                 HStack {
                     if let inspectorEntry, inspectorEntry.url == item.url {
                         FileThumbnail(entry: inspectorEntry, side: 88)
@@ -834,10 +983,14 @@ struct DiskCleanupView: View {
                 }.padding(15).frame(maxWidth: .infinity, minHeight: 117).background(palette.floating,
                     in: RoundedRectangle(cornerRadius: 8))
                 Text(item.url.lastPathComponent).fontWeight(.semibold).textSelection(.enabled)
-                fact("Path", item.url.path)
                 fact("Allocated", formattedBytes(item.allocated))
+                if !share(item).isEmpty { fact("Share", share(item)) }
+                if item.isFolder, let child = model.inventory?.largestChildren(of: item.url).first {
+                    fact("Largest inside", "\(child.url.lastPathComponent) · \(formattedBytes(child.allocated))")
+                }
                 fact("Modified", item.modified.formatted(date: .abbreviated, time: .omitted))
                 fact("Why it’s here", reason(item))
+                fact("Path", item.url.path)
                 if item.isFolder { Button("Look Inside") { model.drill(item) } }
                 if item.canReview {
                     Button(model.contains(item) ? "Remove from Review" : "Add to Review") { model.toggle(item) }
@@ -845,7 +998,7 @@ struct DiskCleanupView: View {
                 }
                 Button("Open in Browser") { openItem(item) }
             } else {
-                Text("Select a result to see its preview, full path, allocated size and why it surfaced.")
+                Text("Point at a block to inspect its size and age. Scroll in on a folder to explore its contents.")
                     .foregroundStyle(palette.hint)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -858,9 +1011,8 @@ struct DiskCleanupView: View {
 
     private func fact(_ name: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(name).foregroundStyle(palette.hint)
-            Spacer(minLength: 0)
-            Text(value).multilineTextAlignment(.trailing).textSelection(.enabled).layoutPriority(1)
+            Text(name).foregroundStyle(palette.hint).frame(width: 96 * scale, alignment: .leading)
+            Text(value).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -921,5 +1073,37 @@ struct DiskCleanupView: View {
             case .failure(let error): previewProblem = error.localizedDescription
             }
         }
+    }
+}
+
+private struct RingCardSurface: ViewModifier {
+    let palette: BrowserPalette
+    func body(content: Content) -> some View {
+        content.padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.floating, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.signal))
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+    }
+}
+
+/// Places the card beside the inspected point, leaving the wheel target clear.
+private struct RingCardLayout: Layout {
+    let anchor: CGPoint
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let card = subviews.first else { return }
+        let width = min(340, max(1, bounds.width - 16))
+        let proposal = ProposedViewSize(width: width, height: nil)
+        let height = card.sizeThatFits(proposal).height
+        let point = CGPoint(x: bounds.minX + anchor.x * bounds.width, y: bounds.minY + anchor.y * bounds.height)
+        let x = min(bounds.maxX - width - 8, max(bounds.minX + 8, point.x - width / 2))
+        let below = point.y + 18
+        let y = below + height < bounds.maxY - 8 ? below : max(bounds.minY + 8, point.y - height - 18)
+        card.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: proposal)
     }
 }
