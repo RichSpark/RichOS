@@ -43,7 +43,9 @@ def main():
         fail(f'--turns {a.turns}: give 1 or more')
     if not a.ledger.is_file():
         fail(f'no ledger at {a.ledger}')
-    lines = [line for line in a.ledger.read_text().splitlines() if line.strip()]
+    with a.ledger.open(newline='') as src:
+        content = src.read()
+    lines = [line for line in content.splitlines() if line.strip()]
     rows = []
     for line in lines:
         try:
@@ -89,6 +91,8 @@ def main():
                     r['at'] = r['at'] - shift + repeat * 50
                 added.append(r)
     with a.ledger.open('a') as out:
+        if content and not content.endswith('\n'):
+            out.write('\n')
         for r in added:
             out.write(json.dumps(r, separators=(',', ':')) + '\n')
     print(json.dumps({'source_thread': thread, 'source_title': source.get('title'), 'turns_per_chat': len(turns) * a.turns,

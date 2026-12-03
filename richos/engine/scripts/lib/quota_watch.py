@@ -2668,13 +2668,14 @@ def mode_watch(a):
                             _hms(ev.get("at") or 0), span(age)))
                     sys.stdout.write(ev["text"])
                     woke = True
-                if offset != delivered:
-                    _set_cursor(sd, offset)
-                    delivered = offset
                 if woke:
                     print("  To be woken at the next one, start this again as a background command:")
                     print("    %s --watch" % a.command)
                     sys.stdout.flush()
+                if offset != delivered:
+                    _set_cursor(sd, offset)
+                    delivered = offset
+                if woke:
                     return 0
                 if not lock_held(os.path.join(sd, "poller.lock")):
                     if not alive():
