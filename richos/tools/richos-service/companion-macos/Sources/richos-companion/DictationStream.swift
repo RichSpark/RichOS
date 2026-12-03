@@ -2,6 +2,7 @@ import AVFoundation
 import CryptoKit
 import FluidAudio
 import Foundation
+import RichOSCompanionCore
 
 private let dictationModel = AsrModelVersion.ultra
 
@@ -160,7 +161,8 @@ private func transcribeSession(models: AsrModels, whole: AsrManager, updates: Bo
         if let final = try? await whole.transcribe(completeAudio, decoderState: &state),
            final.confidence >= 0.75, !final.text.isEmpty,
            final.text.split(whereSeparator: \.isWhitespace).count * 4 >= liveText.split(whereSeparator: \.isWhitespace).count * 3 {
-            text = final.text
+            let timings = buildWordTimings(from: final.tokenTimings ?? []).map { (word: $0.word, start: $0.startTime) }
+            text = DictationPunctuation.refine(final.text, timings: timings, audio: completeAudio)
             wholeUtterance = true
         }
     }
