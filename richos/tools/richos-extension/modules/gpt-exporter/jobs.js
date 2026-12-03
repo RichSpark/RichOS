@@ -125,13 +125,12 @@ export function createExportStore(indexedDB = globalThis.indexedDB) {
         commit: (job, key, response) => checkpoint(tx => {
             tx.objectStore('responses').put(response, [job.id, key]);
         }, job),
-        clear: () => transaction('readwrite', tx => {
+        replace: job => checkpoint(tx => {
+            // Keep the previous job intact if Chrome exits before the new job is committed.
             tx.objectStore('responses').clear();
-            // Discarding a job must not let a new job bypass a server cooldown.
-            tx.objectStore('jobs').delete('active');
             tx.objectStore('jobs').delete('meta');
             tx.objectStore('jobs').delete('audit');
-        }),
+        }, job),
         clearResponses: () => transaction('readwrite', tx => tx.objectStore('responses').clear())
     };
 }

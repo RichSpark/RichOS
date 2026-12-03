@@ -376,7 +376,6 @@ export function createExportRunner({ store, send, discover, finishBatch, finishA
         async create(options) {
             const existing = await store.getJob();
             if (existing && !['complete', 'partial', 'cancelled'].includes(existing.status)) throw new Error('An unfinished export exists. Resume or cancel it first.');
-            await store.clear();
             const previousRate = await store.getRate();
             const job = {
                 ...options, id: crypto.randomUUID(), status: 'running', phase: 'fetching_list',
@@ -386,7 +385,7 @@ export function createExportRunner({ store, send, discover, finishBatch, finishA
                     nextRequestAt: 0, cooldownUntil: 0, recovering: false, pacingPolicyVersion: PACING_POLICY_VERSION }
             };
             enforceMinimumSpacing(job);
-            await store.save(job);
+            await store.replace(job);
             return job;
         }
     };

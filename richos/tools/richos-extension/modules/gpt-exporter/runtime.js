@@ -54,8 +54,11 @@ export async function requestTab(tab, message, signal) {
   const request = { ...message, module: BRIDGE };
   try {
     return await chrome.tabs.sendMessage(tab.id, request, { frameId: 0 });
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    // A vanished receiver can be installed. A closed reply channel could
+    // mean the old receiver already sent the backend request.
+    if (!error.message.includes('Receiving end does not exist')) throw error;
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['modules/gpt-exporter/content.js'] });
     signal?.throwIfAborted();
     return chrome.tabs.sendMessage(tab.id, request, { frameId: 0 });
@@ -214,6 +217,10 @@ async function saveOutput(job, filename, message, signal) {
   let release;
   let url;
   let delegated = false;
+  // Large ZIPs and Chrome saves can outlast the MV3 worker's idle window.
+  const keepAlive = setInterval(() => {
+    void chrome.runtime.getPlatformInfo().catch(() => {});
+  }, 20_000);
   try {
     let output = receipt?.output;
     if (makeBlob) {
@@ -244,6 +251,7 @@ async function saveOutput(job, filename, message, signal) {
     });
     return output;
   } finally {
+    clearInterval(keepAlive);
     signal.removeEventListener('abort', abortPackaging);
     const urls = new Set([!delegated && url, receipt?.url].filter(Boolean));
     await Promise.all([...urls].map(url => exporterOffscreen({ action: 'revoke-blob-url', url })));
