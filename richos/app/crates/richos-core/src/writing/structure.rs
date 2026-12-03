@@ -134,6 +134,10 @@ fn explicit_repair(raw: &[&str], keys: &[String]) -> Option<String> {
             &["wait", "no"],
             &["or", "rather"],
             &["scratch", "that"],
+            &["no", "make", "that"],
+            &["no", "make", "it"],
+            &["actually", "make", "that"],
+            &["actually", "make", "it"],
         ],
     )?;
     if cue < 2
@@ -141,6 +145,11 @@ fn explicit_repair(raw: &[&str], keys: &[String]) -> Option<String> {
         || directives(&keys[..cue])
         || directives(&keys[cue + len..])
     {
+        return None;
+    }
+    // A standalone "Scratch that." starts a new instruction. Only the
+    // explicit whole-sentence restart may decide how much to remove.
+    if keys[cue] == "scratch" && raw[cue + len - 1].ends_with(['.', '!', '?']) {
         return None;
     }
     let mut source = raw.to_vec();
@@ -191,7 +200,16 @@ fn paragraphs(raw: &[&str], keys: &[String]) -> Option<String> {
             return None;
         }
         let before = left.join(" ");
-        if let Some(sentence) = before.strip_suffix(',') {
+        let salutation = offset == 0
+            && (2..=4).contains(&left.len())
+            && matches!(keys[0].as_str(), "hi" | "hello" | "dear")
+            && left[1..]
+                .iter()
+                .all(|word| word.starts_with(char::is_uppercase));
+        if salutation {
+            result.push_str(before.trim_end_matches(['.', ',']));
+            result.push(',');
+        } else if let Some(sentence) = before.strip_suffix(',') {
             result.push_str(sentence);
             result.push('.');
         } else {
@@ -266,6 +284,116 @@ fn backtrack(raw: &[&str], keys: &[String]) -> Option<String> {
     Some(punctuate_request(result))
 }
 
+// Replace an entire abandoned instruction only when the speaker explicitly
+// retracts it and repeats its governing verb in a new sentence.
+fn restarted_action(raw: &[&str], keys: &[String]) -> Option<String> {
+    let (cue, _) = contains_cue(keys, &[&["scratch", "that"]])?;
+    let mut start = cue;
+    if start > 0 && matches!(keys[start - 1].as_str(), "actually" | "sorry" | "no") {
+        start -= 1;
+    }
+    if start == 0
+        || !raw[start - 1].ends_with(['.', '!'])
+        || !raw[cue + 1].ends_with(['.', '!'])
+        || cue + 3 >= raw.len()
+    {
+        return None;
+    }
+    let sentence = raw[..start - 1]
+        .iter()
+        .rposition(|w| w.ends_with(['.', '?', '!']))
+        .map_or(0, |i| i + 1);
+    let old = sentence + usize::from(keys[sentence] == "please");
+    let new = cue + 2 + usize::from(keys[cue + 2] == "please");
+    if old >= start
+        || keys[old] != keys[new]
+        || !raw[cue + 2].starts_with(char::is_uppercase)
+        || directives(&keys[..sentence])
+        || directives(&keys[cue + 2..])
+    {
+        return None;
+    }
+    Some(
+        raw[..sentence]
+            .iter()
+            .chain(&raw[cue + 2..])
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+// Require an announced count, ordered markers and a nonempty spoken item
+// after each. Dates, ordinal adjectives and conversational choices stay prose.
+fn announced_list(raw: &[&str], keys: &[String]) -> Option<String> {
+    let ordinal = [
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+        "tenth",
+    ];
+    let numbers = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    let mut markers = Vec::new();
+    for (index, word) in keys.iter().enumerate() {
+        if let Some(value) = ordinal.iter().position(|k| k == word) {
+            if value != markers.len() || !raw[index].ends_with([',', ':']) {
+                return None;
+            }
+            markers.push(index);
+        }
+    }
+    if markers.len() < 2 {
+        return None;
+    }
+    let first = markers[0];
+    if first == 0 || !raw[first - 1].ends_with(['.', ':']) || directives(&keys[..first]) {
+        return None;
+    }
+    let count = markers.len();
+    if !keys[..first].windows(2).any(|p| {
+        (p[0] == numbers[count - 1] || p[0].parse::<usize>() == Ok(count))
+            && matches!(
+                p[1].as_str(),
+                "items"
+                    | "steps"
+                    | "tasks"
+                    | "things"
+                    | "points"
+                    | "reasons"
+                    | "questions"
+                    | "goals"
+                    | "changes"
+                    | "options"
+                    | "requirements"
+            )
+    }) {
+        return None;
+    }
+    let mut output = raw[..first]
+        .join(" ")
+        .trim_end_matches(['.', ':'])
+        .to_owned();
+    output.push(':');
+    markers.push(raw.len());
+    for (i, bounds) in markers.windows(2).enumerate() {
+        let start = bounds[0] + 1;
+        let end = bounds[1];
+        if start >= end
+            || directives(&keys[start..end])
+            || !raw[end - 1].ends_with(['.', '?', '!'])
+            || raw[start..end - 1]
+                .iter()
+                .any(|w| w.ends_with(['.', '?', '!']))
+        {
+            return None;
+        }
+        let mut item = raw[start..end].join(" ").trim_end_matches('.').to_owned();
+        item.get_mut(..1)?.make_ascii_uppercase();
+        output.push_str(&format!("\n{}. {item}", i + 1));
+    }
+    Some(output)
+}
+
 pub(super) fn edit(text: &str) -> Option<String> {
     if literal_or_complex(text) {
         return None;
@@ -276,6 +404,8 @@ pub(super) fn edit(text: &str) -> Option<String> {
     }
     let keys: Vec<_> = raw.iter().map(|w| key(w)).collect();
     let result = paragraphs(&raw, &keys)
+        .or_else(|| announced_list(&raw, &keys))
+        .or_else(|| restarted_action(&raw, &keys))
         .or_else(|| explicit_repair(&raw, &keys))
         .or_else(|| backtrack(&raw, &keys))?;
     (result != text).then_some(result)
@@ -285,6 +415,37 @@ pub(super) fn edit(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn keeps_the_entire_replacement_and_its_condition() {
+        assert_eq!(
+            edit("Send 35 forms. No, make that 15 forms if the office approves.").as_deref(),
+            Some("Send 15 forms if the office approves.")
+        );
+        assert_eq!(edit("Keep the receipt. Please book a desk. Actually, scratch that. Book a room with two chairs.").as_deref(),
+            Some("Keep the receipt. Book a room with two chairs."));
+        assert!(edit("Describe the command scratch that and book a room.").is_none());
+        assert!(edit("Book the hotel. Scratch that. The ferry may be canceled.").is_none());
+    }
+
+    #[test]
+    fn formats_announced_ordinals_and_greetings() {
+        assert_eq!(
+            edit("Two questions for today. First, where is it? Second, is the gate open?")
+                .as_deref(),
+            Some("Two questions for today:\n1. Where is it?\n2. Is the gate open?")
+        );
+        assert_eq!(
+            edit("Dear Robin. New paragraph. Thank you.").as_deref(),
+            Some("Dear Robin,\n\nThank you.")
+        );
+        for text in [
+            "There are two things. First responders arrived. Second, we left.",
+            "Two questions. First, where is it? Third, when is it?",
+            "Two goals. First, keep the report. Second, no, actually, send it.",
+        ] {
+            assert!(edit(text).is_none(), "{text}");
+        }
+    }
     #[test]
     fn copies_the_entire_repaired_instruction_and_its_qualifiers() {
         for (raw, want) in [
