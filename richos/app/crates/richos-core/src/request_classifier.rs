@@ -22,6 +22,7 @@ pub(crate) struct Live {
     tools: bool,
     private_text: bool,
     rate_limit_error: Option<&'static str>,
+    pub(crate) quota_reset_ms: Option<u64>,
     pub(crate) initialized_at: Option<Instant>,
 }
 impl Drop for Live {
@@ -242,7 +243,7 @@ impl Provider {
             None
         };
         Ok(Live {child,input:Some(input),frames,readers:vec![writer,reader],
-            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,initialized_at:None})
+            model:(self.private_text || self.model==HAIKU).then(||self.model.clone()),tools:!self.tools.is_empty(),private_text:self.private_text,rate_limit_error,quota_reset_ms:None,initialized_at:None})
     }
 
 }
@@ -263,8 +264,11 @@ impl Live {
                 Ok(frame)=>frame?,Err(mpsc::RecvTimeoutError::Timeout)=>continue,
                 Err(_)=>return Err("Classifier disconnected".into()),
             };
-            if let Some(reason) = self.rate_limit_error.filter(|_| crate::native::usage_limit_signal(&frame).is_some()) {
-                return Err(reason.into());
+            if let Some(reason) = self.rate_limit_error {
+                if let Some(limit) = crate::native::usage_limit_signal(&frame) {
+                    self.quota_reset_ms = limit.resets_at;
+                    return Err(reason.into());
+                }
             }
             if !self.tools && frame["type"]=="system" && frame["subtype"]=="init" && frame["tools"].as_array().is_some_and(|tools|!tools.is_empty()) {
                 return Err("Classifier unexpectedly has tools".into())

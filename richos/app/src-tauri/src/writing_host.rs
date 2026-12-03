@@ -48,6 +48,7 @@ struct PreparedGrant {
 
 #[derive(Default)]
 pub struct Host {
+    editor: writing::AutomaticEditor,
     prepared: Mutex<std::collections::VecDeque<PreparedGrant>>,
     revoked:AtomicBool,
     operation:Mutex<Option<Operation>>,
@@ -428,6 +429,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
         let on_device = local.is_some();
         let used_formatter = on_device && attempted_formatter_edit;
         let mut used_codex = false;
+        let mut reused_quota_rejection = false;
         let result = (|| {
             if let Some(text) = local {
                 return Ok(writing::Revision { text, spawn_ms: 0, init_frame_ms: None,
@@ -442,10 +444,14 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
             let enabled = operation.automatic && richos_core::codex_reviews::read_on(&state.data_dir);
             let primary = (|| {
                 if let Some(failure) = availability(&worker_app, &operation.binding) { return Err(failure); }
+                if enabled && owner.editor.waiting_for_reset(&operation.binding.account, richos_core::util::now_millis()) {
+                    reused_quota_rejection = true;
+                    return Err(Failure::Quota);
+                }
                 let (bin, profile) = profile(&worker_app, &operation.binding)?;
                 let remaining = budget.saturating_sub(began.elapsed());
                 if operation.automatic {
-                    writing::revise_automatic(&bin, &profile, request, &flag, writing::codex::primary_budget(remaining, enabled))
+                    owner.editor.revise(&bin, &profile, request, &flag, writing::codex::primary_budget(remaining, enabled))
                 } else {
                     writing::revise(&bin, &profile, request, &flag, remaining)
                 }
@@ -490,6 +496,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 operation.reply(&worker_app, "proposal", json!({
                     "contextMs": context_ms, "spellingHints": hint_count, "locallyCorrected": locally_corrected,
                     "memoryReady": memory_ready, "documentContext": document_context, "onDevice": on_device, "usedFormatter": used_formatter, "usedCodex": used_codex,
+                    "reusedQuotaRejection": reused_quota_rejection,
                     "text": if operation.automatic { writing::format_automatic(&original, text) } else { text },
                     "spawnMs": result.spawn_ms, "initFrameMs": result.init_frame_ms,
                     "initToResultMs": result.init_to_result_ms, "readyToResultMs": result.ready_to_result_ms,

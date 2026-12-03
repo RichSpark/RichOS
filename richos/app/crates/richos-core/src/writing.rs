@@ -82,36 +82,72 @@ pub fn revise(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&
 /// subscription. The same consent and deadline apply to the single turn.
 pub fn revise_automatic(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&AtomicBool,
     budget:Duration)->Result<Revision,Failure> {
-    if request.mode != Mode::Cleanup || !request.instruction.is_empty() { return Err(Failure::Invalid); }
-    revise_with_model(bin, profile, request, canceled, budget, Some(AUTOMATIC_MODEL))
+    AutomaticEditor::default().revise(bin, profile, request, canceled, budget)
+}
+
+/// A rejection in the private dictation process can precede the shared quota
+/// reading. Remember only the account and retry time, without switching the
+/// user's account or placing other Claude work on hold.
+#[derive(Default)]
+pub struct AutomaticEditor {
+    rejected: std::sync::Mutex<Option<(String, u64)>>,
+}
+
+impl AutomaticEditor {
+    pub fn waiting_for_reset(&self, account: &str, now: u64) -> bool {
+        self.rejected.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+            .is_some_and(|(id, until)| id == account && now < *until)
+    }
+
+    fn remember(&self, account: &str, reset: Option<u64>, now: u64) {
+        // Bare 429 responses may be transient. Recheck even a longer hold
+        // occasionally in case the subscription changes before its reset.
+        let until = reset.unwrap_or_else(|| now.saturating_add(30_000))
+            .min(now.saturating_add(300_000));
+        *self.rejected.lock().unwrap_or_else(|p| p.into_inner()) = Some((account.into(), until));
+    }
+
+    pub fn revise(&self, bin: &Path, profile: &EngineProfile, request: Request<'_>,
+        canceled: &AtomicBool, budget: Duration) -> Result<Revision, Failure> {
+        if request.mode != Mode::Cleanup || !request.instruction.is_empty() { return Err(Failure::Invalid); }
+        revise_with_model(bin, profile, request, canceled, budget, Some(self))
+    }
 }
 
 fn revise_with_model(bin:&Path, profile:&EngineProfile, request:Request<'_>, canceled:&AtomicBool,
-    budget:Duration, model:Option<&str>)->Result<Revision,Failure> {
+    budget:Duration, automatic:Option<&AutomaticEditor>)->Result<Revision,Failure> {
     let original = request.original;
     validate(request.mode,original,request.instruction)?;
     let began=Instant::now();
     let deadline=began+budget.min(DEADLINE);
     if canceled.load(Ordering::Acquire) {return Err(Failure::Canceled)}
     if Instant::now()>=deadline {return Err(Failure::Timeout)}
+    let model = automatic.map(|_| AUTOMATIC_MODEL);
     let mut live=Provider::new(bin,profile,"app/writing.md","writing").private_text(model).start()
         .map_err(|_|Failure::Unavailable)?;
     let spawn_ms=began.elapsed().as_millis() as u64;
     let request=json!({"type":"user","message":{"role":"user","content":
         request_text(request)}}).to_string();
-    let result=live.exchange(request,deadline,||canceled.load(Ordering::Acquire),answer);
+    let result=live.exchange(request,deadline,||canceled.load(Ordering::Acquire),answer)
+        .map_err(|error|match error.as_str() {
+            "writing-quota"=>Failure::Quota,"writing-offline"=>Failure::Offline,
+            "writing-invalid"=>Failure::Invalid,_=>Failure::Unavailable,
+        });
     let received=Instant::now();
+    if let (Some(editor), Some(account)) = (automatic, &profile.claude_account) {
+        if matches!(result, Err(Failure::Quota)) {
+            editor.remember(&account.id, live.quota_reset_ms, crate::util::now_millis());
+        } else if result.is_ok() {
+            *editor.rejected.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+    }
     let init_frame_ms=live.initialized_at.map(|at|at.saturating_duration_since(began).as_millis() as u64);
     let init_to_result_ms=live.initialized_at.map(|at|received.saturating_duration_since(at).as_millis() as u64);
     // Include the inherited owned-child cleanup in the visible deadline.
     drop(live);
     if canceled.load(Ordering::Acquire) {return Err(Failure::Canceled)}
     if Instant::now()>=deadline {return Err(Failure::Timeout)}
-    let text=result.map_err(|error|match error.as_str() {
-        "writing-quota"=>Failure::Quota,"writing-offline"=>Failure::Offline,
-        "writing-invalid"=>Failure::Invalid,_=>Failure::Unavailable,
-    })?;
-    let text=revision_text(original,&text)?;
+    let text=revision_text(original,&result?)?;
     Ok(Revision {text,spawn_ms,init_frame_ms,init_to_result_ms,ready_to_result_ms:began.elapsed().as_millis() as u64})
 }
 
@@ -368,6 +404,32 @@ for line in sys.stdin:
         let result=revise(&bin,&profile,Request {mode:Mode::Cleanup,original:"No commitment before Friday.",instruction:"",spelling_hints:&[]},&AtomicBool::new(false),DEADLINE);
         assert!(matches!(result,Err(Failure::Timeout)));
         assert_eq!(std::fs::read_to_string(profile.state.join("writing/requests")).unwrap(),"request\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn automatic_rejection_expires_at_the_reported_reset_for_this_account_only() {
+        let (root, bin, mut profile, _) = fixture(r#"
+import time
+for line in sys.stdin:
+    print(json.dumps({'type':'rate_limit_event','rate_limit_info':{
+        'status':'rejected','resetsAt':int(time.time())+90}}),flush=True)
+"#);
+        profile.claude_account = Some(crate::claude_accounts::Account {
+            id: "first".into(), label: "First".into(), folder: None,
+        });
+        let editor = AutomaticEditor::default();
+        let request = Request { mode:Mode::Cleanup, original:"Keep it.", instruction:"", spelling_hints:&[] };
+        assert!(matches!(editor.revise(&bin, &profile, request, &AtomicBool::new(false), DEADLINE), Err(Failure::Quota)));
+        let now = crate::util::now_millis();
+        assert!(editor.waiting_for_reset("first", now + 60_000));
+        assert!(!editor.waiting_for_reset("first", now + 90_000));
+        assert!(!editor.waiting_for_reset("second", now));
+        editor.remember("first", None, now);
+        assert!(editor.waiting_for_reset("first", now + 29_999));
+        assert!(!editor.waiting_for_reset("first", now + 30_000));
+        editor.remember("first", Some(now - 1), now);
+        assert!(!editor.waiting_for_reset("first", now));
         std::fs::remove_dir_all(root).unwrap();
     }
 
