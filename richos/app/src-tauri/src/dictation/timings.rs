@@ -131,7 +131,8 @@ mod tests {
         let failure = t.entry("recognition_failed", 73000, Some(69012), timeout);
         let pause = t.entry("preview_paused", 3200, None, preview_pause_detail("decoder_deadline", Some(16000)));
         let cleaned = t.entry("automatic_cleanup_completed", 4400, Some(810),
-            json!({"cleanup_ms":390,"outcome":"revised","document_context":true}));
+            json!({"cleanup_ms":390,"outcome":"revised","document_context":true,
+                "preparation":{"reason":"unsafe_join","attempts":2,"cloud_results":1,"rejected":1,"in_flight":false}}));
         let stamp = richdoctor_core::util::utc_stamp(at);
         std::fs::write(data.join("dictation.log"), format!("{stamp} dictation timing {entry}\n{stamp} dictation timing {finish}\n{stamp} dictation timing {failure}\n{stamp} dictation timing {pause}\n{stamp} dictation timing {cleaned}\n")).unwrap();
         let scope = Scope { home: home.clone(), window: Window::around(at), claude_bin: None, diagnostics: true };
@@ -160,7 +161,11 @@ mod tests {
         let cleaned = records.next().unwrap();
         assert_eq!(cleaned["stage"], "automatic_cleanup_completed");
         assert_eq!(cleaned["since_finish_ms"], 810);
-        assert_eq!(cleaned["detail"], json!({"cleanup_ms":390,"outcome":"revised","document_context":true}));
+        assert_eq!(cleaned["detail"]["cleanup_ms"], 390);
+        assert_eq!(cleaned["detail"]["outcome"], "revised");
+        assert_eq!(cleaned["detail"]["document_context"], true);
+        assert_eq!(cleaned["detail"]["preparation"], json!({"reason":"unsafe_join","attempts":2,
+            "cloud_results":1,"rejected":1,"in_flight":false}));
         assert_eq!(record["preview_enabled"], true);
         t.complete = true;
         std::fs::remove_dir_all(home).unwrap();

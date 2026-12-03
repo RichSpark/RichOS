@@ -12,9 +12,29 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Progress {
+    attempts: u32,
+    cloud_results: u32,
+    failed: bool,
     active: Option<String>,
     finished: bool,
     results: VecDeque<(String, automatic::Revision)>,
+}
+
+// Only finite reasons and counters leave the worker. In particular, attempts
+// include local checks and must not be interpreted as billed requests.
+#[derive(serde::Serialize)]
+pub(super) struct Evidence {
+    pub reason: &'static str,
+    attempts: u32,
+    cloud_results: u32,
+    rejected: u32,
+    in_flight: bool,
+}
+
+impl Evidence {
+    pub fn disabled() -> Self {
+        Self { reason: "not_started", attempts: 0, cloud_results: 0, rejected: 0, in_flight: false }
+    }
 }
 
 fn ready_to_prepare(input: &str) -> bool {
@@ -94,6 +114,7 @@ impl Early {
                         if pending.finished {
                             break;
                         }
+                        pending.attempts += 1;
                         pending.active = Some(input.clone());
                     }
                     let began = Instant::now();
@@ -102,11 +123,13 @@ impl Early {
                     pending.active = None;
                     changed.notify_all();
                     let Some(revision) = result else {
+                        pending.failed = true;
                         break;
                     };
                     // Local formatting consumes no subscription turn. A later
                     // partial can start a provider request as soon as it needs one.
                     if !revision.on_device {
+                        pending.cloud_results += 1;
                         last_provider = Some(began);
                     }
                     if pending.results.len() == 3 {
@@ -129,11 +152,22 @@ impl Early {
         ))
     }
 
-    pub fn resolve(
+    #[cfg(test)]
+    fn resolve(
         self,
         original: &str,
         canceled: &AtomicBool,
         deadline: Instant,
+    ) -> Option<automatic::Revision> {
+        self.resolve_observed(original, canceled, deadline, &mut Evidence::disabled())
+    }
+
+    pub fn resolve_observed(
+        self,
+        original: &str,
+        canceled: &AtomicBool,
+        deadline: Instant,
+        evidence: &mut Evidence,
     ) -> Option<automatic::Revision> {
         // Stop scheduling partials. A request that already covers the ending can
         // complete under the final request's original deadline.
@@ -142,12 +176,24 @@ impl Early {
         progress.finished = true;
         changed.notify_all();
         let mut wait_until = None;
+        evidence.in_flight = progress.active.is_some();
+        evidence.reason = "no_candidate";
         loop {
+            evidence.attempts = progress.attempts;
+            evidence.cloud_results = progress.cloud_results;
+            if progress.failed { evidence.reason = "preparation_failed"; }
             while let Some((input, mut revision)) = progress.results.pop_back() {
                 if let Some(text) = complete(&input, &revision.text, original) {
+                    evidence.reason = if super::aligned_tail::same_speech(&input, original) {
+                        "matching_draft"
+                    } else {
+                        "verified_join"
+                    };
                     revision.text = text;
                     return Some(revision);
                 }
+                evidence.rejected += 1;
+                evidence.reason = "unsafe_join";
             }
             let input = progress.active.as_deref()?;
             let until = *wait_until.get_or_insert_with(|| {
@@ -160,13 +206,18 @@ impl Early {
                     let now = Instant::now();
                     now + deadline.saturating_duration_since(now) / 2
                 } else {
+                    evidence.reason = "superseded";
                     Instant::now()
                 }
             });
             if canceled.load(Ordering::Acquire) {
+                evidence.reason = "canceled";
                 return None;
             }
-            let left = until.checked_duration_since(Instant::now())?;
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                if evidence.reason != "superseded" { evidence.reason = "wait_expired"; }
+                return None;
+            };
             progress = changed
                 .wait_timeout(progress, left.min(Duration::from_millis(40)))
                 .unwrap_or_else(|p| p.into_inner())
@@ -251,9 +302,13 @@ mod tests {
         drop(feed);
         go.send(()).unwrap();
         early.worker.take().unwrap().join().unwrap();
+        let mut evidence = Evidence::disabled();
         let result = early
-            .resolve(second, &AtomicBool::new(false), Instant::now())
+            .resolve_observed(second, &AtomicBool::new(false), Instant::now(), &mut evidence)
             .unwrap();
+        assert_eq!(evidence.reason, "matching_draft");
+        assert_eq!((evidence.attempts, evidence.cloud_results), (2, 1));
+        assert!(!serde_json::to_string(&evidence).unwrap().contains("seats"));
         assert_eq!(result.request, second);
         assert!(result.used_codex);
     }
