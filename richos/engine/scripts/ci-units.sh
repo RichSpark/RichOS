@@ -84,7 +84,10 @@ WEIGHTS="$ENGINE_ROOT/scripts/lib/ci-unit-weights.tsv"
 
 _sectioned_suite() {
     case "$1" in
-        scripts/hooks/contract-integrity.test.sh|mega-lander/tests/workspaces.test.sh) return 0 ;;
+        scripts/hooks/contract-integrity.test.sh) return 0 ;;
+        # The mutation gate needs the no-argument suite, which runs all
+        # workspace tests before invoking its mutation harness.
+        mega-lander/tests/workspaces.test.sh) [ "${RICHOS_MUTATION_PASSES:-0}" != 1 ] ;;
         *) return 1 ;;
     esac
 }

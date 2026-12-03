@@ -6,6 +6,7 @@ this module does not infer independence from an absent grep match.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -15,7 +16,8 @@ import sys
 from verification_inputs import (Dependencies, Snapshot, Unsupported, config, config_change,
                                  hook_command_path, hook_entries, hook_reader, hooks_change, revisions)
 
-SECTIONED = {"scripts/hooks/contract-integrity.test.sh", "mega-lander/tests/workspaces.test.sh"}
+WORKSPACE_SUITE = "mega-lander/tests/workspaces.test.sh"
+SECTIONED = {"scripts/hooks/contract-integrity.test.sh", WORKSPACE_SUITE}
 GLOBAL_CONFIG = "scripts/verification-config.test.sh"
 # The suite that checks verification-dependencies.json's reviewed reader pins against the
 # readers' bytes. A change to a pinned reader selects it, so a stale pin fails at the land
@@ -195,7 +197,10 @@ class Selection:
         self.suites = {path: read(path) for path in suites}
         if any(text is None for text in self.suites.values()):
             raise Unsupported("suite disappeared while planning")
-        self.bodies = {suite: sections(text) for suite, text in self.suites.items() if suite in SECTIONED}
+        sectioned = SECTIONED
+        if os.environ.get("RICHOS_MUTATION_PASSES") == "1":
+            sectioned = sectioned - {WORKSPACE_SUITE}
+        self.bodies = {suite: sections(text) for suite, text in self.suites.items() if suite in sectioned}
         self.units = [unit for suite in self.suites for unit in
                       ([suite + ":" + part for part in self.bodies[suite]] if suite in self.bodies else [suite])]
         self.selected, self.unmapped, self.removed = {}, [], []
