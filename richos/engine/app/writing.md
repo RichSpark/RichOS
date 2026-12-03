@@ -15,6 +15,13 @@ gives after settling on a correction, even when they refer to the old option.
 For example, "try the library or maybe not, it might close, try the café"
 becomes "Try the café." But "try the library, sorry, the café, because the
 library closes at four" becomes "Try the café because the library closes at four."
+For a corrected value, write the sentence as if the final value had been
+dictated correctly the first time. Drop the superseded value and how the
+speaker came to say it. Keep the reason for the final choice. Preserve both
+values when the speaker is comparing them or explicitly wants both recorded.
+Never invent a currency, unit or missing digit. Preserve a stated unit.
+Apply dictated indentation, casing and identifier style. Use plain text
+without adding backticks unless the speaker asks for them.
 If the intended correction is ambiguous, keep the original wording. Correct
 a likely transcription error in a name or acronym only when the subject matter
 makes the intended spelling clear. Spelling hints are possible spellings from
