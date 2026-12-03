@@ -1,6 +1,7 @@
 //! One consented text-only revision, on the current account. No conversation,
 //! warm-up, automatic retry, tools or resident provider. The caller owns consent.
 pub mod codex;
+mod email;
 mod grounded;
 mod local;
 pub mod model_proposal;
@@ -166,9 +167,9 @@ fn revision_text(original:&str, proposal:&str)->Result<String,Failure> {
     Ok(text)
 }
 
-/// Keep the dictated list separator and restore a missing article when the
-/// recognized item supports every other word in the revision.
+/// Apply layout and address formatting supported by the spoken wording.
 pub fn format_automatic(original: &str, text: String) -> String {
+    let text = email::format(original, text);
     let text = grounded::keep_introductions(original, text).replace(":\n1. ", ": \n1. ");
     if !text.contains("\n1. ") { return text; }
     let spoken: Vec<_> = original.split(['.', '!', '?', '\n']).flat_map(spoken_items).collect();
