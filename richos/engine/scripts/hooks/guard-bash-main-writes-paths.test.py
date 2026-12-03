@@ -16,7 +16,8 @@ class WritePaths(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='g9-writes-')
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        # Bash starts in the physical cwd even if TMPDIR used a symlink.
+        self.root = Path(self.tmp.name).resolve()
         (self.root / 'src/sub').mkdir(parents=True)
         (self.root / 'src/file').write_text('unchanged')
         (self.root / 'orchestration.config').write_text('PROTECTED_PATHS="src"\n')
