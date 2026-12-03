@@ -451,9 +451,7 @@ fn start(app:&AppHandle,host:Arc<Host>,id:&str,payload:&Value) {
                 let (bin, profile) = profile(&worker_app, &operation.binding)?;
                 let remaining = budget.saturating_sub(began.elapsed());
                 if operation.automatic {
-                    let account = &operation.binding.account;
-                    let allow_fable = !state.quota.using_opus_for_fable(account)
-                        && state.quota.fable_refusal_until(account, richos_core::util::now_millis()).is_none();
+                    let allow_fable = state.quota.included_fable_available(&operation.binding.account);
                     let retry_allowed = || binding(&worker_app) == operation.binding
                         && automatic_allowed(&worker_app, &operation.binding)
                         && availability(&worker_app, &operation.binding).is_none()

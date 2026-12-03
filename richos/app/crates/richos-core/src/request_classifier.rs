@@ -249,10 +249,18 @@ impl Provider {
 }
 
 impl Live {
-    /// One request, one answer. `answer` reads the provider's final `result` frame; another
-    /// model, a tool call or an error frame is refused before it is read.
+    /// One request, one answer from the requested model.
     pub(crate) fn exchange(&mut self, request:String, deadline:Instant, canceled:impl Fn()->bool,
         answer:fn(&Value)->Result<String,String>)->Result<String,String> {
+        self.exchange_with_fallback(request, deadline, canceled, answer, None)
+    }
+
+    pub(crate) fn model(&self) -> Option<&str> { self.model.as_deref() }
+
+    /// A private edit may accept one specific alternate model. Once an
+    /// assistant frame arrives, every further frame must use that same model.
+    pub(crate) fn exchange_with_fallback(&mut self, request:String, deadline:Instant, canceled:impl Fn()->bool,
+        answer:fn(&Value)->Result<String,String>, fallback:Option<&str>)->Result<String,String> {
         if canceled() || Instant::now()>=deadline {return Err("Classification canceled or slow".into())}
         self.input.as_ref().ok_or("Classifier closed")?.send(request).map_err(|e|e.to_string())?;
         let mut model_seen=false;
@@ -277,6 +285,11 @@ impl Live {
                 self.initialized_at.get_or_insert_with(Instant::now);
             }
             if frame["type"]=="assistant" {
+                if self.private_text && !model_seen {
+                    if let Some(other) = fallback.filter(|name| frame["message"]["model"] == *name) {
+                        self.model = Some(other.to_owned());
+                    }
+                }
                 if self.model.as_ref().is_some_and(|model|frame["message"]["model"]!=model.as_str()) || !self.tools && frame["message"]["content"].as_array()
                     .is_some_and(|blocks|blocks.iter().any(|b|b["type"]=="tool_use")) {return Err("Invalid classifier model or action".into())}
                 model_seen=true;

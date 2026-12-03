@@ -128,6 +128,10 @@ impl AccountHold {
         // occasionally in case the subscription changes before its reset.
         let until = reset.unwrap_or_else(|| now.saturating_add(30_000))
             .min(now.saturating_add(300_000));
+        self.hold_until(account, until);
+    }
+
+    fn hold_until(&self, account: &str, until: u64) {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some((account.into(), until));
     }
 }
@@ -180,12 +184,14 @@ fn revise_with_model(bin:&Path, profile:&EngineProfile, request:Request<'_>, can
     let spawn_ms=began.elapsed().as_millis() as u64;
     let request=json!({"type":"user","message":{"role":"user","content":
         request_text(request)}}).to_string();
-    let mut result=live.exchange(request,deadline,||canceled.load(Ordering::Acquire),answer)
+    let fallback = (model == Some(FABLE)).then_some(OPUS);
+    let mut result=live.exchange_with_fallback(request,deadline,||canceled.load(Ordering::Acquire),answer,fallback)
         .map_err(|error|match error.as_str() {
             "writing-quota"=>Failure::Quota,"writing-offline"=>Failure::Offline,
             "writing-invalid"=>Failure::Invalid,_=>Failure::Unavailable,
         });
     let received=Instant::now();
+    let used_fable = live.model() == Some(FABLE);
     let fable_limit = model == Some(FABLE) && live.quota_limit.is_some_and(|limit|
         limit.window == crate::claude_accounts::LimitWindow::Fable);
     if fable_limit { result = Err(Failure::Unavailable); }
@@ -194,12 +200,15 @@ fn revise_with_model(bin:&Path, profile:&EngineProfile, request:Request<'_>, can
         let reset = live.quota_limit.and_then(|limit| limit.resets_at);
         if matches!(result, Err(Failure::Quota)) {
             editor.rejected.remember(&account.id, reset, now);
-        } else if model == FABLE && matches!(result, Err(Failure::Unavailable))
-            && !canceled.load(Ordering::Acquire) && received < deadline {
-            editor.fable.remember(&account.id, reset.or(Some(now.saturating_add(300_000))), now);
         } else if result.is_ok() {
             editor.rejected.clear(&account.id);
-            if model == FABLE { editor.fable.clear(&account.id); }
+        }
+        if model == FABLE && !canceled.load(Ordering::Acquire) && received < deadline {
+            if matches!(result, Err(Failure::Unavailable)) || (result.is_ok() && !used_fable) {
+                editor.fable.hold_until(&account.id, reset.unwrap_or_else(|| now.saturating_add(300_000)));
+            } else if result.is_ok() {
+                editor.fable.clear(&account.id);
+            }
         }
     }
     let init_frame_ms=live.initialized_at.map(|at|at.saturating_duration_since(began).as_millis() as u64);
@@ -209,7 +218,7 @@ fn revise_with_model(bin:&Path, profile:&EngineProfile, request:Request<'_>, can
     if canceled.load(Ordering::Acquire) {return Err(Failure::Canceled)}
     if Instant::now()>=deadline {return Err(Failure::Timeout)}
     let text=revision_text(original,&result?)?;
-    Ok(Revision {text,used_fable:model==Some(FABLE),spawn_ms,init_frame_ms,init_to_result_ms,ready_to_result_ms:began.elapsed().as_millis() as u64})
+    Ok(Revision {text,used_fable,spawn_ms,init_frame_ms,init_to_result_ms,ready_to_result_ms:began.elapsed().as_millis() as u64})
 }
 
 fn revision_text(original:&str, proposal:&str)->Result<String,Failure> {
@@ -523,12 +532,13 @@ print(json.dumps({'type':'result','is_error':False,'result':'Edited.'}),flush=Tr
     #[test]
     fn fable_only_limit_uses_opus_and_remembers_only_that_account() {
         let (root, bin, mut profile, _) = fixture(r#"
+import time
 model=sys.argv[sys.argv.index('--model')+1]
 sys.stdin.readline()
 with open('models','a') as log: log.write(model+'\n')
 if model=='claude-fable-5-2':
     print(json.dumps({'type':'rate_limit_event','rate_limit_info':{
-        'status':'rejected','rateLimitType':'seven_day_fable'}}),flush=True)
+        'status':'rejected','rateLimitType':'seven_day_fable','resetsAt':int(time.time())+3600}}),flush=True)
 else:
     print(json.dumps({'type':'assistant','message':{'model':model,'content':[]}}),flush=True)
     print(json.dumps({'type':'result','is_error':False,'result':'Edited.'}),flush=True)
@@ -545,9 +555,29 @@ else:
         }
         let now = crate::util::now_millis();
         assert!(!editor.waiting_for_reset("first", now));
+        assert!(editor.fable.active("first", now + 600_000));
+        assert!(!editor.fable.active("first", now + 3_601_000));
         assert!(!editor.fable.active("second", now));
         assert_eq!(std::fs::read_to_string(profile.state.join("writing/models")).unwrap(),
             "claude-fable-5-2\nclaude-opus-5-5\nclaude-opus-5-5\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_opus_answer_to_a_fable_request_is_used_once() {
+        let (root, bin, profile, _) = fixture(r#"
+assert sys.argv[sys.argv.index('--model')+1]=='claude-fable-5-2'
+sys.stdin.readline()
+with open('requests','a') as log: log.write('request\n')
+print(json.dumps({'type':'assistant','message':{'model':'claude-opus-5-5','content':[]}}),flush=True)
+print(json.dumps({'type':'result','is_error':False,'result':'Edited.'}),flush=True)
+"#);
+        let request = Request { mode: Mode::Cleanup, original: "Keep it.", instruction: "", spelling_hints: &[] };
+        let result = AutomaticEditor::default().revise_permitted(&bin, &profile, request,
+            &AtomicBool::new(false), DEADLINE, AutomaticPolicy { allow_fable: true, retry_allowed: &|| false }).unwrap();
+        assert_eq!(result.text, "Edited.");
+        assert!(!result.used_fable);
+        assert_eq!(std::fs::read_to_string(profile.state.join("writing/requests")).unwrap(),"request\n");
         std::fs::remove_dir_all(root).unwrap();
     }
 
