@@ -1477,7 +1477,7 @@ class Walk:
         """An unmodified wheel must enter a folder and come back without crossing pane boundaries."""
         from PIL import Image, ImageChops, ImageFilter
 
-        root = f"{REMOTE}/Wheel fixture"
+        root = f"{REMOTE}/Wheel fixture {theme}"
         code, detail = self.guest("mkdir -p " + shlex.quote(root + "/Projects/Exports") +
             " && dd if=/dev/urandom bs=1m count=4 of=" + shlex.quote(root + "/Projects/Exports/Clip.mov") +
             f" 2>/dev/null && defaults write {BUNDLE} richfiles.theme -string {shlex.quote(theme)}" +
@@ -1519,9 +1519,9 @@ class Walk:
         x, y, w, h = (round(ring[k]) for k in ("x", "y", "w", "h"))
         rgb = (127, 178, 240) if theme == "sovereign" else (47, 111, 181)
 
-        def folder_mask(image):
+        def color_mask(image, color=rgb):
             mask = Image.new("L", image.size)
-            mask.putdata([255 if sum((a - b) ** 2 for a, b in zip(pixel, rgb)) < 42 ** 2 else 0
+            mask.putdata([255 if sum((a - b) ** 2 for a, b in zip(pixel, color)) < 42 ** 2 else 0
                           for pixel in image.getdata()])
             return mask
 
@@ -1533,7 +1533,7 @@ class Walk:
 
         overview = frame("overview")
         chart = overview.crop((x, y, x+w, y+h))
-        core = folder_mask(chart).filter(ImageFilter.MinFilter(13))
+        core = color_mask(chart).filter(ImageFilter.MinFilter(13))
         # At the right-hand side of this single-branch fixture the inner and outer
         # bands are both blue. Find their centres using pixels from the actual window.
         mid_x, mid_y = w // 2, h // 2
@@ -1557,7 +1557,7 @@ class Walk:
         for left, right in [(win["x"] + 8, x-4), (x+w+4, win["x"]+win["w"]-8)]:
             box = (left, y, right, y+h)
             # A new solid patch wider than 24 points in a neighbouring pane is the spill.
-            new_pixels = ImageChops.subtract(folder_mask(zoom.crop(box)), folder_mask(overview.crop(box)))
+            new_pixels = ImageChops.subtract(color_mask(zoom.crop(box)), color_mask(overview.crop(box)))
             self.record(f"{theme}: zoom stays within chart at x={left}",
                         new_pixels.resize((max(1, new_pixels.width//4), max(1, h//4))).filter(
                             ImageFilter.MinFilter(7)).getbbox() is None)
@@ -1575,6 +1575,31 @@ class Walk:
         send(self.wheel, *child, -12)
         button("Look inside Projects")
         self.record(f"{theme}: outer folder opens directly and scrolling out visits both ancestors", True)
+
+        # Add enough equal allocations for the remainder to have a substantial face.
+        code, detail = self.guest("cd " + shlex.quote(root) +
+            ' && for n in $(seq 1 34); do dd if=/dev/urandom of="Entry-$n.txt" bs=256k count=1 2>/dev/null || exit 1; done')
+        if code:
+            raise RuntimeError(detail)
+        send(self.click, *self.center(button("Scan Again")))
+        button("Largest here 35")
+        crowded = frame("many-items").crop((x, y, x+w, y+h))
+        group_color = (126, 146, 184) if theme == "sovereign" else (93, 113, 153)
+        group_mask = color_mask(crowded, group_color).filter(ImageFilter.MinFilter(13))
+        face = next(((x+dx, y+dy) for dy in range(h//5, 4*h//5, 3) for dx in range(8, w-8, 3)
+                     if group_mask.getpixel((dx, dy))), None)
+        if not face:
+            raise RuntimeError("missing measured remainder in the crowded ring")
+        send(self.hover, *face)
+        wait_node("Scroll in to explore these items", "--role", "AXStaticText", "--value")
+        send(self.wheel, *face, 12)
+        button("Earlier items")
+        frame("inside-other-items")
+        send(self.wheel, *face, -12)
+        send(self.hover, *face)
+        wait_node("Scroll in to explore these items", "--role", "AXStaticText", "--value")
+        self.record(f"{theme}: ordinary wheel reveals the remaining ranked items and returns to the overview", True)
+
 
     def window_title(self):
         code, text = self.guest("osascript -e " + shlex.quote(
