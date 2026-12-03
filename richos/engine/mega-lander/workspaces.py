@@ -9455,11 +9455,12 @@ def fallback_notice(sid, items=None, *, emit=None):
     return text
 
 
-def gate_stop(payload, entity):
+def gate_stop(payload, entity, *, emit=None):
     """(True, message for the person, message for the lead). Never refuses a turn end
     (orchestration reliability R2/R3): finished work stays owned in the registry and
     the watcher (or, while none runs, fallback_notice) tells the lead what is due.
-    Landed work is still landed here on its own (point 4), inside the budget."""
+    Landed work is still landed here on its own (point 4), inside the budget.
+    An emit callback writes the response before the due-work receipt is saved."""
     sid = str(payload.get("session_id") or "")
     if not sid:
         return True, "", ""
@@ -9467,7 +9468,10 @@ def gate_stop(payload, entity):
     if s and s.get("forbidden"):
         why = forbidden_now(sid, s)
         if why:
-            return True, _refused_session_notice(sid, why), ""
+            msg = _refused_session_notice(sid, why)
+            if emit is not None:
+                emit(msg, "")
+            return True, msg, ""
     deadline = _gate_deadline(GATE_STOP_BUDGET)
     retry_due(deadline=deadline)
     items = pending(sid, entity, scan=True, deadline=deadline, report={})
@@ -9477,8 +9481,29 @@ def gate_stop(payload, entity):
     # over 10 hours and no session ever saw the line (2026-11-13).
     # Told to the lead once per session per failure state: a model-channel line continues the
     # lead's turn, so an unchanged stuck deletion must not wake it again on every Stop.
-    lead = "\n".join(_new_deletion_lines(sid, person) + [fallback_notice(sid, items) or ""]).strip()
-    return True, "\n".join(person), lead
+    msg = "\n".join(person)
+    lead = "\n".join(_new_deletion_lines(sid, person))
+
+    def deliver_due(text):
+        nonlocal lead
+        lead = "\n".join(filter(None, (lead, text)))
+        if emit is not None:
+            emit(msg, lead)
+
+    due = fallback_notice(sid, items, emit=deliver_due)
+    if not due and emit is not None:
+        emit(msg, lead)
+    return True, msg, lead
+
+
+def _emit_stop_response(msg, lead):
+    out = {}
+    if msg:
+        out["systemMessage"] = msg
+    if lead:
+        out["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext": lead}
+    if out:
+        print(json.dumps(out), flush=True)
 
 
 def _new_deletion_lines(sid, lines, record=True):
@@ -10047,14 +10072,7 @@ def main(argv):
                 print("REGISTERED\t%s" % rec["key"])
                 return 0
             if a.cmd == "gate-stop":
-                _ok, msg, lead = gate_stop(payload, entity)
-                out = {}
-                if msg:
-                    out["systemMessage"] = msg
-                if lead:
-                    out["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext": lead}
-                if out:
-                    print(json.dumps(out))
+                gate_stop(payload, entity, emit=_emit_stop_response)
                 return 0
             ctx, notices = lifecycle(payload, entity)
             out = {}

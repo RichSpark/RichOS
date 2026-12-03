@@ -1459,6 +1459,45 @@ class Point05_Guarantee(Base):
         self.assertIn("zach-opus-p5", ws.gate_stop({"session_id": self.sid}, self.entity)[2])  # watcher gone: again
         self.assertIsNone(self.rec("zach-opus-p5")["disposition"])                        # still owned
 
+    def test_turn_end_retries_due_work_after_stdout_fails(self):
+        import io
+        from contextlib import redirect_stdout
+
+        class BrokenOutput(io.StringIO):
+            def __init__(self, stage):
+                super().__init__()
+                self.stage = stage
+
+            def write(self, text):
+                if self.stage == "write":
+                    raise BrokenPipeError("controlled write failure")
+                return super().write(text)
+
+            def flush(self):
+                raise BrokenPipeError("controlled flush failure")
+
+        self._pending_one()
+        payload = json.dumps({"session_id": self.sid, "cwd": self.entity})
+        with patch.object(ws, "_monitor_health", return_value=(False, "stall-watch: unavailable")):
+            for stage in ("write", "flush"):
+                with self.subTest(stage=stage), patch.object(sys, "stdin", io.StringIO(payload)), \
+                        redirect_stdout(BrokenOutput(stage)):
+                    with self.assertRaisesRegex(BrokenPipeError, stage):
+                        ws.main(["--entity", self.entity, "gate-stop"])
+                    self.assertNotIn("fallback_notice", ws.load_session(self.sid))
+
+            delivered = io.StringIO()
+            with patch.object(sys, "stdin", io.StringIO(payload)), redirect_stdout(delivered):
+                self.assertEqual(ws.main(["--entity", self.entity, "gate-stop"]), 0)
+            lead = json.loads(delivered.getvalue())["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("zach-opus-p5", lead)
+            self.assertIn("fallback_notice", ws.load_session(self.sid))
+
+            repeated = io.StringIO()
+            with patch.object(sys, "stdin", io.StringIO(payload)), redirect_stdout(repeated):
+                self.assertEqual(ws.main(["--entity", self.entity, "gate-stop"]), 0)
+            self.assertEqual(repeated.getvalue(), "")
+
     def test_point_05_the_gate_answers_inside_its_budget(self):
         """"This is a guarantee, not a habit: it holds whether or not Rich
         remembers." The gate runs inside hook timeouts the platform enforces by

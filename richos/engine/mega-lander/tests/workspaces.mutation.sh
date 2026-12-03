@@ -91,7 +91,7 @@ mutant p03-anything-rides-along-with-a-stop "test_point_03_a_forbidden_lead_can_
     "any command chained after stop.sh would run in a session point 3 refuses."
 
 mutant p05-refused-session-held "test_point_05_a_forbidden_session_is_told_once_and_never_held" "$W" \
-    '            return True, _refused_session_notice(sid, why), ""' \
+    '            msg = _refused_session_notice(sid, why){NL}            if emit is not None:{NL}                emit(msg, ""){NL}            return True, msg, ""' \
     '            pass' \
     "a session that can do nothing but stop agents would be held at every turn end, which is the spin of 2026-09-22 (42 refusals in 12 minutes)."
 
@@ -121,8 +121,8 @@ mutant p05-unrelated-spawn-scans-pending "test_point_05_unrelated_spawn_does_not
     "unrelated spawns would depend on scanning and auto-landing the integration backlog."
 
 mutant r2-finished-work-not-told "test_r2_a_turn_ends_with_finished_work_pending_and_the_lead_is_told_once" "$W" \
-    '    lead = "\n".join(_new_deletion_lines(sid, person) + [fallback_notice(sid, items) or ""]).strip()' \
-    '    lead = "\n".join(_new_deletion_lines(sid, person)).strip()' \
+    '    due = fallback_notice(sid, items, emit=deliver_due)' \
+    '    due = ""' \
     "with no watcher running, a turn could end with finished work pending and the lead would never hear of it (orchestration reliability R2/R5; point 5's original purpose)."
 mutant r6-fallback-said-every-turn "test_r2_a_turn_ends_with_finished_work_pending_and_the_lead_is_told_once" "$W" \
     '        if rec.get("fallback_notice") == key:' \
