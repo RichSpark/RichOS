@@ -7,6 +7,7 @@ mod local;
 pub mod model_proposal;
 pub use plain::{editing_cue, fluent_tail, fluent_with_names};
 pub use structure::short_replacement;
+pub use umless::contains_retraction;
 mod plain;
 mod structure;
 mod sections;

@@ -217,6 +217,19 @@ const RETRACT_CUES: &[&[&str]] = &[
 /// How far back the replaced phrase may start.
 const RETRACT_REACH: usize = 6;
 
+/// A joined draft can still contain a spoken correction across the join.
+/// Reuse the same cue vocabulary as the full retraction rule.
+pub fn contains_retraction(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty())
+        .collect();
+    RETRACT_CUES
+        .iter()
+        .any(|cue| words.windows(cue.len()).any(|part| part == *cue))
+}
+
 const DETERMINERS: &[&str] = &[
     "the", "my", "a", "an", "your", "our", "his", "her", "their", "this", "that", "these", "those",
 ];

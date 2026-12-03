@@ -47,6 +47,9 @@ fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
     continuation::complete(input, revision, original)
         .or_else(|| super::sentence_reuse::complete(input, revision, original))
         .or_else(|| super::aligned_tail::complete(input, revision, original))
+        // A fluent suffix may just supply the missing replacement value.
+        // If the joined result still says the correction, edit the full input.
+        .filter(|joined| !richos_core::writing::contains_retraction(joined))
 }
 
 pub(super) struct Early {
@@ -195,6 +198,21 @@ mod tests {
         for tail in ["Change that to Friday.", "Never mind, meet me on Monday."] {
             assert!(complete(draft, draft, &format!("{draft} {tail}")).is_none());
         }
+    }
+
+    #[test]
+    fn a_partial_ending_mid_correction_cannot_leave_both_values_in_the_result() {
+        let draft = "Set the timer for 20 minutes, actually make it";
+        let original = format!("{draft} 25.");
+        assert!(complete(draft, draft, &original).is_none());
+        assert!(complete(draft, &format!("{draft}."), &original).is_none());
+        let draft = "Let us book red, no wait, blue for the first meeting and";
+        let edited = "Let us book blue for the first meeting and";
+        let tail = " bring the reports.";
+        assert_eq!(
+            complete(draft, edited, &format!("{draft}{tail}")),
+            Some(format!("{edited}{tail}"))
+        );
     }
 
     #[test]
