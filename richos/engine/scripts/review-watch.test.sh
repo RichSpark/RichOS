@@ -3170,11 +3170,22 @@ Watcher("", "", World()).look(now, {})
 assert starts == [(item.work, "handover", 2)], starts
 assert len(rw.channels.read(locator)["records"]) == 1
 starts.clear()
-for _ in range(rw.MAX_LOSSES - 1):
-    rw.append_jsonl(rw._p("attempts.jsonl"), same)
+watcher = rw.Watcher("", "", World())
+foreign = dict(other, id="foreign-verdict", at=rw.iso(now), verdict="passed")
+foreign_hold = dict(foreign, id="foreign-hold", verdict=None, quota_held=True)
+lock, info = watcher.take_lock(item, "handover", now, 2)
+lost = watcher.settle(lock, info, now + 1, [foreign, foreign_hold])
+assert lost["outcome"] == "lost" and lost["work"] == item.work, lost
+rw.append_jsonl(rw.review_ledger(), dict(foreign, trigger="handover"))
 Watcher("", "", World()).look(now + cooldown, {})
 assert not starts, starts
 assert any("NO VERDICT TWICE" in row["text"] for row in rw.channels.read(locator)["records"])
+
+lock, info = watcher.take_lock(item, "handover", now, 2)
+own = dict(foreign, id="own-verdict", work=item.work)
+verdict = watcher.settle(lock, info, now + 1, [foreign, own])
+assert verdict["outcome"] == "verdict" and verdict["work"] == item.work, verdict
+assert not rw.Book([], {}, [same, lost, verdict], app=True).losses
 
 native = rw.Item("teammate:fixture", "worker", repo, tip, base, "ended", source="app")
 native_loss = dict(other, work=native.work, ended_at=now)

@@ -1584,8 +1584,9 @@ class Watcher(object):
             mine = [r for r in rows if os.path.realpath(r.get("repo") or "") == info.get("repo")
                     and r.get("tip") == info.get("tip") and r.get("id") not in info.get("prior_reviews", [])
                     and (parse_iso(r.get("at")) or 0) >= started - 5]
-            if not isinstance(self.world, AppWorld) and info.get("work"):
-                mine = [r for r in mine if r.get("work") == info["work"]]
+            work = info.get("work")
+            if work and (not isinstance(self.world, AppWorld) or work.startswith("branch:")):
+                mine = [r for r in mine if r.get("work") == work]
             got = [r for r in mine if r.get("verdict")]
             if got or self.joined_verdict(info,rows):
                 outcome = "verdict"
