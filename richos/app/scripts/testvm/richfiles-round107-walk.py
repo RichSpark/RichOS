@@ -1531,21 +1531,26 @@ class Walk:
             with Image.open(self.out / (label + ".png")) as image:
                 return image.convert("RGB")
 
+        def bands(image):
+            # Find both folder faces on a horizontal ray, even after zoom moves the outer one.
+            chart = image.crop((x, y, x+w, y+h))
+            core = color_mask(chart).filter(ImageFilter.MinFilter(13))
+            spans = []
+            for dx in range(w // 2, w):
+                if core.getpixel((dx, h // 2)):
+                    if not spans or dx > spans[-1][-1] + 1:
+                        spans.append([])
+                    spans[-1].append(dx)
+            if len(spans) != 2:
+                raise RuntimeError(f"expected two distinct folder bands, found {len(spans)}")
+            return [(x + span[len(span) // 2], y + h // 2) for span in spans]
+
+        def card_button():
+            buttons = self.nodes("--title", "Look Inside", "--role", "AXButton")
+            return next(self.center(b) for b in buttons if x <= b["x"] < x+w)
+
         overview = frame("overview")
-        chart = overview.crop((x, y, x+w, y+h))
-        core = color_mask(chart).filter(ImageFilter.MinFilter(13))
-        # At the right-hand side of this single-branch fixture the inner and outer
-        # bands are both blue. Find their centres using pixels from the actual window.
-        mid_x, mid_y = w // 2, h // 2
-        spans = []
-        for dx in range(mid_x, w):
-            if core.getpixel((dx, mid_y)):
-                if not spans or dx > spans[-1][-1] + 1:
-                    spans.append([])
-                spans[-1].append(dx)
-        if len(spans) != 2:
-            raise RuntimeError(f"expected two distinct folder bands, found {len(spans)}")
-        point, child = [(x + span[len(span) // 2], y + mid_y) for span in spans]
+        point, child = bands(overview)
         send(self.hover, *child)
         wait_node(root + "/Projects/Exports", "--role", "AXStaticText", "--value")
         send(self.hover, *point)
@@ -1554,6 +1559,16 @@ class Walk:
         send(self.wheel, *point, 2)
         button("Reset Zoom")
         zoom = frame("zoom")
+        card = card_button()
+        _, outer = bands(zoom)
+        for destination in (outer, (x+w+40, y+h//2), card):
+            send(self.hover, *destination)
+            wait_node(root + "/Projects", "--role", "AXStaticText", "--value")
+            selected = self.node("Disk usage ring", "--contains", "--role", "AXGroup")
+            if card_button() != card or selected["value"] != "Projects":
+                raise RuntimeError("crossing a child moved the card or changed the selected folder")
+        self.record(f"{theme}: the card and its item stay fixed across the outer band and inspector", True)
+        frame("pinned")
         for left, right in [(win["x"] + 8, x-4), (x+w+4, win["x"]+win["w"]-8)]:
             box = (left, y, right, y+h)
             # A new solid patch wider than 24 points in a neighbouring pane is the spill.
@@ -1562,19 +1577,47 @@ class Walk:
                         new_pixels.resize((max(1, new_pixels.width//4), max(1, h//4))).filter(
                             ImageFilter.MinFilter(7)).getbbox() is None)
         send(self.wheel, *point, 12)
+        button("Reset Zoom")
+        button("Look inside Projects")
+        frame("full-zoom")
+        send(self.wheel, *point, 1)
+        button("Look inside Projects")
+        send(self.wheel, *point, 5)
         button("Look inside Exports")
-        send(self.wheel, *point, -12)
+        send(self.wheel, *point, 12)
+        button("Reset Zoom")
+        send(self.wheel, *point, -16)
+        button("Look inside Exports")
+        if self.node("Reset Zoom", "--role", "AXButton"):
+            raise RuntimeError("outward wheel did not restore the full view")
+        frame("full-view")
+        send(self.wheel, *point, -1)
+        button("Look inside Exports")
+        self.record(f"{theme}: long gestures stop at both limits and a stray notch stays in place", True)
+        send(self.wheel, *point, -5)
         button("Look inside Projects")
         self.record(f"{theme}: ordinary wheel zoomed, entered Projects and returned to its parent", True)
         send(self.hover, *child)
         wait_node(root + "/Projects/Exports", "--role", "AXStaticText", "--value")
         send(self.wheel, *child, 12)
+        button("Reset Zoom")
+        send(self.wheel, *child, 5)
         button("Add Clip.mov to review")
         send(self.wheel, *child, -12)
         button("Look inside Exports")
         send(self.wheel, *child, -12)
         button("Look inside Projects")
         self.record(f"{theme}: outer folder opens directly and scrolling out visits both ancestors", True)
+
+        send(self.wheel, *point, 2)
+        button("Reset Zoom")
+        card = card_button()
+        send(self.hover, *outer)
+        send(self.click, *card)
+        button("Look inside Exports")
+        self.record(f"{theme}: the original card button still opens Projects after crossing Exports", True)
+        send(self.wheel, *point, -6)
+        button("Look inside Projects")
 
         # Add enough equal allocations for the remainder to have a substantial face.
         code, detail = self.guest("cd " + shlex.quote(root) +
@@ -1591,13 +1634,15 @@ class Walk:
         if not face:
             raise RuntimeError("missing measured remainder in the crowded ring")
         send(self.hover, *face)
-        wait_node("Scroll in to explore these items", "--role", "AXStaticText", "--value")
+        wait_node("At full zoom, scroll again to explore these items", "--role", "AXStaticText", "--value")
         send(self.wheel, *face, 12)
+        button("Reset Zoom")
+        send(self.wheel, *face, 5)
         button("Earlier items")
         frame("inside-other-items")
         send(self.wheel, *face, -12)
         send(self.hover, *face)
-        wait_node("Scroll in to explore these items", "--role", "AXStaticText", "--value")
+        wait_node("At full zoom, scroll again to explore these items", "--role", "AXStaticText", "--value")
         self.record(f"{theme}: ordinary wheel reveals the remaining ranked items and returns to the overview", True)
 
 

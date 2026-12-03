@@ -733,7 +733,7 @@ struct DiskCleanupView: View {
                                 Text("\(group.name) · \(formattedBytes(group.bytes))").fontWeight(.semibold)
                                 Text("Largest: \(next.url.lastPathComponent) · \(formattedBytes(next.allocated))")
                                     .lineLimit(2).truncationMode(.middle)
-                                Text("Scroll in to explore these items").foregroundStyle(palette.hint)
+                                Text("At full zoom, scroll again to explore these items").foregroundStyle(palette.hint)
                                 if zoomed { Button("Show Items", action: openGroup) }
                             }.modifier(RingCardSurface(palette: palette))
                         }
@@ -759,7 +759,7 @@ struct DiskCleanupView: View {
                     if !model.batch.isEmpty {
                         Label("In review · lifted", systemImage: "square.fill").foregroundStyle(palette.signal)
                     }
-                    let navigation = model.canGoUp || hasEarlier ? "Scroll in to explore · Scroll out to return" : "Hover to inspect · Scroll in to explore"
+                    let navigation = model.canGoUp || hasEarlier ? "Scroll to zoom · At full view, scroll out again to return" : "Hover to inspect · Scroll to zoom"
                     Text(raised ? navigation + " · Drag to rotate" : navigation)
                         .foregroundStyle(palette.hint).multilineTextAlignment(.center)
                 }.padding(10)
@@ -791,6 +791,9 @@ struct DiskCleanupView: View {
             if item.isFolder, let child = model.inventory?.largestChildren(of: item.url).first {
                 Text("Largest inside: \(child.url.lastPathComponent) · \(formattedBytes(child.allocated))")
                     .lineLimit(2).foregroundStyle(palette.hint)
+            }
+            if item.isFolder {
+                Text("At full zoom, scroll in again to enter").foregroundStyle(palette.hint)
             }
             ViewThatFits(in: .horizontal) {
                 HStack { zoomActions(item, wide: wide) }
