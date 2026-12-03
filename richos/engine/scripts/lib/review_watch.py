@@ -717,7 +717,7 @@ class World(object):
         itip, _why = self.integration_tip([], repo)
         return self.merge_base(repo, itip, tip) if itip else None
 
-    def codex_handover(self, header, body, to_rich, to_codex, now, words=None, repo_map=None, origin="", *, skip_work=()):
+    def codex_handover(self, header, body, to_rich, to_codex, now, words=None, repo_map=None, *, ready=(), skip_work=()):
         """A pending review for a READY entry naming a codex/ branch; a string
         saying why one cannot start; or None for any other entry."""
         if not header or "READY" not in header.upper():
@@ -781,16 +781,18 @@ class World(object):
                     return ("Codex's handover %r has no commit ID after %s, so no review of it started"
                             % (header[:90], label.group(1)))
                 declared = sha.group(1).lower()
-        if declared:
-            tip = git(repo, "rev-parse", "--verify", "-q", declared + "^{commit}") or ""
-            if not tip.startswith(declared):
-                tip = ""
+        # Persist a dedicated READY's exact commit and evidence before trying
+        # to resolve the object. The pending queue can retry it after a fetch.
+        deferred = bool(ready and declared)
+        if deferred:
+            tip = ""
+        elif declared:
+            tip = codex_exact_tip(repo, declared)
         else:
             # A hash in prose may name main, a proof base or a different repository.
             tip = git(repo, "rev-parse", "--verify", "-q", "refs/heads/%s^{commit}" % branch) or ""
-        if not tip:
-            return ("Codex's handover %r names %s, whose commit %s is not in %s, so no review of it started"
-                    % (header[:90], branch, declared or "(branch head unavailable)", repo))
+        if not tip and not deferred:
+            return codex_commit_problem(header, branch, declared, repo)
         words = codex_words(to_codex, to_rich, branch) if words is None else words
         if not words:
             return NoWords("Codex's handover %r: no entry in %s names %s or comes before Codex first named it, so "
@@ -798,8 +800,9 @@ class World(object):
                            work)
         wdir = _p("codex-words")
         os.makedirs(wdir, exist_ok=True)
-        if origin:
-            stem = "%s-%s-%s" % (re.sub(r"[^A-Za-z0-9._-]", "_", branch), tip[:12], origin)
+        if ready:
+            # Each READY gets its own snapshot, even when its job and tip match an earlier one.
+            stem = hashlib.sha256(json.dumps([*ready, work, declared or tip]).encode()).hexdigest()
         else:
             # Branches such as codex/a_b and codex/a/b must have separate evidence files.
             stem = hashlib.sha256((work + ":" + tip).encode("utf-8")).hexdigest()
@@ -808,8 +811,12 @@ class World(object):
             f.write("".join("%s\n%s\n" % (h, b) for h, b in words))
         with open(cpath, "w", encoding="utf-8") as f:
             f.write("%s\n%s\n" % (header, body))
-        return {"work": work, "repo": repo, "branch": branch, "tip": tip,
-                "words": [wpath], "claims": [cpath], "at": now, "title": header[3:].strip()[:120]}
+        handover = {"work": work, "repo": repo, "branch": branch, "tip": tip,
+                    "words": [wpath], "claims": [cpath], "at": now, "title": header[3:].strip()[:120]}
+        if deferred:
+            handover["declared"] = declared
+            handover["commit_problem"] = codex_commit_problem(header, branch, declared, repo)
+        return handover
 
     def chat_open(self, endpoint):
         """May this chat's handovers be read now? The terminal's watcher: always."""
@@ -871,7 +878,8 @@ class World(object):
                             text = "## " + text.lstrip()
                         for header, body in split_entries(text):
                             got = self.codex_handover(header, body, str(source), str(path / "to-codex.jsonl"), now,
-                                                      words=words, repo_map=repos, origin=endpoint["connection_id"],
+                                                      words=words, repo_map=repos,
+                                                      ready=(endpoint["connection_id"], row["message_id"]),
                                                       skip_work=queued)
                             if isinstance(got, str):
                                 channel_reply(path, row["message_id"], "review-held", got, self)
@@ -892,6 +900,18 @@ class World(object):
             endpoint = owned.get(channel["locator"])
             if endpoint is None:
                 continue
+            if not p["tip"]:
+                if not self.chat_open(endpoint):
+                    continue
+                p["tip"] = codex_exact_tip(p["repo"], p["declared"])
+                if not p["tip"]:
+                    if not p.get("commit_notified"):
+                        try:
+                            p["commit_notified"] = channel_reply(channel["locator"], channel["message_id"],
+                                                                "review-held", p["commit_problem"], self)
+                        except (OSError, ValueError, KeyError) as exc:
+                            channels.diagnostic(channel["locator"], exc)
+                    continue
             base = self.merge_base_for(p["repo"], p["tip"])
             if not base or base == p["tip"]:
                 if (not p.get("range_notified") and (p["repo"], p["tip"], p["work"]) not in reviewed
@@ -1140,6 +1160,16 @@ class NoWords(str):
         problem = super().__new__(cls, message)
         problem.work = work
         return problem
+
+
+def codex_exact_tip(repo, declared):
+    tip = git(repo, "rev-parse", "--verify", "-q", declared + "^{commit}") or ""
+    return tip if tip.startswith(declared) else ""
+
+
+def codex_commit_problem(header, branch, declared, repo):
+    return ("Codex's handover %r names %s, whose commit %s is not in %s, so no review of it started"
+            % (header[:90], branch, declared or "(branch head unavailable)", repo))
 
 
 def codex_range_problem(handover, base):
@@ -1530,11 +1560,12 @@ class Watcher(object):
                 json.dump(info, f)
             # Reserve the durable company owner only after this watcher has
             # a local lock. The coordinator still serializes competing roots.
-            keep_lock = not info.get("channel") or owns_channel_review(item, self.world)
+            keep_lock = not info.get("channel") or owns_channel_review(item, self.world, info)
             if keep_lock:
                 return path, info
         finally:
             if not keep_lock:
+                release_channel_review(info)
                 os.unlink(path)
         return None
 
@@ -1584,8 +1615,9 @@ class Watcher(object):
             mine = [r for r in rows if os.path.realpath(r.get("repo") or "") == info.get("repo")
                     and r.get("tip") == info.get("tip") and r.get("id") not in info.get("prior_reviews", [])
                     and (parse_iso(r.get("at")) or 0) >= started - 5]
-            if not isinstance(self.world, AppWorld) and info.get("work"):
-                mine = [r for r in mine if r.get("work") == info["work"]]
+            work = info.get("work")
+            if work and (not isinstance(self.world, AppWorld) or work.startswith("branch:")):
+                mine = [r for r in mine if r.get("work") == work]
             got = [r for r in mine if r.get("verdict")]
             if got or self.joined_verdict(info,rows):
                 outcome = "verdict"
@@ -1671,20 +1703,24 @@ class Watcher(object):
         if got is None:
             return None
         path, info = got
-        os.makedirs(_p("logs"), exist_ok=True)
-        info["review_invocation"] = os.urandom(16).hex()
-        item.review_invocation = info["review_invocation"]
-        info["recheck_of"] = getattr(item,"recheck","")
-        ident = F.review_repo_identity(item.repo)
-        info["prior_reviews"] = [r.get("id") for r in rows if r.get("tip")==item.tip and F.review_row_belongs(r,ident)]
-        info["log"] = _p("logs", "%s-%s-%d-%s.log" % (repo_tag(item.repo), item.tip[:12], attempt,info["review_invocation"]))
         self._starting = (path, info)               # stop_own's handle until the pid is in the lock
         try:
+            os.makedirs(_p("logs"), exist_ok=True)
+            info["review_invocation"] = os.urandom(16).hex()
+            item.review_invocation = info["review_invocation"]
+            info["recheck_of"] = getattr(item, "recheck", "")
+            ident = F.review_repo_identity(item.repo)
+            info["prior_reviews"] = [r.get("id") for r in rows if r.get("tip") == item.tip and F.review_row_belongs(r, ident)]
+            info["log"] = _p("logs", "%s-%s-%d-%s.log" % (repo_tag(item.repo), item.tip[:12], attempt, info["review_invocation"]))
             pid, pstart = self.spawn(item, trigger, info["log"])
         except OSError as exc:
-            self.rewrite_lock(path, info)
-            self.settle(path, info, now, rows, "lost", "second-review could not be started: %s" % exc)
-            self._starting = None
+            # Keep the local lock until rollback, so a retry in this state root
+            # cannot reuse the failed start's claim while it is being removed.
+            release_channel_review(info)
+            try:
+                self.settle(path, info, now, rows, "lost", "second-review could not be started: %s" % exc)
+            finally:
+                self._starting = None
             return None
         info["pid"], info["pid_start"], info["mark"] = pid, pstart, self.marks.get(pid, "")
         # It leads a session of its own (spawn), recorded while it is verified alive, so the session
@@ -1853,7 +1889,12 @@ class Watcher(object):
 CHANNEL_VERDICT_PREFIX = "Automatic independent review observation:\n"
 
 
-def owns_channel_review(item, world):
+def channel_review_claim(path, work, tip):
+    key = hashlib.sha256(json.dumps([work, tip]).encode()).hexdigest()
+    return path / ("review-owner-" + key + ".json")
+
+
+def owns_channel_review(item, world, info):
     """The first eligible review watcher owns this company's review across restarts."""
     try:
         with channels.locked(channels.root() / "coordinator.lock"):
@@ -1862,8 +1903,7 @@ def owns_channel_review(item, world):
                 return False
             if endpoint["entity_id"] == channels.TERMINAL:
                 return True
-            key = hashlib.sha256(json.dumps([item.work, item.tip]).encode()).hexdigest()
-            claim = path / ("review-owner-" + key + ".json")
+            claim = channel_review_claim(path, item.work, item.tip)
             owner = os.path.realpath(state_root())
             try:
                 return channels.load(claim)["owner"] == owner
@@ -1875,11 +1915,31 @@ def owns_channel_review(item, world):
                    and row["text"].startswith(CHANNEL_VERDICT_PREFIX)
                    for _, _, row in channels.records(path / "to-codex.jsonl")):
                 return False
-            channels.save(claim, {"owner": owner})
+            # Only this attempt can roll back a claim it just created.
+            info["owner_reservation"] = os.urandom(16).hex()
+            channels.save(claim, {"owner": owner, "reservation": info["owner_reservation"]})
             return True
     except (OSError, ValueError, KeyError) as exc:
         channels.diagnostic(item.channel["locator"], exc)
         return False
+
+
+def release_channel_review(info):
+    reservation = info.get("owner_reservation")
+    if not reservation:
+        return
+    locator = info["channel"]["locator"]
+    try:
+        with channels.locked(channels.root() / "coordinator.lock"):
+            path, _ = channels.connection(locator)
+            claim = channel_review_claim(path, info["work"], info["tip"])
+            if channels.load(claim).get("reservation") == reservation:
+                claim.unlink()
+                channels.sync_dir(path)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError) as exc:
+        channels.diagnostic(locator, exc)
 
 
 def channel_reply(locator, reply_to, identity, text, world=None):
