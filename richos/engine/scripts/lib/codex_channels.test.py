@@ -141,6 +141,58 @@ class Channels(unittest.TestCase):
             self.assertIn(first, output.getvalue())
             self.assertEqual(watcher.tick(state, out=io.StringIO(), sid="rich-session-a"), 0)
 
+    def test_terminal_watch_reports_an_unreadable_thread_and_recovers(self):
+        session = "fixture-terminal"
+        threads = []
+        for owner, text in ((session, "Healthy reply"),
+                            (c.terminal_scope(self.root), "Waiting reply"),
+                            ("foreign-terminal", "Foreign reply")):
+            locator = c.connect("Fixture task", "Fixture provenance", terminal_session=owner)["locator"]
+            c.send(locator, "reply", text)
+            threads.append(Path(locator).parent)
+        _, unreadable, foreign = threads
+        blocked = {unreadable, foreign}
+        iterdir = Path.iterdir
+
+        def list_directory(path):
+            if path in blocked:
+                raise PermissionError("fixture directory listing denied")
+            return iterdir(path)
+
+        def tick():
+            output = io.StringIO()
+            diagnostics = io.StringIO()
+            with contextlib.redirect_stderr(diagnostics):
+                watcher.tick(state, out=output, config=str(config), sid=session)
+            return output.getvalue(), diagnostics.getvalue()
+
+        config = self.root / "orchestration.config"
+        config.write_text('CODEX_CHANNELS=""\n')
+        with mock.patch.dict(os.environ, {"CODEX_WATCH_STATE_DIR": str(self.root / "watch"),
+                                         "CODEX_WATCH_CHANNELS": ""}), \
+                mock.patch.object(Path, "iterdir", list_directory):
+            state = watcher.session_dir(session)
+            output, diagnostics = tick()
+            self.assertIn("Healthy reply", output)
+            self.assertIn(f"Could not read connection at {unreadable} (", output)
+            self.assertIn(f"Channel held at {unreadable}:", diagnostics)
+            self.assertNotIn("Waiting reply", output)
+            self.assertNotIn(str(foreign), output + diagnostics)
+            self.assertEqual(tick(), ("", ""))
+
+            blocked.remove(unreadable)
+            output, diagnostics = tick()
+            self.assertIn("Waiting reply", output)
+            self.assertNotIn("Healthy reply", output)
+            self.assertEqual(diagnostics, "")
+            self.assertEqual(tick(), ("", ""))
+
+            blocked.add(unreadable)
+            output, diagnostics = tick()
+            self.assertIn(f"Could not read connection at {unreadable} (", output)
+            self.assertIn(f"Channel held at {unreadable}:", diagnostics)
+            self.assertNotIn("Waiting reply", output)
+
     def quota_fixture(self, used=100, resets=1, fail=False, fail_once=False, uncertain=False,
                       reset_details=None, midrun=None, concurrent_runs=1, preflight_failed=False):
         binary = self.root / "codex"

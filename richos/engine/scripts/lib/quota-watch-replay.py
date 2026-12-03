@@ -8,6 +8,7 @@ The simulated lead stays idle. The fixture answers get_usage at the shared
 reader's cadence; newer status-line frames can arrive between those answers.
 A pause or the end of the timeline ends the replay.
 """
+from contextlib import nullcontext
 import io
 import json
 import os
@@ -109,6 +110,45 @@ def replay_fable_notice_retry(work, engine):
             events = [(row["at"], row["kind"]) for row in rows if row["kind"] != "CONTROL"]
             assert events.count((now, kind)) == 1, rows
     assert decisions == ["opus", None, None, "fable", None], decisions
+
+
+def replay_manual_notice_flush(work):
+    work.mkdir(parents=True, exist_ok=True)
+    now = int(watch._real_time())
+    events = watch.Out(sd=str(work))
+    events.wake("FABLE-OPUS", "First quota notice\n", now)
+    journal = work / "events.jsonl"
+    previous = journal.stat().st_size
+    watch._set_cursor(str(work), previous)
+    events.wake("FABLE-READY", "Waiting quota notice\n", now)
+
+    class FailedNoticeFlush(io.StringIO):
+        def flush(self):
+            if "Waiting quota notice" in self.getvalue():
+                raise BrokenPipeError("fixture reader left before the notice flush")
+
+    args = SimpleNamespace(threshold=95, poll=300, until_reset=False, command="quota-watch")
+    with patch.object(watch, "_doorbell_setup", return_value=(str(work), os.getpid())), \
+            patch.object(watch, "ensure_poller", return_value=(os.getpid(), False)), \
+            patch.object(watch, "session_alive_check", return_value=lambda: False), \
+            patch.object(watch, "Watch", return_value=nullcontext()):
+        with patch.object(sys, "stdout", FailedNoticeFlush()):
+            try:
+                watch.mode_watch(args)
+            except BrokenPipeError:
+                pass
+            else:
+                raise AssertionError("the fixture must fail during the notice flush")
+        saved = watch._cursor(str(work))
+        assert saved == previous, (saved, previous)
+
+        recovered = io.StringIO()
+        with patch.object(sys, "stdout", recovered):
+            assert watch.mode_watch(args) == 0
+            assert watch.mode_watch(args) == 0
+        assert recovered.getvalue().count("Waiting quota notice") == 1, recovered.getvalue()
+        assert "First quota notice" not in recovered.getvalue(), recovered.getvalue()
+        assert watch._cursor(str(work)) == journal.stat().st_size
 
 
 def replay(case, payload, work, engine, fake):
@@ -441,6 +481,9 @@ if __name__ == "__main__":
     case, payload, work, engine, fake = sys.argv[1:]
     if case == "fable-notice-retry":
         replay_fable_notice_retry(Path(work), Path(engine))
+        raise SystemExit(0)
+    if case == "manual-notice-flush":
+        replay_manual_notice_flush(Path(work))
         raise SystemExit(0)
     if case == "local-deadline":
         replay_local_deadline(Path(work))

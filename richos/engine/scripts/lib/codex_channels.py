@@ -7,6 +7,7 @@ native session ID, current-chat lookup or background service participates in rou
 import argparse
 import contextlib
 import fcntl
+from fnmatch import fnmatchcase
 import hashlib
 import json
 import os
@@ -203,8 +204,30 @@ def moved_locator(path):
     return path
 
 
+def _registered_folders(directory, patterns, on_error):
+    if not patterns:
+        yield directory
+        return
+    pattern, *remaining = patterns
+    if not any(mark in pattern for mark in "*?["):
+        yield from _registered_folders(directory / pattern, remaining, on_error)
+        return
+    # Path.glob can silently skip a directory whose entries cannot be listed.
+    try:
+        children = sorted(directory.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as error:
+        on_error(directory, error)
+        return
+    _diagnostics.pop(str(directory), None)
+    for child in children:
+        if fnmatchcase(child.name, pattern):
+            yield from _registered_folders(child, remaining, on_error)
+
+
 def registered(entity="*", thread="*", ident="*", *, on_error=diagnostic):
-    for folder in sorted((root() / "connections").glob(f"{entity}/{thread}/{ident}")):
+    for folder in _registered_folders(root() / "connections", (entity, thread, ident), on_error):
         p = folder / "connection.json"
         try:
             p.lstat()
@@ -372,13 +395,15 @@ def rich_connections(project, session, *, on_error=diagnostic):
     owners = set(terminal_scopes(project, session))
     if not owners:
         return
-    def discovery_error(metadata, error):
-        entity, thread = metadata.parents[2].name, metadata.parents[1].name
+    connections = root() / "connections"
+
+    def discovery_error(path, error):
+        entity, thread = (path.relative_to(connections).parts + (None, None))[:2]
         # With unreadable automatic metadata the owner cannot be determined.
-        owned = entity == TERMINAL and thread in owners
-        shared = entity != TERMINAL and (project or entity == AUTOMATIC)
+        owned = entity == TERMINAL and (thread is None or thread in owners)
+        shared = entity != TERMINAL and (project or entity in (None, AUTOMATIC))
         if owned or shared:
-            on_error(metadata, error)
+            on_error(path, error)
 
     for path, record in registered(on_error=discovery_error):
         entity = record["entity_id"]
