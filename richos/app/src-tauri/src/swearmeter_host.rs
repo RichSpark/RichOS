@@ -91,7 +91,8 @@ fn configured_root(variable: &str, home: &Path, directory: &str) -> PathBuf {
 }
 
 const REFRESH_MS: u64 = 60 * 60 * 1000;
-const CACHE_SCHEMA: u32 = 1;
+// Version 2 excludes generated Codex dispatches from saved provider totals.
+const CACHE_SCHEMA: u32 = 2;
 type ProviderScope = [Option<[u8; 32]>; 2];
 
 struct ProviderSources {
@@ -357,6 +358,10 @@ mod tests {
         let path = directory.path().join("counts");
         let scope = [Some([11; 32]), None];
         assert!(SavedHistory::load(&path, scope).is_none());
+        let mut prior_reader = SavedHistory::new(scope, 1_794_597_600_000, History::default());
+        prior_reader.schema = 1;
+        prior_reader.save(&path).unwrap();
+        assert!(SavedHistory::load(&path, scope).is_none(), "old attribution must be replayed");
         SavedHistory::new(scope, 1_794_597_600_000, History::default()).save(&path).unwrap();
         assert!(SavedHistory::load(&path, [None, Some([11; 32])]).is_none());
         let mut bytes = fs::read(&path).unwrap();

@@ -192,12 +192,40 @@ fn automatic_record(locator: &Path) -> io::Result<Option<Value>> {
 
 /// A retained app inbox receipt can outlive ownership of its automatic pair.
 pub(crate) fn handed_to_terminal(locator: &Path) -> io::Result<bool> {
-    if !locator.is_absolute()
-        || !locator.parent().is_some_and(|parent| parent.ends_with("connections/_automatic/codex"))
-    {
+    if !is_automatic_locator(locator) {
         return Ok(false);
     }
     Ok(automatic_record(locator)?.is_some_and(|record| record["binding"]["entity_id"] == TERMINAL))
+}
+
+fn is_automatic_locator(locator: &Path) -> bool {
+    locator.is_absolute()
+        && locator.parent().is_some_and(|parent| parent.ends_with("connections/_automatic/codex"))
+}
+
+/// Inbox receipts for automatic pairs were accepted with a permanent binding. Require
+/// proof of the current owner again before a retained receipt can reach the team.
+pub(crate) fn retained_input_handed_to_terminal(
+    locator: &Path, connection_id: &str, entity: &str, thread: &str,
+) -> io::Result<bool> {
+    if !is_automatic_locator(locator) {
+        return Ok(false);
+    }
+    if locator.file_name().and_then(|id| id.to_str()) != Some(connection_id) {
+        return Err(invalid("Retained Codex receipt disagrees with its connection"));
+    }
+    let record = automatic_record(locator)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Retained Codex connection is missing"))?;
+    let binding = &record["binding"];
+    if binding["entity_id"] == TERMINAL
+        && binding["thread_id"].as_str().is_some_and(|thread| component(thread).is_ok())
+    {
+        return Ok(true);
+    }
+    if binding["entity_id"] == entity && binding["thread_id"] == thread {
+        return Ok(false);
+    }
+    Err(invalid("Retained Codex receipt disagrees with its permanent binding"))
 }
 
 #[derive(Clone, Deserialize, Serialize)]

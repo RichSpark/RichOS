@@ -2,6 +2,7 @@
 """Explicit app scope over the vendor-neutral ECS store. No cwd inference."""
 from contextlib import closing
 from dataclasses import asdict
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ import sqlite3
 from ecs_core import (CEO_SEAT_PREFIX, EventStore, PERSON_ID, ScopeError, ValidationError,
                       ECSError, canonical_json, ceo_seat, is_ceo_row)
 from ecs_inspect import inspect_records
-from publication import publication_fact, served_version
+from publication import API, ASSETS, later, publication_fact, read as read_publication, served_version, version_key
 
 PROTOCOL_VERSION = 1
 BINDING_FIELDS = ("entity_id", "thread_id", "session_id", "turn_id", "audience", "revision")
@@ -407,6 +408,7 @@ def prepare_waiting_checkpoint(store, document, context, instruction, request_id
         condition = {
             "instruction": {"ledger_ref": prefix, "sha256": instruction["sha256"]},
             "all": waits,
+            "armed_at": store.clock(),
             "request_sha256": digest,
             "source_ref": source,
             "launch": launch,
@@ -423,7 +425,48 @@ def wake_waiting(state_root):
         (messages / "reconcile-waiting.json").touch()
 
 
-def waiting_work(store):
+def _timestamp_ms(value):
+    if not isinstance(value, str):
+        return None
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    try:
+        instant = datetime.fromisoformat(value)
+        if instant.tzinfo is not None:
+            return int(instant.timestamp() * 1000)
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _first_qualifying_move(reference, served, history):
+    """Find a lower bound on readiness in the rolling channel's contiguous history."""
+    if not isinstance(history, list):
+        return None
+    oldest_ms = None
+    previous_key = None
+    for entry in history:
+        commit = entry["commit"]
+        title = commit["message"].partition("\n")[0]
+        if not title.startswith("Publish v"):
+            return None
+        version = title.removeprefix("Publish v")
+        if previous_key is None and version != served:
+            continue  # A pointer move ahead of the manifest is not served yet.
+        key = version_key(version)
+        if previous_key is not None and key >= previous_key:
+            return None
+        if not later(version, reference):
+            return oldest_ms
+        moved_ms = _timestamp_ms(commit.get("committer", {}).get("date"))
+        if moved_ms is None:
+            return None
+        oldest_ms = moved_ms if oldest_ms is None else min(oldest_ms, moved_ms)
+        previous_key = key
+    return None  # The bounded history did not reach a nonqualifying version.
+
+
+def waiting_work(store, since_ms=None):
     """Read the conditions owned elsewhere without scanning turn history."""
     conn = store.connect()
     try:
@@ -439,10 +482,47 @@ def waiting_work(store):
     channel_failed = False
     served = None
     facts = {}
+    package_dates = {}
+    history_url = f"{API}/commits?sha=nightly&per_page=100"
+    history = None
+
+    def fetch_publication(url):
+        nonlocal history
+        if url == history_url:
+            if history is None:
+                history = []  # A failed read is shared by this reconciliation.
+                history = read_publication(url) or []
+            return history
+        result = read_publication(url)
+        if url.startswith(f"{ASSETS}/") and isinstance(result, dict):
+            version = result.get("version")
+            if isinstance(version, str):
+                package_dates[version] = _timestamp_ms(result.get("pub_date"))
+        return result
+
+    def later_ready_not_before(reference, publication):
+        earliest_ms = None
+        if not reference.isdecimal():
+            baseline, current = version_key(reference), version_key(publication)
+            if baseline[:-1] == current[:-1] and current[-1] == baseline[-1] + 1:
+                # No version lies between the baseline and this manifest. Its package
+                # date is sufficient when it already proves the work became ready this run.
+                earliest_ms = package_dates.get(publication)
+                if earliest_ms is not None and (since_ms is None or earliest_ms > since_ms):
+                    return earliest_ms
+        try:
+            moved_ms = _first_qualifying_move(reference, publication, fetch_publication(history_url))
+        except (OSError, AttributeError, ValueError, TypeError, KeyError):
+            return earliest_ms
+        if moved_ms is not None:
+            return max(earliest_ms or 0, moved_ms)
+        return earliest_ms
+
     for row in rows:
         condition = json.loads(row.pop("condition_json"))
         row["instruction"] = condition["instruction"]
         row["launch"] = condition.get("launch", False)
+        row["armed_at_ms"] = _timestamp_ms(condition.get("armed_at"))
         observations = []
         for wait in condition["all"]:
             if wait["kind"] != "publication":
@@ -453,8 +533,16 @@ def waiting_work(store):
                 try:
                     if channel_failed:
                         raise ValueError("channel unavailable")
-                    served = served or served_version()
-                    facts[key] = publication_fact(wait, served)
+                    served = served or served_version(fetch_publication)
+                    fact = publication_fact(wait, served, fetch_publication)
+                    if fact["state"] == "ready":
+                        if wait["match"] == "exact":
+                            ready_at = package_dates.get(fact["publication"])
+                        else:
+                            ready_at = later_ready_not_before(wait["release"], fact["publication"])
+                        if ready_at is not None:
+                            fact["ready_not_before_ms"] = ready_at
+                    facts[key] = fact
                 except (OSError, ValueError, TypeError, KeyError):
                     channel_failed = served is None
                     facts[key] = {"state": "waiting", "reason": "The publication source is unavailable."}
@@ -638,7 +726,8 @@ def execute(state_root, request, *, store=None):
             return {"items": []}
         store.initialize()
         if command == "waiting-work":
-            return waiting_work(store)
+            since_ms = request.get("since_ms")
+            return waiting_work(store, since_ms if type(since_ms) is int and since_ms >= 0 else None)
         if command == "waiting-noticed":
             return waiting_noticed(store, request)
         if command == "pending-replies":
