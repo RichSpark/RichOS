@@ -110,12 +110,23 @@ fn plain(raw: &str, is_known: impl Fn(&str) -> bool) -> Option<String> {
     for token in tokens {
         let word = token.trim_end_matches(['.', ',', '?', '!']);
         let lower = word.to_ascii_lowercase();
+        let ordinal_modifier = matches!(lower.as_str(), "first" | "second" | "third")
+            && matches!(
+                previous.as_str(),
+                "the" | "a" | "my" | "our" | "their" | "your" | "its"
+            )
+            && !token.ends_with([',', '.', ':']);
+        let paragraph_noun = lower == "paragraph"
+            && matches!(
+                previous.as_str(),
+                "the" | "separate" | "first" | "second" | "third" | "same"
+            );
         if word.is_empty()
             || !word.bytes().all(|c| c.is_ascii_alphabetic() || c == b'\'')
             || word.starts_with('\'')
             || word.ends_with('\'')
             || word.chars().skip(1).any(char::is_uppercase)
-            || suspicious(&lower)
+            || (suspicious(&lower) && !ordinal_modifier && !paragraph_noun)
             || (!is_known(&lower) && !weekday(&lower))
         {
             return None;

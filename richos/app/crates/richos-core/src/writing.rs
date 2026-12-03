@@ -5,11 +5,12 @@ mod local;
 pub mod model_proposal;
 mod plain;
 mod structure;
+mod sections;
 mod umless;
 
 /// Finish a grounded spoken edit or fluent everyday English on the device.
 pub fn local_automatic(text: &str) -> Option<String> {
-    local::short_text(text).or_else(|| structure::edit(text)).or_else(|| plain::edit(text))
+    local::short_text(text).or_else(|| structure::edit(text)).or_else(|| plain::edit(text)).or_else(|| sections::edit(text))
 }
 
 /// Use the upstream retraction rule as a hypothesis. The caller checks its
