@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/WebDevBooster/gpt-exporter",
-  "commit": "3f832818791d536279f402aaff8da1dab9abec14",
-  "version": "2.2.1",
+  "commit": "402a04c5686a55712d799470863f5f3d393d2cce",
+  "version": "2.4.4",
   "unchangedFiles": {
     "export/markdown.js": "47f347bb26dcfb653a2336ea71a52d6c6afee7b6bbbebd2e5471a7e837122613",
     "export/json.js": "64276ee05984979662bff921cf600ee7e1761f579a655c4de8961bc7640c62b4",
@@ -11,6 +11,9 @@
   },
   "adaptedFiles": [
     "runtime.js",
+    "jobs.js",
+    "lib/export-job.js",
+    "export/files.js",
     "content.js",
     "sync/tracker.js",
     "lib/downloads.js",

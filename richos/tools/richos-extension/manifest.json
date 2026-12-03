@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RichOS Helper",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "RichOS Helper: local call recording and manual ChatGPT conversation exports.",
   "minimum_chrome_version": "116",
   "permissions": [
