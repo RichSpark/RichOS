@@ -43,7 +43,28 @@ impl Pair {
             && self.heard.as_deref().is_some_and(close)
             && std::iter::once(&self.from)
                 .chain(&self.variants)
-                .all(|s| s != &self.to && s.starts_with(char::is_uppercase) && close(s))
+                .all(|s| s != &self.to && close(s))
+    }
+
+    // The same spoken ending can be formatted differently on successive
+    // attempts. Accept an observed spelling or a partial correction along
+    // the shortest edit from that exact spoken token to the confirmed name.
+    // A different nearby name is not evidence.
+    fn matches_signature(&self, name: &str) -> bool {
+        use richos_core::spoken::levenshtein;
+        let Some(heard) = &self.heard else {
+            return false;
+        };
+        if name == self.to || !name.chars().all(char::is_alphabetic) || name.len() > 144 {
+            return false;
+        }
+        let candidate = name.to_lowercase();
+        let target = self.to.to_lowercase();
+        std::iter::once(&self.from)
+            .chain(&self.variants)
+            .any(|s| s.to_lowercase() == candidate)
+            || levenshtein(heard, &candidate) + levenshtein(&candidate, &target)
+                == levenshtein(heard, &target)
     }
 
     fn same_source(&self, other: &Self) -> bool {
@@ -70,13 +91,15 @@ fn signature(text: &str) -> Option<(&str, &str, &str)> {
     let end = text.trim_end().trim_end_matches('.');
     let name = end.split_whitespace().next_back()?;
     let head = &end[..end.len() - name.len()];
-    let closing = head
+    let (body, closing) = head
         .trim_end()
         .trim_end_matches(',')
         .trim_end()
-        .lines()
-        .next_back()?
-        .trim();
+        .rsplit_once('\n')?;
+    if body.trim().is_empty() {
+        return None;
+    }
+    let closing = closing.trim();
     if !matches!(
         closing.to_ascii_lowercase().as_str(),
         "best"
@@ -103,9 +126,10 @@ fn signature_change(before: &str, after: &str) -> Option<(String, String)> {
     if !prose(before) || !prose(after) {
         return None;
     }
-    let (head, from, tail) = signature(before)?;
-    let (prefix, to, suffix) = signature(after)?;
-    (head == prefix && tail == suffix).then(|| (from.to_owned(), to.to_owned()))
+    let (head, from, _) = signature(before)?;
+    let (prefix, to, _) = signature(after)?;
+    (head.trim_end().trim_end_matches(',') == prefix.trim_end().trim_end_matches(','))
+        .then(|| (from.to_owned(), to.to_owned()))
 }
 
 pub fn optional<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Memory>, D::Error> {
@@ -251,11 +275,11 @@ impl Memory {
                 let Some((head, name, _)) = signature(edited) else {
                     continue;
                 };
-                // Different provider spellings can come from the same spoken
-                // ending. Only reuse a form the person actually corrected.
-                if last_name_token(original) == pair.heard
-                    && (name == pair.from || pair.variants.iter().any(|v| v == name))
-                {
+                if last_name_token(original) == pair.heard && pair.matches_signature(name) {
+                    let closing = head.trim_end();
+                    if !closing.ends_with(',') && !head[closing.len()..].contains('\n') {
+                        changes.push((closing.len(), closing.len(), ","));
+                    }
                     changes.push((head.len(), head.len() + name.len(), pair.to.as_str()));
                 }
                 continue;
@@ -322,7 +346,7 @@ pub fn observe(
 fn reversed(before: &str, after: &str, pair: &Pair) -> bool {
     if pair.signature {
         return signature_change(before, after)
-            .is_some_and(|(a, b)| a == pair.to && (b == pair.from || pair.variants.contains(&b)));
+            .is_some_and(|(a, b)| a == pair.to && pair.matches_signature(&b));
     }
     matches_for(before, &pair.to).any(|i| {
         after
@@ -506,6 +530,33 @@ mod tests {
         }
         assert_eq!(m.observe(edited, raw), "undone_spelling");
         assert!(m.pairs.is_empty());
+    }
+
+    #[test]
+    fn sign_off_learning_survives_lowercase_and_layout_changes() {
+        let raw = "Good work. Best rose.";
+        for second in ["Rose", "Roe"] {
+            let mut m = Memory::default();
+            for before in [
+                "Good work.\nBest rose.".to_string(),
+                format!("Good work.\nBest, {second}"),
+            ] {
+                m.observe_with_source(&before, "Good work.\nBest,\nRo", last_name_token(raw));
+            }
+            for (shown, expected) in [
+                ("Best rose.", "Best, Ro."),
+                ("Best, Rose", "Best, Ro"),
+                ("Best,\nRoe", "Best,\nRo"),
+            ] {
+                assert_eq!(
+                    m.apply(raw, &format!("Good work.\n{shown}")),
+                    Some(format!("Good work.\n{expected}"))
+                );
+            }
+            assert_eq!(m.apply(raw, "Best rose."), None);
+            assert_eq!(m.apply(raw, "Good work.\nBest, Ron"), None);
+        }
+        assert!(signature_change("One message.\nBest rose.", "Other message.\nBest, Ro").is_none());
     }
 
     #[test]
