@@ -37,6 +37,9 @@
 #   N1-N5   phone-client: a foreign Mac that refuses the credential is the
 #           answer, one that ACCEPTS it exits non-zero; argument refusals
 #   K1-K5   flake-rate: counts, interleaving, a kept failing log, refusals
+#   BE1-BE4 beside: two pictures at one height or at one scale; refusals
+#   MS1-MS3 mockup-shot: an element of a page from disk pictured at a scale; an
+#           unreadable page and a selector matching nothing exit 2, no picture written
 #   R5-R8   redact --phones: the gate flags a phone-shaped fixture, the redactor
 #           covers it, the gate then passes the output, the evidence survives
 #   R9-R12  redact --homes: the same four for a /Users/<name> home path
@@ -112,7 +115,7 @@
 #
 # run-tests: no-host-screen: its only capture/keystroke references are the strings it asserts those two tools REFUSE to act on, and its frames are committed PNG fixtures
 # run-tests: inputs richos/app/scripts/qa.test.sh richos/app/scripts/qa richos/mobile/conformance/vectors/fingerprint.json richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
-# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
+# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -163,7 +166,7 @@ python3 -c 'import PIL' >/dev/null 2>&1 && HAVE_PIL=1
 echo ""
 echo "=== H. every tool answers for itself ==="
 for t in contrast.py beside.py frame.py redact.py timeline.py ocr-gate.sh ocr-find.sh \
-         ocr-watch.sh wait-for.sh phone-client.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py fixtures/make-fixtures.py; do
+         ocr-watch.sh wait-for.sh phone-client.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py mockup-shot.js fixtures/make-fixtures.py; do
   if [ ! -x "$QA/$t" ]; then
     bad "H $t is executable" "not present or not executable at $QA/$t"
     continue
@@ -188,8 +191,32 @@ if [ "$HAVE_PIL" = 1 ]; then
   expect "BE1 two pictures at one height, side by side" 0 "174 x 90"
   run "$QA/beside.py" "$TMP/missing.png" "$TMP/right.png" "$TMP/out.png"
   expect "BE2 an unreadable input exits 2 with a sentence" 2 "cannot read"
+  # --scale 1: a 200x100 and a 100x100 kept as they are, 200 + 24 + 100 wide, 100 + 40 high.
+  run "$QA/beside.py" "$TMP/left.png" "$TMP/right.png" "$TMP/same.png" --scale 1
+  expect "BE3 --scale keeps both at one scale, the shorter padded, not stretched" 0 "324 x 140"
+  run "$QA/beside.py" "$TMP/left.png" "$TMP/right.png" "$TMP/out.png" --scale 1 --height 50
+  expect "BE4 --scale with --height is refused" 2 "not both"
 else
   skip "BE beside.py" "Pillow is not installed"
+fi
+
+echo ""
+echo "=== MS. mockup-shot: a design round's element, pictured from disk ==="
+printf '<!doctype html><body style="margin:0"><div id="card" style="margin:20px;width:120px;height:40px;background:#123"></div>' > "$TMP/page.html"
+run "$QA/mockup-shot.js" "$TMP/missing.html" "$TMP/ms" a=b
+expect "MS1 an unreadable page exits 2 with a sentence" 2 "cannot read the page"
+run "$QA/mockup-shot.js" "$TMP/page.html" "$TMP/ms" card='#card' --scale 2 --pad 5 --settle 0
+if printf '%s' "$OUT" | grep -q "Playwright not found"; then
+  skip "MS2-MS3 mockup-shot.js" "Playwright is not installed"
+else
+  # 120 x 40 grown by 5 on each side, at two pixels per CSS pixel.
+  expect "MS2 the element's box plus its padding, at the scale asked for" 0 "px 260x100"
+  run "$QA/mockup-shot.js" "$TMP/page.html" "$TMP/ms" none='#nothing' --settle 0
+  if [ "$CODE" = 2 ] && printf '%s' "$OUT" | grep -q "matches nothing" && [ ! -e "$TMP/ms/none.png" ]; then
+    ok "MS3 a selector matching nothing exits 2 and writes no picture"
+  else
+    bad "MS3 a selector matching nothing exits 2 and writes no picture" "exit $CODE: $OUT"
+  fi
 fi
 
 echo ""

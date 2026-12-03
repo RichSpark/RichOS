@@ -77,8 +77,10 @@ window.RichMeetingPanel = (function () {
     }).join("") + "</div>";
   }
   function card(title, sub, actions, life) {
-    panel("", '<div class="fl-body"><div class="fl-head"><img class="fl-icon" src="assets/richbrief-32.png" width="16" height="16" alt=""><span class="fl-app">RichBrief</span></div>' +
-      '<p class="fl-title">' + esc(title) + "</p>" + (sub ? '<p class="fl-sub">' + esc(sub) + "</p>" : "") + btns(actions) + "</div>" +
+    // Round 124: the RichBrief icon in its own column, the name on the text column's first line.
+    panel("", '<div class="fl-body fl-body--icon"><img class="fl-appicon" src="assets/app-icons/richbrief-128.png" width="50" height="50" alt="">' +
+      '<div class="fl-text"><p class="fl-app-name">RichBrief</p>' +
+      '<p class="fl-title">' + esc(title) + "</p>" + (sub ? '<p class="fl-sub">' + esc(sub) + "</p>" : "") + btns(actions) + "</div></div>" +
       (life ? '<span class="fl-life" aria-hidden="true"><i></i></span>' : ""), "RichBrief: " + title);
   }
   function recPanel(starting, note) {
@@ -167,7 +169,7 @@ window.RichMeetingPanel = (function () {
     clearTimeout(hoverTimer); hoverTimer = null;
     aside = false;
     fl.classList.remove("is-bar");
-    fl.style.width = "380px";
+    fl.style.width = "var(--fl-w)";
     fl.setAttribute("aria-label", "RichBrief meeting prompt");
     var vb = fl.querySelector(".fl-vb");
     setTimeout(function () { fl.classList.remove("is-folding"); fl.style.width = ""; fl.style.height = ""; if (vb) vb.remove(); report(); }, 600);

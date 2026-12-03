@@ -209,8 +209,11 @@ class Walk(adopt.Walk):
 
     # --- steps --------------------------------------------------------------------------------
     def first_run(self):
-        if self.present('Set it up'):
-            self.press('Not now')
+        # Every sheet a first run puts up before the company question, each as it comes (adopt-walk's
+        # decline_first_run_sheets). A single look for "Set it up" missed the memory question when
+        # it came up a moment later, and "Add this company" never appeared (3 of 7 runs of
+        # meeting-panel-looks-walk.py on 2026-12-03, the memory sheet still on screen).
+        self.decline_first_run_sheets()
         guest(self.vm, 'mkdir -p {c} && cd {c} && if [ ! -d .git ]; then printf "Acme notes\\n" > README.md '
                        '&& git init -q && git add README.md && git -c user.name=QA -c user.email=qa@example.invalid '
                        'commit -q -m init; fi'.format(c=shlex.quote(self.company)))

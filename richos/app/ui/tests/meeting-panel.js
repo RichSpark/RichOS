@@ -17,13 +17,24 @@
 //   5. The recording indicator folds after five seconds and opens while pointed at.
 //   6. CONTRAST, computed in both themes over white and black grounds (the panel floats over any
 //      app): every text run and every indicator the round declared.
-//   7. Every line meant to be read is 16px or larger, except the declared 14px RichBrief caps label.
+//   7. Every line meant to be read is 16px or larger, the name "RichBrief" included (round 124).
+//   8. Round 124's head: "RichBrief" set as a name (16px, weight 500, no capitals, no caps
+//      tracking, the sub line's ink), the RichBrief icon in its own column two lines tall (a 50px
+//      box showing its 40px tile), a hairline light edge on it in dark only, a 420px card, and
+//      the card's buttons 40px tall as the round draws them. The edge is measured as painted in
+//      the Mac's own webview (`lib/mac-webview.swift`, the app's engine) at 1x and 2x, against the
+//      round's own ratio: Playwright's WebKit draws a sub-pixel blur that the Mac's drops.
+//   9. The primary button keeps 4.5:1 while pointed at, in both themes: its label against its
+//      fill as painted (opacity and the panel's surface composited), not only at rest.
 //
 // Run: node meeting-panel.js
 "use strict";
 const path = require("path");
+const fs = require("fs");
 const { loadPlaywright, createRun, assert, assertEqual, UI_DIR } = require("./lib/harness");
 const C = require("./lib/contrast");
+const { runPage } = require("./lib/mac-webview");
+const png = require("./lib/png");
 
 const PANEL = "file://" + path.join(UI_DIR, "meeting-panel.html");
 
@@ -59,6 +70,8 @@ async function calls(page, cmd) { return page.evaluate((c) => window.__calls.fil
 
 const SCHEDULED = { view: "prompt", title: "Acme pricing review", sub: "Starts in 1 minute." };
 const UNSCHEDULED = { view: "prompt", title: "Call detected in Zoom.", sub: null };
+const PART = { view: "problem", title: "Only part of this meeting was recorded.", sub: "The recorder stopped unexpectedly.",
+  actions: [{ label: "Try again", act: "retry", primary: true }, { label: "Not this one", act: "aside", primary: false }] };
 
 /// The contrast walk (as dictation-overlay.js does it for a transparent page): each text run over
 /// the first ancestor that paints, composited over `ground`.
@@ -116,10 +129,10 @@ async function main() {
   await run.check("every view keeps round 25.1 actions and RichBrief branding", async () => {
     const page = await open(browser);
     await say(page, "meeting-panel", SCHEDULED);
-    assertEqual(await text(page, "#fl .fl-app"), "RICHBRIEF", "the caps micro-label");
-    const icon = page.locator("#fl .fl-icon");
+    assertEqual(await text(page, "#fl .fl-app-name"), "RichBrief", "the name, as written (round 124)");
+    const icon = page.locator("#fl .fl-appicon");
     await icon.evaluate(img => img.decode());
-    assertEqual(await icon.evaluate(img => img.naturalWidth), 32, "the bundled RichBrief icon loads");
+    assertEqual(await icon.evaluate(img => img.naturalWidth), 128, "the bundled RichBrief icon (assets/app-icons/richbrief-128.png) loads");
     assertEqual(await text(page, "#fl .fl-title"), "Acme pricing review", "the calendar title");
     assertEqual(await text(page, "#fl .fl-sub"), "Starts in 1 minute.", "the start line");
     assertEqual(await text(page, "#fl .fl-actions"), "Take Notes Not this one", "the two answers");
@@ -202,9 +215,9 @@ async function main() {
     await settle(page, 500);
     const l = (await calls(page, "meeting_panel_laid_out")).pop();
     const box = await page.locator("#fl").boundingBox();
-    assert(Math.abs(l.w - (Math.ceil(box.width) + 34)) <= 1, `width: the 380px card and 24 + 10 for its shadow: ${l.w} for ${box.width}`);
+    assert(Math.abs(l.w - (Math.ceil(box.width) + 34)) <= 1, `width: the 420px card and 24 + 10 for its shadow: ${l.w} for ${box.width}`);
     assert(Math.abs(l.h - (Math.ceil(box.height) + 46)) <= 1, `height: the card and 6 + 40: ${l.h} for ${box.height}`);
-    assertEqual(Math.round(box.width), 380, "the card is round 25.1's 380px");
+    assertEqual(Math.round(box.width), 420, "the card is round 124's 420px");
     await say(page, "meeting-panel", { view: "hidden" });
     await settle(page, 500);
     const gone = (await calls(page, "meeting_panel_laid_out")).pop();
@@ -276,19 +289,218 @@ async function main() {
     });
   }
 
-  await run.check("every line meant to be read is 16px or larger (the 14px RichBrief caps label is declared)", async () => {
+  await run.check("every line meant to be read is 16px or larger, the name RichBrief included", async () => {
     const page = await open(browser);
     const small = [];
     for (const view of [SCHEDULED, { view: "recording", startedAt: Date.now(), note: "Recording continues while setup finishes" }]) {
       await say(page, "meeting-panel", view);
       await settle(page, 400);
       const r = await walk(page, WHITE, []);
-      for (const t of r.text) if (t.px < 16 && !/fl-app/.test(t.cls)) small.push(`${t.text} ${t.px}px`);
+      for (const t of r.text) if (t.px < 16) small.push(`${t.text} ${t.px}px`);
     }
     assertEqual(small, [], "under 16px");
     await page.close();
     return "all 16px or larger";
   });
+
+  for (const theme of ["dark", "light"]) {
+    await run.check(`round 124's head in the ${theme} theme: the name set as a name, the icon in its own column`, async () => {
+      const page = await open(browser, theme);
+      const got = [];
+      for (const view of [SCHEDULED, { view: "problem", title: "Only part of this meeting was recorded.", sub: "The recorder stopped unexpectedly.",
+        actions: [{ label: "Try again", act: "retry", primary: true }, { label: "Not this one", act: "aside", primary: false }] }]) {
+        await say(page, "meeting-panel", view);
+        await settle(page, 500);
+        await page.locator("#fl .fl-appicon").evaluate(img => img.decode());
+        const m = await page.evaluate(() => {
+          const name = document.querySelector("#fl .fl-app-name"), sub = document.querySelector("#fl .fl-sub");
+          const icon = document.querySelector("#fl .fl-appicon"), title = document.querySelector("#fl .fl-title");
+          const fl = document.getElementById("fl");
+          const ns = getComputedStyle(name), is = getComputedStyle(icon), fs = getComputedStyle(fl);
+          const nb = name.getBoundingClientRect(), ib = icon.getBoundingClientRect(), tb = title.getBoundingClientRect(), fb = fl.getBoundingClientRect();
+          // The tile is 824/1024 of the picture's box, centered: its visible edges.
+          const inset = ib.width * (1 - 824 / 1024) / 2;
+          // The title's first line: its line box is the font's line height.
+          const titleLine = parseFloat(getComputedStyle(title).lineHeight);
+          return {
+            transform: ns.textTransform, tracking: ns.letterSpacing, px: parseFloat(ns.fontSize), weight: ns.fontWeight,
+            color: ns.color, subColor: sub ? getComputedStyle(sub).color : null,
+            iconW: ib.width, iconH: ib.height, filter: is.filter,
+            tileLeft: ib.left + inset - (fb.left + parseFloat(fs.borderLeftWidth) + parseFloat(fs.paddingLeft)),
+            gap: nb.left - (ib.right - inset),
+            tileTop: ib.top + inset - nb.top, tileFoot: ib.bottom - inset - (tb.top + titleLine),
+            titleLines: Math.round(tb.height / titleLine), width: fb.width,
+          };
+        });
+        got.push(m);
+        assertEqual(m.transform, "none", "no capitals");
+        assert(m.tracking === "normal" || parseFloat(m.tracking) === 0, "no caps tracking: " + m.tracking);
+        assertEqual(m.px, 16, "the name is 16px");
+        assertEqual(m.weight, "500", "the name's weight");
+        if (m.subColor) assertEqual(m.color, m.subColor, "the name is in the sub line's ink");
+        assertEqual([m.iconW, m.iconH], [50, 50], "a 50px box showing a 40px tile");
+        assert(Math.abs(m.tileLeft) <= 0.6, "the tile's left edge is on the card's padding: " + m.tileLeft.toFixed(2));
+        assert(Math.abs(m.gap - 12) <= 0.6, "12px of visible gap from tile to text: " + m.gap.toFixed(2));
+        // round 124 README: tile from 3.1px, capitals from 4.2px, the title's line to 45.9px, in the name's line box
+        assert(m.tileTop > 1.5 && m.tileTop < 4.5, "the tile's top sits on the name's capitals (about 3px into its line box): " + m.tileTop.toFixed(2));
+        assert(m.tileFoot > -4 && m.tileFoot < 0.5, "the tile's foot at the foot of the title's first line: " + m.tileFoot.toFixed(2));
+        assertEqual(m.titleLines, 1, "the title fits one line beside the icon");
+        assertEqual(Math.round(m.width), 420, "the 420px card");
+        if (theme === "dark") assert(/drop-shadow/.test(m.filter), "a hairline light edge in dark: " + m.filter);
+        else assertEqual(m.filter, "none", "no edge in light");
+      }
+      assertEqual(page.__errors.length, 0, page.__errors.join(" | "));
+      await page.close();
+      return got.map((m) => `tile ${m.tileTop.toFixed(1)}px below the name's line top, foot ${m.tileFoot.toFixed(1)}px from the title's line, gap ${m.gap.toFixed(1)}px`).join("; ");
+    });
+  }
+
+  await run.check("round 124's light edge on the icon SHOWS in dark, as the Mac's own webview paints it, at 1x and 2x", async () => {
+    // The declaration alone proved nothing: the round's `drop-shadow(0 0 .6px …)` is drawn by
+    // Playwright's WebKit (the round's captures, 1.54–1.55:1 at 1x) and dropped by the Mac's own
+    // (the app's window): it truncates a drop-shadow's blur to whole CSS pixels, so under 1px there
+    // is no blur and the shadow hides under the tile (the signed-VM captures of 64f04e226, 1.15:1).
+    // So the card is painted in the Mac's WKWebView (lib/mac-webview.swift) and the tile's left
+    // edge is measured as the review measured the round: the brightest of the edge columns against
+    // the card beside it, the median over rows clear of the corners. Round 124 at the same scales,
+    // Playwright WebKit: 1.55:1 at 1x, 1.46:1 at 2x.
+    // WHAT THIS HOLDS: the edge is DRAWN and is a hairline, not a frame. An offscreen picture of the
+    // webview is softer than the app's real window: the 1x alpha that lands on the round in the
+    // test VM's window (meeting-panel.css) measures between 1.4:1 and 1.45:1 here. So the floor is 1.3:1,
+    // clear of what no edge measures (1.16:1 at 1x, 1.21:1 at 2x: 64f04e226, and no filter at
+    // all), and the ceiling 1.8:1; the match to the round is measured on the real window in the VM.
+    const ROUND = { 1: 1.55, 2: 1.46 };
+    const FLOOR = 1.3, CEILING = 1.8;
+    const init = BRIDGE + `
+      try { localStorage.setItem("richos-theme", "dark"); } catch (e) { /* none */ }
+      window.addEventListener("load", async () => {
+        const post = (o) => window.webkit.messageHandlers.suite.postMessage(JSON.stringify(o));
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        try {
+          for (let i = 0; !window.__calls.some((c) => c[0] === "meeting_panel_state"); i++) {
+            if (i > 600) throw new Error("the panel never reported its state");
+            await sleep(50);
+          }
+          window.__say("meeting-panel", ${JSON.stringify(UNSCHEDULED)});
+          const img = document.querySelector("#fl .fl-appicon");
+          await img.decode();
+          await sleep(900);   // the card's .4s entrance has ended
+          const b = img.getBoundingClientRect();
+          const shots = {};
+          const ratios = {};
+          for (const scale of [1, 2]) {
+            // painted as a display of this scale paints it (a Retina display is 2), media queries included
+            post({ deviceScale: scale });
+            for (let i = 0; window.devicePixelRatio !== scale; i++) {
+              if (i > 200) throw new Error("the webview never painted at " + scale + "x");
+              await sleep(25);
+            }
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            ratios[scale] = window.devicePixelRatio;
+            const name = "edge-" + scale + "x.png";
+            const got = new Promise((r) => { window.__suiteSnapped = r; });
+            post({ snapshot: { name, x: b.left - 10, y: b.top, width: b.width + 20, height: b.height } });
+            shots[scale] = { file: await got, dpr: ratios[scale], filter: getComputedStyle(img).filter };
+          }
+          post({ done: { shots, box: [b.left, b.top, b.width, b.height], theme: document.documentElement.dataset.theme } });
+        } catch (e) {
+          post({ done: { error: String(e) } });
+        }
+      });`;
+    const ran = await runPage(path.join(UI_DIR, "meeting-panel.html"), init, 60);
+    try {
+      assertEqual(ran.said.filter((m) => m.became_active), [], "the program became the active app");
+      assert(ran.code === 0 && ran.done && !ran.done.error, "the page did not finish (exit " + ran.code + "): " + JSON.stringify(ran.said.slice(-4)) + " " + (ran.stderr || "").slice(-300));
+      assertEqual(ran.done.theme, "dark", "the card is in the dark theme");
+      const lum = (r, g, b) => [r, g, b].map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+        .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const out = [];
+      for (const scale of [1, 2]) {
+        const shot = ran.done.shots[scale];
+        assertEqual([shot.file, shot.dpr], [`edge-${scale}x.png`, scale], `the ${scale}x picture was taken at devicePixelRatio ${scale}`);
+        const p = png.decode(fs.readFileSync(path.join(ran.dir, `edge-${scale}x.png`)));
+        assertEqual(p.width, Math.round((ran.done.box[2] + 20) * scale), `the ${scale}x picture's width`);
+        const at = (x, y) => { const i = (y * p.width + x) * p.channels; return lum(p.data[i], p.data[i + 1], p.data[i + 2]); };
+        // The tile is 824/1024 of the 50px box, centered: its left edge is 10px (the picture's
+        // margin) + 4.88px in. The edge columns are the CSS pixel it falls in and the next one
+        // (the review's columns 33 and 34 in its 16px-padded crop), at this scale.
+        const edge = 10 + ran.done.box[2] * (1 - 824 / 1024) / 2;
+        const cols = [];
+        for (let x = Math.floor(edge) * scale; x < (Math.floor(edge) + 2) * scale; x++) cols.push(x);
+        const surfaceX = Math.floor((edge - 4) * scale);
+        const mid = ran.done.box[3] / 2;
+        const ratios = [];
+        for (let y = Math.round((mid - 7) * scale); y < Math.round((mid + 7) * scale); y++) {
+          const e = Math.max(...cols.map((x) => at(x, y)));
+          ratios.push((e + 0.05) / (at(surfaceX, y) + 0.05));
+        }
+        ratios.sort((a, b) => a - b);
+        const median = ratios[Math.floor(ratios.length / 2)];
+        out.push(`${scale}x ${median.toFixed(2)}:1 (round ${ROUND[scale]}:1)`);
+        assert(median >= FLOOR && median <= CEILING, `the icon's light edge at ${scale}x measures ${median.toFixed(2)}:1 against the card in the Mac's webview, outside ${FLOOR}–${CEILING}:1; round 124 draws ${ROUND[scale]}:1 (${shot.filter})`);
+      }
+      return out.join("; ");
+    } finally {
+      if (ran.dir) fs.rmSync(ran.dir, { recursive: true, force: true });
+    }
+  });
+
+  await run.check("the card's buttons are 40px tall, as round 124 draws them; the pill's Stop is unchanged", async () => {
+    const page = await open(browser);
+    const got = [];
+    for (const view of [UNSCHEDULED, PART]) {
+      await say(page, "meeting-panel", view);
+      await settle(page, 500);
+      got.push(...await page.evaluate(() => Array.from(document.querySelectorAll("#fl .fl-actions .desk-btn")).map((b) => b.getBoundingClientRect().height)));
+    }
+    assertEqual(got.map(Math.round), [40, 40, 40, 40], "button heights");
+    await say(page, "meeting-panel", { view: "recording", startedAt: Date.now(), note: null });
+    await settle(page, 500);
+    const stop = await page.locator("#fl .fl-stop").evaluate((b) => b.getBoundingClientRect().height);
+    assertEqual(Math.round(stop), 32, "the pill's Stop, unchanged");
+    await page.close();
+    return `card buttons ${got.map(Math.round).join(", ")}px; Stop ${Math.round(stop)}px`;
+  });
+
+  for (const theme of ["dark", "light"]) {
+    await run.check(`the primary button keeps 4.5:1 while pointed at, ${theme} theme`, async () => {
+      const page = await open(browser, theme);
+      const got = [];
+      for (const view of [UNSCHEDULED, PART]) {
+        await say(page, "meeting-panel", view);
+        await settle(page, 500);
+        const btn = page.locator("#fl .desk-btn--primary");
+        await btn.hover();
+        await settle(page, 300);
+        const m = await btn.evaluate((b) => {
+          // Any CSS color (rgb, color(srgb ...), color-mix) as painted: through a canvas pixel.
+          const cv = document.createElement("canvas"); cv.width = cv.height = 1;
+          const cx = cv.getContext("2d", { willReadFrequently: true });
+          const rgba = (css) => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = "#000"; cx.fillStyle = css; cx.fillRect(0, 0, 1, 1);
+            const d = cx.getImageData(0, 0, 1, 1).data; return { r: d[0], g: d[1], b: d[2], a: d[3] / 255 }; };
+          const over = (f, g) => ({ r: f.r * f.a + g.r * (1 - f.a), g: f.g * f.a + g.g * (1 - f.a), b: f.b * f.a + g.b * (1 - f.a), a: 1 });
+          const lum = (c) => { const l = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+            return 0.2126 * l(c.r) + 0.7152 * l(c.g) + 0.0722 * l(c.b); };
+          let op = 1;
+          for (let e = b; e && e.nodeType === 1; e = e.parentElement) op *= parseFloat(getComputedStyle(e).opacity);
+          const s = getComputedStyle(b);
+          const panel = rgba(getComputedStyle(document.getElementById("fl")).backgroundColor);
+          // Opacity fades the button as ONE group: its label is painted on its fill first, and
+          // the pair is then laid over the panel at that opacity (label and fill both fade).
+          const fill = rgba(s.backgroundColor), ink = rgba(s.color);
+          const onFill = over(ink, over(fill, panel));
+          const bg = over({ ...over(fill, panel), a: op }, panel), fg = over({ ...onFill, a: op }, panel);
+          const L1 = lum(fg), L2 = lum(bg);
+          return { hovered: b.matches(":hover"), label: b.textContent.trim(), ratio: Math.round((Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05) * 100) / 100 };
+        });
+        got.push(m);
+        assert(m.hovered, m.label + " is pointed at");
+        assert(m.ratio >= 4.5, `${m.label} while pointed at: ${m.ratio}:1 < 4.5`);
+      }
+      await page.close();
+      return got.map((m) => `${m.label} ${m.ratio}:1`).join(", ");
+    });
+  }
 
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;
