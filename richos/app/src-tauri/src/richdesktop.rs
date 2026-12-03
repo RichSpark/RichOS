@@ -312,32 +312,98 @@ fn view_id(id: &str) -> bool {
     })
 }
 
+fn search_library(library: Library, query: &str) -> Vec<SearchHit> {
+    const LIMIT: usize = 20;
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+
+    let mut exact = Vec::new();
+    let mut other = Vec::new();
+    let mut push = |matches_exactly, hit| {
+        let hits = if matches_exactly { &mut exact } else { &mut other };
+        if hits.len() < LIMIT {
+            hits.push(hit);
+        }
+    };
+    for workspace in library.workspaces {
+        let name = workspace.name.to_lowercase();
+        let matches_workspace = name.contains(&needle);
+        for view in workspace.saved_views {
+            let view_name = view.name.to_lowercase();
+            if view_id(&view.id) && (matches_workspace || view_name.contains(&needle)) {
+                push(view_name == needle, SearchHit {
+                    id: view.id, name: view.name, workspace: workspace.name.clone(), kind: SearchKind::SavedView,
+                });
+            }
+        }
+        if matches_workspace && view_id(&workspace.id) {
+            push(name == needle, SearchHit {
+                id: workspace.id, name: workspace.name, workspace: String::new(), kind: SearchKind::Workspace,
+            });
+        }
+    }
+    for place in library.saved_places {
+        let name = place.name.to_lowercase();
+        if view_id(&place.id) && name.contains(&needle) {
+            push(name == needle, SearchHit {
+                id: place.id, name: place.name, workspace: String::new(), kind: SearchKind::SavedPlace,
+            });
+        }
+    }
+    exact.extend(other.into_iter().take(LIMIT - exact.len()));
+    exact
+}
+
 #[richos_command::command]
 pub async fn richdesktop_search(query: String) -> Vec<SearchHit> {
     if !available() || query.trim().is_empty() {
         return Vec::new();
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let needle = query.trim().to_lowercase();
-        let Some(library) = list() else { return Vec::new() };
-        let mut hits = Vec::new();
-        for workspace in library.workspaces {
-            let matches_workspace = workspace.name.to_lowercase().contains(&needle);
-            for view in workspace.saved_views {
-                if view_id(&view.id) && (matches_workspace || view.name.to_lowercase().contains(&needle)) {
-                    hits.push(SearchHit { id: view.id, name: view.name, workspace: workspace.name.clone(), kind: SearchKind::SavedView });
-                }
-            }
-            if matches_workspace && view_id(&workspace.id) {
-                hits.push(SearchHit { id: workspace.id, name: workspace.name, workspace: String::new(), kind: SearchKind::Workspace });
-            }
-        }
-        hits.extend(library.saved_places.into_iter()
-            .filter(|place| view_id(&place.id) && place.name.to_lowercase().contains(&needle))
-            .map(|place| SearchHit { id: place.id, name: place.name, workspace: String::new(), kind: SearchKind::SavedPlace }));
-        hits.truncate(20);
-        hits
+        list().map_or_else(Vec::new, |library| search_library(library, &query))
     }).await.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    fn id(n: u32) -> String {
+        format!("00000000-0000-0000-0000-{n:012x}")
+    }
+
+    #[test]
+    fn exact_names_survive_the_cap_and_leave_room_for_inherited_views() {
+        let library = Library {
+            version: 1,
+            workspaces: vec![
+                SavedWorkspace {
+                    id: id(1),
+                    name: "Studio".into(),
+                    saved_views: (10..35).map(|n| NamedView {
+                        id: id(n), name: format!("Layout {n}"),
+                    }).collect(),
+                },
+                SavedWorkspace {
+                    id: id(2),
+                    name: "Archive".into(),
+                    saved_views: vec![NamedView { id: id(3), name: "studio".into() }],
+                },
+            ],
+            saved_places: vec![NamedView { id: id(4), name: "STUDIO".into() }],
+        };
+
+        let hits = search_library(library, "  StUdIo  ");
+        assert_eq!(hits.len(), 20);
+        assert_eq!(hits.iter().map(|hit| hit.id.clone()).collect::<Vec<_>>(),
+            [1, 3, 4].into_iter().chain(10..27).map(id).collect::<Vec<_>>());
+        assert!(matches!(hits[0].kind, SearchKind::Workspace));
+        assert!(matches!(hits[1].kind, SearchKind::SavedView));
+        assert!(matches!(hits[2].kind, SearchKind::SavedPlace));
+        assert_eq!(hits[3].workspace, "Studio");
+    }
 }
 
 #[richos_command::command]
