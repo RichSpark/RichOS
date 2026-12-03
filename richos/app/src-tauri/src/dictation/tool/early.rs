@@ -33,6 +33,25 @@ fn ready_to_prepare(input: &str) -> bool {
                 })))
 }
 
+// The next word may replace something before the pause. Check the spoken
+// boundary even if the partial edit dropped the cue or supplied a full stop.
+fn pending_correction(input: &str) -> bool {
+    let mut words = input
+        .rsplit(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty())
+        .take(2)
+        .map(str::to_ascii_lowercase);
+    let last = words.next();
+    let before = words.next();
+    matches!(
+        (before.as_deref(), last.as_deref()),
+        (_, Some("sorry" | "no" | "actually" | "wait" | "correction"))
+            | (Some("i"), Some("mean" | "meant"))
+            | (Some("make"), Some("it"))
+            | (Some("or"), Some("rather"))
+    )
+}
+
 fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
     if super::aligned_tail::same_speech(input, original) {
         let edit = revision.trim_end();
@@ -41,7 +60,7 @@ fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
         }
         return Some(revision.into());
     }
-    if richos_core::writing::model_proposal::needs_full_edit(original) {
+    if pending_correction(input) || richos_core::writing::model_proposal::needs_full_edit(original) {
         return None;
     }
     continuation::complete(input, revision, original)
@@ -198,6 +217,25 @@ mod tests {
         for tail in ["Change that to Friday.", "Never mind, meet me on Monday."] {
             assert!(complete(draft, draft, &format!("{draft} {tail}")).is_none());
         }
+    }
+
+    #[test]
+    fn a_pause_after_a_correction_cue_requires_the_complete_draft() {
+        for (partial, rest) in [
+            ("Meet me on Thursday at the office for the review, I mean", " Friday."),
+            ("Meet me on Thursday at the office for the quarterly review. I mean", " Friday."),
+            ("Meet me on Thursday at the office for the review, sorry", ", Friday."),
+            ("We need 3 laptops for the new hires in the office, make it", " 4."),
+            ("Set the timer for 20 minutes for the pasta, no", ", 25 minutes."),
+            ("Please reserve the larger room for the afternoon. Sorry,", " the smaller room."),
+        ] {
+            for edit in [partial.to_owned(), format!("{partial}.")] {
+                assert!(complete(partial, &edit, &format!("{partial}{rest}")).is_none(),
+                    "unsafe reuse of {edit:?} before {rest:?}");
+            }
+        }
+        let whole = "I am sorry, but the office is closed.";
+        assert_eq!(complete(whole, whole, whole).as_deref(), Some(whole));
     }
 
     #[test]
