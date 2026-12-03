@@ -60,6 +60,8 @@ final class DiskCleanupModel: ObservableObject {
     @Published private(set) var folder: URL
     @Published private(set) var scan = ScanState.scanning
     @Published private(set) var inventory: CleanupInventory?
+    // Give the wheel an immediate landing view while the full child scan is running.
+    @Published private(set) var openingRows: [CleanupCandidate] = []
     @Published private(set) var space: Space?
     @Published private(set) var duplicateState: ScanState?
     @Published private(set) var duplicates: DuplicateFileReport?
@@ -130,7 +132,7 @@ final class DiskCleanupModel: ObservableObject {
     var ready: Bool { !preparing && !actions.busy && !measuringSpace }
 
     func entries(_ filter: Filter) -> [CleanupCandidate] {
-        guard let inventory else { return [] }
+        guard let inventory else { return filter == .largest ? openingRows : [] }
         let cutoff = Calendar.current.date(byAdding: .day, value: -minimumDays, to: Date()) ?? Date()
         let minimum = Int64(minimumMB) * 1_000_000
         switch filter {
@@ -158,17 +160,23 @@ final class DiskCleanupModel: ObservableObject {
     func drill(_ item: CleanupCandidate) {
         guard item.isFolder else { return }
         breadcrumbs.append(folder)
-        visit(item.url)
+        let preview = inventory?.largestChildren(of: item.url) ?? []
+        visit(item.url, preview: preview)
     }
 
     func goUp() {
         guard let parent = breadcrumbs.popLast() else { return }
+        let child = folder
         visit(parent)
+        selected = inventory?.rows.first { $0.url == child }
+        if scan == .scanning { reselect = child }
     }
 
-    private func visit(_ url: URL) {
+    private func visit(_ url: URL, preview: [CleanupCandidate] = []) {
         guard url != folder else { return }
         folder = url
+        reselect = nil
+        openingRows = preview
         selected = nil
         space = nil
         reviewing = false
@@ -185,6 +193,7 @@ final class DiskCleanupModel: ObservableObject {
         let changed = pending[location] ?? []
         inventory = prior
         if prior != nil && changed.isEmpty {
+            openingRows = []
             scan = .complete
             refreshSpace()
             return
@@ -219,7 +228,7 @@ final class DiskCleanupModel: ObservableObject {
                     guard let self, !Task.isCancelled, self.scanID == id else { break }
                     switch update {
                     case .progress(let report):
-                        self.inventory = report
+                        if self.openingRows.isEmpty { self.inventory = report }
                         total = report.visited
                         if firstRows == nil, !report.rows.isEmpty { firstRows = RichFilesDiagnostics.milliseconds(since: started) }
                     case .complete(let report):
@@ -227,6 +236,7 @@ final class DiskCleanupModel: ObservableObject {
                         total = report.visited
                         outcome = report.unavailable == 0 && report.otherVolumes == 0 ? .complete : .issues
                         self.inventory = report
+                        self.openingRows = []
                         if self.cache.count >= 8, self.cache[location] == nil, let oldest = self.cache.keys.first {
                             self.cache.removeValue(forKey: oldest)
                             self.pending.removeValue(forKey: oldest)
