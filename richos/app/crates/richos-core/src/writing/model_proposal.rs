@@ -13,13 +13,15 @@ fn hesitation(word: &str) -> bool {
         && word.chars().any(char::is_lowercase)
 }
 
-fn plain_numbers(text: &str) -> bool {
+// Word matching alone cannot distinguish "re-sign" from "re sign", or
+// "$4.50" from "4, 50". Preserve whole tokens including their internal
+// punctuation, currency, case and adjacent signs.
+fn protected_tokens(text: &str) -> impl Iterator<Item = &str> {
     text.split_whitespace()
-        .filter(|w| w.bytes().any(|b| b.is_ascii_digit()))
-        .all(|w| {
-            let value = w.trim_end_matches([',', '.', '?', '!']);
-            value.len() <= 12 && value.bytes().all(|b| b.is_ascii_digit())
+        .filter(|word| {
+            word.contains(['-', ':', '$', '%']) || word.bytes().any(|b| b.is_ascii_digit())
         })
+        .map(|word| word.strip_suffix([',', '.', '?', '!']).unwrap_or(word))
 }
 
 // An ordinary-sounding alternative beside a technical name can be another
@@ -33,12 +35,16 @@ pub fn competing_names(text: &str) -> bool {
 
 pub fn eligible(raw: &str) -> bool {
     if raw.len() > 600
-        || !plain_numbers(raw)
         || competing_names(raw)
-        || raw.contains('-')
+        || raw.split_whitespace().any(|w| w.starts_with('-') || w.ends_with('-'))
+        // A prose colon may introduce a heading or a list that needs layout.
+        || raw.match_indices(':').any(|(i, _)| {
+            !raw[..i].ends_with(|c: char| c.is_ascii_digit())
+                || !raw[i + 1..].starts_with(|c: char| c.is_ascii_digit())
+        })
         || !raw
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || " ,.!?'\n-".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || " ,.!?'\n-:$%".contains(c))
     {
         return false;
     }
@@ -49,6 +55,10 @@ pub fn eligible(raw: &str) -> bool {
     // Keep literal mention of a formatting command as speech. Other commands,
     // retractions, selection syntax and fillers need a separately grounded edit.
     let lower = raw.to_ascii_lowercase();
+    // A second value after "no" may supersede the first.
+    if words.iter().any(|w| w.eq_ignore_ascii_case("no")) && protected_tokens(raw).nth(1).is_some() {
+        return false;
+    }
     let literal = ["the phrase ", "the word ", "the words ", "the term "]
         .iter()
         .any(|prefix| {
@@ -70,6 +80,9 @@ pub fn eligible(raw: &str) -> bool {
         "spelled",
         "uppercase",
         "lowercase",
+        "hyphen",
+        "dash",
+        "correction",
         "verbatim",
     ];
     if words.iter().any(|w| hesitation(w))
@@ -94,6 +107,7 @@ pub fn eligible(raw: &str) -> bool {
     if [
         "i mean",
         "no wait",
+        "i meant",
         "make that",
         "make it ",
         "let me start",
@@ -143,7 +157,7 @@ pub fn verified(raw: &str, proposal: &str) -> Option<String> {
         || proposal.trim().is_empty()
         || !proposal
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || " ,.!?'\n-\"".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || " ,.!?'\n-\":$%".contains(c))
     {
         return None;
     }
@@ -180,7 +194,7 @@ pub fn verified(raw: &str, proposal: &str) -> Option<String> {
     } else {
         proposal
     };
-    if raw.bytes().any(|b| b.is_ascii_digit()) && !plain_numbers(proposal) {
+    if !protected_tokens(raw).eq(protected_tokens(proposal)) {
         return None;
     }
     let source = words(raw);
@@ -225,6 +239,31 @@ pub fn verified(raw: &str, proposal: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn structured_values_can_finish_locally_only_when_preserved() {
+        let raw = "We paid, um, $14.50 for the add-on to AB-704 at 9:15.";
+        let clean = "We paid $14.50 for the add-on to AB-704 at 9:15.";
+        assert_eq!(verified(raw, clean).as_deref(), Some(clean));
+        for (from, to) in [
+            ("$14.50", "$14, 50"),
+            ("$14.50", "14.50"),
+            ("add-on", "add on"),
+            ("AB-704", "AB 704"),
+            ("9:15", "9.15"),
+        ] {
+            assert!(verified(raw, &clean.replace(from, to)).is_none());
+        }
+        assert!(verified("We saw a 4% rise.", "We saw a 4 rise.").is_none());
+        assert!(!eligible("Set the price to $45, no, $35."));
+        assert!(verified("Set the value to -4.", "Set the value to 4.").is_none());
+        assert!(!eligible(
+            "Change the order to AB-704. Actually, make that AB-740."
+        ));
+        assert!(!eligible(
+            "Here is the agenda: review costs, set a date, invite the team."
+        ));
+    }
+
     #[test]
     fn verifies_ordinary_counts_and_spontaneous_hesitations() {
         let raw = "We sent, um, 78 invitations on Friday.";
