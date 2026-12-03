@@ -5033,7 +5033,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#prelude": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "All sections execute this prelude. It derives the real registration inventory and static dependency file list, copies source bytes, hashes them and builds a private Git template with literal configuration and settings. Copied hooks are not executed here; each section declares its actual nested suites/probe calls. Whole source hashing also binds shared make_git_main, q_mutate_registry and reporting helpers outside this region.",
       "keys": [],
       "edges": [
@@ -5156,7 +5156,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#CL": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "The scoped CL section executes only the listed fixed nested suites after the shared template setup. No contract probe runs in this section. Nested real config readers remain unmasked.",
       "keys": [],
       "edges": [
@@ -5180,7 +5180,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#RI": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "The scoped RI section executes only the listed fixed nested suites after the shared template setup. No contract probe runs in this section. Nested real config readers remain unmasked.",
       "keys": [],
       "edges": [
@@ -5207,7 +5207,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#WTR": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "The scoped WTR section executes only the listed fixed nested suites after the shared template setup. No contract probe runs in this section. Nested real config readers remain unmasked.",
       "keys": [],
       "edges": [
@@ -5225,7 +5225,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#MC6": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "The scoped MC6 section executes only the listed fixed nested suites after the shared template setup. No contract probe runs in this section. Nested real config readers remain unmasked.",
       "keys": [],
       "edges": [
@@ -5243,7 +5243,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#SCR": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "The scoped SCR section executes only the listed fixed nested suites after the shared template setup. SCR2 additionally checks the presence of the finite required scratch setting names in the real config; it does not compare their values or unrelated text.",
       "keys": [
         "SCRATCH_AGE_FLOOR_MINUTES",
@@ -5532,7 +5532,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#M": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5555,7 +5555,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#shim": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5578,7 +5578,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#manifest": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5601,7 +5601,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#worktree": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5624,7 +5624,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#N": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5647,7 +5647,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#python3": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5670,7 +5670,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#config": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5693,7 +5693,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#K": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5716,7 +5716,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#P": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. P also invokes the fixed definition-drift test, retaining that test closure.",
       "keys": [],
       "edges": [
@@ -5745,7 +5745,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#S": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5768,7 +5768,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#MT": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5791,7 +5791,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#MC": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "This section runs the copied seated probe/installer against the literal template config and finite local mutations. Config replacements never import shipped values. The source-bound prelude and probe closures retain every reached helper; fixture replacement does not suppress missing or changed dependency fallback.",
       "keys": [],
       "edges": [
@@ -5835,7 +5835,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#IP": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "IP uses the seated probe on the literal private template, then the real interactive-prompt suite and its fixed mutation harness. Only the seated probe/installer receive fixture replacement; the nested suite retains the actual config-presence obligation.",
       "keys": [],
       "edges": [
@@ -6035,7 +6035,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#MF": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "After shared private-template setup, MF executes only the fixed mechanical-findings mutation driver. No contract probe or real entity configuration is read by this section.",
       "keys": [],
       "edges": [
@@ -6126,7 +6126,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#SA": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "SA executes only the fixed stated-actions suite and its mutation driver after shared private-template setup. Both nested calls recreate private configuration; no contract probe runs in this section.",
       "keys": [],
       "edges": [
@@ -6182,7 +6182,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#IL": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "IL runs the seated probe and literal private hook mutations, then the fixed idle-land suite and mutation driver. Both nested calls recreate private entity configuration and Git fixtures.",
       "keys": [],
       "edges": [
@@ -6251,7 +6251,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#WTI": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "After shared template setup, WTI executes only the fixed isolation mutation harness. Its baseline and alive controls retain shipped config dependencies; no contract probe runs here.",
       "keys": [],
       "edges": [
@@ -9129,7 +9129,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#Q": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "Reviewed complete Q section. Seated probe/installer use literal template settings and finite wiring, hash and registry mutations. Hostile Git hook is a literal exit-1 fixture. Nested workspace Python suite is run with mutation recursion disabled and retains real cleanup/QA settings.",
       "keys": [],
       "edges": [
@@ -9158,7 +9158,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#Qscope": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "Reviewed complete Qscope section. Seated probe/installer use literal template settings and finite wiring, hash and registry mutations. Revived hooks are literal exit-0 files. Nested workspace end-to-end suite retains copied real policy and actual land-time scratch readers.",
       "keys": [],
       "edges": [
@@ -11334,7 +11334,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#case7-assertion": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "The mutation driver extracts only the literal C7_OUT Python assertion. It compares generated JSON keys, commands, registrations and idempotence without invoking any hook.",
       "keys": [],
       "edges": [],
@@ -11685,7 +11685,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#base": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "Full base section reviewed: seated probe/installer, finite root-bootstrap donor mutations and case-7 assertion mutations. SC1/SC2 invoke all expanded hook inventory against six literal payloads in a private seated template. Original config values are replaced before execution.",
       "keys": [],
       "edges": [
@@ -12084,7 +12084,7 @@
     },
     "scripts/hooks/contract-integrity.test.sh#list": {
       "source": "scripts/hooks/contract-integrity.test.sh",
-      "sha256": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+      "sha256": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
       "evidence": "ci-units.test.sh invokes only --list. It scans its own section/case markers with awk and exits before the shared fixture prelude, probe or nested tests. Config text elsewhere in the source is not executed on this path.",
       "keys": [],
       "edges": [],
@@ -18363,7 +18363,7 @@
         "scripts/hooks/claim-roles.mutation.sh": "a944078a0adb68c9df51d1bc25a76faa2d9f7276d6ba627f03358aeb626406dd",
         "scripts/hooks/contract-integrity-layer-ep.sh": "6e0495fec5001db83cf350e6b2425c9fd86c2b83628a9dd7d24dbae072f877fe",
         "scripts/hooks/contract-integrity-probe.sh": "56686f9d243f75ff512f0a86991d6402783f298d3ed096964b659fcb9c9646d0",
-        "scripts/hooks/contract-integrity.test.sh": "ba1caac797c84fd8cdf3b0de6a7a4622005b31b85febacf63cab723b897f060f",
+        "scripts/hooks/contract-integrity.test.sh": "2087372ee11f72121d3c2d73531ec1fc68c9618fb486941691000fc5577700b3",
         "scripts/hooks/engine-status.sh": "3bf3eba89cf1f19bddd0338a012d2306a7a533e6d383eaa9a5000dd8af0a771d",
         "scripts/hooks/guard-agent-state-claims.sh": "2d07a3110b962c142d97522a9fee1fed62d4dfcedbb7c03c5d2661ffc0a98581",
         "scripts/hooks/guard-bash-main-writes.sh": "c58418860882031f0823e8047b267b4366983553c3a32206acbb94c7ec804a7c",
