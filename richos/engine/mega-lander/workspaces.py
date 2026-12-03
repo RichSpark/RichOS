@@ -8330,7 +8330,14 @@ def _delete(rec, workspaces, branches, why, processes=None, deadline=None, memo=
                 break
             if out_of_time("%s was deleted" % w.get("path")):
                 break
-            caches = workspace_build_caches(w.get("path"))
+            path = w["path"]
+            # Git can remove the checkout before its confirmation runs out of time.
+            # Keep its cache inventory on the workspace record until retirement runs.
+            caches = w.get("pending_build_caches") or []
+            if os.path.isdir(path):
+                caches = list(dict.fromkeys(caches + workspace_build_caches(path)))
+            if caches:
+                w["pending_build_caches"] = caches
             try:
                 ok, err = remove_workspace(w, deadline=deadline)
             except Deadline as e:
@@ -8338,8 +8345,11 @@ def _delete(rec, workspaces, branches, why, processes=None, deadline=None, memo=
                 held = True
                 break
             if ok:
+                if caches and out_of_time("the build caches for %s were retired" % path):
+                    break
+                discard_build_caches(rec["key"], path, caches)
+                w.pop("pending_build_caches", None)
                 w["deleted_at"] = iso()
-                discard_build_caches(rec["key"], w.get("path"), caches)
             else:
                 failures.append(err)
     untouched = []

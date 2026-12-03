@@ -4665,6 +4665,55 @@ class HuntV2_03_TheBudgetBoundsEveryCleanupStage(Base):
                 self.assertNotIn(path, [w["path"] for w in ws.worktree_list(self.entity)])
                 self.assertNotIn(branch, branches(self.entity))
 
+    def test_cleanup_retires_nested_cargo_cache_after_git_removal_spends_budget(self):
+        import hashlib
+
+        rec, path = self._discarded("zach-opus-cache-budget")
+        branch = "worktree-agent-" + rec["agent_id"]
+        crate = os.path.join(path, "nested-crate")
+        os.makedirs(crate)
+        with open(os.path.join(crate, "Cargo.toml"), "w") as f:
+            f.write('[package]\nname = "fixture"\nversion = "0.1.0"\n')
+        run("git", "-C", path, "add", "nested-crate/Cargo.toml")
+
+        def cargo_cache(anchor):
+            key = hashlib.sha256(anchor.encode()).hexdigest()[:24]
+            folder = os.path.join(self.env.caches, "cargo-target", "workspaces", key)
+            os.makedirs(folder)
+            return folder
+
+        mine, neighbor = cargo_cache(crate), cargo_cache(self.other)
+        self.assertEqual(ws.workspace_build_caches(path), [mine])
+        clock = [100.0]
+        real_git = ws.git
+        calls = []
+
+        def controlled_git(repo, *args, **kwargs):
+            if args[0] in ("worktree", "branch"):
+                calls.append((args[:2], clock[0]))
+            reply = real_git(repo, *args, **kwargs)
+            if args[:2] == ("worktree", "remove"):
+                self.assertEqual(reply[0], 0, reply)
+                clock[0] = 101.0
+            return reply
+
+        with patch.object(ws, "stop_containers", return_value={}), \
+                patch.object(ws, "stop_test_instances", return_value={}), \
+                patch.object(ws, "now", side_effect=lambda: clock[0]):
+            with patch.object(ws, "git", side_effect=controlled_git):
+                self.assertFalse(ws._delete(rec, ws.live_workspaces(rec), branches=True, why="discarded",
+                                           processes={}, deadline=100.04))
+            self.assertEqual(calls, [(("worktree", "list"), 100.0), (("worktree", "remove"), 100.0)])
+            self.assertFalse(os.path.lexists(path))
+            self.assertTrue(os.path.isdir(mine))
+            self.assertEqual(ws.workspace_build_caches(path), [])
+            self.assertEqual(self.rec(rec["name"])["deletion"]["attempts"], 0)
+
+            self.assertEqual(ws.retry_due(), [(rec["key"], True)])
+        self.assertFalse(os.path.lexists(mine))
+        self.assertTrue(os.path.isdir(neighbor))
+        self.assertNotIn(branch, branches(self.entity))
+
     def test_recovered_lock_does_not_admit_a_branch_retry_after_the_deadline(self):
         branch = "cc/zach-opus-recovered"
         run("git", "-C", self.other, "branch", branch)
