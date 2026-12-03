@@ -1923,7 +1923,7 @@
   const vocabularyRules = {};
   let vocabularyCompany = null;
   let vocabularyPreview = false;
-  let automaticCleanup = false;
+  let automaticCleanup = false, spellingMemory = null;
   let writingAllowed = !!preset.writingAllowed;
   const vocabularyFixture = Object.assign({previewAvailable:true,error:null,failNextSave:null}, preset.dictationVocabulary || {});
   function vocabularyView() {
@@ -4039,7 +4039,10 @@
             dictationCalls.push({cmd,on:args.on});
             automaticCleanup = args.on;
           }
-          return {enabled:automaticCleanup};
+          if (args.learn && automaticCleanup) spellingMemory = {generation:"fixture", pairs:[{from:"Karen", to:"Karin", confirmed:true}]};
+          if (!automaticCleanup || args.learn === false) spellingMemory = null;
+          if (spellingMemory && args.generation === spellingMemory.generation) spellingMemory.pairs.splice(args.forget, 1);
+          return {enabled:automaticCleanup, memory:spellingMemory};
         case "dictation_set_preview":
           dictationCalls.push({cmd,on:!!args.on});
           vocabularyPreview = !!args.on;

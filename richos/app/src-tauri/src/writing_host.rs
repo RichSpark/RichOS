@@ -212,10 +212,13 @@ pub fn dictation_writing_allowed(app:AppHandle,on:Option<bool>)->Result<Value,St
 /// The switch itself explains the per-dictation text transfer. Its grant is
 /// separate from consent for a user-requested proposal and follows the account.
 #[richos_command::command]
-pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<Value, String> {
+pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>, learn: Option<bool>, forget: Option<usize>, generation: Option<String>) -> Result<Value, String> {
     let current = binding(&app);
     if let Some(on) = on {
         store::update(&app.state::<AppState>().data_dir, |s| {
+            if !on || s.automatic_cleanup_consent.as_ref() != Some(&current) {
+                s.spelling_memory = None;
+            }
             s.automatic_cleanup_consent = on.then(|| current.clone());
             s.cleanup_during_capture = on;
             s.personal_spelling_context = on;
@@ -234,7 +237,36 @@ pub fn dictation_automatic_cleanup(app: AppHandle, on: Option<bool>) -> Result<V
             link.tell(&AppMessage::SettingsChanged);
         }
     }
-    Ok(json!({"enabled": automatic_allowed(&app, &current)}))
+    let state = app.state::<AppState>();
+    let settings = if learn.is_some() || forget.is_some() {
+        let saved = store::try_update(&state.data_dir, |s| {
+            if s.automatic_cleanup_consent.as_ref() != Some(&current) {
+                return Err("Enable automatic cleanup first.".into());
+            }
+            if let Some(enable) = learn {
+                if enable {
+                    s.spelling_memory.get_or_insert_with(Default::default);
+                } else {
+                    s.spelling_memory = None;
+                }
+            }
+            if let Some(index) = forget {
+                if !s.spelling_memory.as_mut().is_some_and(|m| m.forget(generation.as_deref().unwrap_or_default(), index)) {
+                    return Err("The saved spellings changed. Reopen settings.".into());
+                }
+            }
+            Ok(())
+        })?;
+        if let Some(link) = app.try_state::<Arc<crate::dictation_app::Link>>() {
+            link.tell(&AppMessage::SettingsChanged);
+        }
+        saved
+    } else {
+        store::read(&state.data_dir)?
+    };
+    let enabled = settings.automatic_cleanup_consent.as_ref() == Some(&current);
+    let memory = settings.spelling_memory.filter(|_| enabled).map(|m| m.view());
+    Ok(json!({"enabled": enabled, "memory": memory}))
 }
 
 pub fn on_message(app:&AppHandle,message:Option<&ToolMessage>) {

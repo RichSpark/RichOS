@@ -21,7 +21,7 @@ use super::appkit::{self, Kind};
 use super::bar::{self, Bar, Menu, MenuMessage, UiEvent, UiTx, MENU};
 use super::ipc::{self, AppMessage, Hub, ToolMessage};
 use super::keytap::{self, KeyTap, TapEvent};
-use super::{insert, log, menubar, scratch::Scratch, store};
+use super::{insert, log, menubar, scratch::Scratch, store, timings};
 use richos_voice::capture::{self, AudioSource, Capture};
 use richos_voice::dictation::{
     decode_bound, judge_recording, judge_transcript, pick_model, Draft, Drafts, Insert, ModelPick, Phase, Problem, Recording, Session,
@@ -625,6 +625,8 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
 struct Tool {
     assistance: Option<writing::Assistance>,
     cleanup_anchor: Option<insert::Anchor>,
+    learning_generation: Option<String>,
+    learning_count: Option<isize>,
     writing_client: Option<u64>,
     automatic_replies: Arc<automatic::Replies>,
     timings: Option<super::timings::Timings>,
@@ -708,6 +710,8 @@ impl Tool {
         Tool {
             assistance: None,
             cleanup_anchor: None,
+            learning_generation: None,
+            learning_count: None,
             writing_client: None,
             automatic_replies,
             timings: None,
@@ -1107,6 +1111,11 @@ impl Tool {
                         self.instruction_done(result.instruction.take(),result.outcome);continue;
                     }
                     self.cleanup_anchor=result.anchor.take();
+                    self.learning_count = self.learning_generation.as_ref().and_then(|generation| {
+                        let settings = store::read(&self.data_dir).ok()?;
+                        if super::learning::active(&settings)?.generation != *generation { return None; }
+                        self.cleanup_anchor.as_ref()?.spelling_sample(None).map(|(count, _)| count)
+                    });
                     if let (Some(draft), Some(delivery)) = (result.draft.take(), result.delivery) {
                         let copied = if delivery == insert::Delivery::Check
                             && self.drafts.protects_unresolved(draft_now()) {
@@ -1649,7 +1658,31 @@ impl Tool {
         if let Some(id)=self.reset_cleaner(){self.hub.broadcast(&ToolMessage::Cleaner{id,action:"canceled".into(),payload:serde_json::json!({})});}
     }
     fn listen(&mut self) {
-        if !self.instruction_recording() {self.cancel_assistance();self.cleanup_anchor=None;}
+        if !self.instruction_recording() {
+            self.cancel_assistance();
+            let previous = self.cleanup_anchor.take();
+            if let (Some(anchor), Some(count), Some(generation), Some(draft)) =
+                (previous, self.learning_count.take(), self.learning_generation.take(), self.drafts.cleanup_subject(draft_now()))
+            {
+                if self.secure.is_none() && self.cleaner_target.is_none() && draft.text == anchor.original {
+                    let dir = self.data_dir.clone();
+                    let seq = self.capture_seq;
+                    let hub = self.hub.clone();
+                    // The optional observation must never hold up microphone startup.
+                    std::thread::Builder::new().name("dictation-spelling".into()).spawn(move || {
+                        let outcome = super::learning::observe(&dir, &generation, &anchor, count).unwrap_or("unmeasured");
+                        timings::feedback(seq, "spelling_observation", outcome);
+                        if matches!(outcome, "possible_spelling" | "repeated_spelling" | "undone_spelling") {
+                            hub.broadcast(&ToolMessage::SettingsChanged);
+                        }
+                    }).ok();
+                }
+            }
+            self.learning_generation = self.settings.spelling_memory.as_ref().and_then(|_| {
+                let settings = store::read(&self.data_dir).ok()?;
+                Some(super::learning::active(&settings)?.generation.clone())
+            });
+        }
         self.capture_seq+=1;
         self.close_menu();
         self.show_bar(BarView::Hidden);
@@ -2125,7 +2158,9 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
         return Err(then.unwrap_or(Problem::DidNotCatch));
     }
     let original = words;
-    let saved = store::read(data_dir).ok().and_then(|s| super::vocabulary::Saved::read(&s.vocabulary).ok());
+    let settings = store::read(data_dir).ok();
+    let learning = settings.as_ref().and_then(super::learning::active).map(|m| m.generation.clone());
+    let saved = settings.and_then(|s| super::vocabulary::Saved::read(&s.vocabulary).ok());
     let snapshot = text.vocabulary.filter(|_| !text.vocabulary_revoked.load(Ordering::Acquire));
     let words = saved.map_or_else(|| original.clone(), |saved| saved.apply(&original, snapshot));
     if words != original {
@@ -2152,13 +2187,30 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
             });
             let reused = prepared.is_some();
             let checked_at = Instant::now();
-            let result = prepared.map_or_else(|| cleanup.revise_before(&words, data_dir, stop, destination, started + richos_core::writing::DEADLINE), Ok).and_then(|revision| {
+            let mut learned_spelling = false;
+            let result = prepared.map_or_else(|| cleanup.revise_before(&words, data_dir, stop, destination, started + richos_core::writing::DEADLINE), Ok).and_then(|mut revision| {
+                if learning.is_some() && words == original && revision.provider_failure.is_none()
+                    && !revision.locally_corrected && revision.spelling_hints.unwrap_or(0) == 0
+                    && !text.vocabulary_revoked.load(Ordering::Acquire)
+                {
+                    let learned = store::read(data_dir).ok().and_then(|s| {
+                        if s.automatic_cleanup_consent.as_ref() != Some(cleanup.consent) { return None; }
+                        let memory = super::learning::active(&s)?;
+                        if learning.as_ref() != Some(&memory.generation) { return None; }
+                        memory.respecting_vocabulary(&words, &revision.text, &s.vocabulary)
+                    });
+                    if let Some(value) = learned.filter(|value| automatic::usable(destination, value) && destination.accepts_prose()) {
+                        revision.text = value;
+                        learned_spelling = true;
+                    }
+                }
                 automatic::usable(destination, &revision.text)
                     .then_some(revision).ok_or(richos_core::writing::Failure::Invalid)
             });
             if let Some(t) = timings {
                 t.event("automatic_cleanup_completed", serde_json::json!({
                     "cleanup_ms": started.elapsed().as_millis(),
+                    "learned_spelling": learned_spelling,
                     "prepared_during_capture": reused,
                     "preparation": preparation,
                     "prepared_check_ms": checked_at.duration_since(started).as_millis(),

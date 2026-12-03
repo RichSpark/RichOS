@@ -491,6 +491,15 @@ async function main() {
     await automatic.click();
     await page.waitForFunction(() => document.querySelector('[data-act="automatic-cleanup"]').getAttribute("aria-checked") === "true");
     assert((await calls(page)).includes("dictation_automatic_cleanup:true"));
+    assert((await text(page, "#dict-more-body")).includes("To recover the original wording"));
+    const learning = page.getByRole("switch", {name:"Learn spelling corrections", exact:true});
+    assertEqual(await learning.getAttribute("aria-checked"), "false");
+    await learning.click();
+    const forget = page.getByRole("button", {name:"Forget Karin"});
+    await forget.click();
+    await forget.waitFor({state:"detached"});
+    await learning.click();
+    assertEqual(await learning.getAttribute("aria-checked"), "false");
     assertEqual(await writing.getAttribute("aria-checked"),"false");
     await automatic.click();
     await page.waitForFunction(() => document.querySelector('[data-act="automatic-cleanup"]').getAttribute("aria-checked") === "false");

@@ -7308,7 +7308,7 @@ fn clear_dictation_drafts(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
         let manual = writing_host::dictation_writing_allowed(app.clone(), Some(false));
-        let automatic = writing_host::dictation_automatic_cleanup(app.clone(), Some(false));
+        let automatic = writing_host::dictation_automatic_cleanup(app.clone(), Some(false), None, None, None);
         if manual.is_err() || automatic.is_err() {
             eprintln!("[richos] writing permission could not be saved after the account change");
         }

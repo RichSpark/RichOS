@@ -195,6 +195,17 @@
 
   let vocabulary = null, vocabularyBusy = false, vocabularyError = null, vocabularyForm = null;
   let vocabularyPicker = false, moreOptions = false, vocabularySaved = false, vocabularyEpoch = 0;
+  let spellingMemory = null;
+  function spellingOptions() {
+    if (!automaticCleanup) return "";
+    const pairs = spellingMemory?.pairs || [];
+    const rows = pairs.map((pair, index) => {
+      const conflict = pairs.some(other => other.from.toLowerCase() === pair.from.toLowerCase() && other.to !== pair.to);
+      const status = conflict ? "Paused because spellings conflict" : pair.confirmed ? "Learned" : "Waiting for a second correction";
+      return `<div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">${esc(pair.from)} → ${esc(pair.to)}</span><span class="mo-row-s">${status}</span></span><button type="button" class="voc-edit" data-act="forget-spelling" data-index="${index}" aria-label="Forget ${esc(pair.to)}" ${writingBusy ? "disabled" : ""}>Forget</button></div>`;
+    }).join("");
+    return `<div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Learn spelling corrections</span><span class="mo-row-s">When you dictate again in the same supported field, RichScribe can check a short stretch of text around the last insertion. It saves up to 64 name changes on this Mac across companies and records whether the text changed. After two matching corrections it can reuse a spelling. Turning this or automatic cleanup off erases saved changes.</span></span><button class="dict-switch" type="button" role="switch" data-act="learn-spelling" aria-label="Learn spelling corrections" aria-checked="${!!spellingMemory}" ${writingBusy ? "disabled" : ""}></button></div>${rows}<p class="mo-note">${ICON.info}<span>To recover the original wording after cleanup, press Option + ${esc(keyName())} before you dictate again. If the text has changed, you can copy the original instead.</span></p>`;
+  }
   let writingAllowed = false, writingBusy = false, automaticCleanup = false;
   window.addEventListener("richos:company-order-changed", () => {
     if (!sheet.hidden && vocabularyPicker) paintSheet();
@@ -214,6 +225,7 @@
       const next = replies[0].value;
       vocabulary = next;
       writingAllowed = replies[1].status === "fulfilled" && !!(replies[1].value && replies[1].value.allowed);
+      spellingMemory = replies[2].status === "fulfilled" ? replies[2].value?.memory || null : null;
       automaticCleanup = replies[2].status === "fulfilled" && !!replies[2].value?.enabled;
       vocabularyError = null;
       if (vocabularyForm && vocabularyForm.company !== next.selectedCompany) {
@@ -280,7 +292,7 @@
     html += '</section>';
     const available = !!vocabulary.previewAvailable;
     html += `<section class="dict-sec"><button class="mo-toggle" type="button" data-act="voc-more" aria-expanded="${moreOptions}" aria-controls="dict-more-body">${chevron}More options<span class="mo-sum">Live preview ${!available ? "unavailable" : vocabulary.previewEnabled ? "on" : "off"}</span></button>`;
-    if (moreOptions) html += `<div class="mo-body" id="dict-more-body"><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Live preview</span><span class="mo-row-s">${available ? "See recent words while you speak. The final text may differ." : "Live preview isn't available on this Mac. RichScribe still works."}</span></span><button class="dict-switch" type="button" role="switch" data-act="voc-preview" aria-label="Live preview" aria-checked="${available && vocabulary.previewEnabled}" aria-disabled="${!available}" ${!available || vocabularyBusy ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Allow writing assistance with Claude</span><span class="mo-row-s">When you choose Clean up or Rewrite, your text and instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits. Permission is requested the first time you choose either action.</span></span><button class="dict-switch" type="button" role="switch" data-act="writing-allowed" aria-label="Allow writing assistance with Claude" aria-checked="${writingAllowed}" ${writingBusy || !writingAllowed ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Clean up automatically</span><span class="mo-row-s">RichScribe can send draft text while you speak and matching spelling hints to Claude Code using your current subscription. If Claude Code is unavailable and Codex reviews are enabled in RichOS, Codex can clean up the same text using your ChatGPT subscription. Longer recordings can use several requests. On Apple silicon, RichScribe downloads S1-mini by Superwhisper (484 MB) to format text on this Mac. RichScribe also checks spellings locally against your available RichFinder folders, Loro memory and saved vocabulary across companies. Your audio and file paths stay on this Mac.</span></span><button class="dict-switch" type="button" role="switch" data-act="automatic-cleanup" aria-label="Clean up automatically" aria-checked="${automaticCleanup}" ${writingBusy ? "disabled" : ""}></button></div><p class="mo-note">${ICON.info}<span>Your recent draft stays in memory for up to 30 minutes while RichOS is open. It isn't saved after you quit.</span></p></div>`;
+    if (moreOptions) html += `<div class="mo-body" id="dict-more-body"><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Live preview</span><span class="mo-row-s">${available ? "See recent words while you speak. The final text may differ." : "Live preview isn't available on this Mac. RichScribe still works."}</span></span><button class="dict-switch" type="button" role="switch" data-act="voc-preview" aria-label="Live preview" aria-checked="${available && vocabulary.previewEnabled}" aria-disabled="${!available}" ${!available || vocabularyBusy ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Allow writing assistance with Claude</span><span class="mo-row-s">When you choose Clean up or Rewrite, your text and instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits. Permission is requested the first time you choose either action.</span></span><button class="dict-switch" type="button" role="switch" data-act="writing-allowed" aria-label="Allow writing assistance with Claude" aria-checked="${writingAllowed}" ${writingBusy || !writingAllowed ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Clean up automatically</span><span class="mo-row-s">RichScribe can send draft text while you speak and matching spelling hints to Claude Code using your current subscription. If Claude Code is unavailable and Codex reviews are enabled in RichOS, Codex can clean up the same text using your ChatGPT subscription. Longer recordings can use several requests. On Apple silicon, RichScribe downloads S1-mini by Superwhisper (484 MB) to format text on this Mac. RichScribe also checks spellings locally against your available RichFinder folders, Loro memory and saved vocabulary across companies. Your audio and file paths stay on this Mac.</span></span><button class="dict-switch" type="button" role="switch" data-act="automatic-cleanup" aria-label="Clean up automatically" aria-checked="${automaticCleanup}" ${writingBusy ? "disabled" : ""}></button></div>${spellingOptions()}<p class="mo-note">${ICON.info}<span>Your recent draft stays in memory for up to 30 minutes while RichOS is open. It isn't saved after you quit.</span></p></div>`;
     return html + '</section>';
   }
 
@@ -343,11 +355,16 @@
         finally { writingBusy = false; paint(); }
         break;
       }
+      case "learn-spelling":
+      case "forget-spelling":
       case "automatic-cleanup": {
         if (writingBusy) return;
         writingBusy = true; vocabularyEpoch++; paint();
         try {
-          const next = await bridge.invoke("dictation_automatic_cleanup", {on:!automaticCleanup});
+          const change = button.dataset.act === "forget-spelling" ? {forget:Number(button.dataset.index), generation:spellingMemory.generation}
+            : button.dataset.act === "learn-spelling" ? {learn:!spellingMemory} : {on:!automaticCleanup};
+          const next = await bridge.invoke("dictation_automatic_cleanup", change);
+          spellingMemory = next.memory || null;
           automaticCleanup = !!next.enabled;
           vocabularyError = null;
         } catch (_error) {
@@ -688,7 +705,7 @@
     if (event.target === sheet) { close(); return; }
     const b = event.target.closest("[data-act]");
     if (!b || !sheet.contains(b)) return;
-    if (b.dataset.act.startsWith("voc-") || ["writing-allowed", "automatic-cleanup"].includes(b.dataset.act)) { await vocabularyAction(b); return; }
+    if (b.dataset.act.startsWith("voc-") || ["writing-allowed", "automatic-cleanup", "learn-spelling", "forget-spelling"].includes(b.dataset.act)) { await vocabularyAction(b); return; }
     switch (b.dataset.act) {
       case "toggle-on": {
         // Said at once, so a second press reads the switch it sees rather than the one in flight.

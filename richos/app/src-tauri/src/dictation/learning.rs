@@ -1,0 +1,389 @@
+//! Optional personal spelling memory. Only a small, repeated name change in
+//! an otherwise identical insertion qualifies. Never store the surrounding draft.
+use super::store::Settings;
+use serde::{Deserialize, Serialize};
+
+const MAX_PAIRS: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Memory {
+    pub generation: String,
+    pairs: Vec<Pair>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Pair {
+    from: String,
+    to: String,
+    confirmed: bool,
+}
+
+pub fn optional<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Memory>, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(serde_json::from_value::<Memory>(value).ok().filter(|m| {
+        !m.generation.is_empty()
+            && m.pairs.len() <= MAX_PAIRS
+            && m.pairs.iter().all(|p| plausible(&p.from, &p.to))
+    }))
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self {
+            generation: richos_core::cleaner::capture_id(),
+            pairs: Vec::new(),
+        }
+    }
+}
+
+impl Memory {
+    pub fn view(&self) -> serde_json::Value {
+        serde_json::json!({"generation":self.generation,"pairs":self.pairs})
+    }
+
+    pub fn forget(&mut self, generation: &str, index: usize) -> bool {
+        if generation != self.generation || index >= self.pairs.len() {
+            return false;
+        }
+        self.pairs.remove(index);
+        self.generation = richos_core::cleaner::capture_id();
+        true
+    }
+
+    pub fn observe(&mut self, before: &str, after: &str) -> &'static str {
+        if before == after {
+            return "unchanged";
+        }
+        // A person who changes a learned spelling back should never have to
+        // fight it again or accidentally teach the inverse replacement.
+        if self
+            .pairs
+            .iter()
+            .any(|p| p.confirmed && reversed(before, after, p))
+        {
+            self.pairs.retain(|p| !reversed(before, after, p));
+            self.generation = richos_core::cleaner::capture_id();
+            return "undone_spelling";
+        }
+        let Some((from, to)) = change(before, after) else {
+            return "other_edit";
+        };
+        if let Some(pair) = self.pairs.iter_mut().find(|p| p.from == from && p.to == to) {
+            pair.confirmed = true;
+            return "repeated_spelling";
+        }
+        if self.pairs.len() >= MAX_PAIRS {
+            return "memory_full";
+        }
+        self.pairs.push(Pair {
+            from,
+            to,
+            confirmed: false,
+        });
+        "possible_spelling"
+    }
+
+    pub fn respecting_vocabulary(
+        &self,
+        original: &str,
+        edited: &str,
+        raw: &serde_json::Value,
+    ) -> Option<String> {
+        let saved = super::vocabulary::Saved::read(raw).ok()?;
+        let rules = saved
+            .personal
+            .iter()
+            .chain(saved.by_company.values().flatten());
+        let lower = original.to_lowercase();
+        for rule in rules {
+            if [&rule.spelling, &rule.heard_as]
+                .iter()
+                .any(|s| !s.trim().is_empty() && lower.contains(&s.to_lowercase()))
+            {
+                return None;
+            }
+        }
+        self.apply(original, edited)
+    }
+
+    fn apply(&self, original: &str, edited: &str) -> Option<String> {
+        if !prose(original) || !prose(edited) {
+            return None;
+        }
+        let mut changes = Vec::new();
+        for pair in &self.pairs {
+            if !pair.confirmed
+                || !plausible(&pair.from, &pair.to)
+                || self
+                    .pairs
+                    .iter()
+                    .any(|p| p.from.eq_ignore_ascii_case(&pair.from) && p.to != pair.to)
+                || matches_for(original, &pair.from).next().is_none()
+            {
+                continue;
+            }
+            for at in matches_for(edited, &pair.from) {
+                changes.push((at, at + pair.from.len(), pair.to.as_str()));
+            }
+        }
+        changes.sort_unstable();
+        if changes.is_empty() || changes.windows(2).any(|w| w[0].1 > w[1].0) {
+            return None;
+        }
+        let mut result = edited.to_owned();
+        for (i, j, name) in changes.into_iter().rev() {
+            result.replace_range(i..j, name);
+        }
+        (result.chars().count() <= richos_core::writing::MAX_CHARACTERS).then_some(result)
+    }
+}
+
+pub fn active(s: &Settings) -> Option<&Memory> {
+    (s.on && s.automatic_cleanup_consent.is_some())
+        .then_some(s.spelling_memory.as_ref())
+        .flatten()
+}
+
+// Hold the store lock only for the local update. A concurrent forget, account
+// change or revocation invalidates both the sample and any pending update.
+pub fn observe(
+    dir: &std::path::Path,
+    generation: &str,
+    anchor: &super::insert::Anchor,
+    count: isize,
+) -> Option<&'static str> {
+    let allowed = |s: &Settings| active(s).is_some_and(|m| m.generation == generation);
+    if !allowed(&super::store::read(dir).ok()?) {
+        return None;
+    }
+    let (_, edited) = anchor.spelling_sample(Some(count))?;
+    let _lock = super::store::lock(dir).ok()?;
+    let mut settings = super::store::read(dir).ok()?;
+    if !allowed(&settings) {
+        return None;
+    }
+    let result = settings
+        .spelling_memory
+        .as_mut()?
+        .observe(&anchor.original, &edited);
+    if matches!(
+        result,
+        "possible_spelling" | "repeated_spelling" | "undone_spelling"
+    ) {
+        super::store::write(dir, &settings).ok()?;
+    }
+    Some(result)
+}
+
+fn reversed(before: &str, after: &str, pair: &Pair) -> bool {
+    matches_for(before, &pair.to).any(|i| {
+        after
+            .strip_prefix(&before[..i])
+            .and_then(|s| s.strip_prefix(&pair.from))
+            == Some(&before[i + pair.to.len()..])
+    })
+}
+
+fn prose(s: &str) -> bool {
+    !s.contains(['@', '/', '\\', '`', '_', '"', '“', '”', '#', '='])
+        && !s.split_whitespace().any(|w| {
+            matches!(
+                w.trim_matches(|c: char| !c.is_alphabetic())
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "password"
+                    | "passphrase"
+                    | "secret"
+                    | "token"
+                    | "literal"
+                    | "verbatim"
+                    | "quote"
+                    | "spelled"
+                    | "spell"
+            )
+        })
+}
+
+fn matches_for<'a>(text: &'a str, source: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(source).filter_map(move |(i, _)| {
+        let left = text[..i].chars().next_back();
+        let right = &text[i + source.len()..];
+        let boundary = right.is_empty()
+            || right.starts_with(char::is_whitespace)
+            || right.chars().next().is_some_and(|c| {
+                ".,!?;:".contains(c)
+                    && (right.len() == 1 || right[1..].starts_with(char::is_whitespace))
+            });
+        (left.is_none_or(char::is_whitespace) && boundary).then_some(i)
+    })
+}
+
+fn plausible(from: &str, to: &str) -> bool {
+    if from == to
+        || ![from, to].iter().all(|s| {
+            (3..=48).contains(&s.len())
+                && s.split(' ').count() <= 2
+                && s.split(' ')
+                    .all(|w| w.chars().count() >= 2 && w.chars().all(char::is_alphabetic))
+        })
+        || !to.starts_with(char::is_uppercase)
+    {
+        return false;
+    }
+    let compact = |s: &str| s.to_lowercase().replace(' ', "");
+    let a = compact(from);
+    let b = compact(to);
+    // Avoid learning a change of intent, a sentence-initial capital or a
+    // generic one-word substitution like cloud -> Claude in unrelated prose.
+    if a == b {
+        return from.contains(' ') || to.chars().skip(1).any(char::is_uppercase);
+    }
+    if !from.contains(' ') && !from.starts_with(char::is_uppercase) {
+        return false;
+    }
+    a.chars().next() == b.chars().next() && richos_core::spoken::levenshtein(&a, &b) <= 2
+}
+
+// Require matching words on both sides. This rejects typing beyond the end,
+// replacing the field and compound edits. Preserve punctuation exactly.
+fn change(before: &str, after: &str) -> Option<(String, String)> {
+    if !prose(before) || !prose(after) {
+        return None;
+    }
+    let mut start = 0;
+    for ((i, a), b) in before.char_indices().zip(after.chars()) {
+        if a != b {
+            break;
+        }
+        if a.is_whitespace() {
+            start = i + a.len_utf8();
+        }
+    }
+    if start == 0 {
+        return None;
+    }
+    let mut suffix = 0;
+    for ((i, a), b) in before[start..]
+        .char_indices()
+        .rev()
+        .zip(after[start..].chars().rev())
+    {
+        if a != b {
+            break;
+        }
+        if a.is_whitespace() || ".,!?;:".contains(a) {
+            suffix = before.len() - start - i;
+        }
+    }
+    if suffix == 0 || !before[before.len() - suffix..].contains(char::is_alphabetic) {
+        return None;
+    }
+    let mut end = before.len() - suffix;
+    let mut other = after.len() - suffix;
+    // A shared second name can disambiguate a common first word.
+    if !before[start..end].contains(' ') && before[end..].starts_with(' ') {
+        let next = before[end + 1..]
+            .split(|c: char| !c.is_alphabetic())
+            .next()?;
+        if next.starts_with(char::is_uppercase) && !after[start..other].contains(' ') {
+            end += 1 + next.len();
+            other += 1 + next.len();
+        }
+    }
+    let a = &before[start..end];
+    let b = &after[start..other];
+    plausible(a, b).then(|| (a.to_owned(), b.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repeated_name_changes_transfer_without_learning_the_sentence() {
+        let mut m = Memory::default();
+        let raw = "Please open cloud code today.";
+        let fixed = "Please open Claude Code today.";
+        assert_eq!(m.observe(raw, fixed), "possible_spelling");
+        assert_eq!(m.apply(raw, raw), None);
+        assert_eq!(
+            m.observe("Use cloud code again.", "Use Claude Code again."),
+            "repeated_spelling"
+        );
+        assert_eq!(m.apply(raw, raw).as_deref(), Some(fixed));
+        assert_eq!(m.apply(raw, "Please check the cloud today."), None);
+        assert_eq!(m.apply(raw, "Please open cloud code.txt today."), None);
+        assert!(!m.view().to_string().contains("today"));
+        let id = m.generation.clone();
+        assert!(m.forget(&id, 0));
+        assert!(!m.forget(&id, 0));
+        assert_eq!(m.apply(raw, raw), None);
+    }
+    #[test]
+    fn explicit_vocabulary_and_revocation_take_priority() {
+        let mut m = Memory::default();
+        let raw = "Ask Karen tomorrow.";
+        for _ in 0..2 {
+            m.observe(raw, "Ask Karin tomorrow.");
+        }
+        let rules = serde_json::json!({"selectedCompany":null,"byCompany":{},"personal":[{"spelling":"Karen","heardAs":""}]});
+        assert_eq!(m.respecting_vocabulary(raw, raw, &rules), None);
+        let mut settings = Settings {
+            on: true,
+            spelling_memory: Some(m),
+            ..Settings::default()
+        };
+        assert!(active(&settings).is_none());
+        settings.automatic_cleanup_consent = Some(super::super::store::WritingConsent {
+            account: "a".into(),
+            destination: "b".into(),
+        });
+        assert!(active(&settings).is_some());
+        settings.on = false;
+        assert!(active(&settings).is_none());
+        let mut value = serde_json::to_value(&settings).unwrap();
+        value["spellingMemory"] = serde_json::json!({"generation":"","pairs":[]});
+        assert!(serde_json::from_value::<Settings>(value)
+            .unwrap()
+            .spelling_memory
+            .is_none());
+    }
+
+    #[test]
+    fn reversing_a_learned_edit_removes_it_without_teaching_the_inverse() {
+        let mut m = Memory::default();
+        let raw = "Open cloud code today.";
+        let edited = "Open Claude Code today.";
+        for _ in 0..2 {
+            m.observe(raw, edited);
+        }
+        assert_eq!(m.observe(edited, raw), "undone_spelling");
+        assert!(m.pairs.is_empty());
+    }
+
+    #[test]
+    fn shared_second_name_limits_the_match() {
+        assert_eq!(
+            change("Open Cloud Code today.", "Open Claude Code today."),
+            Some(("Cloud Code".into(), "Claude Code".into()))
+        );
+    }
+    #[test]
+    fn ambiguity_and_unrelated_edits_do_not_teach_replacements() {
+        let mut m = Memory::default();
+        for name in ["Karin", "Karin", "Keren"] {
+            m.observe("Ask Karen tomorrow.", &format!("Ask {name} tomorrow."));
+        }
+        assert_eq!(m.apply("Ask Karen tomorrow.", "Ask Karen tomorrow."), None);
+        for (a, b) in [
+            ("Ask me tomorrow.", "Ask me next week."),
+            ("Send 30 today.", "Send 40 today."),
+            ("Ask Karen tomorrow.", "Ask Karin tomorrow please."),
+            ("My password is Karen today.", "My password is Karin today."),
+            ("Use the cloud today.", "Use the Claude today."),
+            ("Call Kate now.", "Call Late now."),
+            ("Ask Karen today.", "Ask Karen tomorrow."),
+        ] {
+            assert!(change(a, b).is_none(), "{a}");
+        }
+    }
+}

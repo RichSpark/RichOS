@@ -25,6 +25,7 @@ pub mod bar;
 pub mod insert;
 pub mod ipc;
 pub mod keytap;
+pub mod learning;
 pub mod log;
 pub mod live_preview;
 pub mod menubar;

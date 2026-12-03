@@ -217,6 +217,37 @@ impl Anchor {
             Delivery::Sent|Delivery::Check=>Replacement::Check,_=>Replacement::CopyOnly})
     }
 
+    // Learn only on a verified prose surface. Query the count and a bounded
+    // range, never AXValue, the clipboard or keystrokes. AX offsets are UTF-16.
+    fn learning_count(&self) -> Option<isize> {
+        let field = self.destination.field.as_ref()?;
+        if self.destination.secure || self.range.length > 2048 ||
+            self.destination.permission(false) != DeliveryPermission::Paste ||
+            !self.destination.accepts_prose() { return None; }
+        let value = attribute(field.0, "AXNumberOfCharacters")?;
+        // SAFETY: the owned attribute lives until the number has been copied.
+        let number = unsafe { CFType::wrap_under_get_rule(value.0 as _) }
+            .downcast::<core_foundation::number::CFNumber>()?;
+        isize::try_from(number.to_i64()?).ok().filter(|n| *n >= 0)
+    }
+
+    pub fn spelling_sample(&self, prior: Option<isize>) -> Option<(isize, String)> {
+        let field = self.destination.field.as_ref()?;
+        if unsafe { AXUIElementSetMessagingTimeout(field.0, 0.030) } != 0 { return None; }
+        let sample = (|| {
+            let count = self.learning_count()?;
+            let delta = count.checked_sub(prior.unwrap_or(count))?;
+            if delta.unsigned_abs() > 32 { return None; }
+            let length = self.range.length.checked_add(delta)?;
+            if !(1..=2048).contains(&length) || self.range.location.checked_add(length)? > count { return None; }
+            let text = range_text(field, self.range.location, length)?;
+            if (prior.is_none() && text != self.original) || self.learning_count()? != count { return None; }
+            Some((count, text))
+        })();
+        unsafe { AXUIElementSetMessagingTimeout(field.0, 0.0) };
+        sample
+    }
+
     fn source_selected(&self)->bool {
         self.destination.field.as_ref().is_some_and(|field|selected_range(field)==Some(self.range) &&
             range_text(field,self.range.location,self.range.length).as_deref()==Some(&self.original))

@@ -1,6 +1,6 @@
 //! Undo the last edit using the existing expiring draft. Never synthesize
 //! Command-Z, which might undo unrelated work in another application.
-use super::{draft_now, insert, log, v_code_on_main, Draft, Phase, Tool};
+use super::{draft_now, insert, timings, v_code_on_main, Draft, Phase, Tool};
 use std::sync::atomic::AtomicBool;
 
 fn with_edges(inserted: &str, original: &str) -> String {
@@ -40,6 +40,7 @@ impl Tool {
         let Some(draft) = self.original_draft() else {
             return;
         };
+        self.learning_count = None;
         let replacement = with_edges(&draft.text, &draft.original);
         let result = self
             .cleanup_anchor
@@ -73,7 +74,7 @@ impl Tool {
                 "copy_offered"
             }
         };
-        log::line(&format!("dictation original {outcome}"));
+        timings::feedback(self.capture_seq, "restore_original", outcome);
     }
 }
 

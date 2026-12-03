@@ -268,7 +268,7 @@ impl Tool {
                 match outcome {
                     Ok(insert::Replacement::Replaced {text,anchor})=>{
                         if self.assistance.as_ref().is_some_and(|a|a.mode==Mode::Cleanup) {
-                            self.drafts.revised(text,anchor.as_ref().map(|a|a.source_range()),draft_now());self.cleanup_anchor=anchor;
+                            self.learning_count=None;self.drafts.revised(text,anchor.as_ref().map(|a|a.source_range()),draft_now());self.cleanup_anchor=anchor;
                         }
                         let a=self.assistance.as_mut().unwrap();a.stage="done";a.status=Some("replaced");a.original.clear();a.proposal=None;a.instruction=None;a.anchor=None;
                     }
