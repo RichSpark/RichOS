@@ -781,16 +781,18 @@ class World(object):
                     return ("Codex's handover %r has no commit ID after %s, so no review of it started"
                             % (header[:90], label.group(1)))
                 declared = sha.group(1).lower()
-        if declared:
-            tip = git(repo, "rev-parse", "--verify", "-q", declared + "^{commit}") or ""
-            if not tip.startswith(declared):
-                tip = ""
+        # Persist a dedicated READY's exact commit and evidence before trying
+        # to resolve the object. The pending queue can retry it after a fetch.
+        deferred = bool(ready and declared)
+        if deferred:
+            tip = ""
+        elif declared:
+            tip = codex_exact_tip(repo, declared)
         else:
             # A hash in prose may name main, a proof base or a different repository.
             tip = git(repo, "rev-parse", "--verify", "-q", "refs/heads/%s^{commit}" % branch) or ""
-        if not tip:
-            return ("Codex's handover %r names %s, whose commit %s is not in %s, so no review of it started"
-                    % (header[:90], branch, declared or "(branch head unavailable)", repo))
+        if not tip and not deferred:
+            return codex_commit_problem(header, branch, declared, repo)
         words = codex_words(to_codex, to_rich, branch) if words is None else words
         if not words:
             return NoWords("Codex's handover %r: no entry in %s names %s or comes before Codex first named it, so "
@@ -800,7 +802,7 @@ class World(object):
         os.makedirs(wdir, exist_ok=True)
         if ready:
             # Each READY gets its own snapshot, even when its job and tip match an earlier one.
-            stem = hashlib.sha256(json.dumps([*ready, work, tip]).encode()).hexdigest()
+            stem = hashlib.sha256(json.dumps([*ready, work, declared or tip]).encode()).hexdigest()
         else:
             # Branches such as codex/a_b and codex/a/b must have separate evidence files.
             stem = hashlib.sha256((work + ":" + tip).encode("utf-8")).hexdigest()
@@ -809,8 +811,12 @@ class World(object):
             f.write("".join("%s\n%s\n" % (h, b) for h, b in words))
         with open(cpath, "w", encoding="utf-8") as f:
             f.write("%s\n%s\n" % (header, body))
-        return {"work": work, "repo": repo, "branch": branch, "tip": tip,
-                "words": [wpath], "claims": [cpath], "at": now, "title": header[3:].strip()[:120]}
+        handover = {"work": work, "repo": repo, "branch": branch, "tip": tip,
+                    "words": [wpath], "claims": [cpath], "at": now, "title": header[3:].strip()[:120]}
+        if deferred:
+            handover["declared"] = declared
+            handover["commit_problem"] = codex_commit_problem(header, branch, declared, repo)
+        return handover
 
     def chat_open(self, endpoint):
         """May this chat's handovers be read now? The terminal's watcher: always."""
@@ -894,6 +900,18 @@ class World(object):
             endpoint = owned.get(channel["locator"])
             if endpoint is None:
                 continue
+            if not p["tip"]:
+                if not self.chat_open(endpoint):
+                    continue
+                p["tip"] = codex_exact_tip(p["repo"], p["declared"])
+                if not p["tip"]:
+                    if not p.get("commit_notified"):
+                        try:
+                            p["commit_notified"] = channel_reply(channel["locator"], channel["message_id"],
+                                                                "review-held", p["commit_problem"], self)
+                        except (OSError, ValueError, KeyError) as exc:
+                            channels.diagnostic(channel["locator"], exc)
+                    continue
             base = self.merge_base_for(p["repo"], p["tip"])
             if not base or base == p["tip"]:
                 if (not p.get("range_notified") and (p["repo"], p["tip"], p["work"]) not in reviewed
@@ -1142,6 +1160,16 @@ class NoWords(str):
         problem = super().__new__(cls, message)
         problem.work = work
         return problem
+
+
+def codex_exact_tip(repo, declared):
+    tip = git(repo, "rev-parse", "--verify", "-q", declared + "^{commit}") or ""
+    return tip if tip.startswith(declared) else ""
+
+
+def codex_commit_problem(header, branch, declared, repo):
+    return ("Codex's handover %r names %s, whose commit %s is not in %s, so no review of it started"
+            % (header[:90], branch, declared or "(branch head unavailable)", repo))
 
 
 def codex_range_problem(handover, base):

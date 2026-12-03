@@ -3338,6 +3338,71 @@ assert all("Later instructions" not in Path(item.words[0]).read_text() for item 
 PY
 check "W44 each READY keeps its own claims and instructions through revision and replay" $? "see above"
 
+# W45: the exact commit can arrive after the original READY has been read.
+python3 - "$LIB" "$SB/w45" "$REPO" "$CTIP" "$BASE" <<'PY'
+import os, subprocess, sys
+from pathlib import Path
+
+lib, directory, repo, tip, base = sys.argv[1:]
+sys.path.insert(0, lib)
+import review_watch as rw
+
+root = Path(directory)
+root.mkdir()
+producer = root / "producer.git"
+subprocess.run(["git", "clone", "--bare", "-q", repo, str(producer)], check=True)
+
+
+def git(directory, *args):
+    return subprocess.check_output(["git", "-C", str(directory), "-c", "user.name=Fixture",
+                                    "-c", "user.email=fixture@example.invalid", *args], text=True).strip()
+
+
+tree = git(producer, "rev-parse", tip + "^{tree}")
+declared = git(producer, "commit-tree", tree, "-p", tip, "-m", "Commit absent from the review checkout")
+assert rw.git(repo, "rev-parse", "--verify", "-q", declared + "^{commit}") is None
+assert rw.git(repo, "rev-parse", "--verify", "refs/heads/codex/fixture") != declared
+
+os.environ["REVIEW_WATCH_STATE_DIR"] = directory
+os.environ["CODEX_COORDINATION_ROOT"] = str(root / "coord")
+scope = {"entity_id": "fixture-company", "thread_id": "fixture-chat"}
+locator = rw.channels.connect("Original instructions", "fixture", scope=scope)["locator"]
+connection = [rw.channels.connection(locator)]
+world = object.__new__(rw.World)
+world.repos = ["richos"]
+world.repo_named = lambda name: repo if name == "richos" else ""
+world.merge_base_for = lambda repo, tip: git(repo, "merge-base", base, tip)
+state = {}
+
+ready = f"READY TO LAND: codex/fixture\nRepository: richos\nCommit: {declared}"
+rw.channels.send(locator, "waiting", ready)
+assert world.channel_items(100, state, connection) == ([], [])
+assert len(state["channel_pending"]) == 1
+assert state["channels"][locator]["through"] > 0
+
+rw.channels.send(locator, "amendment", "Later instructions", scope=scope, reply_to="task-context")
+assert world.channel_items(101, state, connection) == ([], [])
+[hold] = [row for row in rw.channels.read(locator)["records"] if row.get("kind") == "review_result"]
+assert hold["reply_to"] == "waiting" and f"commit {declared} is not in" in hold["text"]
+rw.stall_watch._write_json(rw._p("shared.json"), {"codex": state})
+
+git(repo, "fetch", "-q", "--no-tags", str(producer), declared)
+state = rw.stall_watch._read_json(rw._p("shared.json"))["codex"]
+[item], problems = world.channel_items(102, state, connection)
+assert not problems and item.tip == declared and item.base == base
+assert item.channel == {"locator": locator, "message_id": "waiting"}
+assert "Later instructions" not in Path(item.words[0]).read_text()
+assert ready in Path(item.claims[0]).read_text()
+assert len(rw.due([item], rw.Book([], {}, []), 102, {}, 3600)) == 1
+
+state["channels"].clear()
+replayed, _ = world.channel_items(103, state, connection)
+assert [(entry.channel, entry.tip) for entry in replayed] == [(item.channel, declared)]
+assert len(state["channel_pending"]) == 1
+assert [row for row in rw.channels.read(locator)["records"] if row.get("kind") == "review_result"] == [hold]
+PY
+check "W45 a pending READY recovers its exact commit once after a local fetch" $? "see above"
+
 echo
 echo "review-watch.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
