@@ -74,6 +74,54 @@ fn pending_correction(input: &str) -> bool {
     )
 }
 
+// The apparent cue can be an ordinary part of a clause. Only relax the
+// pause check when the final text continues that exact phrase and the edit
+// kept its last word. The normal alignment and tail checks still apply.
+fn ordinary_continuation(input: &str, revision: &str, original: &str) -> bool {
+    let Some(tail) = original.strip_prefix(input).and_then(|s| s.strip_prefix(' ')) else {
+        return false;
+    };
+    let mut previous = input.split_whitespace().rev();
+    let last = previous.next().unwrap_or_default();
+    if revision.trim_end_matches(['.', ',', ' ']).split_whitespace().next_back() != Some(last) {
+        return false;
+    }
+    let before = previous.next().unwrap_or_default();
+    let next = tail.split_whitespace().next().unwrap_or_default();
+    ordinary_phrase(before, last, next)
+}
+
+fn ordinary_phrase(before: &str, last: &str, next: &str) -> bool {
+    matches!((before, last, next),
+        ("say" | "said" | "saying", "no", "to")
+        | (_, "wait", "for" | "until")
+        | ("am" | "is" | "was" | "very" | "really" | "so" | "I'm" | "i'm", "sorry", "about" | "for" | "that")
+        | (_, "actually", "and" | "but"))
+}
+
+// A correction may begin entirely after the prepared input, or straddle
+// the cut. Check the proposed output of every join, without turning a
+// possible cue into an instruction to delete words locally.
+fn unresolved_join(text: &str) -> bool {
+    if richos_core::writing::contains_retraction(text) {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    let mut previous = "";
+    let mut words = lower.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|s| !s.is_empty()).peekable();
+    while let Some(word) = words.next() {
+        if matches!((previous, word), ("make", "it") | ("i", "mean"))
+            || (matches!(word, "no" | "sorry" | "actually" | "wait" | "correction")
+                && !ordinary_phrase(previous, word, words.peek().copied().unwrap_or_default()))
+        {
+            return true;
+        }
+        previous = word;
+    }
+    false
+}
+
 fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
     if super::aligned_tail::same_speech(input, original) {
         let edit = revision.trim_end();
@@ -82,7 +130,9 @@ fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
         }
         return Some(revision.into());
     }
-    if pending_correction(input) || richos_core::writing::model_proposal::needs_full_edit(original) {
+    if (pending_correction(input) && !ordinary_continuation(input, revision, original))
+        || richos_core::writing::model_proposal::needs_full_edit(original)
+    {
         return None;
     }
     continuation::complete(input, revision, original)
@@ -90,7 +140,7 @@ fn complete(input: &str, revision: &str, original: &str) -> Option<String> {
         .or_else(|| super::aligned_tail::complete(input, revision, original))
         // A fluent suffix may just supply the missing replacement value.
         // If the joined result still says the correction, edit the full input.
-        .filter(|joined| !richos_core::writing::contains_retraction(joined))
+        .filter(|joined| !unresolved_join(joined))
 }
 
 // Give a newly completed short utterance one earlier opportunity. A local
@@ -290,6 +340,41 @@ mod tests {
         assert!(due(Duration::from_secs(6),true,short));
         for input in [short.trim_end_matches('.'),"Thursday, I mean.",&short.repeat(12)] {
             assert!(!due(Duration::from_secs(4),false,input));
+        }
+    }
+
+    #[test]
+    fn every_boundary_around_a_late_correction_keeps_only_the_settled_value() {
+        for (whole, old, new) in [
+            ("We need 3 laptops for the new hires in the office, make it 4.", "3", "4"),
+            ("Please order twelve chairs for the conference room next week. Make it fourteen.", "twelve", "fourteen"),
+            ("Meet me on Thursday at the office for the review, I mean Friday.", "Thursday", "Friday"),
+            ("Meet me on Thursday at the office for the review, sorry, Friday.", "Thursday", "Friday"),
+            ("Set the timer for 20 minutes for the pasta, no, 25 minutes.", "20", "25"),
+            ("We meet on Tuesday in the office beside the park, or rather Wednesday.", "Tuesday", "Wednesday"),
+        ] {
+            for (end, _) in whole.match_indices(' ') {
+                let partial = &whole[..end];
+                for edit in [partial.to_owned(), format!("{}.", partial.trim_end_matches([',', '.']))] {
+                    if let Some(joined) = complete(partial, &edit, whole) {
+                        assert!(!joined.contains(old) && joined.contains(new),
+                            "unsafe join at {partial:?} with {edit:?} produced {joined:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_continuations_after_a_pause_can_still_reuse_the_edit() {
+        for (prefix, tail) in [
+            ("The new design in the lobby looks great actually", " and the team agrees with it."),
+            ("I really have to say no", " to the offer from the team."),
+            ("We told the team that we would wait", " for the rest of the group."),
+            ("Please tell the team that I am sorry", " about the delay this morning."),
+        ] {
+            let final_text = format!("{prefix}{tail}");
+            assert_eq!(complete(prefix, prefix, &final_text).as_deref(), Some(final_text.as_str()), "{prefix}");
         }
     }
 
