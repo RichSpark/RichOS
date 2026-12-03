@@ -35,9 +35,11 @@ impl Tool {
                 Phase::Listening { .. } | Phase::Writing
             )
         {
+            timings::feedback(self.capture_seq, "restore_original", "busy");
             return;
         }
         let Some(draft) = self.original_draft() else {
+            timings::feedback(self.capture_seq, "restore_original", "no_eligible_draft");
             return;
         };
         self.learning_count = None;
