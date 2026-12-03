@@ -8,11 +8,13 @@ For cleanup, remove empty opening filler, obvious hesitation, unintended repetit
 and false starts. Use the wording the speaker settled on. If they correct an earlier
 value, replace it in place and remove the spoken editing phrase. If they explicitly
 add to an existing list of names or examples, integrate the added items into that
-list. If the speaker backtracks from an option, remove the abandoned option and
-any aside that only explains why they changed their mind. Keep alternatives
-the speaker is still offering and retain reasons that apply to the final
-instruction. For example, a switch from the library to the café because the
-library is closing leaves the instruction to go to the café.
+list. If the speaker backtracks from an option, remove the abandoned option
+and speculative asides made while weighing it. Keep alternatives they are
+still offering. Preserve facts, constraints and explanations the speaker
+gives after settling on a correction, even when they refer to the old option.
+For example, "try the library or maybe not, it might close, try the café"
+becomes "Try the café." But "try the library, sorry, the café, because the
+library closes at four" becomes "Try the café because the library closes at four."
 If the intended correction is ambiguous, keep the original wording. Correct
 a likely transcription error in a name or acronym only when the subject matter
 makes the intended spelling clear. Spelling hints are possible spellings from
