@@ -17,7 +17,8 @@ const TERMINAL = ['complete', 'partial', 'cancelled'];
 const store = createExportStore();
 
 let activeRun;
-let controlBusy = false;
+let pendingControl;
+let restoration;
 
 export async function selectedTab() {
   const tabs = (await chrome.tabs.query({ url: ORIGINS })).filter(tab => isChatGPTPage(tab.url));
@@ -386,11 +387,10 @@ async function execute(job, { rebindTab = false } = {}) {
   return run.promise;
 }
 
-async function control(work) {
-  if (controlBusy) throw new Error('An export action is already in progress.');
-  controlBusy = true;
-  try { return await work(); }
-  finally { controlBusy = false; }
+function control(work) {
+  if (pendingControl) return Promise.reject(new Error('An export action is already in progress.'));
+  pendingControl = Promise.resolve().then(work).finally(() => { pendingControl = null; });
+  return pendingControl;
 }
 
 export function startExport(kind, message) {
@@ -492,16 +492,23 @@ export async function discoveryAudit(jobId) {
   return job?.id === jobId && job.metaSaved ? store.getDiscoveryAudit(job) : null;
 }
 
-export async function restoreExports() {
-  return control(async () => {
-    if (activeRun) return;
-    const job = await store.getJob(false);
-    if (!job || !AUTOMATIC.includes(job.status)) return;
-    if (!await chrome.alarms.get(JOB_ALARM)) {
-      await chrome.alarms.create(JOB_ALARM, { when: Math.max(Date.now() + 1000, job.resumeAt || 0,
-        job.finishEarly ? 0 : job.rate.cooldownUntil) });
-    }
-  });
+export function restoreExports() {
+  if (restoration) return restoration;
+  // Chrome may deliver onInstalled or onStartup while the cold boot is still
+  // restoring checkpoints. Join that restoration and wait for any user action.
+  restoration = (async () => {
+    while (pendingControl) await pendingControl.catch(() => {});
+    await control(async () => {
+      if (activeRun) return;
+      const job = await store.getJob(false);
+      if (!job || !AUTOMATIC.includes(job.status)) return;
+      if (!await chrome.alarms.get(JOB_ALARM)) {
+        await chrome.alarms.create(JOB_ALARM, { when: Math.max(Date.now() + 1000, job.resumeAt || 0,
+          job.finishEarly ? 0 : job.rate.cooldownUntil) });
+      }
+    });
+  })().finally(() => { restoration = null; });
+  return restoration;
 }
 
 // Register during service-worker evaluation so Chrome can deliver the alarm
@@ -509,7 +516,7 @@ export async function restoreExports() {
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name !== JOB_ALARM) return;
   return (async () => {
-    if (controlBusy || activeRun) {
+    if (pendingControl || activeRun) {
       await chrome.alarms.create(JOB_ALARM, { when: Date.now() + 120_000 });
       return;
     }

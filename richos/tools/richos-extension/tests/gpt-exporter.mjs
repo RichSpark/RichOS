@@ -22,6 +22,7 @@ globalThis.setTimeout = (callback, ms, ...args) => {
   return realSetTimeout(callback, ms, ...args);
 };
 const alarms = new Map();
+let alarmWrites = 0;
 let onAlarm;
 const storage = { 'richos.settings': { callCapture: { enabled: true }, core: { notifyOnFailure: true } } };
 const downloads = [], listeners = [], generated = [], requests = [];
@@ -36,7 +37,10 @@ globalThis.chrome = {
   alarms: {
     onAlarm: { addListener(fn) { onAlarm = fn; } },
     async get(name) { return alarms.get(name); },
-    async create(name, { when }) { alarms.set(name, { name, scheduledTime: when }); },
+    async create(name, { when }) {
+      alarmWrites++;
+      alarms.set(name, { name, scheduledTime: when });
+    },
     async clear(name) { return alarms.delete(name); }
   },
   permissions: { async contains() { return allowed; } },
@@ -223,7 +227,10 @@ test('rate limit waits for Retry-After and the startup alarm resumes on a restor
   assert.equal([...alarms.values()][0].scheduledTime, state.resumeAt);
   alarms.clear();
   tab.id += 1;
-  await module.init();
+  const writesBeforeBoot = alarmWrites;
+  // Cold boot, onInstalled and onStartup all call the same initializer.
+  await Promise.all([module.init(), module.init(), module.init()]);
+  assert.equal(alarmWrites, writesBeforeBoot + 1);
   const [alarm] = alarms.values();
   assert.equal(alarm.scheduledTime, state.resumeAt);
   timeAdvance += state.resumeAt - Date.now();
