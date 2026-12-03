@@ -12,5 +12,69 @@
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 -B -W ignore "$HERE/app.test.py" --part 8/8 || exit 1
-exit 0
+if [[ "${1:-}" == --recovery ]]; then
+    shift
+else
+    python3 -B -W ignore "$HERE/app.test.py" --part 8/8
+fi
+python3 -B -W ignore - "$HERE" "$@" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+import unittest
+from unittest.mock import patch
+
+DesktopWork = runpy.run_path(str(Path(sys.argv[1]) / "app.test.py"))["DesktopWork"]
+
+
+class Recovery(DesktopWork):
+    def test_recovery_prepared_revision(self):
+        draft = self.refused_draft()
+        draft_workspace = self.target_of(draft)
+        revised = {**self.args, "request_id": "revised-draft", "revises": draft["id"],
+                   "brief": "Write the corrected fixture report to result.txt."}
+        ecs = self.app.ecs
+        interrupted = []
+
+        def fail_created(scope, request):
+            work = request.get("work", {})
+            if request["command"] == "observe" and work.get("status") == "created":
+                interrupted.append(work["external_id"])
+                raise OSError("fixture status service unavailable")
+            return ecs(scope, request)
+
+        with patch.object(self.app, "ecs", side_effect=fail_created):
+            with self.assertRaisesRegex(OSError, "fixture status service unavailable"):
+                self.call("prepare", revised)
+        self.assertEqual(len(interrupted), 1)
+        saved = self.record_of({"id": interrupted[0]})
+        workspace = self.target_of(saved)
+        self.assertEqual(saved["status"], "prepared")
+        self.assertTrue(saved["revision_pending"] and saved["ecs_pending"])
+        self.assertTrue(workspace.is_dir())
+        self.assertTrue(draft_workspace.is_dir())
+        self.assertNotIn("settled", self.record_of(draft))
+        with self.assertRaisesRegex(ValueError, "revision is still being finalized"):
+            self.app.dispatch_intent(self.scope, {"tool_input": self.app.agent_call(saved)})
+
+        with patch.object(self.app, "build_spawn_command", side_effect=AssertionError("prepare spawned again")):
+            recovered = self.call("prepare", revised)
+            again = self.call("prepare", revised)
+        self.assertEqual(recovered["id"], saved["id"])
+        self.assertEqual(recovered["status"], "prepared")
+        self.assertEqual(recovered["agent_call"], self.app.agent_call(saved))
+        self.assertEqual(again["agent_call"], recovered["agent_call"])
+        finalized = self.record_of(recovered)
+        self.assertNotIn("revision_pending", finalized)
+        self.assertNotIn("ecs_pending", finalized)
+        self.assertTrue(workspace.is_dir())
+        self.assertEqual(self.record_of(draft)["status"], "blocked")
+        self.assertFalse(draft_workspace.exists())
+
+
+loader = unittest.defaultTestLoader
+methods = sys.argv[2:] or [name for name in loader.getTestCaseNames(Recovery)
+                           if name.startswith("test_recovery_")]
+suite = loader.loadTestsFromNames([f"Recovery.{name}" for name in methods], sys.modules[__name__])
+raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
+PY

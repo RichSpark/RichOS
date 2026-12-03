@@ -1388,12 +1388,15 @@ def revisable_draft(record):
 def finish_draft_revision(scope, root, path, record):
     """Finish a revision only after its prepared receipt and workspace are durable."""
     draft = refresh(read_record(root, record["request"]["revises"]))
+    draft_path = root / (draft["id"] + ".json")
     if not draft.get("settled"):
         reason = "superseded by request %s: %s" % (record["request_id"], NEVER_DISPATCHED)
-        if not revisable_draft(draft) or not settle_undispatched(scope, root / (draft["id"] + ".json"), draft, reason):
+        if not revisable_draft(draft) or not settle_undispatched(scope, draft_path, draft, reason):
             reason = "the refused draft changed while preparing its revision; inspect both receipts"
             settle_undispatched(scope, path, record, reason)
             raise ValueError(reason)
+    elif draft.get("ecs_pending"):
+        project(scope, draft_path, draft)
     # Also covers a retry after the original settlement was saved but this update was not.
     del record["revision_pending"]
     save(path, record)
@@ -1467,6 +1470,12 @@ def prepare(scope_path, scope, args):
                                  % (request_id, old["name"], old["status"], ", ".join(differs)))
             if preparing_elsewhere(old): return receipt(old)   # still being prepared: nothing to settle or project yet
             refresh(old)
+            # Older receipts marked a prepared revision unknown when its status
+            # failed to publish. The payload was saved only after spawn succeeded.
+            if (old["status"] == "unknown" and old.get("revision_pending") and not old.get("settled")
+                    and old.get("payload") and old.get("workspace_ref") and never_started(old)):
+                old["status"] = "prepared"
+                old.pop("problem", None)
             if old["status"] == "prepared" and old["binding"] != scope["binding"] and never_started(old):
                 # A PREPARE FROM AN EARLIER TURN DISPATCHES OR CLEANS UP, never just refuses
                 # (2026-10-28, f0a399b8). Asked again in a later turn of the SAME provider session, it is
@@ -1660,7 +1669,7 @@ def prepare(scope_path, scope, args):
         save(path,record)
         lock_stack.close()
         preparation_refused = False
-        published = False
+        preserve_prepared = False
         try:
             try:
                 ready = json.loads(run(command,cwd=os.environ["RICHOS_ENTITY_ROOT"]))
@@ -1729,8 +1738,10 @@ def prepare(scope_path, scope, args):
                     record["binding"] = scope["binding"]
                 record.update(status="prepared",payload={**ready["payload"],"run_in_background":True},
                     workspace_ref=W.named_key(scope["binding"]["session_id"],name))
-                save(path,record);project(scope,path,record)
-                published = True
+                save(path, record)
+                preserve_prepared = revises is not None
+                project(scope, path, record)
+                preserve_prepared = True
                 if revises is not None:
                     finish_draft_revision(scope, root, path, record)
                 for old_path in abandoned_paths:
@@ -1740,8 +1751,8 @@ def prepare(scope_path, scope, args):
                                             (request_id, NEVER_DISPATCHED))
                 return receipt(record, include_call=True)
         except Exception as error:
-            if published:
-                raise  # Preserve the published receipt so a retry can finish the revision.
+            if preserve_prepared:
+                raise  # Preserve the saved call so a retry can publish it and finish the revision.
             # Workspace creation may already have happened. Never claim rollback here.
             with locked(scope):
                 record = bounded(path)
