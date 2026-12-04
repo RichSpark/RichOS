@@ -6862,6 +6862,8 @@ module.exports = [
   {"s": "Sources for your review", "c": "INFORMATIONAL", "why": "Heading or subtitle identifying the document or its evidence in Output."},
   {"s": "Speaker not identified", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
   {"s": "Start recording in this conversation first.", "c": "ACTIONABLE", "why": "Retry the draft picker here after starting the recording.", "control": ".rb-card button", "fixture": null},
+  {"s": "Approximate playback. Up to 30 seconds from the transcript time.", "c": "INFORMATIONAL", "why": "Describes the legacy clip duration alongside the playback button."},
+  {"s": "· Elapsed across recordings ·", "c": "FRAGMENT", "why": "Separates the meeting name from the elapsed interval on a rejoined call."},
   {"s": "That recording has changed.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
   {"s": "The copy exceeds 64 KB. Review the changes manually.", "c": "ACTIONABLE", "why": "Reduce the selected replacements in the review or edit the original separately.", "control": ".rb-review input", "fixture": null},
   {"s": "The draft changed. Review the latest version before copying or saving.", "c": "ACTIONABLE", "why": "Review latest version reloads the source and proposes changes against the current text.", "control": ".rb-actions button", "fixture": null},
