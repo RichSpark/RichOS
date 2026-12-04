@@ -1702,7 +1702,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sourceRun = nil
         reopening = nil
         if current.workspaceID != view.workspaceID { visitFrames = [:] }
-        if current.workspaceID != view.workspaceID || freshVisit { restoredSources = [:] }
+        // Resetting geometry never grants permission to replace a chat or tabs.
+        if current.workspaceID != view.workspaceID || reopenSources { restoredSources = [:] }
         if freshVisit { visitFrames[view] = nil }
         authorizingAccessibility = false
         openingPlaces = [:]
@@ -3487,10 +3488,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let id = item.windowID
                     guard let source = item.source, source.kind == .richFiles || source.kind == .richOS,
                           let window = linked[id] else { continue }
-                    if reopening {
+                    if reopening || source.kind == .richOS {
                         let fresh = await SuiteSources.capture(window, includingShelf: true)
                         guard !Task.isCancelled, self.generation == token else { return }
-                        if fresh.map(source.matchesSuiteSnapshot) != true { self.restoredSources[id] = .needsWindow }
+                        if reopening {
+                            if fresh.map(source.matchesSuiteSnapshot) != true { self.restoredSources[id] = .needsWindow }
+                        } else if !SuiteSources.sameConversation(source, fresh) {
+                            self.restoredSources[id] = .needsChat
+                        }
                     }
                     // Restoring one member refreshes the whole view. The same
                     // window can still contain a different chat or set of tabs.
