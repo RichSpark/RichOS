@@ -37,6 +37,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/RichDesktop/Workspaces.json"))
     private let focus = NativeFocus()
+    private lazy var docking = DockDrag(native: focus)
     private let surface = CanvasSurface()
     private let canvasActions = WorkspaceBar()
     private var mapTask: Task<Void, Never>?
@@ -178,6 +179,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         status.button?.setAccessibilityLabel("RichDesktop")
         status.button?.toolTip = "RichDesktop"
+        docking.notice = { [weak self] message in self?.showFocusNotice(message) }
+        docking.changed = { [weak self] in self?.rebuildMenu() }
+        refreshDocking()
         shortcuts = DesktopShortcuts { [weak self] command in self?.perform(command) }
         updateScreen()
         rebuildMenu()
@@ -185,6 +189,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dockMonitor = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                self.refreshDocking()
                 if self.current == .desktop, !self.backgroundOnly { self.updateControls() }
                 self.controls.refreshDock()
             }
@@ -234,7 +239,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
+    private func refreshDocking() {
+        docking.enable(current == .desktop && !backgroundOnly && !storageProblem &&
+                       UserDefaults.standard.object(forKey: "WindowDocking") as? Bool != false)
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        docking.enable(false)
         dismissFocusNotice()
         stopObservingFocusedEscape()
         panel.orderOut(nil)
@@ -1011,6 +1022,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false, deferFocus: Bool = false,
                       resize: Set<UUID> = [], resuming: [UUID: CGRect] = [:]) {
+        if view != current { docking.enable(false) }
         let mapSpan = view == .overview ? DesktopTiming.Span() : nil
         if edit != nil, view != current {
             doneArrange()
@@ -2744,6 +2756,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func displaysChanged() {
+        docking.abort()
         guard let previous = coordinates else { updateScreen(); updateControls(); return }
         let displays = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
         guard let surviving = displays.first(where: { $0.id == previous.id }),
