@@ -173,7 +173,18 @@ struct DockPlacement {
             case .resize(let size):
                 answered = WindowAccessibility.resize(window.element, to: size)
             }
-            let first = live(id)
+            var first = live(id)
+            // An app can acknowledge a move before either AX or the
+            // compositor has advanced from the verified starting frame.
+            // Do not undo its preceding resize while the move is in flight.
+            // Wait only at that exact old frame. Never send the move twice.
+            if answered, case .move = field, first == prior {
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+                while first == prior, allowed(), ProcessInfo.processInfo.systemUptime < deadline {
+                    Thread.sleep(forTimeInterval: 0.006)
+                    first = live(id)
+                }
+            }
             let immediate = first != nil
             if !answered { failure = "native write did not answer successfully" }
             else if !immediate { failure = "native readback unavailable" }
@@ -184,6 +195,7 @@ struct DockPlacement {
             }
             last[id] = field.attributable(from: prior, observed: observed, answered: answered && immediate,
                                           tolerance: tolerance)
+            if answered && immediate && observed != last[id] { failure = "readback changed another field" }
             return answered && immediate && observed == last[id] && allowed()
         }
         func place(_ id: UUID) -> Bool {
@@ -202,7 +214,11 @@ struct DockPlacement {
                 }
             }
             if last[id]?.origin != target.origin && !write(.move(target.origin), to: id, window: w) { return false }
-            return last[id]?.dockMatches(target, tolerance: tolerance) == true
+            guard last[id]?.dockMatches(target, tolerance: tolerance) == true else {
+                failure = "native position did not reach destination"
+                return false
+            }
+            return true
         }
 
         // A large explicit layout change can keep an app redrawing after
@@ -268,6 +284,7 @@ struct DockPlacement {
             let finalGroups = result.adjusted.map { change in
                 change.groups.compactMap { change.after.groups[$0] }
             } ?? groups
+            if !allowed() { failure = "placement interrupted" }
             if placed, finalGroups.allSatisfy({ $0.matches(last, scale: 1 / tolerance) }),
                ids.allSatisfy(unchanged), allowed() {
                 result.accepted = last
