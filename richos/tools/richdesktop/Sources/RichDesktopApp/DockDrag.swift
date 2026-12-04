@@ -70,7 +70,7 @@ final class DockDrag {
         enabled = true
         input.start()
         if starting {
-            DesktopTiming.record(.dockInput, span: DesktopTiming.Span(), outcome: input.ready && outline.available ? .complete : .unavailable)
+            DesktopTiming.record(.dockInput, span: DesktopTiming.Span(), outcome: input.ready ? .complete : .unavailable)
         }
     }
 
@@ -102,7 +102,7 @@ final class DockDrag {
                   let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeFrame.contains(event.point) == true }),
                   let display = DisplayCoordinates(screen: screen) else { return }
             let linked = ids.first { $0.key.number == row.number }.flatMap { layout.group(of: $0.value) } != nil
-            let p = Press(event, row, display, screen.backingScaleFactor, linked: linked, capable: input.ready && outline.available)
+            let p = Press(event, row, display, screen.backingScaleFactor, linked: linked, capable: input.ready)
             press = p
             let point = event.point
             Task { [weak self, weak p] in

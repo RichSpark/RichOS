@@ -1,75 +1,94 @@
 import AppKit
-import Metal
+import CoreVideo
 import QuartzCore
 import RichDesktopCore
 
-/// A click-through drawing above the native drag. A drawable's presentation
-/// timestamp is the receipt for this particular preview. A queued redraw or
-/// even a completed render can still be waiting for the next display refresh.
+/// Each picture gets its own click-through window. Paint it before ordering it
+/// in. Require WindowServer to list that exact window on screen across a display
+/// refresh. Reject a release timestamp earlier than confirmation, even when
+/// input was queued while drawing. A stale picture cannot arm its successor.
 @MainActor
 final class DockOutline {
-    private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                                backing: .buffered, defer: false)
-    private let surface = CAMetalLayer()
-    private let queue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
-    private var revision: UInt64 = 0
+    private var panel: NSPanel?
+    private var refresh: CVDisplayLink?
+    private var confirmedAt: CFTimeInterval?
     private var shown: CFTimeInterval?
     private var choice: DockOffer?
 
-    init() {
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.hidesOnDeactivate = false
-        panel.level = .floating
-        panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
-        surface.device = queue?.device
-        surface.pixelFormat = .bgra8Unorm
-        surface.isOpaque = false
-        surface.framebufferOnly = false
-        surface.allowsNextDrawableTimeout = true
-        let view = NSView()
-        view.layer = surface
-        view.wantsLayer = true
-        panel.contentView = view
-    }
-
-    var available: Bool { queue != nil }
-    var windowNumber: Int { panel.isVisible ? panel.windowNumber : 0 }
+    var windowNumber: Int { panel?.windowNumber ?? 0 }
 
     func clear() {
-        revision &+= 1
+        stopRefresh()
         choice = nil
         shown = nil
-        panel.orderOut(nil)
+        panel?.orderOut(nil)
+        panel = nil
+    }
+
+    private func stopRefresh() {
+        if let refresh { CVDisplayLinkStop(refresh) }
+        refresh = nil
+    }
+
+    private var onScreen: Bool {
+        guard let panel, panel.isVisible, panel.occlusionState.contains(.visible),
+              let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(panel.windowNumber)) as? [[String: Any]],
+              let row = rows.first else { return false }
+        return row[kCGWindowIsOnscreen as String] as? Bool == true &&
+            (row[kCGWindowAlpha as String] as? Double ?? 0) > 0
     }
 
     func displayed(_ offer: DockOffer, by time: CFTimeInterval) -> Bool {
-        guard panel.isVisible, panel.occlusionState.contains(.visible), choice == offer, let shown else { return false }
-        return shown > 0 && shown <= time
+        choice == offer && shown.map { $0 <= time } == true && onScreen
+    }
+
+    private func confirm(_ display: CGDirectDisplayID, panel: NSPanel, span: DesktopTiming.Span) -> Bool {
+        var link: CVDisplayLink?
+        guard CVDisplayLinkCreateWithCGDisplay(display, &link) == kCVReturnSuccess, let link else { return false }
+        confirmedAt = nil
+        let status = CVDisplayLinkSetOutputHandler(link) { [weak self, weak panel] _, _, _, _, _ in
+            let tick = CACurrentMediaTime()
+            DispatchQueue.main.async {
+                guard let self, let panel, self.panel === panel, self.shown == nil else { return }
+                guard self.onScreen else { self.confirmedAt = nil; return }
+                if let first = self.confirmedAt, tick > first {
+                    self.shown = CACurrentMediaTime()
+                    self.stopRefresh()
+                    DesktopTiming.record(.dockPreview, span: span, outcome: .complete)
+                } else if self.confirmedAt == nil { self.confirmedAt = CACurrentMediaTime() }
+            }
+            return kCVReturnSuccess
+        }
+        guard status == kCVReturnSuccess, CVDisplayLinkStart(link) == kCVReturnSuccess else { return false }
+        refresh = link
+        return true
     }
 
     @discardableResult
     func show(on display: DisplayCoordinates, scale: CGFloat, source: UUID, names: [UUID: String],
               offers: [DockOffer], selected: DockOffer?, frames: [UUID: CGRect] = [:],
               message: String, anchor: CGPoint) -> Bool {
-        revision &+= 1
-        let token = revision
+        let span = DesktopTiming.Span()
+        stopRefresh()
         shown = nil
         choice = selected
         let bounds = display.nativeFrame
+        let panel = NSPanel(contentRect: display.appKitFrame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.animationBehavior = .none
+        panel.level = .floating
+        panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
         let width = Int((bounds.width * scale).rounded()), height = Int((bounds.height * scale).rounded())
-        let stride = ((width * 4 + 255) / 256) * 256
-        guard width > 0, height > 0, let queue,
-              let buffer = queue.device.makeBuffer(length: stride * height, options: .storageModeShared),
-              let context = CGContext(data: buffer.contents(), width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)
         else { clear(); return false }
-        panel.setFrame(display.appKitFrame, display: false)
-        surface.contentsScale = scale
-        surface.drawableSize = CGSize(width: width, height: height)
         context.scaleBy(x: scale, y: scale)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
@@ -130,28 +149,23 @@ final class DockOutline {
         let y = p.minY - display.nativeSafeFrame.minY > 55 ? p.minY - 26 : p.maxY + 26
         label(message, at: CGPoint(x: p.midX - bounds.minX, y: bounds.maxY - y), edge: theme.goldText)
         NSGraphicsContext.restoreGraphicsState()
+        guard let image = context.makeImage() else { clear(); return false }
+        let view = NSImageView(frame: CGRect(origin: .zero, size: bounds.size))
+        view.image = NSImage(cgImage: image, size: bounds.size)
+        view.imageScaling = .scaleAxesIndependently
+        panel.contentView = view
         panel.setAccessibilityLabel(message)
+        panel.display()
+        let prior = self.panel
+        self.panel = panel
         panel.orderFrontRegardless()
-        guard let drawable = surface.nextDrawable(), drawable.texture.width == width, drawable.texture.height == height,
-              let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder() else {
-            clear()
-            return false
-        }
-        blit.copy(from: buffer, sourceOffset: 0, sourceBytesPerRow: stride, sourceBytesPerImage: stride * height,
-                  sourceSize: MTLSize(width: width, height: height, depth: 1), to: drawable.texture,
-                  destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-        blit.endEncoding()
-        let span = DesktopTiming.Span()
-        drawable.addPresentedHandler { [weak self] frame in
-            let time = frame.presentedTime
-            DispatchQueue.main.async {
-                guard let self, self.revision == token else { return }
-                self.shown = time
-                DesktopTiming.record(.dockPreview, span: span, outcome: time > 0 ? .complete : .issues)
-            }
-        }
-        command.present(drawable)
-        command.commit()
+        prior?.orderOut(nil)
+        CATransaction.flush()
+        if selected != nil && !confirm(display.id, panel: panel, span: span) { clear(); return false }
         return true
+    }
+
+    deinit {
+        if let refresh { CVDisplayLinkStop(refresh) }
     }
 }
