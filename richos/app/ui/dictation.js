@@ -215,7 +215,7 @@
     const panel = sheet.querySelector(".dict-panel");
     let layer = $("dict-writing-notice");
     // The sheet under the notice takes no click, key or focus until the notice is answered.
-    if (panel) for (const part of panel.querySelectorAll(":scope > .dict-heading, :scope > .dict-body")) part.inert = writingNotice;
+    if (panel) for (const part of panel.children) if (part.matches(".dict-heading,.dict-body")) part.inert = writingNotice;
     if (!writingNotice || !panel) { if (layer) layer.remove(); return; }
     if (!layer) {
       const n = window.RichWritingNotice;
