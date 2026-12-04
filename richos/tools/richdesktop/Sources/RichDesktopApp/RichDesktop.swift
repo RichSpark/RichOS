@@ -39,9 +39,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sweepChanged = false
     private var deskWindows: [UUID: NativeWindow] = [:]
     private var returnToWindow: NativeWindow?
-    private var displayScale: CGFloat {
-        NSScreen.screens.first { $0.frame == coordinates?.appKitFrame }?.backingScaleFactor ?? 1
-    }
+    private var displayScale: CGFloat { coordinates?.scale ?? 1 }
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/RichDesktop/Workspaces.json"))
     private let focus = NativeFocus()
@@ -112,6 +110,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var revealingCandidate = false
     private var openingPlaces: [UUID: CanvasPlace] = [:]
     private var stagePreview = false
+    private var usingStageManager = WindowAccessibility.stageManagerEnabled
     private var paused: DesktopView?
     private var sweep: [CanvasGeometry.Member] = []
     private var canvasOwners: [UUID: String] = [:]
@@ -172,7 +171,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             canvasActions.topAnchor.constraint(equalTo: surface.topAnchor),
             canvasActions.heightAnchor.constraint(equalToConstant: 44),
         ])
-        surface.onPress = { [weak self] in self?.beginInput() }
+        surface.onPress = { [weak self] in self?.beginInput() ?? false }
         surface.onHover = { [weak self] in self?.hover($0) }
         surface.onClick = { [weak self] in self?.click($0) }
         surface.onFrame = { [weak self] in self?.frame($0, commit: $1) }
@@ -224,7 +223,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status.button?.toolTip = "RichDesktop"
         focus.trackingCommand = { [weak self] in self?.menuOpen == true }
         focus.frameIssue = { [weak self] in
-            self?.showFocusNotice("Some windows couldn’t return to their earlier positions. Choose them on Desktop.")
+            self?.showFocusNotice("Some windows couldn’t return to their exact size or position. Check them on Desktop.")
         }
         focus.orderIssue = { [weak self] in
             self?.showFocusNotice("Window order changed. Select the document you want to continue in.")
@@ -395,8 +394,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshDocking() {
+        let stage = WindowAccessibility.stageManagerEnabled
+        if stage != usingStageManager {
+            usingStageManager = stage
+            docking.leaveContext()
+            if !visits.isEmpty, paused == nil { pauseFocus(leavingContext: true) }
+            else { focus.selectionChanged(leavingContext: true) }
+        }
         let live = current == .desktop || (!visits.isEmpty && !loadingFocus && paused == nil && !liveFrames.isEmpty && edit == nil)
-        docking.enable(dockingSuspensions.isEmpty && live && !returning && !backgroundOnly && !storageProblem &&
+        docking.enable(!stage && dockingSuspensions.isEmpty && live && !returning && !backgroundOnly && !storageProblem &&
                        DesktopPreferences.enabled(.windowDocking))
     }
 
@@ -545,10 +551,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if let statusButton = status.button {
-            statusButton.imagePosition = statusText.isEmpty ? .imageOnly : .imageLeading
-            statusButton.title = statusText.isEmpty ? "" : " " + statusText
+            // Keep the pointer target still during a return. Expanding and
+            // shrinking it with the focus count can move the icon out from
+            // under a click. The menu and canvas already show that count.
             statusButton.toolTip = statusText.isEmpty ? "RichDesktop" : "RichDesktop · " + statusText
-            statusButton.setAccessibilityLabel("RichDesktop")
+            statusButton.setAccessibilityHelp(statusText.isEmpty ? nil : statusText)
         }
         add("Overview", #selector(overview), to: menu, shortcut: .overview)
         add("Desktop", #selector(desktop), to: menu, shortcut: .desktop)
@@ -562,6 +569,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add("Dock…", #selector(dockWindow), to: menu, shortcut: .dock)
         add("Focus Window Controls", #selector(focusWindowControls), to: menu)
+        if current == .desktop, desktopDock.reportedWriteFailure {
+            add("Retry Saving Desktop Links", #selector(retryDesktopLinks), to: menu)
+        }
         add("Fill or Back to Size…", #selector(fillGroup), to: menu, shortcut: .fill)
         add(docking.undoTitle ?? "Undo Layout Change", #selector(undoLayout), to: menu,
             shortcut: .layoutUndo)
@@ -824,6 +834,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.state = current == .desktop ? .on : .off
                 available = current != .desktop || backgroundOnly || NSApp.isHidden || catalogue.window?.isVisible == true || settingsWindow?.isVisible == true
             case #selector(undoLayout): available = docking.undoTitle != nil
+            case #selector(retryDesktopLinks): available = current == .desktop && !desktopDock.busy
             case #selector(back): available = historyIndex > 0
             case #selector(forward): available = historyIndex + 1 < history.count
             case #selector(stepInFromPointer): available = pendingFocus == nil && edit == nil
@@ -899,8 +910,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func addWindows() { importWindows(adding: true) }
 
     private func canOpenOnDesktop(_ id: UUID) -> Bool {
-        !stagePreview && !wheelPreview && !loadingFocus && paused == nil && liveFrames[id] == nil
-            && nativeWindows[id] != nil && focusedMembers(in: current)?.contains(id) == true
+        !wheelPreview && !loadingFocus && paused == nil && liveFrames[id] == nil
+            && nativeWindows[id] != nil && (stagePreview || focusedMembers(in: current)?.contains(id) == true)
     }
 
     private func focusNamedWindow(_ id: UUID) {
@@ -975,6 +986,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         docking.showCommand(action)
     }
     @objc private func undoLayout() { docking.undo() }
+    @objc private func retryDesktopLinks() { desktopDock.retryResting() }
 
     private func perform(_ command: DesktopShortcuts.Command) {
         revealForCommand()
@@ -1710,7 +1722,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ordering = nil
         previewTask?.cancel()
         mapTask?.cancel()
-        if view.workspaceID != current.workspaceID || !CGPreflightScreenCaptureAccess() { surface.previews = [:] }
+        if !surface.previews.isEmpty && (view.workspaceID != current.workspaceID || !CGPreflightScreenCaptureAccess()) {
+            surface.previews = [:]
+        }
         focusMonitor?.invalidate()
         focusMonitor = nil
         loadingFocus = false
@@ -1741,13 +1755,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastWorkspace = library.workspaces.contains { $0.id == id } ? id : desktopTile
         }
         if let id = view.workspaceID, let ids = focusedMembers(in: view), ids.count > 1 { lastFraming[id] = ids }
+        // A sweep starts on this already visible canvas. Keep its screen
+        // and stacking position. Let the first zoom frame reach the display
+        // before constructing new toolbar controls and menu items.
+        let sweeping = sweepSpan != nil && view.workspaceID == desktopTile && !deferFocus && panel.isVisible &&
+            focusedMembers(in: view) != nil && leftOut.isEmpty
         if view == .desktop {
             panel.orderOut(nil)
             restoreDesktopPlacements()
         } else {
-            updateScreen()
+            if !sweeping { updateScreen() }
             if mapSpan != nil { refreshDesktopPreview() }
-            render()
+            render(controls: !sweeping)
             if let mapSpan {
                 let count = desktopPreview.count
                 surface.afterPaint = { [weak self] in
@@ -1755,7 +1774,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     DesktopTiming.record(.desktopPreview, span: mapSpan, outcome: .complete, total: count, confirmed: count)
                 }
             }
-            panel.orderFrontRegardless()
+            if !sweeping { panel.orderFrontRegardless() }
             if view == .overview { refreshMap() }
             if focusedMembers(in: view) != nil {
                 let next = visibleWindowTiles()
@@ -1772,6 +1791,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if openLeaves.isEmpty { restoreDesktopPlacements() }
                 else { beginFocus(view, canvasLeaves: openLeaves) }
             } else { restoreDesktopPlacements() }
+            if sweeping {
+                let token = generation
+                RunLoop.main.perform { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.generation == token else { return }
+                        self.renderCanvasActions()
+                        self.rebuildMenu()
+                    }
+                }
+                return
+            }
             refreshPreviews()
         }
         rebuildMenu()
@@ -2078,7 +2108,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func render() {
+    private func render(controls: Bool = true) {
         surface.resetKeyboardSelection()
         surface.highlighted = []
         surface.hovered = nil
@@ -2101,8 +2131,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             render(workspace)
             if edit != nil { surface.highlighted = editSelection }
         }
-        renderCanvasActions()
-        placeGroupNameEditor()
+        if controls {
+            renderCanvasActions()
+            placeGroupNameEditor()
+        }
     }
 
     private func renderCanvasActions() {
@@ -2389,7 +2421,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             edit?.resize(tile.id, to: CGSize(width: size.width / canvasScale, height: size.height / canvasScale))
             editSelection = edit?.units([tile.id]) ?? [tile.id]
         } else {
-            if !editSelection.contains(tile.id) { editSelection = [tile.id] }
+            if !editSelection.contains(tile.id) { editSelection = edit?.units([tile.id]) ?? [tile.id] }
             let frame = member?.frame ?? tile.frame
             let centre = CGPoint(x: frame.midX + end.x - start.x, y: frame.midY + end.y - start.y)
             let parent = (member?.groups.count ?? 0) > 1 ? member?.groups.last : nil
@@ -2700,12 +2732,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if first { showFocusNotice(Self.localEditHint, above: controls.anchor(for: .save)) }
     }
 
-    private func beginInput() {
+    private func beginInput() -> Bool {
+        // A moving picture is not a second invitation to zoom. In particular,
+        // never take the keyboard back from a document being exposed.
+        guard !loadingFocus else { return false }
         sweepSpan = nil
         panel.permitsKeyboardFocus = true
         panel.makeKey()
         panel.makeFirstResponder(surface)
         reassertOrPause()
+        return true
     }
 
     private func hover(_ point: CGPoint?) {
@@ -2728,9 +2764,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if stagePreview { return }
         if edit != nil {
             if let tile = surface.tile(at: point) {
-                let unit = edit?.units([tile.id]) ?? [tile.id]
-                if unit.isSubset(of: editSelection) { editSelection.subtract(unit) }
-                else { editSelection.formUnion(unit) }
+                toggleEditSelection(tile.id)
             } else {
                 editSelection = []
             }
@@ -2767,8 +2801,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         popup.makeKeyAndOrderFront(nil)
     }
 
+    private func toggleEditSelection(_ id: UUID) {
+        let unit = edit?.units([id]) ?? [id]
+        if unit.isSubset(of: editSelection) { editSelection.subtract(unit) }
+        else { editSelection.formUnion(unit) }
+    }
+
     private func openViaKeyboard(_ selection: [UUID]) {
         guard pendingFocus == nil, let first = selection.first else { return }
+        // Accessibility identifies the exact member. Its center may
+        // belong to a different, overlapping document.
+        if edit != nil { toggleEditSelection(first); render(); return }
+        if let choice { choice.toggle(first); return }
+        if stagePreview { focusNamedWindow(first); return }
         if current == .overview { enterMapTile(first) }
         else if let id = current.workspaceID {
             var seen: Set<UUID> = []
@@ -3035,12 +3080,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func renderWheelPreviews() {
-        let message = stagePreview ? "Live Focus Unavailable in Current Layout" : "Waiting for the wheel to stop"
+        let reason = WindowAccessibility.stageManagerEnabled
+            ? "Stage Manager is on. Open windows individually from the list." : "Live Focus Unavailable in Current Layout"
+        let message = stagePreview ? reason : "Waiting for the wheel to stop"
         let caption = CanvasPlace(label: "Preview", detail: message,
                                   actions: wheelWaiting || stagePreview ? [] : ["Focus Window"])
         let affected = focusedMembers(in: current) ?? []
         if stagePreview {
-            for id in affected where placeStatuses[id] == nil { placeStatuses[id] = caption }
+            for id in affected where placeStatuses[id] == nil {
+                placeStatuses[id] = canOpenOnDesktop(id)
+                    ? CanvasPlace(label: "Preview", detail: message, actions: ["Open on Desktop"]) : caption
+            }
         } else {
             placeStatuses = Dictionary(uniqueKeysWithValues: affected.map { ($0, caption) })
         }
@@ -3054,6 +3104,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func performPlace(_ id: UUID, action: String) {
+        if action == "Open on Desktop" {
+            if canOpenOnDesktop(id) { focusNamedWindow(id) }
+            return
+        }
         if action == "Focus Window", wheelPreview {
             guard !wheelWaiting, !stagePreview else { return }
             wheelPreview = false
@@ -3442,9 +3496,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.nativeWindows = linked
             self.updatePlaces(workspace, with: self.nativeWindows)
-            let stageManagerEnabled = CFPreferencesCopyAppValue("GloballyEnabled" as CFString,
-                                                                "com.apple.WindowManager" as CFString) as? Bool == true
-            if stageManagerEnabled, canvasLeaves == nil {
+            if WindowAccessibility.stageManagerEnabled {
                 self.stagePreview = true
                 self.loadingFocus = false
                 self.renderWheelPreviews()
@@ -3497,18 +3549,20 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !Task.isCancelled, self.generation == token else { return }
             let primary = self.preferredMember ?? plan?.layout.primary
             let keyWindow = primary.flatMap { self.liveFrames[$0] == nil ? nil : self.nativeWindows[$0] }
+            var needsKeyboardChoice = false
             if let window = keyWindow ?? self.focus.members.first {
-                self.trace.info("handoff requesting keyboard focus")
-                _ = await self.focus.activate(window, since: presses)
-                guard !Task.isCancelled, self.generation == token else { return }
                 let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame,
                                                         keeping: window, since: presses)
+                guard !Task.isCancelled, self.generation == token else { return }
                 let activated = await self.focus.verifyHandoff(to: window, since: presses)
                 guard !Task.isCancelled, self.generation == token else { return }
                 self.trace.info("handoff activation \(activated, privacy: .public), verified order \(ordered, privacy: .public)")
                 DesktopTiming.record(.desktopHandoff, span: span, outcome: activated && ordered ? .complete : .issues,
                                      total: ids.count, confirmed: activated && ordered ? live.count : 0)
-                if !activated || !ordered {
+                // An unconfirmed keyboard owner does not invalidate verified
+                // live frames. Never pull a document out from under a click.
+                needsKeyboardChoice = !activated
+                if !ordered {
                     self.focus.selectionChanged()
                     await self.focus.exit()
                     guard !Task.isCancelled, self.generation == token else { return }
@@ -3526,6 +3580,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.loadingFocus = false
             if live.count < desired.count || plan?.previewOnly.isEmpty == false {
                 self.showFocusNotice("Some windows are previews. Choose Open on Desktop in the window list to use one individually.")
+            } else if applied.separatedForFit {
+                self.showFocusNotice("The split doesn’t fit here. These windows are separate for this visit. Your saved layout is unchanged.")
             }
             if canvasLeaves == nil {
                 self.surface.hint = live.isEmpty ? "Preview. The selected windows could not be placed here." : "In This View"
@@ -3537,13 +3593,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     scale: self.displayScale)
                 self.recordDraft(links: self.docking.arrangement, edited: false)
                 self.refreshDocking()
-                if canvasLeaves == nil {
-                    self.observeFocusedEscape()
-                    if !resuming.isEmpty {
-                        self.showFocusNotice("Back in the view.")
-                    } else if self.yieldsControls {
-                        self.showFocusNotice("RichDesktop’s controls made room for the windows. Choose Step Out in the RichDesktop menu.")
-                    }
+                if canvasLeaves == nil { self.observeFocusedEscape() }
+                if needsKeyboardChoice && NativeFocus.presses == presses {
+                    self.showFocusNotice("Click the window you want to type in, or select it in the window list.")
+                } else if canvasLeaves == nil && !resuming.isEmpty {
+                    self.showFocusNotice("Back in the view.")
+                } else if canvasLeaves == nil && self.yieldsControls {
+                    self.showFocusNotice("RichDesktop’s controls made room for the windows. Choose Step Out in the RichDesktop menu.")
                 }
                 self.focusMonitor = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
                     Task { @MainActor in
@@ -3711,8 +3767,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             defer { if self.generation == token { self.ordering = nil } }
             if let front, front.activationPolicy == .regular {
-                let focused = await Task.detached {
-                    WindowAccessibility.focusedStandardWindow(in: front, on: coordinates.nativeFrame)
+                let (focused, inputSurfaces) = await Task.detached {
+                    let id = WindowAccessibility.focusedStandardWindow(in: front, on: coordinates.nativeFrame)
+                    return (id, id.map { WindowAccessibility.inputSurfaces(over: $0) } ?? [])
                 }.value
                 guard !Task.isCancelled, self.generation == token else { return }
                 if let focused, self.existingWindows.contains(focused),
@@ -3721,6 +3778,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.pauseFocus()
                     return
                 }
+                self.focus.ungroupedFrontWindows.formUnion(inputSurfaces.subtracting(self.existingWindows))
                 let active = self.focus.members
                 let attached = await Task.detached { WindowAccessibility.hasAttachedTransient(active, in: front) }.value
                 guard !Task.isCancelled, self.generation == token, !attached else { return }
@@ -3773,6 +3831,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
             }
+            // Typing in a newly opened reference needs no change to the stack.
+            if self.focus.isOrdered(on: self.panel, display: coordinates.nativeFrame) { return }
             let appearedInFront = newDocuments.first { $0.identity.process == front?.processIdentifier }
             let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame, keeping: appearedInFront ?? selected)
             guard !Task.isCancelled, self.generation == token else { return }

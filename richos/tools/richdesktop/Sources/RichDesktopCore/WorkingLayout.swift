@@ -7,6 +7,7 @@ public struct WorkingLayout: Equatable, Sendable {
     public var layout: SavedLayout
     public private(set) var previewOnly: Set<UUID> = []
     public private(set) var overlaps = false
+    public private(set) var scaledDown = false
 
     public init(placements: [WindowPlacement], layout: SavedLayout) {
         self.placements = placements
@@ -139,6 +140,7 @@ public struct WorkingLayout: Equatable, Sendable {
             max($0.frame.width, $0.frame.height) * (factor - 1) >= FocusLayout.titleStripHeight
         }
         let unit = enlarge ? factor : min(1, factor)
+        visit.scaledDown = !zoom && unit < 1
         func pixel(_ n: CGFloat) -> CGFloat { (n * scale).rounded() / scale }
         var targets: [UUID: CGRect] = [:]
         for piece in pieces {
@@ -150,14 +152,24 @@ public struct WorkingLayout: Equatable, Sendable {
             targets[piece.id] = CGRect(x: max(area.minX, min(area.maxX - w, pixel(x))),
                                        y: max(area.minY, min(area.maxY - h, pixel(y))), width: w, height: h)
         }
-        let crowded = pieces.indices.contains { i in
-            pieces[..<i].contains { !targets[pieces[i].id]!.intersection(targets[$0.id]!).isEmpty }
+        func crowded() -> Bool {
+            pieces.indices.contains { i in
+                pieces[..<i].contains { !targets[pieces[i].id]!.intersection(targets[$0.id]!).isEmpty }
+            }
         }
-        if crowded {
-            if let separate = Self.separate(pieces, area: area, scale: scale) {
-                targets = separate
-            } else {
-                visit.overlaps = true
+        if crowded() {
+            // Try the newest loose reference first. Moving it to empty
+            // space can leave the entire working arrangement untouched.
+            for piece in pieces.reversed() where links.groups[piece.id] == nil {
+                guard let frame = targets[piece.id] else { continue }
+                let others = targets.compactMap { $0.key == piece.id ? nil : $0.value }
+                if let free = CanvasGeometry.nearestFreeFrame(to: frame, within: area, avoiding: others) {
+                    targets[piece.id] = free
+                }
+            }
+            if crowded() {
+                targets = Self.arrange(pieces, area: area, scale: scale) ?? targets
+                visit.overlaps = crowded()
             }
         }
         for piece in pieces {
@@ -182,6 +194,34 @@ public struct WorkingLayout: Equatable, Sendable {
         }
         visit.layout = SavedLayout(area: area, scale: scale, primary: visit.layout.primary, arrangement: links)
         return visit
+    }
+
+    /// A narrower fit can reveal a width limit first and a height limit
+    /// later. Keep both. Stop if a further refusal teaches no new axis.
+    public static func measuredLimits(_ answers: [(UUID, CGSize, CGSize)]) -> [UUID: CGSize]? {
+        var limits: [UUID: CGSize] = [:]
+        for (id, requested, actual) in answers {
+            let prior = limits[id] ?? CGSize(width: 1, height: 1)
+            let width = actual.width > requested.width && prior.width == 1
+            let height = actual.height > requested.height && prior.height == 1
+            guard limits[id] == nil || width || height else { return nil }
+            limits[id] = CGSize(width: width ? actual.width : prior.width,
+                                height: height ? actual.height : prior.height)
+        }
+        return limits
+    }
+
+    /// On a smaller display a real minimum can require moving a loose
+    /// reference or separating a pair that no longer fits side by side.
+    /// Reuse the ordinary fit for the entire borrowed set. The library
+    /// keeps the original shares and membership for a larger display.
+    public func refitting(_ original: [UUID: CGRect], limits: [UUID: CGSize]) -> DockChange? {
+        guard let fitted = fit(Set(original.keys), in: layout.area, scale: layout.scale,
+                               limits: limits, zoom: false), fitted.previewOnly.isEmpty else { return nil }
+        let frames = Dictionary(uniqueKeysWithValues: fitted.placements.map { ($0.windowID, $0.frame) })
+        guard frames.keys == original.keys else { return nil }
+        return DockChange(name: "Fit View", before: layout.arrangement, after: fitted.layout.arrangement,
+                          original: original, result: frames)
     }
 
     /// A real app may reveal a minimum or cell size only during placement.
@@ -264,8 +304,9 @@ public struct WorkingLayout: Equatable, Sendable {
     /// Try rows and columns in spatial order. Each row gets its own
     /// minimum height and each member its own minimum width. A temporary
     /// packing never creates a permanent link between independent pieces.
-    private static func separate(_ pieces: [Piece], area: CGRect, scale: CGFloat) -> [UUID: CGRect]? {
-        var best: (cost: CGFloat, frames: [UUID: CGRect])?
+    private static func arrange(_ pieces: [Piece], area: CGRect, scale: CGFloat) -> [UUID: CGRect]? {
+        let limits = Dictionary(uniqueKeysWithValues: pieces.map { ($0.id, $0.minimum) })
+        var best: (overflow: CGFloat, cost: CGFloat, frames: [UUID: CGRect])?
         for horizontal in [true, false] {
             let sorted = pieces.sorted { horizontal ? $0.frame.midY < $1.frame.midY : $0.frame.midX < $1.frame.midX }
             // Keep the balanced candidates for their proportions. Also
@@ -290,13 +331,21 @@ public struct WorkingLayout: Equatable, Sendable {
                     let ordered = row.sorted { horizontal ? $0.frame.midX < $1.frame.midX : $0.frame.midY < $1.frame.midY }
                     return chain(ordered.map { .window($0.id) }, axis: horizontal)
                 }, axis: !horizontal)
-                let limits = Dictionary(uniqueKeysWithValues: pieces.map { ($0.id, $0.minimum) })
-                guard let plan = DockLayout(frame: area, tree: tree).plan(limits: limits, scale: scale) else { continue }
+                // A pair fourteen points too wide should overlap by only
+                // fourteen points. Keep the closest packing even when none
+                // fits exactly. Any complete fit still wins.
+                let minimum = tree.minimum(limits)
+                let overflow = max(0, minimum.width / area.width - 1) + max(0, minimum.height / area.height - 1)
+                guard overflow <= (best?.overflow ?? .infinity),
+                      let frames = DockLayout(frame: area, tree: tree).independentFrames(limits: limits, scale: scale)
+                else { continue }
                 let cost = pieces.reduce(CGFloat.zero) { sum, piece in
-                    let frame = plan.frames[piece.id]!
+                    let frame = frames[piece.id]!
                     return sum + abs(log((frame.width / frame.height) / (piece.frame.width / piece.frame.height)))
                 }
-                if best == nil || cost < best!.cost { best = (cost, plan.frames) }
+                if best == nil || (overflow, cost) < (best!.overflow, best!.cost) {
+                    best = (overflow, cost, frames)
+                }
             }
         }
         return best?.frames

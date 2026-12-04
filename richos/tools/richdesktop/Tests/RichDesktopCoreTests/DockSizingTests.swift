@@ -45,6 +45,32 @@ final class DockSizingTests: XCTestCase {
         XCTAssertEqual(facts.correctionLimit.width, 7)
     }
 
+    func testLaterRefusalRetiresAnEarlierExactSizeAndItsSubstitutions() {
+        var facts = DockSizing()
+        facts.observe(CGSize(width: 500, height: 420), requested: CGSize(width: 490, height: 420))
+        XCTAssertEqual(facts.width.proposal(490), 500)
+        facts.observe(CGSize(width: 530, height: 420), requested: CGSize(width: 500, height: 420))
+        XCTAssertEqual(facts.width.proposal(500), 530)
+        XCTAssertEqual(facts.width.proposal(490), 530)
+        facts.observe(CGSize(width: 500, height: 420))
+        XCTAssertEqual(facts.width.proposal(500), 500)
+    }
+
+    func testRecallSkipsOnlyDemonstratedRefusalsUntilContradicted() {
+        var sizes = DockSizing()
+        let wanted = CGSize(width: 500, height: 400)
+        let wider = CGSize(width: 574, height: 400)
+        sizes.observe(wider, requested: wanted)
+        XCTAssertEqual(sizes.refused(wanted), wider)
+        XCTAssertNil(sizes.refused(CGSize(width: 499, height: 400)))
+        sizes.observe(CGSize(width: 680, height: 420), requested: CGSize(width: 680, height: 400))
+        XCTAssertEqual(sizes.refused(wanted), CGSize(width: 574, height: 420))
+        sizes.observe(wider)
+        XCTAssertEqual(sizes.refused(wanted), wider)
+        sizes.observe(wanted)
+        XCTAssertNil(sizes.refused(wanted))
+    }
+
     func testSingleRefusalDoesNotFreezeOtherSizes() {
         var facts = DockSizing()
         facts.observe(CGSize(width: 585, height: 371))

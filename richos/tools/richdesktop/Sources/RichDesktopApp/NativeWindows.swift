@@ -32,6 +32,11 @@ struct NativeWindow {
     let document: URL?
     let frame: CGRect
 
+    var displayName: String {
+        let app = application.localizedName ?? "Window"
+        return title.isEmpty || title == app ? app : app + " · " + title
+    }
+
     func currentFrame() -> CGRect? { WindowAccessibility.frame(element) }
 
     func isCurrent(in order: [WindowOrderEntry]) -> Bool {
@@ -57,6 +62,12 @@ struct WindowImport {
 }
 
 enum WindowAccessibility {
+    // The visible window list alone does not establish common stage
+    // membership. Keep explicit single-document access in preview mode.
+    static var stageManagerEnabled: Bool {
+        CFPreferencesCopyAppValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString) as? Bool == true
+    }
+
     static func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
@@ -86,14 +97,14 @@ enum WindowAccessibility {
 
     static func move(_ window: AXUIElement, to origin: CGPoint) -> Bool {
         var point = origin
-        guard point.x.isFinite, point.y.isFinite,
+        guard !stageManagerEnabled, point.x.isFinite, point.y.isFinite,
               let position = AXValueCreate(.cgPoint, &point) else { return false }
         return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position) == .success
     }
 
     static func resize(_ window: AXUIElement, to size: CGSize) -> Bool {
         var value = size
-        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+        guard !stageManagerEnabled, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               let extent = AXValueCreate(.cgSize, &value) else { return false }
         return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, extent) == .success
     }
@@ -104,7 +115,8 @@ enum WindowAccessibility {
 
     /// One app round trip for the window itself. A failed read must never
     /// look like a negative flag. Some apps omit optional window attributes.
-    static func eligibleFrame(_ window: AXUIElement, childReadBudget: TimeInterval? = nil) -> CGRect? {
+    static func eligibleFrame(_ window: AXUIElement, childReadBudget: TimeInterval? = nil,
+                              ownerDeadline: TimeInterval? = nil) -> CGRect? {
         let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
                      kAXChildrenAttribute, kAXMinimizedAttribute, "AXFullScreen", kAXModalAttribute]
         var result: CFArray?
@@ -126,8 +138,8 @@ enum WindowAccessibility {
         // The system-wide hit test uses a short timeout. AX returns fresh
         // child elements here, so the window's placement timeout does not
         // cover their role queries. Share one redraw allowance across the
-        // whole sheet check, only on the placement worker.
-        let deadline = childReadBudget.map { ProcessInfo.processInfo.systemUptime + $0 }
+        // whole sheet check on placement and background window reads.
+        let deadline = ownerDeadline ?? childReadBudget.map { ProcessInfo.processInfo.systemUptime + $0 }
         for child in children {
             if let deadline {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
@@ -170,6 +182,25 @@ enum WindowAccessibility {
         let windows = order().filter { $0.process == app.processIdentifier && sameGeometry($0.frame, frame) }
         guard windows.count == 1, let match = windows.first else { return nil }
         return WindowIdentity(process: app.processIdentifier, launched: launched, number: match.number)
+    }
+
+    // Text input can add WindowServer surfaces over the focused editor.
+    // They may stay above the backdrop, but are never document candidates.
+    // Check the owner's complete AX window list before excluding any row.
+    static func inputSurfaces(over focused: WindowIdentity) -> Set<WindowIdentity> {
+        let stack = order().filter { $0.process == focused.process }
+        guard let index = stack.firstIndex(where: { $0.number == focused.number }), index > 0 else { return [] }
+        let document = stack[index].frame
+        let app = AXUIElementCreateApplication(focused.process)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        guard let windows = value(app, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
+        let frames = windows.compactMap(frame)
+        guard frames.count == windows.count, frames.contains(where: { sameGeometry($0, document) }) else { return [] }
+        return Set(stack[..<index].compactMap { row in
+            guard document.contains(CGPoint(x: row.frame.midX, y: row.frame.midY)),
+                  !frames.contains(where: { sameGeometry($0, row.frame) }) else { return nil }
+            return WindowIdentity(process: focused.process, launched: focused.launched, number: row.number)
+        })
     }
 
     static func hasAttachedTransient(_ members: [NativeWindow], in application: NSRunningApplication) -> Bool {
@@ -253,16 +284,25 @@ enum WindowAccessibility {
 
     static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
                                        timeout: Float, excluding pressed: NativeWindow? = nil,
-                                       includeSources: Bool = true) -> [CGWindowID: NativeWindow] {
+                                       includeSources: Bool = true, boundOwnerReads: Bool = false) -> [CGWindowID: NativeWindow] {
         let rowsByProcess = Dictionary(grouping: stack, by: \.process)
         var matches: [CGWindowID: NativeWindow] = [:]
         for app in applications {
             guard let windowRows = rowsByProcess[app.processIdentifier], let launched = app.windowLaunchDate else { continue }
             let root = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(root, timeout)
+            // A timeout on the application alone leaves newly returned
+            // windows and children on the short hit-test timeout. Share
+            // one allowance across that owner on background reads.
+            let deadline = boundOwnerReads ? ProcessInfo.processInfo.systemUptime + Double(timeout) : nil
             let elements = (value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { element -> (AXUIElement, CGRect)? in
                 if let pressed, CFEqual(pressed.element, element) { return nil }
-                guard let frame = eligibleFrame(element) else { return nil }
+                if let deadline {
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    guard remaining > 0 else { return nil }
+                    AXUIElementSetMessagingTimeout(element, Float(remaining))
+                }
+                guard let frame = eligibleFrame(element, ownerDeadline: deadline) else { return nil }
                 return (element, frame)
             }
 
@@ -342,7 +382,7 @@ enum WindowAccessibility {
             let owners = Set(unresolved.map(\.process))
             let retryRows = current.filter { owners.contains($0.process) }
             let retried = visibleMatches(in: retryRows, applications: currentApps.filter { owners.contains($0.processIdentifier) },
-                                         timeout: 0.75)
+                                         timeout: 0.75, boundOwnerReads: true)
             matches.merge(retried) { _, latest in latest }
             let recovered = unresolved.filter { retried[$0.number] != nil }.count
             DesktopTiming.record(.windowImportRetry, span: retry, outcome: recovered == unresolved.count ? .complete : .issues,
@@ -402,6 +442,9 @@ enum WindowAccessibility {
 
 struct DisplayCoordinates: Equatable {
     let id: CGDirectDisplayID
+    // A change in backing scale invalidates pixel rounding even when
+    // the logical display and usable rectangles stay exactly the same.
+    let scale: CGFloat
     let appKitFrame: CGRect
     let appKitSafeFrame: CGRect
     let nativeFrame: CGRect
@@ -409,6 +452,7 @@ struct DisplayCoordinates: Equatable {
     @MainActor init?(screen: NSScreen) {
         guard let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
         id = display.uint32Value
+        scale = screen.backingScaleFactor
         appKitFrame = screen.frame
         appKitSafeFrame = screen.visibleFrame
         nativeFrame = CGDisplayBounds(id)

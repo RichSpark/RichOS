@@ -7,6 +7,55 @@ import RichDesktopCore
 final class NativeFocus {
     private let owner = ProcessInfo.processInfo.processIdentifier
     private let placements = NativePlacementQueue()
+
+    // The same live document can have a different member ID in every
+    // workspace. Its observed sizes follow the verified element, while
+    // each gesture freezes its own copy for preview and release.
+    private struct Measurement {
+        let element: AXUIElement
+        let scale: CGFloat
+        var sizes = DockSizing()
+    }
+    private var measurements: [WindowIdentity: Measurement] = [:]
+
+    func sizing(_ window: NativeWindow, scale: CGFloat) -> DockSizing? {
+        guard let value = measurements[window.identity], value.scale == scale,
+              CFEqual(value.element, window.element) else { return nil }
+        return value.sizes
+    }
+
+    func measure(_ window: NativeWindow, scale: CGFloat, actual: CGSize, requested: CGSize? = nil, cell: CGSize? = nil) {
+        if sizing(window, scale: scale) == nil {
+            measurements[window.identity] = Measurement(element: window.element, scale: scale)
+        }
+        measurements[window.identity]?.sizes.observe(actual, requested: requested, cell: cell)
+    }
+
+    // A missing document may just be minimized or on another Space.
+    // On the next Desktop inventory, drop only positively dead elements.
+    // Do the AX reads away from input and never infer closure from a timeout.
+    func closedDocuments(outside visible: Set<WindowIdentity>, known: [UUID: NativeWindow]) async -> [WindowIdentity: AXUIElement] {
+        var unseen = measurements.mapValues(\.element)
+        for window in known.values { unseen[window.identity] = window.element }
+        for id in visible { unseen[id] = nil }
+        guard !unseen.isEmpty else { return [:] }
+        let closed = await Task.detached(priority: .utility) { [unseen] in
+            unseen.filter { id, element in
+                if kill(id.process, 0) != 0 && errno == ESRCH { return true }
+                var role: CFTypeRef?
+                return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+            }
+        }.value
+        for (id, element) in closed {
+            if let current = measurements[id], CFEqual(current.element, element) { measurements[id] = nil }
+        }
+        return closed
+    }
+
+    func forgetSizes(_ window: NativeWindow) {
+        measurements[window.identity] = nil
+    }
+
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     private(set) var members: [NativeWindow] = []
     private var parentOrder: NativeOrder?
@@ -34,6 +83,8 @@ final class NativeFocus {
         var live: [WindowPlacement] = []
         var links = DockArrangement()
         var incompleteRepair = false
+        var separatedForFit = false
+        var sizes: [UUID: DockSizing] = [:]
     }
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = [],
@@ -47,9 +98,24 @@ final class NativeFocus {
             guard !Task.isCancelled, placements.currentGeneration == generation else { return VisitResult() }
             parentOrder = captured
         }
+        var sizes: [UUID: DockSizing] = [:]
+        if let scale = working?.layout.scale {
+            for item in desired {
+                guard let window = windows[item.windowID] else { continue }
+                var facts = sizing(window, scale: scale) ?? DockSizing()
+                facts.observe(window.frame.size)
+                sizes[item.windowID] = facts
+            }
+        }
         let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
-                                              generation: generation, working: working, keeping: parents)
+                                              generation: generation, working: working, sizes: sizes, keeping: parents)
         guard !Task.isCancelled, placements.currentGeneration == generation else { return VisitResult() }
+        if let scale = working?.layout.scale {
+            for (id, facts) in accepted.sizes {
+                guard let window = windows[id] else { continue }
+                measurements[window.identity] = Measurement(element: window.element, scale: scale, sizes: facts)
+            }
+        }
         if accepted.incompleteRepair { frameIssue?() }
         members = accepted.live.compactMap { windows[$0.windowID] }
         parentOrder?.visited.formUnion(members.map(\.identity))
@@ -94,26 +160,37 @@ final class NativeFocus {
     func reassert(on panel: NSPanel, display: CGRect, keeping key: NativeWindow?,
                   since presses: UInt32? = nil) async -> Bool {
         let generation = placements.currentGeneration
-        let before = WindowAccessibility.order()
         let ids = Set(members.map { $0.identity.number })
         let allowed = Set(ungroupedFrontWindows.map(\.number))
         guard !ids.isEmpty else { return true }
-        let foreign = before.filter { $0.process != owner && $0.frame.intersects(display) }
-        guard members.allSatisfy({ $0.isCurrent(in: foreign) }) else { return false }
-
-        if let firstUnselected = foreign.first(where: { !ids.contains($0.number) && !allowed.contains($0.number) }) {
-            panel.order(.above, relativeTo: Int(firstUnselected.number))
-        } else if let lastSelected = foreign.last(where: { ids.contains($0.number) }) {
-            panel.order(.below, relativeTo: Int(lastSelected.number))
+        // Finish keyboard transfer and any required raises behind the same
+        // canvas the user is already watching. Once a document is exposed
+        // its first click must never race another handoff or panel raise.
+        if let presses, let key {
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1)
+            _ = await activate(key, since: presses)
+            guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
+        }
+        let foreign = WindowAccessibility.order().filter { $0.process != owner && $0.frame.intersects(display) }
+        guard members.allSatisfy({ $0.isCurrent(in: foreign) }) else {
+            panel.level = .normal
+            return false
         }
         let selected = key ?? members.first
         let ordered = members.reversed().filter { $0.identity != selected?.identity } + [selected].compactMap { $0 }
         let wanted = ordered.reversed().map(\.identity.number)
-        let front = foreign.prefix(wanted.count).map(\.number)
-        if front != wanted, presses == nil || Self.presses == presses {
+        if foreign.prefix(wanted.count).map(\.number) != wanted, presses == nil || Self.presses == presses {
             await placements.raise(ordered, generation: generation, since: presses)
         }
         guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
+        let stack = WindowAccessibility.order().filter { $0.process != owner && $0.frame.intersects(display) }
+        panel.level = .normal
+        if stack.contains(where: { !ids.contains($0.number) && !allowed.contains($0.number) }),
+           let last = stack.last(where: { ids.contains($0.number) }) {
+            panel.order(.below, relativeTo: Int(last.number))
+        } else {
+            panel.orderBack(nil)
+        }
         let stable = await observe(timeout: .milliseconds(180)) { self.isOrdered(on: panel, display: display) }
         if !stable {
             let stack = WindowAccessibility.order().filter { $0.frame.intersects(display) }
@@ -148,7 +225,8 @@ final class NativeFocus {
         let generation = placements.currentGeneration
         if await hasKeyboard(window) { return true }
         guard !Task.isCancelled, placements.currentGeneration == generation,
-              presses == nil || presses == Self.presses else { return false }
+              presses == nil || presses == Self.presses,
+              window.isCurrent(in: WindowAccessibility.order()) else { return false }
         let activated: Bool
         if #available(macOS 14, *) {
             if !NSApp.isActive { NSApp.activate() }
@@ -167,25 +245,14 @@ final class NativeFocus {
         return await hasKeyboard(window)
     }
 
-    /// A person can click an exposed member before the first keyboard
-    /// check returns. Accept that choice only after a new press and a
-    /// positive identity and keyboard check on another selected document.
+    // Activation already waits for the app. Sample the keyboard owner once
+    // after ordering. A later click belongs to the user, even mid-handoff.
     func verifyHandoff(to requested: NativeWindow, since presses: UInt32) async -> Bool {
-        let generation = placements.currentGeneration
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.18
-        repeat {
-            guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
-            if await hasKeyboard(requested) { return true }
-            if Self.presses != presses {
-                for other in members where other.identity != requested.identity && other.application.isActive {
-                    if await hasKeyboard(other) {
-                        trace.info("Handoff confirmed a subsequent member selection")
-                        return true
-                    }
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(12))
-        } while ProcessInfo.processInfo.systemUptime < deadline
+        let current = Self.presses
+        let candidates = current == presses ? [requested] : members
+        for window in candidates where window.application.isActive {
+            if await hasKeyboard(window), window.application.isActive, Self.presses == current { return true }
+        }
         return false
     }
 
@@ -207,6 +274,12 @@ final class NativeFocus {
         let generation = placements.currentGeneration
         guard let display = safeAreas().first(where: { $0.intersects(key.frame) }) else { return false }
         let stack = await placements.run { WindowAccessibility.snapshot(on: display) }
+        if WindowAccessibility.stageManagerEnabled {
+            guard members.count == 1, stack.contains(where: {
+                $0.identity == key.identity && CFEqual($0.element, key.element)
+            }), generation == placements.currentGeneration else { return false }
+            return await activate(key)
+        }
         let ids = Set(members.map(\.identity))
         guard let depth = DockOrder.raiseDepth(members.map(\.identity), in: stack.map(\.identity)),
               generation == placements.currentGeneration else { return false }
@@ -228,9 +301,12 @@ final class NativeFocus {
 
     private func restoreOrder(_ original: NativeOrder, generation: Int, explicit: Bool = false) async -> DesktopTiming.Outcome {
         let active = foreground
+        let presses = Self.presses
         if await placements.run({ original.verified() }) { return .complete }
-        guard let plan = await placements.run({ original.repairPlan(foreground: explicit ? nil : active) }),
-              placements.currentGeneration == generation, !Task.isCancelled, foreground == active else { return .issues }
+        guard !WindowAccessibility.stageManagerEnabled,
+              let plan = await placements.run({ original.repairPlan(foreground: explicit ? nil : active) }),
+              placements.currentGeneration == generation, !Task.isCancelled, foreground == active,
+              Self.presses == presses else { return .issues }
         guard case .raise(let start, let windows) = plan else { return .interrupted }
         // Activation alone can leave the visited document key. Give the
         // transition a real key window while raising passive documents.
@@ -270,9 +346,12 @@ final class NativeFocus {
             return .issues
         }
         let queue = placements
-        let ordered = await queue.run { original.reorder(from: start, raising: windows) { queue.currentGeneration == generation } }
+        let ordered = await queue.run { original.reorder(from: start, raising: windows) {
+            queue.currentGeneration == generation && NativeFocus.presses == presses && !WindowAccessibility.stageManagerEnabled
+        } }
         await finishMenuTracking()
-        guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return .issues }
+        guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled,
+              Self.presses == presses else { return .issues }
         // Retire our key surface before the handoff. Ordering out a key
         // panel after activating the document can disturb its first responder.
         panel.orderOut(nil)
@@ -358,11 +437,11 @@ private final class NativePlacementQueue: @unchecked Sendable {
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID>,
                safeAreas: [CGRect], generation: Int, working: WorkingLayout?,
-               keeping parents: Set<WindowIdentity>) async -> NativeFocus.VisitResult {
+               sizes: [UUID: DockSizing], keeping parents: Set<WindowIdentity>) async -> NativeFocus.VisitResult {
         await run {
             guard self.currentGeneration == generation else { return .init() }
             let selected = Set(desired.compactMap { windows[$0.windowID]?.identity })
-            var result = NativeFocus.VisitResult()
+            var result = NativeFocus.VisitResult(sizes: sizes)
             result.incompleteRepair = !self.restore(keeping: selected.union(parents), safeAreas: safeAreas, generation: generation)
             guard let working else {
                 for item in desired {
@@ -374,44 +453,74 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 return result
             }
 
-            // A split is indivisible. Verify every neighbor or repair just
-            // that piece. Other loose documents and pairs stay independent.
+            // Normally verify one independent piece at a time. A smaller
+            // display can require reflow across pieces as apps reveal limits.
             let links = working.layout.arrangement
             let scale = working.layout.scale
             let targets = Dictionary(uniqueKeysWithValues: desired.map { ($0.windowID, $0.frame) })
-            var handled = Set<UUID>()
             var placed: [UUID: CGRect] = [:]
-            for item in desired where !handled.contains(item.windowID) {
-                guard self.currentGeneration == generation else { break }
-                let key = links.group(of: item.windowID)
-                let group = key.flatMap { links.groups[$0] }
-                let ids = Set(group?.tree.members ?? [item.windowID])
-                handled.formUnion(ids)
+
+            func piece(_ id: UUID) -> Set<UUID> {
+                guard let key = links.group(of: id), let group = links.groups[key] else { return [id] }
+                return Set(group.tree.members)
+            }
+
+            // Use the same verified transaction for a single piece and a
+            // whole display. Only the scope of a permitted correction differs.
+            func place(_ ids: Set<UUID>, together: Bool) -> DockPlacement.Result? {
                 let participants = windows.filter { ids.contains($0.key) }
-                // DockPlacement revalidates these exact starting frames against
-                // both Accessibility and WindowServer before its first write.
                 let original = participants.mapValues(\.frame)
-                guard original.count == ids.count,
-                      let safe = safeAreas.first(where: { $0.contains(group?.frame ?? item.frame) }) else { continue }
+                let frames = targets.filter { ids.contains($0.key) }
+                guard original.keys == frames.keys, frames.count == ids.count,
+                      let safe = safeAreas.first(where: { area in frames.values.allSatisfy { area.contains($0) } })
+                else { return nil }
                 var request = DockPlacement(windows: participants, released: [:], original: original,
-                                            desired: targets.filter { ids.contains($0.key) }, safe: safe,
-                                            tolerance: 1 / scale, permit: DockWritePermit())
+                                            desired: frames, safe: safe, tolerance: 1 / scale, permit: DockWritePermit())
+                request.sizes = result.sizes
                 request.allowsRedraw = true
-                request.groups = group.map { [$0] } ?? []
-                request.visit = working
+                request.groups = links.groups.values.filter { ids.isSuperset(of: $0.tree.members) }
+                request.correction = { answers in
+                    guard let refusal = answers.last,
+                          let limits = WorkingLayout.measuredLimits(answers.map { ($0.id, $0.requested, $0.observed) })
+                    else { return nil }
+                    return together ? working.refitting(original, limits: limits)
+                             : working.accommodating(refusal.id, observed: refusal.observed,
+                                                     original: original, limits: limits)
+                }
                 let answer = self.placeVerified(request, generation: generation)
+                result.sizes = answer.sizes
                 if !answer.unrestored.isEmpty { result.incompleteRepair = true }
-                guard let accepted = answer.accepted else { continue }
+                guard let accepted = answer.accepted else { return answer }
                 for (id, frame) in accepted {
                     guard let window = participants[id], let before = original[id] else { continue }
                     self.remember(window, before: before, after: frame)
                     placed[id] = frame
                 }
-                if let key, let group {
-                    result.links.groups[key] = answer.adjusted?.after.groups[key] ?? group
-                    result.links.filledFrom[key] = links.filledFrom[key]
-                    for id in ids { result.links.looseSizes[id] = links.looseSizes[id] }
+                let actual = answer.adjusted?.after ?? links
+                for (key, group) in actual.groups where ids.isSuperset(of: group.tree.members) {
+                    result.links.groups[key] = group
+                    result.links.filledFrom[key] = actual.filledFrom[key]
+                    for id in group.tree.members { result.links.looseSizes[id] = actual.looseSizes[id] }
                 }
+                if together { result.separatedForFit = actual.groups.count < links.groups.count }
+                return answer
+            }
+
+            var remaining = Set(targets.keys)
+            if working.scaledDown, remaining.count > 1 {
+                guard let answer = place(remaining, together: true) else { return result }
+                // Only a known size refusal and complete repair allow us to
+                // continue with the independent pieces that did not refuse.
+                remaining.removeAll()
+                if answer.accepted == nil, !result.incompleteRepair, let failed = answer.refusal?.id {
+                    remaining = Set(targets.keys).subtracting(piece(failed))
+                }
+            }
+            for item in desired where remaining.contains(item.windowID) {
+                guard self.currentGeneration == generation else { break }
+                let ids = piece(item.windowID)
+                remaining.subtract(ids)
+                _ = place(ids, together: false)
             }
             result.live = desired.compactMap { item in
                 placed[item.windowID].map { WindowPlacement(windowID: item.windowID, frame: $0) }
@@ -462,13 +571,14 @@ private final class NativePlacementQueue: @unchecked Sendable {
     /// Use the same identity check, readback and bounded repair as a live
     /// edit. Never adopt an unrelated move between the size and position.
     private func position(_ window: NativeWindow, from original: CGRect, to frame: CGRect,
-                          safe: CGRect, generation: Int) -> CGRect? {
+                          safe: CGRect, generation: Int, returning: Bool = false) -> CGRect? {
         guard currentGeneration == generation, window.isCurrent(in: WindowAccessibility.order()) else { return nil }
         if original == frame { return window.currentFrame() == original ? original : nil }
         let id = UUID()
         var request = DockPlacement(windows: [id: window], released: [:], original: [id: original], desired: [id: frame],
                                     safe: safe, tolerance: 0.5, permit: DockWritePermit())
         request.allowsRedraw = true
+        request.returning = returning
         return placeVerified(request, generation: generation).accepted?[id]
     }
 
@@ -501,7 +611,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 let visible = area.intersection(strip)
                 return visible.width >= min(80, strip.width) && visible.height == strip.height
             }
-            guard let safe, let actual = position(move.window, from: live, to: before, safe: safe, generation: generation) else {
+            guard let safe, let actual = position(move.window, from: live, to: before, safe: safe, generation: generation, returning: true) else {
                 trace.notice("Return could not place a retained window")
                 if currentGeneration == generation { moves[identity] = nil }
                 complete = false

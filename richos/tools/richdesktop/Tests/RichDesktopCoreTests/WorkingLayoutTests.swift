@@ -39,6 +39,20 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(live.layout.arrangement.group(of: a), group)
     }
 
+    func testAddingAnOverlappingReferenceMovesOnlyThatDocumentWhenThereIsRoom() throws {
+        let row = CGRect(x: 10, y: 30, width: 600, height: 400)
+        let split = DockTree.split(horizontal: true, share: 0.625, first: .window(a), second: .window(b))
+        let links = DockArrangement(groups: [group: DockLayout(frame: row, tree: split)])
+        let pair = links.frames(scale: 2).map { WindowPlacement(windowID: $0.key, frame: $0.value) }
+        let draft = try XCTUnwrap(WorkingLayout.capture(pair, primary: a, links: links, area: small, scale: 2))
+        let peer = WindowPlacement(windowID: c, frame: CGRect(x: 460, y: 50, width: 300, height: 250))
+        let live = try XCTUnwrap(draft.including([peer]).fit([a, b, c], in: small, scale: 2, limits: [:], zoom: false))
+        XCTAssertEqual(live.layout.arrangement.groups[group], links.groups[group])
+        XCTAssertEqual(Array(live.placements.prefix(2)), pair)
+        XCTAssertEqual(live.placements.last?.frame, peer.frame.offsetBy(dx: 150, dy: 0))
+        XCTAssertFalse(live.overlaps)
+    }
+
     func testSweepCentersLooseDocumentsWithoutReflowForMarginalGrowth() throws {
         let stack = [WindowPlacement(windowID: a, frame: CGRect(x: 10, y: 90, width: 750, height: 550)),
                      WindowPlacement(windowID: b, frame: CGRect(x: 800, y: 90, width: 780, height: 410))]
@@ -129,6 +143,29 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(result.restoringCanvas(workspace), workspace)
     }
 
+    func testArrangeUsesOneOuterCornerAndOneAnchorForPreviewAndCommit() throws {
+        let left = CGRect(x: 100, y: 50, width: 400, height: 300)
+        let right = CGRect(x: 500, y: 50, width: 200, height: 300)
+        let unit = left.union(right)
+        let tree = DockTree.split(horizontal: true, share: 2.0 / 3, first: .window(a), second: .window(b))
+        var workspace = Workspace(name: "Edit", windows: [], items: [
+            .window(id: a, frame: left), .window(id: b, frame: right)
+        ])
+        workspace.arrangement = DockArrangement(groups: [group: DockLayout(frame: unit, tree: tree)])
+        for drag in [CGVector(dx: -120, dy: 0), CGVector(dx: 0, dy: -60)] {
+            let first = CanvasGeometry.scaled(left, in: unit, by: drag, minimumScale: 0.12)
+            let second = CanvasGeometry.scaled(right, in: unit, by: drag, minimumScale: 0.12)
+            XCTAssertEqual(first.origin, unit.origin)
+            XCTAssertEqual(first.maxX, second.minX)
+            XCTAssertEqual(first.union(second).size, CGSize(width: 480, height: 240))
+            var edit = CanvasArrangement(workspace)
+            edit.resize(b, to: second.size)
+            XCTAssertEqual(edit.workspace.arrangement?.frames(scale: 1), [a: first, b: second])
+            edit.undo()
+            XCTAssertEqual(edit.workspace, workspace)
+        }
+    }
+
     func testWorkspaceJoinMovesOnlyOneLeafAndArrangeTreatsThePairAsAUnit() throws {
         let named = UUID()
         let left = CGRect(x: 10, y: 30, width: 300, height: 320)
@@ -216,6 +253,42 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertNil(visit.accommodating(b, observed: CGSize(width: 800, height: 310), original: original, limits: limits))
     }
 
+    func testRefitCanLearnWidthThenHeightWithoutRepeatingARefusal() throws {
+        let width = (a, CGSize(width: 390, height: 448), CGSize(width: 574, height: 448))
+        let height = (a, CGSize(width: 1280, height: 200), CGSize(width: 1280, height: 248))
+        let other = (b, CGSize(width: 400, height: 263), CGSize(width: 720, height: 448))
+        let limits = try XCTUnwrap(WorkingLayout.measuredLimits([width, other, height]))
+        XCTAssertEqual(limits[a], CGSize(width: 574, height: 248))
+        XCTAssertEqual(limits[b], other.2)
+        XCTAssertNil(WorkingLayout.measuredLimits([width, other, width]))
+        XCTAssertNil(WorkingLayout.measuredLimits([height, width, height]))
+    }
+
+    func testRecallSeparatesOnlyWhenActualNeighborsCannotShareTheWidth() throws {
+        let area = CGRect(x: 0, y: 25, width: 2560, height: 1320)
+        let pair = DockLayout(frame: CGRect(x: 110, y: 115, width: 1580, height: 525),
+                              tree: .split(horizontal: true, share: 780 / 1580, first: .window(a), second: .window(b)))
+        let links = DockArrangement(groups: [group: pair])
+        let original = links.frames(scale: 1)
+        let stack = [a, b].map { WindowPlacement(windowID: $0, frame: original[$0]!) }
+        let saved = try XCTUnwrap(WorkingLayout.capture(stack, primary: a, links: links, area: area, scale: 1))
+        let limits = [a: CGSize(width: 574, height: 263), b: CGSize(width: 720, height: 448)]
+        for width: CGFloat in [1280, 1294, 1600] {
+            let smaller = CGRect(x: 0, y: 69, width: width, height: 806)
+            let visit = try XCTUnwrap(saved.fit([a, b], in: smaller, scale: 1, limits: [:], zoom: false))
+            XCTAssertTrue(visit.scaledDown)
+            let adapted = try XCTUnwrap(visit.refitting(original, limits: limits))
+            XCTAssertEqual(adapted.after.groups[group] != nil, width >= 1294)
+            let first = try XCTUnwrap(adapted.result[a]), second = try XCTUnwrap(adapted.result[b])
+            XCTAssertTrue(smaller.contains(first) && smaller.contains(second))
+            XCTAssertTrue(first.intersection(second).isEmpty)
+            XCTAssertGreaterThanOrEqual(first.width, 574)
+            XCTAssertGreaterThanOrEqual(second.width, 720)
+            XCTAssertGreaterThanOrEqual(second.height, 448)
+        }
+        XCTAssertEqual(saved.layout.arrangement, links)
+    }
+
     func testClampBecomesTheLiveDividerOnlyForThisVisit() throws {
         let saved = try sample()
         let visit = try XCTUnwrap(saved.fit([a, b, c], in: small, scale: 2,
@@ -258,6 +331,34 @@ final class WorkingLayoutTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(item.frame.height, limits[item.windowID]!.height)
             for other in live.placements where other.windowID != item.windowID {
                 XCTAssertTrue(item.frame.intersection(other.frame).isEmpty)
+            }
+        }
+    }
+
+    func testFourDocumentsKeepOnlyTheUnavoidableOverlap() throws {
+        let d = UUID()
+        let area = CGRect(x: 0, y: 69, width: 1280, height: 825)
+        let placements = [a, b, c, d].enumerated().map { index, id in
+            WindowPlacement(windowID: id, frame: CGRect(x: (index % 2) * 500, y: (index / 2) * 270,
+                                                       width: 400, height: 240))
+        }
+        let saved = try XCTUnwrap(WorkingLayout.capture(placements, primary: b, links: DockArrangement(),
+                                                       area: CGRect(x: 0, y: 0, width: 1600, height: 1000), scale: 1))
+        let limits = [a: CGSize(width: 574, height: 263), b: CGSize(width: 720, height: 448),
+                      c: CGSize(width: 708, height: 200), d: CGSize(width: 240, height: 150)]
+        let pair = DockLayout(frame: area, tree: .split(horizontal: true, share: 0.5, first: .window(a), second: .window(b)))
+        XCTAssertNil(pair.plan(limits: limits, scale: 1), "A real split cannot use the overlap allowance")
+        let visit = try XCTUnwrap(saved.fit([a, b, c, d], in: area, scale: 1, limits: limits, zoom: false))
+        XCTAssertTrue(visit.overlaps)
+        XCTAssertTrue(visit.layout.arrangement.groups.isEmpty)
+        let frames = visit.placements.map(\.frame)
+        XCTAssertEqual(frames.count, 4)
+        for i in frames.indices {
+            XCTAssertTrue(area.contains(frames[i]))
+            for j in 0..<i {
+                let overlap = frames[i].intersection(frames[j])
+                if i == 1 && j == 0 { XCTAssertEqual(overlap.width, 14) }
+                else { XCTAssertTrue(overlap.isEmpty) }
             }
         }
     }

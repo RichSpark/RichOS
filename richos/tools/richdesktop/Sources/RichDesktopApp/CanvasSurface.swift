@@ -64,9 +64,17 @@ final class CanvasSurface: NSView {
         DesktopFonts.text(size, weight: .medium)
     }
 
-    var tiles: [CanvasTile] = [] { didSet { needsDisplay = true } }
+    // AX asks for a hit, then reads its role, frame and actions in separate
+    // calls. Keep the same elements alive for the displayed canvas.
+    private struct TileKey: Hashable {
+        let id: UUID
+        let kind: CanvasTile.Kind
+    }
+    private var accessibleTiles: [TileKey: [CanvasAccessibilityButton]] = [:]
+    private var accessibleBounds: CGRect?
+    var tiles: [CanvasTile] = [] { didSet { accessibleTiles.removeAll(); needsDisplay = true } }
     var previews: [UUID: NSImage] = [:] { didSet { needsDisplay = true } }
-    var places: [UUID: CanvasPlace] = [:] { didSet { updateSpinner(); needsDisplay = true } }
+    var places: [UUID: CanvasPlace] = [:] { didSet { accessibleTiles.removeAll(); updateSpinner(); needsDisplay = true } }
     var pointerNotice: (CGPoint, String)? { didSet { updateSpinner(); needsDisplay = true } }
     var hovered: UUID? { didSet { needsDisplay = true } }
     var highlighted: Set<UUID> = [] { didSet { needsDisplay = true } }
@@ -86,7 +94,7 @@ final class CanvasSurface: NSView {
     var liveIDs = Set<UUID>() { didSet { if oldValue != liveIDs { needsDisplay = true } } }
     var linkedBounds: [CGRect] = [] { didSet { needsDisplay = true } }
     var sweepCaption = "" { didSet { if oldValue != sweepCaption { needsDisplay = true } } }
-    var onPress: (() -> Void)?
+    var onPress: (() -> Bool)?
     var onHover: ((CGPoint?) -> Void)?
     var onScroll: ((NSEvent, CGPoint) -> Void)?
     var onClick: ((CGPoint) -> Void)?
@@ -165,6 +173,7 @@ final class CanvasSurface: NSView {
         afterPaint = completion
         needsDisplay = true
         displayIfNeeded()
+        window?.displayIfNeeded()
         CATransaction.flush()
     }
 
@@ -213,6 +222,7 @@ final class CanvasSurface: NSView {
             return group
         }
         return tiles.first {
+            if $0.kind == .window && liveIDs.contains($0.id) { return false }
             if $0.kind == .workspace {
                 return CGRect(x: $0.frame.minX, y: $0.frame.minY,
                               width: $0.frame.width, height: $0.frame.height + 70).contains(point)
@@ -243,12 +253,12 @@ final class CanvasSurface: NSView {
 
     override func mouseDown(with event: NSEvent) {
         NSApp.preventWindowOrdering()
+        guard onPress?() == true else { resetDrag(); return }
         anchor = point(event)
         if editing, let anchor, let tile = tile(at: anchor) {
             dragged = tile
             resizing = isResizeHandle(tile, at: anchor)
         }
-        onPress?()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -257,7 +267,9 @@ final class CanvasSurface: NSView {
         if let dragged {
             if hypot(current.x - anchor.x, current.y - anchor.y) >= 4 {
                 if dragMembers.isEmpty {
-                    if resizing || !highlighted.contains(dragged.id) { highlighted = [dragged.id] }
+                    if resizing || !highlighted.contains(dragged.id) {
+                        highlighted = unitMembers(dragged)
+                    }
                     dragMembers = highlighted.union(highlighted.flatMap { arrangeGroups[$0] ?? [] })
                 }
                 dragOffset = CGVector(dx: current.x - anchor.x, dy: current.y - anchor.y)
@@ -274,27 +286,42 @@ final class CanvasSurface: NSView {
         needsDisplay = true
     }
 
+    private func unitMembers(_ tile: CanvasTile) -> Set<UUID> {
+        guard let members = arrangeGroups[tile.id], members.contains(tile.id) else { return [tile.id] }
+        return Set(members)
+    }
+
+    private func unitFrame(_ tile: CanvasTile) -> CGRect {
+        let members = unitMembers(tile)
+        guard members.count > 1 else { return tile.frame }
+        return CanvasGeometry.enclosingFrame(tiles.filter { members.contains($0.id) }.map(\.frame))
+    }
+
+    private func showsHandle(_ tile: CanvasTile) -> Bool {
+        guard editing, tile.kind != .coveredLabel, highlighted.contains(tile.id) || hovered == tile.id else { return false }
+        let unit = unitFrame(tile)
+        return tile.frame.maxX == unit.maxX && tile.frame.maxY == unit.maxY
+    }
+
     func isResizeHandle(_ tile: CanvasTile, at point: CGPoint) -> Bool {
-        tile.kind != .coveredLabel && highlighted.contains(tile.id) &&
+        showsHandle(tile) &&
         CGRect(x: tile.frame.maxX - 10, y: tile.frame.maxY - 10, width: 20, height: 20).contains(point)
     }
 
     func arrangedSize(of tile: CanvasTile, from start: CGPoint, to end: CGPoint) -> CGSize {
-        let frame = tile.frame
-        let factor = max(24 / min(frame.width, frame.height),
-                         max(1 + (end.x - start.x) / frame.width, 1 + (end.y - start.y) / frame.height))
-        return CGSize(width: frame.width * factor, height: frame.height * factor)
+        scaled(tile.frame, dragging: tile, by: CGVector(dx: end.x - start.x, dy: end.y - start.y)).size
+    }
+
+    private func scaled(_ frame: CGRect, dragging tile: CanvasTile, by delta: CGVector) -> CGRect {
+        CanvasGeometry.scaled(frame, in: unitFrame(tile), by: delta,
+                              minimumScale: 24 / min(tile.frame.width, tile.frame.height))
     }
 
     private func drawnTile(_ original: CanvasTile) -> CanvasTile {
         guard dragOffset != .zero, dragMembers.contains(original.id) else { return original }
         var tile = original
-        if resizing, let dragged, let start = anchor {
-            let end = CGPoint(x: start.x + dragOffset.dx, y: start.y + dragOffset.dy)
-            let factor = arrangedSize(of: dragged, from: start, to: end).width / dragged.frame.width
-            tile.frame = CGRect(x: dragged.frame.minX + (tile.frame.minX - dragged.frame.minX) * factor,
-                                y: dragged.frame.minY + (tile.frame.minY - dragged.frame.minY) * factor,
-                                width: tile.frame.width * factor, height: tile.frame.height * factor)
+        if resizing, let dragged {
+            tile.frame = scaled(original.frame, dragging: dragged, by: dragOffset)
         } else {
             tile.frame = tile.frame.offsetBy(dx: dragOffset.dx, dy: dragOffset.dy)
         }
@@ -409,24 +436,47 @@ final class CanvasSurface: NSView {
         let covered = Set(tiles.filter { $0.kind == .coveredLabel }.map(\.id))
         for tile in tiles {
             if tile.kind == .window && covered.contains(tile.id) && places[tile.id] == nil { continue }
-            let place = places[tile.id]
-            let name = [tile.title, place?.label ?? tile.map?.subtitle, place?.progress]
-                .compactMap { $0 }.joined(separator: ", ")
-            let frame = tile.kind == .group ? groupLabelFrame(for: tile) : tile.frame
-            children.append(accessibleButton(name, frame: frame) { [weak self] in
-                guard let self else { return }
-                if self.editing { self.onClick?(CGPoint(x: frame.midX, y: frame.midY)) }
-                else { self.onKeyboardSelection?([tile.id]) }
-            })
-            if tile.kind == .window, let place {
-                for (action, frame) in placeButtons(in: tile.frame, place: place) {
-                    children.append(accessibleButton(action + " · " + tile.title, frame: frame) { [weak self] in
-                        self?.onPlaceAction?(tile.id, action)
-                    })
-                }
-            }
+            children.append(contentsOf: accessibleControls(for: tile))
         }
         return children
+    }
+
+    // The canvas draws its own tiles. Expose the same frontmost tile
+    // under the pointer to accessibility clients, including its actions.
+    // Real controls in the toolbar and chooser retain their native hit test.
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard let window else { return super.accessibilityHitTest(point) }
+        let local = convert(window.convertPoint(fromScreen: point), from: nil)
+        guard bounds.contains(local), !subviews.contains(where: { !$0.isHidden && $0.frame.contains(local) }),
+              let tile = tile(at: local) else { return super.accessibilityHitTest(point) }
+        let controls = accessibleControls(for: tile)
+        return controls.reversed().first { $0.accessibilityFrame().contains(point) } ?? controls.first
+    }
+
+    private func accessibleControls(for tile: CanvasTile) -> [CanvasAccessibilityButton] {
+        let screen = window?.convertToScreen(convert(bounds, to: nil))
+        if screen != accessibleBounds {
+            accessibleTiles.removeAll()
+            accessibleBounds = screen
+        }
+        let key = TileKey(id: tile.id, kind: tile.kind)
+        if let existing = accessibleTiles[key] { return existing }
+        let place = places[tile.id]
+        let name = [tile.title, place?.label ?? tile.map?.subtitle, place?.progress]
+            .compactMap { $0 }.joined(separator: ", ")
+        let frame = tile.kind == .group ? groupLabelFrame(for: tile) : tile.frame
+        var items = [accessibleButton(name, frame: frame) { [weak self] in
+            self?.onKeyboardSelection?([tile.id])
+        }]
+        if tile.kind == .window, let place {
+            for (action, frame) in placeButtons(in: tile.frame, place: place) {
+                items.append(accessibleButton(action + " · " + tile.title, frame: frame) { [weak self] in
+                    self?.onPlaceAction?(tile.id, action)
+                })
+            }
+        }
+        accessibleTiles[key] = items
+        return items
     }
 
     private func accessibleButton(_ name: String, frame: CGRect, press: @escaping () -> Void) -> CanvasAccessibilityButton {
@@ -537,7 +587,7 @@ final class CanvasSurface: NSView {
                 if centered { frame = Self.iconTitleFrame(in: tile.frame) }
                 drawLabel(label, in: frame, size: 14, color: palette.ink, alignment: centered ? .center : .left)
             }
-            if editing, active, tile.kind != .coveredLabel {
+            if showsHandle(original) {
                 palette.gold.setFill()
                 NSBezierPath(roundedRect: CGRect(x: tile.frame.maxX - 8, y: tile.frame.maxY - 8,
                                                 width: 16, height: 16), xRadius: 4, yRadius: 4).fill()

@@ -5,8 +5,9 @@ import Foundation
 public struct DockSizing: Equatable, Sendable {
     public struct Dimension: Equatable, Sendable {
         private var achieved: [CGFloat] = []
-        private var refusals: [CGFloat: CGFloat] = [:]
+        fileprivate var refusals: [CGFloat: CGFloat] = [:]
         private var cell: CGFloat?
+        fileprivate var hasRefusals: Bool { !refusals.isEmpty }
 
         func untriedShrink(_ value: CGFloat, from current: CGFloat) -> Bool {
             value < min(current, achieved.min() ?? current) && step == nil
@@ -27,7 +28,12 @@ public struct DockSizing: Equatable, Sendable {
             if achieved.count > 32 { achieved.removeFirst() }
             refusals[actual] = nil
             if let requested, requested != actual {
-                if refusals.count >= 64 { refusals.removeAll(keepingCapacity: true) }
+                // A font or toolbar change can make yesterday's exact
+                // answer impossible. Retire it both as a successful request
+                // and as a proposed substitute for an earlier refusal.
+                achieved.removeAll { $0 == requested }
+                refusals = refusals.mapValues { $0 == requested ? actual : $0 }
+                if refusals.count >= 64, refusals[requested] == nil, let old = refusals.keys.min() { refusals[old] = nil }
                 refusals[requested] = actual
             }
         }
@@ -55,6 +61,16 @@ public struct DockSizing: Equatable, Sendable {
     public mutating func observe(_ actual: CGSize, requested: CGSize? = nil, cell: CGSize? = nil) {
         width.observe(actual.width, requested: requested?.width, increment: cell?.width)
         height.observe(actual.height, requested: requested?.height, increment: cell?.height)
+    }
+
+    public var hasRefusals: Bool { width.hasRefusals || height.hasRefusals }
+
+    /// Only reuse an exact refusal when opening a view. A nearby size or
+    /// a predicted grid point is not evidence that this request will fail.
+    public func refused(_ size: CGSize) -> CGSize? {
+        let answer = CGSize(width: width.refusals[size.width] ?? size.width,
+                            height: height.refusals[size.height] ?? size.height)
+        return answer == size ? nil : answer
     }
 
     public var correctionLimit: CGSize {

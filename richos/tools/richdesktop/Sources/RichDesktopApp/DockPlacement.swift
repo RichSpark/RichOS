@@ -13,15 +13,15 @@ final class DockWritePermit: @unchecked Sendable {
 
     func cancel() { lock.withLock { stopped = true } }
 
-    // A click in a finished layout can arrive while the worker is still
-    // reading it back. Allow verification, but never write to that window
-    // again, even to repair a subsequent failure.
-    func claim(_ window: WindowIdentity, atDestination: Bool) {
-        lock.withLock {
-            claimed.insert(window)
-            if !atDestination { stopped = true }
-        }
+    // A click can land after the last write but before WindowServer shows
+    // the frame that AX already reports. Stop further placement writes and
+    // let the worker verify both sources. Repair may still return unchanged
+    // peers, but must leave the clicked window alone.
+    func claim(_ window: WindowIdentity) {
+        lock.withLock { _ = claimed.insert(window) }
     }
+
+    var mayPlace: Bool { lock.withLock { !stopped && claimed.isEmpty } }
 
     var canRead: Bool { lock.withLock { !contextLost } }
 
@@ -45,6 +45,7 @@ struct DockPlacement {
     }
 
     struct Result {
+        var sizes: [UUID: DockSizing] = [:]
         var accepted: [UUID: CGRect]?
         var refusal: Refusal?
         var adjusted: DockChange?
@@ -61,9 +62,10 @@ struct DockPlacement {
     let permit: DockWritePermit
     var titleEndpoint: (id: UUID, frame: CGRect)?
     var groups: [DockLayout] = []
+    var sizes: [UUID: DockSizing] = [:]
     var allowsRedraw = false
-    var correction: ((Refusal) -> DockChange?)? = nil
-    var visit: WorkingLayout?
+    var returning = false
+    var correction: (([Refusal]) -> DockChange?)? = nil
 
     func matchesNativeFrames(_ frames: [UUID: CGRect]) -> Bool {
         let stack = WindowAccessibility.order()
@@ -146,7 +148,7 @@ struct DockPlacement {
     /// Runs only on NativeFocus's serial placement queue. Record every answered
     /// write, including an application's partial acceptance of a requested size.
     func apply(current: () -> Bool) -> Result {
-        var result = Result()
+        var result = Result(sizes: sizes)
         var targets = desired
         var last = original.merging(released) { _, moved in moved }
         let ids = original.keys.sorted { a, b in
@@ -166,14 +168,25 @@ struct DockPlacement {
             return allowed()
         }
         func write(_ field: DockFrameWrite, to id: UUID, window: NativeWindow) -> Bool {
-            guard let prior = last[id], unchanged(id), permit.owns(window.identity) else { return false }
+            guard let prior = last[id], unchanged(id), permit.mayPlace else { return false }
             let answered: Bool
             switch field {
             case .move(let point): answered = WindowAccessibility.move(window.element, to: point)
             case .resize(let size):
                 answered = WindowAccessibility.resize(window.element, to: size)
             }
-            let first = live(id)
+            var first = live(id)
+            // An app can acknowledge a move before either AX or the
+            // compositor has advanced from the verified starting frame.
+            // Do not undo its preceding resize while the move is in flight.
+            // Wait only at that exact old frame. Never send the move twice.
+            if answered, case .move = field, first == prior {
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+                while first == prior, allowed(), ProcessInfo.processInfo.systemUptime < deadline {
+                    Thread.sleep(forTimeInterval: 0.006)
+                    first = live(id)
+                }
+            }
             let immediate = first != nil
             if !answered { failure = "native write did not answer successfully" }
             else if !immediate { failure = "native readback unavailable" }
@@ -184,25 +197,39 @@ struct DockPlacement {
             }
             last[id] = field.attributable(from: prior, observed: observed, answered: answered && immediate,
                                           tolerance: tolerance)
+            if answered && immediate && observed != last[id] { failure = "readback changed another field" }
             return answered && immediate && observed == last[id] && allowed()
         }
         func place(_ id: UUID) -> Bool {
-            guard let target = targets[id], let w = windows[id], let before = last[id] else { return false }
+            guard var target = targets[id], let w = windows[id], let before = last[id] else { return false }
             if before.size != target.size {
                 let room = before.roomToResize(to: target, inside: safe)
                 if room != before.origin && !write(.move(room), to: id, window: w) { return false }
                 guard write(.resize(target.size), to: id, window: w), let actual = last[id] else { return false }
                 // Even a one-point size refusal can leave a gap at a shared
                 // seam. Account for it before publishing a linked layout.
-                if actual.size != target.size {
-                    if allowed() {
-                        result.refusal = Refusal(id: id, requested: target.size, observed: actual.size, cell: cellHint(w.element))
-                    }
+                if returning {
+                    // Restore position independently even if macOS gave the
+                    // app a size it cannot take back. Never resize again.
+                    // The caller compares the actual return to the original
+                    // and reports any difference as an incomplete return.
+                    target.size = actual.size
+                } else if actual.size != target.size {
+                    guard allowed() else { return false }
+                    let cell = cellHint(w.element)
+                    result.sizes[id]?.observe(actual.size, requested: target.size, cell: cell)
+                    result.refusal = Refusal(id: id, requested: target.size, observed: actual.size, cell: cell)
                     return false
+                } else {
+                    result.sizes[id]?.observe(actual.size)
                 }
             }
             if last[id]?.origin != target.origin && !write(.move(target.origin), to: id, window: w) { return false }
-            return last[id]?.dockMatches(target, tolerance: tolerance) == true
+            guard last[id]?.dockMatches(target, tolerance: tolerance) == true else {
+                failure = "native position did not reach destination"
+                return false
+            }
+            return true
         }
 
         // A large explicit layout change can keep an app redrawing after
@@ -241,33 +268,34 @@ struct DockPlacement {
             return stack.contains { $0.number == identity.number && $0.process == identity.process && $0.frame == last[id] }
         })
         if identified.count == ids.count, original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged) {
-            var placed = ids.allSatisfy(place)
-            // Two neighbors can each reveal a different minimum when a
-            // saved view opens on a smaller display. Fit once per distinct
-            // answer, retaining just the dimensions that needed more room.
-            // A direct resize still has exactly one correction. A join has none.
-            var limits: [UUID: CGSize] = [:]
-            while !placed, let refusal = result.refusal, limits[refusal.id] == nil {
-                let adjusted: DockChange?
-                if let visit {
-                    adjusted = visit.accommodating(refusal.id, observed: refusal.observed,
-                                                   original: original, limits: limits)
-                } else {
-                    guard result.adjusted == nil else { break }
-                    adjusted = correction?(refusal)
+            func placeAll() -> Bool {
+                // Reuse the same fit calculation before moving any neighbor.
+                // A remembered refusal is never itself a successful placement.
+                for id in ids where last[id]?.size != targets[id]?.size {
+                    guard let size = targets[id]?.size, let answer = result.sizes[id]?.refused(size) else { continue }
+                    result.refusal = Refusal(id: id, requested: size, observed: answer, cell: nil)
+                    return false
                 }
-                guard let adjusted, adjusted.result.keys == original.keys,
+                return ids.allSatisfy(place)
+            }
+            var placed = placeAll()
+            // A join has no correction. Direct adjustments accept one
+            // answer. A recalled layout may learn both axes of each member.
+            var answers: [Refusal] = []
+            while !placed, let refusal = result.refusal, answers.count < ids.count * 2 {
+                answers.append(refusal)
+                guard let adjusted = correction?(answers), adjusted.result.keys == original.keys,
                       adjusted.result != targets, ids.allSatisfy(unchanged) else { break }
-                limits[refusal.id] = CGSize(
-                    width: refusal.observed.width > refusal.requested.width ? refusal.observed.width : 1,
-                    height: refusal.observed.height > refusal.requested.height ? refusal.observed.height : 1)
                 targets = adjusted.result
                 result.adjusted = adjusted
-                placed = ids.allSatisfy(place)
+                result.refusal = nil
+                placed = placeAll()
+                if placed { result.refusal = refusal }
             }
             let finalGroups = result.adjusted.map { change in
-                change.groups.compactMap { change.after.groups[$0] }
+                change.after.groups.values.filter { $0.tree.members.allSatisfy { original[$0] != nil } }
             } ?? groups
+            if !allowed() { failure = "placement interrupted" }
             if placed, finalGroups.allSatisfy({ $0.matches(last, scale: 1 / tolerance) }),
                ids.allSatisfy(unchanged), allowed() {
                 result.accepted = last
