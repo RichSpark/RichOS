@@ -192,11 +192,12 @@ fn profile(app:&AppHandle, expected:&WritingConsent)->Result<(PathBuf,EngineProf
     Ok((bin,profile))
 }
 
-/// Revoking is immediate and affects pending requests as well as the next one.
+/// Revoking is immediate and affects pending requests as well as the next one. Granting comes
+/// from Settings' switch only after its privacy notice (writing-notice.js), the same notice
+/// the menu's "consent" step shows, so it clears an earlier revocation the same way.
 #[richos_command::command]
 pub fn dictation_writing_allowed(app:AppHandle,on:Option<bool>)->Result<Value,String> {
     let current=binding(&app);
-    if on==Some(true) && !allowed(&app,&current) {return Err("Choose Clean up or Rewrite to review the privacy notice first.".into())}
     if on==Some(false) {
         // End the operation even if saving the preference fails. This process
         // requires fresh explicit consent before another request is allowed.
@@ -205,6 +206,7 @@ pub fn dictation_writing_allowed(app:AppHandle,on:Option<bool>)->Result<Value,St
     }
     if let Some(on)=on {
         store::update(&app.state::<AppState>().data_dir,|s|s.writing_consent=on.then(||current.clone()))?;
+        if on {if let Some(host)=host(&app) {host.revoked.store(false,Ordering::Release);}}
     }
     Ok(json!({"allowed":allowed(&app,&current)}))
 }

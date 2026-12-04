@@ -475,7 +475,7 @@ async function main() {
     assertEqual(await page.locator('#dict-more-body button').count(),3,"preview and two independent writing controls");
     const writing=page.getByRole('switch',{name:'Allow writing assistance with Claude',exact:true});
     assertEqual(await writing.getAttribute('aria-checked'),'false');
-    assert(await writing.isDisabled(),"first consent belongs to the explicit action, not a settings shortcut");
+    assert(!(await writing.isDisabled()),"the switch can be clicked while off; it asks first (see the next check)");
     const automatic = page.getByRole("switch", {name:"Clean up automatically", exact:true});
     assertEqual(await automatic.getAttribute("aria-checked"),"false");
     const disclosure = await text(page, "#dict-more-body");
@@ -512,6 +512,40 @@ async function main() {
     await permitted.waitForFunction(()=>document.querySelector('[data-act="writing-allowed"]').getAttribute('aria-checked')==='false');
     assert((await calls(permitted)).includes('dictation_writing_allowed:false'),"permission can be revoked without changing local dictation");
     await permitted.close();
+  });
+
+  // The CEO, 2026-12-04: "When I click the "Allow writing assistance with Claude" toggle in
+  // RichScribe settings nothing happens". Clicking it while off shows the same privacy notice
+  // Clean up and Rewrite show (writing-notice.js); Continue turns it on, Not now leaves it off.
+  await run.check("Allow writing assistance with Claude turns on from Settings after its privacy notice, and off again", async () => {
+    const page=await open("light",ALLOWED);
+    await sheet(page);
+    await page.locator('[data-act="voc-more"]').click();
+    const writing=page.getByRole('switch',{name:'Allow writing assistance with Claude',exact:true});
+    const notice=page.getByRole('group',{name:'Writing assistance',exact:true});
+    assertEqual(await notice.count(),0,"no notice before the click");
+    await writing.click();
+    await notice.waitFor();
+    const words=await text(page,'#dict-writing-notice');
+    assert(words.includes("Your text and editing instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits."),"the menu's own notice wording: "+words);
+    assert(words.includes("www.anthropic.com/legal/privacy"));
+    await notice.getByRole('button',{name:"Anthropic's privacy policy",exact:true}).click();
+    assertEqual(await page.evaluate(()=>window.__RICHOS_OPENED__),["www.anthropic.com/legal/privacy"],"the policy opens through the opener allowlist");
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"reading the notice is not consent");
+    await notice.getByRole('button',{name:'Not now',exact:true}).click();
+    await notice.waitFor({state:'detached'});
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"declining leaves it off");
+    assert(!(await calls(page)).some(c=>c.startsWith('dictation_writing_allowed:')),"declining saves nothing");
+    await writing.click();
+    await notice.getByRole('button',{name:'Continue',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('[data-act="writing-allowed"]').getAttribute('aria-checked')==='true');
+    assertEqual(await notice.count(),0,"the notice closes once accepted");
+    assert((await calls(page)).includes('dictation_writing_allowed:true'),"accepting turns it on");
+    await writing.click();
+    await page.waitForFunction(()=>document.querySelector('[data-act="writing-allowed"]').getAttribute('aria-checked')==='false');
+    assertEqual(await notice.count(),0,"turning it off asks nothing");
+    assert((await calls(page)).includes('dictation_writing_allowed:false'),"and it turns off again");
+    await page.close();
   });
 
   await run.check("Accuracy: Faster is chosen and saved, and says so", async () => {
@@ -666,6 +700,10 @@ async function main() {
       await sheet(p); await p.evaluate(()=>window.__RICHOS_MOCK__.dictationVocabularySet({previewAvailable:false}));
       await p.locator('[data-act="voc-more"]').click();
       await p.waitForFunction(()=>document.querySelector('[data-act="voc-preview"]').disabled);
+    }],
+    ["writing-notice", ALLOWED, async p => {
+      await sheet(p); await p.locator('[data-act="voc-more"]').click();
+      await p.locator('[data-act="writing-allowed"]').click(); await p.waitForSelector('#dict-writing-notice');
     }],
   ];
   const ROOTS = "#dictation-sheet:not([hidden]) .dict-panel, #set-dictation-open";

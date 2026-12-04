@@ -169,10 +169,11 @@ window.RichDictationMenu = (function () {
     var cancel = button("cancel", "Cancel " + kcap("esc"), true);
     var body = "", actions = cancel;
     if (w.stage === "consent") {
-      title = "Writing assistance";
-      body = '<p class="rp-copy">Your text and editing instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits.</p>' +
-        '<p class="rp-copy">' + button("privacy", "Anthropic's privacy policy", true) + '<br><span class="rp-address">www.anthropic.com/legal/privacy</span></p>';
-      actions = button("cancel", "Not now", true) + button("consent", "Continue", false);
+      var notice = window.RichWritingNotice; // writing-notice.js: the same notice Settings shows
+      title = notice.title;
+      body = '<p class="rp-copy">' + notice.copy + '</p>' +
+        '<p class="rp-copy">' + button("privacy", notice.policy, true) + '<br><span class="rp-address">' + notice.address + '</span></p>';
+      actions = button("cancel", notice.decline, true) + button("consent", notice.accept, false);
     } else if (w.stage === "proposal") {
       body = '<div class="rp-sec"><p class="rp-lab" id="writing-original-label">Original</p><p class="rp-text wp-original" tabindex="0" aria-labelledby="writing-original-label">' + esc(w.original) + '</p></div>' +
         '<div class="rp-sec"><p class="rp-lab" id="writing-revision-label">Revision</p><p class="rp-text wp-revision" tabindex="0" aria-labelledby="writing-revision-label">' + esc(w.proposal) + '</p></div>';

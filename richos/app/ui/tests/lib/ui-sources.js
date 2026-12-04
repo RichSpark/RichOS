@@ -209,6 +209,10 @@ const ROLES = {
     role: "ui",
     why: "the menu bar menu's rows and Iris's line 4 for Secure Event Input",
   },
+  "writing-notice.js": {
+    role: "ui",
+    why: "the writing-assistance privacy notice's words, shown by the menu bar menu (Clean up, Rewrite) and by Settings' Allow writing assistance with Claude switch",
+  },
   "meeting-panel.html": {
     role: "ui",
     why: "meeting notes' floating panel, a window over the meeting app (Granola PRD V4; round 25.1; src-tauri/src/meetings.rs)",
