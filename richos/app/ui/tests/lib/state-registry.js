@@ -6872,6 +6872,7 @@ module.exports = [
   {"s": "The meeting record is incomplete.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
   {"s": "The old date is no longer in this draft. Nothing was saved.", "c": "ACTIONABLE", "why": "The draft or invitation proposal stays in the conversation for a fresh selection.", "control": ".rb-card button", "fixture": null},
   {"s": "The request starts before this recording.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
+  {"s": "Could not copy the text. Save a separate copy instead.", "c": "ACTIONABLE", "why": "A failed native pasteboard write leaves Save corrected copy available in the same review.", "control": ".rb-actions .desk-btn--confirm", "fixture": null},
   {"s": "The saved file is unavailable in this conversation. Check its location.", "c": "ACTIONABLE", "why": "The review stays open with its copy or saved-file controls when attachment or opening fails.", "control": ".rb-actions button", "fixture": null},
   {"s": "This conversation is unavailable.", "c": "ACTIONABLE", "why": "Use Chats to return to the conversation that owns this source.", "control": "#nr-chats", "fixture": null},
   {"s": "This covers only the rejoined segment.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
