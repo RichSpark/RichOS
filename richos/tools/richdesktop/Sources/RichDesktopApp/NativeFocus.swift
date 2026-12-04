@@ -153,14 +153,16 @@ final class NativeFocus {
 
         if let firstUnselected = foreign.first(where: { !ids.contains($0.number) && !allowed.contains($0.number) }) {
             panel.order(.above, relativeTo: Int(firstUnselected.number))
-        } else if let lastSelected = foreign.last(where: { ids.contains($0.number) }) {
-            panel.order(.below, relativeTo: Int(lastSelected.number))
+        } else {
+            // Every document belongs above the backdrop. Ordering relative
+            // to one app can strand windows from another app underneath it.
+            panel.orderBack(nil)
         }
         let selected = key ?? members.first
         let ordered = members.reversed().filter { $0.identity != selected?.identity } + [selected].compactMap { $0 }
         let wanted = ordered.reversed().map(\.identity.number)
         let front = foreign.prefix(wanted.count).map(\.number)
-        if front != wanted, presses == nil || Self.presses == presses {
+        if front != wanted || !isOrdered(on: panel, display: display), presses == nil || Self.presses == presses {
             await placements.raise(ordered, generation: generation, since: presses)
         }
         guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
