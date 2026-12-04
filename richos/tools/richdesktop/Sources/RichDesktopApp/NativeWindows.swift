@@ -116,7 +116,7 @@ enum WindowAccessibility {
     /// One app round trip for the window itself. A failed read must never
     /// look like a negative flag. Some apps omit optional window attributes.
     static func eligibleFrame(_ window: AXUIElement, childReadBudget: TimeInterval? = nil,
-                              importDeadline: TimeInterval? = nil) -> CGRect? {
+                              ownerDeadline: TimeInterval? = nil) -> CGRect? {
         let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
                      kAXChildrenAttribute, kAXMinimizedAttribute, "AXFullScreen", kAXModalAttribute]
         var result: CFArray?
@@ -138,8 +138,8 @@ enum WindowAccessibility {
         // The system-wide hit test uses a short timeout. AX returns fresh
         // child elements here, so the window's placement timeout does not
         // cover their role queries. Share one redraw allowance across the
-        // whole sheet check on bounded placement reads and import retries.
-        let deadline = importDeadline ?? childReadBudget.map { ProcessInfo.processInfo.systemUptime + $0 }
+        // whole sheet check on placement and background window reads.
+        let deadline = ownerDeadline ?? childReadBudget.map { ProcessInfo.processInfo.systemUptime + $0 }
         for child in children {
             if let deadline {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
@@ -265,18 +265,17 @@ enum WindowAccessibility {
 
     static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
                                        timeout: Float, excluding pressed: NativeWindow? = nil,
-                                       includeSources: Bool = true, retryingImport: Bool = false) -> [CGWindowID: NativeWindow] {
+                                       includeSources: Bool = true, boundOwnerReads: Bool = false) -> [CGWindowID: NativeWindow] {
         let rowsByProcess = Dictionary(grouping: stack, by: \.process)
         var matches: [CGWindowID: NativeWindow] = [:]
         for app in applications {
             guard let windowRows = rowsByProcess[app.processIdentifier], let launched = app.windowLaunchDate else { continue }
             let root = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(root, timeout)
-            // The longer import retry used to cover only the application
-            // element. A freshly returned window and its children still
-            // used the short hit-test timeout and could silently disappear
-            // from the picker. Share one retry budget across that owner.
-            let deadline = retryingImport ? ProcessInfo.processInfo.systemUptime + Double(timeout) : nil
+            // A timeout on the application alone leaves newly returned
+            // windows and children on the short hit-test timeout. Share
+            // one allowance across that owner on background reads.
+            let deadline = boundOwnerReads ? ProcessInfo.processInfo.systemUptime + Double(timeout) : nil
             let elements = (value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { element -> (AXUIElement, CGRect)? in
                 if let pressed, CFEqual(pressed.element, element) { return nil }
                 if let deadline {
@@ -284,7 +283,7 @@ enum WindowAccessibility {
                     guard remaining > 0 else { return nil }
                     AXUIElementSetMessagingTimeout(element, Float(remaining))
                 }
-                guard let frame = eligibleFrame(element, importDeadline: deadline) else { return nil }
+                guard let frame = eligibleFrame(element, ownerDeadline: deadline) else { return nil }
                 return (element, frame)
             }
 
@@ -364,7 +363,7 @@ enum WindowAccessibility {
             let owners = Set(unresolved.map(\.process))
             let retryRows = current.filter { owners.contains($0.process) }
             let retried = visibleMatches(in: retryRows, applications: currentApps.filter { owners.contains($0.processIdentifier) },
-                                         timeout: 0.75, retryingImport: true)
+                                         timeout: 0.75, boundOwnerReads: true)
             matches.merge(retried) { _, latest in latest }
             let recovered = unresolved.filter { retried[$0.number] != nil }.count
             DesktopTiming.record(.windowImportRetry, span: retry, outcome: recovered == unresolved.count ? .complete : .issues,

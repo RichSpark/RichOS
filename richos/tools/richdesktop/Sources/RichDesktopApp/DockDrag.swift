@@ -1243,6 +1243,12 @@ extension DockDrag {
         let displays = NSScreen.screens.compactMap(RestingDesktop.Display.init)
         let stack = WindowAccessibility.order()
         let before = layout, previous = resting
+        let previouslySuspended = suspended
+        defer {
+            if suspended != previouslySuspended {
+                trace.info("Suspended group count changed from \(previouslySuspended.count, privacy: .public) to \(self.suspended.count, privacy: .public)")
+            }
+        }
         var skipped = false
         for (id, group) in previous.groups {
             let members = Set(group.owners.keys)
