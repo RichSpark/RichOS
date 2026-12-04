@@ -1410,8 +1410,24 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if self.persist(updated) {
                 if !onDesk {
+                    let destination = DesktopView.saved(desktop ? view.id : workspace.id, view.id)
                     self.addedMembers = []
-                    self.show(.saved(desktop ? view.id : workspace.id, view.id), freshVisit: true)
+                    if destination == self.current, self.visits.last?.view == destination,
+                       let selected, selected == Set(positions.map(\.windowID)) {
+                        // Updating the same working set is a library operation.
+                        // Reopening here would steal the next click, replace
+                        // the active Undo history and interrupt a live Fill.
+                        let index = self.visits.count - 1
+                        self.visits[index].edited = false
+                        self.visits[index].omitted = []
+                        self.visits[index].additions = []
+                        self.visits[index].draft = view.layout.map { WorkingLayout(placements: positions, layout: $0) }
+                        self.savedViewChanged = false
+                        self.render()
+                        self.rebuildMenu()
+                    } else {
+                        self.show(destination, freshVisit: true)
+                    }
                 }
                 self.showFocusNotice("Saved “" + view.name + "”.")
             }
