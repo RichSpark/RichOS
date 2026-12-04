@@ -781,6 +781,7 @@ final class DockDrag {
         pending = request
         let entering = change.flatMap { Set($0.after.filledFrom.keys).subtracting($0.before.filledFrom.keys).first }
         let leaving = change.flatMap { Set($0.before.filledFrom.keys).subtracting($0.after.filledFrom.keys).first }
+        request.changingFill = entering != nil || leaving != nil
         let revision = activity
         placementTask = Task {
             defer {
@@ -799,7 +800,15 @@ final class DockDrag {
                 }
             }
             let span = DesktopTiming.Span()
+            let progress = request.changingFill ? Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                if !Task.isCancelled, request.permit.active {
+                    notice(entering != nil ? "Filling the display…" : "Returning windows to size…")
+                }
+            } : nil
             let result = await native.placeDock(request)
+            progress?.cancel()
+            if progress != nil { clearNotice() }
             DesktopTiming.record(.dockPlacement, span: span, outcome: result.accepted == nil ? .issues : .complete,
                                  total: request.original.count, confirmed: result.accepted?.count ?? 0)
             guard permit === request.permit else { return }

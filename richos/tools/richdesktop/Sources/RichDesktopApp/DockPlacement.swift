@@ -54,6 +54,7 @@ struct DockPlacement {
     let permit: DockWritePermit
     var titleEndpoint: (id: UUID, frame: CGRect)?
     var groups: [DockLayout] = []
+    var changingFill = false
     var correction: ((Refusal) -> DockChange?)? = nil
 
     private func live(_ id: UUID) -> CGRect? {
@@ -136,7 +137,13 @@ struct DockPlacement {
             let answered: Bool
             switch field {
             case .move(let point): answered = WindowAccessibility.move(window.element, to: point)
-            case .resize(let size): answered = WindowAccessibility.resize(window.element, to: size)
+            case .resize(let size):
+                // A full-display redraw in RichFiles can take over a second.
+                // Give this single explicit resize time to answer on the
+                // worker. Never resend a timeout or accept a late result.
+                if changingFill { AXUIElementSetMessagingTimeout(window.element, 1.6) }
+                answered = WindowAccessibility.resize(window.element, to: size)
+                if changingFill { AXUIElementSetMessagingTimeout(window.element, 0.18) }
             }
             let first = live(id)
             let immediate = first != nil
