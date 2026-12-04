@@ -57,15 +57,14 @@ struct DockPlacement {
     var correction: ((Refusal) -> DockChange?)? = nil
 
     private func live(_ id: UUID) -> CGRect? {
-        guard let w = windows[id], permit.owns(w.identity), AXIsProcessTrusted(),
-              WindowAccessibility.eligible(w.element) else { return nil }
+        guard let w = windows[id], permit.owns(w.identity), AXIsProcessTrusted() else { return nil }
         // AX can describe an earlier position even while the native window
         // is already elsewhere. A lagging read must never authorize a write,
         // repair or successful commit. Allow convergence on the worker only.
         let deadline = ProcessInfo.processInfo.systemUptime + 0.12
         repeat {
             guard permit.owns(w.identity), !w.application.isHidden,
-                  let frame = w.currentFrame(), let row = WindowAccessibility.row(w.identity.number),
+                  let frame = WindowAccessibility.eligibleFrame(w.element), let row = WindowAccessibility.row(w.identity.number),
                   w.isCurrent(in: [row]), AXIsProcessTrusted(), permit.owns(w.identity) else { return nil }
             if frame == row.frame { return frame }
             Thread.sleep(forTimeInterval: 0.006)

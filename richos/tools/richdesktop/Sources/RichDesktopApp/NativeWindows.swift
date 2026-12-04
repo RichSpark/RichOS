@@ -64,8 +64,12 @@ enum WindowAccessibility {
     }
 
     static func frame(_ window: AXUIElement) -> CGRect? {
-        guard let position = value(window, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
-              let size = value(window, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        guard let position = value(window, kAXPositionAttribute), let size = value(window, kAXSizeAttribute) else { return nil }
+        return frame(position: position, size: size)
+    }
+
+    private static func frame(position: CFTypeRef, size: CFTypeRef) -> CGRect? {
+        guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero
         var extent = CGSize.zero
         guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
@@ -95,13 +99,34 @@ enum WindowAccessibility {
     }
 
     static func eligible(_ window: AXUIElement) -> Bool {
-        guard value(window, kAXRoleAttribute) as? String == kAXWindowRole,
-              value(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-              value(window, kAXMinimizedAttribute) as? Bool != true,
-              value(window, "AXFullScreen") as? Bool != true,
-              value(window, kAXModalAttribute) as? Bool != true,
-              let children = value(window, kAXChildrenAttribute) as? [AXUIElement] else { return false }
-        return !children.contains { value($0, kAXRoleAttribute) as? String == kAXSheetRole }
+        eligibleFrame(window) != nil
+    }
+
+    /// One app round trip for the window itself. A failed read must never
+    /// look like a negative flag. Some apps omit optional window attributes.
+    static func eligibleFrame(_ window: AXUIElement) -> CGRect? {
+        let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
+                     kAXChildrenAttribute, kAXMinimizedAttribute, "AXFullScreen", kAXModalAttribute]
+        var result: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(window, names as CFArray, [], &result) == .success,
+              let fields = result as? [AnyObject], fields.count == names.count,
+              fields[0] as? String == kAXWindowRole, fields[1] as? String == kAXStandardWindowSubrole,
+              let rect = frame(position: fields[2], size: fields[3]),
+              let children = fields[4] as? [AXUIElement] else { return nil }
+        for flag in fields.dropFirst(5) {
+            if let enabled = flag as? Bool {
+                if enabled { return nil }
+            } else if CFGetTypeID(flag) != CFNullGetTypeID() {
+                var error = AXError.failure
+                guard CFGetTypeID(flag) == AXValueGetTypeID(),
+                      AXValueGetValue(flag as! AXValue, .axError, &error),
+                      error == .attributeUnsupported || error == .noValue else { return nil }
+            }
+        }
+        for child in children {
+            guard let role = value(child, kAXRoleAttribute) as? String, role != kAXSheetRole else { return nil }
+        }
+        return rect
     }
 
     private static func entry(_ row: [String: Any]) -> WindowOrderEntry? {
@@ -131,7 +156,7 @@ enum WindowAccessibility {
         AXUIElementSetMessagingTimeout(root, 0.12)
         guard let raw = value(root, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
         let window = raw as! AXUIElement
-        guard eligible(window), let frame = frame(window), frame.intersects(display) else { return nil }
+        guard let frame = eligibleFrame(window), frame.intersects(display) else { return nil }
         let windows = order().filter { $0.process == app.processIdentifier && sameGeometry($0.frame, frame) }
         guard windows.count == 1, let match = windows.first else { return nil }
         return WindowIdentity(process: app.processIdentifier, launched: launched, number: match.number)
@@ -226,7 +251,7 @@ enum WindowAccessibility {
             AXUIElementSetMessagingTimeout(root, timeout)
             let elements = (value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { element -> (AXUIElement, CGRect)? in
                 if let pressed, CFEqual(pressed.element, element) { return nil }
-                guard eligible(element), let frame = frame(element) else { return nil }
+                guard let frame = eligibleFrame(element) else { return nil }
                 return (element, frame)
             }
 
