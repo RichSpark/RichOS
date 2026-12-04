@@ -451,7 +451,31 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var menuOpen = false
+    private var menuChanged = false
+
+    func menuWillOpen(_ menu: NSMenu) {
+        if menu === status.menu { menuOpen = true }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === status.menu else { return }
+        menuOpen = false
+        guard menuChanged else { return }
+        menuChanged = false
+        // Give AppKit the chance to deliver the selected item's action.
+        DispatchQueue.main.async { [weak self] in self?.rebuildMenu() }
+    }
+
     private func rebuildMenu() {
+        // Finishing a return or a write can change the available commands
+        // while the pointer is already on one. Replacing the tracked menu
+        // underneath that click silently discards the user's choice.
+        guard !menuOpen else {
+            menuChanged = true
+            updateControls()
+            return
+        }
         let menu = NSMenu(title: "RichDesktop")
         var statusText = ""
         if let ids = focusedMembers(in: current), let workspace = currentWorkspace {
