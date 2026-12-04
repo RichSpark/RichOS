@@ -23,6 +23,15 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(follows(203, 207, 800, 120))
     }
 
+    func testWarnOnlyForAnUntriedShrink() {
+        var facts = DockSizing()
+        facts.observe(CGSize(width: 708, height: 480))
+        XCTAssertTrue(facts.width.untriedShrink(652, from: 708))
+        XCTAssertFalse(facts.width.untriedShrink(735, from: 708))
+        facts.observe(CGSize(width: 630, height: 480))
+        XCTAssertFalse(facts.width.untriedShrink(652, from: 708))
+    }
+
     func testTransferOwnsBothPairsAndKeepsLastSurvivor() throws {
         let first = UUID(), other = UUID()
         func pair(_ a: UUID, _ b: UUID, _ x: CGFloat) -> DockLayout {

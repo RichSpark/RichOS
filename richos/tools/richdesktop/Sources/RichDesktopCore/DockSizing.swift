@@ -8,6 +8,10 @@ public struct DockSizing: Equatable, Sendable {
         private var refusals: [CGFloat: CGFloat] = [:]
         private var cell: CGFloat?
 
+        func untriedShrink(_ value: CGFloat, from current: CGFloat) -> Bool {
+            value < min(current, achieved.min() ?? current) && step == nil
+        }
+
         public var step: CGFloat? {
             guard let cell, cell > 1, let origin = achieved.first, achieved.count >= 2,
                   !refusals.isEmpty, achieved.allSatisfy({

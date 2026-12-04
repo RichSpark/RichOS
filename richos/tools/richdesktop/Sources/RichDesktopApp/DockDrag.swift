@@ -71,6 +71,7 @@ final class DockDrag {
     private var sizes: [UUID: DockSizing] = [:]
     private var enabled = false
     var notice: (String) -> Void = { _ in }
+    var clearNotice: () -> Void = {}
     var changed: () -> Void = {}
 
     init(native: NativeFocus) {
@@ -298,6 +299,7 @@ final class DockDrag {
                 p.unavailable = true
                 return
             }
+            clearNotice()
             p.engaged = true
             DesktopTiming.record(.dockApproach, span: p.span, outcome: .complete)
         }
@@ -313,6 +315,7 @@ final class DockDrag {
         else if let selected {
             message = selected.change == nil ? "Doesn’t fit here" :
                 selected.side.rawValue.capitalized + " · " + selected.span.compactMap { p.names[$0] }.joined(separator: " + ")
+            if selected.checksSize { message += " · Size needs checking" }
         } else if linked { message = p.pull.pulled ? "Release to undock · Esc cancels" : "Pull farther to undock" }
         else if target == nil { message = "Move · Esc cancels" }
         guard changedTarget || message != p.message || selected != p.selected else { return }
@@ -446,6 +449,7 @@ final class DockDrag {
 
     private func submit(_ request: DockPlacement, change: DockChange?, nudge: Bool = false, nativeResize: UUID? = nil,
                         undoing: DockChange? = nil, returningFromFill: UUID? = nil) {
+        clearNotice()
         permit = request.permit
         Task {
             let span = DesktopTiming.Span()
@@ -472,7 +476,8 @@ final class DockDrag {
             } else if !result.unrestored.isEmpty {
                 notice("Some windows changed. Check their positions before trying again.")
             } else if result.accepted == nil {
-                notice("The windows couldn’t take those positions. Try another side.")
+                notice(result.refusal == nil ? "Couldn’t place the windows. Check them and try again." :
+                    "That size didn’t fit. Drag again to see the updated choices.")
             } else if nudge {
                 notice("Use the handle to move the group.")
             }

@@ -7,6 +7,7 @@ public struct DockOffer: Equatable, Sendable {
     public let span: [UUID]
     public let pad: CGRect?
     public let change: DockChange?
+    public let checksSize: Bool
 }
 
 /// Snapshot from before the native press. All previews use these frames even
@@ -57,7 +58,14 @@ public struct DockDrop {
                     if layout.group(of: target) == nil { next.looseSizes[target] = anchor.size }
                     return edit(layout.group(of: source) == nil ? "Dock" : "Transfer", to: next)
                 }
-                return DockOffer(side: side, span: span.tree.members, pad: menu ? nil : pads[index], change: change)
+                let uncertain = change?.result.contains { id, frame in
+                    guard let old = frames[id] else { return false }
+                    let facts = sizing[id] ?? DockSizing()
+                    return facts.width.untriedShrink(frame.width, from: old.width) ||
+                        facts.height.untriedShrink(frame.height, from: old.height)
+                } ?? false
+                return DockOffer(side: side, span: span.tree.members, pad: menu ? nil : pads[index],
+                                 change: change, checksSize: uncertain)
             }
         }
     }

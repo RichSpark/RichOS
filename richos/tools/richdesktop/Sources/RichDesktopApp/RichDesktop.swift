@@ -53,6 +53,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: DesktopPopup?
     private var wheelHintWindow: DesktopPopup?
     private var focusNotice: DesktopPopup?
+    private weak var lastDockNotice: DesktopPopup?
     private var focusNoticeExpiry: Task<Void, Never>?
     private let wheelStatus = DesktopWheelStatus()
     private var wheelSettled: Timer?
@@ -182,7 +183,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         focus.orderIssue = { [weak self] in
             self?.showFocusNotice("Window order changed. Select the document you want to continue in.")
         }
-        docking.notice = { [weak self] message in self?.showFocusNotice(message) }
+        docking.notice = { [weak self] message in
+            self?.showFocusNotice(message)
+            self?.lastDockNotice = self?.focusNotice
+        }
+        docking.clearNotice = { [weak self] in
+            guard let self, let lastDockNotice, lastDockNotice === focusNotice else { return }
+            dismissFocusNotice()
+        }
         docking.changed = { [weak self] in self?.rebuildMenu() }
         refreshDocking()
         shortcuts = DesktopShortcuts { [weak self] command in self?.perform(command) }
