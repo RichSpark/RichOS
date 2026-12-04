@@ -427,61 +427,64 @@ private final class NativePlacementQueue: @unchecked Sendable {
             let links = working.layout.arrangement
             let scale = working.layout.scale
             let targets = Dictionary(uniqueKeysWithValues: desired.map { ($0.windowID, $0.frame) })
-            var handled = Set<UUID>()
             var placed: [UUID: CGRect] = [:]
-            // If a combined fit fails, the ordinary pass below can still
-            // place unrelated pieces after a verified repair.
-            var attempts = desired.map { (joint: false, item: $0) }
-            if working.scaledDown, desired.count > 1, let first = desired.first {
-                attempts.insert((true, first), at: 0)
+
+            func piece(_ id: UUID) -> Set<UUID> {
+                guard let key = links.group(of: id), let group = links.groups[key] else { return [id] }
+                return Set(group.tree.members)
             }
-            for (joint, item) in attempts {
-                guard self.currentGeneration == generation else { break }
-                guard !handled.contains(item.windowID) else { continue }
-                let key = links.group(of: item.windowID)
-                let group = key.flatMap { links.groups[$0] }
-                let ids = joint ? Set(targets.keys) : Set(group?.tree.members ?? [item.windowID])
-                let bounds = joint ? working.layout.area : (group?.frame ?? item.frame)
+
+            // Use the same verified transaction for a single piece and a
+            // whole display. Only the scope of a permitted correction differs.
+            func place(_ ids: Set<UUID>, together: Bool) -> DockPlacement.Result? {
                 let participants = windows.filter { ids.contains($0.key) }
-                // DockPlacement checks both AX and WindowServer before writing.
                 let original = participants.mapValues(\.frame)
-                guard original.count == ids.count,
-                      let safe = safeAreas.first(where: { $0.contains(bounds) }) else { continue }
+                let frames = targets.filter { ids.contains($0.key) }
+                guard original.keys == frames.keys, frames.count == ids.count,
+                      let safe = safeAreas.first(where: { area in frames.values.allSatisfy { area.contains($0) } })
+                else { return nil }
                 var request = DockPlacement(windows: participants, released: [:], original: original,
-                                            desired: targets.filter { ids.contains($0.key) }, safe: safe,
-                                            tolerance: 1 / scale, permit: DockWritePermit())
+                                            desired: frames, safe: safe, tolerance: 1 / scale, permit: DockWritePermit())
                 request.allowsRedraw = true
-                request.groups = joint ? Array(links.groups.values) : (group.map { [$0] } ?? [])
-                request.visit = working
-                request.refitTogether = joint
+                request.groups = links.groups.values.filter { ids.isSuperset(of: $0.tree.members) }
+                request.correction = { refusal, limits in
+                    together ? working.refitting(original, limits: limits)
+                             : working.accommodating(refusal.id, observed: refusal.observed,
+                                                     original: original, limits: limits)
+                }
                 let answer = self.placeVerified(request, generation: generation)
                 if !answer.unrestored.isEmpty { result.incompleteRepair = true }
-                if !joint { handled.formUnion(ids) }
-                guard let accepted = answer.accepted else {
-                    if joint {
-                        guard !result.incompleteRepair, let failed = answer.refusal?.id else { break }
-                        // Never retry the refused unit blindly.
-                        if let id = links.group(of: failed), let tree = links.groups[id]?.tree {
-                            handled.formUnion(tree.members)
-                        } else { handled.insert(failed) }
-                    }
-                    continue
-                }
+                guard let accepted = answer.accepted else { return answer }
                 for (id, frame) in accepted {
                     guard let window = participants[id], let before = original[id] else { continue }
                     self.remember(window, before: before, after: frame)
                     placed[id] = frame
                 }
-                if joint {
-                    result.links = answer.adjusted?.after ?? links
-                    result.separatedForFit = result.links.groups.count < links.groups.count
-                    break
+                let actual = answer.adjusted?.after ?? links
+                for (key, group) in actual.groups where ids.isSuperset(of: group.tree.members) {
+                    result.links.groups[key] = group
+                    result.links.filledFrom[key] = actual.filledFrom[key]
+                    for id in group.tree.members { result.links.looseSizes[id] = actual.looseSizes[id] }
                 }
-                if let key, let group {
-                    result.links.groups[key] = answer.adjusted?.after.groups[key] ?? group
-                    result.links.filledFrom[key] = links.filledFrom[key]
-                    for id in ids { result.links.looseSizes[id] = links.looseSizes[id] }
+                if together { result.separatedForFit = actual.groups.count < links.groups.count }
+                return answer
+            }
+
+            var remaining = Set(targets.keys)
+            if working.scaledDown, remaining.count > 1 {
+                guard let answer = place(remaining, together: true) else { return result }
+                // Only a known size refusal and complete repair allow us to
+                // continue with the independent pieces that did not refuse.
+                remaining.removeAll()
+                if answer.accepted == nil, !result.incompleteRepair, let failed = answer.refusal?.id {
+                    remaining = Set(targets.keys).subtracting(piece(failed))
                 }
+            }
+            for item in desired where remaining.contains(item.windowID) {
+                guard self.currentGeneration == generation else { break }
+                let ids = piece(item.windowID)
+                remaining.subtract(ids)
+                _ = place(ids, together: false)
             }
             result.live = desired.compactMap { item in
                 placed[item.windowID].map { WindowPlacement(windowID: item.windowID, frame: $0) }
