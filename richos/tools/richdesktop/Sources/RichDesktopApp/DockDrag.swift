@@ -30,6 +30,7 @@ final class DockDrag {
         var timer: Timer?
         var message = ""
         var reportedLoss = false
+        var paintQueued = false
         var resolving = false
         var attempts = 0
         var rejected = false
@@ -194,14 +195,24 @@ final class DockDrag {
             // Process every exit, even when a busy display combines several
             // moves into one paint. Never restore the previous confirmation
             // merely because the pointer came back to the same pad.
-            if let pad = p.selected?.pad, !pad.contains(event.point) {
+            let exited = p.selected?.pad.map { !$0.contains(event.point) } ?? false
+            if exited {
                 p.selected = nil
                 p.message = ""
             }
-            if event.type == .leftMouseUp { release(p) }
-            // The display timer below reads the newest sample. Replaying
-            // expensive hit tests for queued points compares the past
-            // pointer to the current native frame and can erase a valid picture.
+            if event.type == .leftMouseUp { release(p); return }
+            // A change of choice need not wait another timer interval.
+            // Queue at most one paint and always use the latest sample.
+            // The timer still tracks native movement under a resting pointer.
+            guard !p.paintQueued, exited || (p.selected == nil && p.offers.contains {
+                $0.pad?.contains(event.point) == true
+            }) else { return }
+            p.paintQueued = true
+            DispatchQueue.main.async { [weak self, weak p] in
+                guard let self, let p, self.press === p else { return }
+                p.paintQueued = false
+                self.update(p)
+            }
         }
     }
 

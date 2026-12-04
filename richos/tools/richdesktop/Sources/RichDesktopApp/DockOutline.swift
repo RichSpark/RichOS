@@ -200,9 +200,15 @@ final class DockOutline {
         }
         NSGraphicsContext.restoreGraphicsState()
         guard let image = context.makeImage() else { clear(); return false }
-        let view = NSImageView(frame: CGRect(origin: .zero, size: bounds.size))
-        view.image = NSImage(cgImage: image, size: bounds.size)
-        view.imageScaling = .scaleAxesIndependently
+        // The bitmap already has the display's exact backing dimensions.
+        // Hand it directly to the compositor without drawing a second
+        // full-size AppKit image on the input thread.
+        let view = NSView(frame: CGRect(origin: .zero, size: bounds.size))
+        let layer = CALayer()
+        layer.contentsScale = scale
+        layer.contents = image
+        view.layer = layer
+        view.wantsLayer = true
         panel.contentView = view
         panel.setAccessibilityLabel(message)
         panel.display()
