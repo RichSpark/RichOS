@@ -68,7 +68,8 @@ struct DockPlacement {
         var deadline: TimeInterval?
         while true {
             guard permit.owns(w.identity), !w.application.isHidden,
-                  let frame = WindowAccessibility.eligibleFrame(w.element), let row = WindowAccessibility.row(w.identity.number),
+                  let frame = WindowAccessibility.eligibleFrame(w.element, childReadBudget: allowsRedraw ? 1.6 : 0.6),
+                  let row = WindowAccessibility.row(w.identity.number),
                   w.isCurrent(in: [row]), AXIsProcessTrusted(), permit.owns(w.identity) else { return nil }
             if frame == row.frame { return frame }
             let now = ProcessInfo.processInfo.systemUptime

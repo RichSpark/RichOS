@@ -104,7 +104,7 @@ enum WindowAccessibility {
 
     /// One app round trip for the window itself. A failed read must never
     /// look like a negative flag. Some apps omit optional window attributes.
-    static func eligibleFrame(_ window: AXUIElement) -> CGRect? {
+    static func eligibleFrame(_ window: AXUIElement, childReadBudget: TimeInterval? = nil) -> CGRect? {
         let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
                      kAXChildrenAttribute, kAXMinimizedAttribute, "AXFullScreen", kAXModalAttribute]
         var result: CFArray?
@@ -123,7 +123,17 @@ enum WindowAccessibility {
                       error == .attributeUnsupported || error == .noValue else { return nil }
             }
         }
+        // The system-wide hit test uses a short timeout. AX returns fresh
+        // child elements here, so the window's placement timeout does not
+        // cover their role queries. Share one redraw allowance across the
+        // whole sheet check, only on the placement worker.
+        let deadline = childReadBudget.map { ProcessInfo.processInfo.systemUptime + $0 }
         for child in children {
+            if let deadline {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                guard remaining > 0 else { return nil }
+                AXUIElementSetMessagingTimeout(child, Float(remaining))
+            }
             guard let role = value(child, kAXRoleAttribute) as? String, role != kAXSheetRole else { return nil }
         }
         return rect
