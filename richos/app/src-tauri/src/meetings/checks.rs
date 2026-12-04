@@ -49,36 +49,54 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
+fn month_name(word: &str) -> bool {
+    matches!(
+        word,
+        "jan"
+            | "january"
+            | "feb"
+            | "february"
+            | "mar"
+            | "march"
+            | "apr"
+            | "april"
+            | "may"
+            | "jun"
+            | "june"
+            | "jul"
+            | "july"
+            | "aug"
+            | "august"
+            | "sep"
+            | "sept"
+            | "september"
+            | "oct"
+            | "october"
+            | "nov"
+            | "november"
+            | "dec"
+            | "december"
+    )
+}
+
+// Only format the reviewed replacement. The supporting quote and the
+// substring we verify against it must stay exactly as transcribed.
+fn written_date(text: &str) -> String {
+    let separator = |c: char| !c.is_alphanumeric();
+    let mut result = String::with_capacity(text.len());
+    for part in text.split_inclusive(separator) {
+        let start = result.len();
+        result.push_str(part);
+        if month_name(part.trim_end_matches(separator)) {
+            // Every recognized month starts with an ASCII letter.
+            result[start..start + 1].make_ascii_uppercase();
+        }
+    }
+    result
+}
+
 fn date_like(text: &str) -> bool {
-    let month = words(text).any(|s| {
-        matches!(
-            s.as_str(),
-            "jan"
-                | "january"
-                | "feb"
-                | "february"
-                | "mar"
-                | "march"
-                | "apr"
-                | "april"
-                | "may"
-                | "jun"
-                | "june"
-                | "jul"
-                | "july"
-                | "aug"
-                | "august"
-                | "sep"
-                | "sept"
-                | "september"
-                | "oct"
-                | "october"
-                | "nov"
-                | "november"
-                | "dec"
-                | "december"
-        )
-    });
+    let month = words(text).any(|s| month_name(&s));
     // Speech can arrive as "April fourteen" as well as "April 14th".
     // A suffix alone would spend a check on "we may discuss this with ...".
     let spoken_day = |word: &str| {
@@ -1028,7 +1046,7 @@ fn interpret(row: &Selection, lines: &[Line], answer: &str) -> Result<Option<Val
             let old = v["old"].as_str().ok_or(UNAVAILABLE)?;
             let new = v["new"].as_str().ok_or(UNAVAILABLE)?;
             let original = snapshot(path, revision)?;
-            if passages(&line.words, new, old).is_err() {
+            if old.eq_ignore_ascii_case(new) || passages(&line.words, new, old).is_err() {
                 return Ok(None);
             }
             let (offsets, incomplete) = proposed_offsets(&original, old, new, &v["passages"])?;
@@ -1037,7 +1055,7 @@ fn interpret(row: &Selection, lines: &[Line], answer: &str) -> Result<Option<Val
             } else {
                 "The decision and your draft use different dates."
             };
-            v = json!({"old":old,"new":new,"count":offsets.len(),"offsets":offsets,"summary":summary});
+            v = json!({"old":old,"new":written_date(new),"count":offsets.len(),"offsets":offsets,"summary":summary});
         }
         Target::Event { invite, .. } => {
             let summary = v["summary"]
@@ -2025,6 +2043,43 @@ mod tests {
         ] {
             assert!(proposed_offsets(text, old, new, &quotes).is_err());
         }
+    }
+
+    #[test]
+    fn the_edit_capitalizes_the_month_but_the_citation_stays_verbatim() {
+        let path = std::env::temp_dir().join(format!("meeting-month-{}.md", std::process::id()));
+        let text = "Launch March 3.";
+        fs::write(&path, text).unwrap();
+        let row = Selection::new(
+            "id".into(),
+            "company".into(),
+            "thread".into(),
+            Target::Draft {
+                path: path.clone(),
+                revision: digest(text),
+                topic: "launch".into(),
+                dir: "call".into(),
+                budget: Budget::default(),
+            },
+        );
+        let review = |spoken: &str, proposed: &str| {
+            let answer = json!({"index":0,"old":"March 3","new":proposed,"passages":[text]});
+            interpret(&row, &[line(1000, spoken)], &answer.to_string()).unwrap()
+        };
+        let spoken = "let us go with april 14th";
+        let found = review(spoken, "april 14th").unwrap();
+        assert_eq!(found["new"], "April 14th");
+        assert_eq!(found["evidence"]["words"], spoken);
+        assert!(review(spoken, "April 14th").is_none());
+        assert!(review("keep march 3", "march 3").is_none());
+        for (raw, expected) in [
+            ("14 apr.", "14 Apr."),
+            ("04/14/2027", "04/14/2027"),
+            ("APRIL 14", "APRIL 14"),
+        ] {
+            assert_eq!(review(raw, raw).unwrap()["new"], expected);
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
