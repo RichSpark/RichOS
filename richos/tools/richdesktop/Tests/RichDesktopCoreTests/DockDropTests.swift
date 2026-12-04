@@ -17,6 +17,16 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(motion.follows(from: start, to: start, original: original, now: original.offsetBy(dx: 5, dy: 0), safe: safe))
     }
 
+    func testLongDragWithNativeAttractionMustStillReachTheTitle() {
+        let original = CGRect(x: 1740, y: 190, width: 750, height: 480)
+        let actual = CGRect(x: 996, y: 435, width: 750, height: 480)
+        let start = CGPoint(x: 1830, y: 197), end = CGPoint(x: 1129, y: 442)
+        var motion = DockMotion()
+        XCTAssertTrue(motion.follows(from: start, to: end, original: original, now: actual, safe: safe))
+        XCTAssertFalse(motion.follows(from: start, to: end, original: original,
+                                     now: actual.offsetBy(dx: 0, dy: -80), safe: safe))
+    }
+
     func testNativeWindowCanStopAtPhysicalBottomWithDockVisible() {
         let original = CGRect(x: 460, y: 190, width: 750, height: 480)
         let area = CGRect(x: 0, y: 25, width: 1280, height: 709)

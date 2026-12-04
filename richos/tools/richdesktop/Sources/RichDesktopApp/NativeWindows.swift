@@ -211,8 +211,10 @@ enum WindowAccessibility {
                 let candidates = elements.filter { sameGeometry($0.1, row.frame) }
                 guard candidates.count == 1, let (element, frame) = candidates.first,
                       windowRows.filter({ sameGeometry($0.frame, frame) }).count == 1 else { continue }
-                let label = value(element, kAXTitleAttribute) as? String ?? ""
-                let document = (value(element, kAXDocumentAttribute) as? String).flatMap(URL.init(string:))
+                // A drag needs identity and geometry only. Keep document
+                // lookups out of ordinary title-bar clicks and movements.
+                let label = pressed == nil ? (value(element, kAXTitleAttribute) as? String ?? "") : ""
+                let document = (pressed == nil ? value(element, kAXDocumentAttribute) as? String : nil).flatMap(URL.init(string:))
                     .flatMap { $0.isFileURL || ["https", "http"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
                 let identity = WindowIdentity(process: app.processIdentifier, launched: launched, number: row.number)
                 matches[row.number] = NativeWindow(identity: identity, application: app, element: element,

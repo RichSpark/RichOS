@@ -171,10 +171,13 @@ public struct DockMotion {
         let along = (x * dx + y * dy) / distance
         let across = abs(x * dy - y * dx) / distance
         let onTitle = now.contains(point) && point.y - now.minY <= 42
-        let trailing = onTitle && along >= 3 && along <= distance + 12 &&
-            distance - along <= 48 && across <= 12
+        // A long native drag can move ahead as well as fall behind when
+        // edges attract. Require the same direction, a close endpoint and
+        // the actual title under the pointer. Never infer a drag from a jump.
+        let following = onTitle && along >= 3 && abs(distance - along) <= max(48, distance / 8) &&
+            across <= max(12, distance / 12)
         let direct = abs(x - dx) <= 12 && abs(y - dy) <= 12
-        if !direct && !trailing {
+        if !direct && !following {
             guard let last, point != last.pointer || now.origin == last.origin else { return false }
             func constrained(by bounds: CGRect) -> Bool {
                 let clamped = abs(now.maxY - bounds.maxY) <= 2 || abs(now.minY - bounds.minY) <= 2 ||
