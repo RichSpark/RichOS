@@ -354,6 +354,17 @@ fn snapshot(path: &Path, revision: &str) -> Result<String, String> {
     Ok(text)
 }
 
+fn whole_date(text: &str, start: usize, end: usize) -> bool {
+    !text[..start]
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric)
+        && !text[end..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric)
+}
+
 // Compute the exact same occurrence boundaries for the preview and the write.
 // A change to March 3 must never turn March 30 into April 140.
 fn passages<'a>(original: &'a str, old: &str, new: &str) -> Result<Vec<&'a str>, String> {
@@ -371,15 +382,7 @@ fn passages<'a>(original: &'a str, old: &str, new: &str) -> Result<Vec<&'a str>,
     let mut last = 0;
     for (at, _) in original.match_indices(old) {
         let end = at + old.len();
-        if original[..at]
-            .chars()
-            .next_back()
-            .is_some_and(char::is_alphanumeric)
-            || original[end..]
-                .chars()
-                .next()
-                .is_some_and(char::is_alphanumeric)
-        {
+        if !whole_date(original, at, end) {
             continue;
         }
         parts.push(&original[last..at]);
@@ -405,20 +408,28 @@ fn proposed_offsets(
         .filter(|q| !q.is_empty() && q.len() <= 128)
         .ok_or(CHANGED)?;
     let mut offsets = Vec::new();
-    for quote in quotes {
-        let text = quote.as_str().filter(|s| !s.is_empty()).ok_or(CHANGED)?;
-        let mut matches = original.match_indices(text);
-        let (start, _) = matches.next().ok_or(CHANGED)?;
-        let parts = passages(text, old, new)?;
-        if matches.next().is_some() || parts.len() != 2 {
-            return Err(CHANGED.into());
+    for text in quotes.iter().filter_map(Value::as_str) {
+        let Some(start) = original.find(text) else {
+            continue;
+        };
+        if original.rfind(text) != Some(start) {
+            continue;
         }
-        offsets.push(start + parts[0].len());
+        let Ok(parts) = passages(text, old, new) else {
+            continue;
+        };
+        if parts.len() == 2 {
+            let at = start + parts[0].len();
+            if whole_date(original, at, at + old.len()) {
+                offsets.push(at);
+            }
+        }
     }
     offsets.sort_unstable();
     offsets.dedup();
-    // Also check whole-date boundaries in the full document.
-    selected_parts(original, old, new, &offsets)?;
+    if offsets.is_empty() {
+        return Err(CHANGED.into());
+    }
     Ok(offsets)
 }
 
@@ -991,7 +1002,15 @@ fn interpret(row: &Selection, lines: &[Line], answer: &str) -> Result<Option<Val
                 return Ok(None);
             }
             let offsets = proposed_offsets(&original, old, new, &v["passages"])?;
-            v = json!({"old":old,"new":new,"count":offsets.len(),"offsets":offsets,"summary":"The decision and your draft use different dates."});
+            let summary = if v["passages"]
+                .as_array()
+                .is_some_and(|q| q.len() > offsets.len())
+            {
+                "The decision and your draft use different dates. Only verified matches are shown. Check the rest of the draft."
+            } else {
+                "The decision and your draft use different dates."
+            };
+            v = json!({"old":old,"new":new,"count":offsets.len(),"offsets":offsets,"summary":summary});
         }
         Target::Event { invite, .. } => {
             let summary = v["summary"]
@@ -1803,6 +1822,34 @@ mod tests {
             &json!(["Join us March 3.", "Launch March 3."]),
         )
         .unwrap();
+        let mixed = proposed_offsets(
+            text,
+            old,
+            new,
+            &json!([
+                "Launch March 3.",
+                "March 3",
+                "Invented March 3",
+                "Join us March 3.",
+                "March 3. March 3",
+                "3. March 3",
+                "Launch March 3.",
+                null
+            ]),
+        )
+        .unwrap();
+        assert_eq!(mixed, selected);
+        // A unique fragment ending inside March 30 must not select March 3.
+        assert_eq!(
+            proposed_offsets(
+                "Launch March 3. Rate March 30.",
+                old,
+                new,
+                &json!(["Launch March 3.", "Rate March 3"])
+            )
+            .unwrap(),
+            [7]
+        );
         let parts = selected_parts(text, old, new, &selected).unwrap();
         assert_eq!(
             parts,
