@@ -30,6 +30,11 @@ final class DockDrag {
         var timer: Timer?
         var message = ""
         var reportedLoss = false
+        var resolving = false
+        var attempts = 0
+        var nextLookup: TimeInterval = 0
+        var lookupIssue = "pending"
+        var border = false
 
         init(_ event: DockInput.Pointer, _ row: WindowOrderEntry, _ display: DisplayCoordinates,
              _ scale: CGFloat, linked: Bool, capable: Bool) {
@@ -176,16 +181,9 @@ final class DockDrag {
                 prepare(p, members)
                 return
             }
-            let point = event.point
-            Task { [weak self, weak p] in
-                let candidates = await Task.detached(priority: .userInitiated) {
-                    guard let hit = Self.pressedWindow(row, point, border: border) else { return [NativeWindow]() }
-                    return Self.candidates(hit, display.nativeFrame)
-                }.value
-                guard let self, let p, self.press === p, !candidates.isEmpty else { return }
-                self.track(p)
-                self.prepare(p, candidates)
-            }
+            p.border = border
+            track(p)
+            resolve(p)
         } else if let p = press, p.last.press == event.press {
             p.last = event
             p.pull.move(to: event.point)
@@ -210,41 +208,72 @@ final class DockDrag {
         return nil
     }
 
-    nonisolated private static func pressedWindow(_ row: WindowOrderEntry, _ point: CGPoint, border: Bool) -> NativeWindow? {
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.08)
-        let number = row.number, pid = row.process
-        guard let app = NSRunningApplication(processIdentifier: pid), let launched = app.launchDate else { return nil }
-        // Inspect the same spot in the pressed window's chrome. A fast
-        // native move can carry it away between the event and the AX reply.
-        // Refresh once only if that exact window moved during the lookup.
-        for _ in 0..<2 {
-            guard let before = WindowAccessibility.row(number), before.process == pid,
-                  border || before.frame.size == row.frame.size else { return nil }
-            let x = before.frame.minX + point.x - row.frame.minX
-            let y = before.frame.minY + point.y - row.frame.minY
-            var element: AXUIElement?
-            var owner: pid_t = 0
-            if AXUIElementCopyElementAtPosition(system, Float(x), Float(y), &element) == .success,
-               let element, AXUIElementGetPid(element, &owner) == .success, owner == pid,
-               let role = WindowAccessibility.value(element, kAXRoleAttribute) as? String {
-                guard border || [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role),
-                      let raw = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute),
-                      CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-                let hit = raw as! AXUIElement
-                if let first = WindowAccessibility.row(number), first.process == pid,
-                   let actual = WindowAccessibility.frame(hit),
-                   let last = WindowAccessibility.row(number), last.process == pid,
-                   actual == first.frame || actual == last.frame {
-                    guard WindowAccessibility.eligible(hit) else { return nil }
-                    return NativeWindow(identity: WindowIdentity(process: pid, launched: launched, number: number),
-                                        application: app, element: hit, title: app.localizedName ?? "Window",
-                                        document: nil, frame: row.frame)
-                }
-            }
-            guard WindowAccessibility.row(number)?.frame != before.frame else { return nil }
+    /// A moving title can pass the hit test point between two processes'
+    /// replies. Retry only during this same observed native move. Never retry
+    /// an identified control, sheet or different window as a docking source.
+    private func resolve(_ p: Press) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !p.resolving, p.attempts < 4, now >= p.nextLookup, input.stillDown(p.last.press) else { return }
+        let row = p.row, point = p.start, border = p.border, display = p.display.nativeFrame
+        if p.attempts > 0 {
+            guard let live = WindowAccessibility.row(row.number), live.process == row.process,
+                  follows(p, live.frame) else { return }
         }
-        return nil
+        p.attempts += 1
+        p.nextLookup = now + 0.06
+        p.resolving = true
+        Task { [weak self, weak p] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.lookup(row, point, border: border, display: display)
+            }.value
+            guard let self, let p, self.press === p else { return }
+            p.resolving = false
+            switch result {
+            case .retry(let reason): p.lookupIssue = reason
+            case .reject(let reason):
+                p.lookupIssue = reason
+                p.timer?.invalidate()
+                p.attempts = 4
+            case .ready(let candidates):
+                self.prepare(p, candidates)
+            }
+        }
+    }
+
+    private enum Lookup {
+        case retry(String), reject(String), ready([NativeWindow])
+    }
+
+    nonisolated private static func lookup(_ row: WindowOrderEntry, _ point: CGPoint, border: Bool, display: CGRect) -> Lookup {
+        let number = row.number, pid = row.process
+        guard let app = NSRunningApplication(processIdentifier: pid), let launched = app.launchDate,
+              let before = WindowAccessibility.row(number), before.process == pid,
+              border || before.frame.size == row.frame.size else { return .reject("owner or size changed") }
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.08)
+        let x = before.frame.minX + point.x - row.frame.minX
+        let y = before.frame.minY + point.y - row.frame.minY
+        var element: AXUIElement?
+        var owner: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(root, Float(x), Float(y), &element) == .success,
+              let element, AXUIElementGetPid(element, &owner) == .success, owner == pid,
+              let role = WindowAccessibility.value(element, kAXRoleAttribute) as? String else { return .retry("hit unavailable") }
+        guard border || [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role) else {
+            return .reject("app control")
+        }
+        guard let raw = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute),
+              CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .retry("no window at hit") }
+        let hit = raw as! AXUIElement
+        guard let first = WindowAccessibility.row(number), first.process == pid,
+              let actual = WindowAccessibility.frame(hit),
+              let last = WindowAccessibility.row(number), last.process == pid,
+              actual == first.frame || actual == last.frame else { return .retry("moving frame mismatch") }
+        guard WindowAccessibility.eligible(hit) else { return .reject("ineligible window") }
+        let source = NativeWindow(identity: WindowIdentity(process: pid, launched: launched, number: number),
+                                  application: app, element: hit, title: app.localizedName ?? "Window",
+                                  document: nil, frame: row.frame)
+        let windows = candidates(source, display)
+        return windows.isEmpty ? .reject("unavailable placement") : .ready(windows)
     }
 
     nonisolated private static func candidates(_ hit: NativeWindow, _ display: CGRect) -> [NativeWindow] {
@@ -334,7 +363,7 @@ final class DockDrag {
 
     private func update(_ p: Press) {
         guard p.last.type == .leftMouseDragged else { return }
-        guard let drop = p.drop else { return }
+        guard let drop = p.drop else { resolve(p); return }
         if p.engaged && (!input.ready || !input.ownsCancel) {
             DesktopTiming.record(.dockApproach, span: p.span, outcome: .interrupted, total: p.windows.count)
             abort()
@@ -415,6 +444,7 @@ final class DockDrag {
         if p.drop == nil, let row = WindowAccessibility.row(p.row.number),
            row.process == p.row.process, row.frame != p.row.frame {
             DesktopTiming.record(.dockSource, span: p.span, outcome: .unavailable)
+            trace.notice("Dock picture unavailable after \(p.attempts) checks: \(p.lookupIssue, privacy: .public)")
         }
         guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p),
               current(p.display, scale: p.scale) else {
