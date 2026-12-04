@@ -158,8 +158,19 @@ public struct WorkingLayout: Equatable, Sendable {
             }
         }
         if crowded() {
-            targets = Self.arrange(pieces, area: area, scale: scale) ?? targets
-            visit.overlaps = crowded()
+            // Try the newest loose reference first. Moving it to empty
+            // space can leave the entire working arrangement untouched.
+            for piece in pieces.reversed() where links.groups[piece.id] == nil {
+                guard let frame = targets[piece.id] else { continue }
+                let others = targets.compactMap { $0.key == piece.id ? nil : $0.value }
+                if let free = CanvasGeometry.nearestFreeFrame(to: frame, within: area, avoiding: others) {
+                    targets[piece.id] = free
+                }
+            }
+            if crowded() {
+                targets = Self.arrange(pieces, area: area, scale: scale) ?? targets
+                visit.overlaps = crowded()
+            }
         }
         for piece in pieces {
             guard let frame = targets[piece.id], links.groups[piece.id] != nil else { continue }

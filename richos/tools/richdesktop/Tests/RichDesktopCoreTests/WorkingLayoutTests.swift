@@ -39,6 +39,20 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(live.layout.arrangement.group(of: a), group)
     }
 
+    func testAddingAnOverlappingReferenceMovesOnlyThatDocumentWhenThereIsRoom() throws {
+        let row = CGRect(x: 10, y: 30, width: 600, height: 400)
+        let split = DockTree.split(horizontal: true, share: 0.625, first: .window(a), second: .window(b))
+        let links = DockArrangement(groups: [group: DockLayout(frame: row, tree: split)])
+        let pair = links.frames(scale: 2).map { WindowPlacement(windowID: $0.key, frame: $0.value) }
+        let draft = try XCTUnwrap(WorkingLayout.capture(pair, primary: a, links: links, area: small, scale: 2))
+        let peer = WindowPlacement(windowID: c, frame: CGRect(x: 460, y: 50, width: 300, height: 250))
+        let live = try XCTUnwrap(draft.including([peer]).fit([a, b, c], in: small, scale: 2, limits: [:], zoom: false))
+        XCTAssertEqual(live.layout.arrangement.groups[group], links.groups[group])
+        XCTAssertEqual(Array(live.placements.prefix(2)), pair)
+        XCTAssertEqual(live.placements.last?.frame, peer.frame.offsetBy(dx: 150, dy: 0))
+        XCTAssertFalse(live.overlaps)
+    }
+
     func testSweepCentersLooseDocumentsWithoutReflowForMarginalGrowth() throws {
         let stack = [WindowPlacement(windowID: a, frame: CGRect(x: 10, y: 90, width: 750, height: 550)),
                      WindowPlacement(windowID: b, frame: CGRect(x: 800, y: 90, width: 780, height: 410))]

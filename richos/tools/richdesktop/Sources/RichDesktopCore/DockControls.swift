@@ -37,24 +37,7 @@ public func dockCaption(size: CGSize, near point: CGPoint, inside area: CGRect, 
     let y = min(area.maxY - size.height, max(area.minY, point.y - size.height / 2))
     let preferred = CGRect(origin: CGPoint(x: x, y: y), size: size)
     let exclusions = obstacles.map { $0.insetBy(dx: -5, dy: -5) }
-    if !exclusions.contains(where: { $0.intersects(preferred) }) { return preferred }
-    var best: CGRect?
-    var distance = CGFloat.infinity
-    // Two pads can force a diagonal move. The closest free rectangle
-    // touches an obstacle on each displaced axis, possibly different ones.
-    let xs = [x] + exclusions.flatMap { [$0.maxX, $0.minX - size.width] }
-    let ys = [y] + exclusions.flatMap { [$0.maxY, $0.minY - size.height] }
-    for left in xs {
-        for bottom in ys {
-            let candidate = CGRect(origin: CGPoint(x: left, y: bottom), size: size)
-            let d = hypot(left - x, bottom - y)
-            if d < distance, area.contains(candidate), !exclusions.contains(where: { $0.intersects(candidate) }) {
-                best = candidate
-                distance = d
-            }
-        }
-    }
-    return best
+    return CanvasGeometry.nearestFreeFrame(to: preferred, within: area, avoiding: exclusions)
 }
 
 extension DockLayout {
