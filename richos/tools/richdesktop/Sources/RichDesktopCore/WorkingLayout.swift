@@ -35,6 +35,30 @@ public struct WorkingLayout: Equatable, Sendable {
         return Self(placements: selected, layout: SavedLayout(area: area, scale: scale, primary: key, arrangement: subset))
     }
 
+    /// Only the currently confirmed selection may enter a visit. A draft can
+    /// predate an explicit addition or a recovered document. Include each new
+    /// member once, without attaching it to a split the user has since edited.
+    public func including(_ available: [WindowPlacement]) -> Self {
+        var result = self
+        var known = Set(placements.map(\.windowID))
+        for item in available where known.insert(item.windowID).inserted {
+            result.placements.append(item)
+        }
+        return result
+    }
+
+    /// Named canvas coordinates start at zero. Desktop and saved frames
+    /// already use native display coordinates, including negative origins.
+    public mutating func translateCanvas(by origin: CGPoint) {
+        for index in placements.indices {
+            placements[index].frame = placements[index].frame.offsetBy(dx: origin.x, dy: origin.y)
+        }
+        for (id, group) in layout.arrangement.groups {
+            let frame = group.frame.offsetBy(dx: origin.x, dy: origin.y)
+            layout.arrangement.groups[id] = DockLayout(frame: frame, tree: group.tree)
+        }
+    }
+
     private struct Piece {
         let id: UUID
         let tree: DockTree
@@ -76,7 +100,10 @@ public struct WorkingLayout: Equatable, Sendable {
         pieces.removeAll { visit.previewOnly.contains($0.id) }
         guard !pieces.isEmpty else { return visit }
         let bounds = pieces.reduce(CGRect.null) { $0.union($1.frame) }
-        let origin = zoom ? bounds : layout.area
+        // A control inset changes the available rectangle. Keep an already
+        // clear framing exactly where it was, including on repeated visits.
+        let clear = layout.area.contains(area) && area.contains(bounds)
+        let origin = zoom ? bounds : clear ? area : layout.area
         guard CanvasGeometry.usable(origin) else { return nil }
         let factor = min(area.width / origin.width, area.height / origin.height)
         let unit = zoom ? factor : min(1, factor)

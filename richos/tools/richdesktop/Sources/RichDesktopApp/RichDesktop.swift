@@ -1454,11 +1454,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func workingLayout(for view: DesktopView, workspace: Workspace, members: Set<UUID>,
                                safe: CGRect, reserved: CGRect) -> WorkingLayout? {
-        let original: WorkingLayout?
+        let ids = members.intersection(nativeWindows.keys)
+        let confirmed = workspace.windows.compactMap { item -> WindowPlacement? in
+            guard ids.contains(item.id), let window = nativeWindows[item.id] else { return nil }
+            return WindowPlacement(windowID: item.id, frame: window.frame, source: item.source)
+        }
+        var original: WorkingLayout?
         var zoom = false
-        if let draft = visits.last?.draft {
-            original = draft
-        } else if let saved = selectedSavedView(in: view) {
+        if let saved = selectedSavedView(in: view) {
+            // A legacy view retains its existing position-only contract.
             guard let layout = saved.layout else { return nil }
             original = WorkingLayout(placements: saved.placements, layout: layout)
         } else if let parent = visits.dropLast().last?.draft {
@@ -1469,10 +1473,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let stack = CanvasGeometry.members(in: workspace.items).map { WindowPlacement(windowID: $0.id, frame: $0.frame) }
             original = WorkingLayout.capture(stack, primary: preferredMember, links: workspace.arrangement ?? .init(),
                                              area: safe, scale: displayScale)
+            if workspace.id != desktopTile { original?.translateCanvas(by: safe.origin) }
             zoom = focusedMembers(in: view) != nil
         }
-        guard let original else { return nil }
-        let ids = members.intersection(nativeWindows.keys)
+        // Rebuild an untouched incomplete visit from its source when more
+        // windows become available. This recovers their original splits.
+        // Once edited, the user's local changes take precedence.
+        if focusedMembers(in: view) != nil, let visit = visits.last, let draft = visit.draft,
+           visit.edited || ids.isSubset(of: Set(draft.placements.map(\.windowID))) {
+            original = draft
+            zoom = false
+        }
+        guard let original = original?.including(confirmed) else { return nil }
         let fit = original.fit(ids, in: reserved, scale: displayScale, limits: [:], zoom: zoom)
         if fit == nil || fit?.overlaps == true || fit?.previewOnly.isEmpty == false {
             let full = original.fit(ids, in: safe, scale: displayScale, limits: [:], zoom: zoom)

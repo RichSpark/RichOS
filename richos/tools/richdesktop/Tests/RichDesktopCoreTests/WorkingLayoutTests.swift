@@ -15,6 +15,40 @@ final class WorkingLayoutTests: XCTestCase {
         return try XCTUnwrap(WorkingLayout.capture(stack, primary: b, links: links, area: wide, scale: 2))
     }
 
+    func testReconnectedAndAddedMembersKeepExistingDraftAndIgnoreOutsiders() throws {
+        let saved = try sample()
+        let draft = try XCTUnwrap(saved.fit([a, b], in: small, scale: 2, limits: [:], zoom: true))
+        let extra = UUID()
+        let available = saved.placements + [WindowPlacement(windowID: extra, frame: small)] + saved.placements
+        let resumed = draft.including(available)
+        XCTAssertEqual(resumed.placements.map(\.windowID), [a, b, c, extra])
+        XCTAssertEqual(resumed.layout, draft.layout)
+        let live = try XCTUnwrap(resumed.fit([a, b, c], in: small, scale: 2, limits: [:], zoom: false))
+        XCTAssertEqual(Set(live.placements.map(\.windowID)), [a, b, c])
+        XCTAssertNil(live.layout.arrangement.group(of: c))
+        XCTAssertEqual(live.layout.arrangement.group(of: a), group)
+    }
+
+    func testControlsDoNotShrinkAnAlreadyClearFramingOnEveryReturn() throws {
+        let saved = try sample()
+        let inset = wide.insetBy(dx: 0, dy: 44)
+        let actual = try XCTUnwrap(saved.fit([a, b, c], in: inset, scale: 2, limits: [:], zoom: false))
+        XCTAssertEqual(actual.placements, saved.placements)
+        XCTAssertEqual(actual.layout.arrangement, saved.layout.arrangement)
+    }
+
+    func testCanvasOffsetMovesSplitAndLeavesTogetherOnLeftDisplay() throws {
+        var visit = try sample()
+        let before = visit
+        visit.translateCanvas(by: wide.origin)
+        XCTAssertEqual(visit.layout.area, wide)
+        let frames = visit.layout.arrangement.frames(scale: 2)
+        for item in before.placements {
+            XCTAssertEqual(frames[item.windowID], item.frame.offsetBy(dx: wide.minX, dy: wide.minY))
+        }
+        for item in visit.placements { XCTAssertEqual(frames[item.windowID], item.frame) }
+    }
+
     func testWorkspaceJoinMovesOnlyOneLeafAndArrangeTreatsThePairAsAUnit() throws {
         let named = UUID()
         let left = CGRect(x: 10, y: 30, width: 300, height: 320)
