@@ -237,6 +237,27 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(tracks(end, snapped.offsetBy(dx: 0, dy: 1)))
     }
 
+    func testTitleHeldBelowANeighborStillReachesItsLowerPad() {
+        let original = CGRect(x: 1810, y: 785, width: 510, height: 460)
+        let start = CGPoint(x: 2055, y: 796)
+        let neighbor = CGRect(x: 890, y: 115, width: 800, height: 525)
+        let end = CGPoint(x: 1290, y: 598)
+        let held = CGRect(x: 1045, y: 641, width: 510, height: 460)
+        let area = CGRect(x: 0, y: 25, width: 2560, height: 1330)
+        var motion = DockMotion()
+        func tracks(_ point: CGPoint, _ frame: CGRect, _ above: CGRect?) -> Bool {
+            motion.follows(from: start, to: point, original: original, now: frame, safe: area, above: above)
+        }
+        XCTAssertFalse(tracks(end, held, neighbor))
+        XCTAssertTrue(tracks(CGPoint(x: 1530, y: 660), held.offsetBy(dx: 240, dy: 8), nil))
+        XCTAssertFalse(tracks(end, held, nil))
+        XCTAssertFalse(tracks(end, held, neighbor.offsetBy(dx: 0, dy: -20)))
+        XCTAssertFalse(tracks(end, held.offsetBy(dx: 3, dy: 0), neighbor))
+        XCTAssertTrue(tracks(end, held, neighbor))
+        XCTAssertTrue(tracks(end, held, neighbor))
+        XCTAssertFalse(tracks(end, held.offsetBy(dx: 0, dy: -1), neighbor))
+    }
+
     func testWarnOnlyForAnUntriedShrink() {
         var facts = DockSizing()
         facts.observe(CGSize(width: 708, height: 480))

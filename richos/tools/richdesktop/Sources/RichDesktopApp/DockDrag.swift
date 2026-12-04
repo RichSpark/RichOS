@@ -41,6 +41,12 @@ final class DockDrag {
         var lookupIssue = "pending"
         var border = false
 
+        func unchangedWindow(_ row: WindowOrderEntry) -> UUID? {
+            windows.first {
+                $0.value.identity.number == row.number && $0.value.identity.process == row.process && $0.value.frame == row.frame
+            }?.key
+        }
+
         init(_ event: DockInput.Pointer, _ row: WindowOrderEntry, _ display: DisplayCoordinates,
              _ scale: CGFloat, linked: Bool, unavailableAtPress: String?) {
             self.display = display
@@ -571,9 +577,15 @@ final class DockDrag {
         return p.yielded || !r.contains(p.last.point) || !p.display.nativeSafeFrame.contains(p.last.point)
     }
 
-    private func follows(_ p: Press, _ r: CGRect) -> Bool {
-        p.motion.follows(from: p.start, to: p.last.point, original: p.row.frame, now: r,
-                         safe: p.display.nativeSafeFrame, display: p.display.nativeFrame)
+    private func follows(_ p: Press, _ r: CGRect, stack: [WindowOrderEntry] = []) -> Bool {
+        // Reuse this sample's stack. A neighboring edge can explain title
+        // motion, but only the normal hit and displayed preview allow docking.
+        let above = p.last.point.y < r.minY ? stack.first { row in
+            row.frame.contains(p.last.point) && abs(row.frame.maxY - r.minY) <= 2 &&
+                p.unchangedWindow(row) != nil
+        }?.frame : nil
+        return p.motion.follows(from: p.start, to: p.last.point, original: p.row.frame, now: r,
+                                safe: p.display.nativeSafeFrame, display: p.display.nativeFrame, above: above)
     }
 
     private func destination(_ p: Press, stack: [WindowOrderEntry]) -> UUID? {
@@ -587,9 +599,7 @@ final class DockDrag {
             trace.notice("Dock picture used the front document above a different click recipient")
             p.reportedLowerHit = true
         }
-        guard let match = p.windows.first(where: { $0.value.identity.number == row.number && $0.value.identity.process == row.process }),
-              row.frame == match.value.frame else { return nil }
-        return match.key
+        return p.unchangedWindow(row)
     }
 
     private func explainInterruption(_ reason: String) {
@@ -638,7 +648,7 @@ final class DockDrag {
         }
         let stack = WindowAccessibility.order()
         guard let source = stack.first(where: { $0.number == p.row.number }) else { abort(); return }
-        let moving = follows(p, source.frame)
+        let moving = follows(p, source.frame, stack: stack)
         let linked = layout.group(of: drop.source) != nil
         if linked && (p.resizing || source.frame.size != p.row.frame.size) {
             updateResize(p, drop: drop, frame: source.frame)
@@ -734,7 +744,7 @@ final class DockDrag {
         let stack = WindowAccessibility.order()
         guard let row = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }) else { return }
         if p.resizing { releaseResize(p, drop: drop, frame: row.frame); return }
-        guard follows(p, row.frame) || row.frame == p.row.frame else {
+        guard follows(p, row.frame, stack: stack) || row.frame == p.row.frame else {
             trace.notice("Dock picture ended without a verified native release position")
             if p.pull.restore { notice("Couldn’t verify the last move. Check the window’s position.") }
             return
