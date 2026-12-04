@@ -131,7 +131,7 @@ final class DockDrag {
         grips.fill = { [weak self] id in self?.fillFromHandle(id) }
         grips.keyboard = { [weak self] target in
             guard let self, let member = self.layout.groups[target.group]?.tree.members.first else { return }
-            self.showCommand(target.seam == nil ? .move : .divide, member: member)
+            self.showCommand(target.seam == nil ? .move : .divide, member: member, seam: target.seam?.path)
         }
         grips.cancel = { [weak self] in
             self?.grip?.canceled = true
@@ -872,7 +872,7 @@ final class DockDrag {
         pending = request
         let entering = change.flatMap { Set($0.after.filledFrom.keys).subtracting($0.before.filledFrom.keys).first }
         let leaving = change.flatMap { Set($0.before.filledFrom.keys).subtracting($0.after.filledFrom.keys).first }
-        request.allowsRedraw = entering != nil || leaving != nil
+        request.allowsRedraw = request.allowsRedraw || entering != nil || leaving != nil || undoing != nil
         let revision = activity
         placementTask = Task {
             defer {
@@ -894,7 +894,7 @@ final class DockDrag {
             let progress = request.allowsRedraw ? Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(250))
                 if !Task.isCancelled, request.permit.active {
-                    notice(entering != nil ? "Filling the display…" : "Returning windows to size…")
+                    notice(entering != nil ? "Filling the display…" : leaving != nil ? "Returning windows to size…" : "Arranging windows…")
                 }
             } : nil
             let result = await native.placeDock(request, borrowed: borrowed)
@@ -1040,17 +1040,7 @@ final class DockDrag {
                 return
             }
             guard let change, change == edit.change, outline.displayed(by: event.timestamp) else { return }
-            var request = placement(change, drop: edit.drop)
-            if let path = edit.seam?.path, let proposed = change.after.groups[target.group] {
-                let drop = edit.drop
-                request.correction = { [sizes] refusal in
-                    guard let adjusted = proposed.settlingDivider(path, member: refusal.id, observed: refusal.observed,
-                                                                  step: sizes[refusal.id]?.correctionLimit, inside: drop.safe, scale: drop.scale) else { return nil }
-                    var next = change.after
-                    next.groups[target.group] = adjusted
-                    return drop.edit(change.name, to: next)
-                }
-            }
+            let request = adjustment(change, drop: edit.drop, group: target.group, divider: edit.seam?.path)
             submit(request, change: change)
             return
         }
@@ -1061,6 +1051,23 @@ final class DockDrag {
         outline.show(on: edit.display, scale: edit.scale, source: edit.drop.source,
                      names: windows.mapValues { $0.application.localizedName ?? "Window" },
                      offers: [], selected: nil, frames: change.result, message: change.name + " · Esc cancels", anchor: point)
+    }
+
+    /// A keyboard adjustment and a dragged divider have the same single
+    /// chance to accommodate a measured cell increment inside the picture.
+    private func adjustment(_ change: DockChange, drop: DockDrop, group: UUID?, divider: [Bool]?) -> DockPlacement {
+        var request = placement(change, drop: drop)
+        if let id = group, let divider, let proposed = change.after.groups[id] {
+            request.correction = { [sizes] refusal in
+                guard let adjusted = proposed.settlingDivider(divider, member: refusal.id, observed: refusal.observed,
+                                                              step: sizes[refusal.id]?.correctionLimit,
+                                                              inside: drop.safe, scale: drop.scale) else { return nil }
+                var next = change.after
+                next.groups[id] = adjusted
+                return drop.edit(change.name, to: next)
+            }
+        }
+        return request
     }
 
     private func gripChange(_ edit: inout GripEdit, group: DockLayout, point: CGPoint, delta: CGPoint) -> DockChange? {
@@ -1378,7 +1385,7 @@ extension DockDrag {
         func name(_ id: UUID) -> String { names[id] ?? "Window" }
     }
 
-    func showCommand(_ action: DockCommandPanel.Action = .dock, member: UUID? = nil) {
+    func showCommand(_ action: DockCommandPanel.Action = .dock, member: UUID? = nil, seam: [Bool]? = nil) {
         closeCommand()
         guard enabled else {
             if !AXIsProcessTrusted() { notice("Allow Accessibility for RichDesktop in System Settings, then try again.") }
@@ -1428,6 +1435,9 @@ extension DockDrag {
             let source = preferred.flatMap { members.contains($0) ? $0 : nil } ?? first
             let c = Command(screen: screen, display: display, members: members, names: names,
                             frames: frames, source: source, action: action)
+            if let seam, let id = layout.group(of: source), let group = layout.groups[id] {
+                c.span = group.seams(avoiding: [], scale: c.scale).firstIndex { $0.path == seam } ?? 0
+            }
             command = c
             grips.hide()
             c.panel.dismiss = { [weak self] in self?.closeCommand() }
@@ -1562,7 +1572,8 @@ extension DockDrag {
                 if seams.indices.contains(c.span) {
                     let seam = seams[c.span]
                     let point = CGPoint(x: seam.frame.midX + c.delta.x, y: seam.frame.midY + c.delta.y)
-                    if let proposed = group.dividing(seam.path, at: point, scale: c.scale) {
+                    if let proposed = group.dividing(seam.path, at: point, scale: c.scale)?
+                        .aligned(from: group, divider: seam.path, sizing: sizes, inside: safe, scale: c.scale) {
                         var next = layout
                         next.groups[id] = proposed
                         change = drop.edit("Adjust Divider", to: next)
@@ -1608,8 +1619,16 @@ extension DockDrag {
             return
         }
         let returning = c.action == .fill && id.flatMap { layout.filledFrom[$0] } != nil
-        let request = DockPlacement(windows: windows, released: [:], original: change.original, desired: change.result,
-                                    safe: c.display.nativeSafeFrame, tolerance: 1 / c.scale, permit: DockWritePermit())
+        let drop = DockDrop(source: c.source, layout: layout, frames: c.frames, safe: c.display.nativeSafeFrame,
+                            scale: c.scale, sizing: sizes)
+        var divider: [Bool]?
+        if c.action == .divide, let id, let group = layout.groups[id] {
+            let seams = group.seams(avoiding: [], scale: c.scale)
+            guard seams.indices.contains(c.span) else { return }
+            divider = seams[c.span].path
+        }
+        var request = adjustment(change, drop: drop, group: id, divider: divider)
+        request.allowsRedraw = true
         closeCommand()
         submit(request, change: change, returningFromFill: returning ? id : nil)
     }

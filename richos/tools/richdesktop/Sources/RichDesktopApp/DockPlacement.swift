@@ -131,7 +131,13 @@ struct DockPlacement {
             return growth(a) == growth(b) ? a.uuidString < b.uuidString : growth(a) < growth(b)
         }
         func allowed() -> Bool { current() && permit.active }
-        func unchanged(_ id: UUID) -> Bool { allowed() && live(id) == last[id] && allowed() }
+        var failure = "participant or group mismatch"
+        func unchanged(_ id: UUID) -> Bool {
+            guard allowed() else { failure = "canceled"; return false }
+            guard let frame = live(id) else { failure = "participant could not be verified"; return false }
+            guard frame == last[id] else { failure = "participant moved independently"; return false }
+            return allowed()
+        }
         func write(_ field: DockFrameWrite, to id: UUID, window: NativeWindow) -> Bool {
             guard let prior = last[id], unchanged(id) else { return false }
             let answered: Bool
@@ -142,6 +148,8 @@ struct DockPlacement {
             }
             let first = live(id)
             let immediate = first != nil
+            if !answered { failure = "native write did not answer successfully" }
+            else if !immediate { failure = "native readback unavailable" }
             // A timeout does not recall an already sent write. A later read
             // can establish an exact repair claim only.
             guard let observed = first ?? rereadForRepair(id, until: ProcessInfo.processInfo.systemUptime + 1.6) else {
@@ -228,7 +236,7 @@ struct DockPlacement {
         if identified.count != ids.count {
             trace.notice("Dock picture placement could not verify the released native frames")
         } else if result.refusal == nil {
-            trace.notice("Dock picture placement did not verify after handoff")
+            trace.notice("Dock picture placement did not verify after handoff: \(failure, privacy: .public)")
         }
         result.unrestored = repair(last: last, verified: identified, order: ids.reversed())
         return result
