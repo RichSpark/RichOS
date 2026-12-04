@@ -907,6 +907,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stepIn(at: surface.convert(pointer, from: nil), wheelDriven: false)
     }
 
+    /// The suite can always open Settings, including when a notch hides
+    /// the status item. Use the same menu and availability checks in place.
+    @objc private func showCommands() {
+        let point = NSEvent.mouseLocation
+        closeSettings()
+        rebuildMenu()
+        status.menu?.popUp(positioning: nil, at: point, in: nil)
+    }
+
     @objc private func dockWindow() { requestLayoutCommand(.dock) }
     @objc private func fillGroup() { requestLayoutCommand(.fill) }
 
@@ -1068,7 +1077,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }, hint: { [weak self] in
             self?.closeSettings()
             self?.showWheelHint()
-        })
+        }, commands: { [weak self] in self?.showCommands() })
         let popup = DesktopPopup(title: "RichDesktop Settings", content: content)
         settingsWindow = popup
         popup.level = .normal
@@ -2020,6 +2029,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if current == .overview {
             canvasActions.setMapCaption("Point at a workspace and roll the wheel in to enter it.    A click opens it too.")
             canvasActions.spacer()
+            button("Commands", #selector(showCommands))
             button("▢  New Workspace", #selector(newWorkspace), enabled: !storageProblem)
         } else if let workspace = currentWorkspace {
             let members = focusedMembers(in: current)

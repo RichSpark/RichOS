@@ -161,6 +161,7 @@ struct DesktopSettings: View {
     let unavailableShortcuts: [String]
     let apply: () -> Void
     let hint: () -> Void
+    let commands: () -> Void
 
     private var palette: DesktopDesign { DesktopDesign(scheme) }
 
@@ -228,6 +229,9 @@ struct DesktopSettings: View {
                 Rectangle().fill(Color(nsColor: palette.line)).frame(width: 1)
 
                 VStack(alignment: .leading, spacing: 0) {
+                    Button("Show RichDesktop Menu", action: commands)
+                        .help("Open all commands here, even when the menu bar icon is hidden.")
+                        .padding(.bottom, 10)
                     heading("From the keyboard")
                     shortcuts
                     if !unavailableShortcuts.isEmpty {
