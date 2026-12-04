@@ -30,6 +30,10 @@ struct Budget {
     count: u8,
     last: Option<u64>,
     context: Option<Line>,
+    #[serde(default)]
+    candidate: Option<Line>,
+    #[serde(default)]
+    indirect: bool,
     pending: Vec<Line>,
     ready: bool,
     consumed: u64,
@@ -93,6 +97,25 @@ fn date_like(text: &str) -> bool {
         })
 }
 
+fn returns_to_topic(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["back to ", "returning to ", "revisit ", "earlier question"]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+}
+
+// A cue only makes a date worth checking. The read still has to establish
+// that the decision is firm and about the selected draft.
+fn decision_cue(text: &str) -> bool {
+    const CUES: &str = "decide decided decision settled agreed confirmed final instead replace replaces moved moving changed rescheduled postponed";
+    let lower = text.to_lowercase();
+    words(text).any(|w| CUES.split_whitespace().any(|cue| cue == w))
+        || returns_to_topic(text)
+        || ["new date", "go with ", "locked in", "make it "]
+            .iter()
+            .any(|s| lower.contains(s))
+}
+
 impl Budget {
     fn hear(&mut self, topic: &str, lines: &[Line]) {
         let terms: Vec<_> = words(topic)
@@ -106,22 +129,44 @@ impl Budget {
             if mentioned {
                 self.context = Some(line.clone());
             }
-            // An agenda break does not expire an explicit selection. Keep the
-            // bounded lead-in too, so a later date can be judged in context.
-            if self.context.is_some() && !self.pending.contains(line) {
-                // Keep the topic anchor separately. When the rolling window
-                // fills, preserve the latest date as well as its nearby words.
-                self.pending.push(line.clone());
-                if self.pending.len() > 32 {
-                    let remove = if date_like(&self.pending[0].words)
-                        && !self.pending[1..].iter().any(|l| date_like(&l.words))
-                    {
-                        1
-                    } else {
-                        0
-                    };
-                    self.pending.remove(remove);
+            let Some(anchor) = &self.context else {
+                continue;
+            };
+            if self.pending.contains(line) {
+                continue;
+            }
+            // Keep the topic across agenda changes, but a bare date about a
+            // different subject should not use a check. A decision can
+            // be split across adjacent sentences in either order.
+            let near = |other: &Line| line.at.abs_diff(other.at) <= 30_000;
+            let dated = date_like(&line.words);
+            let cue = mentioned || decision_cue(&line.words);
+            if dated
+                && (near(anchor)
+                    || words(&line.words).count() <= 3
+                    || cue
+                    || self
+                        .pending
+                        .iter()
+                        .rev()
+                        .any(|l| near(l) && decision_cue(&l.words)))
+            {
+                self.candidate = Some(line.clone());
+            } else if cue {
+                if let Some(date) = self
+                    .pending
+                    .iter()
+                    .rev()
+                    .find(|l| near(l) && date_like(&l.words))
+                {
+                    self.candidate = Some(date.clone());
                 }
+            }
+            // Keep the eligible date separately through spacing and busy
+            // periods, even if unrelated speech fills the recent context.
+            self.pending.push(line.clone());
+            if self.pending.len() > 32 {
+                self.pending.remove(0);
             }
         }
     }
@@ -138,19 +183,35 @@ impl Budget {
             || self.busy
             || self.count >= 3
             || self.last.is_some_and(|t| now.saturating_sub(t) < 30_000)
-            || !self.pending.iter().any(|l| date_like(&l.words))
         {
             return None;
         }
+        let context = self.context.as_ref()?;
+        let date = self.candidate.as_ref()?;
+        // Returning to the subject cannot make an earlier invoice date relevant.
+        let leads = |l: &Line| l.at <= date.at && date.at - l.at <= 30_000;
+        let indirect = !leads(context)
+            && !self
+                .pending
+                .iter()
+                .any(|l| leads(l) && returns_to_topic(&l.words));
+        // Two speculative reads must not exhaust the budget. Wait for a
+        // date with a nearby topic mention or an explicit return to it.
+        if self.count == 2 && self.indirect && indirect {
+            return None;
+        }
+        let candidate = self.candidate.take()?;
+        self.indirect = indirect;
         self.last = Some(now);
         self.count += 1;
         self.busy = true;
         let mut lines = std::mem::take(&mut self.pending);
-        if let Some(context) = &self.context {
-            if !lines.contains(context) {
-                lines.insert(0, context.clone());
+        for extra in [context.clone(), candidate] {
+            if !lines.contains(&extra) {
+                lines.push(extra);
             }
         }
+        lines.sort_by_key(|l| l.at);
         self.ready = false;
         self.consumed = lines
             .iter()
@@ -1073,6 +1134,11 @@ impl Meetings {
                 // evidence across the boundary, without checking old passages twice.
                 let mut retained = std::mem::take(&mut budget.pending);
                 retained.retain(|pending| !lines.iter().any(|l| same_passage(l, pending)));
+                if let Some(date) = &mut budget.candidate {
+                    if let Some(current) = lines.iter().find(|l| same_passage(l, date)) {
+                        *date = current.clone();
+                    }
+                }
                 budget.hear(topic, lines);
                 budget.pending.extend(retained);
             } else if !budget.closed {
@@ -1467,6 +1533,78 @@ mod tests {
         b.arrival(95000);
         assert!(b.claim(95000).is_none());
     }
+    #[test]
+    fn unrelated_dates_leave_room_for_a_later_decision() {
+        for decision in [
+            "Final decision: the catalog launch moves to April 14.",
+            "Back to our earlier question. It is settled, April 14.",
+        ] {
+            let mut b = Budget::default();
+            let topic = "catalog launch";
+            b.hear(
+                topic,
+                &[line(0, "Maybe the catalog launch should be April 7.")],
+            );
+            b.arrival(1);
+            b.claim(1).unwrap();
+            b.busy = false;
+            for (at, text) in [
+                (600_000, "The supplier invoice is due March 30."),
+                (640_000, "Board meeting is on April 2."),
+                (680_000, "Payroll runs on the 15th."),
+            ] {
+                b.hear(topic, &[line(at, text)]);
+                b.arrival(at);
+                assert!(b.claim(at).is_none());
+            }
+            b.hear(topic, &[line(899_000, decision)]);
+            b.arrival(900_000);
+            assert_eq!(b.claim(900_000).unwrap().last().unwrap().words, decision);
+            assert_eq!(b.count, 2);
+        }
+    }
+
+    #[test]
+    fn indirect_decisions_cannot_use_the_last_check_before_the_topic_returns() {
+        let mut b = Budget::default();
+        b.hear("launch", &[line(0, "Discuss launch")]);
+        for (at, text) in [
+            (60_000, "Invoice confirmed March 30."),
+            (120_000, "Board agreed April 2."),
+            (180_000, "Payroll moved to April 5."),
+        ] {
+            b.hear("launch", &[line(at, text)]);
+            b.arrival(at);
+            assert_eq!(b.claim(at).is_some(), at < 180_000);
+            b.busy = false;
+        }
+        b.hear("launch", &[line(240_000, "Launch April 14.")]);
+        b.arrival(240_000);
+        assert_eq!(
+            b.claim(240_000).unwrap().last().unwrap().words,
+            "Launch April 14."
+        );
+        assert_eq!(b.count, 3);
+    }
+
+    #[test]
+    fn an_old_unrelated_date_cannot_spend_the_reserved_check_when_the_subject_returns() {
+        let mut b = Budget::default();
+        b.hear("launch", &[line(0, "Discuss launch")]);
+        for at in [60_000, 120_000, 180_000] {
+            b.hear("launch", &[line(at, "Invoice confirmed March 30.")]);
+            b.arrival(at);
+            b.claim(at);
+            b.busy = false;
+        }
+        b.hear("launch", &[line(190_000, "Back to our earlier question.")]);
+        b.arrival(190_000);
+        assert!(b.claim(190_000).is_none());
+        b.hear("launch", &[line(191_000, "April 14.")]);
+        b.arrival(191_000);
+        assert_eq!(b.claim(191_000).unwrap().last().unwrap().words, "April 14.");
+    }
+
     #[test]
     fn a_return_after_an_agenda_break_keeps_the_topic_and_recent_context() {
         let mut b = Budget::default();
