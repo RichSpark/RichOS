@@ -62,15 +62,23 @@ struct DockPlacement {
         // AX can describe an earlier position even while the native window
         // is already elsewhere. A lagging read must never authorize a write,
         // repair or successful commit. Allow convergence on the worker only.
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.12
-        repeat {
+        // Start the convergence budget at the first disagreement. An app
+        // may spend longer than that answering the first successful query
+        // while WindowServer still reports the preceding frame.
+        var deadline: TimeInterval?
+        while true {
             guard permit.owns(w.identity), !w.application.isHidden,
                   let frame = WindowAccessibility.eligibleFrame(w.element), let row = WindowAccessibility.row(w.identity.number),
                   w.isCurrent(in: [row]), AXIsProcessTrusted(), permit.owns(w.identity) else { return nil }
             if frame == row.frame { return frame }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let deadline {
+                guard now < deadline else { return nil }
+            } else {
+                deadline = now + 0.12
+            }
             Thread.sleep(forTimeInterval: 0.006)
-        } while ProcessInfo.processInfo.systemUptime < deadline
-        return nil
+        }
     }
 
     /// An app can briefly stop answering after it reports a clamped size.
