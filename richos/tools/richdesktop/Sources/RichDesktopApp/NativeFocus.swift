@@ -160,28 +160,37 @@ final class NativeFocus {
     func reassert(on panel: NSPanel, display: CGRect, keeping key: NativeWindow?,
                   since presses: UInt32? = nil) async -> Bool {
         let generation = placements.currentGeneration
-        let before = WindowAccessibility.order()
         let ids = Set(members.map { $0.identity.number })
         let allowed = Set(ungroupedFrontWindows.map(\.number))
         guard !ids.isEmpty else { return true }
-        let foreign = before.filter { $0.process != owner && $0.frame.intersects(display) }
-        guard members.allSatisfy({ $0.isCurrent(in: foreign) }) else { return false }
-
-        if let firstUnselected = foreign.first(where: { !ids.contains($0.number) && !allowed.contains($0.number) }) {
-            panel.order(.above, relativeTo: Int(firstUnselected.number))
-        } else {
-            // Every document belongs above the backdrop. Ordering relative
-            // to one app can strand windows from another app underneath it.
-            panel.orderBack(nil)
+        // Finish keyboard transfer and any required raises behind the same
+        // canvas the user is already watching. Once a document is exposed
+        // its first click must never race another handoff or panel raise.
+        if let presses, let key {
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1)
+            _ = await activate(key, since: presses)
+            guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
+        }
+        let foreign = WindowAccessibility.order().filter { $0.process != owner && $0.frame.intersects(display) }
+        guard members.allSatisfy({ $0.isCurrent(in: foreign) }) else {
+            panel.level = .normal
+            return false
         }
         let selected = key ?? members.first
         let ordered = members.reversed().filter { $0.identity != selected?.identity } + [selected].compactMap { $0 }
         let wanted = ordered.reversed().map(\.identity.number)
-        let front = foreign.prefix(wanted.count).map(\.number)
-        if front != wanted || !isOrdered(on: panel, display: display), presses == nil || Self.presses == presses {
+        if foreign.prefix(wanted.count).map(\.number) != wanted, presses == nil || Self.presses == presses {
             await placements.raise(ordered, generation: generation, since: presses)
         }
         guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
+        let stack = WindowAccessibility.order().filter { $0.process != owner && $0.frame.intersects(display) }
+        panel.level = .normal
+        if stack.contains(where: { !ids.contains($0.number) && !allowed.contains($0.number) }),
+           let last = stack.last(where: { ids.contains($0.number) }) {
+            panel.order(.below, relativeTo: Int(last.number))
+        } else {
+            panel.orderBack(nil)
+        }
         let stable = await observe(timeout: .milliseconds(180)) { self.isOrdered(on: panel, display: display) }
         if !stable {
             let stack = WindowAccessibility.order().filter { $0.frame.intersects(display) }
@@ -216,7 +225,8 @@ final class NativeFocus {
         let generation = placements.currentGeneration
         if await hasKeyboard(window) { return true }
         guard !Task.isCancelled, placements.currentGeneration == generation,
-              presses == nil || presses == Self.presses else { return false }
+              presses == nil || presses == Self.presses,
+              window.isCurrent(in: WindowAccessibility.order()) else { return false }
         let activated: Bool
         if #available(macOS 14, *) {
             if !NSApp.isActive { NSApp.activate() }

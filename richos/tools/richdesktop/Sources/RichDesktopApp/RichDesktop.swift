@@ -3551,15 +3551,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let keyWindow = primary.flatMap { self.liveFrames[$0] == nil ? nil : self.nativeWindows[$0] }
             var needsKeyboardChoice = false
             if let window = keyWindow ?? self.focus.members.first {
-                // Put the backdrop in its final place before offering keyboard
-                // focus. Never order it over an app that just received a click.
                 let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame,
                                                         keeping: window, since: presses)
-                guard !Task.isCancelled, self.generation == token else { return }
-                if ordered {
-                    self.trace.info("handoff requesting keyboard focus")
-                    _ = await self.focus.activate(window, since: presses)
-                }
                 guard !Task.isCancelled, self.generation == token else { return }
                 let activated = await self.focus.verifyHandoff(to: window, since: presses)
                 guard !Task.isCancelled, self.generation == token else { return }
