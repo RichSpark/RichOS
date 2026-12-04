@@ -119,7 +119,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var addWindowsPopup: DesktopPopup?
     private var choice: MemberChoice?
     private var choiceSidebar: NSView?
-    private var choiceOrigin: DesktopView?
+    private var choiceSeed = Set<WindowIdentity>()
+    private var frozenSweep: [CanvasGeometry.Member]?
     private var membersPopup: DesktopPopup?
     private var memberOrder: [UUID] = []
     private var groupNameEditor: DesktopPopup?
@@ -586,13 +587,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let choice { choice.cancel(); return }
         let origin = current
         let seed = focusedMembers(in: origin) ?? []
+        let suspended = visits
+        let identities = Set(seed.compactMap { nativeWindows[$0]?.identity })
         let desktop = library.desktopViews?.contains { $0.id == workspaceID } == true
         let parent = DesktopView.canvas(desktop ? desktopTile : workspaceID)
         if current != parent { show(parent, record: false) }
         let choice = MemberChoice()
         self.choice = choice
-        choiceOrigin = origin
-        choice.selected = Set(seed)
+        choiceSeed = desktop ? identities : []
+        choice.selected = desktop ? [] : Set(seed)
         choice.hover = { [weak self] id in
             self?.choice?.hovered = id
             self?.surface.hovered = id
@@ -604,7 +607,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         choice.cancel = { [weak self] in
             guard let self else { return }
             dismissChoice()
-            if origin != current { show(origin, record: false) } else { render() }
+            if origin != current {
+                docking.enable(false)
+                visits = suspended
+                show(origin, record: false)
+            } else { render() }
         }
         choice.open = { [weak self] in
             guard let self, let choice = self.choice, let id = current.workspaceID else { return }
@@ -631,11 +638,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         choiceSidebar?.removeFromSuperview()
         choiceSidebar = nil
         choice = nil
-        choiceOrigin = nil
+        choiceSeed = []
     }
 
     private func refreshChoice(_ workspace: Workspace) {
         guard let choice else { return }
+        if !choiceSeed.isEmpty {
+            choice.selected.formUnion(deskWindows.compactMap { choiceSeed.contains($0.value.identity) ? $0.key : nil })
+            if !returning { choiceSeed = [] }
+        }
         let exposed = Set(CanvasGeometry.SweepTargets(members: sweep).touched(by: canvasContent))
         let rows = memberRows(sweep.map(\.id), in: workspace)
         choice.rows = rows.map { row in
@@ -1446,7 +1457,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addWindowsPopup?.close()
         addWindowsPopup = nil
         clearGroupName()
+        frozenSweep = nil
         dismissChoice()
+        if view != .desktop { returnToWindow = nil }
         changeVisit(to: view)
         let previousFrames = visibleWindowTiles()
         surface.stopTransition()
@@ -1509,7 +1522,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         membersPopup = nil
         panel.level = view == .overview ? NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1) : .normal
         trace.info("show \(view.diagnosticName, privacy: .public)")
-        if let id = view.workspaceID { lastWorkspace = id }
+        if let id = view.workspaceID {
+            lastWorkspace = library.workspaces.contains { $0.id == id } ? id : desktopTile
+        }
         if let id = view.workspaceID, let ids = focusedMembers(in: view), ids.count > 1 { lastFraming[id] = ids }
         if view == .desktop {
             panel.orderOut(nil)
@@ -2263,7 +2278,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let state = placeStatuses[member]?.label ?? names[member]?.visibility?.label
             return CanvasSurface.titleWidth(state.map { text + " · " + $0 } ?? text) + 42
         }
-        sweepTargets = CanvasGeometry.SweepTargets(members: sweep, labels: labels.mapValues(\.frame))
+        // Tags are click targets. A sweep counts only exposed bodies and
+        // their icon substitutes, never a label for a hidden document.
+        sweepTargets = CanvasGeometry.SweepTargets(members: sweep)
         let covered = windows.compactMap { window -> CanvasTile? in
             guard let label = labels[window.id] else { return nil }
             return CanvasTile(id: window.id, title: window.title, frame: label.frame, kind: .coveredLabel,
@@ -2435,6 +2452,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func frame(_ rectangle: CGRect, commit: Bool) {
         guard pendingFocus == nil, !wheelPreview, !stagePreview else { return }
         let unavailable = Set(currentWorkspace?.windows.filter { $0.visibility == .fullscreen || $0.visibility == .offSpace }.map(\.id) ?? [])
+        if frozenSweep == nil { frozenSweep = sweep }
+        defer { if commit { frozenSweep = nil } }
+        guard frozenSweep == sweep else {
+            surface.highlighted = choice?.selected ?? []
+            surface.hint = "The windows changed. Choose them again."
+            return
+        }
         let ids = sweepTargets.touched(by: rectangle.intersection(canvasContent)).filter { !unavailable.contains($0) }
         if let choice {
             if commit { choice.selected.formUnion(ids) }
@@ -2457,6 +2481,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             openFraming(id, members: ids)
             surface.afterPaint = { DesktopTiming.record(.sweepTransition, span: operation, outcome: .complete) }
         } else {
+            surface.highlighted = []
+            surface.sweepCount = 0
             surface.hint = "Drag across windows to focus"
         }
     }
@@ -2476,6 +2502,24 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func openFraming(_ workspace: UUID, members: [UUID]) {
+        if workspace == desktopTile, current == .canvas(desktopTile) {
+            // A sweep borrows exactly what was shown. Never substitute a
+            // matching document or launch an app when the stack has changed.
+            let stack = WindowAccessibility.order()
+            let byNumber = Dictionary(uniqueKeysWithValues: deskWindows.map { ($0.value.identity.number, $0.key) })
+            let currentOrder = stack.compactMap { byNumber[$0.number] }
+            guard !returning, currentOrder == desk?.items.map(\.id),
+                  deskWindows.values.allSatisfy({ window in
+                      window.isCurrent(in: stack) && stack.first { $0.number == window.identity.number }?.frame == window.frame
+                  }) else {
+                surface.highlighted = []
+                surface.showNotice("The windows changed. Choose them again.")
+                let token = generation
+                mapTask?.cancel()
+                mapTask = Task { [weak self] in await self?.refreshDesk(token) }
+                return
+            }
+        }
         let matches = library.workspaces.first(where: { $0.id == workspace })?.savedMatches(selection: Set(members)) ?? []
         if matches.count > 1 {
             surface.highlighted = []
@@ -2923,6 +2967,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard !Task.isCancelled, self.generation == token else { return }
                 linked = Self.link(workspace, to: retried)
                 self.existingWindows.formUnion(retried.map(\.identity))
+            }
+            if id == self.desktopTile {
+                linked = linked.filter { key, window in
+                    guard let shown = self.deskWindows[key] else { return false }
+                    return shown.identity == window.identity && CFEqual(shown.element, window.element)
+                }
+                if !selectedIDs.isSubset(of: linked.keys), self.visits.last?.draft == nil {
+                    self.loadingFocus = false
+                    self.show(.canvas(id), record: false)
+                    self.surface.showNotice("A selected window changed. Choose the windows again.")
+                    return
+                }
             }
             self.nativeWindows = linked
             if reopening, let saved {
