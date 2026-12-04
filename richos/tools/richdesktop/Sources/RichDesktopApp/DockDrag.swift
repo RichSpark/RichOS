@@ -109,13 +109,9 @@ final class DockDrag {
             enabled = false
             return
         }
-        let starting = !enabled
         refreshGrips()
         enabled = true
         input.start()
-        if starting {
-            DesktopTiming.record(.dockInput, span: DesktopTiming.Span(), outcome: input.ready ? .complete : .unavailable)
-        }
     }
 
     func leaveContext() {
