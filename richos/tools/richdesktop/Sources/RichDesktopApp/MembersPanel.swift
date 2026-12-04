@@ -16,6 +16,8 @@ struct MembersPanel: View {
     @Environment(\.colorScheme) private var scheme
     let members: [MemberRow]
     let references: [MemberRow]
+    let linked: Set<UUID>
+    let canOmit: Bool
     let height: CGFloat
     let perform: (UUID, String) -> Void
 
@@ -38,7 +40,7 @@ struct MembersPanel: View {
     }
 
     private func heading(_ text: String, _ palette: DesktopDesign) -> some View {
-        Text(text.uppercased()).font(.system(size: 11, weight: .bold)).tracking(1.2)
+        Text(text.uppercased()).font(.system(size: 14, weight: .bold)).tracking(1.2)
             .foregroundStyle(Color(nsColor: palette.goldText))
             .accessibilityLabel(text)
             .accessibilityAddTraits(.isHeader)
@@ -49,6 +51,22 @@ struct MembersPanel: View {
             DesktopSheetRow(name: row.name,
                             detail: [row.detail, row.front ? "" : row.state].filter { !$0.isEmpty }.joined(separator: " · "),
                             icon: row.icon, outcome: "", includesCheck: false)
+            if members.contains(where: { $0.id == row.id }), canOmit || linked.contains(row.id) {
+                Menu {
+                    if linked.contains(row.id) {
+                        Button("Undock…") { perform(row.id, "Undock…") }
+                    }
+                    if canOmit {
+                        Button("Leave Out of This View") { perform(row.id, "Leave Out of This View") }
+                    }
+                    Divider()
+                    Text("The window stays open in its app.")
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .fixedSize()
+                .accessibilityLabel("Window actions for " + row.name)
+            }
             if row.front {
                 Label("In front", systemImage: "circle.fill").foregroundStyle(Color(nsColor: palette.soft))
             }

@@ -51,6 +51,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var draft: WorkingLayout?
         var suspended: (plan: WorkingLayout, identities: [UUID: WindowIdentity], yielded: Bool)?
         var edited = false
+        var omitted = Set<UUID>()
         var additions: [WindowImport] = []
     }
     private var visits: [Visit] = []
@@ -470,6 +471,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if wheelWaiting && !wheelPreview { section("Finishing Scroll", in: menu) }
             section("In This View", in: menu)
             appendMembers(rows, to: menu)
+            if rows.count > 1 && !loadingFocus && paused == nil {
+                let omit = NSMenu()
+                for row in rows {
+                    let item = add(row.name + " · " + row.detail, #selector(memberAction(_:)), to: omit)
+                    item.image = menuIcon(row.icon)
+                    item.representedObject = [row.id.uuidString, "Leave Out of This View"]
+                }
+                add("Leave Out of This View", nil, to: menu).submenu = omit
+            }
             if let moment = linkedMediaMoment() {
                 add("Play " + moment.time, #selector(playLinkedMediaMoment), to: menu)
             }
@@ -606,7 +616,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func performMember(_ id: UUID, action: String) {
         membersPopup?.close()
         membersPopup = nil
-        if action == "Open on Desktop" || (action == "Focus Window" && !wheelPreview) {
+        if action == "Leave Out of This View" {
+            guard !visits.isEmpty, !docking.busy, !loadingFocus, paused == nil,
+                  let ids = focusedMembers(in: current), ids.count > 1, ids.contains(id) else { return }
+            visits[visits.count - 1].omitted.insert(id)
+            addedMembers.removeAll { $0.model.id == id }
+            refreshMembership()
+        } else if action == "Undock…" {
+            docking.showCommand(.undock, member: id)
+        } else if action == "Open on Desktop" || (action == "Focus Window" && !wheelPreview) {
             focusNamedWindow(id)
         } else {
             performPlace(id, action: action)
@@ -706,7 +724,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let byID = Dictionary(uniqueKeysWithValues: zip(extras.map(\.id), windows.map(\.identity)))
         let rows = memberRows(ids, in: workspace)
-        let content = MembersPanel(members: rows, references: extras, height: coordinates.appKitSafeFrame.height - 64) { [weak self] id, action in
+        let linked = Set(ids.filter { docking.arrangement.group(of: $0) != nil })
+        let content = MembersPanel(members: rows, references: extras, linked: linked,
+                                   canOmit: rows.count > 1 && !loadingFocus && paused == nil,
+                                   height: coordinates.appKitSafeFrame.height - 64) { [weak self] id, action in
             if let identity = byID[id] { self?.include(identity) }
             else { self?.performMember(id, action: action) }
         }
@@ -1987,8 +2008,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let saved = selectedSavedView(in: current) {
                 label(saved.name, style: .title)
                 if savedViewChanged || !addedMembers.isEmpty {
-                    let count = addedMembers.count + (savedViewChanged ? 1 : 0)
-                    label("●  \(count) change\(count == 1 ? "" : "s") since saved", style: .attention)
+                    label("●  Unsaved changes", style: .attention)
                     button("Update Saved View", #selector(updateSavedView), enabled: !storageProblem, primary: true)
                     button(saved.layout == nil ? "Put Back" : "Go Back to Saved Layout", #selector(putBack))
                     button("Save as New…", #selector(saveView))
@@ -2292,7 +2312,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func render(_ workspace: Workspace) {
         let presented: [CanvasItem]
         if let saved = selectedSavedView(in: current) {
-            presented = saved.placements.map { .window(id: $0.windowID, frame: $0.frame) } + addedMembers.map(\.item)
+            let included = Set(focusedMembers(in: current) ?? [])
+            presented = saved.placements.filter { included.contains($0.windowID) }
+                .map { .window(id: $0.windowID, frame: $0.frame) } + addedMembers.map(\.item)
         } else if let ids = focusedMembers(in: current) {
             presented = CanvasGeometry.framing(Set(ids), in: workspace.items)
         } else {
@@ -2410,8 +2432,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func focusedMembers(in view: DesktopView) -> [UUID]? {
-        if case .focus(_, let ids, _) = view { return ids }
-        return selectedSavedView(in: view).map { $0.placements.map(\.windowID) + addedMembers.map(\.model.id) }
+        let original: [UUID]
+        if case .focus(_, let ids, _) = view { original = ids }
+        else if let saved = selectedSavedView(in: view) { original = saved.placements.map(\.windowID) }
+        else { return nil }
+        let visit = visits.last { $0.view == view }
+        let additions = view == current ? addedMembers : visit?.additions ?? []
+        let omitted = visit?.omitted ?? []
+        return (original + additions.map(\.model.id)).filter { !omitted.contains($0) }
     }
 
     @objc private func dismissOfferedReference() {
@@ -2439,7 +2467,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func include(_ identity: WindowIdentity) {
-        guard let window = newReferences[identity], let workspace = currentWorkspace, let coordinates,
+        guard !visits.isEmpty, !docking.busy, let window = newReferences[identity], let coordinates,
               let origin = window.currentFrame(), let bundle = window.application.bundleIdentifier else { return }
         let source = WindowSource(kind: window.document?.isFileURL == true ? .document : window.document == nil ? .application : .web,
                                   bundleIdentifier: bundle, url: window.document)
@@ -2447,16 +2475,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let member = WorkspaceWindow(label: window.title, source: source, nativeSize: origin.size, attachment: attachment)
         let safe = coordinates.nativeSafeFrame
         let item = CanvasItem.window(id: member.id, frame: origin.offsetBy(dx: -safe.minX, dy: -safe.minY))
-        if case .saved = current {
-            addedMembers.append(WindowImport(model: member, item: item))
-            show(current, record: false)
-        } else {
-            var updated = library
-            guard let index = updated.workspaces.firstIndex(where: { $0.id == workspace.id }) else { return }
-            updated.workspaces[index].windows.append(member)
-            updated.workspaces[index].items.append(item)
-            if persist(updated) { show(.focus(workspace.id, (focusedMembers(in: current) ?? []) + [member.id], single: false)) }
-        }
+        addedMembers.append(WindowImport(model: member, item: item))
+        refreshMembership()
+    }
+
+    private func refreshMembership() {
+        guard !visits.isEmpty else { return }
+        let first = !visits[visits.count - 1].edited
+        visits[visits.count - 1].edited = true
+        show(current, record: false)
+        if first { showFocusNotice(Self.localEditHint, above: controls.anchor(for: .save)) }
     }
 
     private func beginInput() {
@@ -3079,6 +3107,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if id == self.desktopTile {
                 linked = linked.filter { key, window in
+                    if self.addedMembers.contains(where: { $0.model.id == key }) { return true }
                     guard let shown = self.deskWindows[key] else { return false }
                     return shown.identity == window.identity && CFEqual(shown.element, window.element)
                 }
