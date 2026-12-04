@@ -207,6 +207,12 @@ final class NativeFocus {
         let generation = placements.currentGeneration
         guard let display = safeAreas().first(where: { $0.intersects(key.frame) }) else { return false }
         let stack = await placements.run { WindowAccessibility.snapshot(on: display) }
+        if WindowAccessibility.stageManagerEnabled {
+            guard members.count == 1, stack.contains(where: {
+                $0.identity == key.identity && CFEqual($0.element, key.element)
+            }), generation == placements.currentGeneration else { return false }
+            return await activate(key)
+        }
         let ids = Set(members.map(\.identity))
         guard let depth = DockOrder.raiseDepth(members.map(\.identity), in: stack.map(\.identity)),
               generation == placements.currentGeneration else { return false }
@@ -229,7 +235,8 @@ final class NativeFocus {
     private func restoreOrder(_ original: NativeOrder, generation: Int, explicit: Bool = false) async -> DesktopTiming.Outcome {
         let active = foreground
         if await placements.run({ original.verified() }) { return .complete }
-        guard let plan = await placements.run({ original.repairPlan(foreground: explicit ? nil : active) }),
+        guard !WindowAccessibility.stageManagerEnabled,
+              let plan = await placements.run({ original.repairPlan(foreground: explicit ? nil : active) }),
               placements.currentGeneration == generation, !Task.isCancelled, foreground == active else { return .issues }
         guard case .raise(let start, let windows) = plan else { return .interrupted }
         // Activation alone can leave the visited document key. Give the
@@ -270,7 +277,9 @@ final class NativeFocus {
             return .issues
         }
         let queue = placements
-        let ordered = await queue.run { original.reorder(from: start, raising: windows) { queue.currentGeneration == generation } }
+        let ordered = await queue.run { original.reorder(from: start, raising: windows) {
+            queue.currentGeneration == generation && !WindowAccessibility.stageManagerEnabled
+        } }
         await finishMenuTracking()
         guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return .issues }
         // Retire our key surface before the handoff. Ordering out a key

@@ -1450,6 +1450,8 @@ extension DockDrag {
             if !AXIsProcessTrusted() { notice("Allow Accessibility for RichDesktop in System Settings, then try again.") }
             else if !DesktopPreferences.enabled(.windowDocking) {
                 notice("Turn on window docking in RichDesktop Settings to arrange windows.")
+            } else if WindowAccessibility.stageManagerEnabled {
+                notice("Docking is paused in Stage Manager. Open windows individually or turn off Stage Manager to dock them.")
             } else { notice("Return to your working windows to arrange them.") }
             return
         }

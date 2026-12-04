@@ -62,6 +62,12 @@ struct WindowImport {
 }
 
 enum WindowAccessibility {
+    // The visible window list alone does not establish common stage
+    // membership. Keep explicit single-document access in preview mode.
+    static var stageManagerEnabled: Bool {
+        CFPreferencesCopyAppValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString) as? Bool == true
+    }
+
     static func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
@@ -91,14 +97,14 @@ enum WindowAccessibility {
 
     static func move(_ window: AXUIElement, to origin: CGPoint) -> Bool {
         var point = origin
-        guard point.x.isFinite, point.y.isFinite,
+        guard !stageManagerEnabled, point.x.isFinite, point.y.isFinite,
               let position = AXValueCreate(.cgPoint, &point) else { return false }
         return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position) == .success
     }
 
     static func resize(_ window: AXUIElement, to size: CGSize) -> Bool {
         var value = size
-        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+        guard !stageManagerEnabled, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               let extent = AXValueCreate(.cgSize, &value) else { return false }
         return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, extent) == .success
     }

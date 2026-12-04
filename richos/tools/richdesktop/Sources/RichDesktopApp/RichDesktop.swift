@@ -112,6 +112,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var revealingCandidate = false
     private var openingPlaces: [UUID: CanvasPlace] = [:]
     private var stagePreview = false
+    private var usingStageManager = WindowAccessibility.stageManagerEnabled
     private var paused: DesktopView?
     private var sweep: [CanvasGeometry.Member] = []
     private var canvasOwners: [UUID: String] = [:]
@@ -395,8 +396,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshDocking() {
+        let stage = WindowAccessibility.stageManagerEnabled
+        if stage != usingStageManager {
+            usingStageManager = stage
+            docking.leaveContext()
+            if !visits.isEmpty, paused == nil { pauseFocus(leavingContext: true) }
+            else { focus.selectionChanged(leavingContext: true) }
+        }
         let live = current == .desktop || (!visits.isEmpty && !loadingFocus && paused == nil && !liveFrames.isEmpty && edit == nil)
-        docking.enable(dockingSuspensions.isEmpty && live && !returning && !backgroundOnly && !storageProblem &&
+        docking.enable(!stage && dockingSuspensions.isEmpty && live && !returning && !backgroundOnly && !storageProblem &&
                        DesktopPreferences.enabled(.windowDocking))
     }
 
@@ -903,8 +911,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func addWindows() { importWindows(adding: true) }
 
     private func canOpenOnDesktop(_ id: UUID) -> Bool {
-        !stagePreview && !wheelPreview && !loadingFocus && paused == nil && liveFrames[id] == nil
-            && nativeWindows[id] != nil && focusedMembers(in: current)?.contains(id) == true
+        !wheelPreview && !loadingFocus && paused == nil && liveFrames[id] == nil
+            && nativeWindows[id] != nil && (stagePreview || focusedMembers(in: current)?.contains(id) == true)
     }
 
     private func focusNamedWindow(_ id: UUID) {
@@ -3040,12 +3048,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func renderWheelPreviews() {
-        let message = stagePreview ? "Live Focus Unavailable in Current Layout" : "Waiting for the wheel to stop"
+        let reason = WindowAccessibility.stageManagerEnabled
+            ? "Stage Manager is on. Open windows individually from the list." : "Live Focus Unavailable in Current Layout"
+        let message = stagePreview ? reason : "Waiting for the wheel to stop"
         let caption = CanvasPlace(label: "Preview", detail: message,
                                   actions: wheelWaiting || stagePreview ? [] : ["Focus Window"])
         let affected = focusedMembers(in: current) ?? []
         if stagePreview {
-            for id in affected where placeStatuses[id] == nil { placeStatuses[id] = caption }
+            for id in affected where placeStatuses[id] == nil {
+                placeStatuses[id] = canOpenOnDesktop(id)
+                    ? CanvasPlace(label: "Preview", detail: message, actions: ["Open on Desktop"]) : caption
+            }
         } else {
             placeStatuses = Dictionary(uniqueKeysWithValues: affected.map { ($0, caption) })
         }
@@ -3059,6 +3072,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func performPlace(_ id: UUID, action: String) {
+        if action == "Open on Desktop" {
+            if canOpenOnDesktop(id) { focusNamedWindow(id) }
+            return
+        }
         if action == "Focus Window", wheelPreview {
             guard !wheelWaiting, !stagePreview else { return }
             wheelPreview = false
@@ -3447,9 +3464,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.nativeWindows = linked
             self.updatePlaces(workspace, with: self.nativeWindows)
-            let stageManagerEnabled = CFPreferencesCopyAppValue("GloballyEnabled" as CFString,
-                                                                "com.apple.WindowManager" as CFString) as? Bool == true
-            if stageManagerEnabled, canvasLeaves == nil {
+            if WindowAccessibility.stageManagerEnabled {
                 self.stagePreview = true
                 self.loadingFocus = false
                 self.renderWheelPreviews()
