@@ -155,6 +155,15 @@ final class WorkspaceBarButton: NSButton {
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    // These buttons share the canvas window. Keep it behind the live
+    // documents when a button opens its own panel, just as a canvas click does.
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        NSApp.preventWindowOrdering()
+        super.mouseDown(with: event)
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
