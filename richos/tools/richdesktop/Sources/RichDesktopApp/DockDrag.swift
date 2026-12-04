@@ -34,6 +34,7 @@ final class DockDrag {
         var attempts = 0
         var rejected = false
         var nextLookup: TimeInterval = 0
+        var observed: [CGRect] = []
         var lookupIssue = "pending"
         var border = false
 
@@ -42,6 +43,7 @@ final class DockDrag {
             self.display = display
             self.scale = scale
             self.row = row
+            observed = [row.frame]
             start = event.point
             last = event
             pull = DockPull(at: event.point, linked: linked)
@@ -214,19 +216,27 @@ final class DockDrag {
     /// an identified control, sheet or different window as a docking source.
     private func resolve(_ p: Press) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard !p.rejected, !p.resolving, p.attempts < 24, now >= p.nextLookup,
-              input.stillDown(p.last.press) else { return }
+        guard !p.rejected, p.attempts < 24, input.stillDown(p.last.press) else { return }
         let row = p.row, point = p.start, border = p.border, display = p.display.nativeFrame
         if p.attempts > 0 {
             guard let live = WindowAccessibility.row(row.number), live.process == row.process,
                   follows(p, live.frame) else { return }
+            // During native tracking AX can report an earlier position for
+            // several display frames. Remember only positions actually held
+            // by this exact WindowServer number during the current press.
+            if p.observed.last != live.frame {
+                if p.observed.count == 48 { p.observed.removeFirst() }
+                p.observed.append(live.frame)
+            }
         }
+        guard !p.resolving, now >= p.nextLookup else { return }
+        let observed = p.observed
         p.attempts += 1
         p.nextLookup = now + 0.025
         p.resolving = true
         Task { [weak self, weak p] in
             let result = await Task.detached(priority: .userInitiated) {
-                Self.lookup(row, point, border: border, display: display)
+                Self.lookup(row, point, border: border, display: display, observed: observed)
             }.value
             guard let self, let p, self.press === p else { return }
             p.resolving = false
@@ -246,7 +256,8 @@ final class DockDrag {
         case retry(String), reject(String), ready([NativeWindow])
     }
 
-    nonisolated private static func lookup(_ row: WindowOrderEntry, _ point: CGPoint, border: Bool, display: CGRect) -> Lookup {
+    nonisolated private static func lookup(_ row: WindowOrderEntry, _ point: CGPoint, border: Bool, display: CGRect,
+                                           observed: [CGRect]) -> Lookup {
         let number = row.number, pid = row.process
         guard let app = NSRunningApplication(processIdentifier: pid), let launched = app.windowLaunchDate else {
             return .reject("unverified app lifetime")
@@ -273,9 +284,16 @@ final class DockDrag {
         guard let raw = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute),
               CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .retry("no window at hit") }
         let hit = raw as! AXUIElement
-        guard let actual = WindowAccessibility.frame(hit),
-              let last = WindowAccessibility.row(number), last.process == pid,
-              actual == sampled.frame else { return .retry("moving frame mismatch") }
+        guard let actual = WindowAccessibility.frame(hit) else { return .retry("missing frame") }
+        if actual != sampled.frame {
+            // A lagging answer is evidence only for the already hit title.
+            // Never infer identity by proximity, match a coincident peer or
+            // reject a control based on an out-of-date content location.
+            guard role == kAXWindowRole, observed.contains(actual),
+                  !WindowAccessibility.order().contains(where: {
+                      $0.process == pid && $0.number != number && $0.frame == actual
+                  }) else { return .retry("moving frame mismatch") }
+        }
         guard border || [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role) else {
             switch role {
             case kAXButtonRole: return .reject("button")
