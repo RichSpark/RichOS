@@ -83,6 +83,27 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(unobstructed.plan).placements.first?.frame, clear)
     }
 
+    func testOverlappingRecallUsesTheInsetWhenItFitsBothDocuments() throws {
+        let safe = CGRect(x: 0, y: 25, width: 1280, height: 750)
+        let reserved = CGRect(x: 0, y: 69, width: 1280, height: 706)
+        let stack = [
+            WindowPlacement(windowID: a, frame: CGRect(x: 0, y: 30, width: 900, height: 500)),
+            WindowPlacement(windowID: b, frame: CGRect(x: 680, y: 300, width: 405, height: 360))
+        ]
+        let saved = try XCTUnwrap(WorkingLayout.capture(stack, primary: a, links: .init(), area: safe, scale: 2))
+        let visit = saved.fitForVisit([a, b], safe: safe, reserved: reserved, scale: 2, zoom: false)
+        let live = try XCTUnwrap(visit.plan)
+        XCTAssertFalse(visit.yieldsControls)
+        XCTAssertEqual(live.placements.map(\.windowID), [a, b])
+        XCTAssertTrue(live.previewOnly.isEmpty)
+        XCTAssertTrue(live.placements.allSatisfy { reserved.contains($0.frame) })
+        let files = try XCTUnwrap(live.placements.first?.frame)
+        let editor = try XCTUnwrap(live.placements.last?.frame)
+        XCTAssertTrue(files.intersection(editor).isEmpty)
+        XCTAssertGreaterThanOrEqual(files.width, 720)
+        XCTAssertGreaterThanOrEqual(files.height, 420)
+    }
+
     func testControlsDoNotShrinkAnAlreadyClearFramingOnEveryReturn() throws {
         let saved = try sample()
         let inset = wide.insetBy(dx: 0, dy: 44)

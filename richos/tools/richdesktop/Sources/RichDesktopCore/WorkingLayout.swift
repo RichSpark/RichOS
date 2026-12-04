@@ -90,10 +90,14 @@ public struct WorkingLayout: Equatable, Sendable {
     public func fitForVisit(_ members: Set<UUID>, safe: CGRect, reserved: CGRect,
                             scale: CGFloat, zoom: Bool) -> (plan: Self?, yieldsControls: Bool) {
         if !zoom {
-            let bounds = placements.lazy.filter { members.contains($0.windowID) }
-                .reduce(CGRect.null) { $0.union($1.frame) }
-            if safe.contains(bounds), !reserved.contains(bounds) {
-                return (fit(members, in: safe, scale: scale, limits: [:], zoom: false), true)
+            let selected = placements.filter { members.contains($0.windowID) }
+            let bounds = selected.reduce(CGRect.null) { $0.union($1.frame) }
+            // Only give up the toolbar for an exact return. If the windows
+            // need rearranging, let the usual fit try the inset first.
+            if safe.contains(bounds), !reserved.contains(bounds),
+               let exact = fit(members, in: safe, scale: scale, limits: [:], zoom: false),
+               exact.placements == selected, !exact.overlaps, exact.previewOnly.isEmpty {
+                return (exact, true)
             }
         }
         let inset = fit(members, in: reserved, scale: scale, limits: [:], zoom: zoom)
