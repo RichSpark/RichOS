@@ -34,7 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { runPipeline } from '../lib/pipeline.js';
-import { recentLiveExcerpt, removeLiveTranscriptionScratch, watchLiveTranscription } from '../lib/live-transcription.js';
+import { liveProgressWriter, recentLiveExcerpt, removeLiveTranscriptionScratch, watchLiveTranscription } from '../lib/live-transcription.js';
 import { assertPrivateTree } from '../lib/private-files.js';
 import { scanZone, watch } from '../lib/watcher.js';
 import { decideClaimOnDisk, findPromotableOnDisk, markSuperseded } from '../lib/coordination.js';
@@ -161,10 +161,9 @@ function main() {
       const { model: selected, decodeArgs } = resolveTierForHost(tier || model);
       try {
         const result = recentLiveExcerpt(dir, { model: selected, extraArgs: decodeArgs }, at,
-          undefined, undefined, Number(flag('seconds', 60)), saved => {
-            if (flag('save-partial') === true) fs.writeFileSync(path.join(process.env.TMPDIR, 'partial.json'),
-              JSON.stringify(saved), { flag: 'wx', mode: 0o600 });
-          }, JSON.parse(flag('rejoin', 'null')));
+          undefined, undefined, Number(flag('seconds', 60)),
+          flag('save-partial') === true ? liveProgressWriter(process.env.TMPDIR) : undefined,
+          JSON.parse(flag('rejoin', 'null')));
         process.stdout.write(JSON.stringify(result) + '\n');
       } catch {
         fail('the recent live transcript could not be read');

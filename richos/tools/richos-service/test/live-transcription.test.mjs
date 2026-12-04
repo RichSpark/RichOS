@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
-import { advanceLiveTranscription, prepareLiveNormalization, recentLiveExcerpt, removeLiveTranscriptionScratch, supportsLiveTranscription, takeLiveNormalization } from '../lib/live-transcription.js';
+import { advanceLiveTranscription, liveProgressWriter, prepareLiveNormalization, recentLiveExcerpt, removeLiveTranscriptionScratch, supportsLiveTranscription, takeLiveNormalization } from '../lib/live-transcription.js';
 import { mergeTranscript, renderMarkdown } from '../lib/merge.js';
 import { normalizeSession } from '../lib/normalize.js';
 import { runPipeline } from '../lib/pipeline.js';
@@ -492,6 +492,26 @@ test('twelve minutes retain both sides of a missing checkpoint and stop at the r
   assert.deepEqual(repaired.gaps, [[120000,144000]]);
   assert.deepEqual(repaired.passages.slice(-2).map(p => [p.atMs,p.text]),
     [[673000,'Recovered decision'],[697000,'30']]);
+
+  // A deadline during the older recovery must leave the newest decision
+  // readable on disk. Inspect the actual fallback before that decode returns.
+  const partial = path.join(dir, 'partial.json'), order = [];
+  let atDeadline;
+  const latest = recentLiveExcerpt(dir, options, 731000, (_scratch, wav) => {
+    const seconds = wav.readUInt32LE(40) / (rate * 4);
+    order.push(seconds);
+    if (seconds === 24) {
+      atDeadline = JSON.parse(fs.readFileSync(partial, 'utf8'));
+      throw Error('older audio unavailable');
+    }
+    return { me: [{ text: 'Newest decision', startMs: 1000, endMs: 2000 }], others: [] };
+  }, toolchain, 720, liveProgressWriter(dir));
+  assert.deepEqual(order, [10,24]);
+  assert.deepEqual(atDeadline, latest);
+  assert.deepEqual(latest.gaps, [[120000,144000],[672000,696000]]);
+  assert.deepEqual(latest.passages.slice(-2).map(p => p.text), ['30','Newest decision']);
+  assert.throws(() => liveProgressWriter(dir)({}), { code: 'EEXIST' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(partial, 'utf8')), latest);
 });
 
 test('the cited condition continues through a listener interruption', () => {

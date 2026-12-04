@@ -590,6 +590,23 @@ function acrossRejoin(active, earlier, from) {
     fromMs: Math.max(0, from - startedAt), throughMs: cursor };
 }
 
+// The desktop gives each request its own private directory. Publish only
+// complete snapshots, including if the deadline stops the next decode.
+export function liveProgressWriter(dir) {
+  const file = path.join(dir, 'partial.json'), next = file + '.next';
+  let published = false;
+  return excerpt => {
+    fs.writeFileSync(next, JSON.stringify(excerpt), { flag: 'wx', mode: 0o600 });
+    if (published) {
+      fs.renameSync(next, file);
+    } else {
+      // Preserve exclusive creation on the first write.
+      try { fs.linkSync(next, file); } finally { fs.unlinkSync(next); }
+      published = true;
+    }
+  };
+}
+
 export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, knownToolchain, seconds = 60, onSaved, rejoin) {
   const record = JSON.parse(fs.readFileSync(privateFile(path.join(dir, 'session.json'), dir), 'utf8'));
   if (record.status !== 'open' || !supportsLiveTranscription(dir, record)
@@ -611,29 +628,27 @@ export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, known
         requestedSeconds: seconds, limited: seconds > 900, beforeRecording: seconds * rate > requested,
         fromMs: ms(from), throughMs: ms(requested), ...windowEvidence(parts, from, requested, rate) }, previous, lower);
     }
-    const saved = result(windows);
-    onSaved?.(saved);
+    let latest = result(windows);
+    onSaved?.(latest);
     // Fill only within the live minute. Split at saved speech so a missing
     // earlier checkpoint can be read without replacing a verified decision.
-    const fills = [];
+    const missing = [];
     let tail = Math.max(from, requested - 60 * rate);
     for (const part of windows) {
       if (part.start <= tail) tail = Math.max(tail, part.to);
       else if (part.me.length || part.others.length) {
         // A cut through a saved utterance is still a gap. Do not decode
         // that fragment over another speaker in the same checkpoint.
-        if (tail < part.audioStart) fill(tail, part.audioStart);
+        if (tail < part.audioStart) missing.push([tail, part.audioStart]);
         tail = part.to;
       }
     }
-    if (tail < through) fill(tail, through);
-    if (!fills.length) return saved;
-    // A successful read may span saved silence. On failure retain even the
-    // silent checkpoints so only the genuinely missing interval is marked.
-    const kept = windows.filter(w => !fills.some(f => f.start <= w.start && w.to <= f.to));
-    return result([...kept, ...fills].sort((a, b) => a.start - b.start));
+    if (tail < through) missing.push([tail, through]);
 
-    function fill(start, to) {
+    // Spend the deadline on the newest speech first. Before starting a
+    // slower recovery, leave the desktop everything already available.
+    let parts = windows;
+    for (const [start, to] of missing.reverse()) {
       const wav = readWindow(fd, header, start, to);
       const me = firstAudibleMs(wav, 0, rate), others = firstAudibleMs(wav, 2, rate);
       const part = { start, to, me: [], others: [] };
@@ -644,13 +659,19 @@ export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, known
           if (me !== null) part.me = absoluteSegments(decoded.me, start, to, rate, me);
           if (others !== null) part.others = absoluteSegments(decoded.others, start, to, rate, others);
         } catch {
-          return;
+          continue;
         } finally {
           fs.rmSync(work, { recursive: true, force: true });
         }
       }
-      fills.push(part);
+      // A successful read may span saved silence. Keep it on failure.
+      parts = parts.filter(w => w.start < start || w.to > to);
+      parts.push(part);
+      parts.sort((a, b) => a.start - b.start);
+      latest = result(parts);
+      onSaved?.(latest);
     }
+    return latest;
   } finally {
     fs.closeSync(fd);
   }
