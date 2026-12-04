@@ -565,28 +565,36 @@ def main():
 
         def writing_switch(self):
             """More options: Allow writing assistance with Claude off by default; pressing it shows the
-            privacy notice, Not now leaves it off, Continue turns it on, and pressing it again turns it off."""
+            privacy notice (the menu's writing panel, over the sheet), Escape and Not now each close it and
+            leave it off with Settings open, Continue turns it on, and pressing it again turns it off."""
             title = 'Allow writing assistance with Claude'
-            notice = lambda: self.by_id('dict-writing-notice')
+            notice = lambda: self.by_id('dict-writing-panel')
             self.more_options()
             seen = {'default_on': self.switch_on(title)}
             self.shot('writing-0-default.png')
             # Pressed with the mouse where it shows, as a hand does (an accessibility press scrolls
-            # by itself). Just under More options the switch sits low in the sheet, so the notice
-            # opens past its fold unless the app scrolls it up: it must land wholly inside the
-            # sheet's visible part, below its header and above its bottom edge at the guest's
-            # 1680x1050 (writing-0-default.png: header bottom 234, sheet bottom 924).
+            # by itself). Just under More options the switch sits low in the sheet: the notice must
+            # land wholly inside the sheet's visible part, below its header and above its bottom
+            # edge at the guest's 1680x1050 (writing-0-default.png: header bottom 234, sheet bottom 924).
             sheet_top, sheet_bottom = 234, 924
             sw = self.switch(title)
             seen['switch'] = {k: sw.get(k) for k in ('x', 'y', 'w', 'h')}
             self.mouse_click_center(sw)
             self.until(notice, 10, 'pressing the switch showed no privacy notice')
             time.sleep(1)
-            r = self.rect('dict-writing-notice')
+            r = self.rect('dict-writing-panel')
             seen['notice'] = r
             seen['notice_in_view'] = bool(r) and r['y'] >= sheet_top and r['y'] + r['h'] <= sheet_bottom
             seen['notice_words'] = self.shows_text('Your text and editing instruction are sent to Claude')
             self.shot('writing-1-notice.png')
+            # Escape answers the notice alone: it closes, the switch stays off and Settings stays open.
+            self.osa('tell application "System Events" to key code 53')
+            self.until(lambda: notice() is None, 10, 'Escape did not close the notice')
+            seen['sheet_after_escape'] = bool(self.by_id('dict-switch'))
+            seen['on_after_escape'] = self.switch_on(title)
+            self.shot('writing-1b-escape.png')
+            self.mouse_click_center(self.switch(title))
+            self.until(notice, 10, 'pressing the switch again showed no privacy notice')
             self.press_title('Not now')
             self.until(lambda: notice() is None, 10, 'Not now did not close the notice')
             seen['on_after_not_now'] = self.switch_on(title)
@@ -604,6 +612,7 @@ def main():
             self.close_settings()
             problems = [k for k, bad in (('on by default', seen['default_on']), ('the notice lacks its words', not seen['notice_words']),
                                          ('the notice opened out of view', not seen['notice_in_view']),
+                                         ('Escape closed Settings', not seen['sheet_after_escape']), ('on after Escape', seen['on_after_escape']),
                                          ('on after Not now', seen['on_after_not_now']), ('notice left open after Continue', seen['notice_after_continue']),
                                          ('notice shown when turning off', seen['notice_after_off'])) if bad]
             if problems:
