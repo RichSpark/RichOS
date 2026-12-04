@@ -15,6 +15,16 @@ final class DockOrderTests: XCTestCase {
         XCTAssertNil(DockOrder.destination(covering: ["moving"], hit: "handle", moving: "moving", overlays: ["handle"]))
     }
 
+    func testCoveredPartOfOnePadRevokesThePictureEvenBetweenPaints() {
+        let foreground = CGRect(x: 20, y: 0, width: 60, height: 80)
+        let rear = CGRect(x: 0, y: 0, width: 60, height: 80)
+        let a = CGPoint(x: 18, y: 40), b = CGPoint(x: 25, y: 40)
+        let stack = [foreground, rear]
+        XCTAssertTrue(DockOrder.crossesDocument(from: a, to: b, frontToBack: stack))
+        XCTAssertTrue(DockOrder.crossesDocument(from: b, to: a, frontToBack: stack))
+        XCTAssertFalse(DockOrder.crossesDocument(from: b, to: CGPoint(x: 64, y: 40), frontToBack: stack))
+    }
+
     func testExplicitRaiseEndsAtDeepestMemberAndPreservesInterveningPeers() {
         let live = ["note", "a", "peer", "b", "other", "setup"]
         XCTAssertEqual(DockOrder.raiseDepth(["b", "a"], in: live), 4)

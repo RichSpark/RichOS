@@ -12,6 +12,12 @@ public enum DockOrder {
         return covering.first { $0 != moving && !overlays.contains($0) }
     }
 
+    /// A partially covered pad can cross a document boundary without the
+    /// pointer leaving its rectangle. A hidden edge underneath does not count.
+    public static func crossesDocument(from start: CGPoint, to end: CGPoint, frontToBack: [CGRect]) -> Bool {
+        frontToBack.firstIndex { $0.contains(start) } != frontToBack.firstIndex { $0.contains(end) }
+    }
+
     /// Only the prefix through the deepest member can be affected by a
     /// deliberate group raise. Keep intervening peers in order. A dialog
     /// behind the entire group should never become part of the operation.

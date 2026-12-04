@@ -31,6 +31,7 @@ final class DockDrag {
         var message = ""
         var reportedLoss = false
         var reportedLowerHit = false
+        var exposedOrder: [CGRect] = []
         var paintQueued = false
         var resolving = false
         var attempts = 0
@@ -190,6 +191,9 @@ final class DockDrag {
             track(p)
             resolve(p)
         } else if let p = press, p.last.press == event.press {
+            // The previous stack can disarm or request a paint. Only a fresh
+            // native hit and current geometry can authorize the actual drop.
+            let crossed = DockOrder.crossesDocument(from: p.last.point, to: event.point, frontToBack: p.exposedOrder)
             p.last = event
             p.pull.move(to: event.point)
             if event.modified || competing(p) { p.yielded = true }
@@ -197,7 +201,7 @@ final class DockDrag {
             // moves into one paint. Never restore the previous confirmation
             // merely because the pointer came back to the same pad.
             let exited = p.selected?.pad.map { !$0.contains(event.point) } ?? false
-            if exited {
+            if exited || crossed {
                 p.selected = nil
                 p.message = ""
             }
@@ -205,7 +209,7 @@ final class DockDrag {
             // A change of choice need not wait another timer interval.
             // Queue at most one paint and always use the latest sample.
             // The timer still tracks native movement under a resting pointer.
-            guard !p.paintQueued, exited || (p.selected == nil && p.offers.contains {
+            guard !p.paintQueued, crossed || exited || (p.selected == nil && p.offers.contains {
                 $0.pad?.contains(event.point) == true
             }) else { return }
             p.paintQueued = true
@@ -474,6 +478,10 @@ final class DockDrag {
             return
         }
         guard !p.resizeOnly else { return }
+        let overlays = grips.windowNumbers
+        p.exposedOrder = stack.compactMap { row in
+            row.number == p.row.number || overlays.contains(row.number) ? nil : row.frame
+        }
         // While drawing, the native pointer may have moved ahead of the
         // last delivered sample. Keep an already verified destination only
         // if the title is still under one of those positions. The live
