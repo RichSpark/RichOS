@@ -143,7 +143,9 @@ enum SuiteSources {
     /// Returning to a layout must keep the conversation identity. The user
     /// can move within its Output while the view is open.
     static func sameConversation(_ saved: WindowSource, _ live: WindowSource?) -> Bool {
-        guard let original = saved.suiteState, let current = live?.suiteState,
+        guard saved.kind == .richOS, let live, live.kind == .richOS,
+              saved.bundleIdentifier == live.bundleIdentifier,
+              let original = saved.suiteState, let current = live.suiteState,
               let expected = try? JSONDecoder().decode(ChatState.self, from: original),
               let actual = try? JSONDecoder().decode(ChatState.self, from: current) else { return false }
         return !expected.thread.isEmpty && actual.thread == expected.thread

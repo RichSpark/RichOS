@@ -26,7 +26,18 @@ final class DockGrips {
     var windowNumbers: Set<CGWindowID> { Set(panels.compactMap { CGWindowID(exactly: $0.windowNumber) }) }
 
     private final class Panel: NSPanel {
-        override var canBecomeKey: Bool { true }
+        // Merely showing a grip must never take typing from the document.
+        // AppKit can otherwise pick one when the command panel closes.
+        private var requestingKey = false
+        override var canBecomeKey: Bool { requestingKey || isKeyWindow }
+
+        func takeKey(raise: Bool = false) {
+            requestingKey = true
+            defer { requestingKey = false }
+            if raise { makeKeyAndOrderFront(nil) }
+            else { makeKey() }
+        }
+
         override var canBecomeMain: Bool { false }
         weak var owner: DockGrips?
         private static let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
@@ -89,7 +100,7 @@ final class DockGrips {
         // app if an already ordered nonactivating panel only calls makeKey.
         // Use the same explicit handoff as the command panel. Keep its
         // document-relative stacking position after the handoff.
-        panel.makeKeyAndOrderFront(nil)
+        panel.takeKey(raise: true)
         panel.order(.above, relativeTo: targets[index].anchor)
         return panel.makeFirstResponder(panel.contentView) && panel.isKeyWindow
     }
@@ -107,7 +118,7 @@ final class DockGrips {
             }
         }
         let next = panels[(i + (backwards ? -1 : 1) + panels.count) % panels.count]
-        next.makeKey()
+        next.takeKey()
         if backwards, let grip = next.contentView as? Grip, !grip.fill.isHidden {
             next.makeFirstResponder(grip.fill)
         } else {
@@ -187,7 +198,7 @@ final class DockGrips {
             addCursorRect(bounds, cursor: cursor)
         }
         override func mouseDown(with event: NSEvent) {
-            window?.makeKey()
+            (window as? Panel)?.takeKey()
             window?.makeFirstResponder(self)
             owner?.action?(target, event)
         }
@@ -316,7 +327,7 @@ final class DockGrips {
             panels.append(panel)
             if let focused, focused.group == target.group, focused.filled == target.filled,
                focused.seam?.path == target.seam?.path {
-                panel.makeKey()
+                panel.takeKey()
                 if onFill, let grip = panel.contentView as? Grip, !grip.fill.isHidden {
                     panel.makeFirstResponder(grip.fill)
                 } else {
