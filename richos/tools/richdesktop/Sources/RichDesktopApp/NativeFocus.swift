@@ -56,7 +56,7 @@ final class NativeFocus {
         if await restoreOrder(order, generation: placements.currentGeneration) == .issues { orderIssue?() }
     }
 
-    func placeDock(_ request: DockPlacement) async -> DockPlacement.Result {
+    func placeDock(_ request: DockPlacement, borrowed: Bool = false) async -> DockPlacement.Result {
         let generation = placements.currentGeneration
         var result = await placements.dock(request, generation: generation)
         if let frames = result.accepted, generation != placements.currentGeneration || !request.permit.active {
@@ -66,6 +66,9 @@ final class NativeFocus {
             } else {
                 result.unrestored = Set(frames.keys)
             }
+        }
+        if borrowed, let frames = result.accepted {
+            await placements.adopt(request, frames: frames)
         }
         return result
     }
@@ -279,6 +282,26 @@ private final class NativePlacementQueue: @unchecked Sendable {
         }
     }
 
+    /// Extend the existing visit receipt after a confirmed layout change.
+    /// Preserve the parent only on axes the visit still owns. Independent
+    /// app changes become the new return value on that axis.
+    func adopt(_ request: DockPlacement, frames: [UUID: CGRect]) async {
+        await run {
+            for (id, frame) in frames {
+                guard let window = request.windows[id], let before = request.original[id] else { continue }
+                self.remember(window, before: before, after: frame)
+            }
+        }
+    }
+
+    private func remember(_ window: NativeWindow, before: CGRect, after: CGRect) {
+        let prior = moves[window.identity]
+        let origin = prior?.applied.origin == before.origin ? prior?.original.origin ?? before.origin : before.origin
+        let size = prior?.applied.size == before.size ? prior?.original.size ?? before.size : before.size
+        let original = CGRect(origin: origin, size: size)
+        moves[window.identity] = original == after ? nil : Move(window: window, original: original, applied: after)
+    }
+
     func dock(_ request: DockPlacement, generation: Int) async -> DockPlacement.Result {
         await run { request.apply { self.currentGeneration == generation } }
     }
@@ -311,10 +334,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
         }
         guard let actual = window.currentFrame() else { return nil }
         if actual != original {
-            let prior = moves[window.identity]
-            let oldOrigin = prior?.applied.origin == original.origin ? prior?.original.origin ?? original.origin : original.origin
-            let oldSize = prior?.applied.size == original.size ? prior?.original.size ?? original.size : original.size
-            moves[window.identity] = Move(window: window, original: CGRect(origin: oldOrigin, size: oldSize), applied: actual)
+            remember(window, before: original, after: actual)
         }
         // WindowServer can snap a point to the physical pixel grid on a scaled display.
         // Keep the observed frame and reject any relocation beyond that rounding difference.

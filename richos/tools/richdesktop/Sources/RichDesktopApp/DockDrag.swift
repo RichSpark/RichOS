@@ -87,7 +87,11 @@ final class DockDrag {
     private var windows: [UUID: NativeWindow] = [:]
     private var layout = DockArrangement()
     private var history = DockHistory()
-    private var resting = RestingDesktop.read(DockDrag.restingFile)
+    private let borrowed: Bool
+    private var resting: RestingDesktop
+    var edited: (DockArrangement, [UUID: CGRect]) -> Void = { _, _ in }
+    var arrangement: DockArrangement { layout }
+    var busy: Bool { press != nil || grip != nil || pending != nil }
     private var suspended = Set<UUID>()
     private var needsExactCheck = Set<UUID>()
     private var checkingResting = false
@@ -101,8 +105,10 @@ final class DockDrag {
     var clearNotice: () -> Void = {}
     var changed: () -> Void = {}
 
-    init(native: NativeFocus) {
+    init(native: NativeFocus, borrowed: Bool = false) {
         self.native = native
+        self.borrowed = borrowed
+        resting = borrowed ? RestingDesktop() : RestingDesktop.read(Self.restingFile)
         input.windowAtPress = { [weak self] point in self?.hit(point) }
         input.pointer = { [weak self] in self?.receive($0) }
         input.cancel = { [weak self] in self?.cancel(at: $0) }
@@ -156,6 +162,47 @@ final class DockDrag {
     func leaveContext() {
         permit?.leaveContext()
         abort()
+    }
+
+    /// Assign the same IDs to a miniature and its real windows. A stale
+    /// WindowServer number must never transfer a selection to a replacement.
+    func desktopMembers(_ stack: [NativeWindow], scale: CGFloat) -> (windows: [UUID: NativeWindow], links: DockArrangement) {
+        var live: [UUID: NativeWindow] = [:]
+        for window in stack {
+            let key = window.identity
+            if let id = ids[key], let old = windows[id], !CFEqual(old.element, window.element) { continue }
+            let id = ids[key] ?? UUID()
+            ids[key] = id
+            windows[id] = window
+            live[id] = window
+        }
+        let frames = live.mapValues(\.frame)
+        var confirmed = layout
+        for (id, group) in layout.groups where !group.matches(frames, scale: scale) {
+            confirmed.groups[id] = nil
+            confirmed.filledFrom[id] = nil
+        }
+        return (live, confirmed)
+    }
+
+    func finishPlacement() async { await placementTask?.value }
+
+    /// A visit can only link windows it actually placed. Keep the same
+    /// gesture engine and checks, with a private in-memory return record.
+    func attach(_ live: [UUID: NativeWindow], frames: [UUID: CGRect], links: DockArrangement, scale: CGFloat) {
+        guard borrowed, pending == nil else { return }
+        windows = live.filter { frames[$0.key] != nil }
+        ids = Dictionary(uniqueKeysWithValues: windows.map { ($0.value.identity, $0.key) })
+        layout = links
+        for (id, group) in links.groups where !group.matches(frames, scale: scale) {
+            layout.groups[id] = nil
+            layout.filledFrom[id] = nil
+            for member in group.tree.members { layout.looseSizes[member] = nil }
+        }
+        resting = RestingDesktop()
+        suspended.removeAll()
+        needsExactCheck.removeAll()
+        remember(DockArrangement(), observed: frames)
     }
 
     private func current(_ display: DisplayCoordinates, scale: CGFloat) -> Bool {
@@ -423,6 +470,7 @@ final class DockDrag {
     private func prepare(_ p: Press, _ candidates: [NativeWindow], captions: [String]? = nil) {
         for (index, w) in candidates.enumerated() {
             guard !suspendedMember(w.identity) else { continue }
+            if borrowed && ids[w.identity] == nil { continue }
             let id = ids[w.identity] ?? UUID()
             if let known = windows[id], !CFEqual(w.element, known.element) { continue }
             ids[w.identity] = id
@@ -817,7 +865,7 @@ final class DockDrag {
                     notice(entering != nil ? "Filling the display…" : "Returning windows to size…")
                 }
             } : nil
-            let result = await native.placeDock(request)
+            let result = await native.placeDock(request, borrowed: borrowed)
             progress?.cancel()
             if progress != nil { clearNotice() }
             DesktopTiming.record(.dockPlacement, span: span, outcome: result.accepted == nil ? .issues : .complete,
@@ -861,6 +909,7 @@ final class DockDrag {
             }
             if previous != layout { remember(previous, observed: result.accepted ?? [:]) }
             guard result.accepted != nil, request.permit.active else { return }
+            if let frames = result.accepted, change != nil { edited(layout, frames) }
             if let entering, let order {
                 fillOrders[entering] = order
                 let members = order.parent.filter { order.visited.contains($0.identity) }
@@ -1048,6 +1097,7 @@ extension DockDrag {
         .appendingPathComponent("Library/Application Support/RichDesktop/Resting.json")
 
     private func publishResting() {
+        guard !borrowed else { return }
         do {
             try resting.write(Self.restingFile)
             reportedWriteFailure = false
@@ -1315,6 +1365,7 @@ extension DockDrag {
             guard activity == revision, enabled, press == nil, grip == nil, permit == nil else { return }
             var members: [UUID] = [], titles: [String] = [], frames: [UUID: CGRect] = [:]
             for window in candidates where !suspendedMember(window.identity) {
+                if borrowed && ids[window.identity] == nil { continue }
                 let id = ids[window.identity] ?? UUID()
                 if let old = windows[id], !CFEqual(old.element, window.element) { continue }
                 ids[window.identity] = id

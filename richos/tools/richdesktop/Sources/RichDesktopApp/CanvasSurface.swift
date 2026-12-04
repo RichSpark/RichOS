@@ -79,6 +79,7 @@ final class CanvasSurface: NSView {
     var wheelHintFrame: CGRect? { didSet { if oldValue != wheelHintFrame { needsDisplay = true } } }
     var isMap = false { didSet { needsDisplay = true } }
     var mapReturns = false { didSet { needsDisplay = true } }
+    var linkedBounds: [CGRect] = [] { didSet { needsDisplay = true } }
     var sweepCount = 0 { didSet { needsDisplay = true } }
     var onPress: (() -> Void)?
     var onHover: ((CGPoint?) -> Void)?
@@ -433,6 +434,14 @@ final class CanvasSurface: NSView {
         }
 
         let covered = Set(tiles.lazy.filter { $0.kind == .coveredLabel }.map(\.id))
+        for bounds in linkedBounds {
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: -4, dy: -4), xRadius: 11, yRadius: 11)
+            NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
+            path.fill()
+            NSColor.controlAccentColor.setStroke()
+            path.lineWidth = 2
+            path.stroke()
+        }
         for original in tiles.reversed() {
             var tile = drawnTile(original)
             if tile.kind == .window, let start = transitionFrom[tile.id], let end = transitionTo[tile.id] {
