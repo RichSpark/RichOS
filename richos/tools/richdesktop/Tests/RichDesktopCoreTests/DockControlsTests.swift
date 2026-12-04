@@ -19,6 +19,17 @@ final class DockControlsTests: XCTestCase {
         }
     }
 
+    func testCroppedPictureStartsBelowMenuAndEndsAboveDock() {
+        let safe = CGRect(x: 0, y: 25, width: 1280, height: 707)
+        let target = CGRect(x: 60, y: 65, width: 590, height: 431)
+        let source = CGRect(x: 650, y: 65, width: 550, height: 431)
+        let bounds = dockPictureBounds(anchor: target, shapes: [source], display: safe)
+        XCTAssertEqual(bounds.minY, 25)
+        XCTAssertTrue(bounds.contains(target.union(source)))
+        let tall = dockPictureBounds(anchor: target, shapes: [source.insetBy(dx: 0, dy: -225)], display: safe)
+        XCTAssertEqual(tall.maxY, safe.maxY)
+    }
+
     func testCaptionCanEscapeAnIntersectionOfTwoRows() throws {
         let safe = CGRect(x: 0, y: 0, width: 500, height: 300)
         let pads = [CGRect(x: 200, y: 0, width: 60, height: 300),

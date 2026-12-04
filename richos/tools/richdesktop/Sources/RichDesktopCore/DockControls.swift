@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 
 /// Include every pad and outline, plus room for the nearby caption. Clip
-/// only at the physical display, including displays with negative origins.
+/// at the usable bounds so AppKit never shifts the picture below a menu bar.
 public func dockPictureBounds(anchor: CGRect, shapes: [CGRect], display: CGRect) -> CGRect {
     let area = shapes.reduce(anchor) { $0.union($1) }
     return area.insetBy(dx: -320, dy: -100).integral.intersection(display)

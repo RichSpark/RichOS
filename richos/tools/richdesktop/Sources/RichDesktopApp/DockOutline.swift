@@ -75,9 +75,12 @@ final class DockOutline {
         let destinations = selected?.change?.result ?? frames
         let marker = selected?.pad ?? CGRect(origin: anchor, size: CGSize(width: 1, height: 1))
         let shapes = Array(destinations.values) + offers.compactMap(\.pad)
-        let bounds = dockPictureBounds(anchor: marker, shapes: shapes, display: display.nativeFrame)
+        // AppKit shifts a short panel away from the menu bar. Clip the
+        // bitmap to the usable display before converting any coordinates.
+        let bounds = dockPictureBounds(anchor: marker, shapes: shapes, display: display.nativeSafeFrame)
         guard !bounds.isNull else { clear(); return false }
-        let panel = NSPanel(contentRect: display.appKitRect(fromNative: bounds), styleMask: [.borderless, .nonactivatingPanel],
+        let expected = display.appKitRect(fromNative: bounds)
+        let panel = NSPanel(contentRect: expected, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -207,6 +210,7 @@ final class DockOutline {
         self.panel = panel
         panel.orderFrontRegardless()
         prior?.orderOut(nil)
+        guard panel.frame == expected else { clear(); return false }
         CATransaction.flush()
         if settlingFrom != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak panel] in
