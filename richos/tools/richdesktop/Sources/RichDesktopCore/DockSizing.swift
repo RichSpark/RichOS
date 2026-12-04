@@ -27,7 +27,12 @@ public struct DockSizing: Equatable, Sendable {
             if achieved.count > 32 { achieved.removeFirst() }
             refusals[actual] = nil
             if let requested, requested != actual {
-                if refusals.count >= 64 { refusals.removeAll(keepingCapacity: true) }
+                // A font or toolbar change can make yesterday's exact
+                // answer impossible. Retire it both as a successful request
+                // and as a proposed substitute for an earlier refusal.
+                achieved.removeAll { $0 == requested }
+                refusals = refusals.mapValues { $0 == requested ? actual : $0 }
+                if refusals.count >= 64, refusals[requested] == nil, let old = refusals.keys.min() { refusals[old] = nil }
                 refusals[requested] = actual
             }
         }

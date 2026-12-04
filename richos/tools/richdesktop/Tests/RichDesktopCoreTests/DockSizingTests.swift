@@ -45,6 +45,17 @@ final class DockSizingTests: XCTestCase {
         XCTAssertEqual(facts.correctionLimit.width, 7)
     }
 
+    func testLaterRefusalRetiresAnEarlierExactSizeAndItsSubstitutions() {
+        var facts = DockSizing()
+        facts.observe(CGSize(width: 500, height: 420), requested: CGSize(width: 490, height: 420))
+        XCTAssertEqual(facts.width.proposal(490), 500)
+        facts.observe(CGSize(width: 530, height: 420), requested: CGSize(width: 500, height: 420))
+        XCTAssertEqual(facts.width.proposal(500), 530)
+        XCTAssertEqual(facts.width.proposal(490), 530)
+        facts.observe(CGSize(width: 500, height: 420))
+        XCTAssertEqual(facts.width.proposal(500), 500)
+    }
+
     func testSingleRefusalDoesNotFreezeOtherSizes() {
         var facts = DockSizing()
         facts.observe(CGSize(width: 585, height: 371))
