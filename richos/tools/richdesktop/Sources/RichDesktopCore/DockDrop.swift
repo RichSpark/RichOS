@@ -279,7 +279,13 @@ public struct DockMotion {
             }
             let resisted = !stationaryChange && onTitle && ((abs(y) >= 3 && abs(y - dy) <= 12 && resists(dx, x)) ||
                                        (abs(x) >= 3 && abs(x - dx) <= 12 && resists(dy, y)))
-            guard resisted || constrained(by: safe) || display.map(constrained) == true else { return false }
+            // Native edge attraction can carry the top border just past the
+            // pointer. Keep an established title drag only when the original
+            // grab offset is exact on the other axis. Never accept a new
+            // displacement under a stationary pointer on this evidence.
+            let atTopEdge = now.insetBy(dx: 0, dy: -8).contains(point) && point.y <= now.minY + 42
+            let attracted = !stationaryChange && atTopEdge && abs(x - dx) <= 0.5 && abs(y - dy) <= 24
+            guard attracted || resisted || constrained(by: safe) || display.map(constrained) == true else { return false }
         }
         last = (point, now.origin)
         return true

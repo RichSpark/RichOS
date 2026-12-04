@@ -154,6 +154,22 @@ final class DockDropTests: XCTestCase {
         XCTAssertEqual(normal.frames(scale: 1)[a]?.width, frame.width * 0.6)
     }
 
+    func testAttractedTopBorderRequiresEstablishedMotionAndExactHorizontalGrab() {
+        let start = CGPoint(x: 979, y: 197), end = CGPoint(x: 421, y: 510)
+        let original = CGRect(x: 505, y: 190, width: 708, height: 480)
+        let snapped = CGRect(x: -53, y: 516, width: 708, height: 480)
+        var motion = DockMotion()
+        func tracks(_ point: CGPoint, _ frame: CGRect) -> Bool {
+            motion.follows(from: start, to: point, original: original, now: frame, safe: safe)
+        }
+        XCTAssertFalse(tracks(end, snapped))
+        XCTAssertTrue(tracks(CGPoint(x: 500, y: 460), CGRect(x: 26, y: 453, width: 708, height: 480)))
+        XCTAssertFalse(tracks(end, snapped.offsetBy(dx: 10, dy: 0)))
+        XCTAssertTrue(tracks(end, snapped))
+        XCTAssertTrue(tracks(end, snapped))
+        XCTAssertFalse(tracks(end, snapped.offsetBy(dx: 0, dy: 1)))
+    }
+
     func testWarnOnlyForAnUntriedShrink() {
         var facts = DockSizing()
         facts.observe(CGSize(width: 708, height: 480))
