@@ -66,8 +66,12 @@ final class DockDrag {
             enabled = false
             return
         }
+        let starting = !enabled
         enabled = true
         input.start()
+        if starting {
+            DesktopTiming.record(.dockInput, span: DesktopTiming.Span(), outcome: input.ready && outline.available ? .complete : .unavailable)
+        }
     }
 
     func abort() {
@@ -86,8 +90,8 @@ final class DockDrag {
         guard enabled else { return }
         if event.type == .leftMouseDown {
             finish()
-            let stack = Self.stack()
-            guard let row = stack.first(where: { $0.frame.contains(event.point) }) else { return }
+            let top = hit(event.point)
+            guard let row = WindowAccessibility.order().first(where: { $0.number == top }) else { return }
             if let permit {
                 permit.cancel(claiming: ids.keys.first { $0.number == row.number && $0.process == row.process })
                 return
@@ -117,18 +121,19 @@ final class DockDrag {
         }
     }
 
-    /// Include occluding panels even when they cannot themselves accept a drop.
-    nonisolated private static func stack() -> [WindowOrderEntry] {
-        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
-        return rows.compactMap { row in
-            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
-                  let number = row[kCGWindowNumber as String] as? CGWindowID,
-                  let layer = row[kCGWindowLayer as String] as? Int, layer >= 0, layer < Int(CGWindowLevelForKey(.cursorWindow)),
-                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
-                  let r = CGRect(dictionaryRepresentation: bounds as CFDictionary), !r.isEmpty else { return nil }
-            return WindowOrderEntry(number: number, process: pid, frame: r)
+    /// Ask AppKit which window would receive a real click. WindowServer also
+    /// lists screen-sized system drawing surfaces that do not receive clicks.
+    /// Skip only our outline and the moving source. An intervening panel wins.
+    private func hit(_ point: CGPoint, ignoring source: CGWindowID? = nil) -> CGWindowID? {
+        let p = NSPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
+        var below = 0
+        for _ in 0..<3 {
+            let number = NSWindow.windowNumber(at: p, belowWindowWithWindowNumber: below)
+            guard number > 0, number != below else { return nil }
+            if number != outline.windowNumber && CGWindowID(number) != source { return CGWindowID(number) }
+            below = number
         }
+        return nil
     }
 
     nonisolated private static func candidates(_ row: WindowOrderEntry, _ point: CGPoint, _ display: CGRect) -> [NativeWindow] {
@@ -159,7 +164,10 @@ final class DockDrag {
             windows[id] = w
             p.windows[id] = w
         }
-        guard let source = p.windows.first(where: { $0.value.identity.number == p.row.number })?.key else { return }
+        guard let source = p.windows.first(where: { $0.value.identity.number == p.row.number })?.key else {
+            if p.last.type == .leftMouseDragged { DesktopTiming.record(.dockSource, span: p.span, outcome: .unavailable) }
+            return
+        }
         var frames = p.windows.mapValues(\.frame)
         frames[source] = p.row.frame
         DesktopTiming.record(.dockSource, span: p.span, outcome: .complete)
@@ -199,7 +207,8 @@ final class DockDrag {
 
     private func destination(_ p: Press, stack: [WindowOrderEntry]) -> UUID? {
         guard !competing(p), !p.pull.canceled,
-              let row = stack.first(where: { $0.number != p.row.number && $0.frame.contains(p.last.point) }),
+              let number = hit(p.last.point, ignoring: p.row.number),
+              let row = stack.first(where: { $0.number == number && $0.frame.contains(p.last.point) }),
               let match = p.windows.first(where: { $0.value.identity.number == row.number && $0.value.identity.process == row.process }),
               row.frame == match.value.frame else { return nil }
         return match.key
@@ -208,7 +217,7 @@ final class DockDrag {
     private func update(_ p: Press) {
         guard let drop = p.drop, p.last.type == .leftMouseDragged else { return }
         if p.engaged && (!input.ready || !input.ownsCancel) { abort(); return }
-        let stack = Self.stack()
+        let stack = WindowAccessibility.order()
         guard let source = stack.first(where: { $0.number == p.row.number }) else { abort(); return }
         let moving = follows(p, source.frame)
         let linked = layout.group(of: drop.source) != nil
@@ -247,7 +256,7 @@ final class DockDrag {
     private func release(_ p: Press) {
         defer { finish() }
         guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p) else { return }
-        let stack = Self.stack()
+        let stack = WindowAccessibility.order()
         guard let row = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }),
               follows(p, row.frame) || row.frame == p.row.frame else { return }
         let selected = p.selected.flatMap { offer in

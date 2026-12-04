@@ -36,6 +36,7 @@ final class DockOutline {
     }
 
     var available: Bool { queue != nil }
+    var windowNumber: Int { panel.isVisible ? panel.windowNumber : 0 }
 
     func clear() {
         revision &+= 1
@@ -140,11 +141,13 @@ final class DockOutline {
                   sourceSize: MTLSize(width: width, height: height, depth: 1), to: drawable.texture,
                   destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
         blit.endEncoding()
+        let span = DesktopTiming.Span()
         drawable.addPresentedHandler { [weak self] frame in
             let time = frame.presentedTime
             DispatchQueue.main.async {
                 guard let self, self.revision == token else { return }
                 self.shown = time
+                DesktopTiming.record(.dockPreview, span: span, outcome: time > 0 ? .complete : .issues)
             }
         }
         command.present(drawable)
