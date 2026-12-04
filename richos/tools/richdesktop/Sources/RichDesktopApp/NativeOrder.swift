@@ -37,6 +37,14 @@ struct NativeOrder {
         return NativeOrder(display: display, parent: stack, key: first)
     }
 
+    private func confirmedFrame(_ window: NativeWindow) -> CGRect? {
+        // Returning can immediately follow an expensive redraw. These are
+        // worker reads of already captured elements, outside pointer tracking.
+        AXUIElementSetMessagingTimeout(window.element, 0.6)
+        defer { AXUIElementSetMessagingTimeout(window.element, 0.18) }
+        return WindowAccessibility.eligibleFrame(window.element, childReadBudget: 0.6)
+    }
+
     /// Keep the actual elements across the visit. Rediscovery by geometry can
     /// lose a document while WindowServer is catching up with the last move.
     /// A different intervening window must never be raised over by accident.
@@ -52,7 +60,7 @@ struct NativeOrder {
                     return nil
                 }
                 guard w.isCurrent(in: rows), !w.application.isHidden,
-                      let frame = WindowAccessibility.eligibleFrame(w.element) else {
+                      let frame = confirmedFrame(w) else {
                     Self.trace.notice("Order return lost a retained document")
                     return nil
                 }
@@ -120,7 +128,7 @@ struct NativeOrder {
                 return false
             }
             guard expected == stack(), w.isCurrent(in: WindowAccessibility.order()),
-                  WindowAccessibility.eligible(w.element), valid() else {
+                  confirmedFrame(w) != nil, valid() else {
                 Self.trace.notice("Order return observed a changed stack before raise \(index)")
                 return false
             }

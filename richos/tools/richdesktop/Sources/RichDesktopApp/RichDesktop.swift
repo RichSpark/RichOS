@@ -122,7 +122,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var addWindowsPopup: DesktopPopup?
     private var choice: MemberChoice?
     private var choiceSidebar: NSView?
-    private var choiceSeed = Set<WindowIdentity>()
     private var frozenSweep: [CanvasGeometry.Member]?
     private var membersPopup: DesktopPopup?
     private var memberOrder: [UUID] = []
@@ -650,15 +649,30 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let origin = current
         let seed = focusedMembers(in: origin) ?? []
         suspendCurrentVisit()
+        if !visits.isEmpty { visits[visits.count - 1].additions = addedMembers }
         let suspended = visits
         let identities = Set(seed.compactMap { nativeWindows[$0]?.identity })
         let desktop = library.desktopViews?.contains { $0.id == workspaceID } == true
         let parent = DesktopView.canvas(desktop ? desktopTile : workspaceID)
-        if current != parent { show(parent, record: false) }
+        let returnToOrigin = current != parent || !liveFrames.isEmpty
+        if returnToOrigin { show(parent, record: false, choosing: true) }
+        let token = generation
+        let returningToCanvas = placement
+        Task { [weak self] in
+            // Do not expose stale rows, or let Escape race the parent's
+            // stack repair while real windows are still covering the canvas.
+            await returningToCanvas?.value
+            guard let self, self.generation == token, self.current == parent, self.choice == nil else { return }
+            self.presentChoice(origin: origin, suspended: suspended, returnToOrigin: returnToOrigin,
+                               seed: desktop ? [] : Set(seed), identities: desktop ? identities : [])
+        }
+    }
+
+    private func presentChoice(origin: DesktopView, suspended: [Visit], returnToOrigin: Bool,
+                               seed: Set<UUID>, identities: Set<WindowIdentity>) {
         let choice = MemberChoice()
         self.choice = choice
-        choiceSeed = desktop ? identities : []
-        choice.selected = desktop ? [] : Set(seed)
+        choice.selected = seed.union(deskWindows.compactMap { identities.contains($0.value.identity) ? $0.key : nil })
         choice.hover = { [weak self] id in
             self?.choice?.hovered = id
             self?.surface.hovered = id
@@ -670,9 +684,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         choice.cancel = { [weak self] in
             guard let self else { return }
             dismissChoice()
-            if origin != current {
+            if returnToOrigin {
                 docking.enable(false)
                 visits = suspended
+                addedMembers = suspended.last?.additions ?? []
                 show(origin, record: false)
             } else { render() }
         }
@@ -701,15 +716,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         choiceSidebar?.removeFromSuperview()
         choiceSidebar = nil
         choice = nil
-        choiceSeed = []
     }
 
     private func refreshChoice(_ workspace: Workspace) {
         guard let choice else { return }
-        if !choiceSeed.isEmpty {
-            choice.selected.formUnion(deskWindows.compactMap { choiceSeed.contains($0.value.identity) ? $0.key : nil })
-            if !returning { choiceSeed = [] }
-        }
+        choice.selected.formIntersection(sweep.map(\.id))
         let exposed = Set(CanvasGeometry.SweepTargets(members: sweep).touched(by: canvasContent))
         let rows = memberRows(sweep.map(\.id), in: workspace)
         choice.rows = rows.map { row in
@@ -1566,7 +1577,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false,
-                      freshVisit: Bool = false, deferFocus: Bool = false,
+                      freshVisit: Bool = false, deferFocus: Bool = false, choosing: Bool = false,
                       resize: Set<UUID> = [], resuming: [UUID: CGRect] = [:]) {
         let mapSpan = view == .overview ? DesktopTiming.Span() : nil
         if edit != nil, view != current {
@@ -1672,7 +1683,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     beginFocus(view, reopening: reopenSources, resize: resize, resuming: resuming, from: from)
                 }
             }
-            else if let workspace = currentWorkspace, workspace.arranged == true, edit == nil {
+            else if !choosing, let workspace = currentWorkspace, workspace.arranged == true, edit == nil {
                 let openLeaves = workspace.liveCanvasMembers
                 if openLeaves.isEmpty { restoreDesktopPlacements() }
                 else { beginFocus(view, canvasLeaves: openLeaves) }
