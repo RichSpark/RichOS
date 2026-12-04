@@ -135,15 +135,11 @@ struct DockPlacement {
         // number must agree after release. This also disambiguates two
         // documents that started at identical frames.
         let stack = WindowAccessibility.order()
-        let identified = ids.allSatisfy { id in
+        let identified = Set(ids.filter { id in
             guard let identity = windows[id]?.identity else { return false }
             return stack.contains { $0.number == identity.number && $0.process == identity.process && $0.frame == last[id] }
-        }
-        guard identified else {
-            result.unrestored.formUnion(released.keys)
-            return result
-        }
-        if original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged) {
+        })
+        if identified.count == ids.count, original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged) {
             var placed = ids.allSatisfy(place)
             if !placed, let refusal = result.refusal, let adjusted = correction?(refusal),
                adjusted.result.keys == original.keys, adjusted.result != targets, ids.allSatisfy(unchanged) {
@@ -158,7 +154,7 @@ struct DockPlacement {
         }
 
         for id in ids.reversed() {
-            guard let before = original[id], let applied = last[id], let w = windows[id],
+            guard identified.contains(id), let before = original[id], let applied = last[id], let w = windows[id],
                   let now = live(id) else { result.unrestored.insert(id); continue }
             let restoreOrigin = before.origin != applied.origin && now.origin == applied.origin
             let restoreSize = before.size != applied.size && now.size == applied.size
