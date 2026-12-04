@@ -88,17 +88,25 @@ enum WindowAccessibility {
         return !children.contains { value($0, kAXRoleAttribute) as? String == kAXSheetRole }
     }
 
+    private static func entry(_ row: [String: Any]) -> WindowOrderEntry? {
+        guard let number = row[kCGWindowNumber as String] as? CGWindowID,
+              let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+              row[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.normalWindow)),
+              let bounds = row[kCGWindowBounds as String] as? [String: Any],
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+              frame.width > 0, frame.height > 0 else { return nil }
+        return WindowOrderEntry(number: number, process: pid, frame: frame)
+    }
+
+    static func row(_ number: CGWindowID) -> WindowOrderEntry? {
+        let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, number) as? [[String: Any]]
+        guard let row = rows?.first, row[kCGWindowIsOnscreen as String] as? Bool == true else { return nil }
+        return entry(row)
+    }
+
     static func order() -> [WindowOrderEntry] {
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return rows.compactMap { row in
-            guard let number = row[kCGWindowNumber as String] as? CGWindowID,
-                  let pid = row[kCGWindowOwnerPID as String] as? pid_t,
-                  row[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.normalWindow)),
-                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
-                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                  frame.width > 0, frame.height > 0 else { return nil }
-            return WindowOrderEntry(number: number, process: pid, frame: frame)
-        }
+        return rows.compactMap(entry)
     }
 
     static func focusedStandardWindow(in app: NSRunningApplication, on display: CGRect) -> WindowIdentity? {

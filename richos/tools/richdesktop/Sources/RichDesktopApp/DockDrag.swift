@@ -76,6 +76,7 @@ final class DockDrag {
 
     init(native: NativeFocus) {
         self.native = native
+        input.windowAtPress = { [weak self] point in self?.hit(point).flatMap(WindowAccessibility.row) }
         input.pointer = { [weak self] in self?.receive($0) }
         input.cancel = { [weak self] in self?.cancel(at: $0) }
         input.lost = { [weak self] in self?.abort() }
@@ -130,9 +131,7 @@ final class DockDrag {
         guard enabled, grip == nil else { return }
         if event.type == .leftMouseDown {
             finish()
-            let top = hit(event.point)
-            let stack = WindowAccessibility.order()
-            guard let row = stack.first(where: { $0.number == top }), row.process != getpid() else { return }
+            guard let row = event.pressedWindow, row.process != getpid() else { return }
             if let pending {
                 // Only a new claim on a participant can supersede this edit.
                 // A click in a separate document must leave the placement alone.
@@ -147,7 +146,7 @@ final class DockDrag {
             let linked = membership != nil
             let title = event.point.y - row.frame.minY < 42 && event.point.y - row.frame.minY >= 3
             let border = linked && !row.frame.insetBy(dx: 6, dy: 6).contains(event.point)
-            guard !event.modified, event.clicks == 1, event.window == 0 || event.window == row.number,
+            guard !event.modified, event.clicks == 1,
                   title || border,
                   let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeFrame.contains(event.point) == true }),
                   let display = DisplayCoordinates(screen: screen) else { return }
@@ -159,6 +158,7 @@ final class DockDrag {
             // Require the exposed window number and the whole starting layout,
             // then revalidate the exact AX elements before any placement.
             if border && !title, let membership, let group = layout.groups[membership] {
+                let stack = WindowAccessibility.order()
                 var actual: [UUID: CGRect] = [:]
                 let members = group.tree.members.compactMap { id -> NativeWindow? in
                     guard let window = windows[id], window.isCurrent(in: stack),
@@ -210,23 +210,38 @@ final class DockDrag {
     nonisolated private static func pressedWindow(_ row: WindowOrderEntry, _ point: CGPoint, border: Bool) -> NativeWindow? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.08)
-        let before = WindowAccessibility.order().first { $0.number == row.number && $0.process == row.process }
-        var element: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &element) == .success,
-              let element, let role = WindowAccessibility.value(element, kAXRoleAttribute) as? String,
-              border || [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role) else { return nil }
-        guard let raw = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute),
-              CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-        let hit = raw as! AXUIElement
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(hit, &pid) == .success, pid == row.process,
-              let app = NSRunningApplication(processIdentifier: pid), let launched = app.launchDate,
-              WindowAccessibility.eligible(hit), let actual = WindowAccessibility.frame(hit),
-              WindowAccessibility.order().contains(where: {
-                  $0.process == pid && $0.number == row.number && ($0.frame == actual || before?.frame == actual)
-              }) else { return nil }
-        return NativeWindow(identity: WindowIdentity(process: pid, launched: launched, number: row.number),
-                            application: app, element: hit, title: app.localizedName ?? "Window", document: nil, frame: row.frame)
+        let number = row.number, pid = row.process
+        guard let app = NSRunningApplication(processIdentifier: pid), let launched = app.launchDate else { return nil }
+        // Inspect the same spot in the pressed window's chrome. A fast
+        // native move can carry it away between the event and the AX reply.
+        // Refresh once only if that exact window moved during the lookup.
+        for _ in 0..<2 {
+            guard let before = WindowAccessibility.row(number), before.process == pid,
+                  border || before.frame.size == row.frame.size else { return nil }
+            let x = before.frame.minX + point.x - row.frame.minX
+            let y = before.frame.minY + point.y - row.frame.minY
+            var element: AXUIElement?
+            var owner: pid_t = 0
+            if AXUIElementCopyElementAtPosition(system, Float(x), Float(y), &element) == .success,
+               let element, AXUIElementGetPid(element, &owner) == .success, owner == pid,
+               let role = WindowAccessibility.value(element, kAXRoleAttribute) as? String {
+                guard border || [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role),
+                      let raw = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute),
+                      CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+                let hit = raw as! AXUIElement
+                if let first = WindowAccessibility.row(number), first.process == pid,
+                   let actual = WindowAccessibility.frame(hit),
+                   let last = WindowAccessibility.row(number), last.process == pid,
+                   actual == first.frame || actual == last.frame {
+                    guard WindowAccessibility.eligible(hit) else { return nil }
+                    return NativeWindow(identity: WindowIdentity(process: pid, launched: launched, number: number),
+                                        application: app, element: hit, title: app.localizedName ?? "Window",
+                                        document: nil, frame: row.frame)
+                }
+            }
+            guard WindowAccessibility.row(number)?.frame != before.frame else { return nil }
+        }
+        return nil
     }
 
     nonisolated private static func candidates(_ hit: NativeWindow, _ display: CGRect) -> [NativeWindow] {

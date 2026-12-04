@@ -15,9 +15,10 @@ final class DockInput {
         let time: CFTimeInterval
         let modified: Bool
         let clicks: Int64
-        let window: CGWindowID
+        let pressedWindow: WindowOrderEntry?
     }
 
+    var windowAtPress: ((CGPoint) -> WindowOrderEntry?)?
     var pointer: ((Pointer) -> Void)?
     var cancel: ((CGPoint) -> Void)?
     var lost: (() -> Void)?
@@ -104,12 +105,17 @@ final class DockInput {
         if type == .leftMouseUp { keys.pointer(nil) }
         lastPoint = event.location
         let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
+        // Freeze only the native window number and bounds before dispatching
+        // any work. A continuous drag may leave the press location immediately.
+        // This calls WindowServer only. No app receives an AX query here.
+        let row = type == .leftMouseDown ? windowAtPress?(lastPoint) : nil
+        let number = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
         let sample = Pointer(type: type, point: lastPoint, press: press,
                              secureAtPress: type == .leftMouseDown && IsSecureEventInputEnabled(),
                              time: Double(event.timestamp) / 1_000_000_000,
                              modified: !event.flags.intersection(modifiers).isEmpty,
                              clicks: event.getIntegerValueField(.mouseEventClickState),
-                             window: CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)))
+                             pressedWindow: number == 0 || number == row?.number ? row : nil)
         // Preserve ordering with cancel. No drawing or app query runs in the callback.
         DispatchQueue.main.async { [weak self] in self?.pointer?(sample) }
         return false
