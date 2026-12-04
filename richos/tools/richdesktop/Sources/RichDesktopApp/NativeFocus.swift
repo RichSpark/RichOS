@@ -185,9 +185,11 @@ final class NativeFocus {
         guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
         let stack = WindowAccessibility.order().filter { $0.process != owner && $0.frame.intersects(display) }
         panel.level = .normal
-        if stack.contains(where: { !ids.contains($0.number) && !allowed.contains($0.number) }),
-           let last = stack.last(where: { ids.contains($0.number) }) {
-            panel.order(.below, relativeTo: Int(last.number))
+        // Cover the first unrelated window. Ordering below the active
+        // app's last document can send the canvas behind every other app
+        // too. When there is nothing to cover the canvas belongs at back.
+        if let first = stack.first(where: { !ids.contains($0.number) && !allowed.contains($0.number) }) {
+            panel.order(.above, relativeTo: Int(first.number))
         } else {
             panel.orderBack(nil)
         }

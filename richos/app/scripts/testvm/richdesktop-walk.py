@@ -15,14 +15,14 @@ every sweep rectangle is COMPUTED from the saved workspace (Workspaces.json) wit
 RichDesktop.swift render() uses, so a sweep touches exactly the members it names whatever the sheet
 imported. It then checks, each with frames read through System Events and a picture:
 
-  sweep     a rectangle over two members, released: both live at their own sizes, moved
+  sweep     a rectangle over two members, released: both live in the fitted view
   input     a click in a live member's text and typing reaches it
   esc       Esc while the member has the keyboard leaves the view; a backdrop click then Esc steps
             out to the canvas, the windows back where they were, no "Needs you" on the canvas
   back      the left panel's Back from a focus returns to the canvas
   menu      RichDesktop -> Step Out from a focus returns to the canvas
   shortcut  Control-Option-Up from a focus (recorded as seen; known to be unreliable in the guest)
-  save      Save This View, the Desktop, the windows moved away, Saved Views -> Open View puts them
+  save      Save This View, the Desktop, the windows moved away, Return in Saved Views puts them
             back, Step Out returns to the canvas
   arrange   Arrange, two members clicked, Group (named), Done: the store holds the group; Arrange,
             the group clicked, Ungroup, Done: the store holds no group
@@ -364,11 +364,20 @@ class Walk:
         self.osa('tell application "System Settings" to quit')
         time.sleep(2)
 
+    def save_framing(self):
+        if not self.press(RD, "Save View"):
+            return
+        time.sleep(1)
+        # The first split-aware save can require explicit migration in
+        # this disposable guest. A library already upgraded has no prompt.
+        self.press(RD, "Upgrade and Save")
+        time.sleep(2)
+
     def picker(self, attempt, windows):
         self.status_menu("New Workspace…")
         time.sleep(3)
         self.shot(f"03-picker-{attempt}")
-        boxes = [n["title"] for n in self.nodes(RD, "--role", "AXCheckBox")]
+        boxes = [n["title"] or n["desc"] for n in self.nodes(RD, "--role", "AXCheckBox")]
         listed = [k[1] for k in windows if k[0] in ("TextEdit", "Calculator", "RichFiles", TA)]
         missing = [t for t in listed if not any(t == b.split(" · ")[0] for b in boxes)]
         self.record(f"New Workspace sheet {attempt} lists every open window", boxes and not missing,
@@ -424,8 +433,13 @@ class Walk:
                               "moved": before[key][:2] != after[key][:2]})
         self.record(f"{label}: the sweep touches exactly {[titles[i] for i in chosen[:2]]}",
                     sorted(touched) == sorted(chosen[:2]), json.dumps({"drag": [start, end], "touched": [titles[i] for i in touched]}))
-        self.record(f"{label}: both swept windows go live at their own sizes",
-                    len(moved) == 2 and all(m["same_size"] and m["moved"] for m in moved), json.dumps(moved))
+        # Focus now scales a pair to fit. Verify the actual documents and
+        # the live view, then require their exact original sizes on return.
+        tree = self.tree(label)
+        live = "In this view" in tree and "Live Focus Unavailable" not in tree and "Open on Desktop" not in tree
+        self.record(f"{label}: both swept windows go live in the fitted view",
+                    live and len(moved) == 2 and all(m["moved"] and min(m["after"][2:]) > 0 for m in moved),
+                    json.dumps(moved))
         return {"titles": [titles[i] for i in chosen[:2]], "before": before, "after": after}
 
     def back_on_canvas(self, label, swept, waits=(1, 5)):
@@ -434,10 +448,10 @@ class Walk:
             self.shot(f"{label}-{wait}s")
         now = self.frames()
         restored = all(now.get(k) == v for k, v in self.home.items() if k[1] in swept["titles"])
-        canvas = self.ocr(f"{label}-{waits[-1]}s", "Drag across windows to focus")
+        canvas = "Show Live Windows" in self.tree(f"{label}-returned")
         needs = self.ocr(f"{label}-{waits[0]}s", "Needs you") or self.ocr(f"{label}-{waits[-1]}s", "Needs you")
         self.record(f"{label}: back on the canvas with the windows where they were", restored and canvas,
-                    json.dumps({"restored": restored, "canvas hint read": canvas}))
+                    json.dumps({"restored": restored, "canvas command present": canvas}))
         self.record(f"{label}: no member the user just worked in shows Needs you", not needs)
 
     def walk(self):
@@ -530,8 +544,7 @@ class Walk:
         time.sleep(2)
         self.shot("21-save-sheet")
         self.tree("21-save-sheet")
-        self.press(RD, "Save View")
-        time.sleep(3)
+        self.save_framing()
         ws = self.workspace()
         views = ws.get("savedViews", []) if ws else []
         self.record("Save This View writes a saved view", bool(views), json.dumps([v.get("name") for v in views]))
@@ -558,21 +571,22 @@ class Walk:
         self.status_menu("Saved Views")
         time.sleep(1)
         self.shot("24-saved-views")
-        self.tree("24-saved-views")
-        opened = self.press(RD, "Open View")
+        catalog = self.tree("24-saved-views")
+        # This fresh guest has one entry. Return opens the highlighted row.
+        opened = len(views) == 1 and views[0]["name"] in catalog and self.key(36)[0] == 0
         time.sleep(5)
         self.shot("25-reopened")
         now = self.frames() if verified_move and opened else {}
         back = verified_move and opened and all(now.get(k) == saved[k] for k in keys)
         windows = {"|".join(k): {"move_exit": move_codes[k], "saved": saved[k], "before_move": before_move.get(k),
                                   "moved": moved.get(k), "reopened": now.get(k)} for k in keys}
-        self.record("Saved Views -> Open View puts the saved windows back where the view had them", back,
+        self.record("Return in Saved Views puts the saved windows back where the view had them", back,
                     json.dumps({"verified_move": verified_move, "open_pressed": opened, "windows": windows}))
         self.status_menu("Step Out")
         time.sleep(2)
         self.shot("26-out-of-saved")
         self.record("Step Out from a reopened saved view returns to its workspace's canvas",
-                    back and self.ocr("26-out-of-saved", "Drag across windows to focus"))
+                    back and "Show Live Windows" in self.tree("26-out-of-saved"))
 
     def arrange(self):
         if not self.press(RD, "Arrange"):
@@ -729,8 +743,7 @@ class Walk:
             if swept:
                 self.status_menu("Save This View…")
                 time.sleep(2)
-                self.press(RD, "Save View")
-                time.sleep(3)
+                self.save_framing()
                 self.status_menu("Step Out")
                 time.sleep(3)
             self.status_menu("Desktop")

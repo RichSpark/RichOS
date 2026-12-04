@@ -219,7 +219,7 @@ public struct DockMotion {
     public init() {}
 
     public mutating func follows(from start: CGPoint, to point: CGPoint, original: CGRect, now: CGRect, safe: CGRect,
-                                 display: CGRect? = nil) -> Bool {
+                                 display: CGRect? = nil, above: CGRect? = nil) -> Bool {
         guard original.size == now.size, hypot(now.minX - original.minX, now.minY - original.minY) >= 3 else { return false }
         func tracks(_ pointer: CGFloat, _ window: CGFloat, _ lower: CGFloat, _ upper: CGFloat, _ position: CGFloat) -> Bool {
             if abs(pointer - window) <= 12 { return true }
@@ -299,7 +299,11 @@ public struct DockMotion {
             // grab offset is exact on the other axis. Never accept a new
             // displacement under a stationary pointer on this evidence.
             let atTopEdge = now.insetBy(dx: 0, dy: -8).contains(point) && point.y <= now.minY + 42
-            let attracted = !stationaryChange && atTopEdge && abs(x - dx) <= 0.5 && abs(y - dy) <= 24
+            // When macOS holds the title directly below a stationary
+            // neighbor, the pointer can already be on that neighbor's pad.
+            // Use the actual shared edge, not a wider title hit area.
+            let pinned = above.map { $0.contains(point) && abs(now.minY - $0.maxY) <= 2 && dy < y && y <= 0 } == true
+            let attracted = !stationaryChange && abs(x - dx) <= 0.5 && ((atTopEdge && abs(y - dy) <= 24) || pinned)
             // AppKit can hold the bottom at the Dock, then let the same
             // document slide behind it with a shifted grab point. Continue
             // only from that edge, with the original horizontal grab intact

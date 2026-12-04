@@ -25,20 +25,7 @@ final class DockGrips {
     private var targets: [Target] = []
     var windowNumbers: Set<CGWindowID> { Set(panels.compactMap { CGWindowID(exactly: $0.windowNumber) }) }
 
-    private final class Panel: NSPanel {
-        // Merely showing a grip must never take typing from the document.
-        // AppKit can otherwise pick one when the command panel closes.
-        private var requestingKey = false
-        override var canBecomeKey: Bool { requestingKey || isKeyWindow }
-
-        func takeKey(raise: Bool = false) {
-            requestingKey = true
-            defer { requestingKey = false }
-            if raise { makeKeyAndOrderFront(nil) }
-            else { makeKey() }
-        }
-
-        override var canBecomeMain: Bool { false }
+    private final class Panel: DesktopControlPanel {
         weak var owner: DockGrips?
         private static let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
 
