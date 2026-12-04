@@ -65,7 +65,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var mapWallpaper: NSImage?
     private var panel: CanvasPanel!
     private var status: NSStatusItem!
-    private var shortcuts: DesktopShortcuts?
+    private lazy var shortcuts = DesktopShortcuts { [weak self] command in self?.perform(command) }
+    private var voiceChanges: NSKeyValueObservation?
     private var controls: DesktopPanels!
     private var appliedPreviews = false
     private var pendingURL: URL?
@@ -314,7 +315,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func continueLaunch() {
         refreshDocking()
-        shortcuts = DesktopShortcuts { [weak self] command in self?.perform(command) }
+        controls.shortcuts = shortcuts
+        voiceChanges = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.shortcuts.refresh()
+                self?.rebuildMenu()
+                self?.updateControls()
+            }
+        }
         updateScreen()
         rebuildMenu()
         controls.refreshDock()
@@ -861,7 +869,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
         }
-        if let shortcut, shortcuts?.isRegistered(shortcut) == true {
+        if let shortcut, shortcuts.isRegistered(shortcut) {
             let equivalents: [DesktopShortcuts.Command: String] = [
                 .overview: " ", .desktop: "d", .stepOut: String(UnicodeScalar(NSUpArrowFunctionKey)!),
                 .stepIn: String(UnicodeScalar(NSDownArrowFunctionKey)!), .back: "[", .forward: "]", .save: "s", .saved: " ", .layoutUndo: "z", .dock: "k", .fill: "f",
@@ -1128,9 +1136,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DesktopPreferences.synchronize()
         let content = DesktopSettings(wheel: wheelStatus, width: min(840, safe.width - 16),
                                       maxHeight: safe.height - 16,
-                                      unavailableShortcuts: DesktopShortcuts.Command.allCases.filter {
-            shortcuts?.isRegistered($0) != true
-        }.map { $0.chord.label }, apply: { [weak self] in
+                                      bindings: shortcuts, apply: { [weak self] in
             self?.applyPreferences()
             self?.placeSettings()
         }, hint: { [weak self] in
@@ -1202,7 +1208,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       NSApp.modalWindow == nil, let app = NSWorkspace.shared.frontmostApplication,
                       self.focus.members.contains(where: { $0.identity.process == app.processIdentifier }) else { return }
                 let name = app.localizedName ?? "the focused app"
-                let command = self.shortcuts?.isRegistered(.stepOut) == true ? "Step Out with ⌃⌥↑ or in the RichDesktop menu."
+                let command = self.shortcuts.isRegistered(.stepOut) ? "Step Out with ⌃⌥↑ or in the RichDesktop menu."
                     : "Choose Step Out in the RichDesktop menu."
                 self.showFocusNotice("Esc went to \(name), which has the keyboard. " + command)
                 self.trace.info("showed native Escape guidance")

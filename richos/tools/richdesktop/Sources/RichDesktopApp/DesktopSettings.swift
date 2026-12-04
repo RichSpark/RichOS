@@ -158,7 +158,7 @@ struct DesktopSettings: View {
     @State private var through = DesktopPreferences.enabled(.seeThroughPanels)
     let width: CGFloat
     let maxHeight: CGFloat
-    let unavailableShortcuts: [String]
+    @ObservedObject var bindings: DesktopShortcuts
     let apply: () -> Void
     let hint: () -> Void
     let commands: () -> Void
@@ -234,8 +234,8 @@ struct DesktopSettings: View {
                         .padding(.bottom, 10)
                     heading("From the keyboard")
                     shortcuts
-                    if !unavailableShortcuts.isEmpty {
-                        note("For an unavailable shortcut, choose Show RichDesktop Menu above.")
+                    if !bindings.unavailable.isEmpty {
+                        note("VoiceOver keeps Control-Option while it is on. For unavailable shortcuts, choose Show RichDesktop Menu above.")
                     }
                     separator
                     heading("The panels beside the Dock")
@@ -275,7 +275,7 @@ struct DesktopSettings: View {
                     Text(label)
                     Spacer(minLength: 8)
                     ForEach(badges, id: \.self) { badge in
-                        if unavailableShortcuts.contains(badge) {
+                        if bindings.unavailable.contains(badge) {
                             Text(badge + " unavailable").font(.system(size: 14))
                         } else {
                             DesktopKeycap(badge)

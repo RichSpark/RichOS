@@ -1,7 +1,9 @@
+import AppKit
 import Carbon
+import Combine
 
 @MainActor
-final class DesktopShortcuts {
+final class DesktopShortcuts: ObservableObject {
     enum Command: UInt32, CaseIterable {
         case overview = 1, desktop, stepOut, stepIn, back, forward, save, saved, layoutUndo, dock, fill
 
@@ -64,8 +66,23 @@ final class DesktopShortcuts {
                 return noErr
             }
         }, 1, &eventType, context, &handler) == noErr else { return }
+        refresh()
+    }
+
+    // VoiceOver uses Control-Option, including Space to press a control.
+    // Leave those chords to the system even if Carbon would grant them.
+    func refresh() {
+        guard handler != nil else { return }
+        objectWillChange.send()
+        let target = GetApplicationEventTarget()
+        let voice = NSWorkspace.shared.isVoiceOverEnabled
         for command in Command.allCases {
             let chord = command.chord
+            if voice && chord.modifiers == UInt32(controlKey | optionKey) {
+                if let old = registrations.removeValue(forKey: command) { UnregisterEventHotKey(old) }
+                continue
+            }
+            guard !isRegistered(command) else { continue }
             var registration: EventHotKeyRef?
             let id = EventHotKeyID(signature: Self.signature, id: command.rawValue)
             if RegisterEventHotKey(chord.code, chord.modifiers, id, target, UInt32(kEventHotKeyExclusive), &registration) == noErr,
@@ -78,6 +95,10 @@ final class DesktopShortcuts {
     }
 
     func isRegistered(_ command: Command) -> Bool { registrations[command] != nil }
+
+    var unavailable: [String] {
+        Command.allCases.filter { !isRegistered($0) }.map { $0.chord.label }
+    }
 
     deinit {
         for registration in registrations.values { UnregisterEventHotKey(registration) }
