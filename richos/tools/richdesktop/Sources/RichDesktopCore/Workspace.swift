@@ -114,10 +114,12 @@ public struct SavedView: Codable, Identifiable, Equatable, Sendable {
     public var name: String
     public var placements: [WindowPlacement]
     public var savedAt: Date?
+    public var layout: SavedLayout?
 
-    public init(id: UUID = UUID(), name: String, placements: [WindowPlacement], savedAt: Date? = nil) {
+    public init(id: UUID = UUID(), name: String, placements: [WindowPlacement], savedAt: Date? = nil, layout: SavedLayout? = nil) {
         self.id = id
         self.name = name
+        self.layout = layout
         self.placements = placements
         self.savedAt = savedAt
     }
@@ -131,6 +133,7 @@ public struct Workspace: Codable, Identifiable, Equatable, Sendable {
     public var items: [CanvasItem]
     public var savedViews: [SavedView]
     public var arranged: Bool?
+    public var arrangement: DockArrangement?
 
     public init(id: UUID = UUID(), name: String, windows: [WorkspaceWindow], items: [CanvasItem], savedViews: [SavedView] = [],
                 arranged: Bool? = nil) {
@@ -168,10 +171,11 @@ public struct SavedPlace: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct WorkspaceLibrary: Codable, Equatable, Sendable {
-    public static let currentVersion = 1
-    public var version = currentVersion
+    public static let currentVersion = 2
+    public var version = 1
     public var workspaces: [Workspace]
     public var savedPlaces: [SavedPlace]?
+    public var desktopViews: [DesktopFraming]?
 
     public init(workspaces: [Workspace] = [], savedPlaces: [SavedPlace]? = nil) {
         self.workspaces = workspaces
@@ -183,31 +187,10 @@ public struct WorkspaceLibrary: Codable, Equatable, Sendable {
 public struct WorkspaceStore: Sendable {
     public enum StoreError: Error, Equatable {
         case unsupportedVersion(Int)
+        case invalidLibrary, changedOnDisk, backupMismatch
     }
 
     public let file: URL
 
     public init(file: URL) { self.file = file }
-
-    public func load() throws -> WorkspaceLibrary {
-        let data: Data
-        do {
-            data = try Data(contentsOf: file)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return WorkspaceLibrary()
-        }
-        let library = try JSONDecoder().decode(WorkspaceLibrary.self, from: data)
-        guard library.version == WorkspaceLibrary.currentVersion else { throw StoreError.unsupportedVersion(library.version) }
-        return library
-    }
-
-    public func save(_ library: WorkspaceLibrary) throws {
-        guard library.version == WorkspaceLibrary.currentVersion else { throw StoreError.unsupportedVersion(library.version) }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(library)
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        try data.write(to: file, options: .atomic)
-    }
 }

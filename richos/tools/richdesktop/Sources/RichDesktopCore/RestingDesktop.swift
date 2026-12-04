@@ -71,18 +71,27 @@ public struct RestingDesktop: Codable, Equatable, Sendable {
 
     public func write(_ file: URL) throws {
         guard valid else { throw CocoaError(.fileWriteInvalidFileName) }
-        let data = try JSONEncoder().encode(self)
-        let folder = file.deletingLastPathComponent()
-        let manager = FileManager.default
-        try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        // Set permissions before publishing, even in an existing shared folder.
-        let temp = folder.appendingPathComponent("." + UUID().uuidString)
-        guard manager.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        defer { try? manager.removeItem(at: temp) }
-        guard try Data(contentsOf: temp) == data, rename(temp.path, file.path) == 0 else {
-            throw CocoaError(.fileWriteUnknown)
-        }
+        try writePrivateFile(JSONEncoder().encode(self), to: file)
+    }
+}
+
+func writePrivateFile(_ data: Data, to file: URL, replacing: Bool = true) throws {
+    let folder = file.deletingLastPathComponent()
+    let manager = FileManager.default
+    try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    // Set permissions before publishing, even in an existing shared folder.
+    let temp = folder.appendingPathComponent("." + UUID().uuidString)
+    guard manager.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+        throw CocoaError(.fileWriteUnknown)
+    }
+    defer { try? manager.removeItem(at: temp) }
+    let handle = try FileHandle(forWritingTo: temp)
+    defer { try? handle.close() }
+    try handle.synchronize()
+    guard try Data(contentsOf: temp) == data else { throw CocoaError(.fileWriteUnknown) }
+    if replacing {
+        guard rename(temp.path, file.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    } else {
+        try manager.linkItem(at: temp, to: file)
     }
 }
