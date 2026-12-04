@@ -319,6 +319,47 @@ async function main() {
     await page.close();
   });
 
+  await run.check("a meeting job follows its accepted turn through replay, stop and late delivery", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    const result = await page.evaluate(() => {
+      const root = document.createElement("div");
+      const stopped = [];
+      function reopen() {
+        root.innerHTML = '<section class="tl-turn" data-turn-id="ask"><code class="tl-md-code">brief-job</code></section>';
+        window.RichMeetingNotes.decorate(root);
+      }
+      const job = {id:"comparison",turnRef:"ledger:acme:ask",kind:"work",title:"Compare plans",state:"running",canStop:true};
+      const unrelated = [
+        {...job,id:"other-thread",turnRef:"ledger:other:ask"},
+        {...job,id:"other-turn",turnRef:"ledger:acme:elsewhere"},
+        {...job,id:"read-only",kind:"check"}
+      ];
+      const show = rows => window.RichMeetingNotes.jobs(root,"acme",{rows},id => stopped.push(id));
+      reopen();
+      show(unrelated);
+      const pending = root.textContent;
+      show([...unrelated,job]);
+      show([...unrelated,job]);
+      const running = root.textContent;
+      const controls = root.querySelectorAll("button");
+      controls[0].click();
+      show([{...job,state:"interrupted",canStop:false}]);
+      const canceled = root.textContent;
+      // Rebuild the saved reply. Only the ordinary register can establish a late finish.
+      reopen();
+      show([{...job,state:"settled",canStop:false}]);
+      return {pending,running,count:controls.length,stopped,canceled,late:root.textContent,
+        canStop:!!root.querySelector("button")};
+    });
+    assert(result.pending.includes("confirm a job") && !result.pending.includes("Running."),"no invented acceptance");
+    assert(result.running.includes("Running.") && result.count === 1,"one live control on repeated delivery");
+    assertEqual(result.stopped,["comparison"],"stop targets the accepted job");
+    assert(result.canceled.includes("Stopped.") && !result.canceled.includes("Running."),"cancellation replaces running");
+    assert(result.late.includes("Finished.") && !result.canStop,"reopened reply uses the final register state");
+    await page.close();
+  });
+
   for (const theme of ["dark","light"]) await run.check("cancel restores the event picker, " + theme, async () => {
     const page = await open(theme,{});
     await page.setViewportSize({width:600,height:740});
