@@ -986,7 +986,8 @@ final class DockDrag {
             grips.hide()
             return
         }
-        let stack = WindowAccessibility.order().filter { $0.process != getpid() }
+        let order = WindowAccessibility.order()
+        let stack = order.filter { $0.process != getpid() }
         var next: [DockGrips.Target] = []
         for (id, group) in layout.groups {
             guard !suspended.contains(id),
@@ -1016,7 +1017,7 @@ final class DockDrag {
                                   expanded: canExpand && !filled ? wide : nil, filled: filled))
             }
         }
-        grips.show(next)
+        grips.show(next, order: order)
         let pointer = CGEvent(source: nil)?.location
         let title = pointer.flatMap { point in stack.first { $0.frame.contains(point) } }
         let member = title.flatMap { row in windows.first { $0.value.identity.number == row.number }?.key }

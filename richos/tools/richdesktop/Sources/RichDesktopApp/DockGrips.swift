@@ -265,8 +265,18 @@ final class DockGrips {
         targets.removeAll()
     }
 
-    func show(_ next: [Target]) {
-        guard next != targets else { return }
+    func show(_ next: [Target], order: [WindowOrderEntry]) {
+        if next == targets {
+            // A native title drag or click can raise the same front member
+            // over its divider without changing any target. Repair only
+            // controls which actually fell behind that member.
+            for (panel, target) in zip(panels, targets) {
+                guard let anchor = order.firstIndex(where: { Int($0.number) == target.anchor }),
+                      !order[..<anchor].contains(where: { Int($0.number) == panel.windowNumber }) else { continue }
+                panel.order(.above, relativeTo: target.anchor)
+            }
+            return
+        }
         // Raising one member changes the ordering anchor. Preserve keyboard
         // focus only if the same exposed control survives that refresh.
         let focused = panels.firstIndex(where: \.isKeyWindow).map { targets[$0] }
