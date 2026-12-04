@@ -33,6 +33,8 @@ struct Budget {
     #[serde(default)]
     candidate: Option<Line>,
     #[serde(default)]
+    checked_date: Option<Line>,
+    #[serde(default)]
     indirect_reads: u8,
     pending: Vec<Line>,
     ready: bool,
@@ -116,6 +118,21 @@ fn decision_cue(text: &str) -> bool {
             .any(|s| lower.contains(s))
 }
 
+// Only a new confirmation should reopen a date that was already checked.
+// This is a reason to ask for review, never proof of an agreement.
+fn confirmation(text: &str) -> bool {
+    let lower = text.to_lowercase().replace('’', "'");
+    !lower.contains("n't")
+        && !words(&lower).any(|w| matches!(w.as_str(), "not" | "no" | "never" | "maybe"))
+        && (words(&lower).any(|w| {
+            matches!(
+                w.as_str(),
+                "decided" | "settled" | "agreed" | "confirmed" | "final"
+            )
+        }) || lower.contains("go with ")
+            || lower.contains("locked in"))
+}
+
 impl Budget {
     fn hear(&mut self, topic: &str, lines: &[Line]) {
         let terms: Vec<_> = words(topic)
@@ -123,6 +140,13 @@ impl Budget {
             .collect();
         for line in lines {
             if line.at < self.consumed {
+                continue;
+            }
+            // The two audio channels can put the same sentence on opposite
+            // sides of a checkpoint. A shifted timestamp is no new evidence.
+            let near = |other: &Line| line.at.abs_diff(other.at) <= 30_000;
+            let checked = self.checked_date.as_ref().filter(|l| near(l));
+            if checked.is_some_and(|l| words(&l.words).eq(words(&line.words))) {
                 continue;
             }
             let mentioned = words(&line.words).any(|w| terms.contains(&w));
@@ -138,7 +162,6 @@ impl Budget {
             // Keep the topic across agenda changes, but a bare date about a
             // different subject should not use a check. A decision can
             // be split across adjacent sentences in either order.
-            let near = |other: &Line| line.at.abs_diff(other.at) <= 30_000;
             let dated = date_like(&line.words);
             let cue = mentioned || decision_cue(&line.words);
             if dated
@@ -160,6 +183,8 @@ impl Budget {
                     .find(|l| near(l) && date_like(&l.words))
                 {
                     self.candidate = Some(date.clone());
+                } else if !dated && self.candidate.is_none() && confirmation(&line.words) {
+                    self.candidate = checked.cloned();
                 }
             }
             // Keep the eligible date separately through spacing and busy
@@ -201,6 +226,7 @@ impl Budget {
             return None;
         }
         let candidate = self.candidate.take()?;
+        self.checked_date = Some(candidate.clone());
         self.indirect_reads += u8::from(indirect);
         self.last = Some(now);
         self.count += 1;
@@ -1616,6 +1642,64 @@ mod tests {
             b.arrival(160_000);
             assert!(b.claim(160_000).is_none());
         }
+    }
+
+    #[test]
+    fn the_same_proposal_on_both_channels_cannot_spend_the_last_read() {
+        let mut b = Budget::default();
+        let topic = "launch date";
+        for (at, text) in [
+            (
+                55_660,
+                "We might move the launch date from March 3rd to April 7th.",
+            ),
+            (142_980, "What if we moved it to April 10th?"),
+        ] {
+            b.hear(topic, &[line(at, text)]);
+            b.arrival(at);
+            b.claim(at).unwrap();
+            b.busy = false;
+        }
+        b.hear(
+            topic,
+            &[
+                line(
+                    144_980,
+                    "That is only another suggestion. We still have not decided.",
+                ),
+                line(147_400, "What if we moved it to April 10th?"),
+                line(149_680, "That is only another suggestion."),
+                line(151_540, "We still have not decided."),
+            ],
+        );
+        b.arrival(175_000);
+        assert!(b.claim(175_000).is_none());
+        let decision = line(190_820, "Okay, let us go with April 14th.");
+        b.hear(topic, std::slice::from_ref(&decision));
+        b.arrival(215_000);
+        assert!(b.claim(215_000).unwrap().contains(&decision));
+        assert_eq!(b.count, 3);
+    }
+
+    #[test]
+    fn a_fresh_confirmation_can_settle_an_already_checked_date() {
+        let mut b = Budget::default();
+        let date = line(1000, "Maybe the launch should be April 10.");
+        b.hear("launch", std::slice::from_ref(&date));
+        b.arrival(1);
+        b.claim(1).unwrap();
+        b.busy = false;
+        b.hear(
+            "launch",
+            &[line(5000, "Maybe the launch should be April 10?")],
+        );
+        b.arrival(31_000);
+        assert!(b.claim(31_000).is_none());
+        let confirmation = line(9000, "We have decided. That is final.");
+        b.hear("launch", std::slice::from_ref(&confirmation));
+        b.arrival(35_000);
+        let input = b.claim(35_000).unwrap();
+        assert!(input.contains(&date) && input.contains(&confirmation));
     }
 
     #[test]
