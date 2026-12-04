@@ -455,6 +455,13 @@ final class DockDrag {
             if let accepted = result.accepted, request.permit.active, let change = result.adjusted ?? change {
                 for (id, frame) in accepted { sizes[id, default: DockSizing()].observe(frame.size) }
                 layout = change.after
+                if result.adjusted != nil, let id = result.refusal?.id, let frame = accepted[id],
+                   let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeFrame.contains(frame) == true }),
+                   let display = DisplayCoordinates(screen: screen), display.nativeSafeFrame == request.safe {
+                    outline.show(on: display, scale: screen.backingScaleFactor, source: id, names: [:],
+                                 offers: [], selected: nil, frames: accepted, message: "", anchor: frame.origin,
+                                 settlingFrom: request.desired)
+                }
                 if let undoing { history.consume(undoing) }
                 else {
                     let verified = DockChange(name: change.name, before: change.before, after: change.after,

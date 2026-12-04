@@ -71,13 +71,19 @@ final class DockOutline {
     @discardableResult
     func show(on display: DisplayCoordinates, scale: CGFloat, source: UUID, names: [UUID: String],
               offers: [DockOffer], selected: DockOffer?, frames: [UUID: CGRect] = [:],
-              message: String, anchor: CGPoint) -> Bool {
+              message: String, anchor: CGPoint, settlingFrom: [UUID: CGRect]? = nil) -> Bool {
         let span = DesktopTiming.Span()
         stopRefresh()
         shown = nil
         choice = selected
-        let bounds = display.nativeFrame
-        let panel = NSPanel(contentRect: display.appKitFrame, styleMask: [.borderless, .nonactivatingPanel],
+        let destinations = selected?.change?.result ?? frames
+        let marker = selected?.pad ?? CGRect(origin: anchor, size: CGSize(width: 1, height: 1))
+        let shapes = Array(destinations.values) + offers.compactMap(\.pad)
+        let area = shapes.reduce(marker) { $0.union($1) }
+        // A small cue should not allocate and paint a full Retina display.
+        let bounds = area.insetBy(dx: 320, dy: 100).integral.intersection(display.nativeFrame)
+        guard !bounds.isNull else { clear(); return false }
+        let panel = NSPanel(contentRect: display.appKitRect(fromNative: bounds), styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -116,15 +122,26 @@ final class DockOutline {
                                                        .foregroundColor: theme.ink]
             let string = NSAttributedString(string: text, attributes: attrs)
             let size = string.size()
-            let area = local(display.nativeSafeFrame).insetBy(dx: 5, dy: 5)
+            let area = local(display.nativeSafeFrame.intersection(bounds)).insetBy(dx: 5, dy: 5)
             let w = min(area.width, size.width + 26), h = size.height + 16
             let rect = CGRect(x: min(area.maxX - w, max(area.minX, point.x - w / 2)),
                               y: min(area.maxY - h, max(area.minY, point.y - h / 2)), width: w, height: h)
             box(rect, theme.card, edge, 1.5, radius: 12)
             string.draw(with: rect.insetBy(dx: 13, dy: 8), options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin])
         }
-        let destinations = selected?.change?.result ?? frames
         for (id, rect) in destinations {
+            if let settlingFrom {
+                guard let prior = settlingFrom[id] else { continue }
+                var edges: [CGRect] = []
+                for (x, old) in [(rect.minX, prior.minX), (rect.maxX, prior.maxX)] where x != old {
+                    edges.append(CGRect(x: x - 1, y: rect.minY, width: 2, height: rect.height))
+                }
+                for (y, old) in [(rect.minY, prior.minY), (rect.maxY, prior.maxY)] where y != old {
+                    edges.append(CGRect(x: rect.minX, y: y - 1, width: rect.width, height: 2))
+                }
+                for edge in edges { box(local(edge), theme.goldText, theme.ground, radius: 0) }
+                continue
+            }
             let r = local(rect).insetBy(dx: 3, dy: 3)
             let line = id == source ? theme.goldText : theme.ink
             box(r, (id == source ? theme.gold : theme.ground).withAlphaComponent(0.18), theme.ground, 4)
@@ -165,6 +182,13 @@ final class DockOutline {
         panel.orderFrontRegardless()
         prior?.orderOut(nil)
         CATransaction.flush()
+        if settlingFrom != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak panel] in
+                guard let self, let panel, self.panel === panel else { return }
+                self.clear()
+            }
+            return true
+        }
         if (selected != nil || !frames.isEmpty) && !confirm(display.id, panel: panel, span: span) { clear(); return false }
         return true
     }
