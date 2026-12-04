@@ -184,6 +184,25 @@ enum WindowAccessibility {
         return WindowIdentity(process: app.processIdentifier, launched: launched, number: match.number)
     }
 
+    // Text input can add WindowServer surfaces over the focused editor.
+    // They may stay above the backdrop, but are never document candidates.
+    // Check the owner's complete AX window list before excluding any row.
+    static func inputSurfaces(over focused: WindowIdentity) -> Set<WindowIdentity> {
+        let stack = order().filter { $0.process == focused.process }
+        guard let index = stack.firstIndex(where: { $0.number == focused.number }), index > 0 else { return [] }
+        let document = stack[index].frame
+        let app = AXUIElementCreateApplication(focused.process)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        guard let windows = value(app, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
+        let frames = windows.compactMap(frame)
+        guard frames.count == windows.count, frames.contains(where: { sameGeometry($0, document) }) else { return [] }
+        return Set(stack[..<index].compactMap { row in
+            guard document.contains(CGPoint(x: row.frame.midX, y: row.frame.midY)),
+                  !frames.contains(where: { sameGeometry($0, row.frame) }) else { return nil }
+            return WindowIdentity(process: focused.process, launched: focused.launched, number: row.number)
+        })
+    }
+
     static func hasAttachedTransient(_ members: [NativeWindow], in application: NSRunningApplication) -> Bool {
         let selected = members.filter { $0.identity.process == application.processIdentifier }
         guard !selected.isEmpty else { return false }

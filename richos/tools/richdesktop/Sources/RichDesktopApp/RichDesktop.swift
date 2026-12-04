@@ -3765,8 +3765,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             defer { if self.generation == token { self.ordering = nil } }
             if let front, front.activationPolicy == .regular {
-                let focused = await Task.detached {
-                    WindowAccessibility.focusedStandardWindow(in: front, on: coordinates.nativeFrame)
+                let (focused, inputSurfaces) = await Task.detached {
+                    let id = WindowAccessibility.focusedStandardWindow(in: front, on: coordinates.nativeFrame)
+                    return (id, id.map { WindowAccessibility.inputSurfaces(over: $0) } ?? [])
                 }.value
                 guard !Task.isCancelled, self.generation == token else { return }
                 if let focused, self.existingWindows.contains(focused),
@@ -3775,6 +3776,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.pauseFocus()
                     return
                 }
+                self.focus.ungroupedFrontWindows.formUnion(inputSurfaces.subtracting(self.existingWindows))
                 let active = self.focus.members
                 let attached = await Task.detached { WindowAccessibility.hasAttachedTransient(active, in: front) }.value
                 guard !Task.isCancelled, self.generation == token, !attached else { return }
@@ -3827,6 +3829,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
             }
+            // Typing in a newly opened reference needs no change to the stack.
+            if self.focus.isOrdered(on: self.panel, display: coordinates.nativeFrame) { return }
             let appearedInFront = newDocuments.first { $0.identity.process == front?.processIdentifier }
             let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame, keeping: appearedInFront ?? selected)
             guard !Task.isCancelled, self.generation == token else { return }
