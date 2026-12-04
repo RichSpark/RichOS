@@ -89,6 +89,16 @@ pub fn cached_meetings(
 }
 
 fn meetings(zone: &Path, eligible: impl Fn(&str, &str) -> bool) -> Vec<CalendarMeeting> {
+    let latest = revisions(zone, eligible);
+    let mut seen = BTreeSet::new();
+    let mut out: Vec<CalendarMeeting> = latest.into_values().filter_map(|(_, item, dir)| meeting_of(&item, &stored_text(&item, &dir))).collect();
+    out.sort_by(|a, b| (a.starts_at, &a.event_id).cmp(&(b.starts_at, &b.event_id)));
+    // One meeting on two calendars (or two accounts) is one prompt.
+    out.retain(|m| seen.insert((m.starts_at, m.title.clone())));
+    out
+}
+
+fn revisions(zone: &Path, eligible: impl Fn(&str, &str) -> bool) -> BTreeMap<PathBuf, (u64, serde_json::Value, PathBuf)> {
     let mut latest: BTreeMap<PathBuf, (u64, serde_json::Value, PathBuf)> = BTreeMap::new();
     for (vendor, _) in VENDORS {
         let Ok(events) = std::fs::read_dir(zone.join(vendor).join("calendar")) else { continue };
@@ -107,11 +117,53 @@ fn meetings(zone: &Path, eligible: impl Fn(&str, &str) -> bool) -> Vec<CalendarM
             }
         }
     }
-    let mut seen = BTreeSet::new();
-    let mut out: Vec<CalendarMeeting> = latest.into_values().filter_map(|(_, item, dir)| meeting_of(&item, &stored_text(&item, &dir))).collect();
-    out.sort_by(|a, b| (a.starts_at, &a.event_id).cmp(&(b.starts_at, &b.event_id)));
-    // One meeting on two calendars (or two accounts) is one prompt.
-    out.retain(|m| seen.insert((m.starts_at, m.title.clone())));
+    latest
+}
+
+/// A selection binds the account and occurrence as well as the visible invitation.
+/// Keep copies separate here so the person can see which account they selected.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Invite {
+    pub uid: String,
+    pub revision: String,
+    pub id: String,
+    pub vendor: String,
+    pub account: String,
+    pub title: String,
+    pub start: u64,
+    pub end: u64,
+    pub organizer: String,
+    pub people: BTreeSet<String>,
+}
+
+impl Invite {
+    pub fn occurrence(&self) -> String {
+        format!("{}:{}", self.uid, self.start)
+    }
+}
+
+pub fn invitations(zone: &Path) -> Vec<Invite> {
+    let vendors = connected_vendors(zone);
+    let mut out = Vec::new();
+    for (_, item, _) in revisions(zone, |vendor, _| vendors.contains(&vendor)).into_values() {
+        let Some(m) = meeting_of(&item, "") else { continue };
+        let Some(account) = m.event_id.split(':').nth(2).filter(|s| !s.is_empty()) else { continue };
+        let actors = &item["actors"];
+        let address = |p: &serde_json::Value| p["email"].as_str().unwrap_or_default().trim().to_lowercase();
+        let organizer = address(&actors["author"]);
+        let Some(attendees) = actors["attendees"].as_array() else { continue };
+        let mut people: BTreeSet<_> = attendees.iter().map(address).collect();
+        people.insert(organizer.clone());
+        if people.len() < 2 || people.iter().any(|s| !s.contains('@')) { continue; }
+        let Some(revision)=item["provenance"]["vendorEtag"].as_str().filter(|s|!s.is_empty()) else {continue};
+        // The service prefixes the cross-calendar key with vendor, source and
+        // account. Normalize the occurrence time separately across providers.
+        let Some(uid)=item["identityKey"].as_str().and_then(|s|s.splitn(4, ':').nth(3))
+            .and_then(|s|s.rsplit_once('|')).map(|(id,_)|id).filter(|s|!s.is_empty()) else {continue};
+        out.push(Invite { uid:uid.into(), revision:revision.into(), vendor: item["vendor"].as_str().unwrap_or_default().into(),
+            account: account.into(), start: m.starts_at, end: m.end(), id: m.event_id, title: m.title, organizer, people });
+    }
+    out.sort_by_key(|i| i.start);
     out
 }
 
@@ -231,6 +283,34 @@ mod tests {
             "temporal": {"occurredAt": start, "validUntil": start + 30 * 60_000},
             "content": {"title": title, "structured": structured}
         })
+    }
+
+    #[test]
+    fn selected_occurrences_survive_copies_but_never_a_changed_invitation() {
+        let z=Zone::new("selected");
+        std::fs::write(z.0.join("_oauth_client.json"),"{}").unwrap();
+        let mut event=google("google:calendar:a:one","Terms",1000,1,false,&["Dana@example.com"]);
+        event["identityKey"]=json!("google:calendar:a:shared-uid|start");
+        event["provenance"]["vendorEtag"]=json!("original");
+        z.revision("google","one","1",event.clone());
+        let selected=invitations(&z.0).remove(0);
+        assert!(selected.people.contains("dana@example.com"));
+        let mut copy=event.clone();
+        copy["sourceItemId"]=json!("google:calendar:b:two");
+        copy["identityKey"]=json!("google:calendar:b:shared-uid|another-offset");
+        z.revision("google","two","1",copy);
+        assert_eq!(invitations(&z.0)[1].occurrence(),selected.occurrence());
+        event["temporal"]["occurredAt"]=json!(2000);
+        event["provenance"]["fetchedAt"]=json!(2);
+        event["provenance"]["vendorEtag"]=json!("moved");
+        z.revision("google","one","2",event.clone());
+        let moved=invitations(&z.0);
+        assert!(!moved.contains(&selected));
+        assert_ne!(moved[1].occurrence(),selected.occurrence());
+        event["provenance"]["fetchedAt"]=json!(3);
+        event["content"]["structured"][GOOGLE_CANCELED_KEY]=json!(true);
+        z.revision("google","one","3",event);
+        assert_eq!(invitations(&z.0).len(),1);
     }
 
     #[test]

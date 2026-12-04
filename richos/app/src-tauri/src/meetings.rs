@@ -24,6 +24,10 @@
 //! What happens to a finished recording (transcript, notes, the brief through Rich) is
 //! [`Meetings::recording_closed`]'s job.
 
+mod beside;
+pub mod checks;
+pub mod source;
+
 use crate::dictation::appkit::{self, Win};
 use richos_core::ledger::AttentionTier;
 use richos_core::meeting::{parse_watch_line, Action, EndReason, Input, MeetingMonitor, PromptKind, WatchLine};
@@ -106,6 +110,10 @@ pub struct MeetingState {
     pub available: bool,
     pub paused: bool,
     pub recording: bool,
+    #[serde(rename = "audioBusy")]
+    pub audio_busy: bool,
+    pub conversation: Option<serde_json::Value>,
+    pub review: Option<serde_json::Value>,
     #[serde(rename = "startedAt")]
     pub started_at: Option<u64>,
     /// "preparing", "transcript-failed", "notes-failed", or none.
@@ -174,7 +182,8 @@ fn run_bounded_line(
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let output = child.stdout.take().map(|stdout| std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        BufReader::new(stdout.take(64 * 1024)).read_until(b'\n', &mut bytes)?;
+        // A busy fifteen-minute excerpt can exceed the old single-minute limit.
+        BufReader::new(stdout.take(1024 * 1024)).read_until(b'\n', &mut bytes)?;
         on_status(&bytes);
         Ok::<_, std::io::Error>(bytes)
     }));
@@ -221,6 +230,7 @@ struct CaptureRun {
     dir: Option<PathBuf>,
     /// The capture reported `started`: audio is really being written.
     recording: bool,
+    live_unavailable: bool,
     stop: Option<EndReason>,
     /// A side that stalled during the recording, in the capture's own words: the notes must say
     /// the capture is partial instead of reading as complete (PRD V4).
@@ -387,6 +397,9 @@ pub struct Meetings {
     /// `<app data>/meeting-notes.json`: what this Mac has shown about meeting notes (the grant).
     marker: PathBuf,
     calendar_requests: mpsc::Sender<CalendarAccount>,
+    ask: Mutex<Option<(u64, u64)>>,
+    checks: Mutex<Option<checks::Book>>,
+    review: Mutex<Option<serde_json::Value>>,
     inner: Mutex<Inner>,
 }
 
@@ -422,8 +435,11 @@ pub fn start(app: &AppHandle) {
     let meetings = Arc::new(Meetings {
         app: app.clone(),
         companion,
+        checks: Mutex::new(checks::load(&marker)),
+        review: Mutex::new(None),
         marker,
         calendar_requests,
+        ask: Mutex::new(None),
         inner: Mutex::new(Inner {
             monitor,
             view: PanelView::Hidden,
@@ -446,6 +462,8 @@ pub fn start(app: &AppHandle) {
         }),
     });
     app.manage(meetings.clone());
+    meetings.invalidate_invites();
+    meetings.publish_checks();
     // Meetings recorded before a quit, an update or a crash whose notes were never said: found
     // NOW, before the watcher can start this launch's first recording (whose meeting.json is
     // written at its start and must never be taken for a previous launch's), and finished one at
@@ -463,15 +481,24 @@ pub fn start(app: &AppHandle) {
     let clock = meetings.clone();
     std::thread::Builder::new()
         .name("meeting-clock".into())
-        .spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let now = now_millis();
-            let actions = {
-                let mut guard = clock.inner.lock().unwrap();
-                let inner = &mut *guard;
-                inner.monitor.clock(now, &inner.calendar)
-            };
-            clock.apply(actions);
+        .spawn(move || {
+            let mut finding = clock.finding();
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let now = now_millis();
+                let actions = {
+                    let mut guard = clock.inner.lock().unwrap();
+                    let inner = &mut *guard;
+                    inner.monitor.clock(now, &inner.calendar)
+                };
+                clock.apply(actions);
+                clock.due(now);
+                let current = clock.finding();
+                if current != finding {
+                    finding = current;
+                    clock.publish_checks();
+                }
+            }
         })
         .ok();
     // The calendar: one pass at launch and every five minutes, one at a time (this one thread).
@@ -562,6 +589,7 @@ impl Meetings {
             (actions, recovery_changed)
         };
         self.apply(actions);
+        self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
     }
 
@@ -718,7 +746,7 @@ impl Meetings {
         self.inner.lock().unwrap().view = view.clone();
         self.ensure_panel();
         // Hidden too: the page fades the panel out and then reports 0 x 0, which hides the window.
-        logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, &view));
+        logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
     }
 
     /// The capture companion's processes this app started and is holding now (the watcher, the
@@ -740,6 +768,13 @@ impl Meetings {
             available: true,
             paused: inner.monitor.paused(),
             recording: inner.capture.is_some(),
+            audio_busy: inner.audio_busy(),
+            review: self.review.lock().unwrap().clone(),
+            conversation: inner.capture.as_ref().filter(|c| c.recording && c.stop.is_none()).and_then(|c| {
+                let ask = self.ask.lock().ok()?.filter(|(start, _)| *start == c.started_at);
+                Some(serde_json::json!({"thread": c.thread.as_ref()?, "entity": c.entity.as_ref()?,
+                    "title": c.title, "ask": ask.map(|(_, id)| id)}))
+            }),
             started_at: inner.capture.as_ref().filter(|c| c.recording).map(|c| c.started_at),
             processing: inner.processing.clone(),
             notes_ready: inner.notes_ready.clone(),
@@ -811,9 +846,10 @@ impl Meetings {
         let Some(window) = self.app.get_webview_window(PANEL) else { return };
         let Ok(ns) = window.ns_window() else { return };
         let win = Win(ns as *mut _);
+        let finding = self.finding().is_some();
         let (hidden, changed) = {
             let mut inner = self.inner.lock().unwrap();
-            let hidden = w <= 0.0 || h <= 0.0 || inner.view == PanelView::Hidden;
+            let hidden = w <= 0.0 || h <= 0.0 || (inner.view == PanelView::Hidden && !finding);
             let now = Some((w.round() as i64, h.round() as i64, hidden));
             let changed = inner.last_layout != now;
             inner.last_layout = now;
@@ -922,6 +958,12 @@ impl Meetings {
             return;
         }
         self.show(PanelView::Starting);
+        // Stop any answer already queued before the microphone opens.
+        crate::voice_barge_in(self.app.clone());
+        if let Some(files) = self.app.try_state::<crate::output_files::OutputFiles>() {
+            files.close_meeting_clip();
+        }
+        logged("stopping meeting playback", self.app.emit("meeting-capture-starting", ()));
         let mut command = Command::new(&self.companion);
         command
             .args(["capture", "--json", "--zone"])
@@ -959,6 +1001,7 @@ impl Meetings {
                 continues,
                 dir: None,
                 recording: false,
+                live_unavailable: false,
                 stop: None,
                 warnings: Vec::new(),
                 _stdin: child.stdin.take().map(Arc::new),
@@ -976,6 +1019,9 @@ impl Meetings {
                         if let Some((dir, zone)) = me.capture_line(pid, &line) {
                             if live.is_none() {
                                 live = me.start_live_transcription(pid, &dir, &zone);
+                                if live.is_none() {
+                                    me.live_ended(&dir);
+                                }
                             }
                         }
                     }
@@ -1307,6 +1353,7 @@ impl Meetings {
     /// the design's own words; the recording and the transcript are never lost.
     fn prepare_notes(&self, dir: &Path, zone: &Path, facts: MeetingFacts) {
         self.run_notes(dir, zone, facts, None);
+        self.app.state::<Arc<Meetings>>().inner().finish_selection(dir);
     }
 
     fn run_notes(&self, dir: &Path, zone: &Path, facts: MeetingFacts, retry: Option<SavedRetry>) {
@@ -1451,10 +1498,18 @@ impl Meetings {
     }
 
     fn live_context(&self, binding: &richos_core::entity::ThreadBinding, request_at: u64) -> Option<meeting_notes::LiveMeetingSource> {
-        let (dir, zone) = self.inner.lock().ok()?.capture.as_ref()?
-            .live_scope(binding.entity_id().as_str(), binding.thread_id(), request_at)?;
+        let (dir, zone, rejoin) = {
+            let inner = self.inner.lock().ok()?;
+            let run = inner.capture.as_ref()?;
+            let (dir, zone) = run.live_scope(binding.entity_id().as_str(), binding.thread_id(), request_at)?;
+            let rejoin = run.continues.as_ref().zip(run.event_id.as_ref()).map(|(first, event)| meeting_notes::LiveRejoin {
+                first: first.clone(), event: event.clone(), entity: binding.entity_id().as_str().to_owned(),
+                thread: binding.thread_id().to_owned(),
+            });
+            (dir, zone, rejoin)
+        };
         Some(meeting_notes::LiveMeetingSource {
-            dir, zone, request_at, corpus: self.corpus_root(),
+            rejoin, dir, zone, request_at, corpus: self.corpus_root(),
             runtime_bin: richos_voice::stt::delivered_runtime_bin_dir(),
         })
     }
@@ -1467,15 +1522,22 @@ impl Meetings {
         };
         let command = transcription_command("live-transcribe", dir, zone, &model, &self.corpus_root());
         let result = command.and_then(|mut command| {
-            command.arg("--recorder-pid").arg(recorder_pid.to_string())
+            command.arg("--passages").arg("--recorder-pid").arg(recorder_pid.to_string())
                 .process_group(0)
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
                 .spawn()
                 .map_err(|e| e.to_string())
         });
         match result {
-            Ok(child) => Some(child),
+            Ok(mut child) => {
+                if let Some(pipe) = child.stdout.take() {
+                    let owner = self.app.state::<Arc<Meetings>>().inner().clone();
+                    let dir = dir.to_owned();
+                    std::thread::spawn(move || checks::stream(owner, dir, pipe));
+                }
+                Some(child)
+            },
             Err(e) => {
                 eprintln!("[richos] meeting notes: live transcription could not start: {e}");
                 None
@@ -1639,7 +1701,7 @@ fn transcription_command(action: &str, dir: &Path, zone: &Path, model: &Path, co
 }
 
 /// Runs in the status MCP process only when Rich asks for current-call evidence.
-pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource) -> serde_json::Value {
+pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource, seconds: u32) -> serde_json::Value {
     use std::os::unix::fs::DirBuilderExt;
     let started = Instant::now();
     richos_voice::stt::set_delivered_runtime_bin(source.runtime_bin.clone());
@@ -1649,18 +1711,24 @@ pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource) -> serde_jso
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
         let scratch = std::env::temp_dir().join(format!("richbrief-live-tool-{}-{now}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&scratch).ok()?;
-        command.arg("--at").arg(source.request_at.to_string()).env("TMPDIR", &scratch)
+        if let Some(rejoin) = &source.rejoin {
+            command.arg("--rejoin").arg(serde_json::to_string(rejoin).ok()?);
+        }
+        command.arg("--at").arg(source.request_at.to_string())
+            .arg("--seconds").arg(seconds.to_string()).arg("--save-partial").env("TMPDIR", &scratch)
             .stdout(Stdio::piped()).stderr(Stdio::null());
         let result = run_bounded_line(command, LIVE_EXCERPT_DEADLINE, |_| {});
+        let excerpt = result.ok().filter(|(status, _)| status.success())
+            .and_then(|(_, bytes)| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(|value| value["passages"].is_array())
+            .or_else(|| serde_json::from_slice(&std::fs::read(scratch.join("partial.json")).ok()?).ok());
         logged("removing the live meeting excerpt scratch", std::fs::remove_dir_all(scratch));
-        let (status, bytes) = result.ok()?;
-        if !status.success() { return None; }
-        serde_json::from_slice::<serde_json::Value>(&bytes).ok()
-            .filter(|value| value["passages"].as_array().is_some_and(|rows| !rows.is_empty()))
+        excerpt
     })();
     eprintln!("[richos] meeting notes: live excerpt available={} elapsed_ms={}", result.is_some(), started.elapsed().as_millis());
     match result {
-        Some(excerpt) => serde_json::json!({ "status": "available", "excerpt": excerpt }),
+        Some(excerpt) => serde_json::json!({ "status": "available",
+            "coverageReference": source::coverage(&source.dir, &excerpt), "excerpt": excerpt }),
         None => serde_json::json!({ "status": "unavailable" }),
     }
 }
@@ -1853,8 +1921,8 @@ fn meetings(app: &AppHandle) -> Result<Arc<Meetings>, String> {
 
 /// What the panel should show now (its page asks once when it loads).
 #[richos_command::command]
-pub fn meeting_panel_state(app: AppHandle) -> Option<PanelView> {
-    meetings(&app).ok().map(|m| m.inner.lock().unwrap().view.clone())
+pub fn meeting_panel_state(app: AppHandle) -> Option<serde_json::Value> {
+    meetings(&app).ok().map(|m| m.panel_view())
 }
 
 /// The panel's page laid out a view: the window it needs, shadow room included.
@@ -1875,13 +1943,50 @@ pub fn meeting_panel_drag(app: AppHandle) {
     }
 }
 
+impl Inner {
+    fn audio_busy(&self) -> bool {
+        self.capture.is_some() || !self.draining.is_empty() || self.view == PanelView::Starting
+    }
+}
+
+pub fn capturing(app: &AppHandle) -> bool {
+    meetings(app).is_ok_and(|m| m.inner.lock().map_or(true, |i| i.audio_busy()))
+}
+
 /// A press on the panel: `take` (Take Notes), `not-this-one` (the voice bar's ×), `stop`, `retry`.
 #[richos_command::command]
-pub fn meeting_answer(app: AppHandle, answer: String) -> Result<(), String> {
+pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -> Result<(), String> {
     let m = meetings(&app)?;
+    if answer == "ask" {
+        let state = m.state();
+        let start = started_at.filter(|_| started_at == state.started_at && state.conversation.is_some())
+            .ok_or("This recording has no active company conversation. Open RichOS to choose a chat.")?;
+        let id = now_millis();
+        *m.ask.lock().unwrap() = Some((start, id));
+        let owner = m.clone();
+        return app.clone().run_on_main_thread(move || {
+            let result = beside::show(&app);
+            eprintln!("[richos] meeting notes: ask placement={} elapsed_ms={}", result.is_ok(), now_millis().saturating_sub(id));
+            if let Err(why) = result {
+                *owner.ask.lock().unwrap() = None;
+                logged("placement notice", app.emit_to(PANEL, "meeting-panel-error", why));
+            }
+            owner.publish_state();
+        }).map_err(|e| e.to_string());
+    }
+    if answer == "opened" {
+        let mut ask = m.ask.lock().unwrap();
+        if ask.is_some_and(|(_, id)| Some(id) == started_at) { *ask = None; }
+        return Ok(());
+    }
     let input = answer_input(&answer)?;
     let (actions, view) = {
         let mut inner = m.inner.lock().unwrap();
+        if answer == "stop" && !match inner.view {
+            PanelView::Recording { started_at: start, .. } => started_at == Some(start),
+            PanelView::Starting => started_at.is_none(),
+            _ => false,
+        } { return Err("That recording has changed.".into()); }
         (inner.monitor.input(input), inner.view.clone())
     };
     // The panel is closed by `show`, the one place that emits the page's transition, and never
@@ -1935,6 +2040,7 @@ pub fn meeting_set_paused(app: AppHandle, paused: bool) -> Result<MeetingState, 
         actions
     };
     m.apply(actions);
+    m.publish_checks();
     Ok(m.state())
 }
 
@@ -1971,7 +2077,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { available: false, paused: false, recording: false, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
+        Err(_) => MeetingState { available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
     }
 }
 
@@ -2083,6 +2189,7 @@ mod tests {
             continues: None,
             dir: None,
             recording: true,
+            live_unavailable: false,
             stop: None,
             warnings: Vec::new(),
             _stdin: None,

@@ -209,6 +209,10 @@ const ROLES = {
     role: "ui",
     why: "the menu bar menu's rows and Iris's line 4 for Secure Event Input",
   },
+  "writing-notice.js": {
+    role: "ui",
+    why: "the writing-assistance privacy notice's words, shown by the menu bar menu (Clean up, Rewrite) and by Settings' Allow writing assistance with Claude switch",
+  },
   "meeting-panel.html": {
     role: "ui",
     why: "meeting notes' floating panel, a window over the meeting app (Granola PRD V4; round 25.1; src-tauri/src/meetings.rs)",
@@ -219,6 +223,7 @@ const ROLES = {
   },
   "meeting-panel.css": { role: "style", why: "the meeting panel's stylesheet (round 25.1's `#fl`, ported as drawn)" },
   "dictation-overlay.css": { role: "style", why: "the bar's, the flight's and the menu bar menu's stylesheet" },
+  "writing-notice.css": { role: "style", why: "the RichScribe writing panel (the menu's writing and recovery panels, the writing-assistance notice in Settings) and the quiet button" },
   "style.css": { role: "style", why: "the shell's stylesheet" },
   "assets/app-icons/richscribe-glyph.css": { role: "style", why: "the shared RichScribe glyph for the rail, dropdown and native tray" },
   "chat-list.css": { role: "style", why: "chat list states and controls" },

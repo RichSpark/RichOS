@@ -485,6 +485,11 @@
       "consideredOverShell": 44,
       "//": "Measured on the v1.3.0/main integration: the same contrast probe and both themes, using the current per-surface floor schema."
     },
+    "meeting-recording": {
+      "checkedOverShell": 28,
+      "consideredOverShell": 26,
+      "//": "Recording company and generic finding in light and dark. Measured 134 of 1418 nodes, with both panels visible in each theme."
+    },
     "meeting-notes-processing": {
       "checkedOverShell": 24,
       "consideredOverShell": 16,

@@ -2262,7 +2262,7 @@
     },
     "scripts/locate-engine.test.sh": {
       "source": "scripts/locate-engine.test.sh",
-      "sha256": "53ca33d01c1025021d3bbccf8c6f79aa9d0d013b451b33f1466e5c72ff1a3885",
+      "sha256": "6e77c637815236a53e8f818cb403cfcb6aef7e5d0d794513b4a00f1cdad5913d",
       "evidence": "Locator calls use generated registration directories. Actual installer copies omit orchestration.config and every call supplies its own config directory. Linked worktree topology is generated Git data. The global-state witness observes pointer/settings data only. Private config prevents launchd/watchdog/reaper execution even with a real HOME.",
       "keys": [],
       "edges": [

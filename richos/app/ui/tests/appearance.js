@@ -1441,9 +1441,11 @@ async function main() {
     // so it needs no px declaration; the walk below holds it to the same floor as the rest.
     // `context-meter.css` and `keep-alive.css` (round 83) each declare one font-size, `1rem`, so
     // neither needs a px declaration.
+    // `writing-notice.css` (the RichScribe writing panel, shared by its menu and Settings) sizes
+    // every line in `rem`, none below 1rem.
     assertEqual(
       SOURCES.styleSources(),
-      ["fonts/fonts.css", "style.css", "rich-profile.css", "assets/app-icons/richscribe-glyph.css", "chat-list.css", "cleaner.css", "search-folder-settings.css", "speckle.css", "splash.css", "openings.css", "home.css", "instructions-update.css", "terminal-and-git.css", "suite-tools.css", "video-anywhere.css", "context-meter.css", "keep-alive.css", "richos-monitor.css", "dictation-overlay.css", "meeting-panel.css"],
+      ["fonts/fonts.css", "style.css", "rich-profile.css", "assets/app-icons/richscribe-glyph.css", "chat-list.css", "cleaner.css", "writing-notice.css", "search-folder-settings.css", "speckle.css", "splash.css", "openings.css", "home.css", "instructions-update.css", "terminal-and-git.css", "suite-tools.css", "video-anywhere.css", "context-meter.css", "keep-alive.css", "richos-monitor.css", "dictation-overlay.css", "meeting-panel.css"],
       "the shipped windows have a different set of stylesheets from the declared list"
     );
     // THE TWO DERIVATIONS ARE JOINED, the way `lib/harness.js` joins its two PNG decoders: a

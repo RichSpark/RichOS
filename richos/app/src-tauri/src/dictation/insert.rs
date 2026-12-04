@@ -754,6 +754,12 @@ fn write_items(pb: *mut AnyObject, items: &[Vec<(Retained<AnyObject>, Retained<A
     });
 }
 
+/// A reviewed meeting draft uses the same private plain-text write. No simulated
+/// keystroke, clipboard read or delayed restoration is involved.
+pub(crate) fn copy_reviewed_text(words: &str) -> Option<()> {
+    write_words(general()?, words).map(|_| ())
+}
+
 /// Write the words as one item: plain text, plus the transient marker (an empty data value
 /// under `org.nspasteboard.TransientType`, the convention's own form). Returns the change count
 /// after the write.
@@ -769,7 +775,8 @@ fn write_words(pb: *mut AnyObject, words: &str) -> Option<isize> {
             let empty: *mut AnyObject = msg_send![data_class, data];
             let item: Option<Retained<AnyObject>> = msg_send![item_class, new];
             let item = item?;
-            let _: bool = msg_send![&*item, setString: text, forType: plain];
+            let written: bool = msg_send![&*item, setString: text, forType: plain];
+            if !written { return None; }
             let _: bool = msg_send![&*item, setData: empty, forType: transient];
             let array: *mut AnyObject = msg_send![array_class, arrayWithObject: &*item];
             let _: isize = msg_send![pb, clearContents];

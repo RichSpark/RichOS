@@ -375,9 +375,10 @@ if command -v node >/dev/null 2>&1; then
   # The refusal must name a read the narrowed row no longer reaches. Until 2026-10-20 that was
   # correction_forward_compat_tests.rs, read for its #[test] count; the counts are gone
   # (6e3c33002), so the witness is the crates directory every test file is listed from.
-  if printf '%s' "$OUT" | grep -q 'FAIL  proof-for.ui-inputs selects this suite' \
-     && printf '%s' "$OUT" | grep -q '"richos/app/crates/"' \
-     && printf '%s' "$REAL" | grep -q 'PASS  proof-for.ui-inputs selects this suite'; then
+  # grep -q can close a pipe on its first match and fail printf under pipefail.
+  if grep -q 'FAIL  proof-for.ui-inputs selects this suite' <<< "$OUT" \
+     && grep -q '"richos/app/crates/"' <<< "$OUT" \
+     && grep -q 'PASS  proof-for.ui-inputs selects this suite' <<< "$REAL"; then
     ok "K4 docs-claims.js refuses a row that does not reach what it reads, and accepts the real one"
   else
     bad "K4 docs-claims.js checks its own row against its reads" "$(printf '%s' "$OUT" | grep -A3 'proof-for.ui-inputs selects' | tr '\n' ' ')"

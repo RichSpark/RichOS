@@ -49,7 +49,7 @@ const BRIDGE = `
 `;
 
 async function open(browser, theme) {
-  const page = await browser.newPage({ viewport: { width: 520, height: 260 } });
+  const page = await browser.newPage({ viewport: { width: 800, height: 260 } });
   page.__errors = [];
   page.on("pageerror", (e) => page.__errors.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error") page.__errors.push("console: " + m.text()); });
@@ -146,7 +146,7 @@ async function main() {
     assertEqual(await text(page, "#fl .fl-rec"), "Starting… Stop", "Starting…");
     await say(page, "meeting-panel", { view: "recording", startedAt: Date.now() - 42_000, note: null });
     const rec = await text(page, "#fl .fl-rec");
-    assert(/^Recording meeting 0:4[2-3] Stop$/.test(rec), "Recording meeting with its time: " + rec);
+    assert(/^Recording meeting Stop 0:4[2-3] Ask Rich$/.test(rec), "Recording meeting with its time: " + rec);
     await say(page, "meeting-panel", { view: "problem", title: "Only part of this meeting was recorded.", sub: "The recorder stopped unexpectedly.",
       actions: [{ label: "Try again", act: "retry", primary: true }, { label: "Not this one", act: "aside", primary: false }] });
     assertEqual(await text(page, "#fl .fl-title"), "Only part of this meeting was recorded.", "a problem beside the call");
@@ -185,8 +185,33 @@ async function main() {
     await page.locator(".fl-vb-x").click();
     assertEqual(JSON.stringify((await calls(page, "meeting_answer")).pop()), JSON.stringify({ answer: "not-this-one" }), "the × is the decline");
     await say(page, "meeting-panel", { view: "recording", startedAt: Date.now(), note: null });
-    await page.locator(".fl-stop").click();
-    assertEqual(JSON.stringify((await calls(page, "meeting_answer")).pop()), JSON.stringify({ answer: "stop" }), "Stop");
+    const stop = page.locator(".fl-stop");
+    const ask = page.locator(".fl-ask");
+    const before = await stop.boundingBox(), right = await ask.boundingBox();
+    assert(right.x - before.x - before.width >= 60, "clock separates the actions");
+    await stop.click();
+    assertEqual(await stop.innerText(), "Keep recording", "safe default");
+    assertEqual((await ask.boundingBox()).x, right.x, "Ask stays put");
+    await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2);
+    assertEqual(await stop.innerText(), "Stop", "second click keeps recording");
+    await stop.click();
+    await page.keyboard.press("Escape");
+    assertEqual(await stop.innerText(), "Stop", "Escape keeps recording");
+    await stop.click();
+    await ask.click();
+    assertEqual((await calls(page, "meeting_answer")).at(-1).answer, "ask", "Ask still works");
+    assert(!(await calls(page, "meeting_answer")).some(a => a.answer === "stop"), "no accidental Stop");
+    await stop.click();
+    await page.waitForFunction(() => document.querySelector(".fl-stop")?.textContent === "Stop");
+    assert(!(await calls(page,"meeting_answer")).some(a => a.answer === "stop"), "timeout keeps recording");
+    await say(page,"meeting-panel",{view:"recording",startedAt:Date.now(),note:null,finding:"opaque"});
+    assert((await page.locator(".fl-finding").innerText()).includes("RichBrief has a finding."),"only generic copy");
+    await page.locator(".fl-finding [data-act=dismiss]").click();
+    assertEqual((await calls(page,"meeting_finding")).at(-1).dismiss,true);
+    await stop.click();
+    await page.locator(".fl-stop-yes").click();
+    const answer = (await calls(page, "meeting_answer")).at(-1);
+    assert(answer.answer === "stop" && answer.startedAt > 0, "confirmed Stop names the recording");
     assertEqual(page.__errors.length, 0, page.__errors.join(" | "));
     await page.close();
     return "take, the bar (hover back, Escape), the × as the decline, stop";

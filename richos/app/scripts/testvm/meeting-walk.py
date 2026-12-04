@@ -244,19 +244,26 @@ def build_walk(folders, guest):
             while time.monotonic() < end and not self.nodes('--title', 'Start recording', '--role', 'AXButton'):
                 time.sleep(1)
             self.ax('click', '--title', 'On', '--role', 'AXCheckBox', '--first')
-            time.sleep(4)
             app = self.facts.get('companion', {}).get('app', '')
-            # Measurement, with the companion that shipped in the bundle: every process Core Audio
-            # lists, whether it runs input, and who macOS holds responsible for it.
-            trace = self.g(f'(sleep 3 | {shlex.quote(app)}/Contents/MacOS/richos-companion watch --trace) 2>&1 | grep trace | head -1 || true')
-            try:
-                listed = json.loads(trace)['processes']
-            except (ValueError, KeyError):
-                listed = []
-            inputs = [p for p in listed if p.get('in')]
+            # The checkbox can turn on before WebKit opens input. Start the observation
+            # only when Core Audio attributes a running input to this app. The deadline
+            # bounds a broken setup. No elapsed time can count as microphone evidence.
+            deadline = time.monotonic() + 45
+            samples = 0
+            while True:
+                trace = self.g(f'(sleep 3 | {shlex.quote(app)}/Contents/MacOS/richos-companion watch --trace) 2>&1 | grep trace | head -1 || true')
+                samples += 1
+                try:
+                    listed = json.loads(trace)['processes']
+                except (ValueError, KeyError):
+                    listed = None
+                inputs = [p for p in (listed or []) if p.get('in')]
+                if any(str(p.get('responsible')) == app_pid for p in inputs) or time.monotonic() >= deadline:
+                    break
             self.shot('own-mic-on.png')
             time.sleep(20)
             ev = {'launched': launched, 'app_log': self.applog, 'app_pid': app_pid, 'running_input': inputs,
+                  'input_samples': samples, 'valid_input_trace': listed is not None,
                   'mic_on_choice': [n.get('value') for n in self.nodes('--title', 'On', '--role', 'AXCheckBox')],
                   'prompts_before': prompts, 'prompts_after': self.log_has('ShowPrompt'),
                   'mic_in_use_lines_before': in_use, 'mic_in_use_lines_after': self.log_has('microphone in use'),
@@ -285,6 +292,12 @@ def build_walk(folders, guest):
             return ev
 
         def prompt(self):
+            self.ax('click', '--title', 'Talk to Rich', '--first')
+            self.ax('click', '--title', 'New chat in Alder Works', '--first')
+            self.type_into('For this meeting test please reply with just Ready.', '--role', 'AXTextArea', '--title', 'Message to Rich')
+            self.ax('click', '--title', 'Send', '--first')
+            if not self.panel_says('Ready', 120):
+                raise StepFailed('no reply in the selected company chat')
             before_sessions = self.sessions()
             self.start_mic()
             if not self.wait_log('ShowPrompt', 60):
@@ -325,6 +338,7 @@ def build_walk(folders, guest):
 
         def stop(self):
             self.panel_press('Stop')
+            self.panel_press('Stop recording')
             if not self.wait_log('StopCapture', 40):
                 raise StepFailed('Stop pressed, no StopCapture in the log')
             self.stop_mic()
@@ -422,7 +436,7 @@ def build_walk(folders, guest):
             # A real failure the app reports itself: the company's meetings folder cannot be written
             # (a full or read-only disk), so the recorder cannot start. SIGKILL of the recorder is no
             # such case: it leaves no card (the process is gone with no word; measured on this build).
-            zone = self.home + '/RichOS/corpus/companies/acme/evidence/meetings'
+            zone = self.home + '/RichOS/corpus/companies/alder/evidence/meetings'
             self.g(f'chmod a-w {shlex.quote(zone)}')
             self.panel_press('Take Notes')
             shown = self.panel_says('Try again', 40)
