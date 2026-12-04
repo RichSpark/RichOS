@@ -3433,10 +3433,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let keyWindow = primary.flatMap { self.liveFrames[$0] == nil ? nil : self.nativeWindows[$0] }
             if let window = keyWindow ?? self.focus.members.first {
                 self.trace.info("handoff requesting keyboard focus")
-                _ = await self.focus.activate(window)
+                let initial = await self.focus.activate(window)
                 guard !Task.isCancelled, self.generation == token else { return }
                 let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame, keeping: window)
-                let activated = await self.focus.hasKeyboard(window)
+                let activated = await self.focus.verifyHandoff(to: window, initiallyConfirmed: initial)
                 guard !Task.isCancelled, self.generation == token else { return }
                 self.trace.info("handoff activation \(activated, privacy: .public), verified order \(ordered, privacy: .public)")
                 DesktopTiming.record(.desktopHandoff, span: span, outcome: activated && ordered ? .complete : .issues,

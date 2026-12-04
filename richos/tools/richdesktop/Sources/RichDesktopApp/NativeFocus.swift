@@ -128,7 +128,7 @@ final class NativeFocus {
         return Set(above.map(\.number)).subtracting(allowed) == ids
     }
 
-    func hasKeyboard(_ window: NativeWindow) async -> Bool {
+    private func hasKeyboard(_ window: NativeWindow) async -> Bool {
         guard window.application.isActive else { return false }
         return await placements.run {
             window.isCurrent(in: WindowAccessibility.order()) && NativeOrder.focused(window)
@@ -152,7 +152,30 @@ final class NativeFocus {
         guard placements.currentGeneration == generation else { return false }
         if await hasKeyboard(window) { return true }
         await placements.raise([window], generation: generation)
-        return !Task.isCancelled && placements.currentGeneration == generation
+        guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
+        return await hasKeyboard(window)
+    }
+
+    /// Once the requested document has had the keyboard, a person can
+    /// immediately click another exposed member. Verify that exact document
+    /// instead of tearing down a usable visit or taking the keyboard back.
+    func verifyHandoff(to requested: NativeWindow, initiallyConfirmed: Bool) async -> Bool {
+        let generation = placements.currentGeneration
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.18
+        repeat {
+            guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
+            if await hasKeyboard(requested) { return true }
+            if initiallyConfirmed {
+                for other in members where other.identity != requested.identity && other.application.isActive {
+                    if await hasKeyboard(other) {
+                        trace.info("Handoff confirmed a subsequent member selection")
+                        return true
+                    }
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(12))
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return false
     }
 
     func exit() async {
