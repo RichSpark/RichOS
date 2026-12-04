@@ -343,8 +343,13 @@ final class DockDrag {
         let source = NativeWindow(identity: WindowIdentity(process: pid, launched: launched, number: number),
                                   application: app, element: hit, title: app.localizedName ?? "Window",
                                   document: nil, frame: row.frame)
-        let windows = candidates(source, display)
-        guard !windows.isEmpty else { return .reject("unavailable placement") }
+        switch placementAccess(source) {
+        case .success: break
+        case .cannotComplete: return .retry("placement check timed out")
+        default: return .reject("window cannot move or resize")
+        }
+        let windows = WindowAccessibility.snapshot(on: display, excluding: source)
+            .filter { placementAccess($0) == .success } + [source]
         // The pressed window comes last. Only ask for a title when another
         // eligible window has the same app label. Keep it local to this press.
         let apps = windows.map { $0.application.localizedName ?? "Window" }
@@ -357,16 +362,16 @@ final class DockDrag {
         return .ready(windows, dockCaptions(captions, moving: windows.count - 1))
     }
 
-    nonisolated private static func candidates(_ hit: NativeWindow, _ display: CGRect) -> [NativeWindow] {
-        let candidates = WindowAccessibility.snapshot(on: display, excluding: hit) + [hit]
-        let all = candidates.filter { window in
-            var move = DarwinBoolean(false), resize = DarwinBoolean(false)
-            return AXUIElementIsAttributeSettable(window.element, kAXPositionAttribute as CFString, &move) == .success &&
-                AXUIElementIsAttributeSettable(window.element, kAXSizeAttribute as CFString, &resize) == .success &&
-                move.boolValue && resize.boolValue
+    /// An app settling its previous size can miss a capability query.
+    /// Only a timeout is transient. A fixed window stays native for the press.
+    nonisolated private static func placementAccess(_ window: NativeWindow) -> AXError {
+        for key in [kAXPositionAttribute, kAXSizeAttribute] {
+            var settable = DarwinBoolean(false)
+            let result = AXUIElementIsAttributeSettable(window.element, key as CFString, &settable)
+            guard result == .success else { return result }
+            guard settable.boolValue else { return .attributeUnsupported }
         }
-        guard all.contains(where: { $0.identity == hit.identity }) else { return [] }
-        return all
+        return .success
     }
 
     private func prepare(_ p: Press, _ candidates: [NativeWindow], captions: [String]? = nil) {
