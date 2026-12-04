@@ -31,6 +31,27 @@ final class NativeFocus {
         measurements[window.identity]?.sizes.observe(actual, requested: requested, cell: cell)
     }
 
+    // A missing document may just be minimized or on another Space.
+    // On the next Desktop inventory, drop only positively dead elements.
+    // Do the AX reads away from input and never infer closure from a timeout.
+    func closedDocuments(outside visible: Set<WindowIdentity>, known: [UUID: NativeWindow]) async -> [WindowIdentity: AXUIElement] {
+        var unseen = measurements.mapValues(\.element)
+        for window in known.values { unseen[window.identity] = window.element }
+        for id in visible { unseen[id] = nil }
+        guard !unseen.isEmpty else { return [:] }
+        let closed = await Task.detached(priority: .utility) { [unseen] in
+            unseen.filter { id, element in
+                if kill(id.process, 0) != 0 && errno == ESRCH { return true }
+                var role: CFTypeRef?
+                return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+            }
+        }.value
+        for (id, element) in closed {
+            if let current = measurements[id], CFEqual(current.element, element) { measurements[id] = nil }
+        }
+        return closed
+    }
+
     func forgetSizes(_ window: NativeWindow) {
         measurements[window.identity] = nil
     }

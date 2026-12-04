@@ -492,7 +492,28 @@ final class DockDrag {
         return DockDrop(source: source, layout: layout, frames: frames, safe: safe, scale: scale, sizing: sizes)
     }
 
+    private var checkingClosed = false
+    private func forgetClosed(outside candidates: [NativeWindow]) {
+        guard !borrowed, !checkingClosed else { return }
+        checkingClosed = true
+        let visible = Set(candidates.map(\.identity))
+        Task {
+            let closed = await native.closedDocuments(outside: visible, known: windows)
+            checkingClosed = false
+            for (identity, element) in closed {
+                // Group closure also repairs the gap and the restart record.
+                // Leave those members to the existing reconciliation pass.
+                guard let id = ids[identity], let old = windows[id], CFEqual(old.element, element),
+                      layout.group(of: id) == nil,
+                      !resting.groups.values.contains(where: { $0.owners[id] != nil }) else { continue }
+                windows[id] = nil
+                ids[identity] = nil
+            }
+        }
+    }
+
     private func prepare(_ p: Press, _ candidates: [NativeWindow], captions: [String]? = nil) {
+        forgetClosed(outside: candidates)
         for (index, w) in candidates.enumerated() {
             guard !suspendedMember(w.identity) else { continue }
             if borrowed && ids[w.identity] == nil { continue }
@@ -1496,6 +1517,7 @@ extension DockDrag {
                         front.flatMap { WindowAccessibility.focusedStandardWindow(in: $0, on: display.nativeFrame) })
             }.value
             guard activity == revision, enabled, press == nil, grip == nil, permit == nil else { return }
+            forgetClosed(outside: candidates)
             var members: [UUID] = [], titles: [String] = [], frames: [UUID: CGRect] = [:]
             for window in candidates where !suspendedMember(window.identity) {
                 if borrowed && ids[window.identity] == nil { continue }
