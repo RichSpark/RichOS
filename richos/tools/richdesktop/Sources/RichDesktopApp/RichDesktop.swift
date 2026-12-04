@@ -3554,14 +3554,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame,
                                                         keeping: window, since: presses)
                 guard !Task.isCancelled, self.generation == token else { return }
-                let activated = await self.focus.verifyHandoff(to: window, since: presses)
+                // Once the user clicks, keyboard ownership is their choice.
+                // Do not guess which document they meant or count a moving
+                // focus as a verified handoff. A bad stack is always an issue.
+                let activated = NativeFocus.presses == presses ? await self.focus.hasKeyboard(window) : false
                 guard !Task.isCancelled, self.generation == token else { return }
-                self.trace.info("handoff activation \(activated, privacy: .public), verified order \(ordered, privacy: .public)")
-                DesktopTiming.record(.desktopHandoff, span: span, outcome: activated && ordered ? .complete : .issues,
-                                     total: ids.count, confirmed: activated && ordered ? live.count : 0)
-                // An unconfirmed keyboard owner does not invalidate verified
-                // live frames. Never pull a document out from under a click.
-                needsKeyboardChoice = !activated
+                let outcome: DesktopTiming.Outcome
+                if !ordered { outcome = .issues }
+                else if NativeFocus.presses != presses { outcome = .interrupted }
+                else { outcome = activated ? .complete : .issues }
+                self.trace.info("handoff \(outcome.rawValue, privacy: .public), verified order \(ordered, privacy: .public)")
+                DesktopTiming.record(.desktopHandoff, span: span, outcome: outcome,
+                                     total: ids.count, confirmed: outcome == .complete ? live.count : 0)
+                needsKeyboardChoice = outcome == .issues
                 if !ordered {
                     self.focus.selectionChanged()
                     await self.focus.exit()
