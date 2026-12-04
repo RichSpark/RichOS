@@ -24,6 +24,7 @@ final class DockDrag {
         var yielded = false
         var unavailable = false
         var resizing = false
+        var resizeOnly = false
         var resizeChange: DockChange?
         var timer: Timer?
         var message = ""
@@ -118,12 +119,15 @@ final class DockDrag {
         if event.type == .leftMouseDown {
             finish()
             let top = hit(event.point)
-            guard let row = WindowAccessibility.order().first(where: { $0.number == top }), row.process != getpid() else { return }
+            let stack = WindowAccessibility.order()
+            guard let row = stack.first(where: { $0.number == top }), row.process != getpid() else { return }
             if let permit {
                 permit.cancel(claiming: ids.keys.first { $0.number == row.number && $0.process == row.process })
                 return
             }
-            let linked = ids.first { $0.key.number == row.number }.flatMap { layout.group(of: $0.value) } != nil
+            let membership = ids.first { $0.key.number == row.number && $0.key.process == row.process }
+                .flatMap { layout.group(of: $0.value) }
+            let linked = membership != nil
             let title = event.point.y - row.frame.minY < 42 && event.point.y - row.frame.minY >= 3
             let border = linked && !row.frame.insetBy(dx: 6, dy: 6).contains(event.point)
             guard !event.modified, event.clicks == 1, event.window == 0 || event.window == row.number,
@@ -132,6 +136,25 @@ final class DockDrag {
                   let display = DisplayCoordinates(screen: screen) else { return }
             let p = Press(event, row, display, screen.backingScaleFactor, linked: linked, capable: input.ready)
             press = p
+            // A native outer resize already has verified participants. A
+            // second hit test at the original point can miss a moving border.
+            // Require the exposed window number and the whole starting layout,
+            // then revalidate the exact AX elements before any placement.
+            if border && !title, let membership, let group = layout.groups[membership] {
+                var actual: [UUID: CGRect] = [:]
+                let members = group.tree.members.compactMap { id -> NativeWindow? in
+                    guard let window = windows[id], window.isCurrent(in: stack),
+                          let frame = stack.first(where: { $0.number == window.identity.number })?.frame else { return nil }
+                    actual[id] = frame
+                    return NativeWindow(identity: window.identity, application: window.application, element: window.element,
+                                        title: window.title, document: window.document, frame: frame)
+                }
+                guard group.matches(actual, scale: p.scale) else { finish(); return }
+                p.resizeOnly = true
+                track(p)
+                prepare(p, members)
+                return
+            }
             let point = event.point
             Task { [weak self, weak p] in
                 let candidates = await Task.detached(priority: .userInitiated) {
@@ -272,6 +295,7 @@ final class DockDrag {
             updateResize(p, drop: drop, frame: source.frame)
             return
         }
+        guard !p.resizeOnly else { return }
         let target = moving && (!linked || p.pull.pulled) ? destination(p, stack: stack) : nil
         guard p.engaged || target != nil || (linked && moving && !competing(p)) else { return }
         if !p.engaged {
