@@ -269,7 +269,20 @@ export function advanceLiveTranscription(dir, options, {
       if (result) {
         reused += 1;
       } else {
-        const segments = decode(cache, wav, options, toolchain);
+        // A busy machine can lose one decoder process. Retry that same immutable
+        // window once, before advancing the cursor or publishing any passages.
+        // Leave a stopped recorder to the final pass. Never retry validation errors.
+        let segments;
+        try {
+          segments = decode(cache, wav, options, toolchain);
+        } catch (error) {
+          const transient = error.code === 'ETIMEDOUT' || error.code === 'EAGAIN' || error.signal || Number.isInteger(error.status);
+          if (closed || !transient || !recorderIsRunning()) throw error;
+          log.warn('live transcription retrying one window', {
+            timeout: error.code === 'ETIMEDOUT', status: error.status, signal: error.signal,
+          });
+          segments = decode(cache, wav, options, toolchain);
+        }
         if (segments.toolchain?.provenance !== toolchain.provenance) {
           throw new Error('native decoder changed while transcribing a chunk');
         }
@@ -427,83 +440,238 @@ export function removeLiveTranscriptionScratch(dir, { keepPrepared = false } = {
   }
 }
 
-function reuseExcerptCheckpoints(dir, options, fd, { header, frames, rate }, from, through, knownToolchain) {
-  const cached = { through: from, me: [], others: [] };
+// Keep each verified island. One damaged checkpoint must not hide a later decision.
+// Frame intervals are half open. Never decode a hole older than the live minute.
+function savedWindows(dir, options, fd, { header, frames, rate }, from, through, knownToolchain) {
   const candidate = path.join(dir, CHECKPOINTS);
-  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return cached;
+  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return [];
   const cache = privateDirectory(candidate, dir);
-  const starts = fs.readdirSync(cache)
-    .filter((name) => /^\d+\.json$/.test(name))
-    .map((name) => Number.parseInt(name, 10))
-    .filter((start) => start < through)
+  const starts = fs.readdirSync(cache).filter(name => /^\d+\.json$/.test(name))
+    .map(name => Number.parseInt(name, 10))
+    .filter(start => start < through && start + MAX_WINDOW_SECONDS * rate > from)
     .sort((a, b) => a - b);
-  const startIndex = starts.findLastIndex((start) => start <= from);
-  if (startIndex < 0) return cached;
   const toolchain = knownToolchain ?? checkToolchain(resolveModel(options.model), options.model);
-  let cursor = starts[startIndex];
-  const fromMs = from * 1_000 / rate;
-  const withinExcerpt = (row) => (row.displayStartMs ?? row.startMs) >= fromMs;
-  const crossesStart = (row) => !withinExcerpt(row) && row.endMs > fromMs;
-  for (const start of starts.slice(startIndex)) {
-    if (start < cursor) continue;
-    if (start > cursor) break;
-    const bound = Math.min(frames, start + MAX_WINDOW_SECONDS * rate + CUT_SEARCH_SECONDS * rate);
+  const windows = [];
+  for (const start of starts) {
+    if (start < (windows.at(-1)?.to ?? 0)) continue;
+    const bound = Math.min(frames, start + (MAX_WINDOW_SECONDS + CUT_SEARCH_SECONDS) * rate);
     const { cut: to } = scanForQuietCut(fd, start + CORE_SECONDS * rate, bound, rate);
-    if (to === null || to > through) break;
+    if (to === null || to <= from || to > through || to - start > MAX_WINDOW_SECONDS * rate) continue;
     const wav = readWindow(fd, header, start, to);
     const saved = readCheckpoint(path.join(cache, `${start}.json`), checkpointKey(wav, start, to, options, toolchain),
       start * 1_000 / rate, to * 1_000 / rate);
-    if (!saved) break;
+    if (!saved) continue;
     const me = firstAudibleMs(wav, 0, rate) === null ? [] : saved.me;
     const others = firstAudibleMs(wav, 2, rate) === null ? [] : saved.others;
-    // A whole checkpoint cannot give us only the words after a cut through speech.
-    if (me.some(crossesStart) || others.some(crossesStart)) break;
-    cached.me.push(...me.filter(withinExcerpt));
-    cached.others.push(...others.filter(withinExcerpt));
-    cached.through = Math.max(from, to);
-    cursor = to;
+    const begins = row => (row.displayStartMs ?? row.startMs) >= from * 1_000 / rate;
+    // Never quote across the cutoff. Only the omitted utterance is missing.
+    // Keep other complete passages, including an overlapping second speaker.
+    let covered = Math.max(start, from);
+    for (const row of [...me, ...others]) {
+      if (!begins(row)) covered = Math.max(covered, Math.ceil(row.endMs * rate / 1_000));
+    }
+    windows.push({ audioStart: start, start: Math.min(covered, to), to, me: me.filter(begins), others: others.filter(begins) });
   }
-  return cached;
+  return windows;
 }
 
-/** Reuse verified checkpoints in the flushed minute leading up to the request
- * and decode only audio the live worker has yet to reach. */
-export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, knownToolchain) {
+function windowEvidence(parts, from, requested, rate) {
+  const ms = frame => frame * 1_000 / rate;
+  const gaps = [], passages = [];
+  let cursor = from;
+  for (const part of parts) {
+    if (part.start > cursor) gaps.push([ms(cursor), ms(part.start)]);
+    cursor = part.to;
+    for (const [speaker, rows] of [['Me', part.me], ['Them', part.others]]) {
+      for (const row of rows) passages.push({ speaker, atMs: row.displayStartMs ?? row.startMs, text: row.text });
+    }
+  }
+  if (cursor < requested) gaps.push([ms(cursor), ms(requested)]);
+  return { gaps, passages: passages.sort((a, b) => a.atMs - b.atMs) };
+}
+
+function storedJson(folder, name) {
+  try {
+    const file = privateFile(path.join(folder, name), folder);
+    if (fs.statSync(file).size <= 16_000_000) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { /* Missing, unreadable or still being written. */ }
+  return null;
+}
+
+// Only the desktop can grant earlier parts of this same occurrence. Keep each
+// citation on its own recording clock. Coverage uses one elapsed timeline.
+function earlierSegments(dir, grant, start, from, options, toolchain) {
+  if (from >= start || ![grant?.entity, grant?.thread, grant?.event, grant?.first]
+    .every(value => typeof value === 'string' && value.length)) return [];
+  const zone = path.dirname(dir);
+  const linked = facts => facts?.entity === grant.entity && facts.thread === grant.thread && facts.eventId === grant.event;
+  const active = storedJson(dir, 'meeting.json');
+  if (!linked(active) || active.continues !== grant.first) return [];
+  const parts = [];
+  let preceding;
+  for (const entry of fs.readdirSync(zone, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === path.basename(dir)) continue;
+    const folder = path.join(zone, entry.name);
+    const facts = storedJson(folder, 'meeting.json');
+    if (!linked(facts) || (entry.name === grant.first ? facts.continues != null : facts.continues !== grant.first)) continue;
+    const record = storedJson(folder, 'session.json');
+    if (record?.status !== 'closed') continue;
+    const { startedAt, endedAt } = record;
+    if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(endedAt)
+      || endedAt <= startedAt || startedAt >= start) continue;
+    if (endedAt <= from) {
+      // The request may start inside a break. Retain its clock, never its speech.
+      if (!preceding || startedAt > preceding.startedAt) preceding = { recording: entry.name, startedAt };
+      continue;
+    }
+    const lo = Math.max(0, from - startedAt), hi = Math.min(start, endedAt) - startedAt;
+    const part = { recording: entry.name, startedAt, fromMs: lo, throughMs: hi, gaps: [[lo, hi]], passages: [] };
+    // A rejoin can precede final notes. Reuse verified checkpoints without
+    // launching another decoder or waiting for the previous notes worker.
+    let fd;
+    try {
+      fd = fs.openSync(privateFile(path.join(folder, AUDIO), folder), 'r');
+      const audio = readHeader(fd), rate = audio.rate;
+      const first = Math.ceil(lo * rate / 1000), last = Math.min(audio.frames, Math.floor(hi * rate / 1000));
+      const windows = savedWindows(folder, options, fd, audio, first, last, toolchain);
+      Object.assign(part, windowEvidence(windows, first, hi * rate / 1000, rate));
+    } catch { /* Keep missing intervals visible if a recording is unavailable. */ }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+    try { fillFinalPassages(folder, part); } catch { /* Final notes may still be in progress. */ }
+    parts.push(part);
+  }
+  parts.sort((a, b) => a.startedAt - b.startedAt);
+  if (preceding && (!parts.length || parts[0].startedAt > from)) {
+    const boundary = from - preceding.startedAt;
+    parts.unshift({ ...preceding, fromMs: boundary, throughMs: boundary, gaps: [], passages: [] });
+  }
+  return parts;
+}
+
+// A closed recording can have speech beyond its last checkpoint. Only fill
+// holes with complete measured rows from the matching final transcript.
+function fillFinalPassages(folder, part) {
+  const transcript = privateFile(path.join(folder, 'transcript.md'), folder);
+  if (!part.gaps.length || fs.statSync(transcript).size > 16_000_000) return;
+  const text = fs.readFileSync(transcript, 'utf8');
+  const timing = storedJson(folder, 'verification.json')?.passageTiming;
+  if (timing?.transcriptSha256 !== createHash('sha256').update(text).digest('hex')) return;
+  const lines = text.split('\n'), missing = part.gaps;
+  for (const [line, pair] of Object.entries(timing.intervals)) {
+    const [a, b] = pair;
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || b <= a || a < part.fromMs || b > part.throughMs
+      || !missing.some(([x, y]) => a < y && b > x)) continue;
+    const row = /^\*\*\[[\d:]+\] (.*?):\*\* (.+)$/.exec(lines[Number(line) - 1]);
+    if (!row) continue;
+    part.passages.push({ speaker: row[1], atMs: a, text: row[2] });
+    part.gaps = part.gaps.flatMap(([x, y]) => b <= x || a >= y ? [[x, y]] :
+      [[x, Math.min(a, y)], [Math.max(b, x), y]].filter(([u, v]) => u < v));
+  }
+  part.passages.sort((a, b) => a.atMs - b.atMs);
+}
+
+function acrossRejoin(active, earlier, from) {
+  if (!earlier.length) return active;
+  const startedAt = earlier[0].startedAt, gaps = [], breaks = [], passages = [], segments = [];
+  let cursor = Math.max(0, from - startedAt);
+  for (const part of [...earlier, active]) {
+    const offset = part.startedAt - startedAt;
+    segments.push({ recording: part.recording, offsetMs: offset });
+    if (offset + part.fromMs > cursor) {
+      const gap = [cursor, offset + part.fromMs];
+      gaps.push(gap);
+      breaks.push(gap);
+    }
+    for (const [a, b] of part.gaps) gaps.push([offset + a, offset + b]);
+    for (const row of part.passages) passages.push({ ...row, recording: part.recording });
+    cursor = offset + part.throughMs;
+  }
+  return { ...active, startedAt, segments, gaps, breaks, passages, beforeRecording: from < startedAt,
+    fromMs: Math.max(0, from - startedAt), throughMs: cursor };
+}
+
+// The desktop gives each request its own private directory. Publish only
+// complete snapshots, including if the deadline stops the next decode.
+export function liveProgressWriter(dir) {
+  const file = path.join(dir, 'partial.json'), next = file + '.next';
+  let published = false;
+  return excerpt => {
+    fs.writeFileSync(next, JSON.stringify(excerpt), { flag: 'wx', mode: 0o600 });
+    if (published) {
+      fs.renameSync(next, file);
+    } else {
+      // Preserve exclusive creation on the first write.
+      try { fs.linkSync(next, file); } finally { fs.unlinkSync(next); }
+      published = true;
+    }
+  };
+}
+
+export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, knownToolchain, seconds = 60, onSaved, rejoin) {
   const record = JSON.parse(fs.readFileSync(privateFile(path.join(dir, 'session.json'), dir), 'utf8'));
   if (record.status !== 'open' || !supportsLiveTranscription(dir, record)
-    || !Number.isSafeInteger(at) || !Number.isSafeInteger(record.startedAt) || at <= record.startedAt) return null;
+    || !Number.isSafeInteger(seconds) || seconds < 1 || !Number.isSafeInteger(at)
+    || !Number.isSafeInteger(record.startedAt) || at <= record.startedAt) return null;
   const fd = fs.openSync(privateFile(path.join(dir, AUDIO), dir), 'r');
   try {
     const audio = readHeader(fd);
     const { header, frames, rate } = audio;
-    const through = Math.min(frames, Math.floor((at - record.startedAt) * rate / 1_000));
-    if (!through) return null;
-    const from = Math.max(0, through - 60 * rate);
-    const cached = reuseExcerptCheckpoints(dir, options, fd, audio, from, through, knownToolchain);
-    if (cached.through < through) {
-      const wav = readWindow(fd, header, cached.through, through);
-      const meAudible = firstAudibleMs(wav, 0, rate);
-      const othersAudible = firstAudibleMs(wav, 2, rate);
-      if (meAudible !== null || othersAudible !== null) {
+    const requested = Math.floor((at - record.startedAt) * rate / 1_000);
+    const through = Math.min(frames, requested);
+    const from = Math.max(0, requested - Math.min(seconds, 900) * rate);
+    const ms = frame => frame * 1_000 / rate;
+    const windows = through > from ? savedWindows(dir, options, fd, audio, from, through, knownToolchain) : [];
+    const lower = at - Math.min(seconds, 900) * 1000;
+    const previous = earlierSegments(dir, rejoin, record.startedAt, lower, options, knownToolchain);
+    function result(parts) {
+      return acrossRejoin({ recording: path.basename(dir), provisional: true, startedAt: record.startedAt,
+        requestedSeconds: seconds, limited: seconds > 900, beforeRecording: seconds * rate > requested,
+        fromMs: ms(from), throughMs: ms(requested), ...windowEvidence(parts, from, requested, rate) }, previous, lower);
+    }
+    let latest = result(windows);
+    onSaved?.(latest);
+    // Fill only within the live minute. Split at saved speech so a missing
+    // earlier checkpoint can be read without replacing a verified decision.
+    const missing = [];
+    let tail = Math.max(from, requested - 60 * rate);
+    for (const part of windows) {
+      if (part.start <= tail) tail = Math.max(tail, part.to);
+      else if (part.me.length || part.others.length) {
+        // A cut through a saved utterance is still a gap. Do not decode
+        // that fragment over another speaker in the same checkpoint.
+        if (tail < part.audioStart) missing.push([tail, part.audioStart]);
+        tail = part.to;
+      }
+    }
+    if (tail < through) missing.push([tail, through]);
+
+    // Spend the deadline on the newest speech first. Before starting a
+    // slower recovery, leave the desktop everything already available.
+    let parts = windows;
+    for (const [start, to] of missing.reverse()) {
+      const wav = readWindow(fd, header, start, to);
+      const me = firstAudibleMs(wav, 0, rate), others = firstAudibleMs(wav, 2, rate);
+      const part = { start, to, me: [], others: [] };
+      if (me !== null || others !== null) {
         const work = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-excerpt-'));
         try {
           const decoded = decode(work, wav, options, knownToolchain);
-          if (meAudible !== null) cached.me.push(...absoluteSegments(decoded.me, cached.through, through, rate, meAudible));
-          if (othersAudible !== null) cached.others.push(...absoluteSegments(decoded.others, cached.through, through, rate, othersAudible));
+          if (me !== null) part.me = absoluteSegments(decoded.me, start, to, rate, me);
+          if (others !== null) part.others = absoluteSegments(decoded.others, start, to, rate, others);
+        } catch {
+          continue;
         } finally {
           fs.rmSync(work, { recursive: true, force: true });
         }
       }
+      // A successful read may span saved silence. Keep it on failure.
+      parts = parts.filter(w => w.start < start || w.to > to);
+      parts.push(part);
+      parts.sort((a, b) => a.start - b.start);
+      latest = result(parts);
+      onSaved?.(latest);
     }
-    const passage = (segment, speaker) => ({
-      speaker,
-      atMs: segment.displayStartMs ?? segment.startMs,
-      text: segment.text,
-    });
-    const passages = [...cached.me.map((row) => passage(row, 'Me')), ...cached.others.map((row) => passage(row, 'Them'))]
-      .sort((a, b) => a.atMs - b.atMs);
-    if (!passages.length) return null;
-    return { fromMs: from * 1_000 / rate, throughMs: through * 1_000 / rate, passages };
+    return latest;
   } finally {
     fs.closeSync(fd);
   }
@@ -547,7 +715,7 @@ export async function watchLiveTranscription(dir, options, recorderPid, onChunk)
           decoded: result.decoded, reused: result.reused, skippedSilentChannels: result.skippedSilentChannels,
           longWindows: result.longWindows,
           elapsedMs: Math.round(performance.now() - start),
-        });
+        }, result.asr);
       }
       await delay(1_000);
     }

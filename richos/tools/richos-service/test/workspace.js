@@ -67,7 +67,7 @@ import { tokenAccount, LEGACY_TOKEN_ACCOUNT } from '../lib/workspace/token-manag
 import { buildRegistry, parseGrantedScopes, scopesForSources, grantsFor, GOOGLE_SOURCES } from '../lib/workspace/registry.js';
 import { awaitAuthorizationCode, renderConsentPage, consentState } from '../lib/workspace/consent.js';
 import { getRunState, recordRun, describeRun } from '../lib/workspace/run-state.js';
-import { connect, status, sync, disconnect, seedCalendar, runWorkspace, doctorLine } from '../lib/workspace/commands.js';
+import { currentInvitation, connect, status, sync, disconnect, seedCalendar, runWorkspace, doctorLine } from '../lib/workspace/commands.js';
 import {
   planFixtures, expectationsFor, seedICalUid, withCalendarOwnerParticipant,
   SEED_PROPERTY, SEED_KEY_PROPERTY, GOOGLE_STATUS_WITHDRAWN,
@@ -229,6 +229,24 @@ function clientMock(pages) {
 
 // =================================================================================================
 group('SourceItem contract (§4.1) — the linchpin every adapter normalizes into');
+
+test('a selected invitation needs one fresh exact account revision, even with a healthy cache', async () => {
+  const id = 'google:calendar:a:one';
+  const item = { sourceItemId: id, content: { structured: {} }, provenance: { vendorEtag: 'r2' } };
+  let reads = 0;
+  const verify = (items, degraded = false) => currentInvitation({
+    listChanges: async cursor => { assert.equal(cursor, null); reads += 1; return { items, degraded }; },
+    fetchItem: async ref => ref, toSourceItem: raw => raw,
+  }, id);
+  assert.equal(await verify([item]), 'r2');
+  assert.equal(reads, 1);
+  assert.equal(await verify([]), null);
+  assert.equal(await verify([item], true), null);
+  assert.equal(await verify([item, item]), null);
+  assert.equal(await verify([{ ...item, sourceItemId: 'google:calendar:b:one' }]), null);
+  assert.equal(await verify([{ ...item, content: { structured: { cancelled: true } } }]), null);
+  assert.equal(await verify([{ ...item, content: { structured: { withdrawn: true } } }]), null);
+});
 
 test('buildSourceItem fills defaults, coerces types, and never throws on partial input', () => {
   const item = buildSourceItem({ vendor: 'google', source: 'calendar', kind: 'event', sourceItemId: 'google:calendar:x' });

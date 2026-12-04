@@ -83,13 +83,39 @@ window.RichMeetingPanel = (function () {
       '<p class="fl-title">' + esc(title) + "</p>" + (sub ? '<p class="fl-sub">' + esc(sub) + "</p>" : "") + btns(actions) + "</div></div>" +
       (life ? '<span class="fl-life" aria-hidden="true"><i></i></span>' : ""), "RichBrief: " + title);
   }
+  // Change the existing Stop button in place. Even during the fold a second
+  // click at that point keeps recording. Only the new button to its left stops.
+  var confirmTimer = null;
+  function confirmStop(on) {
+    clearTimeout(confirmTimer);
+    confirmTimer = null;
+    var stop = fl.querySelector(".fl-stop");
+    if (!stop) return;
+    if (on) openFold();
+    fl.classList.toggle("is-confirm", on);
+    fl.querySelector(".fl-rec-label").textContent = on ? "Stop recording?" :
+      state.view === "starting" ? "Starting…" : "Recording meeting";
+    var yes = fl.querySelector(".fl-stop-yes");
+    if (!on && document.activeElement === yes) stop.focus();
+    yes.hidden = !on;
+    stop.textContent = on ? "Keep recording" : "Stop";
+    stop.classList.toggle("desk-btn--primary", on);
+    if (on) confirmTimer = setTimeout(function () { confirmStop(false); }, 6000);
+    else armFold(5000);
+    report();
+  }
   function recPanel(starting, note) {
+    clearTimeout(confirmTimer);
+    confirmTimer = null;
     panel("is-rec" + (starting ? " is-starting" : "") + (note && !starting ? " has-note" : ""),
       '<div class="fl-rec"><span class="fl-rec-dot" aria-hidden="true"></span>' +
       '<span class="fl-rec-fold"><span class="fl-rec-label">' + (starting ? "Starting…" : "Recording meeting") + "</span></span>" +
-      (starting ? "" : '<span class="fl-rec-time" id="flTime">0:00</span>') +
-      '<button type="button" class="desk-btn fl-stop" data-act="stop"><span class="fl-stop-word"><span>Stop</span></span><span class="fl-stop-sq" aria-hidden="true"></span></button></div>' +
-      (note && !starting ? '<div class="fl-note-fold"><div><p class="fl-note">' + esc(note) + "</p></div></div>" : ""),
+      '<button type="button" class="desk-btn fl-stop-yes" data-act="confirm-stop" hidden>Stop recording</button>' +
+      '<button type="button" class="desk-btn fl-stop" data-act="stop">Stop</button>' +
+      (starting ? "" : '<span class="fl-rec-time" id="flTime">0:00</span>' +
+        '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask">Ask Rich</button>') + '</div>' +
+      (note && !starting ? '<div class="fl-note-fold"><div><p class="fl-note">' + esc(note) + "</p></div></div>" : "") +
+      '<p class="fl-error" role="status" hidden></p>',
       starting ? "RichBrief: starting meeting notes" : "RichBrief: recording meeting");
   }
 
@@ -105,7 +131,7 @@ window.RichMeetingPanel = (function () {
     stopFold(); if (state.view !== "recording") return;
     foldTimer = setTimeout(function () {
       foldTimer = null;
-      if (state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
+      if (confirmTimer || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
       fl.classList.add("is-compact"); report();
     }, ms);
   }
@@ -177,19 +203,50 @@ window.RichMeetingPanel = (function () {
   }
 
   // ---- what Rust says ----
+  function panelError(why) {
+    var line = fl.querySelector(".fl-error");
+    if (!line) {
+      line = document.createElement("p");
+      line.className = "fl-error";
+      line.setAttribute("role","status");
+      fl.appendChild(line);
+    }
+    line.textContent = String(why);
+    line.hidden = false;
+    report();
+  }
+  function findingLine() {
+    fl.querySelector(".fl-finding")?.remove();
+    if (state.finding) {
+      const line = document.createElement("div");
+      line.className = "fl-finding";
+      line.innerHTML = "RichBrief has a finding." + btns([
+        { label:"Review finding", act:"review", primary:true }, { label:"Dismiss", act:"dismiss" }
+      ]);
+      fl.appendChild(line);
+    }
+    report();
+  }
   function render(next) {
     var prev = state; state = next || { view: "hidden" };
     if (state.view !== "recording") stopClock();
     switch (state.view) {
       case "prompt":
-        if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub) return;   // the same prompt: keep the bar
+        if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub && prev.finding === state.finding) return;   // the same prompt: keep the bar
         card(state.title, state.sub, [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }], true);
+        if (state.finding) findingLine();
+        break;
+      case "finding":
+        card("RichBrief has a finding.", null, [
+          { label:"Review finding", act:"review", primary:true }, { label:"Dismiss", act:"dismiss" }
+        ], false);
         break;
       case "starting":
         recPanel(true, null);
         break;
       case "recording":
-        if (prev.view !== "recording" || prev.note !== state.note) { recPanel(false, state.note); armFold(5000); }
+        if (prev.view !== "recording" || prev.note !== state.note || prev.startedAt !== state.startedAt) { recPanel(false, state.note); armFold(5000); }
+        if (prev.finding !== state.finding || (!!state.finding !== !!fl.querySelector(".fl-finding"))) findingLine();
         startClock(state.startedAt);
         break;
       case "problem":
@@ -206,18 +263,38 @@ window.RichMeetingPanel = (function () {
   fl.addEventListener("click", function (e) {
     var b = e.target.closest("[data-act]"); if (!b) return;
     var act = b.dataset.act;
+    if (act === "review" || act === "dismiss") {
+      return tauri?.core.invoke("meeting_finding", {id:state.finding, dismiss:act === "dismiss"}).catch(panelError);
+    }
+    if (act === "stop") return confirmStop(!confirmTimer);
+    if (act === "confirm-stop" || act === "ask") {
+      if (act === "confirm-stop" && !confirmTimer) return;
+      if (confirmTimer) confirmStop(false);
+      var error = fl.querySelector(".fl-error");
+      error.hidden = true;
+      if (tauri) tauri.core.invoke("meeting_answer", {
+        answer: act === "ask" ? "ask" : "stop", startedAt: state.startedAt || null,
+      }).catch(function (why) {
+        error.textContent = String(why); error.hidden = false; report();
+      });
+      return;
+    }
     if (act === "aside") return putAside();
     if (act === "back") return bringBack();
     if (act === "close") return invoke("meeting_answer", { answer: "not-this-one" });
     invoke("meeting_answer", { answer: act });   // take, stop, retry, settings, enable
   });
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && confirmTimer) { confirmStop(false); return; }
     // Escape does what Not this one does (round 25.1): the bar, never a dismissal.
     if (e.key === "Escape" && fl.contains(document.activeElement)) putAside();
   });
 
   if (tauri && tauri.event) {
     tauri.event.listen("meeting-panel", function (e) { render(e.payload); });
+    tauri.event.listen("meeting-panel-error", function (e) {
+      panelError(e.payload);
+    });
     tauri.event.listen("meeting-level", function (e) { level(e.payload); });
     invoke("meeting_panel_state").then(function (s) { if (s) render(s); });
   }

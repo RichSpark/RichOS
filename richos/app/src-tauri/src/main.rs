@@ -4884,6 +4884,11 @@ fn main() {
             meetings::meeting_panel_laid_out,
             meetings::meeting_panel_drag,
             meetings::meeting_answer,
+            meetings::source::meeting_coverage,
+            meetings::source::meeting_passage,
+            meetings::checks::meeting_pick_draft,
+            meetings::checks::meeting_check,
+            meetings::checks::meeting_finding,
             meetings::meeting_start_or_stop,
             meetings::meeting_set_paused,
             meetings::meeting_state,
@@ -6163,6 +6168,7 @@ fn stop_voice_capture(app: AppHandle, thread_id: Option<String>) -> Result<(), S
 /// are synthesized and queued immediately — this is the gapless pipelining.
 #[richos_command::command]
 fn voice_speak_delta(app: AppHandle, text: String, reply: Option<ReplyId>) {
+    if meetings::capturing(&app) { return; }
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
             if let Some(ctl) = slot.as_ref() {
@@ -6180,12 +6186,13 @@ fn voice_speak_delta(app: AppHandle, text: String, reply: Option<ReplyId>) {
 /// words.
 #[richos_command::command]
 fn voice_speak_end(app: AppHandle, reply: Option<ReplyId>) {
+    let audible = !meetings::capturing(&app);
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
             if let Some(ctl) = slot.as_ref() {
                 if let Some(reply) = &reply {
-                    ctl.end_reply_speech(reply, true);
-                } else {
+                    ctl.end_reply_speech(reply, audible);
+                } else if audible {
                     ctl.speak_end();
                 }
             }
@@ -6239,11 +6246,16 @@ fn voice_turn_ended(app: AppHandle) {
 /// finish; the notice follows them. See `richos_voice::controller::CutOffDesk`.
 #[richos_command::command]
 fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<ReplyId>) {
+    let silent = meetings::capturing(&app);
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
             if let Some(ctl) = slot.as_ref() {
                 if let Some(reply) = &reply {
                     ctl.end_reply_speech(reply, false);
+                }
+                if silent {
+                    ctl.turn_ended();
+                    return;
                 }
                 let observer = TauriVoiceEmitter { app: app.clone(), pending: None };
                 ctl.turn_cut_off(reason.as_deref(), &observer);
@@ -11854,6 +11866,12 @@ fn reopen_window(app: &AppHandle) {
         drop(window.set_focus());
         return;
     }
+    rebuild_conversation(app, true);
+}
+
+// Ask Rich positions a rebuilt window before showing it.
+fn rebuild_conversation(app: &AppHandle, show: bool) {
+    let Some(config) = app.config().app.windows.first().cloned() else { return };
     let data_dir = app
         .try_state::<AppState>()
         .map(|state| state.data_dir.clone())
@@ -11883,8 +11901,8 @@ fn reopen_window(app: &AppHandle) {
         .initialization_script_for_all_frames(webview_menu::EVERY_FRAME)
         // He asked for it by clicking the Dock icon, so it is visible and focused — the
         // unattended-boot reasoning at the setup site is about a launch nobody asked for.
-        .visible(true)
-        .focused(true);
+        .visible(show)
+        .focused(show);
     if let Some((x, y)) = placement.position {
         builder = builder.position(x, y);
     }
@@ -11893,7 +11911,7 @@ fn reopen_window(app: &AppHandle) {
             remember_window_geometry(&window, geometry_path);
             // A window rebuilt from the Dock takes drops too (CEO §86).
             mac_attachments::listen_for_drops(&window);
-            let _ = window.set_focus();
+            if show { let _ = window.set_focus(); }
         }
         Err(error) => eprintln!("[richos] the window could not be rebuilt: {error}"),
     }

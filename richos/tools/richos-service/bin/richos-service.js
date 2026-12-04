@@ -34,7 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { runPipeline } from '../lib/pipeline.js';
-import { recentLiveExcerpt, removeLiveTranscriptionScratch, watchLiveTranscription } from '../lib/live-transcription.js';
+import { liveProgressWriter, recentLiveExcerpt, removeLiveTranscriptionScratch, watchLiveTranscription } from '../lib/live-transcription.js';
 import { assertPrivateTree } from '../lib/private-files.js';
 import { scanZone, watch } from '../lib/watcher.js';
 import { decideClaimOnDisk, findPromotableOnDisk, markSuperseded } from '../lib/coordination.js';
@@ -128,9 +128,20 @@ function main() {
       }
       const { model: selected, decodeArgs } = resolveTierForHost(tier || model);
       watchLiveTranscription(assertPrivateTree(dir), { model: selected, extraArgs: decodeArgs }, pid,
-        (timing) => log.info('live transcription checkpoint', timing)).catch(() => {
-        fail('live transcription stopped; retained audio can still be decoded');
-      });
+        (timing, asr) => {
+          log.info('live transcription checkpoint', timing);
+          if (flag('passages') === true) {
+            const lines = [...asr.me, ...asr.others].map(row => ({
+              at: Math.round(row.displayStartMs ?? row.startMs), words: row.text, source: '',
+            })).sort((a, b) => a.at - b.at);
+            process.stdout.write(JSON.stringify(lines) + '\n');
+          }
+        }).catch(error => {
+          // Decoder messages can contain file paths and arguments. Keep only the failure class.
+          const reason = /^[A-Z][A-Z0-9_]{1,31}$/.test(error?.code) ? error.code
+            : error?.signal ? 'signal' : Number.isInteger(error?.status) ? 'process exit ' + error.status : 'checkpoint error';
+          fail('live transcription stopped; retained audio can still be decoded (' + reason + ')');
+        });
       break;
     }
 
@@ -149,7 +160,10 @@ function main() {
       }
       const { model: selected, decodeArgs } = resolveTierForHost(tier || model);
       try {
-        const result = recentLiveExcerpt(dir, { model: selected, extraArgs: decodeArgs }, at);
+        const result = recentLiveExcerpt(dir, { model: selected, extraArgs: decodeArgs }, at,
+          undefined, undefined, Number(flag('seconds', 60)),
+          flag('save-partial') === true ? liveProgressWriter(process.env.TMPDIR) : undefined,
+          JSON.parse(flag('rejoin', 'null')));
         process.stdout.write(JSON.stringify(result) + '\n');
       } catch {
         fail('the recent live transcript could not be read');
@@ -652,6 +666,7 @@ function main() {
         schedulerFlags: process.argv.slice(3).filter((a) => a.startsWith('--')).map((a) => a.replace(/^--/, '').split('=')[0]),
         deps: {
           ...(desktopCalendar ? { out: () => {} } : {}),
+          ...(desktopCalendar && flag('verify-event') ? { verifyEvent: String(flag('verify-event')) } : {}),
           ...(desktopCalendar && sub === 'connect' ? {
             onBrowserUnavailable: (authorizationUrl) => process.stdout.write(JSON.stringify({ authorizationUrl }) + '\n'),
           } : {}),
@@ -687,7 +702,7 @@ function main() {
         .then((r) => {
           if (desktopCalendar && sub === 'sync') {
             // A null result means the pass could not check account health. An empty list clears it.
-            const status = {
+            const status = flag('verify-event') ? { revision: r.verifiedRevision || null } : {
               calendarRecovery: r.calendarRecovery ?? null,
               calendarInstances: r.calendarInstances ?? null,
             };

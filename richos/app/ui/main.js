@@ -1163,6 +1163,7 @@ function renderRail() {
 
 function setMainView(view) {
   mainView = view;
+  paintMeetingScope();
   if (view !== "opening") openingThread = null;
   conversationEl.hidden = view !== "conversation" && view !== "opening";
   entityViewEl.hidden = view !== "entity";
@@ -1349,6 +1350,7 @@ function renderEntityRows() {
 /// Read from `activeContext` (the binding) whenever one exists, so the header states what
 /// the SPINE thinks the scope is rather than what this file believes it selected.
 function renderScopeHeader() {
+  paintMeetingScope();
   if (mainView === "opening" && openingThread) {
     const row = threadRow(openingThread.threadId);
     scopeEntityEl.textContent = row ? entityLabel(row.entity_id) : "";
@@ -2269,7 +2271,7 @@ function scheduleProse(messageId) {
       if (!item) continue;
       // If the node is not mounted yet, fall back to a full render — which will pick the
       // accumulated text up, because the model already holds it.
-      if (!window.RichTimeline.updateProse(messagesEl, id, item.text, item.closed)) {
+      if (!window.RichTimeline.updateProse(messagesEl, id, item.text, item.closed || timelineModel.turns.get(item.turnId)?.status === "completed")) {
         scheduleRender();
         break;
       }
@@ -2329,6 +2331,7 @@ function flushRender() {
       return openThread(threadId, { reopen: true });
     },
   });
+  window.RichMeetingNotes?.jobs?.(messagesEl, activeThreadId, assignments, stopAssignment);
   // The DOM was just rebuilt; re-mark the open worker's chip.
   markSelectedChip();
   if (turns.some((t) => t.stream.some((i) => i.kind === "rich_message"))) sessionAvatarShown = true;
@@ -4686,7 +4689,7 @@ Bridge.listen("rich://question-upserted", ({payload}) => {
   if(!result.rejected) {
     questionUpdatePending = true;
     scheduleRender();
-    if(voiceMode && payload.question?.state==="open" && !spokenQuestionIds.has(payload.id)) {
+    if(voiceMode && !window.RichMeetingNotes?.recording?.() && !silentMeetingReplies.has(payload.turnId) && payload.question?.state==="open" && !spokenQuestionIds.has(payload.id)) {
       spokenQuestionIds.add(payload.id);
       Bridge.invoke("voice_speak_delta",{text:payload.text}).then(()=>Bridge.invoke("voice_speak_end")).catch(()=>{});
     }
@@ -5852,17 +5855,21 @@ Bridge.listen("rich://work-notice", ({ payload }) => {
 
 // Relay the reply stream to the speaker. Separate listeners so the render path above is
 // untouched; each is a no-op unless voice mode is on.
+// A reply that begins during a recording stays silent even if it finishes after hang-up.
+const silentMeetingReplies = new Set();
 function voiceReply(payload) {
   if (!payload?.threadId || !payload?.turnId) return null;
   return { threadId: payload.threadId, turnId: payload.turnId };
 }
 Bridge.listen("rich://turn-started", ({ payload }) => {
+  if (window.RichMeetingNotes?.recording?.()) silentMeetingReplies.add(payload.turnId);
   if (voiceMode) Bridge.invoke("voice_turn_started", { reply: voiceReply(payload) }).catch(() => {});
 });
 Bridge.listen("rich://chunk", ({ payload }) => {
-  if (voiceMode) Bridge.invoke("voice_speak_delta", { text: payload.textDelta, reply: voiceReply(payload) }).catch(() => {});
+  if (voiceMode && !silentMeetingReplies.has(payload.turnId)) Bridge.invoke("voice_speak_delta", { text: payload.textDelta, reply: voiceReply(payload) }).catch(() => {});
 });
 Bridge.listen("rich://turn-completed", ({ payload }) => {
+  silentMeetingReplies.delete(payload.turnId);
   if (!voiceMode) return;
   Bridge.invoke("voice_speak_end", { reply: voiceReply(payload) }).catch(() => {});
   Bridge.invoke("voice_turn_ended").catch(() => {});
@@ -5886,7 +5893,12 @@ Bridge.listen("rich://turn-completed", ({ payload }) => {
 // `richos-core`'s `upstream.rs` authored; for anything else it is whatever the backend said.
 // Nothing here parses it — one classifier owns that decision and it is not this file.
 Bridge.listen("rich://turn-error", ({ payload }) => {
+  const silent = silentMeetingReplies.delete(payload?.turnId);
   if (!voiceMode) return;
+  if (silent) {
+    Bridge.invoke("voice_turn_ended").catch(() => {});
+    return;
+  }
   Bridge.invoke("voice_turn_cut_off", { reason: (payload && payload.reason) || null, reply: voiceReply(payload) }).catch(() => {});
 });
 
@@ -10002,6 +10014,66 @@ async function openMessageAnchor(anchor) {
   }
 }
 
+window.RichBriefThread = () => ["opening","conversation"].includes(mainView) ? activeThreadId : null;
+window.RichBriefCompany = thread => entityLabel(threadRow(thread)?.entity_id);
+var meetingConversation, lastMeetingAsk;
+window.RichBriefOpenThread = async thread => {
+  if (isNarrow()) setRailOpenInstantly(false);
+  const ticket = navTicket;
+  if (!threadRow(thread)) await refreshNavigation();
+  if (ticket !== navTicket || !threadRow(thread)) throw Error("This conversation is unavailable.");
+  await openThread(thread);
+};
+window.RichBriefPrepare = (thread, text) => {
+  if (thread !== window.RichBriefThread()) return;
+  if (inputEl.value.trim()) throw Error("Finish your current message first.");
+  inputEl.value = text;
+  inputEl.dispatchEvent(new Event("input", {bubbles:true}));
+  inputEl.focus();
+};
+function paintMeetingScope() {
+  window.RichMeetingNotes?.refreshChecks?.();
+  const line = el("meeting-scope");
+  if (!line) return;
+  const c = meetingConversation;
+  line.hidden = !c || c.thread !== activeThreadId || threadRow(c.thread)?.entity_id !== c.entity ||
+    !["conversation", "opening"].includes(mainView);
+  if (line.hidden) return;
+  line.firstElementChild.textContent = (c.title || "Current meeting") + " · " + entityLabel(c.entity) + " · Typed answers stay silent.";
+  const tip = line.lastElementChild;
+  try { tip.hidden = localStorage.getItem("richbrief-sharing-tip") === "seen"; } catch (_) { tip.hidden = false; }
+  tip.querySelector("button").onclick = () => {
+    tip.hidden = true;
+    try { localStorage.setItem("richbrief-sharing-tip", "seen"); } catch (_) {}
+    inputEl.focus();
+  };
+}
+window.RichMeetingScope = async state => {
+  const c = meetingConversation = state.conversation;
+  paintMeetingScope();
+  if (!c?.ask || c.ask === lastMeetingAsk) return;
+  lastMeetingAsk = c.ask;
+  const ticket = navTicket;
+  if (!threadRow(c.thread)) await refreshNavigation();
+  if (ticket !== navTicket || meetingConversation?.ask !== c.ask || threadRow(c.thread)?.entity_id !== c.entity) return;
+  if (voiceMode) await exitVoiceMode();
+  if (ticket !== navTicket || meetingConversation?.ask !== c.ask) return;
+  closeNewChatMenu();
+  if (isNarrow()) setRailOpenInstantly(false);
+  window.RichOutput?.close({keepFocus:true});
+  const opening = mainView === "conversation" && activeThreadId === c.thread ? null : openThread(c.thread);
+  const focus = () => {
+    if (activeThreadId === c.thread && meetingConversation?.thread === c.thread) {
+      paintMeetingScope();
+      inputEl.focus();
+    }
+  };
+  focus();
+  await opening;
+  if (document.activeElement === document.body) focus();
+  await Bridge.invoke("meeting_answer", {answer:"opened", startedAt:c.ask});
+};
+
 window.RichOpenMeetingNotes = async ({ thread, turn }) => {
   const ticket = navTicket;
   if (!threadRow(thread)) await refreshNavigation();
@@ -10162,6 +10234,11 @@ function applyBreakpoint() {
   // Out of the drawer width, the docked choice is the sidebar's state again.
   if (lastBreakpointNarrow === true && !narrow && railOpen === sidebarHiddenPref) {
     setRailOpenInstantly(!sidebarHiddenPref);
+  }
+  // AppKit can deliver the resize after the Ask event. An open docked
+  // sidebar must not turn into a drawer over the meeting's composer.
+  if (narrow && lastBreakpointNarrow === false && meetingConversation?.thread === activeThreadId && activeThreadId) {
+    setRailOpenInstantly(false);
   }
   lastBreakpointNarrow = narrow;
   railScrimEl.hidden = !(railOpen && narrow);

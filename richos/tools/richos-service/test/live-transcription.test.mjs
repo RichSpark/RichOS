@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
-import { advanceLiveTranscription, prepareLiveNormalization, recentLiveExcerpt, removeLiveTranscriptionScratch, supportsLiveTranscription, takeLiveNormalization } from '../lib/live-transcription.js';
+import { advanceLiveTranscription, liveProgressWriter, prepareLiveNormalization, recentLiveExcerpt, removeLiveTranscriptionScratch, supportsLiveTranscription, takeLiveNormalization } from '../lib/live-transcription.js';
 import { mergeTranscript, renderMarkdown } from '../lib/merge.js';
 import { normalizeSession } from '../lib/normalize.js';
 import { runPipeline } from '../lib/pipeline.js';
@@ -93,6 +93,37 @@ test('live normalization uses flushed native audio and refuses a changed recordi
       assert.equal(takeLiveNormalization(dir), null, 'The one-use preparation was cleared');
     });
   }
+});
+
+test('a lost live decoder gets one attempt to recover the same audio, without a duplicate passage', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-recovery-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pcm = Buffer.alloc(30 * 8000 * 4);
+  pcm.writeInt16LE(17, 0);
+  fs.writeFileSync(path.join(dir, 'audio-part-00.wav'), Buffer.concat([nativeHeader(8000, pcm.length), pcm]));
+  const toolchain = { provenance: 'test-decoder' };
+  const timeout = Object.assign(new Error('decoder timeout'), { code: 'ETIMEDOUT' });
+  let attempts = 0;
+  const fail = () => { attempts++; throw timeout; };
+  const advance = options => advanceLiveTranscription(dir, { model: 'test' }, { toolchain, decode: fail, ...options });
+  assert.throws(() => advance({ closed: true }), /decoder timeout/);
+  assert.equal(attempts, 1);
+  attempts = 0;
+  assert.throws(() => advance({ recorderIsRunning: () => !attempts }), /decoder timeout/);
+  assert.equal(attempts, 1);
+  attempts = 0;
+  assert.throws(() => advance({}), /decoder timeout/);
+  assert.equal(attempts, 2);
+  attempts = 0;
+  let original;
+  const recovered = advance({ decode: (_cache, wav) => {
+    if (!attempts) { original = wav; return fail(); }
+    assert.deepEqual(wav, original);
+    return { me: [{ text: 'Recovered', startMs: 0, endMs: 500, wordTimesMs: [0] }], others: [], toolchain };
+  } });
+  assert.deepEqual(recovered.asr.me.map(row => row.text), ['Recovered']);
+  assert.equal(recovered.decoded, 1);
+  assert.equal(advance({}).reused, 1);
 });
 
 test('live transcription checkpoints the flushed prefix and only decodes the tail after close', (t) => {
@@ -286,7 +317,8 @@ test('live transcription checkpoints the flushed prefix and only decodes the tai
     };
   }, toolchain);
   assert.deepEqual(fresh, {
-    fromMs: 10_000, throughMs: 70_000,
+    recording: path.basename(dir), provisional: true, startedAt, requestedSeconds: 60,
+    limited: false, beforeRecording: false, gaps: [], fromMs: 10_000, throughMs: 70_000,
     passages: [
       { speaker: 'Them', atMs: 16_000, text: 'An earlier fact.' },
       { speaker: 'Me', atMs: 68_000, text: 'The new decision.' },
@@ -304,6 +336,14 @@ test('live transcription checkpoints the flushed prefix and only decodes the tai
     return { me: [segment('The new decision.', 20_000, 21_000)], others: [] };
   }, toolchain);
   assert.deepEqual(reused, fresh, 'cached text and a newly decoded tail respect the same cutoff');
+  const partial = recentLiveExcerpt(dir, options, requestedAt, () => { throw Error('tail unavailable'); }, toolchain, 720);
+  assert.equal(partial.beforeRecording, true);
+  assert.deepEqual(partial.gaps, [[48_000, 70_000]]);
+  assert.equal(partial.passages[0].text, 'An earlier fact.');
+  const limited = recentLiveExcerpt(dir, options, startedAt + 930_000, () => assert.fail('no audio in tail'), toolchain, 1200);
+  assert.equal(limited.fromMs, 30_000);
+  assert.equal(limited.limited, true);
+  assert.deepEqual(limited.gaps, [[71_920, 930_000]]);
   const crossing = JSON.parse(fs.readFileSync(checkpoint, 'utf8'));
   crossing.others = [segment('Words that continue after the cutoff.', 8_000, 12_000)];
   fs.writeFileSync(checkpoint, JSON.stringify(crossing));
@@ -312,6 +352,15 @@ test('live transcription checkpoints the flushed prefix and only decodes the tai
     return { me: [], others: [segment('After the cutoff.', 100, 300)] };
   }, toolchain);
   assert.equal(clipped.passages[0].text, 'After the cutoff.', 'a cut through a sentence decodes the leading continuation');
+  crossing.others.push(segment('The pilot needs approval.', 16_000, 19_000));
+  fs.writeFileSync(checkpoint, JSON.stringify(crossing));
+  const inside = recentLiveExcerpt(dir, options, startedAt + 100_000,
+    () => { throw Error('no tail'); }, toolchain, 90);
+  assert.deepEqual(inside.gaps[0], [10_000, 12_000]);
+  assert.deepEqual(inside.passages, [{ speaker: 'Them', atMs: 16_000, text: 'The pilot needs approval.' }]);
+  const short = recentLiveExcerpt(dir, options, requestedAt, () => ({ me: [], others: [] }), toolchain);
+  assert.deepEqual(short.gaps[0], [10_000,12_000], 'a clipped utterance beside saved speech remains explicit');
+  assert.deepEqual(short.passages, inside.passages, 'a tail decode cannot replace a saved decision');
   assert.equal(recentLiveExcerpt(dir, options, startedAt - 1, () => assert.fail('future recording decoded')), null);
   fs.writeFileSync(record, JSON.stringify({ status: 'closed', capture, startedAt }));
   assert.equal(recentLiveExcerpt(dir, options, requestedAt, () => assert.fail('closed recording decoded')), null);
@@ -399,4 +448,135 @@ test('live normalization reuse logs the interval from the app recording end', as
   assert.equal(runPipeline(dir).status, 'anomaly', 'Silence never reaches the speech decoder');
   const reuse = info.mock.calls.find(({ arguments: args }) => args[0] === 'live audio normalization reused');
   assert.deepEqual(reuse?.arguments[1], { readyAt, afterRecordedEndMs: 25 });
+});
+
+test('twelve minutes retain both sides of a missing checkpoint and stop at the request', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-interval-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rate = 8000, pcm = Buffer.alloc(750 * rate * 4);
+  for (let second = 1; second < 750; second += 24) {
+    pcm.fill(Buffer.from([0, 8, 0, 0]), second * rate * 4, (second + 1) * rate * 4);
+  }
+  const header = nativeHeader(rate, pcm.length);
+  header.writeUInt32LE(pcm.length + 36, 4);
+  header.writeUInt32LE(pcm.length, 40);
+  fs.writeFileSync(path.join(dir, 'audio-part-00.wav'), Buffer.concat([header, pcm]));
+  fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({
+    status: 'open', capture: { source: 'desktop-companion-macos' }, startedAt: 1000,
+  }));
+  const options = { model: 'large-v3-turbo-q5_0' }, toolchain = { provenance: 'fixture' };
+  let n = 0;
+  advanceLiveTranscription(dir, options, { toolchain, decode: () => ({
+    toolchain, me: [{ text: String(++n), startMs: 1000, endMs: 2000 }], others: [],
+  }) });
+  fs.unlinkSync(path.join(dir, '.live-transcription', String(120 * rate) + '.json'));
+  let decodes = 0;
+  const result = recentLiveExcerpt(dir, options, 721000, () => { decodes++; }, toolchain, 720);
+  assert.equal(decodes, 0);
+  assert.deepEqual(result.gaps, [[120000, 144000]]);
+  assert.equal(result.passages[0].text, '1');
+  assert.equal(result.passages.at(-1).text, '30');
+  assert.equal(result.passages.length, 29);
+
+  // Lose a second checkpoint inside the live minute, before saved speech.
+  fs.unlinkSync(path.join(dir, '.live-transcription', String(672 * rate) + '.json'));
+  const failed = recentLiveExcerpt(dir, options, 721000, () => { throw Error('unavailable'); }, toolchain, 720);
+  assert.deepEqual(failed.gaps, [[120000,144000],[672000,696000]]);
+  assert.equal(failed.passages.at(-1).text, '30');
+  const lengths = [];
+  const repaired = recentLiveExcerpt(dir, options, 721000, (_scratch, wav) => {
+    lengths.push(wav.readUInt32LE(40) / (rate * 4));
+    return { me: [{ text: 'Recovered decision', startMs: 1000, endMs: 2000 }], others: [] };
+  }, toolchain, 720);
+  assert.deepEqual(lengths, [24], 'only the recent missing audio needs decoding');
+  assert.deepEqual(repaired.gaps, [[120000,144000]]);
+  assert.deepEqual(repaired.passages.slice(-2).map(p => [p.atMs,p.text]),
+    [[673000,'Recovered decision'],[697000,'30']]);
+
+  // A deadline during the older recovery must leave the newest decision
+  // readable on disk. Inspect the actual fallback before that decode returns.
+  const partial = path.join(dir, 'partial.json'), order = [];
+  let atDeadline;
+  const latest = recentLiveExcerpt(dir, options, 731000, (_scratch, wav) => {
+    const seconds = wav.readUInt32LE(40) / (rate * 4);
+    order.push(seconds);
+    if (seconds === 24) {
+      atDeadline = JSON.parse(fs.readFileSync(partial, 'utf8'));
+      throw Error('older audio unavailable');
+    }
+    return { me: [{ text: 'Newest decision', startMs: 1000, endMs: 2000 }], others: [] };
+  }, toolchain, 720, liveProgressWriter(dir));
+  assert.deepEqual(order, [10,24]);
+  assert.deepEqual(atDeadline, latest);
+  assert.deepEqual(latest.gaps, [[120000,144000],[672000,696000]]);
+  assert.deepEqual(latest.passages.slice(-2).map(p => p.text), ['30','Newest decision']);
+  assert.throws(() => liveProgressWriter(dir)({}), { code: 'EEXIST' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(partial, 'utf8')), latest);
+});
+
+test('the cited condition continues through a listener interruption', () => {
+  const verification = {};
+  const text = renderMarkdown({ segments: [
+    { startMs: 10120, endMs: 15020, label: 'Them', text: 'Only if you commit to ten thousand.' },
+    { startMs: 12000, endMs: 12800, label: 'Me', text: 'Right.' },
+  ] }, {}, verification);
+  const row = text.split('\n').findIndex(line => line.includes('Only if')) + 1;
+  assert.deepEqual(verification.passageTiming.intervals[row], [10120, 15020]);
+  assert.deepEqual(verification.passageTiming.intervals[row + 2], [12000, 12800]);
+  assert.match(verification.passageTiming.transcriptSha256, /^[0-9a-f]{64}$/);
+});
+
+test('a granted rejoin reads earlier checkpoints before notes, keeps local citations and measures the break', t => {
+  const zone = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-rejoin-'));
+  t.after(() => fs.rmSync(zone, { recursive: true, force: true }));
+  const options = { model: 'fixture' }, toolchain = { provenance: 'fixture' };
+  const grant = { first: 'first', entity: 'alder', thread: 'original', event: 'review' };
+  const rate = 8000, capture = { source: 'desktop-companion-macos' };
+  const put = (dir, file, value) => fs.writeFileSync(path.join(dir,file), JSON.stringify(value));
+  function recording(name, start, duration, status, thread = grant.thread) {
+    const dir = path.join(zone,name);
+    fs.mkdirSync(dir);
+    const pcm = Buffer.alloc(duration * rate * 4);
+    if (name !== 'active') pcm.fill(Buffer.from([0,8,0,0]),16*rate*4,19*rate*4);
+    const header = nativeHeader(rate,pcm.length);
+    header.writeUInt32LE(pcm.length+36,4);
+    header.writeUInt32LE(pcm.length,40);
+    fs.writeFileSync(path.join(dir,'audio-part-00.wav'),Buffer.concat([header,pcm]));
+    put(dir,'session.json',{status,capture,startedAt:start,endedAt:start+duration*1000});
+    put(dir,'meeting.json',{entity:grant.entity,thread,eventId:grant.event,continues:name==='first'?null:'first'});
+    return dir;
+  }
+  const first = recording('first',1000,73,'closed');
+  recording('foreign',1000,73,'closed','different');
+  const active = recording('active',84000,25,'open');
+  const decision = 'The pilot needs your approval.';
+  let n = 0;
+  advanceLiveTranscription(first,options,{toolchain,decode:()=>({
+    toolchain,others:[],me:n++ ? [] : [{text:decision,startMs:16000,endMs:19000}],
+  })});
+  const read = (scope, seconds = 90) => recentLiveExcerpt(active,options,104000,
+    () => assert.fail('no new decode of an earlier recording'),toolchain,seconds,undefined,scope);
+  assert.deepEqual(read(undefined).passages,[]);
+  assert.deepEqual(read({...grant,thread:'different'}).passages,[]);
+  assert.deepEqual(read(grant,10).passages,[]);
+  const result = read(grant);
+  assert.deepEqual(result.segments,[{recording:'first',offsetMs:0},{recording:'active',offsetMs:83000}]);
+  assert.equal(result.fromMs,13000);
+  assert.equal(result.throughMs,103000);
+  assert.equal(result.beforeRecording,false);
+  assert.deepEqual(result.breaks, [[73000,83000]]);
+  assert.ok(result.gaps.some(([a,b]) => a===73000 && b===83000));
+  const duringBreak = read(grant,25);
+  assert.deepEqual(duringBreak.gaps, [[78000,83000]]);
+  assert.deepEqual(duringBreak.passages, []);
+  assert.deepEqual(result.passages,[{speaker:'Me',atMs:16000,text:decision,recording:'first'}]);
+
+  // Final speech that had no checkpoint can fill only its own measured span.
+  const verification = {};
+  const text = renderMarkdown({segments:[{startMs:72000,endMs:72800,label:'Them',text:'Approved.'}]},{},verification);
+  fs.writeFileSync(path.join(first,'transcript.md'),text);
+  put(first,'verification.json',verification);
+  assert.equal(read(grant).passages.at(-1).text,'Approved.');
+  fs.appendFileSync(path.join(first,'transcript.md'),'changed');
+  assert.deepEqual(read(grant).passages,result.passages);
 });

@@ -937,7 +937,7 @@ export function runPipeline(sessionDir, opts = {}) {
     }
 
     // ---- Stage 6: EMIT --------------------------------------------------------------------------
-    const md = renderMarkdown(finalMerged, record);
+    const md = renderMarkdown(finalMerged, record, verification);
     writePrivateFile(path.join(sessionDir, ARTIFACTS.transcript), md);
     writePrivateFile(path.join(sessionDir, ARTIFACTS.verification), `${JSON.stringify(verification, null, 2)}\n`);
 

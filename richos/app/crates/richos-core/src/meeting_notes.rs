@@ -46,10 +46,21 @@ pub const MAX_ATTEMPTS: u32 = 3;
 /// The pipeline's own record of the transcript (`pipeline.js` ARTIFACTS.verification).
 pub const VERIFICATION_FILE: &str = "verification.json";
 
+/// The desktop supplies this link only for a rejoin of its own scheduled capture.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LiveRejoin {
+    pub first: String,
+    pub event: String,
+    pub entity: String,
+    pub thread: String,
+}
+
 /// The capture already matched to one visible request by the desktop host.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiveMeetingSource {
+    #[serde(default)]
+    pub rejoin: Option<LiveRejoin>,
     pub dir: PathBuf,
     pub zone: PathBuf,
     pub corpus: PathBuf,
