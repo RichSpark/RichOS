@@ -35,6 +35,18 @@ final class DockDropTests: XCTestCase {
         XCTAssertEqual(pads.map(\.change), drop.offers(for: a, menu: true).map(\.change))
     }
 
+    func testRefusalChangesNextPreviewAndKeepsTheAnchor() throws {
+        var facts = DockSizing()
+        facts.observe(CGSize(width: 732, height: 539), requested: CGSize(width: 735, height: 540))
+        let moving = CGRect(x: 840, y: 100, width: 735, height: 371)
+        let drop = DockDrop(source: b, layout: DockArrangement(), frames: [a: frame, b: moving],
+                            safe: safe, scale: 1, sizing: [b: facts])
+        let right = try XCTUnwrap(drop.offers(for: a).first { $0.side == .right }?.change)
+        XCTAssertEqual(right.result[a], CGRect(x: 100, y: 90, width: 660, height: 539))
+        XCTAssertEqual(right.result[b], CGRect(x: 760, y: 90, width: 732, height: 539))
+        XCTAssertEqual(drop.offers(for: a, menu: true).first { $0.side == .right }?.change, right)
+    }
+
     func testCancelTracksMaximumTravelAfterFirstEscapeIncludingRelease() {
         for linked in [false, true] {
             for distance in [0, 10, 29, 30, 100] {

@@ -48,6 +48,7 @@ final class DockDrag {
     private var windows: [UUID: NativeWindow] = [:]
     private var layout = DockArrangement()
     private var history: [DockChange] = []
+    private var sizes: [UUID: DockSizing] = [:]
     private var enabled = false
     var notice: (String) -> Void = { _ in }
     var changed: () -> Void = {}
@@ -162,7 +163,9 @@ final class DockDrag {
         var frames = p.windows.mapValues(\.frame)
         frames[source] = p.row.frame
         DesktopTiming.record(.dockSource, span: p.span, outcome: .complete)
-        p.drop = DockDrop(source: source, layout: layout, frames: frames, safe: p.display.nativeSafeFrame, scale: p.scale)
+        for (id, frame) in frames { sizes[id, default: DockSizing()].observe(frame.size) }
+        p.drop = DockDrop(source: source, layout: layout, frames: frames, safe: p.display.nativeSafeFrame,
+                          scale: p.scale, sizing: sizes)
         // The app can finish following a stationary pointer one frame later.
         let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self, weak p] _ in
             MainActor.assumeIsolated {
@@ -274,7 +277,11 @@ final class DockDrag {
                                  total: request.original.count, confirmed: result.accepted?.count ?? 0)
             guard permit === request.permit else { return }
             permit = nil
-            if result.accepted != nil, request.permit.active, let change {
+            if let refusal = result.refusal, request.permit.active {
+                sizes[refusal.id, default: DockSizing()].observe(refusal.observed, requested: refusal.requested)
+            }
+            if let accepted = result.accepted, request.permit.active, let change {
+                for (id, frame) in accepted { sizes[id, default: DockSizing()].observe(frame.size) }
                 layout = change.after
                 history.append(change)
             } else if !result.unrestored.isEmpty {

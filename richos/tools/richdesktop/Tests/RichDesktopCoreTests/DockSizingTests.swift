@@ -1,0 +1,56 @@
+import XCTest
+@testable import RichDesktopCore
+
+final class DockSizingTests: XCTestCase {
+    let a = UUID(), b = UUID()
+    let safe = CGRect(x: 0, y: 25, width: 1280, height: 700)
+    var pair: DockLayout {
+        DockLayout(frame: CGRect(x: 60, y: 80, width: 900, height: 520),
+                   tree: .split(horizontal: true, share: 0.5, first: .window(a), second: .window(b)))
+    }
+
+    func testObservedAnswersAndContraryEvidence() {
+        var facts = DockSizing()
+        facts.observe(CGSize(width: 750, height: 510))
+        facts.observe(CGSize(width: 735, height: 448), requested: CGSize(width: 735, height: 431))
+        XCTAssertNil(facts.height.step)
+        XCTAssertEqual(facts.height.proposal(431), 448)
+        XCTAssertEqual(facts.height.proposal(520), 520)
+        facts.observe(CGSize(width: 735, height: 431))
+        XCTAssertEqual(facts.height.proposal(431), 431)
+    }
+
+    func testCellHintRequiresIndependentAnswersAndFailsClosedOnContradiction() {
+        var facts = DockSizing()
+        facts.observe(CGSize(width: 585, height: 371), cell: CGSize(width: 7, height: 14))
+        XCTAssertNil(facts.height.step)
+        facts.observe(CGSize(width: 732, height: 427), requested: CGSize(width: 735, height: 431))
+        XCTAssertEqual(facts.height.step, 14)
+        XCTAssertEqual(facts.height.proposal(452), 455)
+        facts.observe(CGSize(width: 732, height: 452))
+        XCTAssertNil(facts.height.step)
+        XCTAssertEqual(facts.height.proposal(452), 452)
+    }
+
+    func testMixedCornerAndClampRoundTrip() throws {
+        let inner = try XCTUnwrap(pair.adjusting(b, side: .left, to: 580, inside: safe))
+        let outer = try XCTUnwrap(inner.adjusting(b, side: .below, to: 710, inside: safe))
+        XCTAssertEqual(outer.frame.minY, pair.frame.minY)
+        XCTAssertEqual(outer.plan()?.frames[a]?.maxX, 580)
+        XCTAssertEqual(outer.plan()?.frames[b]?.minX, 580)
+        XCTAssertEqual(outer.plan()?.frames[a]?.maxY, 710)
+        let limits = [b: CGSize(width: 390, height: 100)]
+        let smaller = try XCTUnwrap(outer.adjusting(b, side: .right, to: 710, inside: safe, limits: limits))
+        XCTAssertEqual(smaller.plan()?.frames[b]?.width, 390)
+        XCTAssertEqual(smaller.plan()?.frames, smaller.plan(limits: limits)?.frames)
+    }
+
+    func testOnlyLocalBoundedCorrection() throws {
+        let fixed = try XCTUnwrap(pair.settling(a, side: .right, observed: 447, step: 7, inside: safe))
+        XCTAssertEqual(fixed.frame, pair.frame)
+        XCTAssertEqual(fixed.plan()?.frames[a]?.width, 447)
+        XCTAssertEqual(fixed.plan()?.frames[b]?.minX, 507)
+        XCTAssertNil(pair.settling(a, side: .right, observed: 458, step: 7, inside: safe))
+        XCTAssertNil(pair.settling(a, side: .right, observed: 475, step: nil, inside: safe))
+    }
+}

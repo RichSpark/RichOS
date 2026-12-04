@@ -18,16 +18,18 @@ public struct DockDrop {
     public let safe: CGRect
     public let scale: CGFloat
     public let limits: [UUID: CGSize]
+    private let sizing: [UUID: DockSizing]
     private let newGroup = UUID()
 
     public init(source: UUID, layout: DockArrangement, frames: [UUID: CGRect], safe: CGRect,
-                scale: CGFloat, limits: [UUID: CGSize] = [:]) {
+                scale: CGFloat, limits: [UUID: CGSize] = [:], sizing: [UUID: DockSizing] = [:]) {
         self.source = source
         self.layout = layout
         self.frames = frames
         self.safe = safe
         self.scale = scale
         self.limits = limits
+        self.sizing = sizing
     }
 
     public func offers(for target: UUID, menu: Bool = false) -> [DockOffer] {
@@ -48,8 +50,9 @@ public struct DockDrop {
                 let result = destination.joining(source, size: size, at: path, side: side,
                                                  inside: safe, limits: limits, scale: scale)
                 let change = result.flatMap { joined -> DockChange? in
+                    guard let fitted = fit(joined, side: side) else { return nil }
                     var next = base
-                    next.groups[group] = joined
+                    next.groups[group] = fitted
                     next.looseSizes[source] = size
                     if layout.group(of: target) == nil { next.looseSizes[target] = anchor.size }
                     return edit(layout.group(of: source) == nil ? "Dock" : "Transfer", to: next)
@@ -57,6 +60,28 @@ public struct DockDrop {
                 return DockOffer(side: side, span: span.tree.members, pad: menu ? nil : pads[index], change: change)
             }
         }
+    }
+
+    /// Adjust the picture before offering a known refusal again. Each window
+    /// gets one pass. If two constraints conflict there is no valid picture.
+    private func fit(_ joined: DockLayout, side: DockSide) -> DockLayout? {
+        guard var next = joined.realized(limits: limits, scale: scale) else { return nil }
+        for id in joined.tree.members {
+            guard let facts = sizing[id], let size = next.plan(scale: scale)?.frames[id]?.size else { continue }
+            let proposed = facts.proposal(size)
+            for horizontal in [true, false] {
+                let delta = horizontal ? proposed.width - size.width : proposed.height - size.height
+                if delta == 0 { continue }
+                let leading = id == source && side.horizontal == horizontal && side.leading
+                guard let adjusted = next.growing(id, horizontal: horizontal, by: delta, leading: leading,
+                                                  inside: safe, limits: limits, scale: scale) else { return nil }
+                next = adjusted
+            }
+        }
+        guard let plan = next.plan(scale: scale), plan.frames.allSatisfy({ id, rect in
+            sizing[id].map { $0.proposal(rect.size) == rect.size } ?? true
+        }) else { return nil }
+        return next
     }
 
     public func detached(at frame: CGRect) -> DockChange? {

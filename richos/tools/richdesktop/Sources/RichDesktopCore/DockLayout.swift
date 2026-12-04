@@ -150,6 +150,34 @@ public struct DockLayout: Codable, Equatable, Sendable {
         return result.plan(limits: limits, scale: scale) == nil ? nil : result
     }
 
+    /// Change a single cell by growing its ancestors. Keep parallel siblings
+    /// at their lengths. Perpendicular siblings share the new outer boundary.
+    func growing(_ member: UUID, horizontal: Bool, by delta: CGFloat, leading: Bool,
+                 inside safe: CGRect, limits: [UUID: CGSize], scale: CGFloat) -> DockLayout? {
+        guard var path = tree.path(to: member), let nodes = plan(scale: scale)?.nodes else { return nil }
+        var branch = DockTree.window(member)
+        while let right = path.popLast(), let parent = nodes[path],
+              case let .split(axis, ratio, a, b) = parent.tree {
+            var share = ratio
+            if axis == horizontal, let first = nodes[path + [false]] {
+                share = (first.frame.size.extent(axis) + (right ? 0 : delta)) / (parent.frame.size.extent(axis) + delta)
+            }
+            branch = .split(horizontal: axis, share: share, first: right ? a : branch, second: right ? branch : b)
+        }
+        var r = frame
+        if horizontal {
+            r.size.width += delta
+            if leading { r.origin.x -= delta }
+        } else {
+            r.size.height += delta
+            if leading { r.origin.y -= delta }
+        }
+        guard r.isFiniteArea, r.width <= safe.width, r.height <= safe.height else { return nil }
+        r.origin.x = min(safe.maxX - r.width, max(safe.minX, r.minX))
+        r.origin.y = min(safe.maxY - r.height, max(safe.minY, r.minY))
+        return DockLayout(frame: r, tree: branch).realized(limits: limits, scale: scale)
+    }
+
     public func dividing(_ path: [Bool], at point: CGPoint, limits: [UUID: CGSize] = [:],
                          scale: CGFloat = 1) -> DockLayout? {
         guard let node = plan(limits: limits, scale: scale)?.nodes[path],
