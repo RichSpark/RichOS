@@ -2271,7 +2271,7 @@ function scheduleProse(messageId) {
       if (!item) continue;
       // If the node is not mounted yet, fall back to a full render — which will pick the
       // accumulated text up, because the model already holds it.
-      if (!window.RichTimeline.updateProse(messagesEl, id, item.text, item.closed)) {
+      if (!window.RichTimeline.updateProse(messagesEl, id, item.text, item.closed || timelineModel.turns.get(item.turnId)?.status === "completed")) {
         scheduleRender();
         break;
       }
@@ -10058,6 +10058,7 @@ window.RichMeetingScope = async state => {
   if (ticket !== navTicket || meetingConversation?.ask !== c.ask || threadRow(c.thread)?.entity_id !== c.entity) return;
   if (voiceMode) await exitVoiceMode();
   if (ticket !== navTicket || meetingConversation?.ask !== c.ask) return;
+  closeNewChatMenu();
   if (isNarrow()) setRailOpenInstantly(false);
   window.RichOutput?.close({keepFocus:true});
   const opening = mainView === "conversation" && activeThreadId === c.thread ? null : openThread(c.thread);
@@ -10233,6 +10234,11 @@ function applyBreakpoint() {
   // Out of the drawer width, the docked choice is the sidebar's state again.
   if (lastBreakpointNarrow === true && !narrow && railOpen === sidebarHiddenPref) {
     setRailOpenInstantly(!sidebarHiddenPref);
+  }
+  // AppKit can deliver the resize after the Ask event. An open docked
+  // sidebar must not turn into a drawer over the meeting's composer.
+  if (narrow && lastBreakpointNarrow === false && meetingConversation?.thread === activeThreadId && activeThreadId) {
+    setRailOpenInstantly(false);
   }
   lastBreakpointNarrow = narrow;
   railScrimEl.hidden = !(railOpen && narrow);

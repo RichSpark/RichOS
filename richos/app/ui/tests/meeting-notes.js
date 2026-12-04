@@ -289,6 +289,36 @@ async function main() {
     await page.close();
   });
 
+  await run.check("a saved reply restores working controls and a late resize leaves the composer clear", async () => {
+    const page = await open("dark",{});
+    await page.evaluate(() => {
+      const thread = window.RichBriefThread();
+      window.__RICHOS_MOCK__.meetingSet({recording:true,conversation:{thread,entity:"acme"}});
+      const timeline = window.RichTimeline, model = timeline.createModel();
+      const host = document.createElement("div");
+      document.querySelector("#meeting-checks").before(host);
+      const common = {threadId:thread,entityId:"acme",turnId:"saved",visibility:"ceo",createdAt:1000};
+      const answer = "Select your draft. `brief-watch launch date`";
+      const draw = state => {
+        timeline.applySnapshot(model,{...common,items:[
+          {...common,id:"saved:text:0",kind:"rich_message",slot:"stream",sequence:0,text:answer},
+          {...common,id:"saved:duration",kind:"work_duration",slot:"terminal",state,startedAt:1000,activeMs:1500}
+        ]});
+        timeline.render(model,host,{now:3000,isExpanded:()=>true,copy:text=>{window.copied=text;}});
+      };
+      draw("working");
+      if (host.textContent.includes("brief-watch") || host.querySelector(".rb-card")) throw Error("raw or actionable while streaming");
+      draw("completed");
+      if (!host.querySelector(".rb-card button")) throw Error("missing picker on reload");
+      host.querySelector(".tl-rich-actions button").click();
+      if (window.copied !== "Select your draft.") throw Error("copied internal control");
+    });
+    await page.setViewportSize({width:600,height:740});
+    await page.waitForFunction(() => document.body.classList.contains("bp-narrow"));
+    assert(await page.evaluate(() => document.body.classList.contains("rail-closed")),"drawer covers the meeting");
+    await page.close();
+  });
+
   for (const theme of ["dark","light"]) await run.check("meeting evidence, selection and separate review in a narrow chat, " + theme, async () => {
     const page = await open(theme,{});
     await page.setViewportSize({width: 600,height: 740});

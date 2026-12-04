@@ -746,7 +746,15 @@
     if (!openingFinding) refreshChecks(true);
   });
 
-  function decorate(body, item) {
+  function copyText(text) {
+    if (!text.includes("`brief-")) return text;
+    return text.replace(/`brief-(?:quote|watch|event|job|coverage)\b[^`]*(?:`|$)/g, "")
+      .replace(/`brief-source (\S+) \d+ (\S+)`/g, "$1 · $2")
+      .replace(/`brief-live ([^`]+)`/g, "$1 (provisional)")
+      .replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  function decorate(body) {
     if (!window.RichBriefThread?.()) return;
     for (const code of body.querySelectorAll("code.tl-md-code")) {
       const text = code.textContent;
@@ -768,5 +776,5 @@
   }
 
   // For the page's own suite: the clock's spelling.
-  window.RichMeetingNotes = { clock, retrySlot, decorate, jobs, refreshChecks, recording: () => audioBusy(st) };
+  window.RichMeetingNotes = { clock, retrySlot, decorate, copyText, jobs, refreshChecks, recording: () => audioBusy(st) };
 })();

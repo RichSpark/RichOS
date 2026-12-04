@@ -2246,7 +2246,9 @@
 
   /// §5.2/§5.4 — Rich's prose. ONE treatment for every run, because `phase` is unknown.
   /// See the header of this file before adding a second one.
-  function renderRichMessage(item, opts) {
+  // A live message has its own closed flag. A reloaded ledger snapshot
+  // carries completion on the turn's duration record instead.
+  function renderRichMessage(item, opts, completed = false) {
     const art = elem("article", "tl-rich");
     art.dataset.messageId = item.id;
     if (item.phase === "proactive") art.classList.add("tl-rich--proactive");
@@ -2268,13 +2270,12 @@
 
     // §5.4's Markdown, and STILL no HTML path: `renderMarkdownInto` builds DOM nodes and
     // text nodes only. `item.text` is the model's text, unchanged and untrusted, and the
-    // `Copy` button below deliberately keeps copying THAT rather than what is on screen —
-    // what he pastes should be what Rich wrote, markers and all.
+    // Copy keeps the original Markdown except for private meeting controls.
     const body = elem("div", "tl-prose");
     body.id = "prose:" + item.id;
-    renderMarkdownInto(body, said(item.text), opts.output);
-    if (item.closed) window.RichMeetingNotes?.decorate?.(body, item);
-    if (!item.closed && item.text) body.classList.add("is-streaming");
+    const closed = completed || item.closed;
+    renderRichProse(body, item.text, opts.output, closed);
+    if (!closed && item.text) body.classList.add("is-streaming");
     art.appendChild(body);
 
     // ROUND 18's BUTTONS UNDER RICH'S LINES ABOUT CLAUDE ACCOUNTS (the CEO 2026-10-06, feedback
@@ -2296,7 +2297,7 @@
     copy.type = "button";
     copy.id = "copy:" + item.id;
     copy.setAttribute("aria-label", "Copy Rich's message");
-    copy.addEventListener("click", () => opts.copy(item.text, copy));
+    copy.addEventListener("click", () => opts.copy(window.RichMeetingNotes?.copyText?.(item.text) ?? item.text, copy));
     actions.appendChild(copy);
     art.appendChild(actions);
     return art;
@@ -3157,7 +3158,7 @@
         flush();
         if (item.kind === "question") lane.appendChild(window.RichQuestions.render(item, opts));
         else if (isLocalNotice(item) && item.text) lane.appendChild(renderLocalNotice(item));
-        else if (isProse(item) && item.text) lane.appendChild(renderRichMessage(item, opts));
+        else if (isProse(item) && item.text) lane.appendChild(renderRichMessage(item, opts, turn.record?.status === "completed"));
       }
       flush();
 
@@ -3412,11 +3413,18 @@
   /// `scheduleProse` (main.js) coalesces on `requestAnimationFrame`, so this runs at most
   /// once per frame per streaming message. At 3938 bytes that is 0.1300 / 16.7 = 0.78% of a
   /// 60Hz frame — and a four-kilobyte answer is a long one.
+  function renderRichProse(node, text, links, closed) {
+    // Wait for the complete reply before offering actions. In particular,
+    // never flash a partially streamed quote payload in the conversation.
+    const shown = closed ? text : text.replace(/`brief-(?:quote|source|coverage|watch|event|live|job)\b[^`]*(?:`|$)/g, "");
+    renderMarkdownInto(node, said(shown), links);
+    if (closed) window.RichMeetingNotes?.decorate?.(node);
+  }
+
   function updateProse(container, messageId, text, closed) {
     const node = container.querySelector('[id="prose:' + cssEscape(messageId) + '"]');
     if (!node) return false;
-    renderMarkdownInto(node, said(text), outputLinks);
-    if (closed) window.RichMeetingNotes?.decorate?.(node, {id: messageId, text});
+    renderRichProse(node, text, outputLinks, closed);
     node.classList.toggle("is-streaming", !closed && !!text);
     return true;
   }
