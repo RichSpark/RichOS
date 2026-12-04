@@ -82,7 +82,14 @@ final class DockInput {
         guard let down, let mouse else { return false }
         return CGEvent.tapIsEnabled(tap: down) && CGEvent.tapIsEnabled(tap: mouse)
     }
-    var ready: Bool { observing && AXIsProcessTrusted() && !IsSecureEventInputEnabled() }
+    var unavailableReason: String? {
+        if !observing { return "Pointer observation stopped" }
+        if !AXIsProcessTrusted() { return "Accessibility access is off" }
+        if IsSecureEventInputEnabled() { return "Secure input is active" }
+        return nil
+    }
+
+    var ready: Bool { unavailableReason == nil }
     var ownsCancel: Bool { keys.owner != nil && escape.map { CGEvent.tapIsEnabled(tap: $0) } == true }
 
     private func install(_ types: [CGEventType], passive: Bool) -> CFMachPort? {

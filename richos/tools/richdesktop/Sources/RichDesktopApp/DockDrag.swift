@@ -12,7 +12,7 @@ final class DockDrag {
         let scale: CGFloat
         let start: CGPoint
         let row: WindowOrderEntry
-        let capable: Bool
+        let unavailableAtPress: String?
         var motion = DockMotion()
         var pull: DockPull
         var windows: [UUID: NativeWindow] = [:]
@@ -40,7 +40,7 @@ final class DockDrag {
         var border = false
 
         init(_ event: DockInput.Pointer, _ row: WindowOrderEntry, _ display: DisplayCoordinates,
-             _ scale: CGFloat, linked: Bool, capable: Bool) {
+             _ scale: CGFloat, linked: Bool, unavailableAtPress: String?) {
             self.display = display
             self.scale = scale
             self.row = row
@@ -48,7 +48,7 @@ final class DockDrag {
             start = event.point
             last = event
             pull = DockPull(at: event.point, linked: linked)
-            self.capable = capable
+            self.unavailableAtPress = unavailableAtPress
         }
 
         var names: [UUID: String] { windows.mapValues { $0.application.localizedName ?? "Window" } }
@@ -91,7 +91,11 @@ final class DockDrag {
         input.windowAtPress = { [weak self] point in self?.hit(point) }
         input.pointer = { [weak self] in self?.receive($0) }
         input.cancel = { [weak self] in self?.cancel(at: $0) }
-        input.lost = { [weak self] in self?.abort() }
+        input.lost = { [weak self] in
+            guard let self else { return }
+            if self.press?.engaged == true { self.explainInterruption("Gesture input was interrupted") }
+            self.abort()
+        }
         grips.action = { [weak self] target, event in self?.handle(target, event) }
         grips.cancel = { [weak self] in
             self?.grip?.canceled = true
@@ -163,7 +167,7 @@ final class DockDrag {
                   let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeFrame.contains(event.point) == true }),
                   let display = DisplayCoordinates(screen: screen) else { return }
             let p = Press(event, row, display, screen.backingScaleFactor, linked: linked,
-                          capable: !event.secureAtPress && input.ready)
+                          unavailableAtPress: event.secureAtPress ? "Secure input is active" : input.unavailableReason)
             press = p
             // A native outer resize already has verified participants. A
             // second hit test at the original point can miss a moving border.
@@ -413,11 +417,17 @@ final class DockDrag {
         return match.key
     }
 
+    private func explainInterruption(_ reason: String) {
+        // Only fixed capability descriptions reach diagnostics.
+        trace.notice("Dock picture unavailable: \(reason, privacy: .public)")
+        notice("Drag docking unavailable · \(reason) · Use Dock…")
+    }
+
     private func engage(_ p: Press) -> Bool {
         if p.engaged { return true }
         guard !p.unavailable, input.stillDown(p.last.press) else { return false }
-        guard p.capable, input.engage(p.last.press) else {
-            notice("Drag docking unavailable · Use Dock…")
+        guard p.unavailableAtPress == nil, input.engage(p.last.press) else {
+            explainInterruption(p.unavailableAtPress ?? input.unavailableReason ?? "Exclusive cancel is unavailable")
             p.unavailable = true
             return false
         }
@@ -431,6 +441,7 @@ final class DockDrag {
         guard p.last.type == .leftMouseDragged else { return }
         guard let drop = p.drop else { resolve(p); return }
         if p.engaged && (!input.ready || !input.ownsCancel) {
+            explainInterruption(input.unavailableReason ?? "Exclusive cancel was interrupted")
             DesktopTiming.record(.dockApproach, span: p.span, outcome: .interrupted, total: p.windows.count)
             abort()
             return
