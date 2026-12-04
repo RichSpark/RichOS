@@ -2,6 +2,17 @@ import CoreGraphics
 import Foundation
 
 public enum CanvasGeometry {
+    /// The bottom-right handle scales the whole selection around its fixed
+    /// upper-left corner. A horizontal or vertical pull alone can shrink it.
+    public static func scaled(_ frame: CGRect, in unit: CGRect, by drag: CGVector, minimumScale: CGFloat) -> CGRect {
+        guard usable(unit) else { return frame }
+        let x = drag.dx / unit.width, y = drag.dy / unit.height
+        let factor = max(minimumScale, 1 + (abs(x) >= abs(y) ? x : y))
+        return CGRect(x: unit.minX + (frame.minX - unit.minX) * factor,
+                      y: unit.minY + (frame.minY - unit.minY) * factor,
+                      width: frame.width * factor, height: frame.height * factor)
+    }
+
     public struct Member: Equatable, Sendable {
         public let id: UUID
         public let frame: CGRect

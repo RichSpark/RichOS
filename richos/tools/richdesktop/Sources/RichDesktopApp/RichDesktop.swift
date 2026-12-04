@@ -2389,7 +2389,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             edit?.resize(tile.id, to: CGSize(width: size.width / canvasScale, height: size.height / canvasScale))
             editSelection = edit?.units([tile.id]) ?? [tile.id]
         } else {
-            if !editSelection.contains(tile.id) { editSelection = [tile.id] }
+            if !editSelection.contains(tile.id) { editSelection = edit?.units([tile.id]) ?? [tile.id] }
             let frame = member?.frame ?? tile.frame
             let centre = CGPoint(x: frame.midX + end.x - start.x, y: frame.midY + end.y - start.y)
             let parent = (member?.groups.count ?? 0) > 1 ? member?.groups.last : nil

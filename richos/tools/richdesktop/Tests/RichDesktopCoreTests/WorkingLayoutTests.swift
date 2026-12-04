@@ -129,6 +129,29 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(result.restoringCanvas(workspace), workspace)
     }
 
+    func testArrangeUsesOneOuterCornerAndOneAnchorForPreviewAndCommit() throws {
+        let left = CGRect(x: 100, y: 50, width: 400, height: 300)
+        let right = CGRect(x: 500, y: 50, width: 200, height: 300)
+        let unit = left.union(right)
+        let tree = DockTree.split(horizontal: true, share: 2.0 / 3, first: .window(a), second: .window(b))
+        var workspace = Workspace(name: "Edit", windows: [], items: [
+            .window(id: a, frame: left), .window(id: b, frame: right)
+        ])
+        workspace.arrangement = DockArrangement(groups: [group: DockLayout(frame: unit, tree: tree)])
+        for drag in [CGVector(dx: -120, dy: 0), CGVector(dx: 0, dy: -60)] {
+            let first = CanvasGeometry.scaled(left, in: unit, by: drag, minimumScale: 0.12)
+            let second = CanvasGeometry.scaled(right, in: unit, by: drag, minimumScale: 0.12)
+            XCTAssertEqual(first.origin, unit.origin)
+            XCTAssertEqual(first.maxX, second.minX)
+            XCTAssertEqual(first.union(second).size, CGSize(width: 480, height: 240))
+            var edit = CanvasArrangement(workspace)
+            edit.resize(b, to: second.size)
+            XCTAssertEqual(edit.workspace.arrangement?.frames(scale: 1), [a: first, b: second])
+            edit.undo()
+            XCTAssertEqual(edit.workspace, workspace)
+        }
+    }
+
     func testWorkspaceJoinMovesOnlyOneLeafAndArrangeTreatsThePairAsAUnit() throws {
         let named = UUID()
         let left = CGRect(x: 10, y: 30, width: 300, height: 320)

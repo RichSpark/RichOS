@@ -257,7 +257,9 @@ final class CanvasSurface: NSView {
         if let dragged {
             if hypot(current.x - anchor.x, current.y - anchor.y) >= 4 {
                 if dragMembers.isEmpty {
-                    if resizing || !highlighted.contains(dragged.id) { highlighted = [dragged.id] }
+                    if resizing || !highlighted.contains(dragged.id) {
+                        highlighted = unitMembers(dragged)
+                    }
                     dragMembers = highlighted.union(highlighted.flatMap { arrangeGroups[$0] ?? [] })
                 }
                 dragOffset = CGVector(dx: current.x - anchor.x, dy: current.y - anchor.y)
@@ -274,27 +276,42 @@ final class CanvasSurface: NSView {
         needsDisplay = true
     }
 
+    private func unitMembers(_ tile: CanvasTile) -> Set<UUID> {
+        guard let members = arrangeGroups[tile.id], members.contains(tile.id) else { return [tile.id] }
+        return Set(members)
+    }
+
+    private func unitFrame(_ tile: CanvasTile) -> CGRect {
+        let members = unitMembers(tile)
+        guard members.count > 1 else { return tile.frame }
+        return CanvasGeometry.enclosingFrame(tiles.filter { members.contains($0.id) }.map(\.frame))
+    }
+
+    private func showsHandle(_ tile: CanvasTile) -> Bool {
+        guard editing, tile.kind != .coveredLabel, highlighted.contains(tile.id) || hovered == tile.id else { return false }
+        let unit = unitFrame(tile)
+        return tile.frame.maxX == unit.maxX && tile.frame.maxY == unit.maxY
+    }
+
     func isResizeHandle(_ tile: CanvasTile, at point: CGPoint) -> Bool {
-        tile.kind != .coveredLabel && highlighted.contains(tile.id) &&
+        showsHandle(tile) &&
         CGRect(x: tile.frame.maxX - 10, y: tile.frame.maxY - 10, width: 20, height: 20).contains(point)
     }
 
     func arrangedSize(of tile: CanvasTile, from start: CGPoint, to end: CGPoint) -> CGSize {
-        let frame = tile.frame
-        let factor = max(24 / min(frame.width, frame.height),
-                         max(1 + (end.x - start.x) / frame.width, 1 + (end.y - start.y) / frame.height))
-        return CGSize(width: frame.width * factor, height: frame.height * factor)
+        scaled(tile.frame, dragging: tile, by: CGVector(dx: end.x - start.x, dy: end.y - start.y)).size
+    }
+
+    private func scaled(_ frame: CGRect, dragging tile: CanvasTile, by delta: CGVector) -> CGRect {
+        CanvasGeometry.scaled(frame, in: unitFrame(tile), by: delta,
+                              minimumScale: 24 / min(tile.frame.width, tile.frame.height))
     }
 
     private func drawnTile(_ original: CanvasTile) -> CanvasTile {
         guard dragOffset != .zero, dragMembers.contains(original.id) else { return original }
         var tile = original
-        if resizing, let dragged, let start = anchor {
-            let end = CGPoint(x: start.x + dragOffset.dx, y: start.y + dragOffset.dy)
-            let factor = arrangedSize(of: dragged, from: start, to: end).width / dragged.frame.width
-            tile.frame = CGRect(x: dragged.frame.minX + (tile.frame.minX - dragged.frame.minX) * factor,
-                                y: dragged.frame.minY + (tile.frame.minY - dragged.frame.minY) * factor,
-                                width: tile.frame.width * factor, height: tile.frame.height * factor)
+        if resizing, let dragged {
+            tile.frame = scaled(original.frame, dragging: dragged, by: dragOffset)
         } else {
             tile.frame = tile.frame.offsetBy(dx: dragOffset.dx, dy: dragOffset.dy)
         }
@@ -537,7 +554,7 @@ final class CanvasSurface: NSView {
                 if centered { frame = Self.iconTitleFrame(in: tile.frame) }
                 drawLabel(label, in: frame, size: 14, color: palette.ink, alignment: centered ? .center : .left)
             }
-            if editing, active, tile.kind != .coveredLabel {
+            if showsHandle(original) {
                 palette.gold.setFill()
                 NSBezierPath(roundedRect: CGRect(x: tile.frame.maxX - 8, y: tile.frame.maxY - 8,
                                                 width: 16, height: 16), xRadius: 4, yRadius: 4).fill()
