@@ -402,7 +402,7 @@ fn proposed_offsets(
     old: &str,
     new: &str,
     quotes: &Value,
-) -> Result<Vec<usize>, String> {
+) -> Result<(Vec<usize>, bool), String> {
     let quotes = quotes
         .as_array()
         .filter(|q| !q.is_empty() && q.len() <= 128)
@@ -425,12 +425,15 @@ fn proposed_offsets(
             }
         }
     }
+    // Two verified excerpts can identify the same edit. Only an unverified
+    // excerpt warrants the partial-match warning.
+    let incomplete = offsets.len() != quotes.len();
     offsets.sort_unstable();
     offsets.dedup();
     if offsets.is_empty() {
         return Err(CHANGED.into());
     }
-    Ok(offsets)
+    Ok((offsets, incomplete))
 }
 
 fn selected_parts<'a>(
@@ -1002,11 +1005,8 @@ fn interpret(row: &Selection, lines: &[Line], answer: &str) -> Result<Option<Val
             if passages(&line.words, new, old).is_err() {
                 return Ok(None);
             }
-            let offsets = proposed_offsets(&original, old, new, &v["passages"])?;
-            let summary = if v["passages"]
-                .as_array()
-                .is_some_and(|q| q.len() > offsets.len())
-            {
+            let (offsets, incomplete) = proposed_offsets(&original, old, new, &v["passages"])?;
+            let summary = if incomplete {
                 "The decision and your draft use different dates. Only verified matches are shown. Check the rest of the draft."
             } else {
                 "The decision and your draft use different dates."
@@ -1872,14 +1872,25 @@ mod tests {
     fn only_identified_occurrences_are_proposed_and_writable() {
         let text = "Launch March 3. Exchange rate on March 3. Join us March 3. March 30.";
         let (old, new) = ("March 3", "April 14");
-        let selected = proposed_offsets(
+        let (selected, incomplete) = proposed_offsets(
             text,
             old,
             new,
             &json!(["Join us March 3.", "Launch March 3."]),
         )
         .unwrap();
-        let mixed = proposed_offsets(
+        assert!(!incomplete);
+        assert_eq!(
+            proposed_offsets(
+                text,
+                old,
+                new,
+                &json!(["Launch March 3.", "Launch March 3.", "Launch March 3"])
+            )
+            .unwrap(),
+            (vec![7], false)
+        );
+        let (mixed, incomplete) = proposed_offsets(
             text,
             old,
             new,
@@ -1895,6 +1906,7 @@ mod tests {
             ]),
         )
         .unwrap();
+        assert!(incomplete);
         assert_eq!(mixed, selected);
         // A unique fragment ending inside March 30 must not select March 3.
         assert_eq!(
@@ -1905,7 +1917,7 @@ mod tests {
                 &json!(["Launch March 3.", "Rate March 3"])
             )
             .unwrap(),
-            [7]
+            (vec![7], true)
         );
         let parts = selected_parts(text, old, new, &selected).unwrap();
         assert_eq!(
