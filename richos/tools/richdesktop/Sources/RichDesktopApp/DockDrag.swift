@@ -32,6 +32,7 @@ final class DockDrag {
         var reportedLoss = false
         var resolving = false
         var attempts = 0
+        var rejected = false
         var nextLookup: TimeInterval = 0
         var lookupIssue = "pending"
         var border = false
@@ -213,14 +214,15 @@ final class DockDrag {
     /// an identified control, sheet or different window as a docking source.
     private func resolve(_ p: Press) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard !p.resolving, p.attempts < 4, now >= p.nextLookup, input.stillDown(p.last.press) else { return }
+        guard !p.rejected, !p.resolving, p.attempts < 24, now >= p.nextLookup,
+              input.stillDown(p.last.press) else { return }
         let row = p.row, point = p.start, border = p.border, display = p.display.nativeFrame
         if p.attempts > 0 {
             guard let live = WindowAccessibility.row(row.number), live.process == row.process,
                   follows(p, live.frame) else { return }
         }
         p.attempts += 1
-        p.nextLookup = now + 0.06
+        p.nextLookup = now + 0.025
         p.resolving = true
         Task { [weak self, weak p] in
             let result = await Task.detached(priority: .userInitiated) {
@@ -233,7 +235,7 @@ final class DockDrag {
             case .reject(let reason):
                 p.lookupIssue = reason
                 p.timer?.invalidate()
-                p.attempts = 4
+                p.rejected = true
             case .ready(let candidates):
                 self.prepare(p, candidates)
             }
@@ -249,7 +251,7 @@ final class DockDrag {
         guard let app = NSRunningApplication(processIdentifier: pid), let launched = app.launchDate,
               let before = WindowAccessibility.row(number), before.process == pid,
               border || before.frame.size == row.frame.size else { return .reject("owner or size changed") }
-        let root = AXUIElementCreateApplication(pid)
+        let root = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(root, 0.08)
         let x = before.frame.minX + point.x - row.frame.minX
         let y = before.frame.minY + point.y - row.frame.minY
@@ -258,16 +260,26 @@ final class DockDrag {
         guard AXUIElementCopyElementAtPosition(root, Float(x), Float(y), &element) == .success,
               let element, AXUIElementGetPid(element, &owner) == .success, owner == pid,
               let role = WindowAccessibility.value(element, kAXRoleAttribute) as? String else { return .retry("hit unavailable") }
+        // A title can travel several points before the app answers. In that
+        // case this hit describes a different spot, even if it found a real
+        // control. Do not classify it as the user's press.
+        guard let sampled = WindowAccessibility.row(number), sampled.process == pid,
+              sampled.frame == before.frame else { return .retry("title moved during hit") }
+        if role == kAXApplicationRole { return .retry("application only") }
         guard border || [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role) else {
-            return .reject("app control")
+            switch role {
+            case kAXButtonRole: return .reject("button")
+            case kAXTextAreaRole, kAXTextFieldRole: return .reject("editor")
+            case kAXScrollAreaRole: return .reject("scroll area")
+            default: return .reject("other control")
+            }
         }
         guard let raw = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute),
               CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .retry("no window at hit") }
         let hit = raw as! AXUIElement
-        guard let first = WindowAccessibility.row(number), first.process == pid,
-              let actual = WindowAccessibility.frame(hit),
+        guard let actual = WindowAccessibility.frame(hit),
               let last = WindowAccessibility.row(number), last.process == pid,
-              actual == first.frame || actual == last.frame else { return .retry("moving frame mismatch") }
+              actual == sampled.frame || actual == last.frame else { return .retry("moving frame mismatch") }
         guard WindowAccessibility.eligible(hit) else { return .reject("ineligible window") }
         let source = NativeWindow(identity: WindowIdentity(process: pid, launched: launched, number: number),
                                   application: app, element: hit, title: app.localizedName ?? "Window",
