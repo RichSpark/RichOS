@@ -332,6 +332,8 @@ final class WorkingLayoutTests: XCTestCase {
                                                        area: CGRect(x: 0, y: 0, width: 1600, height: 1000), scale: 1))
         let limits = [a: CGSize(width: 574, height: 263), b: CGSize(width: 720, height: 448),
                       c: CGSize(width: 708, height: 200), d: CGSize(width: 240, height: 150)]
+        let pair = DockLayout(frame: area, tree: .split(horizontal: true, share: 0.5, first: .window(a), second: .window(b)))
+        XCTAssertNil(pair.plan(limits: limits, scale: 1), "A real split cannot use the overlap allowance")
         let visit = try XCTUnwrap(saved.fit([a, b, c, d], in: area, scale: 1, limits: limits, zoom: false))
         XCTAssertTrue(visit.overlaps)
         XCTAssertTrue(visit.layout.arrangement.groups.isEmpty)
