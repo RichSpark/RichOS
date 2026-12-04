@@ -34,6 +34,9 @@ RICHOS_VOICE_INPUT_WAV. Never on the host's screen (CEO §65).
   preview       Settings, RichScribe, More options: Live preview off by default, switched on, kept
   cleanup-switch     More options: Clean up automatically off by default, on and off by its switch;
                      Learn spelling corrections shown only while it is on
+  writing-switch     More options: Allow writing assistance with Claude off by default; pressing it
+                     shows the privacy notice Clean up and Rewrite show, Not now leaves it off,
+                     Continue turns it on, and pressing it again turns it off (CEO, 2026-12-04)
   cleanup-dictation  with cleanup on, --cleanup-wav (a filler, a false start, "no, make that 25") lands
                      tidied with only the corrected value
   original      RichScribe's menu, Original before edits…, shows the unedited words; Option-F1 at the
@@ -553,6 +556,40 @@ def main():
             self.close_settings()
             problems = [k for k, bad in (('on by default', seen['default_on']), ('Learn shown while cleanup is off', seen['learn_shown_default'] or seen['learn_shown_off']),
                                          ('Learn missing while cleanup is on', not seen['learn_shown_on'])) if bad]
+            if problems:
+                raise StepFailed('; '.join(problems) + ': ' + json.dumps(seen))
+            return seen
+
+        def writing_switch(self):
+            """More options: Allow writing assistance with Claude off by default; pressing it shows the
+            privacy notice, Not now leaves it off, Continue turns it on, and pressing it again turns it off."""
+            title = 'Allow writing assistance with Claude'
+            notice = lambda: self.by_id('dict-writing-notice')
+            self.more_options()
+            seen = {'default_on': self.switch_on(title)}
+            self.shot('writing-0-default.png')
+            self.ax('click', '--title', title, '--role', 'AXCheckBox', '--first')
+            self.until(notice, 10, 'pressing the switch showed no privacy notice')
+            seen['notice_words'] = self.shows_text('Your text and editing instruction are sent to Claude')
+            self.shot('writing-1-notice.png')
+            self.press_title('Not now')
+            self.until(lambda: notice() is None, 10, 'Not now did not close the notice')
+            seen['on_after_not_now'] = self.switch_on(title)
+            self.ax('click', '--title', title, '--role', 'AXCheckBox', '--first')
+            self.until(notice, 10, 'the second press showed no privacy notice')
+            self.press_title('Continue')
+            self.until(lambda: self.switch_on(title) is True or None, 15, 'Continue did not turn the switch on')
+            seen['notice_after_continue'] = bool(notice())
+            self.shot('writing-2-on.png')
+            seen['saved_on'] = guest(self.vm, 'cat ' + shlex.quote(self.data + '/dictation.json'))[:1200]
+            self.toggle(title, False)
+            seen['notice_after_off'] = bool(notice())
+            self.shot('writing-3-off.png')
+            seen['saved_off'] = guest(self.vm, 'cat ' + shlex.quote(self.data + '/dictation.json'))[:1200]
+            self.close_settings()
+            problems = [k for k, bad in (('on by default', seen['default_on']), ('the notice lacks its words', not seen['notice_words']),
+                                         ('on after Not now', seen['on_after_not_now']), ('notice left open after Continue', seen['notice_after_continue']),
+                                         ('notice shown when turning off', seen['notice_after_off'])) if bad]
             if problems:
                 raise StepFailed('; '.join(problems) + ': ' + json.dumps(seen))
             return seen
