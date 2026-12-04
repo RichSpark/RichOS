@@ -39,6 +39,18 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(live.layout.arrangement.group(of: a), group)
     }
 
+    func testSweepCentersLooseDocumentsWithoutReflowForMarginalGrowth() throws {
+        let stack = [WindowPlacement(windowID: a, frame: CGRect(x: 10, y: 90, width: 750, height: 550)),
+                     WindowPlacement(windowID: b, frame: CGRect(x: 800, y: 90, width: 780, height: 410))]
+        let saved = try XCTUnwrap(WorkingLayout.capture(stack, primary: a, links: .init(), area: wide, scale: 2))
+        let visit = try XCTUnwrap(saved.fit([a,b], in: wide, scale: 2, limits: [:], zoom: true))
+        XCTAssertEqual(visit.placements.map { $0.frame.size }, stack.map { $0.frame.size })
+        XCTAssertEqual(visit.placements[1].frame.minX - visit.placements[0].frame.maxX, 40)
+        XCTAssertEqual(visit.placements[0].frame.midY, wide.midY)
+        let larger = try XCTUnwrap(saved.fit([a], in: wide, scale: 2, limits: [:], zoom: true))
+        XCTAssertGreaterThan(larger.placements[0].frame.width, stack[0].frame.width)
+    }
+
     func testControlsDoNotShrinkAnAlreadyClearFramingOnEveryReturn() throws {
         let saved = try sample()
         let inset = wide.insetBy(dx: 0, dy: 44)

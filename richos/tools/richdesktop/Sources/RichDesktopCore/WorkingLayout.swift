@@ -131,7 +131,14 @@ public struct WorkingLayout: Equatable, Sendable {
         let origin = zoom ? bounds : clear ? area : layout.area
         guard CanvasGeometry.usable(origin) else { return nil }
         let factor = min(area.width / origin.width, area.height / origin.height)
-        let unit = zoom ? factor : min(1, factor)
+        // Moving intact documents avoids reflowing editors and browser
+        // pages for a sliver of extra space. Enlarge a sweep when at least
+        // one piece gains a title strip's worth of usable width or height.
+        // Use the same scale for the whole set so gaps and splits agree.
+        let enlarge = zoom && pieces.contains {
+            max($0.frame.width, $0.frame.height) * (factor - 1) >= FocusLayout.titleStripHeight
+        }
+        let unit = enlarge ? factor : min(1, factor)
         func pixel(_ n: CGFloat) -> CGFloat { (n * scale).rounded() / scale }
         var targets: [UUID: CGRect] = [:]
         for piece in pieces {
