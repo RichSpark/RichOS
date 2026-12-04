@@ -502,6 +502,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                workspace.arranged == true || !workspace.liveCanvasMembers.isEmpty {
                 add(workspace.arranged == true ? "Show Miniatures" : "Show Live Windows",
                     #selector(toggleLiveCanvas), to: menu)
+                if workspace.arranged == true, !storageProblem {
+                    let remove = NSMenu()
+                    let members = Set(workspace.items.flatMap(\.windowIDs))
+                    for window in workspace.windows where members.contains(window.id) {
+                        let item = add(window.label + " · " + window.ownerName, #selector(removeWorkspaceMember(_:)), to: remove)
+                        item.image = menuIcon(window.applicationIcon)
+                        item.representedObject = window.id.uuidString
+                    }
+                    if !remove.items.isEmpty {
+                        section("Windows stay open in their apps", in: remove)
+                        add("Remove from Workspace", nil, to: menu).submenu = remove
+                    }
+                }
             }
         }
         if let statusButton = status.button {
@@ -2443,6 +2456,22 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.tiles = covered + tiles
         if !loadingFocus { syncLiveCanvas() }
         refreshChoice(workspace)
+    }
+
+    @objc private func removeWorkspaceMember(_ item: NSMenuItem) {
+        guard case .canvas(let id) = current, edit == nil, !storageProblem, !docking.busy, !loadingFocus,
+              let raw = item.representedObject as? String, let member = UUID(uuidString: raw),
+              let index = library.workspaces.firstIndex(where: { $0.id == id }) else { return }
+        let before = library.workspaces[index]
+        guard before.arranged == true,
+              let next = CanvasArrangement.removingMember(member, from: before, scale: displayScale) else { return }
+        var updated = library
+        updated.workspaces[index] = next
+        if persist(updated) {
+            docking.recordArrange(from: before, to: next, name: "Remove from Workspace")
+            show(current, record: false)
+            showFocusNotice("Removed from this workspace. The window stays open in its app.")
+        }
     }
 
     @objc private func toggleLiveCanvas() {

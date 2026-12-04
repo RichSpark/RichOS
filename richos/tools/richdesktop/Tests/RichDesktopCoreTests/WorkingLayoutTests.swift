@@ -92,6 +92,11 @@ final class WorkingLayoutTests: XCTestCase {
         edit.resize(a, to: CGSize(width: 240, height: 200))
         XCTAssertEqual(edit.workspace.arrangement?.groups[group]?.frame.size, CGSize(width: 480, height: 200))
         XCTAssertEqual(Set(edit.workspace.liveCanvasMembers), [a, b])
+        let removed = try XCTUnwrap(CanvasArrangement.removingMember(a, from: edit.workspace, scale: 1))
+        XCTAssertNil(removed.arrangement)
+        let kept = CanvasGeometry.members(in: edit.workspace.items).filter { $0.id != a }
+        XCTAssertEqual(CanvasGeometry.members(in: removed.items), kept)
+        XCTAssertNil(CanvasArrangement.removingMember(a, from: removed, scale: 1))
         XCTAssertEqual(edit.workspace.arrangement?.groups[group]?.tree, tree)
         edit.undo()
         edit.undo()

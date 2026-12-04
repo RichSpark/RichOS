@@ -110,6 +110,36 @@ public struct CanvasArrangement {
         change(items)
     }
 
+    /// Leaving a live workspace removes just the chosen member. Arrange
+    /// still edits a linked unit as a whole. Keep the source record for
+    /// saved views and Undo, and never ask the owning app to close anything.
+    public static func removingMember(_ id: UUID, from original: Workspace, scale: CGFloat) -> Workspace? {
+        guard original.items.contains(where: { $0.windowIDs.contains(id) }) else { return nil }
+        var result = original
+        var links = original.arrangement ?? DockArrangement()
+        var frames: [UUID: CGRect] = [:]
+        if let key = links.group(of: id), let old = links.groups[key] {
+            guard let next = old.removing(id, scale: scale), let plan = next.plan(scale: scale) else { return nil }
+            frames = plan.frames
+            links.groups[key] = next.tree.members.count > 1 ? next : nil
+            links.filledFrom[key] = nil
+            links.looseSizes[id] = nil
+            if next.tree.members.count == 1 {
+                for survivor in next.tree.members { links.looseSizes[survivor] = nil }
+            }
+        }
+        result.items = editFrames(original.items) { item, transform in
+            if item.id == id { return nil }
+            guard let frame = frames[item.id] else { return item }
+            return item.withFrame(frame.applying(transform.inverted()))
+        }
+        for index in result.windows.indices {
+            if let frame = frames[result.windows[index].id] { result.windows[index].nativeSize = frame.size }
+        }
+        result.arrangement = links.groups.isEmpty ? nil : links
+        return result
+    }
+
     public mutating func moveWindow(_ id: UUID, into groupID: UUID?, by distance: CGVector) {
         if workspace.arrangement?.group(of: id) != nil {
             move([id], by: distance)

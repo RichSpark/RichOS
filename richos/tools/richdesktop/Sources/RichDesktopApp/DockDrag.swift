@@ -94,8 +94,8 @@ final class DockDrag {
     var undoCanvas: (DockChange.CanvasEdit) -> Bool = { _ in false }
     var canvasMatches: (Workspace) -> Bool = { _ in false }
 
-    func recordArrange(from before: Workspace, to after: Workspace) {
-        var entry = DockChange(name: "Arrange", before: layout, after: layout, original: [:], result: [:])
+    func recordArrange(from before: Workspace, to after: Workspace, name: String = "Arrange") {
+        var entry = DockChange(name: name, before: layout, after: layout, original: [:], result: [:])
         entry.canvas = .init(before: before, after: after)
         history.record(entry)
         changed()
