@@ -257,8 +257,9 @@ else
 
     # The skip must be ANNOUNCED. A silent skip is its own defect: an operator
     # who meant to repoint would walk away believing they had.
-    if printf '%s' "$WT_OUT" | grep -qF 'LINKED GIT WORKTREE' \
-       && printf '%s' "$WT_OUT" | grep -qF -- '--force-engine-pointer'; then
+    # grep -q can close a pipe on its first match and fail printf under pipefail.
+    if grep -qF 'LINKED GIT WORKTREE' <<< "$WT_OUT" \
+       && grep -qF -- '--force-engine-pointer' <<< "$WT_OUT"; then
         ok "6d' ...and says so, naming the escape hatch"
     else
         bad "6d' the worktree skip was silent or unexplained" "$(printf '%s' "$WT_OUT" | tail -3 | tr '\n' ' ')"
