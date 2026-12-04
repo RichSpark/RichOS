@@ -4985,10 +4985,13 @@ fn route_visible_request(classifier: Option<Arc<Mutex<crate::request_classifier:
         let scope:crate::status_tools::StatusToolScope=serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         let active=continuity.as_ref().ok_or("Missing routing scope")?.1.clone();
         let active:crate::ecs::ToolScope=serde_json::from_slice(&std::fs::read(active).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-        let mut classifier=classifier.lock().unwrap();
         let mut saving=None;
         let result=crate::routing::route(path,&scope,&active,&session_id,&context,|original,context| {
-            let choice=classifier.classify(original,context,current_recording,|| {
+            // The classifier has no access to this recording. Let Rich inspect
+            // evidence before the ordinary handoff. route() still recognizes
+            // an already accepted request on replay, including after restart.
+            if current_recording { return Ok("meeting".into()); }
+            let choice=classifier.lock().unwrap().classify(original,context,false,|| {
                 let op=operation.lock().unwrap();op.active && op.requested
             });
             saving=Some(operation.lock().unwrap());
@@ -6350,7 +6353,7 @@ for prompt,expected in cases:
     response=read()["response"]["response"]
     context=response.get("hookSpecificOutput",{}).get("additionalContext","")
     routing=next(json.loads(line) for line in context.splitlines() if line.startswith("{") and "execution_routing" in line)
-    assert routing["owner"]=="rich" and routing["classifier"]=="rich", routing
+    assert routing["owner"]=="rich" and routing["classifier"]==("meeting" if expected else "rich"), routing
     assert ("current_recording" in context)==expected, context
     assert "quoted_live_meeting_evidence" not in context and "Three customers" not in context, context
     send({"type":"assistant","message":{"content":[{"type":"text","text":"Context checked."}]}})
