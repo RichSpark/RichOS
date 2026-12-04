@@ -204,6 +204,15 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(edit.canUndo)
     }
 
+    func testOpeningCanvasCannotSplitOneWheelBurstOrHandOffItsTail() {
+        var wheel = WheelNavigation()
+        XCTAssertEqual(wheel.scroll(2, units: .lines, phase: .direct, at: 1, deliveredAt: 1), .up)
+        XCTAssertNil(wheel.scroll(2, units: .lines, phase: .direct, at: 1.04, deliveredAt: 1.4))
+        XCTAssertEqual(wheel.handoff(at: 1.5), .waitingForQuiet)
+        XCTAssertEqual(wheel.handoff(at: 1.63), .ready)
+        XCTAssertEqual(wheel.scroll(2, units: .lines, phase: .direct, at: 1.7, deliveredAt: 1.7), .up)
+    }
+
     func testLongCoastKeepsPreviewUntilQuietAndTrackpadMomentumCannotStep() {
         var wheel = WheelNavigation()
         XCTAssertEqual(wheel.scroll(26, units: .points, phase: .direct, at: 1), .up)

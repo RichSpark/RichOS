@@ -2944,7 +2944,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let delta = controls.invertsWheel ? -event.scrollingDeltaY : event.scrollingDeltaY
         guard phase == .momentumEnded || (delta != 0 && abs(delta) >= abs(event.scrollingDeltaX)) else { return }
         let step = wheel.scroll(Double(delta), units: event.hasPreciseScrollingDeltas ? .points : .lines,
-                                phase: phase, at: now)
+                                phase: phase, at: event.timestamp, deliveredAt: now)
         wheelSettled?.invalidate()
         if phase == .momentumEnded { wheelStatus.text = "settled" }
         else {
