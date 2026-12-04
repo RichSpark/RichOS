@@ -432,6 +432,13 @@ impl WorkHost {
         backend.inner.lock().unwrap().cut.entry(session.to_string()).or_default().push(input);
     }
 
+    // A specialist's return can finish through the between-turn sink or a live input.
+    // Publish witnessed files in all three paths so an open Output panel sees them too.
+    fn finish_successful_turn(&self, backend: &Backend, binding: &ThreadBinding, session: &str) {
+        self.settle_cut(backend, binding, session);
+        self.project_output(binding, session);
+    }
+
     /// **A turn of `session` ended with `end_turn`**: the input that session was given in an
     /// earlier turn that did not ([`Inner::cut`]) is done now, as it would have been had its own
     /// turn ended so. A handoff whose job is still open stays open on its record, as at any
@@ -795,7 +802,7 @@ impl WorkHost {
             };
             if let Err(error) = receipt { eprintln!("[richos] native input receipt remains pending: {error}"); }
             if succeeded {
-                if let Some(session) = session.as_deref() { host.settle_cut(&backend, &binding, session); }
+                if let Some(session) = session.as_deref() { host.finish_successful_turn(&backend, &binding, session); }
             }
             if outcome.report_failure {
                 if let Some(wait) = host.overload_wait(&backend, &binding, &outcome.result) {
@@ -982,7 +989,7 @@ impl WorkHost {
     fn observe_automatic_turn(self: &Arc<Self>, backend: &Arc<Backend>, binding: &ThreadBinding, session: &str,
         result: &Result<String, String>) {
         if result.as_ref().is_ok_and(|reason| reason == "end_turn") {
-            self.settle_cut(backend, binding, session);
+            self.finish_successful_turn(backend, binding, session);
         }
         if let Some(wait) = self.overload_wait(backend, binding, result) {
             let fact = serde_json::json!({"event":"turn_overload","error":result.as_ref().err(),"waited_minutes":wait.as_secs()/60});
@@ -1707,11 +1714,10 @@ impl WorkHost {
             if reason != "end_turn" {
                 return Err(format!("Operator input did not complete: {reason}"));
             }
-            self.settle_cut(backend, binding, &session);
+            self.finish_successful_turn(backend, binding, &session);
             let lease = guard
                 .as_mut()
                 .ok_or("The operator connection closed during team reload")?;
-            self.project_output(binding, &session);
             self.reload_team_after_turn(backend, binding, lease.as_mut())?;
             Ok(session)
         }
@@ -4262,6 +4268,54 @@ mod tests {
         until("the sweep at the end of an automatic turn with nothing open",
               ||moments.lock().unwrap().contains(&crate::app_cleanup::Moment::Settled));
         m.host.shutdown();m.h.host.shutdown();std::fs::remove_dir_all(&m.h.root).unwrap();
+    }
+
+    #[test]
+    fn an_open_output_panel_hears_stus_write_when_the_specialist_returns() {
+        use crate::output::{Entry, OutputObserver, OutputStore, WRITES_FILE};
+
+        #[derive(Default)]
+        struct Panel(Mutex<Vec<serde_json::Value>>);
+        impl OutputObserver for Panel {
+            fn on_output(&self, thread: &str, added: &[Entry], count: usize) {
+                self.0.lock().unwrap().push(crate::output::event_payload(thread, added, count));
+            }
+        }
+
+        let m = stu_on_account_one();
+        settled(&m);
+        let thread = m.h.binding.thread_id();
+        let backend = m.host.backend(thread).unwrap();
+        let session = backend.inner.lock().unwrap().lease_session.clone().unwrap();
+        let job = assignment::register(&m.h.state, &registration(&m.h)).unwrap();
+        assignment::note_start(&m.h.state, m.h.binding.entity_id().as_str(), thread, &job.id, &session, vec![]).unwrap();
+
+        // Leave Output open on the empty thread. Calling list again would import the
+        // write itself and hide a missing notification from the automatic turn.
+        let panel = Arc::new(Panel::default());
+        let store = OutputStore::for_data_dir(&m.h.root).with_observer(panel.clone());
+        assert!(store.project(thread).unwrap().files.is_empty());
+        m.host.set_output_store(store);
+        automatic_turn_starts(&m);
+        let file = m.h.root.join("comparison.md");
+        std::fs::write(&file, "For review").unwrap();
+        let evidence = m.h.state.join("evidence").join(&session);
+        std::fs::create_dir_all(&evidence).unwrap();
+        let write = serde_json::json!({"schema":1, "session_id":session, "agent_id":null,
+            "tool_use_id":"save", "path":file, "at":crate::util::now_millis(), "source":"hook"});
+        std::fs::write(evidence.join(WRITES_FILE), format!("{write}\n")).unwrap();
+        automatic_turn_ends(&m);
+        let events = panel.0.lock().unwrap().clone();
+        assert_eq!(events.len(), 1, "the open panel never heard about the saved comparison");
+        assert_eq!(events[0]["threadId"], thread);
+        assert_eq!(events[0]["count"], 1);
+        assert_eq!(events[0]["added"][0]["path"], file.to_str().unwrap());
+        automatic_turn(&m);
+        assert_eq!(panel.0.lock().unwrap().len(), 1, "the next turn announced the same file again");
+
+        m.host.shutdown();
+        m.h.host.shutdown();
+        std::fs::remove_dir_all(&m.h.root).unwrap();
     }
 
     #[test]
