@@ -251,7 +251,15 @@ pub(super) fn load(marker: &Path) -> Option<Book> {
     match fs::read(marker.with_file_name("meeting-checks.json")) {
         Ok(bytes) => {
             let mut book: Book = serde_json::from_slice(&bytes).ok()?;
-            for row in book.rows.values_mut().filter(|s| s.armed) {
+            for row in book.rows.values_mut() {
+                // Do not raise the same pre-call prompt again after relaunch.
+                // Leave the result available on request until the event starts.
+                if matches!(row.target, Target::Event { .. }) && row.finding.is_some() {
+                    row.notified = false;
+                }
+                if !row.armed {
+                    continue;
+                }
                 match &mut row.target {
                     Target::Event {
                         attempted: true, ..
@@ -419,6 +427,15 @@ impl Selection {
             && matches!(&self.target,Target::Event { invite,attempted:false }
             if now.saturating_add(600_000)>=invite.start)
     }
+    fn current_event(&self, m: &Meetings) -> bool {
+        let Target::Event { invite, .. } = &self.target else {
+            return true;
+        };
+        let local = invitations(m);
+        let paused = m.inner.lock().unwrap().monitor.paused();
+        invite_current(invite, &local, paused, now_millis())
+    }
+
     fn visible(&self, paused: bool, now: u64) -> bool {
         self.finding.is_some()
             && !self.revealed
@@ -477,6 +494,15 @@ fn still_bound(m: &Meetings, row: &Selection) -> bool {
     view.threads()
         .iter()
         .any(|t| t.id == row.thread && t.entity_id.as_ref() == Some(&row.entity))
+}
+
+fn invite_current(
+    invite: &meeting_calendar::Invite,
+    local: &[meeting_calendar::Invite],
+    paused: bool,
+    now: u64,
+) -> bool {
+    !paused && now < invite.start && local.contains(invite)
 }
 
 fn invitations(m: &Meetings) -> Vec<meeting_calendar::Invite> {
@@ -605,6 +631,11 @@ pub fn meeting_check(
                     else {
                         return Err(CHANGED.into());
                     };
+                    if old.armed {
+                        return Err(
+                            "Cancel the current draft check before choosing another.".into()
+                        );
+                    }
                     if previous.busy || old.notified || old.finding.is_some() || previous.count >= 3
                     {
                         return Err(
@@ -643,14 +674,8 @@ pub fn meeting_check(
             if action == "review" {
                 let paused = m.inner.lock().unwrap().monitor.paused();
                 let row = m.update(|b| Ok(selected(b, id, &entity, &thread)?.clone()))?;
-                if let Target::Event { invite, .. } = &row.target {
-                    if !row.revealed
-                        && (!row.visible(paused, now)
-                            || !invitations(&m).contains(invite)
-                            || now_millis() >= invite.start)
-                    {
-                        return Err("The invitation is no longer current. Ask directly.".into());
-                    }
+                if !row.revealed && (!row.visible(paused, now) || !row.current_event(&m)) {
+                    return Err("This finding is no longer current. Ask directly.".into());
                 }
             }
             let row = m.update(|b| {
@@ -795,6 +820,12 @@ fn decide(m: &Meetings, row: &Selection, lines: &[Line]) -> Result<Option<Value>
         &input,
         Duration::from_secs(45),
     )?;
+    interpret(row, lines, &answer)
+}
+
+// Model text never supplies a path, a command or a citation. Recover the
+// passage from the exact bounded input and retain only the reviewed fields.
+fn interpret(row: &Selection, lines: &[Line], answer: &str) -> Result<Option<Value>, String> {
     let answer = answer.trim();
     let json = answer
         .strip_prefix("```json")
@@ -1090,19 +1121,20 @@ impl Meetings {
 
     fn finish_check(self: &Arc<Self>, row: Selection, lines: Vec<Line>) {
         let start = Instant::now();
-        let mut result = if lines.is_empty() {
+        // A selection can be canceled or lose its company while a provider
+        // read is outstanding. Do not send the history for a stale selection.
+        let armed = self.checks.lock().ok().is_some_and(|b| {
+            b.as_ref()
+                .and_then(|b| b.rows.get(&row.id))
+                .is_some_and(|s| s.armed && s.entity == row.entity && s.thread == row.thread)
+        });
+        let mut result = if lines.is_empty() || !armed || !still_bound(self, &row) {
             Err(UNAVAILABLE.into())
         } else {
             decide(self, &row, &lines)
         };
-        if let Target::Event { invite, .. } = &row.target {
-            if !still_bound(self, &row)
-                || !invitations(self).contains(invite)
-                || self.inner.lock().unwrap().monitor.paused()
-                || now_millis() >= invite.start
-            {
-                result = Err(UNAVAILABLE.into());
-            }
+        if !still_bound(self, &row) || !row.current_event(self) {
+            result = Err(UNAVAILABLE.into());
         }
         eprintln!(
             "[richos] meeting notes: selected check outcome={} elapsed_ms={}",
@@ -1186,7 +1218,7 @@ impl Meetings {
                 s.visible(paused, now_millis())
                     && match &s.target {
                         Target::Draft { dir: d, .. } => Some(d) == dir.as_ref(),
-                        Target::Event { .. } => true,
+                        Target::Event { .. } => s.notified,
                     }
             })
             .map(|s| s.id.clone())
@@ -1365,6 +1397,30 @@ mod tests {
         if let Target::Event { attempted, .. } = &mut row.target {
             *attempted = true;
         }
+        let Target::Event { invite, .. } = &row.target else {
+            unreachable!()
+        };
+        let current = std::slice::from_ref(invite);
+        assert!(invite_current(invite, current, false, 899999));
+        assert!(!invite_current(invite, current, true, 899999));
+        assert!(!invite_current(invite, current, false, invite.start));
+        assert!(!invite_current(invite, &[], false, 899999));
+        let mut changed = invite.clone();
+        changed.people.insert("other@example.test".into());
+        assert!(!invite_current(invite, &[changed], false, 899999));
+        let mut moved = invite.clone();
+        moved.start += 60000;
+        assert!(!invite_current(invite, &[moved], false, 899999));
+        let lines = [line(7000, "I promised to send a quote.")];
+        let result = interpret(&row, &lines, r#"{"index":0,"summary":"Open in the meeting record.","send":true,"evidence":"invented"}"#).unwrap().unwrap();
+        assert_eq!(result["evidence"], json!(lines[0]));
+        assert!(result["send"].is_null());
+        assert!(result["coverage"]
+            .as_str()
+            .unwrap()
+            .contains("did not check mail"));
+        assert!(interpret(&row, &lines, "null").unwrap().is_none());
+        assert!(interpret(&row, &lines, r#"{"index":1,"summary":"Unsupported"}"#).is_err());
         let mut restored: Selection = serde_json::from_value(json!(row)).unwrap();
         assert!(!restored.due(300001));
         restored.finding = Some(json!({"private":"promise"}));
@@ -1374,6 +1430,50 @@ mod tests {
         assert!(!restored.summary().to_string().contains("promise"));
         restored.dismissed = true;
         assert!(!restored.visible(false, 899999));
+    }
+
+    #[test]
+    fn relaunch_keeps_the_attempt_but_never_replays_a_private_prompt() {
+        let dir = std::env::temp_dir().join(format!("meeting-relaunch-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let invite = meeting_calendar::Invite {
+            uid: "one".into(),
+            revision: "one".into(),
+            id: "one".into(),
+            vendor: "google".into(),
+            account: "a".into(),
+            title: "Meeting".into(),
+            start: 900000,
+            end: 1000000,
+            organizer: "a@example.test".into(),
+            people: Default::default(),
+        };
+        let mut book = Book::default();
+        let mut row = Selection::new(
+            "one".into(),
+            "company".into(),
+            "thread".into(),
+            Target::Event {
+                invite,
+                attempted: true,
+            },
+        );
+        book.rows.insert(row.id.clone(), row.clone());
+        row.id = "two".into();
+        row.armed = false;
+        row.finding = Some(json!({"private":"promise"}));
+        book.rows.insert(row.id.clone(), row);
+        fs::write(
+            dir.join("meeting-checks.json"),
+            serde_json::to_vec(&book).unwrap(),
+        )
+        .unwrap();
+        let restored = load(&dir.join("marker")).unwrap();
+        assert!(!restored.rows["one"].armed);
+        assert!(!restored.rows["one"].due(300001));
+        assert!(!restored.rows["two"].notified);
+        assert!(restored.rows["two"].visible(false, 300001));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

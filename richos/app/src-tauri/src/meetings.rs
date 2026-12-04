@@ -460,6 +460,7 @@ pub fn start(app: &AppHandle) {
         }),
     });
     app.manage(meetings.clone());
+    meetings.invalidate_invites();
     meetings.publish_checks();
     // Meetings recorded before a quit, an update or a crash whose notes were never said: found
     // NOW, before the watcher can start this launch's first recording (whose meeting.json is
