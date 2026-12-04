@@ -45,7 +45,7 @@ struct NativeWindow {
     }
 }
 
-struct WindowOrderEntry {
+struct WindowOrderEntry: Equatable {
     let number: CGWindowID
     let process: pid_t
     let frame: CGRect
@@ -246,7 +246,7 @@ enum WindowAccessibility {
         }
     }
 
-    private static func visibleStack(on display: CGRect) -> [WindowOrderEntry] {
+    static func visibleStack(on display: CGRect) -> [WindowOrderEntry] {
         let owner = ProcessInfo.processInfo.processIdentifier
         return order().filter { $0.frame.intersects(display) && $0.process != owner }
     }

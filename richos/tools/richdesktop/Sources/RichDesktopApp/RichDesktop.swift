@@ -35,6 +35,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     fileprivate static let openViewNotice = Notification.Name("app.richos.richdesktop.open-saved-view")
     private let desktopTile = UUID()
     private var desk: Workspace?
+    private var picturedStack: [WindowOrderEntry]?
+    private var sweepChanged = false
     private var deskWindows: [UUID: NativeWindow] = [:]
     private var returnToWindow: NativeWindow?
     private var displayScale: CGFloat {
@@ -314,6 +316,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshDocking()
+                self.checkDeskPicture()
                 if self.current == .desktop, !self.backgroundOnly { self.updateControls() }
                 self.controls.refreshDock()
             }
@@ -694,6 +697,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         choice.open = { [weak self] in
             guard let self, let choice = self.choice, let id = current.workspaceID else { return }
+            if current == .canvas(desktopTile), picturedStack == nil || !checkDeskPicture() {
+                surface.showNotice("The windows changed. Check the selection and try again.")
+                return
+            }
             let ids = sweep.map(\.id).filter(choice.selected.contains)
             guard !ids.isEmpty else { return }
             openFraming(id, members: ids)
@@ -1603,6 +1610,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addWindowsPopup = nil
         clearGroupName()
         frozenSweep = nil
+        sweepChanged = false
+        picturedStack = nil
         dismissChoice()
         if view != .desktop { returnToWindow = nil }
         changeVisit(to: view, fresh: freshVisit)
@@ -1819,15 +1828,49 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// While the desk is small, compare just the native row numbers, order
+    /// and frames. Read document attributes again only after a real change.
+    /// During a drag keep the original picture and reject that gesture.
+    @discardableResult
+    private func checkDeskPicture() -> Bool {
+        guard current == .canvas(desktopTile), let coordinates, let picturedStack else { return true }
+        let now = WindowAccessibility.visibleStack(on: coordinates.nativeFrame)
+        guard now != picturedStack || sweepChanged else { return true }
+        if frozenSweep != nil {
+            let represented = Set(deskWindows.values.map { $0.identity.number })
+            if !sweepChanged, now.filter({ represented.contains($0.number) }) ==
+                picturedStack.filter({ represented.contains($0.number) }) { return true }
+            sweepChanged = true
+            surface.highlighted = []
+            surface.sweepCaption = "The windows changed. Choose them again."
+            return false
+        }
+        self.picturedStack = nil
+        let token = generation
+        mapTask?.cancel()
+        mapTask = Task { [weak self] in await self?.refreshDesk(token) }
+        return false
+    }
+
     /// Project the real desk only after the previous visit has returned its
     /// borrowed windows. No named workspace or source is created on disk.
     private func refreshDesk(_ token: Int) async {
         guard let coordinates else { return }
+        let rows = WindowAccessibility.visibleStack(on: coordinates.nativeFrame)
         let stack = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
         guard !Task.isCancelled, generation == token, current == .canvas(desktopTile) else { return }
+        picturedStack = rows
+        if frozenSweep != nil {
+            sweepChanged = true
+            return
+        }
+        let chosen = choice?.selected ?? []
         desk = makeDesk(stack)
         nativeWindows = deskWindows
         render()
+        if !chosen.isSubset(of: Set(deskWindows.keys)) {
+            surface.showNotice("A chosen window is gone. Check the selection.")
+        }
         refreshPreviews()
         rebuildMenu()
     }
@@ -2669,8 +2712,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard pendingFocus == nil, !wheelPreview, !stagePreview else { return }
         let unavailable = Set(currentWorkspace?.windows.filter { $0.visibility == .fullscreen || $0.visibility == .offSpace }.map(\.id) ?? [])
         if frozenSweep == nil { frozenSweep = sweep }
-        defer { if commit { frozenSweep = nil } }
-        guard frozenSweep == sweep else {
+        defer {
+            if commit {
+                frozenSweep = nil
+                if sweepChanged {
+                    sweepSpan = nil
+                    checkDeskPicture()
+                    sweepChanged = false
+                    surface.showNotice("The windows changed. Choose them again.")
+                }
+            }
+        }
+        if commit, current == .canvas(desktopTile), picturedStack == nil || !checkDeskPicture() {
+            sweepChanged = true
+        }
+        guard !sweepChanged, frozenSweep == sweep else {
             surface.highlighted = choice?.selected ?? []
             surface.sweepCaption = "The windows changed. Choose them again."
             surface.hint = surface.sweepCaption
