@@ -346,6 +346,7 @@ struct DesktopSettings: View {
 struct DesktopWheelHint: View {
     @Environment(\.colorScheme) private var scheme
     let reverse: Bool
+    let overview: Bool
     let close: () -> Void
 
     var body: some View {
@@ -353,8 +354,8 @@ struct DesktopWheelHint: View {
             Image(systemName: "computermouse").font(.system(size: 20))
                 .foregroundStyle(Color(nsColor: DesktopDesign(scheme).goldText))
                 .accessibilityHidden(true)
-            (Text("Roll the mouse wheel here or anywhere on empty space above. ").fontWeight(.semibold)
-             + Text(reverse ? "Down steps out, up steps back in." : "Up steps out, down steps back in."))
+            (Text(overview ? "Roll the mouse wheel over Desktop or a workspace to enter it. " : "Roll here to zoom out. ").fontWeight(.semibold)
+             + Text(reverse ? "Down steps out and up steps in." : "Up steps out and down steps in."))
             Button(action: close) {
                 Image(systemName: "xmark").frame(width: 28, height: 28).contentShape(Rectangle())
             }

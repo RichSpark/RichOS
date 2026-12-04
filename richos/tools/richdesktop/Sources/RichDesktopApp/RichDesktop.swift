@@ -74,6 +74,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var focusNoticeExpiry: Task<Void, Never>?
     private let wheelStatus = DesktopWheelStatus()
     private var wheelSettled: Timer?
+    private var statusScroll: Any?
     private var catalogue: SavedViewsPanel!
     private var dockMonitor: Timer?
     private var dockingSuspensions = Set<Notification.Name>()
@@ -191,6 +192,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.scroll(event, at: CGPoint(x: -1, y: -1))
         })
         controls.previewUndo = { [weak self] show in self?.docking.previewUndo(show) }
+        controls.approach = { [weak self] in
+            guard let self, !DesktopPreferences.enabled(.wheelHintSeen), wheelHintWindow == nil,
+                  current != .overview, NSEvent.pressedMouseButtons == 0 else { return }
+            showWheelHint()
+        }
         wheel.pointThreshold = 24 * controls.sensitivity
         wheel.lineThreshold = 2 * controls.sensitivity
         appliedPreviews = controls.previewsEnabled
@@ -217,6 +223,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         focus.orderIssue = { [weak self] in
             self?.showFocusNotice("Window order changed. Select the document you want to continue in.")
         }
+        // The status button remains a wheel surface when the Dock has no
+        // safe room. Never intercept a menu list or another app's scroll.
+        statusScroll = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, let button = status.button, let window = button.window, event.window === window,
+                  button.bounds.contains(button.convert(event.locationInWindow, from: nil)) else { return event }
+            self.scroll(event, at: CGPoint(x: -1, y: -1))
+            return nil
+        }
         configure(desktopDock)
         continueLaunch()
     }
@@ -230,7 +244,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let lastDockNotice, lastDockNotice === focusNotice else { return }
             dismissFocusNotice()
         }
-        owner.changed = { [weak self] in self?.updateControls(); self?.rebuildMenu() }
+        owner.changed = { [weak self, weak owner] in
+            guard let self, let owner, owner === docking else { return }
+            updateControls()
+            rebuildMenu()
+            if !owner.arrangement.filledFrom.isEmpty, !DesktopPreferences.enabled(.fillHintSeen),
+               controls.anchor(for: .overview) != nil {
+                DesktopPreferences.set(.fillHintSeen, true)
+                showWheelHint()
+            }
+        }
         owner.joinHint = { [weak self] join in
             guard let self, case .canvas = current, let workspace = currentWorkspace else { return nil }
             let items = CanvasGeometry.members(in: workspace.items)
@@ -377,6 +400,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stopObservingFocusedEscape()
         panel.orderOut(nil)
         controls.dismiss()
+        if let statusScroll { NSEvent.removeMonitor(statusScroll); self.statusScroll = nil }
         dockMonitor?.invalidate()
         focusMonitor?.invalidate()
         handoff?.cancel()
@@ -873,7 +897,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !storageProblem, paused == nil { enabled.insert(.save) }
         let depth: Int
         switch current {
-        case .desktop, .overview: depth = 0
+        case .desktop: depth = 2
+        case .overview: depth = 0
         case .canvas: depth = 1
         case .focus(_, _, true): depth = 3
         case .focus, .saved: depth = 2
@@ -1060,7 +1085,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func showWheelHint() {
         wheelHintWindow?.close()
-        let hint = DesktopPopup(title: "Mouse wheel navigation", content: DesktopWheelHint(reverse: controls.invertsWheel,
+        let hint = DesktopPopup(title: "Mouse wheel navigation", content: DesktopWheelHint(reverse: controls.invertsWheel, overview: current == .overview,
                                                                                            close: { [weak self] in
             self?.dismissWheelHint()
         }))
@@ -2549,7 +2574,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let step else { return }
         dismissWheelHint()
         let start = current
-        if step == .up { stepOut() }
+        if step == .up, pendingFocus == .desktop {
+            handoff?.cancel()
+            pendingFocus = nil
+            wheelWaiting = false
+            wheelPreview = false
+            returnToWindow = nil
+            surface.pointerNotice = nil
+            render()
+        } else if step == .up { stepOut() }
         else { stepIn(at: point, wheelDriven: true) }
         let direction = step == .up ? "out" : "in"
         wheelStatus.text = start == current ? "at the end, coasting" : "1 step \(direction), coasting"
@@ -2569,7 +2602,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .canvas(let id):
             if id == desktopTile {
                 returnToWindow = surface.tile(at: point).flatMap { deskWindows[$0.id] }
-                desktop()
+                if wheelDriven { scheduleWheelFocus(.desktop) } else { desktop() }
                 return
             }
             let group = surface.group(at: point).flatMap { groupMembers[$0.id] }
@@ -2602,7 +2635,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func scheduleWheelFocus(_ view: DesktopView) {
-        show(view, deferFocus: true)
+        if view == .desktop {
+            surface.pointerNotice = (CGPoint(x: surface.bounds.midX, y: 74), "Finishing Scroll")
+        } else {
+            show(view, deferFocus: true)
+        }
         pendingFocus = view
         wheelWaiting = true
         handoff?.cancel()
@@ -2615,7 +2652,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.wheelWaiting = false
                     self.surface.pointerNotice = nil
                     DesktopTiming.record(.wheelSettle, span: span, outcome: self.wheelPreview ? .interrupted : .complete)
-                    if self.wheelPreview { self.renderWheelPreviews() }
+                    if pending == .desktop {
+                        if self.wheelPreview {
+                            self.surface.hint = "Click a window or press Return to resume Desktop."
+                        } else { self.desktop() }
+                    } else if self.wheelPreview { self.renderWheelPreviews() }
                     else { self.beginFocus(pending) }
                     return
                 case .showPreview:
@@ -2624,7 +2665,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.preferredMember = nil
                         self.surface.highlighted = []
                         self.surface.pointerNotice = nil
-                        self.renderWheelPreviews()
+                        if pending == .desktop { self.surface.hint = "Waiting for the wheel to stop" }
+                        else { self.renderWheelPreviews() }
                     }
                     try? await Task.sleep(for: .milliseconds(25))
                 case .waitingForQuiet: try? await Task.sleep(for: .milliseconds(25))
@@ -2635,6 +2677,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func acknowledgeWheel(at point: CGPoint?) -> Bool {
         if wheelPreview {
+            if current == .canvas(desktopTile), !wheelWaiting {
+                if let point { returnToWindow = surface.tile(at: point).flatMap { deskWindows[$0.id] } }
+                desktop()
+                return true
+            }
             // After the automatic handoff expires, only an explicit Focus Window
             // button or Return after quiet may bring back native input.
             if point == nil, !wheelWaiting, let target = focusedMembers(in: current)?.first {

@@ -15,6 +15,7 @@ enum DesktopPreferences {
         case showButtonNames = "ShowPanelLabels"
         case seeThroughPanels = "SeeThroughPanels"
         case wheelHintSeen = "WheelHintSeen"
+        case fillHintSeen = "FillHintSeen"
     }
 
     enum Sensitivity: String, Encodable, CaseIterable {

@@ -102,6 +102,7 @@ final class DesktopPanels: NSObject {
     private let secondary: [Action] = [.undo, .saved, .settings]
     var undoName: String?
     var previewUndo: ((Bool) -> Void)?
+    var approach: (() -> Void)?
     private var menuControls: [Action: NSStatusItem] = [:]
     private var dockFrame: CGRect?
     private var autoHides = false
@@ -506,6 +507,7 @@ final class DesktopPanels: NSObject {
         panel.update(actions: actions, labels: labels, depth: depth, height: frame.height, seeThrough: seeThrough,
                      selected: selected, disabled: disabled, previous: previousName, next: nextName,
                      onAction: onAction, onScroll: onScroll)
+        panel.approach = actions.contains(.overview) ? approach : nil
         panel.configureUndo(name: undoName, preview: previewUndo)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if !panel.isVisible { panel.orderFrontRegardless() }
@@ -514,6 +516,7 @@ final class DesktopPanels: NSObject {
 
 private final class DockPanel: NSPanel {
     private let glass = DockGlass()
+    var approach: (() -> Void)? { didSet { glass.approach = approach } }
     private var keyboardHint: NSPanel?
     private var boundaryTimer: Timer?
     private(set) var usingKeyboard = false {
@@ -653,6 +656,7 @@ private final class DockGlass: NSVisualEffectView {
     private var seeThrough = false
     private var hovering = false
     private var hoverTracking: NSTrackingArea?
+    var approach: (() -> Void)?
     private var handleScroll: ((NSEvent) -> Void)?
     var keyboardFocus = false { didSet { applyMaterial() } }
 
@@ -702,7 +706,7 @@ private final class DockGlass: NSVisualEffectView {
         addTrackingArea(area)
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true; applyMaterial() }
+    override func mouseEntered(with event: NSEvent) { hovering = true; applyMaterial(); approach?() }
     override func mouseExited(with event: NSEvent) { hovering = false; applyMaterial() }
     override func updateLayer() { super.updateLayer(); applyMaterial() }
 
