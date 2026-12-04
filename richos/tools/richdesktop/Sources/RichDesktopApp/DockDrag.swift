@@ -135,7 +135,18 @@ final class DockDrag {
             enabled = false
             return
         }
-        if !enabled { outline.prepare(CGMainDisplayID()) }
+        if !enabled {
+            outline.prepare(CGMainDisplayID())
+            // Opening the system hit-test connection on the first moving
+            // title can take most of a short drag. Pay that cost once while
+            // idle. Never keep an element or infer intent from this query.
+            Task.detached(priority: .utility) {
+                let root = AXUIElementCreateSystemWide()
+                AXUIElementSetMessagingTimeout(root, 0.08)
+                var ignored: AXUIElement?
+                _ = AXUIElementCopyElementAtPosition(root, 0, 0, &ignored)
+            }
+        }
         enabled = true
         checkResting()
         refreshGrips()
