@@ -74,23 +74,25 @@ with patch.object(desktop, "nodes", return_value=[{"x": 0, "y": 0, "w": 10, "h":
 saved = {("TextEdit", "Notes.txt"): (100, 120, 500, 300), ("TextEdit", "Draft.txt"): (500, 200, 500, 300)}
 moved = {("TextEdit", "Notes.txt"): (500, 520, 500, 300), ("TextEdit", "Draft.txt"): (580, 580, 500, 300)}
 for name, move_exit, position, opened, restored in (
-    ("windows moved and Open View succeeded", 0, moved, True, True),
-    ("move and Open View both failed", 1, saved, False, False),
+    ("windows moved and Return succeeded", 0, moved, True, True),
+    ("move and Return both failed", 1, saved, False, False),
     ("move acknowledged without a change of position", 0, saved, True, False),
-    ("windows moved but Open View failed", 0, moved, False, False),
+    ("windows moved but Return failed", 0, moved, False, False),
 ):
     desktop = walk.Walk("unused", Path("."))
-    desktop.status_menu = desktop.shot = desktop.tree = Mock()
+    desktop.status_menu = desktop.shot = Mock()
+    desktop.tree = Mock(return_value="Fixture")
     desktop.workspace = Mock(return_value={"savedViews": [{"name": "Fixture"}]})
     desktop.osa = Mock(return_value=(move_exit, ""))
-    desktop.press = Mock(side_effect=[True, opened])
+    desktop.press = Mock(return_value=True)
+    desktop.key = Mock(return_value=(0 if opened else 1, ""))
     desktop.frames = Mock(side_effect=[saved, position, saved])
     desktop.ocr = Mock(return_value=True)
     desktop.record = Mock()
     with patch.object(walk.time, "sleep"):
         desktop.saved_view({"after": saved, "titles": ["Notes.txt", "Draft.txt"]})
     verdict = next(args.args[1] for args in desktop.record.call_args_list
-                   if args.args[0].startswith("Saved Views -> Open View"))
+                   if args.args[0].startswith("Return in Saved Views"))
     check(name, verdict == restored and desktop.frames.call_count == (3 if restored else 2))
 
 print('richdesktop-walk.test.py: %d failed' % len(failures))
