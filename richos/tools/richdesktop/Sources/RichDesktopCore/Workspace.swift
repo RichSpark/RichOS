@@ -12,6 +12,18 @@ public struct WindowSource: Codable, Equatable, Sendable {
     public var bookmark: Data?
     public var suiteState: Data?
 
+    /// Classify a live reference without touching the file system. Durable
+    /// capture can add a bookmark off the interaction path.
+    public static func reference(for bundle: String, document: URL?) -> Self {
+        if let document, document.isFileURL {
+            return Self(kind: .document, bundleIdentifier: bundle, url: document)
+        }
+        if let document, ["https", "http"].contains(document.scheme?.lowercased() ?? "") {
+            return Self(kind: .web, bundleIdentifier: bundle, url: document)
+        }
+        return Self(kind: .application, bundleIdentifier: bundle)
+    }
+
     /// Only compare an already identified window with its owner's fresh
     /// snapshot. Key order is immaterial. Array order, reference identity,
     /// tabs, Shelf contents and conversation state must all agree.

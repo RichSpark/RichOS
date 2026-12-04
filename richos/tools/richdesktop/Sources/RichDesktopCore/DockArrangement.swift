@@ -39,11 +39,12 @@ public struct DockArrangement: Codable, Equatable, Sendable {
         guard let id = group(of: member), let old = groups[id] else { return }
         if let next = old.removing(member, limits: limits, scale: scale), next.tree.members.count > 1 {
             groups[id] = next
+            looseSizes[member] = nil
         } else {
             groups[id] = nil
             filledFrom[id] = nil
+            for id in old.tree.members { looseSizes[id] = nil }
         }
-        looseSizes[member] = nil
     }
 
     /// Another owner finished a move or resize. Never invent a new frame for
@@ -172,6 +173,12 @@ public struct DockChange: Equatable, Sendable {
         }
     }
 
+    /// An original window may extend beyond the display. Undo still has to
+    /// put its title within reach, just like temporary return and repair.
+    public func canRestore(on safe: CGRect) -> Bool {
+        original.values.allSatisfy { FocusLayout.hasReachableTitle(in: $0, area: safe, occupied: []) }
+    }
+
     public func reversed(in current: DockArrangement, frames: [UUID: CGRect], tolerance: CGFloat) -> DockArrangement? {
         guard result.keys == original.keys,
               groups.allSatisfy({ current.groups[$0] == after.groups[$0] && current.filledFrom[$0] == after.filledFrom[$0] }),
@@ -243,9 +250,7 @@ extension CGRect {
     public func repairing(from applied: CGRect, to original: CGRect, inside safe: CGRect) -> CGRect? {
         let repaired = CGRect(origin: origin == applied.origin ? original.origin : origin,
                               size: size == applied.size ? original.size : size)
-        let title = CGRect(origin: repaired.origin, size: CGSize(width: repaired.width, height: 22))
-        let visible = safe.intersection(title)
-        guard repaired != self, visible.width >= min(80, title.width), visible.height == title.height else { return nil }
+        guard repaired != self, FocusLayout.hasReachableTitle(in: repaired, area: safe, occupied: []) else { return nil }
         return repaired
     }
 

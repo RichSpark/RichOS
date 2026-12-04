@@ -200,7 +200,7 @@ private struct FramingContent: View {
                                 } ?? "Floating"
                                 Text("\(index + 1). \(members[item.windowID]?.label ?? "Window")")
                                     .fontWeight(item.windowID == preview.layout.primary ? .bold : .regular)
-                                Text(detail).font(.caption).foregroundStyle(Color(nsColor: palette.soft))
+                                Text(detail).font(DesktopFonts.swiftText(14)).foregroundStyle(Color(nsColor: palette.soft))
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }

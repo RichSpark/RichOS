@@ -34,14 +34,35 @@ public struct RestingDesktop: Codable, Equatable, Sendable {
         /// Even a one-pixel independent move while the companion was away
         /// belongs to the user. Compare with readback, not predicted edges.
         public func matches(display current: Display, owners live: [UUID: WorkspaceWindow.Attachment],
-                            frames: [UUID: CGRect]) -> Bool {
-            current == display && live == owners && frames == observed
+                            frames: [UUID: CGRect], filled: DockLayout? = nil) -> Bool {
+            guard current == display, owners.allSatisfy({ live[$0.key] == $0.value }) else { return false }
+            // A temporary Fill leaves the observed resting frames untouched.
+            if let filled { return filled.matches(frames, scale: display.scale) }
+            return observed.allSatisfy { frames[$0.key] == $0.value }
         }
     }
 
     private var version = 1
     public var groups: [UUID: Group] = [:]
     public init() {}
+
+    /// The first Desktop canvas may precede any live gesture monitoring.
+    /// Read the same evidence as resume without activating, moving or relinking anything.
+    public func confirmed(on display: Display, owners: [UUID: WorkspaceWindow.Attachment],
+                          frames: [UUID: CGRect], active: DockArrangement) -> DockArrangement {
+        var result = DockArrangement()
+        for (id, group) in groups {
+            let filled = active.filledFrom[id] == nil ? nil : active.groups[id]
+            guard group.matches(display: display, owners: owners, frames: frames, filled: filled) else { continue }
+            // Show the current split at its normal size. Only the native
+            // identity and release checks use the full-size rectangles.
+            var normal = filled ?? group.layout
+            if let frame = active.filledFrom[id] { normal.frame = frame }
+            result.groups[id] = normal
+            result.looseSizes.merge(group.looseSizes) { _, saved in saved }
+        }
+        return result
+    }
 
     public var valid: Bool {
         var seen = Set<UUID>()

@@ -127,10 +127,12 @@ final class MemberChoice: ObservableObject {
 }
 
 private struct ChooseMembers: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var choice: MemberChoice
     @FocusState private var focused: UUID?
 
     private func option(_ row: MemberRow) -> some View {
+        let palette = DesktopDesign(scheme)
         let selected = choice.selected.contains(row.id)
         let active = choice.hovered == row.id || focused == row.id
         let subtitle = [row.detail, row.state].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -140,12 +142,17 @@ private struct ChooseMembers: View {
                 if let icon = row.icon { Image(nsImage: icon).resizable().frame(width: 28, height: 28) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(row.name).lineLimit(1).truncationMode(.middle)
-                    Text(subtitle).font(.callout).lineLimit(2)
+                    Text(subtitle).font(DesktopFonts.swiftText(14)).lineLimit(2)
                 }
                 Spacer(minLength: 0)
             }
             .padding(8).contentShape(Rectangle())
-            .background(active ? Color.accentColor.opacity(0.19) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .overlay {
+                if active {
+                    RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: palette.goldText), lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
         }
         .buttonStyle(.plain).focused($focused, equals: row.id).id(row.id)
         .accessibilityLabel(Text(row.name + ", " + subtitle))
@@ -156,8 +163,8 @@ private struct ChooseMembers: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Choosing windows").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("Click to add or remove. Drag across windows to add several.")
+            Text("Choosing windows").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+            Text("Click to add or remove. Drag across windows to add several.").font(DesktopFonts.swiftText(14))
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(spacing: 4) {
@@ -176,7 +183,7 @@ private struct ChooseMembers: View {
             }
         }
         .padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .modifier(DesktopPopoverChrome())
         .onAppear { focused = choice.rows.first?.id }
     }
 }

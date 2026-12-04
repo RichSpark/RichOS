@@ -6,6 +6,34 @@ final class DockDropTests: XCTestCase {
     let safe = CGRect(x: 0, y: 25, width: 1920, height: 1000)
     let frame = CGRect(x: 100, y: 90, width: 660, height: 540)
 
+    func testUndoAllowsAnOverhangingWindowOnlyWhileItsTitleIsReachable() throws {
+        let source = CGRect(x: -30, y: 100, width: 450, height: 400)
+        let drop = DockDrop(source: a, layout: .init(), frames: [a: source, b: frame], safe: safe, scale: 2)
+        let joined = try XCTUnwrap(drop.offers(for: b).first { $0.side == .right }?.change)
+        XCTAssertEqual(joined.original[a], source)
+        XCTAssertTrue(joined.canRestore(on: safe))
+        XCTAssertTrue(joined.canRestore(on: safe.offsetBy(dx: 340, dy: 0)))
+        XCTAssertFalse(joined.canRestore(on: safe.offsetBy(dx: 341, dy: 0)))
+        XCTAssertFalse(joined.canRestore(on: safe.offsetBy(dx: 0, dy: 66)))
+    }
+
+    func testLastSurvivorUsesItsCurrentLooseSizeButASwapKeepsThePairSizes() throws {
+        let drop = DockDrop(source: a, layout: .init(), frames: [a: frame, b: frame], safe: safe, scale: 2)
+        let pair = try XCTUnwrap(drop.offers(for: b).first { $0.side == .right }?.change)
+        let linked = DockDrop(source: a, layout: pair.after, frames: pair.result, safe: safe, scale: 2)
+        let swap = try XCTUnwrap(linked.offers(for: b).first { $0.side == .left }?.change)
+        XCTAssertEqual(swap.after.looseSizes, pair.after.looseSizes)
+
+        let pulled = try XCTUnwrap(linked.detached(at: frame))
+        XCTAssertTrue(pulled.after.looseSizes.isEmpty)
+        var resized = frame
+        resized.size.width += 150
+        let loose = DockDrop(source: b, layout: pulled.after, frames: [b: resized, c: frame], safe: safe, scale: 2)
+        let joined = try XCTUnwrap(loose.offers(for: c).first { $0.side == .right }?.change)
+        XCTAssertEqual(joined.result[b]?.width, resized.width)
+        XCTAssertEqual(joined.after.looseSizes[b], resized.size)
+    }
+
     func testNestedJoinPicturesRoomForGrowingFullHeightPeer() throws {
         let area = CGRect(x: 0, y: 25, width: 1280, height: 709)
         let pair = DockLayout(frame: CGRect(x: 95, y: 125, width: 1080, height: 490),

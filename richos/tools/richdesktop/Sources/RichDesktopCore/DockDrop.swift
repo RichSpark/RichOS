@@ -54,7 +54,10 @@ public struct DockDrop {
                     var next = base
                     next.groups[group] = fitted
                     next.looseSizes[source] = size
-                    if layout.group(of: target) == nil { next.looseSizes[target] = anchor.size }
+                    if base.groups[group] == nil {
+                        // A swap within a pair only dissolves it while planning this move.
+                        next.looseSizes[target] = layout.looseSizes[target] ?? anchor.size
+                    }
                     var change = edit(layout.group(of: source) == nil ? "Dock" : "Transfer", to: next)
                     change?.join = .init(moving: source, target: target)
                     return change

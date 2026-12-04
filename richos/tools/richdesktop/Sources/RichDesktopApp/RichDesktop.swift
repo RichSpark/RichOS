@@ -1360,7 +1360,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await self.focus.finishPendingPlacement()
             let visible = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
             guard self.generation == token else { return }
-            guard let workspace = onDesk ? self.makeDesk(visible) : self.currentWorkspace else { return }
+            guard let workspace = onDesk ? self.makeDesk(visible, on: coordinates) : self.currentWorkspace else { return }
             let desktop = workspace.id == self.desktopTile || self.library.desktopViews?.contains { $0.id == workspace.id } == true
             // A matching app or document alone may still be the wrong
             // suite tab. Keep the original reference until this visit has
@@ -1701,10 +1701,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sourceTask?.cancel()
         sourceRun = nil
         reopening = nil
-        if current.workspaceID != view.workspaceID {
-            restoredSources = [:]
-            visitFrames = [:]
-        }
+        if current.workspaceID != view.workspaceID { visitFrames = [:] }
+        if current.workspaceID != view.workspaceID || freshVisit { restoredSources = [:] }
         if freshVisit { visitFrames[view] = nil }
         authorizingAccessibility = false
         openingPlaces = [:]
@@ -1961,7 +1959,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let chosen = choice?.selected ?? []
-        desk = makeDesk(stack)
+        desk = makeDesk(stack, on: coordinates)
         nativeWindows = deskWindows
         render()
         if !chosen.isSubset(of: Set(deskWindows.keys)) {
@@ -1971,16 +1969,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildMenu()
     }
 
-    private func makeDesk(_ stack: [NativeWindow]) -> Workspace {
-        let snapshot = desktopDock.desktopMembers(stack, scale: displayScale)
+    private func makeDesk(_ stack: [NativeWindow], on coordinates: DisplayCoordinates) -> Workspace {
+        let snapshot = desktopDock.desktopMembers(stack, on: coordinates)
+        let normal = snapshot.links.frames(scale: coordinates.scale)
         let byIdentity = Dictionary(uniqueKeysWithValues: snapshot.windows.map { ($0.value.identity, $0.key) })
         var workspace = Workspace(id: desktopTile, name: "Desktop", windows: [], items: [])
         for window in stack {
             guard let id = byIdentity[window.identity], let bundle = window.application.bundleIdentifier else { continue }
-            let source = WindowSource(kind: .application, bundleIdentifier: bundle, url: window.document)
+            let source = WindowSource.reference(for: bundle, document: window.document)
             workspace.windows.append(WorkspaceWindow(id: id, label: window.title, source: source,
                                                      nativeSize: window.frame.size, attachment: window.identity.attachment))
-            workspace.items.append(.window(id: id, frame: window.frame))
+            workspace.items.append(.window(id: id, frame: normal[id] ?? window.frame))
         }
         workspace.arrangement = snapshot.links
         deskWindows = snapshot.windows
@@ -3483,15 +3482,23 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
             }
-            if reopening, let saved {
+            if let saved {
                 for item in saved.placements {
+                    let id = item.windowID
                     guard let source = item.source, source.kind == .richFiles || source.kind == .richOS,
-                          let window = linked[item.windowID] else { continue }
-                    let fresh = await SuiteSources.capture(window, includingShelf: true)
-                    guard !Task.isCancelled, self.generation == token else { return }
-                    // Preserve an exact live match. Any difference still goes
-                    // through the owning app's explicit restore contract.
-                    if fresh.map(source.matchesSuiteSnapshot) != true { linked[item.windowID] = nil }
+                          let window = linked[id] else { continue }
+                    if reopening {
+                        let fresh = await SuiteSources.capture(window, includingShelf: true)
+                        guard !Task.isCancelled, self.generation == token else { return }
+                        if fresh.map(source.matchesSuiteSnapshot) != true { self.restoredSources[id] = .needsWindow }
+                    }
+                    // Restoring one member refreshes the whole view. The same
+                    // window can still contain a different chat or set of tabs.
+                    // Keep the owner's decision until it confirms the exact window.
+                    guard let result = self.restoredSources[id] else { continue }
+                    if case .linked(let confirmed, _) = result, confirmed.identity == window.identity,
+                       CFEqual(confirmed.element, window.element) { continue }
+                    linked[id] = nil
                 }
             }
             self.nativeWindows = linked
