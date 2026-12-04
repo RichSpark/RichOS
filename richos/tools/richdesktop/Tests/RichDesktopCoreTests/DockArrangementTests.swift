@@ -34,22 +34,18 @@ final class DockArrangementTests: XCTestCase {
         XCTAssertFalse(pair.matches(frames, scale: 2))
     }
 
-    func testReleaseRequiresPresentedCurrentDestination() {
-        var preview = DockPreview<String>()
-        preview.select("below")
-        let first = preview.revision
-        XCTAssertNil(preview.release(over: "below"))
-        preview.didPresent(first)
-        XCTAssertEqual(preview.release(over: "below"), "below")
-        XCTAssertNil(preview.release(over: "across"))
-        preview.select("across")
-        XCTAssertNil(preview.release(over: "across"))
-        preview.select(nil)
-        preview.select("below")
-        preview.didPresent(first)
-        XCTAssertNil(preview.release(over: "below"))
-        preview.didPresent(preview.revision)
-        XCTAssertEqual(preview.release(over: "below"), "below")
+    func testQueuedDrawAndQueuedReleaseCannotAuthorizePlacement() {
+        var preview = DockPreview()
+        XCTAssertFalse(preview.observe(visible: true, tick: 0, now: 1))
+        XCTAssertFalse(preview.observe(visible: true, tick: 1, now: 3))
+        XCTAssertFalse(preview.observe(visible: true, tick: 2, now: 4))
+        XCTAssertFalse(preview.observe(visible: false, tick: 5, now: 5))
+        XCTAssertFalse(preview.observe(visible: true, tick: 6, now: 6))
+        XCTAssertTrue(preview.observe(visible: true, tick: 7, now: 9))
+        XCTAssertFalse(preview.displayed(by: 8))
+        XCTAssertTrue(preview.displayed(by: 9))
+        preview = DockPreview()
+        XCTAssertFalse(preview.displayed(by: 10))
     }
 
     func testBackToSizeRetiresOnlyThisFillAndItsAdjustments() throws {

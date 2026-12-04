@@ -11,8 +11,7 @@ import RichDesktopCore
 final class DockOutline {
     private var panel: NSPanel?
     private var refresh: CVDisplayLink?
-    private var confirmedAt: CFTimeInterval?
-    private var shown: CFTimeInterval?
+    private var preview = DockPreview()
     private var choice: DockOffer?
 
     var windowNumber: Int { panel?.windowNumber ?? 0 }
@@ -20,7 +19,7 @@ final class DockOutline {
     func clear() {
         stopRefresh()
         choice = nil
-        shown = nil
+        preview = DockPreview()
         panel?.orderOut(nil)
         panel = nil
     }
@@ -43,23 +42,20 @@ final class DockOutline {
     }
 
     func displayed(by time: CFTimeInterval) -> Bool {
-        shown.map { $0 <= time } == true && onScreen
+        preview.displayed(by: time) && onScreen
     }
 
     private func confirm(_ display: CGDirectDisplayID, panel: NSPanel, span: DesktopTiming.Span) -> Bool {
         var link: CVDisplayLink?
         guard CVDisplayLinkCreateWithCGDisplay(display, &link) == kCVReturnSuccess, let link else { return false }
-        confirmedAt = nil
         let status = CVDisplayLinkSetOutputHandler(link) { [weak self, weak panel] _, _, _, _, _ in
             let tick = CACurrentMediaTime()
             DispatchQueue.main.async {
-                guard let self, let panel, self.panel === panel, self.shown == nil else { return }
-                guard self.onScreen else { self.confirmedAt = nil; return }
-                if let first = self.confirmedAt, tick > first {
-                    self.shown = CACurrentMediaTime()
+                guard let self, let panel, self.panel === panel, self.refresh != nil else { return }
+                if self.preview.observe(visible: self.onScreen, tick: tick, now: CACurrentMediaTime()) {
                     self.stopRefresh()
                     DesktopTiming.record(.dockPreview, span: span, outcome: .complete)
-                } else if self.confirmedAt == nil { self.confirmedAt = CACurrentMediaTime() }
+                }
             }
             return kCVReturnSuccess
         }
@@ -74,7 +70,7 @@ final class DockOutline {
               message: String, anchor: CGPoint, settlingFrom: [UUID: CGRect]? = nil) -> Bool {
         let span = DesktopTiming.Span()
         stopRefresh()
-        shown = nil
+        preview = DockPreview()
         choice = selected
         let destinations = selected?.change?.result ?? frames
         let marker = selected?.pad ?? CGRect(origin: anchor, size: CGSize(width: 1, height: 1))

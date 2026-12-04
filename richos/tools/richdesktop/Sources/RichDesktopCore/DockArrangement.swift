@@ -69,25 +69,30 @@ public struct DockArrangement: Codable, Equatable, Sendable {
 
 /// Only an already presented preview of this exact choice can authorize a drop.
 /// Clearing and returning to the same pad requires a fresh presentation.
-public struct DockPreview<Choice: Equatable> {
-    public private(set) var choice: Choice?
-    public private(set) var revision: UInt64 = 0
-    private var presented: UInt64?
+public struct DockPreview {
+    private var firstVisible: TimeInterval?
+    private var confirmed: TimeInterval?
+
     public init() {}
 
-    public mutating func select(_ value: Choice?) {
-        guard choice != value else { return }
-        revision &+= 1
-        choice = value
-        presented = nil
+    /// The callback may have waited on a busy main thread. Its display tick
+    /// must be later than the first actual visibility check. A queued release
+    /// is compared with the confirmation time on that same monotonic clock.
+    public mutating func observe(visible: Bool, tick: TimeInterval, now: TimeInterval) -> Bool {
+        guard visible, tick > 0, now >= tick else {
+            self = DockPreview()
+            return false
+        }
+        if let firstVisible {
+            if tick > firstVisible && confirmed == nil { confirmed = now }
+        } else {
+            firstVisible = now
+        }
+        return confirmed != nil
     }
 
-    public mutating func didPresent(_ version: UInt64) {
-        if revision == version { presented = version }
-    }
-
-    public func release(over value: Choice?) -> Choice? {
-        presented == revision && value == choice ? choice : nil
+    public func displayed(by release: TimeInterval) -> Bool {
+        confirmed.map { $0 <= release } == true
     }
 }
 
