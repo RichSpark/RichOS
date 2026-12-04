@@ -235,7 +235,7 @@ struct DesktopSettings: View {
                     heading("From the keyboard")
                     shortcuts
                     if !unavailableShortcuts.isEmpty {
-                        note("Shortcuts unavailable: " + unavailableShortcuts.joined(separator: ", ") + ". The RichDesktop menu still works.")
+                        note("For an unavailable shortcut, choose Show RichDesktop Menu above.")
                     }
                     separator
                     heading("The panels beside the Dock")
@@ -274,7 +274,13 @@ struct DesktopSettings: View {
                 HStack(spacing: 6) {
                     Text(label)
                     Spacer(minLength: 8)
-                    ForEach(badges, id: \.self) { DesktopKeycap($0) }
+                    ForEach(badges, id: \.self) { badge in
+                        if unavailableShortcuts.contains(badge) {
+                            Text(badge + " unavailable").font(.system(size: 14))
+                        } else {
+                            DesktopKeycap(badge)
+                        }
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }

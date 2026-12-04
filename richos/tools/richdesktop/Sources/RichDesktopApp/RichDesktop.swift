@@ -559,11 +559,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Resume View", #selector(resume), to: menu)
         if reopening != nil { add("Stop Opening", #selector(stopOpening), to: menu) }
         menu.addItem(.separator())
-        add("Dock…", #selector(dockWindow), to: menu, shortcut: shortcuts?.isRegistered(.dock) == true ? .dock : nil)
+        add("Dock…", #selector(dockWindow), to: menu, shortcut: .dock)
         add("Focus Window Controls", #selector(focusWindowControls), to: menu)
-        add("Fill or Back to Size…", #selector(fillGroup), to: menu, shortcut: shortcuts?.isRegistered(.fill) == true ? .fill : nil)
+        add("Fill or Back to Size…", #selector(fillGroup), to: menu, shortcut: .fill)
         add(docking.undoTitle ?? "Undo Layout Change", #selector(undoLayout), to: menu,
-            shortcut: shortcuts?.isRegistered(.layoutUndo) == true ? .layoutUndo : nil)
+            shortcut: .layoutUndo)
         add("Saved Views", #selector(savedCatalogue), to: menu, shortcut: .saved)
         if current.workspaceID != nil, edit == nil { add("Choose Windows…", #selector(chooseWindows), to: menu) }
         if visits.last?.edited == true { add(Self.localEditHint, nil, to: menu) }
@@ -841,7 +841,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
         }
-        if let shortcut {
+        if let shortcut, shortcuts?.isRegistered(shortcut) == true {
             let equivalents: [DesktopShortcuts.Command: String] = [
                 .overview: " ", .desktop: "d", .stepOut: String(UnicodeScalar(NSUpArrowFunctionKey)!),
                 .stepIn: String(UnicodeScalar(NSDownArrowFunctionKey)!), .back: "[", .forward: "]", .save: "s", .saved: " ", .layoutUndo: "z", .dock: "k", .fill: "f",
@@ -1109,7 +1109,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                       maxHeight: safe.height - 16,
                                       unavailableShortcuts: DesktopShortcuts.Command.allCases.filter {
             shortcuts?.isRegistered($0) != true
-        }.map(\.title), apply: { [weak self] in
+        }.map { $0.chord.label }, apply: { [weak self] in
             self?.applyPreferences()
             self?.placeSettings()
         }, hint: { [weak self] in
