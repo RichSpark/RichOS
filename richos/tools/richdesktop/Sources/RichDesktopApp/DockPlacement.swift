@@ -72,6 +72,20 @@ struct DockPlacement {
         return nil
     }
 
+    /// An app can briefly stop answering after it reports a clamped size.
+    /// Only retry reads on the placement worker. Recheck the exact element,
+    /// native geometry and ownership on every attempt. Never repeat a write.
+    private func rereadForRepair(_ id: UUID, until deadline: TimeInterval) -> CGRect? {
+        guard let window = windows[id] else { return nil }
+        while ProcessInfo.processInfo.systemUptime < deadline, permit.owns(window.identity),
+              AXIsProcessTrusted(), !window.application.isTerminated, !window.application.isHidden,
+              WindowAccessibility.row(window.identity.number)?.process == window.identity.process {
+            Thread.sleep(forTimeInterval: 0.04)
+            if let frame = live(id) { return frame }
+        }
+        return nil
+    }
+
     /// Some text grids expose a cell rectangle through public Accessibility
     /// geometry. Ask only after a real refusal. Never request a string, value,
     /// selection or character. Treat this as a hint until actual sizes agree.
@@ -124,20 +138,13 @@ struct DockPlacement {
             case .move(let point): answered = WindowAccessibility.move(window.element, to: point)
             case .resize(let size): answered = WindowAccessibility.resize(window.element, to: size)
             }
-            var observed = live(id)
-            let immediate = observed != nil
-            if !immediate {
-                // An AX timeout does not recall an already sent write. Give
-                // the same element a bounded chance to answer for repair only.
-                // A new claim revokes this check even at an identical frame.
-                let deadline = ProcessInfo.processInfo.systemUptime + 1.6
-                while observed == nil, permit.owns(window.identity), AXIsProcessTrusted(),
-                      ProcessInfo.processInfo.systemUptime < deadline {
-                    Thread.sleep(forTimeInterval: 0.04)
-                    observed = live(id)
-                }
+            let first = live(id)
+            let immediate = first != nil
+            // A timeout does not recall an already sent write. A later read
+            // can establish an exact repair claim only.
+            guard let observed = first ?? rereadForRepair(id, until: ProcessInfo.processInfo.systemUptime + 1.6) else {
+                return false
             }
-            guard let observed else { return false }
             last[id] = field.attributable(from: prior, observed: observed, answered: answered && immediate,
                                           tolerance: tolerance)
             return answered && immediate && observed == last[id] && allowed()
@@ -225,29 +232,34 @@ struct DockPlacement {
     }
 
     private func repair(last: [UUID: CGRect], verified identified: Set<UUID>, order: [UUID]) -> Set<UUID> {
+        // Share one wait budget across all fields and participants.
+        let deadline = ProcessInfo.processInfo.systemUptime + 1.6
+        func read(_ id: UUID) -> CGRect? {
+            live(id) ?? rereadForRepair(id, until: deadline)
+        }
         var unrestored = Set<UUID>()
         for id in order {
             guard identified.contains(id), let before = original[id], let applied = last[id], let w = windows[id],
-                  let now = live(id) else { unrestored.insert(id); continue }
+                  let now = read(id) else { unrestored.insert(id); continue }
             if let repair = now.repairing(from: applied, to: before, inside: safe) {
                 let restoreOrigin = repair.origin != now.origin
                 let restoreSize = repair.size != now.size
                 var expected = now
                 if restoreSize && restoreOrigin {
                     let room = now.roomToResize(to: before, inside: safe)
-                    if room != now.origin, live(id) == now, permit.owns(w.identity) {
+                    if room != now.origin, read(id) == now, permit.owns(w.identity) {
                         _ = WindowAccessibility.move(w.element, to: room)
-                        if let moved = live(id), moved.origin == room { expected.origin = room }
+                        if let moved = read(id), moved.origin == room { expected.origin = room }
                     }
                 }
-                if restoreSize, live(id) == expected, permit.owns(w.identity) {
+                if restoreSize, read(id) == expected, permit.owns(w.identity) {
                     _ = WindowAccessibility.resize(w.element, to: before.size)
                 }
-                if restoreOrigin, live(id)?.origin == expected.origin, permit.owns(w.identity) {
+                if restoreOrigin, read(id)?.origin == expected.origin, permit.owns(w.identity) {
                     _ = WindowAccessibility.move(w.element, to: before.origin)
                 }
             }
-            if live(id)?.dockMatches(before, tolerance: tolerance) != true { unrestored.insert(id) }
+            if read(id)?.dockMatches(before, tolerance: tolerance) != true { unrestored.insert(id) }
         }
         return unrestored
     }
