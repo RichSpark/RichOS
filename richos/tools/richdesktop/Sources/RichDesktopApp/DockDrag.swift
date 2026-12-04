@@ -1148,7 +1148,7 @@ extension DockDrag {
         closeCommand()
         guard enabled else {
             if !AXIsProcessTrusted() { notice("Allow Accessibility for RichDesktop in System Settings, then try again.") }
-            else if UserDefaults.standard.object(forKey: "WindowDocking") as? Bool == false {
+            else if !DesktopPreferences.enabled(.windowDocking) {
                 notice("Turn on window docking in RichDesktop Settings to arrange windows.")
             } else { notice("Return to your working windows to arrange them.") }
             return

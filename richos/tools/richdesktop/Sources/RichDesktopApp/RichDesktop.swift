@@ -272,7 +272,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshDocking() {
         docking.enable(dockingSuspensions.isEmpty && current == .desktop && !backgroundOnly && !storageProblem &&
-                       UserDefaults.standard.object(forKey: "WindowDocking") as? Bool != false)
+                       DesktopPreferences.enabled(.windowDocking))
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -635,8 +635,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stepIn(at: surface.convert(pointer, from: nil), wheelDriven: false)
     }
 
-    @objc private func dockWindow() { docking.showCommand() }
-    @objc private func fillGroup() { docking.showCommand(.fill) }
+    @objc private func dockWindow() { requestLayoutCommand(.dock) }
+    @objc private func fillGroup() { requestLayoutCommand(.fill) }
+
+    private func requestLayoutCommand(_ action: DockCommandPanel.Action) {
+        if DesktopPreferences.enabled(.windowDocking), !AXIsProcessTrusted() {
+            settings()
+            return
+        }
+        refreshDocking()
+        docking.showCommand(action)
+    }
     @objc private func undoLayout() { docking.undo() }
 
     private func perform(_ command: DesktopShortcuts.Command) {
@@ -744,6 +753,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DesktopTiming.record(.settingsApply, span: span, outcome: .issues)
             return
         }
+        refreshDocking()
         updateControls()
         wheel.pointThreshold = 24 * controls.sensitivity
         wheel.lineThreshold = 2 * controls.sensitivity

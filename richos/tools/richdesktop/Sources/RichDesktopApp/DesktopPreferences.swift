@@ -8,6 +8,7 @@ enum DesktopPreferences {
 
     enum Key: String {
         case alwaysOn = "AlwaysOn"
+        case windowDocking = "WindowDocking"
         case windowPreviews = "WindowPreviews"
         case wheelSensitivity = "WheelSensitivity"
         case reverseWheel = "InvertWheel"
@@ -34,6 +35,7 @@ enum DesktopPreferences {
 
     struct Snapshot: Encodable {
         let alwaysOn = enabled(.alwaysOn)
+        let windowDocking = enabled(.windowDocking)
         let loginStatus = DesktopLogin.status
         let windowPreviews = enabled(.windowPreviews)
         let wheelSensitivity = Sensitivity(threshold: threshold)
@@ -47,7 +49,7 @@ enum DesktopPreferences {
     }
 
     static func enabled(_ key: Key) -> Bool {
-        value(key)?.boolValue ?? (key == .showButtonNames)
+        value(key)?.boolValue ?? (key == .showButtonNames || key == .windowDocking)
     }
 
     static var threshold: Double { value(.wheelSensitivity)?.doubleValue ?? 1 }
