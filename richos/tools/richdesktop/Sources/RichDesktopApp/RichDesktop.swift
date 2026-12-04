@@ -3545,6 +3545,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !Task.isCancelled, self.generation == token else { return }
             let primary = self.preferredMember ?? plan?.layout.primary
             let keyWindow = primary.flatMap { self.liveFrames[$0] == nil ? nil : self.nativeWindows[$0] }
+            var needsKeyboardChoice = false
             if let window = keyWindow ?? self.focus.members.first {
                 self.trace.info("handoff requesting keyboard focus")
                 _ = await self.focus.activate(window, since: presses)
@@ -3556,7 +3557,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.trace.info("handoff activation \(activated, privacy: .public), verified order \(ordered, privacy: .public)")
                 DesktopTiming.record(.desktopHandoff, span: span, outcome: activated && ordered ? .complete : .issues,
                                      total: ids.count, confirmed: activated && ordered ? live.count : 0)
-                if !activated || !ordered {
+                // An unconfirmed keyboard owner does not invalidate verified
+                // live frames. Never pull a document out from under a click.
+                needsKeyboardChoice = !activated
+                if !ordered {
                     self.focus.selectionChanged()
                     await self.focus.exit()
                     guard !Task.isCancelled, self.generation == token else { return }
@@ -3587,13 +3591,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     scale: self.displayScale)
                 self.recordDraft(links: self.docking.arrangement, edited: false)
                 self.refreshDocking()
-                if canvasLeaves == nil {
-                    self.observeFocusedEscape()
-                    if !resuming.isEmpty {
-                        self.showFocusNotice("Back in the view.")
-                    } else if self.yieldsControls {
-                        self.showFocusNotice("RichDesktop’s controls made room for the windows. Choose Step Out in the RichDesktop menu.")
-                    }
+                if canvasLeaves == nil { self.observeFocusedEscape() }
+                if needsKeyboardChoice && NativeFocus.presses == presses {
+                    self.showFocusNotice("Click the window you want to type in, or select it in the window list.")
+                } else if canvasLeaves == nil && !resuming.isEmpty {
+                    self.showFocusNotice("Back in the view.")
+                } else if canvasLeaves == nil && self.yieldsControls {
+                    self.showFocusNotice("RichDesktop’s controls made room for the windows. Choose Step Out in the RichDesktop menu.")
                 }
                 self.focusMonitor = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
                     Task { @MainActor in

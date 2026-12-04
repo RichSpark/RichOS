@@ -217,37 +217,14 @@ final class NativeFocus {
         return await hasKeyboard(window)
     }
 
-    /// A person can click an exposed member before the first keyboard
-    /// check returns. Accept that choice only after a new press and a
-    /// positive identity and keyboard check on another selected document.
+    // Activation already waits for the app. Sample the keyboard owner once
+    // after ordering. A later click belongs to the user, even mid-handoff.
     func verifyHandoff(to requested: NativeWindow, since presses: UInt32) async -> Bool {
-        let generation = placements.currentGeneration
-        // Each click can start a different activation while AX is answering
-        // the previous one. Allow the usual activation interval after a new
-        // press, bounded even if clicking continues. Never raise on a retry.
-        let settle = Duration.milliseconds(350)
-        var deadline = ContinuousClock.now + settle
-        let end = deadline + settle
-        var lastPress = presses
-        repeat {
-            guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
-            let current = Self.presses
-            if current != lastPress {
-                lastPress = current
-                deadline = min(end, ContinuousClock.now + settle)
-            }
-            let candidates = current == presses ? [requested] : members
-            for candidate in candidates where candidate.application.isActive {
-                if await hasKeyboard(candidate), candidate.application.isActive, Self.presses == current,
-                   !Task.isCancelled, placements.currentGeneration == generation {
-                    if candidate.identity != requested.identity {
-                        trace.info("Handoff confirmed a subsequent member selection")
-                    }
-                    return true
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(12))
-        } while ContinuousClock.now < deadline
+        let current = Self.presses
+        let candidates = current == presses ? [requested] : members
+        for window in candidates where window.application.isActive {
+            if await hasKeyboard(window), window.application.isActive, Self.presses == current { return true }
+        }
         return false
     }
 
