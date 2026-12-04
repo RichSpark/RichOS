@@ -17,6 +17,25 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(motion.follows(from: start, to: start, original: original, now: original.offsetBy(dx: 5, dy: 0), safe: safe))
     }
 
+    func testOneMagneticAxisNeedsVerifiedMotionAndTheSameTitle() {
+        let original = CGRect(x: 670, y: 170, width: 550, height: 371)
+        let start = CGPoint(x: 845, y: 180)
+        var motion = DockMotion()
+        func tracks(_ pointer: CGPoint, _ x: CGFloat, _ y: CGFloat) -> Bool {
+            motion.follows(from: start, to: pointer, original: original,
+                           now: CGRect(origin: CGPoint(x: x, y: y), size: original.size), safe: safe)
+        }
+        let end = CGPoint(x: 712, y: 301.5)
+        XCTAssertFalse(tracks(end, 617, 291))
+        XCTAssertTrue(tracks(CGPoint(x: 836, y: 189), 661, 179))
+        XCTAssertTrue(tracks(CGPoint(x: 778, y: 240), 669, 230))
+        XCTAssertTrue(tracks(end, 617, 291))
+        XCTAssertTrue(tracks(end, 617, 291))
+        XCTAssertFalse(tracks(end, 650, 291))
+        XCTAssertFalse(tracks(CGPoint(x: 711, y: 302), 705, 292))
+        XCTAssertFalse(tracks(CGPoint(x: 610, y: 303), 617, 293))
+    }
+
     func testLongDragWithNativeAttractionMustStillReachTheTitle() {
         let original = CGRect(x: 1740, y: 190, width: 750, height: 480)
         let actual = CGRect(x: 996, y: 435, width: 750, height: 480)

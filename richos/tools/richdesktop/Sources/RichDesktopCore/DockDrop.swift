@@ -200,7 +200,15 @@ public struct DockMotion {
                     tracks(point.x - last.pointer.x, now.minX - last.origin.x, bounds.minX, bounds.maxX - now.width, now.minX) &&
                     tracks(point.y - last.pointer.y, now.minY - last.origin.y, bounds.minY, bounds.maxY - now.height, now.minY)
             }
-            guard constrained(by: safe) || display.map(constrained) == true else { return false }
+            // Other windows can hold just one axis against a magnetic edge.
+            // Only continue an established drag while the same title is under
+            // the pointer, one moving axis tracks and the other merely lags.
+            func resists(_ travel: CGFloat, _ actual: CGFloat) -> Bool {
+                actual >= min(0, travel) - 12 && actual <= max(0, travel) + 12
+            }
+            let resisted = onTitle && ((abs(y) >= 3 && abs(y - dy) <= 12 && resists(dx, x)) ||
+                                       (abs(x) >= 3 && abs(x - dx) <= 12 && resists(dy, y)))
+            guard resisted || constrained(by: safe) || display.map(constrained) == true else { return false }
         }
         last = (point, now.origin)
         return true
