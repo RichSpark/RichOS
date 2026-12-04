@@ -122,6 +122,26 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(follows(814, 1030, 569, 893))
     }
 
+    func testTitleCanContinueBehindDockAfterVerifiedResistance() {
+        let original = CGRect(x: 1810, y: 785, width: 510, height: 460)
+        let area = CGRect(x: 0, y: 25, width: 2560, height: 1330)
+        let screen = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        var motion = DockMotion()
+        func follows(_ px: CGFloat, _ py: CGFloat, _ x: CGFloat, _ y: CGFloat) -> Bool {
+            motion.follows(from: CGPoint(x: 2055, y: 796), to: CGPoint(x: px, y: py), original: original,
+                           now: CGRect(origin: CGPoint(x: x, y: y), size: original.size), safe: area, display: screen)
+        }
+        XCTAssertFalse(follows(814, 1030, 569, 976))
+        XCTAssertTrue(follows(1465, 907, 1220, 894))
+        XCTAssertTrue(follows(1217, 954, 972, 894))
+        XCTAssertTrue(follows(1186, 960, 941, 899))
+        XCTAssertFalse(follows(1155, 966, 915, 911))
+        XCTAssertTrue(follows(1155, 966, 910, 911))
+        XCTAssertTrue(follows(814, 1030, 569, 976))
+        XCTAssertTrue(follows(814, 1030, 569, 976))
+        XCTAssertFalse(follows(814, 1030, 569, 977))
+    }
+
     func testNativeConstraintRequiresPriorMotionAndRejectsAnIndependentMove() {
         let original = CGRect(x: 340, y: 120, width: 750, height: 480)
         let area = CGRect(x: 0, y: 25, width: 1280, height: 709)

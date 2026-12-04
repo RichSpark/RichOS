@@ -297,7 +297,18 @@ public struct DockMotion {
             // displacement under a stationary pointer on this evidence.
             let atTopEdge = now.insetBy(dx: 0, dy: -8).contains(point) && point.y <= now.minY + 42
             let attracted = !stationaryChange && atTopEdge && abs(x - dx) <= 0.5 && abs(y - dy) <= 24
-            guard attracted || resisted || constrained(by: safe) || display.map(constrained) == true else { return false }
+            // AppKit can hold the bottom at the Dock, then let the same
+            // document slide behind it with a shifted grab point. Continue
+            // only from that edge, with the original horizontal grab intact
+            // and matching downward travel. A move at rest is never evidence.
+            let heldBottom = safe.maxY - original.height
+            let verticalTravel = point.y - last.pointer.y
+            let progress = now.minY - last.origin.y
+            let pastDock = !stationaryChange && now.contains(point) && last.origin.y >= heldBottom - 2 &&
+                now.minY > heldBottom && abs(x - dx) <= 1 && dy >= y && dy - y <= 64 &&
+                progress >= 0 && abs(progress - verticalTravel) <= 12 &&
+                display.map { $0.contains(now) } == true
+            guard attracted || resisted || pastDock || constrained(by: safe) || display.map(constrained) == true else { return false }
         }
         last = (point, now.origin)
         return true
