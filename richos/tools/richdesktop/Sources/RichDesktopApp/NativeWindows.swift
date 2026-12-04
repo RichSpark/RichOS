@@ -261,26 +261,6 @@ enum WindowAccessibility {
         return AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
     }
 
-    /// A restored folder may now exactly cover a different window of the
-    /// same app. Never break a geometry tie by guessing. We can still check
-    /// the exact AX element and number we already observed together.
-    static func snapshot(on display: CGRect, retaining known: [NativeWindow]) -> [NativeWindow] {
-        let scanned = snapshot(on: display)
-        guard !known.isEmpty, AXIsProcessTrusted() else { return scanned }
-        let observed = Set(scanned.map(\.identity))
-        let missing = known.filter { !observed.contains($0.identity) }
-        guard !missing.isEmpty else { return scanned }
-        let onDisplay = order().filter { $0.frame.intersects(display) }
-        return scanned + missing.compactMap { window in
-            guard !window.application.isHidden, window.isCurrent(in: onDisplay),
-                  let row = onDisplay.first(where: { $0.number == window.identity.number }),
-                  let frame = eligibleFrame(window.element), sameGeometry(frame, row.frame),
-                  !scanned.contains(where: { CFEqual($0.element, window.element) }) else { return nil }
-            return NativeWindow(identity: window.identity, application: window.application, element: window.element,
-                                title: window.title, document: window.document, frame: row.frame)
-        }
-    }
-
     static func visibleStack(on display: CGRect) -> [WindowOrderEntry] {
         let owner = ProcessInfo.processInfo.processIdentifier
         return order().filter { $0.frame.intersects(display) && $0.process != owner }
@@ -344,17 +324,30 @@ enum WindowAccessibility {
         let rows = visibleStack(on: display)
         guard rows.count == recent.count, zip(recent, rows).allSatisfy({ window, row in
             !window.application.isHidden && window.frame == row.frame && window.isCurrent(in: [row])
-        }) else { return snapshot(on: display) }
+        }) else { return snapshot(on: display, retaining: recent) }
         return recent
     }
 
-    static func snapshot(on display: CGRect, excluding pressed: NativeWindow? = nil) -> [NativeWindow] {
+    static func snapshot(on display: CGRect, excluding pressed: NativeWindow? = nil,
+                         retaining known: [NativeWindow] = []) -> [NativeWindow] {
         guard AXIsProcessTrusted() else { return [] }
         // A native drag has already identified its own row and AX element
         // by hit testing. Remove both before matching the stationary windows.
         // Any remaining tie still fails closed.
         let stack = visibleStack(on: display).filter { $0.number != pressed?.identity.number }
-        let matches = visibleMatches(in: stack, applications: visibleApplications(), timeout: 0.12, excluding: pressed)
+        var matches = visibleMatches(in: stack, applications: visibleApplications(), timeout: 0.12, excluding: pressed)
+        // Exactly overlapping folders can defeat discovery by geometry.
+        // Fill a missing row only from its previously verified live element.
+        // Emit every match in the same WindowServer order, including ties.
+        for window in known {
+            let number = window.identity.number
+            guard matches[number] == nil, !window.application.isHidden,
+                  let row = stack.first(where: { $0.number == number }), window.isCurrent(in: [row]),
+                  let frame = eligibleFrame(window.element), sameGeometry(frame, row.frame),
+                  !matches.values.contains(where: { CFEqual($0.element, window.element) }) else { continue }
+            matches[number] = NativeWindow(identity: window.identity, application: window.application, element: window.element,
+                                          title: window.title, document: window.document, frame: row.frame)
+        }
         return stack.compactMap { matches[$0.number] }
     }
 
