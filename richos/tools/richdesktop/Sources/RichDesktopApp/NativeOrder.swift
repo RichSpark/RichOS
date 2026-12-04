@@ -28,7 +28,7 @@ struct NativeOrder {
         return NativeOrder(display: display, parent: stack, key: first)
     }
 
-    private func confirmedFrame(_ window: NativeWindow) -> CGRect? {
+    static func confirmedFrame(_ window: NativeWindow) -> CGRect? {
         // Returning can immediately follow an expensive redraw. These are
         // worker reads of already captured elements, outside pointer tracking.
         AXUIElementSetMessagingTimeout(window.element, 0.6)
@@ -51,7 +51,7 @@ struct NativeOrder {
                     return nil
                 }
                 guard w.isCurrent(in: rows), !w.application.isHidden,
-                      let frame = confirmedFrame(w) else {
+                      let frame = Self.confirmedFrame(w) else {
                     Self.trace.notice("Order return lost a retained document")
                     return nil
                 }
@@ -119,7 +119,7 @@ struct NativeOrder {
                 return false
             }
             guard expected == stack(), w.isCurrent(in: WindowAccessibility.order()),
-                  confirmedFrame(w) != nil, valid() else {
+                  Self.confirmedFrame(w) != nil, valid() else {
                 Self.trace.notice("Order return observed a changed stack before raise \(index)")
                 return false
             }

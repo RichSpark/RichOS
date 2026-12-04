@@ -489,7 +489,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
         for identity in Array(moves.keys) where !selected.contains(identity) {
             guard currentGeneration == generation else { return false }
             guard let move = moves[identity], move.window.isCurrent(in: WindowAccessibility.order()),
-                  let live = move.window.currentFrame() else {
+                  let live = NativeOrder.confirmedFrame(move.window) else {
                 trace.notice("Return could not verify a retained window")
                 moves[identity] = nil
                 complete = false
