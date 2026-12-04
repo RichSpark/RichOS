@@ -80,6 +80,7 @@
   function apply(v) {
     if (!v) return;
     st = v;
+    window.RichMeetingScope?.(v).catch(() => pageStatus("The meeting chat could not open. Try Ask Rich again."));
     if (st.available && !registered && window.RichSettings && window.RichSettings.registerMeetingNotes) {
       registered = true;
       window.RichSettings.registerMeetingNotes({ render, onOpen: read });
@@ -325,5 +326,5 @@
   read();
 
   // For the page's own suite: the clock's spelling.
-  window.RichMeetingNotes = { clock, retrySlot };
+  window.RichMeetingNotes = { clock, retrySlot, recording: () => !!st?.recording };
 })();

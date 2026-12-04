@@ -285,6 +285,12 @@ def build_walk(folders, guest):
             return ev
 
         def prompt(self):
+            self.ax('click', '--title', 'Talk to Rich', '--first')
+            self.ax('click', '--title', 'New chat in Alder Works', '--first')
+            self.type_into('For this meeting test please reply with just Ready.', '--role', 'AXTextArea', '--title', 'Message to Rich')
+            self.ax('click', '--title', 'Send', '--first')
+            if not self.panel_says('Ready', 120):
+                raise StepFailed('no reply in the selected company chat')
             before_sessions = self.sessions()
             self.start_mic()
             if not self.wait_log('ShowPrompt', 60):
@@ -325,6 +331,7 @@ def build_walk(folders, guest):
 
         def stop(self):
             self.panel_press('Stop')
+            self.panel_press('Stop recording')
             if not self.wait_log('StopCapture', 40):
                 raise StepFailed('Stop pressed, no StopCapture in the log')
             self.stop_mic()

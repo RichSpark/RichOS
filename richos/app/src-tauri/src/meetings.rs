@@ -24,6 +24,8 @@
 //! What happens to a finished recording (transcript, notes, the brief through Rich) is
 //! [`Meetings::recording_closed`]'s job.
 
+mod beside;
+
 use crate::dictation::appkit::{self, Win};
 use richos_core::ledger::AttentionTier;
 use richos_core::meeting::{parse_watch_line, Action, EndReason, Input, MeetingMonitor, PromptKind, WatchLine};
@@ -106,6 +108,7 @@ pub struct MeetingState {
     pub available: bool,
     pub paused: bool,
     pub recording: bool,
+    pub conversation: Option<serde_json::Value>,
     #[serde(rename = "startedAt")]
     pub started_at: Option<u64>,
     /// "preparing", "transcript-failed", "notes-failed", or none.
@@ -387,6 +390,7 @@ pub struct Meetings {
     /// `<app data>/meeting-notes.json`: what this Mac has shown about meeting notes (the grant).
     marker: PathBuf,
     calendar_requests: mpsc::Sender<CalendarAccount>,
+    ask: Mutex<Option<(u64, u64)>>,
     inner: Mutex<Inner>,
 }
 
@@ -424,6 +428,7 @@ pub fn start(app: &AppHandle) {
         companion,
         marker,
         calendar_requests,
+        ask: Mutex::new(None),
         inner: Mutex::new(Inner {
             monitor,
             view: PanelView::Hidden,
@@ -740,6 +745,11 @@ impl Meetings {
             available: true,
             paused: inner.monitor.paused(),
             recording: inner.capture.is_some(),
+            conversation: inner.capture.as_ref().filter(|c| c.recording && c.stop.is_none()).and_then(|c| {
+                let ask = self.ask.lock().ok()?.filter(|(start, _)| *start == c.started_at);
+                Some(serde_json::json!({"thread": c.thread.as_ref()?, "entity": c.entity.as_ref()?,
+                    "title": c.title, "ask": ask.map(|(_, id)| id)}))
+            }),
             started_at: inner.capture.as_ref().filter(|c| c.recording).map(|c| c.started_at),
             processing: inner.processing.clone(),
             notes_ready: inner.notes_ready.clone(),
@@ -1877,13 +1887,44 @@ pub fn meeting_panel_drag(app: AppHandle) {
     }
 }
 
+pub fn capturing(app: &AppHandle) -> bool {
+    meetings(app).is_ok_and(|m| m.inner.lock().map_or(true, |i| i.capture.is_some() || !i.draining.is_empty()))
+}
+
 /// A press on the panel: `take` (Take Notes), `not-this-one` (the voice bar's ×), `stop`, `retry`.
 #[richos_command::command]
-pub fn meeting_answer(app: AppHandle, answer: String) -> Result<(), String> {
+pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -> Result<(), String> {
     let m = meetings(&app)?;
+    if answer == "ask" {
+        let state = m.state();
+        let start = started_at.filter(|_| started_at == state.started_at && state.conversation.is_some())
+            .ok_or("This recording has no active company conversation. Open RichOS to choose a chat.")?;
+        let id = now_millis();
+        *m.ask.lock().unwrap() = Some((start, id));
+        let owner = m.clone();
+        return app.clone().run_on_main_thread(move || {
+            let result = beside::show(&app);
+            eprintln!("[richos] meeting notes: ask placement={} elapsed_ms={}", result.is_ok(), now_millis().saturating_sub(id));
+            if let Err(why) = result {
+                *owner.ask.lock().unwrap() = None;
+                logged("placement notice", app.emit_to(PANEL, "meeting-panel-error", why));
+            }
+            owner.publish_state();
+        }).map_err(|e| e.to_string());
+    }
+    if answer == "opened" {
+        let mut ask = m.ask.lock().unwrap();
+        if ask.is_some_and(|(_, id)| Some(id) == started_at) { *ask = None; }
+        return Ok(());
+    }
     let input = answer_input(&answer)?;
     let (actions, view) = {
         let mut inner = m.inner.lock().unwrap();
+        if answer == "stop" && !match inner.view {
+            PanelView::Recording { started_at: start, .. } => started_at == Some(start),
+            PanelView::Starting => started_at.is_none(),
+            _ => false,
+        } { return Err("That recording has changed.".into()); }
         (inner.monitor.input(input), inner.view.clone())
     };
     // The panel is closed by `show`, the one place that emits the page's transition, and never
@@ -1973,7 +2014,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { available: false, paused: false, recording: false, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
+        Err(_) => MeetingState { available: false, paused: false, recording: false, conversation: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
     }
 }
 

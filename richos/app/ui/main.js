@@ -1163,6 +1163,7 @@ function renderRail() {
 
 function setMainView(view) {
   mainView = view;
+  paintMeetingScope();
   if (view !== "opening") openingThread = null;
   conversationEl.hidden = view !== "conversation" && view !== "opening";
   entityViewEl.hidden = view !== "entity";
@@ -1349,6 +1350,7 @@ function renderEntityRows() {
 /// Read from `activeContext` (the binding) whenever one exists, so the header states what
 /// the SPINE thinks the scope is rather than what this file believes it selected.
 function renderScopeHeader() {
+  paintMeetingScope();
   if (mainView === "opening" && openingThread) {
     const row = threadRow(openingThread.threadId);
     scopeEntityEl.textContent = row ? entityLabel(row.entity_id) : "";
@@ -5852,17 +5854,21 @@ Bridge.listen("rich://work-notice", ({ payload }) => {
 
 // Relay the reply stream to the speaker. Separate listeners so the render path above is
 // untouched; each is a no-op unless voice mode is on.
+// A reply that begins during a recording stays silent even if it finishes after hang-up.
+const silentMeetingReplies = new Set();
 function voiceReply(payload) {
   if (!payload?.threadId || !payload?.turnId) return null;
   return { threadId: payload.threadId, turnId: payload.turnId };
 }
 Bridge.listen("rich://turn-started", ({ payload }) => {
+  if (window.RichMeetingNotes?.recording?.()) silentMeetingReplies.add(payload.turnId);
   if (voiceMode) Bridge.invoke("voice_turn_started", { reply: voiceReply(payload) }).catch(() => {});
 });
 Bridge.listen("rich://chunk", ({ payload }) => {
-  if (voiceMode) Bridge.invoke("voice_speak_delta", { text: payload.textDelta, reply: voiceReply(payload) }).catch(() => {});
+  if (voiceMode && !silentMeetingReplies.has(payload.turnId)) Bridge.invoke("voice_speak_delta", { text: payload.textDelta, reply: voiceReply(payload) }).catch(() => {});
 });
 Bridge.listen("rich://turn-completed", ({ payload }) => {
+  silentMeetingReplies.delete(payload.turnId);
   if (!voiceMode) return;
   Bridge.invoke("voice_speak_end", { reply: voiceReply(payload) }).catch(() => {});
   Bridge.invoke("voice_turn_ended").catch(() => {});
@@ -10001,6 +10007,46 @@ async function openMessageAnchor(anchor) {
     scheduleRender();
   }
 }
+
+var meetingConversation, lastMeetingAsk;
+function paintMeetingScope() {
+  const line = el("meeting-scope");
+  if (!line) return;
+  const c = meetingConversation;
+  line.hidden = !c || c.thread !== activeThreadId || threadRow(c.thread)?.entity_id !== c.entity ||
+    !["conversation", "opening"].includes(mainView);
+  if (line.hidden) return;
+  line.firstElementChild.textContent = (c.title || "Current meeting") + " · " + entityLabel(c.entity) + " · Typed answers stay silent.";
+  const tip = line.lastElementChild;
+  try { tip.hidden = localStorage.getItem("richbrief-sharing-tip") === "seen"; } catch (_) { tip.hidden = false; }
+  tip.querySelector("button").onclick = () => {
+    tip.hidden = true;
+    try { localStorage.setItem("richbrief-sharing-tip", "seen"); } catch (_) {}
+    inputEl.focus();
+  };
+}
+window.RichMeetingScope = async state => {
+  const c = meetingConversation = state.conversation;
+  paintMeetingScope();
+  if (!c?.ask || c.ask === lastMeetingAsk) return;
+  lastMeetingAsk = c.ask;
+  const ticket = navTicket;
+  if (!threadRow(c.thread)) await refreshNavigation();
+  if (ticket !== navTicket || meetingConversation?.ask !== c.ask || threadRow(c.thread)?.entity_id !== c.entity) return;
+  if (voiceMode) await exitVoiceMode();
+  if (ticket !== navTicket || meetingConversation?.ask !== c.ask) return;
+  const opening = openThread(c.thread);
+  const focus = () => {
+    if (activeThreadId === c.thread && meetingConversation?.thread === c.thread) {
+      paintMeetingScope();
+      inputEl.focus();
+    }
+  };
+  focus();
+  await opening;
+  if (document.activeElement === document.body) focus();
+  await Bridge.invoke("meeting_answer", {answer:"opened", startedAt:c.ask});
+};
 
 window.RichOpenMeetingNotes = async ({ thread, turn }) => {
   const ticket = navTicket;
