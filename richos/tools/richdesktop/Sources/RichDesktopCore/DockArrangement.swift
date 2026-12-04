@@ -178,6 +178,17 @@ extension DockLayout {
 }
 
 extension CGRect {
+    /// Repair only fields still at the last native result of this operation.
+    /// A later move and a later resize are independent user choices.
+    public func repairing(from applied: CGRect, to original: CGRect, inside safe: CGRect) -> CGRect? {
+        let repaired = CGRect(origin: origin == applied.origin ? original.origin : origin,
+                              size: size == applied.size ? original.size : size)
+        let title = CGRect(origin: repaired.origin, size: CGSize(width: repaired.width, height: 22))
+        let visible = safe.intersection(title)
+        guard repaired != self, visible.width >= min(80, title.width), visible.height == title.height else { return nil }
+        return repaired
+    }
+
     public func dockMatches(_ other: CGRect, tolerance: CGFloat) -> Bool {
         abs(minX - other.minX) <= tolerance && abs(minY - other.minY) <= tolerance &&
         abs(maxX - other.maxX) <= tolerance && abs(maxY - other.maxY) <= tolerance

@@ -46,7 +46,17 @@ final class NativeFocus {
     }
 
     func placeDock(_ request: DockPlacement) async -> DockPlacement.Result {
-        await placements.dock(request, generation: placements.currentGeneration)
+        let generation = placements.currentGeneration
+        var result = await placements.dock(request, generation: generation)
+        if let frames = result.accepted, generation != placements.currentGeneration || !request.permit.active {
+            result.accepted = nil
+            if safeAreas().contains(request.safe) {
+                result.unrestored = await placements.run { request.repairAfterCancellation(frames) }
+            } else {
+                result.unrestored = Set(frames.keys)
+            }
+        }
+        return result
     }
 
     func reassert(on panel: NSPanel, display: CGRect, keeping key: NativeWindow?) async -> Bool {

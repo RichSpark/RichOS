@@ -158,15 +158,25 @@ struct DockPlacement {
             }
         }
 
-        for id in ids.reversed() {
+        result.unrestored = repair(last: last, verified: identified, order: ids.reversed())
+        return result
+    }
+
+    /// The user can claim a window after the worker verified its last write
+    /// but before the main actor receives the result. Use the same field-level
+    /// ownership checks in that interval as for an interrupted placement.
+    func repairAfterCancellation(_ last: [UUID: CGRect]) -> Set<UUID> {
+        repair(last: last, verified: Set(last.keys), order: Array(last.keys))
+    }
+
+    private func repair(last: [UUID: CGRect], verified identified: Set<UUID>, order: [UUID]) -> Set<UUID> {
+        var unrestored = Set<UUID>()
+        for id in order {
             guard identified.contains(id), let before = original[id], let applied = last[id], let w = windows[id],
-                  let now = live(id) else { result.unrestored.insert(id); continue }
-            let restoreOrigin = before.origin != applied.origin && now.origin == applied.origin
-            let restoreSize = before.size != applied.size && now.size == applied.size
-            let origin = restoreOrigin ? before.origin : now.origin
-            let strip = CGRect(origin: origin, size: CGSize(width: restoreSize ? before.width : now.width, height: 22))
-            let visible = safe.intersection(strip)
-            if visible.width >= min(80, strip.width), visible.height == strip.height {
+                  let now = live(id) else { unrestored.insert(id); continue }
+            if let repair = now.repairing(from: applied, to: before, inside: safe) {
+                let restoreOrigin = repair.origin != now.origin
+                let restoreSize = repair.size != now.size
                 var expected = now
                 if restoreSize && restoreOrigin {
                     let room = now.roomToResize(to: before, inside: safe)
@@ -182,8 +192,8 @@ struct DockPlacement {
                     _ = WindowAccessibility.move(w.element, to: before.origin)
                 }
             }
-            if live(id)?.dockMatches(before, tolerance: tolerance) != true { result.unrestored.insert(id) }
+            if live(id)?.dockMatches(before, tolerance: tolerance) != true { unrestored.insert(id) }
         }
-        return result
+        return unrestored
     }
 }

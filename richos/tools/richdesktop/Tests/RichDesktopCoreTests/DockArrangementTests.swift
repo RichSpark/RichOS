@@ -2,6 +2,22 @@ import XCTest
 @testable import RichDesktopCore
 
 final class DockArrangementTests: XCTestCase {
+    func testRepairPreservesLaterMovesAndResizesIndependently() {
+        let safe = CGRect(x: 0, y: 25, width: 1280, height: 700)
+        let original = CGRect(x: 70, y: 80, width: 550, height: 380)
+        let applied = CGRect(x: 350, y: 160, width: 620, height: 490)
+        XCTAssertEqual(applied.repairing(from: applied, to: original, inside: safe), original)
+        let moved = applied.offsetBy(dx: 35, dy: 24)
+        XCTAssertEqual(moved.repairing(from: applied, to: original, inside: safe),
+                       CGRect(origin: moved.origin, size: original.size))
+        let resized = CGRect(origin: applied.origin, size: CGSize(width: 600, height: 470))
+        XCTAssertEqual(resized.repairing(from: applied, to: original, inside: safe),
+                       CGRect(origin: original.origin, size: resized.size))
+        let changed = CGRect(origin: moved.origin, size: resized.size)
+        XCTAssertNil(changed.repairing(from: applied, to: original, inside: safe))
+        XCTAssertNil(applied.repairing(from: applied, to: original.offsetBy(dx: 1500, dy: 0), inside: safe))
+    }
+
     func testIndividualPixelToleranceCannotBreakASharedEdge() throws {
         let a = UUID(), b = UUID()
         let pair = DockLayout(frame: CGRect(x: 40, y: 50, width: 800, height: 400),
