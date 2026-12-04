@@ -308,6 +308,7 @@ async function main() {
             evidence:{source:"brief-live call 01:12",words:"Launch April 14"},path:"draft.md",revision:"old"};
           if (args.action === "preview") return {path:"draft.md",revision:"new",changed:true,
             parts:["Launch ",". Unrelated event ","."],old:"March 3",new:"April 14"};
+          if (args.action === "saveQuote") return {saved:"quote.md"};
           if (args.action === "save") return {saved:"separate.md",copy:"Launch April 14. Unrelated event March 3."};
         }
         return original(cmd,args);
@@ -337,6 +338,12 @@ async function main() {
     assert(await copy.isDisabled(),"review required");
     await page.locator(".rb-review input").check();
     assert(await copy.isEnabled(),"review enables manual handoff");
+    assertEqual(await page.locator(".rb-items tbody tr").count(),1);
+    await page.getByRole("button",{name:"Save a copy",exact:true}).click();
+    await page.locator(".rb-review [role=status]").filter({hasText:"quote.md"}).waitFor();
+    const quote = await page.evaluate(() => window.testMeetingCalls.find(x => x.action === "saveQuote").data);
+    assert(quote.mail.includes("dana@example.test") && !quote.mail.includes("Approved v3"),"mail is separate from evidence");
+    assertEqual(quote.sources,["24 November 00:07","Approved v3 row 2"]);
     await page.click("#op-close");
     await page.evaluate(() => document.getElementById("fixture-answer").remove());
     assert(!(await text(page,"#meeting-checks")).includes("April"),"no finding details before review");

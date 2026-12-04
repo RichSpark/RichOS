@@ -352,7 +352,7 @@ fn revised(parts: &[&str], old: &str, new: &str, picks: &[bool]) -> Result<Strin
     Ok(text)
 }
 
-fn save_copy(path: &Path, text: &str) -> Result<(), String> {
+fn save_copy(path: &Path, text: &str) -> Result<bool, String> {
     let why = "Could not save a separate review copy. The original is unchanged.";
     fs::create_dir_all(path.parent().ok_or(why)?).map_err(|_| why)?;
     // Publish only complete files. Replay of this exact request can recover its own copy.
@@ -371,12 +371,12 @@ fn save_copy(path: &Path, text: &str) -> Result<(), String> {
         result
     };
     match write() {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         Err(e)
             if e.kind() == std::io::ErrorKind::AlreadyExists
                 && draft(path).as_deref() == Ok(text) =>
         {
-            Ok(())
+            Ok(false)
         }
         Err(_) => Err(why.into()),
     }
@@ -449,7 +449,7 @@ pub async fn meeting_pick_draft(
 ) -> Result<Value, String> {
     let m = meetings(&app)?;
     source::bound(&m, &thread)?;
-    let paths = crate::mac_attachments::panel::pick(&app, &window).await?;
+    let paths = crate::mac_attachments::panel::pick(&app, &window, true).await?;
     if paths.is_empty() {
         return Ok(Value::Null);
     }
@@ -507,6 +507,39 @@ pub fn meeting_check(
                     .map(Selection::summary)
                     .collect(),
             ));
+        }
+        "saveQuote" => {
+            let mail = data["mail"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(CHANGED)?;
+            let sources: [String; 2] =
+                serde_json::from_value(data["sources"].clone()).map_err(|_| CHANGED)?;
+            let text = format!(
+                "{mail}\n\n---\n\nSources for review only\n\n{}\n\n{}\n",
+                sources[0], sources[1]
+            );
+            if text.len() > LIMIT || text.contains('\0') {
+                return Err(CHANGED.into());
+            }
+            let name = key(&thread, &text);
+            let file = zone
+                .join("review-copies")
+                .join(format!("Quote-{}.md", &name[..16]));
+            let created = save_copy(&file, &text)?;
+            let facts = MeetingFacts {
+                entity: Some(entity),
+                thread: Some(thread),
+                ..Default::default()
+            };
+            let unavailable = created
+                && m.say(
+                    &facts,
+                    "I saved a separate quote for your review. Nothing has been sent.",
+                    std::slice::from_ref(&file),
+                )
+                .is_err();
+            return Ok(json!({"saved":file,"outputUnavailable":unavailable}));
         }
         "events" => {
             return Ok(json!(invitations(&m)
@@ -1360,8 +1393,8 @@ mod tests {
         );
         assert!(revised(&parts, "March 3", "April 14", &[true]).is_err());
         assert_eq!(next.matches("April 14").count(), 3);
-        save_copy(&copy, &next).unwrap();
-        save_copy(&copy, &next).unwrap();
+        assert!(save_copy(&copy, &next).unwrap());
+        assert!(!save_copy(&copy, &next).unwrap());
         assert_eq!(snapshot(&original, &digest(text)).unwrap(), text);
         fs::write(&copy, "edited").unwrap();
         assert!(save_copy(&copy, &next).is_err());

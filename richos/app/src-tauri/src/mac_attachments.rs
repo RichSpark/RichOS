@@ -616,7 +616,7 @@ pub fn attach_dropped_file(
 /// page except through this command.
 #[richos_command::command]
 pub async fn attach_pick_files(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<Option<DropView>, String> {
-    let paths = panel::pick(&app, &window).await?;
+    let paths = panel::pick(&app, &window, false).await?;
     if paths.is_empty() {
         return Ok(None);
     }
@@ -646,7 +646,7 @@ pub(crate) mod panel {
     // SAFETY: dereferenced only inside the `run_on_main_thread` closure below.
     unsafe impl Send for Win {}
 
-    pub async fn pick(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Result<Vec<PathBuf>, String> {
+    pub async fn pick(app: &tauri::AppHandle, window: &tauri::WebviewWindow, one_draft: bool) -> Result<Vec<PathBuf>, String> {
         let parent = Win(window.ns_window().map_err(|e| {
             eprintln!("[richos] attachments: the window for the picker sheet is not available: {e}");
             PICKER_FAILED.to_string()
@@ -654,7 +654,7 @@ pub(crate) mod panel {
         let (tx, rx) = std::sync::mpsc::channel::<Option<Vec<PathBuf>>>();
         app.run_on_main_thread(move || {
             let parent = parent;
-            begin(parent.0, tx);
+            begin(parent.0, tx, one_draft);
         })
         .map_err(|e| {
             eprintln!("[richos] attachments: the picker could not be put on the main thread: {e}");
@@ -671,7 +671,7 @@ pub(crate) mod panel {
     /// On the main thread: an `NSOpenPanel` that takes files and folders, several at once, as a
     /// sheet on `parent`. `done` hears the chosen paths (empty on Cancel), or `None` when the
     /// panel could not be made.
-    fn begin(parent: *mut AnyObject, done: Sender<Option<Vec<PathBuf>>>) {
+    fn begin(parent: *mut AnyObject, done: Sender<Option<Vec<PathBuf>>>, one_draft: bool) {
         let send = |v: Option<Vec<PathBuf>>, done: &Sender<Option<Vec<PathBuf>>>| {
             if done.send(v).is_err() {
                 eprintln!("[richos] attachments: the picker answered after nobody was waiting for it");
@@ -689,10 +689,12 @@ pub(crate) mod panel {
             let raw: *mut AnyObject = msg_send![class, openPanel];
             let Some(panel) = Retained::retain(raw) else { return send(None, &done) };
             let _: () = msg_send![&*panel, setCanChooseFiles: Bool::YES];
-            let _: () = msg_send![&*panel, setCanChooseDirectories: Bool::YES];
-            let _: () = msg_send![&*panel, setAllowsMultipleSelection: Bool::YES];
+            let multiple = Bool::new(!one_draft);
+            let _: () = msg_send![&*panel, setCanChooseDirectories: multiple];
+            let _: () = msg_send![&*panel, setAllowsMultipleSelection: multiple];
             let _: () = msg_send![&*panel, setResolvesAliases: Bool::YES];
-            let message: *mut AnyObject = msg_send![string_class, stringWithUTF8String: MESSAGE.as_ptr()];
+            let title = if one_draft { c"Choose one plain text or Markdown draft" } else { MESSAGE };
+            let message: *mut AnyObject = msg_send![string_class, stringWithUTF8String: title.as_ptr()];
             let _: () = msg_send![&*panel, setMessage: message];
             let once = Mutex::new(Some(done));
             let held = panel.clone();
@@ -743,15 +745,17 @@ pub(crate) mod panel {
     use super::PICKER_FAILED;
     use std::path::PathBuf;
 
-    pub async fn pick(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Result<Vec<PathBuf>, String> {
+    pub async fn pick(app: &tauri::AppHandle, window: &tauri::WebviewWindow, one_draft: bool) -> Result<Vec<PathBuf>, String> {
         let (app, window) = (app.clone(), window.clone());
         tauri::async_runtime::spawn_blocking(move || {
             use tauri_plugin_dialog::DialogExt;
-            app.dialog()
-                .file()
-                .set_parent(&window)
-                .set_title("Add files")
-                .blocking_pick_files()
+            let dialog = app.dialog().file().set_parent(&window);
+            let files = if one_draft {
+                dialog.set_title("Choose a draft").blocking_pick_file().map(|file| vec![file])
+            } else {
+                dialog.set_title("Add files").blocking_pick_files()
+            };
+            files
                 .map(|files| files.into_iter().filter_map(|f| f.into_path().ok()).collect())
                 .unwrap_or_default()
         })

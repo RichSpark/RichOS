@@ -15917,3 +15917,25 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
 @media (max-width: 1179px) {
   #outpanel { max-width: calc(100vw - 3.25rem); }
 }
+
+.rb-card .desk-btn, .rb-review .desk-btn, #meeting-checks .desk-btn {
+  border-radius: 999px; min-height: 36px; font-size: 1rem; line-height: 1.3;
+}
+.rb-review { background: none; border: 0; padding: 0; }
+.rb-actions { display: flex; flex-wrap: wrap; gap: .25rem; align-items: baseline; }
+.rb-state { background: var(--surface); border-radius: 10px; padding: .75rem; }
+.rb-paper, .rb-document {
+  margin: 1rem 0; padding: 1rem; border: 1px solid var(--line-control);
+  border-radius: 12px; background: var(--card); color: var(--ink);
+}
+.rb-items { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.rb-items th, .rb-items td { padding: .6rem .2rem; text-align: right; vertical-align: top; border-bottom: 1px solid var(--line); }
+.rb-items :is(td,th):first-child { text-align: left; }
+.rb-items thead { color: var(--ink-soft); }
+.rb-items tfoot { font-weight: 650; }
+.rb-dates { display: grid; grid-template-columns: auto 1fr; gap: .45rem .8rem; align-items: baseline; }
+.rb-dates ins { color: var(--gold-text); text-decoration: none; font-weight: 650; }
+.rb-source { overflow-wrap: anywhere; }
+#meeting-checks .rb-source { font: inherit; border-left: 2px solid var(--gold); padding-left: .8rem; }
+#meeting-scope:not([hidden]) { font-size: 1rem; line-height: 1.45; padding-block: .5rem; }
+#meeting-scope > span::before { content: ""; display: inline-block; width: .5rem; height: .5rem; border-radius: 50%; margin-right: .55rem; background: var(--gold); }

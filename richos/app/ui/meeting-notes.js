@@ -386,7 +386,7 @@
   }
 
   function button(host, label, run, primary = false) {
-    const b = part(host, "button", label, "desk-btn" + (primary ? " desk-btn--primary" : ""));
+    const b = part(host, "button", label, "desk-btn" + (primary ? " desk-btn--confirm" : ""));
     b.type = "button";
     b.onclick = async () => {
       if (b.disabled) return;
@@ -419,7 +419,7 @@
         if (!picked || thread !== window.RichBriefThread()) return;
         if (!picked.startedAt) throw Error("Start recording in this conversation first.");
         card.replaceChildren();
-        part(card, "strong", topic);
+        part(card, "strong", topic + " · " + window.RichBriefCompany(thread));
         part(card, "span", picked.path + " · revision " + picked.revision.slice(0, 12), "rb-words");
         part(card, "span", picked.preview, "rb-preview");
         part(card, "span", "Check this copy during this recording. Nothing will be changed or sent.", "rb-words");
@@ -440,7 +440,9 @@
           button(card, label + " · " + invite.organizer, () => {
             card.replaceChildren();
             part(card, "strong", label);
-            part(card, "span", invite.vendor + " · " + invite.account + " · " + invite.people.join(", "), "rb-words");
+            part(card, "span", "For " + window.RichBriefCompany(thread) + " · " + invite.vendor + " calendar", "rb-words");
+            part(card, "span", "Organizer · " + invite.organizer, "rb-words");
+            part(card, "span", "Participants · " + invite.people.join(", "), "rb-words");
             part(card, "span", "Check once about ten minutes before this occurrence. Pausing meeting prompts silences the check.", "rb-words");
             button(card, "Check before this event", async () => {
               await check(thread, "event", {invite});
@@ -457,6 +459,9 @@
     const data = await check(thread, "preview", {id});
     const view = document.createElement("div");
     view.className = "rb-review";
+    view.dataset.title = data.path.split("/").pop();
+    view.dataset.subtitle = "Review changes";
+    const actions = part(view,"div","","rb-actions");
     part(view, "strong", data.changed ? "The draft changed. Review this version." : "Review the corrected copy");
     part(view, "p", data.path + " · revision " + data.revision.slice(0,12));
     part(view, "p", "Choose which dates to change. The original, its recipients and its schedule stay under your control.");
@@ -476,9 +481,10 @@
       part(change, "span", " Proposed ");
       part(change, "ins", data.new);
     });
-    const line = part(view, "p", "Proposed changes. No copy saved here yet.");
+    const line = part(view, "p", data.parts.length - 1 + " proposed. No copy saved here yet.", "rb-state");
+    actions.after(line);
     line.setAttribute("role", "status");
-    const save = button(view, "Save corrected copy", async () => {
+    const save = button(actions, "Save corrected copy", async () => {
       const selected = picks.map(p => p.checked);
       picks.forEach(p => { p.disabled = true; });
       let answer;
@@ -493,17 +499,22 @@
       if (answer.outputUnavailable) line.textContent += " I couldn’t add the file to the conversation.";
       save.remove();
       reload.remove();
-      button(view, "Copy corrected text", async () => {
+      openSaved(actions,answer.saved);
+      button(actions, "Copy corrected text", async () => {
         await navigator.clipboard.writeText(answer.copy);
         line.textContent = "Copied. Paste into the original and check the schedule and recipients.";
       }).focus();
     }, true);
-    const reload = button(view, "Review latest version", () => preview(thread,id,from));
+    const reload = button(actions, "Review latest version", () => preview(thread,id,from));
     body.onchange = () => {
       save.disabled = !picks.some(p => p.checked);
       line.textContent = picks.filter(p => p.checked).length + " of " + picks.length + " changes selected.";
     };
     window.RichOutput.reviewMeeting(thread, view, from);
+  }
+
+  function openSaved(host, path) {
+    button(host, "Open saved copy", from => window.RichOutput.openSavedMeeting(path,from));
   }
 
   function quote(code, text) {
@@ -537,28 +548,56 @@
       if (thread !== window.RichBriefThread()) throw Error("Return to the original conversation.");
       const view = document.createElement("div");
       view.className = "rb-review";
-      part(view,"strong","Quote for " + q.recipient + " · " + money(q.totalCents));
+      view.dataset.title = "Quote for " + q.recipient;
+      view.dataset.subtitle = "Draft for your review";
+      const actions = part(view,"div","","rb-actions");
       const lines = q.items.map(r => r.name + " · " + r.quantity + " × " + money(r.unitCents) + " = " + money(r.quantity * r.unitCents));
       const mail = ["To: " + q.recipient + " <" + q.email + ">", "Subject: " + q.subject, "", ...lines,
         "Total: " + money(q.totalCents), "", q.terms].join("\n");
-      part(view,"p",mail,"rb-preview");
+      const doc = part(view,"div","","rb-paper");
+      part(doc,"strong","To");
+      part(doc,"span","  " + q.recipient + " <" + q.email + ">");
+      const subject = part(doc,"p","");
+      part(subject,"strong","Subject");
+      part(subject,"span","  " + q.subject);
+      const table = part(doc,"table","","rb-items");
+      const head = table.createTHead().insertRow();
+      for (const label of ["Item","Qty","Each","Amount"]) part(head,"th",label).scope = "col";
+      const body = table.createTBody();
+      for (const item of q.items) {
+        const row = body.insertRow();
+        for (const value of [item.name,item.quantity,money(item.unitCents),money(item.unitCents*item.quantity)]) part(row,"td",value);
+      }
+      const total = table.createTFoot().insertRow();
+      part(total,"th","Total").colSpan = 3;
+      part(total,"td",money(q.totalCents));
+      part(doc,"p",q.terms);
       part(view,"strong","Sources for your review");
       part(view,"p",q.agreement);
       part(view,"p",q.prices);
       const status = part(view,"p","The line items add up. Check the sources and recipient before copying. Nothing has been sent.");
+      status.className = "rb-state";
       status.setAttribute("role","status");
+      actions.after(status);
       const label = part(view,"label","");
       const tick = part(label,"input","");
       tick.type = "checkbox";
       label.appendChild(document.createTextNode(" I checked the recipient, prices and terms against these sources."));
-      const copy = button(view,"Copy quote",async () => {
+      const copy = button(actions,"Copy quote",async () => {
         if (!tick.checked || thread !== window.RichBriefThread()) return;
         await navigator.clipboard.writeText(mail);
         status.textContent = "Copied without the source notes. Review and send in your mail app.";
       },true);
-      copy.disabled = true;
-      tick.onchange = () => { copy.disabled = !tick.checked; };
-      view.dataset.title = "Review quote";
+      const save = button(actions,"Save a copy",async () => {
+        if (!tick.checked) return;
+        const answer = await check(thread,"saveQuote",{mail,sources:[q.agreement,q.prices]});
+        status.textContent = "Saved a separate draft at " + answer.saved + ". Nothing has been sent.";
+        if (answer.outputUnavailable) status.textContent += " I couldn’t add it to Output.";
+        save.remove();
+        openSaved(actions,answer.saved);
+      });
+      copy.disabled = save.disabled = true;
+      tick.onchange = () => { copy.disabled = save.disabled = !tick.checked; };
       window.RichOutput.reviewMeeting(thread,view,from);
     },true);
   }
@@ -632,9 +671,16 @@
     if (source) sourceCard(proof, source);
     else proof.textContent = data.evidence.source.replace(/^brief-live /, "") + " · “" + data.evidence.words + "” · Live text can still change.";
     if (data.old) {
-      part(host, "p", "Was " + data.old + " · Now " + data.new);
+      const dates = part(host,"p","","rb-dates");
+      part(dates,"span","Was ");
+      part(dates,"del",data.old);
+      part(dates,"span","Now ");
+      part(dates,"ins",data.new);
       part(host, "p", data.path + " · revision " + data.revision.slice(0,12));
-      if (data.saved) part(host,"p","Separate copy saved at " + data.saved + ". Check the original schedule and recipients yourself.");
+      if (data.saved) {
+        part(host,"p","Separate copy saved at " + data.saved + ". Check the original schedule and recipients yourself.");
+        openSaved(host,data.saved);
+      }
       else button(host, "Review " + data.count + (data.count === 1 ? " change" : " changes"), b => preview(thread,id,b), true);
     } else {
       part(host, "p", data.invite.title + " · " + new Date(data.invite.start).toLocaleString());

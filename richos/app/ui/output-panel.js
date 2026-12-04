@@ -1309,9 +1309,16 @@
       clearMedia();
       state.view = "meeting";
       state.file = null;
-      setHead("Output", opts.meeting.dataset.title || "Review changes", "For your review");
+      setHead("Output", opts.meeting.dataset.title || "Review changes", opts.meeting.dataset.subtitle || "For your review");
+      const bar = node("div", "of-bar");
+      const back = node("button", "of-back");
+      back.type = "button";
+      back.id = "of-back";
+      back.append(icon("left"), node("span", null, "All output"));
+      back.addEventListener("click", () => showList());
+      bar.appendChild(back);
       el("op-body").dataset.view = "meeting";
-      el("op-body").replaceChildren(opts.meeting);
+      el("op-body").replaceChildren(bar, opts.meeting);
       el("op-body").scrollTop = 0;
       el("op-close")?.focus({preventScroll:true});
     } else if (opts.media) showMedia(opts.media);
@@ -2638,6 +2645,13 @@
         open({ file: id });
       }
       return true;
+    },
+    async openSavedMeeting(path, from) {
+      const thread = state.thread;
+      await load({fresh:true});
+      const file = links.forText(path);
+      if (!file || thread !== state.thread || !file.exists) throw Error("The saved file is unavailable in this conversation. Check its location.");
+      openFile(file.id, from);
     },
     reviewMeeting(thread, meeting, returnTo) {
       if (thread === state.thread) open({meeting,returnTo});

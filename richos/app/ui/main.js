@@ -10010,6 +10010,7 @@ async function openMessageAnchor(anchor) {
 }
 
 window.RichBriefThread = () => ["opening","conversation"].includes(mainView) ? activeThreadId : null;
+window.RichBriefCompany = thread => entityLabel(threadRow(thread)?.entity_id);
 var meetingConversation, lastMeetingAsk;
 window.RichBriefOpenThread = async thread => {
   if (isNarrow()) setRailOpenInstantly(false);
