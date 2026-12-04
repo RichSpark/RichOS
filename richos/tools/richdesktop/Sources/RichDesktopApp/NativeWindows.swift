@@ -193,7 +193,7 @@ enum WindowAccessibility {
     }
 
     private static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
-                                       timeout: Float) -> [CGWindowID: NativeWindow] {
+                                       timeout: Float, excluding pressed: NativeWindow? = nil) -> [CGWindowID: NativeWindow] {
         let rowsByProcess = Dictionary(grouping: stack, by: \.process)
         var matches: [CGWindowID: NativeWindow] = [:]
         for app in applications {
@@ -201,6 +201,7 @@ enum WindowAccessibility {
             let root = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(root, timeout)
             let elements = (value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { element -> (AXUIElement, CGRect)? in
+                if let pressed, CFEqual(pressed.element, element) { return nil }
                 guard eligible(element), let frame = frame(element) else { return nil }
                 return (element, frame)
             }
@@ -228,10 +229,13 @@ enum WindowAccessibility {
         }
     }
 
-    static func snapshot(on display: CGRect) -> [NativeWindow] {
+    static func snapshot(on display: CGRect, excluding pressed: NativeWindow? = nil) -> [NativeWindow] {
         guard AXIsProcessTrusted() else { return [] }
-        let stack = visibleStack(on: display)
-        let matches = visibleMatches(in: stack, applications: visibleApplications(), timeout: 0.12)
+        // A native drag has already identified its own row and AX element
+        // by hit testing. Remove both before matching the stationary windows.
+        // Any remaining tie still fails closed.
+        let stack = visibleStack(on: display).filter { $0.number != pressed?.identity.number }
+        let matches = visibleMatches(in: stack, applications: visibleApplications(), timeout: 0.12, excluding: pressed)
         return stack.compactMap { matches[$0.number] }
     }
 
