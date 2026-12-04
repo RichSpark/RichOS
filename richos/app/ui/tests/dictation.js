@@ -545,6 +545,12 @@ async function main() {
         actsPadding:q('.rp-acts')&&getComputedStyle(q('.rp-acts')).paddingTop};
     });
     assertEqual(design,{panel:true,radius:"20px",icon:true,title:"Writing assistance",copies:2,quiet:"Not now",primary:"Continue",actsPadding:"14px"},"the menu's writing panel");
+    // The keyboard stays in the notice: Tab and Shift+Tab go round its three buttons only.
+    const inNotice=()=>page.evaluate(()=>!!document.activeElement&&!!document.activeElement.closest('#dict-writing-panel'));
+    for (const key of ['Tab','Tab','Tab','Shift+Tab','Shift+Tab','Shift+Tab']) {
+      await page.keyboard.press(key);
+      assert(await inNotice(),key+" left the notice for "+await page.evaluate(()=>document.activeElement&&(document.activeElement.id||document.activeElement.dataset.act||document.activeElement.tagName)));
+    }
     await page.keyboard.press('Escape');
     await notice.waitFor({state:'detached'});
     assert(await page.locator('#dictation-sheet').isVisible(),"Escape closes the notice, not Settings");

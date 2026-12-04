@@ -214,6 +214,8 @@
   function paintNotice() {
     const panel = sheet.querySelector(".dict-panel");
     let layer = $("dict-writing-notice");
+    // The sheet under the notice takes no click, key or focus until the notice is answered.
+    if (panel) for (const part of panel.querySelectorAll(":scope > .dict-heading, :scope > .dict-body")) part.inert = writingNotice;
     if (!writingNotice || !panel) { if (layer) layer.remove(); return; }
     if (!layer) {
       const n = window.RichWritingNotice;
@@ -773,8 +775,16 @@
   });
   sheet.addEventListener("keydown", event => {
     if (event.key !== "Tab") return;
-    const controls = [...sheet.querySelectorAll("button, input, textarea, select, [contenteditable], [tabindex='0']")].filter(n => !n.disabled && n.getClientRects().length);
+    // While the writing notice is up, Tab stays in it: the sheet under it waits for its answer.
+    const root = (writingNotice && $("dict-writing-panel")) || sheet;
+    const controls = [...root.querySelectorAll("button, input, textarea, select, [contenteditable], [tabindex='0']")].filter(n => !n.disabled && n.getClientRects().length);
     if (!controls.length) return;
+    if (root !== sheet) {
+      event.preventDefault();
+      const at = controls.indexOf(document.activeElement);
+      controls[at < 0 ? 0 : (at + (event.shiftKey ? -1 : 1) + controls.length) % controls.length].focus();
+      return;
+    }
     if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls[controls.length - 1].focus(); }
     else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) { event.preventDefault(); controls[0].focus(); }
   });
