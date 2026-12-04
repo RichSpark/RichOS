@@ -1,6 +1,27 @@
 import Foundation
 import CoreGraphics
 
+/// Keep ordinary captions short. When an app appears twice, use document
+/// names. Number indistinguishable stationary peers in front-to-back order.
+/// Captions are presentation only and never decide window identity.
+public func dockCaptions(_ windows: [(app: String, title: String)], moving: Int) -> [String] {
+    let apps = windows.map(\.app)
+    let names = windows.map { window -> String in
+        guard apps.firstIndex(of: window.app) != apps.lastIndex(of: window.app) else { return window.app }
+        let title = window.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return title.isEmpty ? window.app : title
+    }
+    return names.indices.map { index in
+        let name = names[index]
+        let peers = names.indices.filter { names[$0] == name }
+        guard peers.count > 1 else { return name }
+        if index == moving { return "Moving · " + name }
+        let stationary = peers.filter { $0 != moving }
+        guard stationary.count > 1, let rank = stationary.firstIndex(of: index) else { return name }
+        return "\(rank + 1) · " + name
+    }
+}
+
 /// Include every pad and outline, plus room for the nearby caption. Clip
 /// at the usable bounds so AppKit never shifts the picture below a menu bar.
 public func dockPictureBounds(anchor: CGRect, shapes: [CGRect], display: CGRect) -> CGRect {

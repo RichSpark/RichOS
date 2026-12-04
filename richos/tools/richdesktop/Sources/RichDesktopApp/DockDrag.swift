@@ -53,7 +53,7 @@ final class DockDrag {
             self.unavailableAtPress = unavailableAtPress
         }
 
-        var names: [UUID: String] { windows.mapValues { $0.application.localizedName ?? "Window" } }
+        var names: [UUID: String] = [:]
     }
 
     private struct GripEdit {
@@ -271,14 +271,14 @@ final class DockDrag {
                 p.lookupIssue = reason
                 p.timer?.invalidate()
                 p.rejected = true
-            case .ready(let candidates):
-                self.prepare(p, candidates)
+            case .ready(let candidates, let captions):
+                self.prepare(p, candidates, captions: captions)
             }
         }
     }
 
     private enum Lookup {
-        case retry(String), reject(String), ready([NativeWindow])
+        case retry(String), reject(String), ready([NativeWindow], [String])
     }
 
     nonisolated private static func lookup(_ row: WindowOrderEntry, _ point: CGPoint, border: Bool, display: CGRect,
@@ -344,7 +344,17 @@ final class DockDrag {
                                   application: app, element: hit, title: app.localizedName ?? "Window",
                                   document: nil, frame: row.frame)
         let windows = candidates(source, display)
-        return windows.isEmpty ? .reject("unavailable placement") : .ready(windows)
+        guard !windows.isEmpty else { return .reject("unavailable placement") }
+        // The pressed window comes last. Only ask for a title when another
+        // eligible window has the same app label. Keep it local to this press.
+        let apps = windows.map { $0.application.localizedName ?? "Window" }
+        let captions = windows.indices.map { i -> (app: String, title: String) in
+            let app = apps[i]
+            guard apps.firstIndex(of: app) != apps.lastIndex(of: app) else { return (app, "") }
+            let title = WindowAccessibility.value(windows[i].element, kAXTitleAttribute) as? String
+            return (app, title ?? "")
+        }
+        return .ready(windows, dockCaptions(captions, moving: windows.count - 1))
     }
 
     nonisolated private static func candidates(_ hit: NativeWindow, _ display: CGRect) -> [NativeWindow] {
@@ -359,13 +369,14 @@ final class DockDrag {
         return all
     }
 
-    private func prepare(_ p: Press, _ candidates: [NativeWindow]) {
-        for w in candidates {
+    private func prepare(_ p: Press, _ candidates: [NativeWindow], captions: [String]? = nil) {
+        for (index, w) in candidates.enumerated() {
             let id = ids[w.identity] ?? UUID()
             if let known = windows[id], !CFEqual(w.element, known.element) { continue }
             ids[w.identity] = id
             windows[id] = w
             p.windows[id] = w
+            p.names[id] = captions?[index] ?? w.application.localizedName ?? "Window"
         }
         guard let source = p.windows.first(where: { $0.value.identity.number == p.row.number })?.key else {
             return

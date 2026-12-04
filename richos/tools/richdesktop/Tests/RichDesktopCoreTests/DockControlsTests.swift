@@ -2,6 +2,15 @@ import XCTest
 @testable import RichDesktopCore
 
 final class DockControlsTests: XCTestCase {
+    func testSameAppCaptionsUseDocumentsAndDistinguishEvenIdenticalNames() {
+        let windows = [("Browser", "Long page title"), ("Editor", "One\n draft"),
+                       ("Editor", "Two"), ("Editor", "Two"), ("Editor", "Two")]
+        XCTAssertEqual(dockCaptions(windows, moving: 3),
+                       ["Browser", "One draft", "1 · Two", "Moving · Two", "2 · Two"])
+        XCTAssertEqual(dockCaptions([("Editor", ""), ("Editor", " ")], moving: 0),
+                       ["Moving · Editor", "Editor"])
+    }
+
     func testPictureIncludesSmallTargetsAndBothOuterEdges() {
         let screen = CGRect(x: -1280, y: 0, width: 1280, height: 800)
         let marker = CGRect(x: -605, y: 425, width: 1, height: 1)
