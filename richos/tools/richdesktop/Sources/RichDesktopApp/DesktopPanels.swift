@@ -520,7 +520,22 @@ final class DesktopPanels: NSObject {
     }
 }
 
-private final class DockPanel: NSPanel {
+// AppKit may otherwise hand a closing dialog's keyboard to a visible
+// handle or Dock button, even while the document still looks active.
+class DesktopControlPanel: NSPanel {
+    private var requestingKey = false
+    override var canBecomeKey: Bool { requestingKey || isKeyWindow }
+    override var canBecomeMain: Bool { false }
+
+    func takeKey(raise: Bool = false) {
+        requestingKey = true
+        defer { requestingKey = false }
+        if raise { makeKeyAndOrderFront(nil) }
+        else { makeKey() }
+    }
+}
+
+private final class DockPanel: DesktopControlPanel {
     private let glass = DockGlass()
     var approach: (() -> Void)? { didSet { glass.approach = approach } }
     private var keyboardHint: NSPanel?
@@ -542,15 +557,13 @@ private final class DockPanel: NSPanel {
         contentView = glass
     }
 
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
     override func sendEvent(_ event: NSEvent) {
         // A nonactivating panel can keep key status after another app has the pointer.
         // Only actual keyboard navigation holds an auto-hidden panel open.
         switch event.type {
         case .keyDown: usingKeyboard = true
         case .leftMouseDown, .rightMouseDown:
+            if !isKeyWindow { takeKey() }
             usingKeyboard = false
             keyboardHint?.orderOut(nil)
         default: break
