@@ -409,6 +409,16 @@ declare_rules() {
     'the companion observed a microphone owner transition'
   routine '^\[richos\] meeting notes: the watcher ended; starting it again$' \
     'a watcher completed and is restarted; watcher errors remain unaccounted'
+  routine '^\[richos\] meeting notes: ask placement=true elapsed_ms=[0-9]+$' \
+    'Ask opened the recording conversation beside the call'
+  routine '^\[richos\] meeting notes: selected check outcome=(finding|no_match) elapsed_ms=[0-9]+$' \
+    'A selected meeting check completed with or without a finding'
+  refused 'meeting placement failed' \
+    '[richos] meeting notes: ask placement=false elapsed_ms=10' \
+    'A failed meeting action must remain visible.'
+  refused 'meeting check unavailable' \
+    '[richos] meeting notes: selected check outcome=unavailable elapsed_ms=10' \
+    'A failed meeting action must remain visible.'
   refused 'meeting companion missing' \
     '[richos] meeting notes: no capture companion beside this app; meeting prompts are off' \
     'A shipped app must carry its capture companion.'
