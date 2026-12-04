@@ -201,20 +201,32 @@ final class NativeFocus {
     /// positive identity and keyboard check on another selected document.
     func verifyHandoff(to requested: NativeWindow, since presses: UInt32) async -> Bool {
         let generation = placements.currentGeneration
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.18
+        // Each click can start a different activation while AX is answering
+        // the previous one. Allow the usual activation interval after a new
+        // press, bounded even if clicking continues. Never raise on a retry.
+        let settle = Duration.milliseconds(350)
+        var deadline = ContinuousClock.now + settle
+        let end = deadline + settle
+        var lastPress = presses
         repeat {
             guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
-            if await hasKeyboard(requested) { return true }
-            if Self.presses != presses {
-                for other in members where other.identity != requested.identity && other.application.isActive {
-                    if await hasKeyboard(other) {
+            let current = Self.presses
+            if current != lastPress {
+                lastPress = current
+                deadline = min(end, ContinuousClock.now + settle)
+            }
+            let candidates = current == presses ? [requested] : members
+            for candidate in candidates where candidate.application.isActive {
+                if await hasKeyboard(candidate), candidate.application.isActive, Self.presses == current,
+                   !Task.isCancelled, placements.currentGeneration == generation {
+                    if candidate.identity != requested.identity {
                         trace.info("Handoff confirmed a subsequent member selection")
-                        return true
                     }
+                    return true
                 }
             }
             try? await Task.sleep(for: .milliseconds(12))
-        } while ProcessInfo.processInfo.systemUptime < deadline
+        } while ContinuousClock.now < deadline
         return false
     }
 
