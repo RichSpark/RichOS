@@ -7,6 +7,7 @@ public struct DockSizing: Equatable, Sendable {
         private var achieved: [CGFloat] = []
         private var refusals: [CGFloat: CGFloat] = [:]
         private var cell: CGFloat?
+        fileprivate var hasRefusals: Bool { !refusals.isEmpty }
 
         func untriedShrink(_ value: CGFloat, from current: CGFloat) -> Bool {
             value < min(current, achieved.min() ?? current) && step == nil
@@ -61,6 +62,8 @@ public struct DockSizing: Equatable, Sendable {
         width.observe(actual.width, requested: requested?.width, increment: cell?.width)
         height.observe(actual.height, requested: requested?.height, increment: cell?.height)
     }
+
+    public var hasRefusals: Bool { width.hasRefusals || height.hasRefusals }
 
     public var correctionLimit: CGSize {
         CGSize(width: min(width.step ?? 24, 24), height: min(height.step ?? 24, 24))

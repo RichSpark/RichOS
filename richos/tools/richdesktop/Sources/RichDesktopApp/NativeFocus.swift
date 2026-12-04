@@ -7,6 +7,34 @@ import RichDesktopCore
 final class NativeFocus {
     private let owner = ProcessInfo.processInfo.processIdentifier
     private let placements = NativePlacementQueue()
+
+    // The same live document can have a different member ID in every
+    // workspace. Its observed sizes follow the verified element, while
+    // each gesture freezes its own copy for preview and release.
+    private struct Measurement {
+        let element: AXUIElement
+        let scale: CGFloat
+        var sizes = DockSizing()
+    }
+    private var measurements: [WindowIdentity: Measurement] = [:]
+
+    func sizing(_ window: NativeWindow, scale: CGFloat) -> DockSizing? {
+        guard let value = measurements[window.identity], value.scale == scale,
+              CFEqual(value.element, window.element) else { return nil }
+        return value.sizes
+    }
+
+    func measure(_ window: NativeWindow, scale: CGFloat, actual: CGSize, requested: CGSize? = nil, cell: CGSize? = nil) {
+        if sizing(window, scale: scale) == nil {
+            measurements[window.identity] = Measurement(element: window.element, scale: scale)
+        }
+        measurements[window.identity]?.sizes.observe(actual, requested: requested, cell: cell)
+    }
+
+    func forgetSizes(_ window: NativeWindow) {
+        measurements[window.identity] = nil
+    }
+
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     private(set) var members: [NativeWindow] = []
     private var parentOrder: NativeOrder?

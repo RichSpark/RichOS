@@ -19,7 +19,7 @@ public struct DockDrop {
     public let safe: CGRect
     public let scale: CGFloat
     public let limits: [UUID: CGSize]
-    private let sizing: [UUID: DockSizing]
+    public let sizing: [UUID: DockSizing]
     private let newGroup = UUID()
 
     public init(source: UUID, layout: DockArrangement, frames: [UUID: CGRect], safe: CGRect,

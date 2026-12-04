@@ -13,6 +13,8 @@ final class DockCommandPanel: NSPanel {
     let action = NSPopUpButton(), source = NSPopUpButton(), target = NSPopUpButton()
     let side = NSPopUpButton(), span = NSPopUpButton()
     private let hint = NSTextField(labelWithString: "")
+    private let retry = NSButton(title: "Recheck Sizes", target: nil, action: nil)
+    var recheck: (() -> Void)? { didSet { retry.isHidden = recheck == nil } }
     private let accept = NSButton(title: "Dock", target: nil, action: nil)
     private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
     private let revealSource = NSButton(), revealTarget = NSButton()
@@ -53,7 +55,13 @@ final class DockCommandPanel: NSPanel {
                                      body.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)])
         row.spacing = 5
         body.addArrangedSubview(row)
-        body.addArrangedSubview(hint)
+        retry.target = self
+        retry.action = #selector(retrySizes)
+        retry.font = DesktopFonts.text(14)
+        retry.toolTip = "Forget earlier size limits for these windows and show a fresh preview. Nothing moves until you confirm."
+        retry.setAccessibilityHelp(retry.toolTip)
+        retry.isHidden = true
+        body.addArrangedSubview(NSStackView(views: [hint, retry]))
         hint.font = DesktopFonts.text(14)
         hint.lineBreakMode = .byTruncatingTail
         for (control, name) in [(action, "Action"), (source, "Window"), (target, "Next to"), (side, "Side"), (span, "Include")] {
@@ -112,6 +120,7 @@ final class DockCommandPanel: NSPanel {
         ])
     }
 
+    @objc private func retrySizes() { recheck?() }
     @objc private func selected(_ sender: NSPopUpButton) { choose(sender) }
     @objc private func showDocument(_ sender: NSButton) { reveal(sender === revealTarget) }
     @objc private func confirm() { if accept.isEnabled { apply() } }
