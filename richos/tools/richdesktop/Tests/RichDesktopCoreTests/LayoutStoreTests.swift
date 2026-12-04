@@ -2,6 +2,18 @@ import XCTest
 @testable import RichDesktopCore
 
 final class LayoutStoreTests: XCTestCase {
+    func testDesktopKeepsTheReopenableKindEvenBeforeBookmarkCapture() throws {
+        let pdf = URL(fileURLWithPath: "/Documents/Example.pdf")
+        let page = try XCTUnwrap(URL(string: "https://example.org/reference"))
+        let sources = [WindowSource.reference(for: "viewer", document: pdf),
+                       WindowSource.reference(for: "browser", document: page),
+                       WindowSource.reference(for: "editor", document: nil),
+                       WindowSource.reference(for: "editor", document: URL(string: "custom:opaque"))]
+        let saved = try JSONDecoder().decode([WindowSource].self, from: JSONEncoder().encode(sources))
+        XCTAssertEqual(saved.map(\.kind), [.document, .web, .application, .application])
+        XCTAssertEqual(saved.map(\.url), [pdf, page, nil, nil])
+    }
+
     func testSuiteRecallRequiresExactOwnerSnapshotButIgnoresObjectKeyOrder() {
         func source(_ json: String, owner: String = "files") -> WindowSource {
             WindowSource(kind: .richFiles, bundleIdentifier: owner, suiteState: Data(json.utf8))

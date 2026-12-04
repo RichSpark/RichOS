@@ -429,14 +429,11 @@ enum WindowAccessibility {
     }
 
     static func source(for bundle: String, document: URL?) -> WindowSource {
-        if let document, document.isFileURL {
-            let bookmark = try? document.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: [.fileResourceIdentifierKey])
-            return WindowSource(kind: .document, bundleIdentifier: bundle, url: document, bookmark: bookmark)
+        var source = WindowSource.reference(for: bundle, document: document)
+        if source.kind == .document {
+            source.bookmark = try? source.url?.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: [.fileResourceIdentifierKey])
         }
-        if let document, ["https", "http"].contains(document.scheme?.lowercased() ?? "") {
-            return WindowSource(kind: .web, bundleIdentifier: bundle, url: document)
-        }
-        return WindowSource(kind: .application, bundleIdentifier: bundle)
+        return source
     }
 }
 

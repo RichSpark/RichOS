@@ -1978,7 +1978,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var workspace = Workspace(id: desktopTile, name: "Desktop", windows: [], items: [])
         for window in stack {
             guard let id = byIdentity[window.identity], let bundle = window.application.bundleIdentifier else { continue }
-            let source = WindowSource(kind: .application, bundleIdentifier: bundle, url: window.document)
+            let source = WindowSource.reference(for: bundle, document: window.document)
             workspace.windows.append(WorkspaceWindow(id: id, label: window.title, source: source,
                                                      nativeSize: window.frame.size, attachment: window.identity.attachment))
             workspace.items.append(.window(id: id, frame: normal[id] ?? window.frame))
