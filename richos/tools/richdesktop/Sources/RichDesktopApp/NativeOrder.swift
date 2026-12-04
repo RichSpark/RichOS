@@ -42,8 +42,8 @@ struct NativeOrder {
                     Self.trace.notice("Order return found an intervening window")
                     return nil
                 }
-                guard w.isCurrent(in: rows), !w.application.isHidden, WindowAccessibility.eligible(w.element),
-                      let frame = w.currentFrame() else {
+                guard w.isCurrent(in: rows), !w.application.isHidden,
+                      let frame = WindowAccessibility.eligibleFrame(w.element) else {
                     Self.trace.notice("Order return lost a retained document")
                     return nil
                 }
@@ -117,10 +117,9 @@ struct NativeOrder {
             }
             let prior = expected
             let status = AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
-            guard status == .success else {
-                Self.trace.notice("Order return raise \(index) failed with AX status \(status.rawValue)")
-                return false
-            }
+            // Some apps complete the raise even when the reply reports an
+            // error. Never repeat it. Require exactly the one expected change
+            // and retained ownership before proceeding to the next document.
             expected = [w.identity] + prior.filter { $0 != w.identity }
             let deadline = ProcessInfo.processInfo.systemUptime + 0.35
             var observed = stack()
@@ -128,10 +127,13 @@ struct NativeOrder {
                 Thread.sleep(forTimeInterval: 0.006)
                 observed = stack()
             }
-            guard observed == expected else {
+            guard observed == expected, ownsKeyboard() else {
+                if status != .success {
+                    Self.trace.notice("Order return raise \(index) failed with AX status \(status.rawValue)")
+                }
                 if observed == prior {
                     Self.trace.notice("Order return raise \(index) had no effect")
-                } else {
+                } else if observed != expected {
                     Self.trace.notice("Order return raise \(index) changed additional positions")
                 }
                 return false

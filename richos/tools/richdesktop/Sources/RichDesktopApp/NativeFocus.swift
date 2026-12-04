@@ -200,7 +200,17 @@ final class NativeFocus {
             trace.notice("Order return could not reactivate the intended application")
             return .issues
         }
-        let verified = await placements.run { original.verified() }
+        // Activation can precede the document becoming key. Observe the
+        // final result without another raise or redirecting a newer choice.
+        let verified = await placements.run {
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.35
+            repeat {
+                guard queue.currentGeneration == generation, original.key.application.isActive else { return false }
+                if original.verified() { return true }
+                Thread.sleep(forTimeInterval: 0.012)
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            return false
+        }
         if !ordered { trace.notice("Order return could not establish the intermediate stack") }
         if !verified { trace.notice("Order return could not verify the final stack and keyboard destination") }
         return ordered && verified ? .complete : .issues
