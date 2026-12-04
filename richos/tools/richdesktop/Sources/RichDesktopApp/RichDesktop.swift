@@ -548,6 +548,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                  attention: place.needsAttention)
             }
             let index = live.firstIndex { $0.id == id }
+            if index == nil, canOpenOnDesktop(id) {
+                return MemberRow(id: id, name: member.label, detail: member.ownerName,
+                                 icon: member.applicationIcon, state: "Preview only",
+                                 actions: ["Open on Desktop"], attention: true)
+            }
             let front = index == 0 && paused == nil
             let hiddenBy = index.map { index in
                 coveringMember(live[index].frame, among: Array(live.prefix(index)))
@@ -599,7 +604,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func performMember(_ id: UUID, action: String) {
         membersPopup?.close()
         membersPopup = nil
-        if action == "Focus Window", !wheelPreview {
+        if action == "Open on Desktop" || (action == "Focus Window" && !wheelPreview) {
             focusNamedWindow(id)
         } else {
             performPlace(id, action: action)
@@ -802,7 +807,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func newWorkspace() { importWindows() }
     @objc private func addWindows() { importWindows(adding: true) }
 
+    private func canOpenOnDesktop(_ id: UUID) -> Bool {
+        !stagePreview && !wheelPreview && !loadingFocus && paused == nil && liveFrames[id] == nil
+            && nativeWindows[id] != nil && focusedMembers(in: current)?.contains(id) == true
+    }
+
     private func focusNamedWindow(_ id: UUID) {
+        if canOpenOnDesktop(id) {
+            returnToWindow = nativeWindows[id]
+            desktop()
+            return
+        }
         if let action = placeStatuses[id]?.actions.first {
             performPlace(id, action: action)
             return
@@ -1660,9 +1675,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self.current == .desktop {
                 if let selected = self.returnToWindow {
                     self.returnToWindow = nil
-                    let activated = selected.isCurrent(in: WindowAccessibility.order()) ? await self.focus.activate(selected) : false
+                    let activated = await self.focus.bringForward([selected], key: selected)
+                    guard !Task.isCancelled, self.generation == token else { return }
                     if !activated {
-                        self.showFocusNotice("That window is no longer available. Choose it again on Desktop.")
+                        self.showFocusNotice("Couldn’t bring that window forward. Choose it again on Desktop.")
                     }
                 }
                 self.refreshDocking()
@@ -3120,7 +3136,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.loadingFocus = false
             if live.count < desired.count || plan?.previewOnly.isEmpty == false {
-                self.showFocusNotice("Some windows couldn’t fit together. Choose a window in the member list to open it individually.")
+                self.showFocusNotice("Some windows are previews. Choose Open on Desktop in the window list to use one individually.")
             }
             if canvasLeaves == nil {
                 self.surface.hint = live.isEmpty ? "Preview. The selected windows could not be placed here." : "In This View"
