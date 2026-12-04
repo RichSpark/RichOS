@@ -12,7 +12,7 @@ window.RichDictationMenu = (function () {
     check: '<svg class="sb-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
     lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
     close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
-    draft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg>',
+    draft: window.RichWritingNotice.icon, // writing-notice.js: the writing panel's own icon
   };
   // Room around the menu for its shadow (the window is the page; bar.rs hangs it).
   var PAD_X = 8;
@@ -171,9 +171,8 @@ window.RichDictationMenu = (function () {
     if (w.stage === "consent") {
       var notice = window.RichWritingNotice; // writing-notice.js: the same notice Settings shows
       title = notice.title;
-      body = '<p class="rp-copy">' + notice.copy + '</p>' +
-        '<p class="rp-copy">' + button("privacy", notice.policy, true) + '<br><span class="rp-address">' + notice.address + '</span></p>';
-      actions = button("cancel", notice.decline, true) + button("consent", notice.accept, false);
+      body = notice.body(button);
+      actions = notice.actions(button);
     } else if (w.stage === "proposal") {
       body = '<div class="rp-sec"><p class="rp-lab" id="writing-original-label">Original</p><p class="rp-text wp-original" tabindex="0" aria-labelledby="writing-original-label">' + esc(w.original) + '</p></div>' +
         '<div class="rp-sec"><p class="rp-lab" id="writing-revision-label">Revision</p><p class="rp-text wp-revision" tabindex="0" aria-labelledby="writing-revision-label">' + esc(w.proposal) + '</p></div>';
@@ -201,9 +200,7 @@ window.RichDictationMenu = (function () {
       title = w.stage === "checking" ? "Preparing writing assistance…" : w.mode === "cleanup" ? "Cleaning up…" : "Rewriting…";
       body = '<p class="rp-copy" role="status">Your original text stays unchanged while I prepare a revision.</p>';
     }
-    return '<div class="rp-head"><span class="rp-ic">' + IC.draft + '</span><div><h2 class="rp-title">' + title + '</h2>' +
-      (w.destination ? '<p class="rp-meta">In ' + esc(w.destination) + '</p>' : '') + '</div></div>' +
-      '<div class="rp-body">' + body + '</div><div class="rp-acts"><span class="rp-spacer"></span>' + actions + '</div>';
+    return window.RichWritingNotice.frame(title, w.destination ? 'In ' + esc(w.destination) : '', body, actions);
   }
 
   function size() {

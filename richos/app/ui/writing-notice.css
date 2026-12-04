@@ -1,0 +1,21 @@
+/* THE WRITING PANEL (round 19, RichScribe menu): the menu bar menu's writing and recovery panels
+ * and, since 2026-12-04, the same writing-assistance privacy notice in Settings (dictation.js,
+ * writing-notice.js). Moved here from dictation-overlay.css so both pages load one copy; the
+ * panel parts are scoped to .rpanel because the main window has its own .rp-body and .rp-acts
+ * (the RichPass page). The quiet button is shared with the dictation bar. */
+.dov-btn.is-quiet { background: transparent; color: var(--ink); border-color: var(--line-control); font-weight: 600; }
+.dov-btn.is-quiet:hover { filter: none; border-color: var(--gold); }
+.rpanel { position: absolute; z-index: 1; background: var(--hud-bg); outline: 1px solid var(--hud-line); border-radius: 20px; color: var(--ink); font-family: var(--font); box-shadow: 0 30px 60px -24px rgba(0,0,0,.6), 0 10px 24px -12px rgba(0,0,0,.45); -webkit-backdrop-filter: blur(24px) saturate(1.3); backdrop-filter: blur(24px) saturate(1.3); animation: dovmenu .2s cubic-bezier(.2,.8,.25,1) both; }
+:root[data-theme="light"] .rpanel { box-shadow: 0 24px 50px -24px rgba(46,40,22,.45), 0 8px 18px -10px rgba(46,40,22,.25); }
+.rpanel :is(button, a, [tabindex]):focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.rpanel .rp-head { display: flex; align-items: center; gap: 12px; padding: 16px 16px 0 18px; }
+.rpanel .rp-ic { width: 2.25rem; height: 2.25rem; border-radius: 50%; display: grid; place-items: center; background: var(--gold-soft); color: var(--gold-text); flex-shrink: 0; }
+.rpanel .rp-ic svg { width: 1.0625rem; height: 1.0625rem; }
+.rpanel .rp-title { margin: 0; font-size: 1.125rem; font-weight: 600; color: var(--ink); line-height: 1.3; }
+.rpanel .rp-meta { margin: 2px 0 0; font-size: 1rem; color: var(--ink-soft); }
+.rpanel .rp-body { padding: 14px 18px 0; display: flex; flex-direction: column; gap: 12px; }
+.rpanel .rp-acts { display: flex; align-items: center; gap: 10px; padding: 14px 16px 16px 18px; }
+.rpanel .rp-acts .rp-spacer { flex: 1; }
+.rpanel .rp-acts .dov-btn { height: 2.375rem; padding: 0 1.125rem; border-radius: 1.1875rem; }
+.rpanel .rp-copy { margin: 0; font-size: 1rem; color: var(--ink); line-height: 1.55; }
+.rpanel .rp-address { color: var(--ink-soft); font-size: 1rem; overflow-wrap: anywhere; }

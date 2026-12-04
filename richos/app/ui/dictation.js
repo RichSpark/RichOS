@@ -208,10 +208,26 @@
   }
   let writingAllowed = false, writingBusy = false, automaticCleanup = false, writingNotice = false;
   // Turning writing assistance on from Settings shows the privacy notice Clean up and Rewrite
-  // show (writing-notice.js), in this sheet's own panel; Continue is the consent.
-  function writingNoticeHtml() {
-    const n = window.RichWritingNotice;
-    return `<div class="voc-form" id="dict-writing-notice" role="group" aria-labelledby="dict-writing-notice-t"><p class="voc-form-t" id="dict-writing-notice-t">${esc(n.title)}</p><p class="voc-help">${esc(n.copy)}</p><p class="voc-help"><button class="dict-btn dict-btn-quiet" type="button" data-act="writing-privacy">${esc(n.policy)}</button><br>${esc(n.address)}</p><div class="voc-form-acts"><button class="dict-btn" type="button" data-act="writing-decline" ${writingBusy ? "disabled" : ""}>${esc(n.decline)}</button><button class="dict-btn voc-save" type="button" data-act="writing-consent" ${writingBusy ? "disabled" : ""}>${esc(n.accept)}</button></div></div>`;
+  // show: the same writing panel (writing-notice.js, writing-notice.css), over this sheet as the
+  // menu shows it over the app. Continue is the consent; Not now, Escape or a click beside it
+  // leave the switch off.
+  function paintNotice() {
+    const panel = sheet.querySelector(".dict-panel");
+    let layer = $("dict-writing-notice");
+    if (!writingNotice || !panel) { if (layer) layer.remove(); return; }
+    if (!layer) {
+      const n = window.RichWritingNotice;
+      const button = (action, label, quiet) => `<button type="button" class="dov-btn${quiet ? " is-quiet" : ""}" data-act="writing-${action}">${label}</button>`;
+      layer = document.createElement("div");
+      layer.className = "dict-wn"; layer.id = "dict-writing-notice";
+      layer.innerHTML = `<div class="rpanel" id="dict-writing-panel" role="dialog" aria-labelledby="dict-writing-notice-t">${n.frame(n.title, "", n.body(button), n.actions(button), "dict-writing-notice-t")}</div>`;
+      panel.appendChild(layer);
+    }
+    layer.querySelectorAll('[data-act="writing-cancel"], [data-act="writing-consent"]').forEach(b => { b.disabled = writingBusy; });
+  }
+  function closeNotice() {
+    writingNotice = false; paintNotice();
+    const sw = col && col.querySelector('[data-act="writing-allowed"]'); if (sw) sw.focus({preventScroll:true});
   }
   window.addEventListener("richos:company-order-changed", () => {
     if (!sheet.hidden && vocabularyPicker) paintSheet();
@@ -298,7 +314,7 @@
     html += '</section>';
     const available = !!vocabulary.previewAvailable;
     html += `<section class="dict-sec"><button class="mo-toggle" type="button" data-act="voc-more" aria-expanded="${moreOptions}" aria-controls="dict-more-body">${chevron}More options<span class="mo-sum">Live preview ${!available ? "unavailable" : vocabulary.previewEnabled ? "on" : "off"}</span></button>`;
-    if (moreOptions) html += `<div class="mo-body" id="dict-more-body"><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Live preview</span><span class="mo-row-s">${available ? "See recent words while you speak. The final text may differ." : "Live preview isn't available on this Mac. RichScribe still works."}</span></span><button class="dict-switch" type="button" role="switch" data-act="voc-preview" aria-label="Live preview" aria-checked="${available && vocabulary.previewEnabled}" aria-disabled="${!available}" ${!available || vocabularyBusy ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Allow writing assistance with Claude</span><span class="mo-row-s">When you choose Clean up or Rewrite, your text and instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits. Permission is requested the first time you choose either action.</span></span><button class="dict-switch" type="button" role="switch" data-act="writing-allowed" aria-label="Allow writing assistance with Claude" aria-checked="${writingAllowed}" ${writingBusy ? "disabled" : ""}></button></div>${writingNotice && !writingAllowed ? writingNoticeHtml() : ""}<div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Clean up automatically</span><span class="mo-row-s">RichScribe can send draft text while you speak and matching spelling hints to Claude Code using your current subscription. If Claude Code is unavailable and Codex reviews are enabled in RichOS, Codex can clean up the same text using your ChatGPT subscription. Longer recordings can use several requests. On Apple silicon, RichScribe downloads S1-mini by Superwhisper (484 MB) to format text on this Mac. RichScribe also checks spellings locally against your available RichFinder folders, Loro memory and saved vocabulary across companies. Your audio and file paths stay on this Mac.</span></span><button class="dict-switch" type="button" role="switch" data-act="automatic-cleanup" aria-label="Clean up automatically" aria-checked="${automaticCleanup}" ${writingBusy ? "disabled" : ""}></button></div>${spellingOptions()}<p class="mo-note">${ICON.info}<span>Your recent draft stays in memory for up to 30 minutes while RichOS is open. It isn't saved after you quit.</span></p></div>`;
+    if (moreOptions) html += `<div class="mo-body" id="dict-more-body"><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Live preview</span><span class="mo-row-s">${available ? "See recent words while you speak. The final text may differ." : "Live preview isn't available on this Mac. RichScribe still works."}</span></span><button class="dict-switch" type="button" role="switch" data-act="voc-preview" aria-label="Live preview" aria-checked="${available && vocabulary.previewEnabled}" aria-disabled="${!available}" ${!available || vocabularyBusy ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Allow writing assistance with Claude</span><span class="mo-row-s">When you choose Clean up or Rewrite, your text and instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits. Permission is requested the first time you choose either action.</span></span><button class="dict-switch" type="button" role="switch" data-act="writing-allowed" aria-label="Allow writing assistance with Claude" aria-checked="${writingAllowed}" ${writingBusy ? "disabled" : ""}></button></div><div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Clean up automatically</span><span class="mo-row-s">RichScribe can send draft text while you speak and matching spelling hints to Claude Code using your current subscription. If Claude Code is unavailable and Codex reviews are enabled in RichOS, Codex can clean up the same text using your ChatGPT subscription. Longer recordings can use several requests. On Apple silicon, RichScribe downloads S1-mini by Superwhisper (484 MB) to format text on this Mac. RichScribe also checks spellings locally against your available RichFinder folders, Loro memory and saved vocabulary across companies. Your audio and file paths stay on this Mac.</span></span><button class="dict-switch" type="button" role="switch" data-act="automatic-cleanup" aria-label="Clean up automatically" aria-checked="${automaticCleanup}" ${writingBusy ? "disabled" : ""}></button></div>${spellingOptions()}<p class="mo-note">${ICON.info}<span>Your recent draft stays in memory for up to 30 minutes while RichOS is open. It isn't saved after you quit.</span></p></div>`;
     return html + '</section>';
   }
 
@@ -357,21 +373,17 @@
       case "writing-consent": {
         if (writingBusy) return;
         if (!writingAllowed && button.dataset.act === "writing-allowed") {
-          // The notice opens below the switch, often past the sheet's fold: scroll it into view,
-          // or the click still looks like nothing happened (the CEO's report, 2026-12-04).
-          writingNotice = true; paint();
-          col.querySelector("#dict-writing-notice").scrollIntoView({block:"nearest"});
-          col.querySelector('[data-act="writing-decline"]').focus({preventScroll:true}); break;
+          writingNotice = true; paintNotice(); $("dict-writing-notice").querySelector('[data-act="writing-cancel"]').focus(); break;
         }
         const on = !writingAllowed;
-        writingBusy = true; vocabularyEpoch++; paint();
-        try { const next = await bridge.invoke("dictation_writing_allowed", {on}); writingAllowed = !!next.allowed; writingNotice = false; vocabularyError = null; }
+        writingBusy = true; vocabularyEpoch++; paint(); paintNotice();
+        try { const next = await bridge.invoke("dictation_writing_allowed", {on}); writingAllowed = !!next.allowed; vocabularyError = null; }
         catch (_error) { vocabularyError = "Your change wasn't saved. Try again."; }
         finally { writingBusy = false; paint(); }
-        if (!writingNotice) col.querySelector('[data-act="writing-allowed"]').focus({preventScroll:true});
+        if (writingAllowed || !on) closeNotice(); else paintNotice();
         break;
       }
-      case "writing-decline": writingNotice = false; paint(); col.querySelector('[data-act="writing-allowed"]').focus({preventScroll:true}); break;
+      case "writing-cancel": closeNotice(); break;
       case "writing-privacy": bridge.invoke("open_external", {target:window.RichWritingNotice.address}).catch(() => {}); break;
       case "learn-spelling":
       case "forget-spelling":
@@ -417,6 +429,12 @@
     if (event.key === "Enter" && ["voc-spell", "voc-heard"].includes(event.target.id)) {
       event.preventDefault(); event.stopPropagation();
       const save = $("voc-save"); if (save && !save.disabled) vocabularyAction(save);
+      return;
+    }
+    if (writingNotice && event.key === "Escape") {
+      // Escape answers the notice alone, as Not now does; the sheet stays open.
+      event.preventDefault(); event.stopPropagation();
+      if (!writingBusy) closeNotice();
       return;
     }
     if (!vocabularyPicker) return;
@@ -721,9 +739,10 @@
   // ---- the sheet's controls ---------------------------------------------------------------
   sheet.addEventListener("click", async event => {
     if (event.target === sheet) { close(); return; }
+    if (event.target.id === "dict-writing-notice") { if (!writingBusy) closeNotice(); return; }
     const b = event.target.closest("[data-act]");
     if (!b || !sheet.contains(b)) return;
-    if (b.dataset.act.startsWith("voc-") || ["writing-allowed", "writing-consent", "writing-decline", "writing-privacy", "automatic-cleanup", "learn-spelling", "forget-spelling"].includes(b.dataset.act)) { await vocabularyAction(b); return; }
+    if (b.dataset.act.startsWith("voc-") || ["writing-allowed", "writing-consent", "writing-cancel", "writing-privacy", "automatic-cleanup", "learn-spelling", "forget-spelling"].includes(b.dataset.act)) { await vocabularyAction(b); return; }
     switch (b.dataset.act) {
       case "toggle-on": {
         // Said at once, so a second press reads the switch it sees rather than the one in flight.
@@ -795,7 +814,7 @@
   function close() {
     if (capture) stopCapture();
     sheet.hidden = true;
-    vocabularyEpoch++; vocabularyPicker = false; writingNotice = false;
+    vocabularyEpoch++; vocabularyPicker = false; writingNotice = false; paintNotice();
     feedback = null;
     if (!axWait && !micWait) { settle(); announceSetUp(); }
     queueMicrotask(() => { const btn = document.getElementById("set-btn"); if (btn) btn.focus(); });

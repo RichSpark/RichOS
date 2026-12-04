@@ -516,26 +516,42 @@ async function main() {
 
   // The CEO, 2026-12-04: "When I click the "Allow writing assistance with Claude" toggle in
   // RichScribe settings nothing happens". Clicking it while off shows the same privacy notice
-  // Clean up and Rewrite show (writing-notice.js); Continue turns it on, Not now leaves it off.
+  // Clean up and Rewrite show (the menu's own writing panel, writing-notice.js and .css); Continue
+  // turns it on, Not now, Escape or a click beside it leave it off and the sheet open.
   await run.check("Allow writing assistance with Claude turns on from Settings after its privacy notice, and off again", async () => {
     const page=await open("light",ALLOWED);
     await sheet(page);
     await page.locator('[data-act="voc-more"]').click();
     const writing=page.getByRole('switch',{name:'Allow writing assistance with Claude',exact:true});
-    const notice=page.getByRole('group',{name:'Writing assistance',exact:true});
+    const notice=page.getByRole('dialog',{name:'Writing assistance',exact:true});
     assertEqual(await notice.count(),0,"no notice before the click");
     // The switch at the bottom of the sheet's visible part, where the notice opens past the fold.
     await writing.evaluate(n=>n.scrollIntoView({block:"end"}));
     await writing.click();
     await notice.waitFor();
     const seen=()=>page.evaluate(()=>{
-      const n=document.getElementById('dict-writing-notice');
+      const n=document.querySelector('#dict-writing-notice > .rpanel');
       let s=n.parentElement;
       while(s&&!(s.scrollHeight>s.clientHeight&&/(auto|scroll)/.test(getComputedStyle(s).overflowY))) s=s.parentElement;
       const r=n.getBoundingClientRect(),c=s?s.getBoundingClientRect():{top:0,bottom:innerHeight};
       return r.top>=Math.max(c.top,0)-1&&r.bottom<=Math.min(c.bottom,innerHeight)+1;
     });
-    assert(await seen(),"the notice is scrolled into view when the switch is clicked, or the click looks like nothing happened");
+    assert(await seen(),"the notice is in view when the switch is clicked, or the click looks like nothing happened");
+    // The menu's notice, not a new one: its panel, head, copy and buttons, drawn by writing-notice.css.
+    const design=await page.evaluate(()=>{
+      const p=document.querySelector('#dict-writing-notice > .rpanel'), q=s=>p&&p.querySelector(s);
+      return {panel:!!p, radius:p&&getComputedStyle(p).borderTopLeftRadius, icon:!!q('.rp-head .rp-ic svg'), title:q('.rp-head .rp-title')?.textContent,
+        copies:p?p.querySelectorAll('.rp-body .rp-copy').length:0, quiet:q('.rp-acts .dov-btn.is-quiet')?.textContent, primary:q('.rp-acts .dov-btn:not(.is-quiet)')?.textContent,
+        actsPadding:q('.rp-acts')&&getComputedStyle(q('.rp-acts')).paddingTop};
+    });
+    assertEqual(design,{panel:true,radius:"20px",icon:true,title:"Writing assistance",copies:2,quiet:"Not now",primary:"Continue",actsPadding:"14px"},"the menu's writing panel");
+    await page.keyboard.press('Escape');
+    await notice.waitFor({state:'detached'});
+    assert(await page.locator('#dictation-sheet').isVisible(),"Escape closes the notice, not Settings");
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"Escape leaves it off");
+    assert(!(await calls(page)).some(c=>c.startsWith('dictation_writing_allowed:')),"Escape saves nothing");
+    await writing.click();
+    await notice.waitFor();
     const words=await text(page,'#dict-writing-notice');
     assert(words.includes("Your text and editing instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits."),"the menu's own notice wording: "+words);
     assert(words.includes("www.anthropic.com/legal/privacy"));
