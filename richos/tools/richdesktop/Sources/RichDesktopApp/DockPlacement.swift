@@ -1,0 +1,127 @@
+import AppKit
+import ApplicationServices
+import RichDesktopCore
+
+/// The input path can withdraw consent while an app is answering an AX request.
+/// A new user claim also excludes that window from repair, even at the same frame.
+final class DockWritePermit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var claimed = Set<WindowIdentity>()
+
+    func cancel(claiming window: WindowIdentity? = nil) {
+        lock.withLock {
+            stopped = true
+            if let window { claimed.insert(window) }
+        }
+    }
+
+    var active: Bool { lock.withLock { !stopped } }
+    func owns(_ id: WindowIdentity) -> Bool { lock.withLock { !claimed.contains(id) } }
+}
+
+struct DockPlacement {
+    struct Refusal {
+        let id: UUID
+        let requested: CGSize
+        let observed: CGSize
+    }
+
+    struct Result {
+        var accepted: [UUID: CGRect]?
+        var refusal: Refusal?
+        var unrestored = Set<UUID>()
+    }
+
+    let windows: [UUID: NativeWindow]
+    /// Native source movement between press and release belongs to this operation.
+    let released: [UUID: CGRect]
+    let original: [UUID: CGRect]
+    let desired: [UUID: CGRect]
+    let safe: CGRect
+    let tolerance: CGFloat
+    let permit: DockWritePermit
+
+    private func live(_ id: UUID) -> CGRect? {
+        guard let w = windows[id], permit.owns(w.identity), AXIsProcessTrusted(),
+              w.isCurrent(in: WindowAccessibility.order()), !w.application.isHidden,
+              WindowAccessibility.eligible(w.element) else { return nil }
+        return w.currentFrame()
+    }
+
+    /// Runs only on NativeFocus's serial placement queue. Record every answered
+    /// write, including an application's partial acceptance of a requested size.
+    func apply(current: () -> Bool) -> Result {
+        var result = Result()
+        var last = original.merging(released) { _, moved in moved }
+        let ids = original.keys.sorted { a, b in
+            // Finish shrinking before growing, with stable order for equal changes.
+            func growth(_ id: UUID) -> CGFloat {
+                guard let from = last[id], let to = desired[id] else { return 0 }
+                return to.width * to.height - from.width * from.height
+            }
+            return growth(a) == growth(b) ? a.uuidString < b.uuidString : growth(a) < growth(b)
+        }
+        func allowed() -> Bool { current() && permit.active }
+        func unchanged(_ id: UUID) -> Bool { allowed() && live(id) == last[id] && allowed() }
+        func place(_ id: UUID) -> Bool {
+            guard let target = desired[id], let w = windows[id], let before = last[id], unchanged(id) else { return false }
+            if before.size != target.size {
+                // Make room first when growing toward a screen boundary.
+                if target.width + before.minX > safe.maxX ||
+                    target.height + before.minY > safe.maxY {
+                    let room = CGPoint(x: min(before.minX, target.minX), y: min(before.minY, target.minY))
+                    if room != before.origin {
+                        _ = WindowAccessibility.move(w.element, to: room)
+                        guard let observed = live(id) else { return false }
+                        last[id] = observed
+                        guard unchanged(id) else { return false }
+                    }
+                }
+                let answered = WindowAccessibility.resize(w.element, to: target.size)
+                guard let actual = live(id) else { return false }
+                last[id] = actual
+                if abs(actual.width - target.width) > tolerance || abs(actual.height - target.height) > tolerance {
+                    if answered && allowed() { result.refusal = Refusal(id: id, requested: target.size, observed: actual.size) }
+                    return false
+                }
+            }
+            if last[id]?.origin != target.origin {
+                guard unchanged(id) else { return false }
+                _ = WindowAccessibility.move(w.element, to: target.origin)
+                guard let actual = live(id) else { return false }
+                last[id] = actual
+            }
+            return last[id]?.dockMatches(target, tolerance: tolerance) == true
+        }
+
+        for id in ids {
+            if let window = windows[id] { AXUIElementSetMessagingTimeout(window.element, 0.18) }
+        }
+        if original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged),
+           ids.allSatisfy(place), ids.allSatisfy(unchanged), allowed() {
+            result.accepted = last
+            return result
+        }
+
+        for id in ids.reversed() {
+            guard let before = original[id], let applied = last[id], let w = windows[id],
+                  let now = live(id) else { result.unrestored.insert(id); continue }
+            let restoreOrigin = before.origin != applied.origin && now.origin == applied.origin
+            let restoreSize = before.size != applied.size && now.size == applied.size
+            let origin = restoreOrigin ? before.origin : now.origin
+            let strip = CGRect(origin: origin, size: CGSize(width: restoreSize ? before.width : now.width, height: 22))
+            let visible = safe.intersection(strip)
+            if visible.width >= min(80, strip.width), visible.height == strip.height {
+                if restoreSize, live(id) == now, permit.owns(w.identity) {
+                    _ = WindowAccessibility.resize(w.element, to: before.size)
+                }
+                if restoreOrigin, live(id)?.origin == applied.origin, permit.owns(w.identity) {
+                    _ = WindowAccessibility.move(w.element, to: before.origin)
+                }
+            }
+            if live(id)?.dockMatches(before, tolerance: tolerance) != true { result.unrestored.insert(id) }
+        }
+        return result
+    }
+}

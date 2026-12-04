@@ -30,6 +30,10 @@ final class NativeFocus {
         return accepted
     }
 
+    func placeDock(_ request: DockPlacement) async -> DockPlacement.Result {
+        await placements.dock(request, generation: placements.currentGeneration)
+    }
+
     func reassert(on panel: NSPanel, display: CGRect, keeping key: NativeWindow?) async -> Bool {
         let generation = placements.currentGeneration
         let before = WindowAccessibility.order()
@@ -141,6 +145,10 @@ private final class NativePlacementQueue: @unchecked Sendable {
             }
             return accepted
         }
+    }
+
+    func dock(_ request: DockPlacement, generation: Int) async -> DockPlacement.Result {
+        await run { request.apply { self.currentGeneration == generation } }
     }
 
     func raise(_ windows: [NativeWindow], generation: Int) async {
