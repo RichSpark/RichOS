@@ -348,12 +348,14 @@ async function main() {
       body.id = "fixture-answer";
       document.querySelector("#meeting-checks").before(body);
       const q = {recipient:"Dana West",email:"dana@example.test",prices:"Approved v3 row 2",
-        subject:"Your quote",terms:"Net 30",agreement:"24 November 00:07",currency:"USD",
+        subject:"Your quote",terms:"Net 30",tax:"none",agreement:"24 November 00:07",currency:"USD",
         items:[{name:"Unit",quantity:125,unitCents:3200}],totalCents:400000};
       for (const text of ["brief-source session 3 00:01","brief-coverage session receipt",
         'brief-live session 04:10 "What about March 3?"','brief-live session 04:11 "Unmatched"',
         "brief-quote " + JSON.stringify({...q,agreement:{meeting:"Terms",date:"24 November",timestamp:"00:07"},
           prices:{file:"Approved",revision:"v3",rows:"row 2"}}),
+        "brief-quote " + JSON.stringify({...q,tax:undefined}),
+        "brief-quote " + JSON.stringify({...q,tax:"unknown"}),
         "brief-quote " + JSON.stringify({...q,prices:{file:"Approved",revision:"v3"}}),
         "brief-quote " + JSON.stringify({...q,totalCents:400001})]) {
         const code = document.createElement("code");
@@ -367,7 +369,7 @@ async function main() {
     });
     const answer = await text(page,"#fixture-answer");
     assert(answer.includes("would consider") && answer.includes("Playback available after recording."),answer);
-    assert(answer.includes("Missing 1:00 to 3:00") && answer.includes("Quote needs review"),answer);
+    assert(answer.includes("Missing 1:00 to 3:00") && answer.includes("Quote incomplete"),answer);
     const live = page.locator(".rb-live");
     await live.first().getByText("Planning · Provisional").waitFor();
     assert((await live.last().innerText()).includes("Source unverified"),"an unmatched quote stays unverified");
@@ -384,11 +386,17 @@ async function main() {
     assert(await copy.isDisabled(),"review required");
     await page.locator(".rb-review input").check();
     assert(await copy.isEnabled(),"review enables manual handoff");
-    assertEqual(await page.locator(".rb-items tbody tr").count(),1);
+    assertEqual(await page.locator(".rb-items li").count(),1);
+    assert(await page.locator(".rb-items span, .rb-total").evaluateAll(nodes =>
+      nodes.length === 4 && nodes.every(n => {
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        return range.getClientRects().length === 1;
+      })), "each quantity and monetary amount stays on one line in narrow Output");
     await page.getByRole("button",{name:"Save a copy",exact:true}).click();
     await page.locator(".rb-review [role=status]").filter({hasText:"quote.md"}).waitFor();
     const quote = await page.evaluate(() => window.testMeetingCalls.find(x => x.action === "saveQuote").data);
-    assert(quote.mail.includes("dana@example.test") && !quote.mail.includes("Approved"),"mail is separate from evidence");
+    assert(quote.mail.includes("dana@example.test") && quote.mail.includes("No tax applies.") && !quote.mail.includes("Approved"),"mail is separate from evidence");
     assertEqual(quote.sources,["Terms · 24 November · 00:07","Approved · v3 · row 2"]);
     await page.click("#op-close");
     await page.evaluate(() => document.getElementById("fixture-answer").remove());

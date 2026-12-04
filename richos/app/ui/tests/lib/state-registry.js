@@ -6794,6 +6794,8 @@ module.exports = [
   {"s": "tokens a minute", "c": "FRAGMENT", "why": "A label or piece of a sentence of My RichOS's card or details (round 109, ui/richos-monitor.js) (a stretch of time, a unit, a heading) composed with figures. A readout."},
   {"s": "tokens a minute. Last minute", "c": "CONTROL", "why": "Part of the card's token half's accessible name (round 109, ui/richos-monitor.js): the button that opens the Tokens details, its figures in its name."},
   {"s": "used, last 5 minutes", "c": "CONTROL", "why": "Part of the card's token half's accessible name (round 109, ui/richos-monitor.js)."},
+  {"s": "No tax applies.", "c": "INFORMATIONAL", "why": "Tax treatment stated in the review and the copy, beside the confirmation checkbox."},
+  {"s": "Tax shown as a line item.", "c": "INFORMATIONAL", "why": "Tax treatment stated in the review and the copy, beside the confirmation checkbox."},
   // RichBrief. The meeting-notes and meeting-panel suites operate these controls in both themes.
   {"s": "</span></span><button type=\"button\" class=\"desk-btn fl-stop-yes\" data-act=\"confirm-stop\" hidden>Stop recording</button><button type=\"button\" class=\"desk-btn fl-stop\" data-act=\"stop\">Stop</button>", "c": "FRAGMENT", "why": "Recording panel markup around the clock and confirmation buttons."},
   {"s": "<span class=\"fl-rec-time\" id=\"flTime\">0:00</span><button type=\"button\" class=\"desk-btn desk-btn--primary fl-ask\" data-act=\"ask\">Ask Rich</button>", "c": "FRAGMENT", "why": "Recording panel markup around the clock and confirmation buttons."},
@@ -6819,7 +6821,7 @@ module.exports = [
   {"s": "Finish your current message first.", "c": "ACTIONABLE", "why": "Finish or clear the text already in the composer before inserting a request.", "control": "#input", "fixture": null},
   {"s": "For your review", "c": "INFORMATIONAL", "why": "Heading or subtitle identifying the document or its evidence in Output."},
   {"s": "I can’t confirm a job for this request yet. Check its status before asking again.", "c": "ACTIONABLE", "why": "Ask for current work status in the same conversation before submitting another job.", "control": "#input", "fixture": null},
-  {"s": "I checked the recipient, prices and terms against these sources.", "c": "CONTROL", "why": "Label or accessible name of a selection, disclosure or Output review control. The meeting suites exercise these surfaces."},
+  {"s": "I checked the recipient, prices, tax and terms against these sources.", "c": "CONTROL", "why": "Label or accessible name of a selection, disclosure or Output review control. The meeting suites exercise these surfaces."},
   {"s": "I checked {} passages from recent company meetings. Earlier material or gaps may be missing. I did not check mail, attachments or CRM records.", "c": "FRAGMENT", "why": "Part of a composed evidence label, selection summary or save receipt."},
   {"s": "I couldn’t add it to Output.", "c": "ACTIONABLE", "why": "The review stays open with its copy or saved-file controls when attachment or opening fails.", "control": ".rb-actions button", "fixture": null},
   {"s": "I couldn’t add the file to the conversation.", "c": "ACTIONABLE", "why": "The review stays open with its copy or saved-file controls when attachment or opening fails.", "control": ".rb-actions button", "fixture": null},
@@ -6840,7 +6842,7 @@ module.exports = [
   {"s": "Open the original company conversation to review this.", "c": "ACTIONABLE", "why": "Use Chats to return to the conversation that owns this source.", "control": "#nr-chats", "fixture": null},
   {"s": "Open the original conversation first.", "c": "ACTIONABLE", "why": "Use Chats to return to the conversation that owns this source.", "control": "#nr-chats", "fixture": null},
   {"s": "Playback available after recording.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
-  {"s": "Quote needs review. Check the recipient, prices, terms and total with Rich before sharing.", "c": "ACTIONABLE", "why": "The company composer remains available to ask directly or clarify the evidence.", "control": "#input", "fixture": null},
+  {"s": "Quote incomplete. Ask Rich to verify the recipient, prices, tax and total before sharing.", "c": "ACTIONABLE", "why": "The company composer remains available to ask directly or clarify the evidence.", "control": "#input", "fixture": null},
   {"s": "Recording ended. Ask directly to check the final notes.", "c": "ACTIONABLE", "why": "The company composer remains available to ask directly or clarify the evidence.", "control": "#input", "fixture": null},
   {"s": "Recording unavailable. The quote is still here.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
   {"s": "Reopen this conversation to play the source.", "c": "ACTIONABLE", "why": "Use Chats to return to the conversation that owns this source.", "control": "#nr-chats", "fixture": null},
@@ -6887,5 +6889,5 @@ module.exports = [
   {"s": "· Typed answers stay silent.", "c": "FRAGMENT", "why": "Part of a composed evidence label, selection summary or save receipt."},
   {"s": "· calendar ending", "c": "FRAGMENT", "why": "Part of a composed evidence label, selection summary or save receipt."},
   {"s": "” · Live text can still change.", "c": "FRAGMENT", "why": "Part of a composed evidence label, selection summary or save receipt."},
-  {"s": "”. Check the recipient, terms, approved prices and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me. The invitation lists", "c": "FRAGMENT", "why": "Part of the editable quote request inserted into the composer."},
+  {"s": "”. Check the recipient, terms, approved prices, tax and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me. The invitation lists", "c": "FRAGMENT", "why": "Part of the editable quote request inserted into the composer."},
 ];

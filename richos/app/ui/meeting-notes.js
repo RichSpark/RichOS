@@ -542,12 +542,13 @@
           !fields.every(key => filled(value[key]))) throw Error();
       return fields.map(key => value[key]).join(" · ");
     }
+    const taxLabels = new Map([["none","No tax applies."],["included","Tax included."],["itemized","Tax shown as a line item."]]);
     let q, money;
     try {
       q = JSON.parse(text);
       q.agreement = citation(q.agreement, ["meeting", "date", "timestamp"]);
       q.prices = citation(q.prices, ["file", "revision", "rows"]);
-      if (![q.recipient,q.email,q.subject,q.terms,q.currency].every(filled)
+      if (!taxLabels.has(q.tax) || ![q.recipient,q.email,q.subject,q.terms,q.currency].every(filled)
           || !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(q.email)
           || /[\r\n]/.test(q.recipient + q.subject) || !/^[A-Z]{3}$/.test(q.currency)
           || !Array.isArray(q.items) || !q.items.length || q.items.length > 100) throw Error();
@@ -559,9 +560,10 @@
         if (!filled(row.name) || ![row.quantity,row.unitCents].every(n => Number.isSafeInteger(n) && n > 0)) throw Error();
         total += row.quantity * row.unitCents;
       }
+      if (q.tax === "itemized" && q.items.length < 2) throw Error();
       if (!Number.isSafeInteger(total) || total > 1e14 || total !== q.totalCents) throw Error();
     } catch (_) {
-      card.textContent = "Quote needs review. Check the recipient, prices, terms and total with Rich before sharing.";
+      card.textContent = "Quote incomplete. Ask Rich to verify the recipient, prices, tax and total before sharing.";
       return;
     }
     part(card,"strong",q.recipient + " · " + money(q.totalCents));
@@ -574,24 +576,26 @@
       const actions = part(view,"div","","rb-actions");
       const lines = q.items.map(r => r.name + " · " + r.quantity + " × " + money(r.unitCents) + " = " + money(r.quantity * r.unitCents));
       const mail = ["To: " + q.recipient + " <" + q.email + ">", "Subject: " + q.subject, "", ...lines,
-        "Total: " + money(q.totalCents), "", q.terms].join("\n");
+        "Total: " + money(q.totalCents), taxLabels.get(q.tax), "", q.terms].join("\n");
       const doc = part(view,"div","","rb-paper");
       part(doc,"strong","To");
       part(doc,"span","  " + q.recipient + " <" + q.email + ">");
       const subject = part(doc,"p","");
       part(subject,"strong","Subject");
       part(subject,"span","  " + q.subject);
-      const table = part(doc,"table","","rb-items");
-      const head = table.createTHead().insertRow();
-      for (const label of ["Item","Qty","Each","Amount"]) part(head,"th",label).scope = "col";
-      const body = table.createTBody();
+      const items = part(doc,"ul","","rb-items");
       for (const item of q.items) {
-        const row = body.insertRow();
-        for (const value of [item.name,item.quantity,money(item.unitCents),money(item.unitCents*item.quantity)]) part(row,"td",value);
+        const row = part(items,"li","");
+        part(row,"strong",item.name);
+        const math = part(row,"div","");
+        part(math,"span",String(item.quantity));
+        math.append(" × ");
+        part(math,"span",money(item.unitCents));
+        math.append(" = ");
+        part(math,"span",money(item.quantity * item.unitCents));
       }
-      const total = table.createTFoot().insertRow();
-      part(total,"th","Total").colSpan = 3;
-      part(total,"td",money(q.totalCents));
+      part(doc,"strong","Total · " + money(q.totalCents),"rb-total");
+      part(doc,"p",taxLabels.get(q.tax));
       part(doc,"p",q.terms);
       part(view,"strong","Sources for your review");
       part(view,"p",q.agreement);
@@ -603,7 +607,7 @@
       const label = part(view,"label","");
       const tick = part(label,"input","");
       tick.type = "checkbox";
-      label.appendChild(document.createTextNode(" I checked the recipient, prices and terms against these sources."));
+      label.appendChild(document.createTextNode(" I checked the recipient, prices, tax and terms against these sources."));
       const copy = button(actions,"Copy quote",async () => {
         if (!tick.checked || thread !== window.RichBriefThread()) return;
         await navigator.clipboard.writeText(mail);
@@ -743,7 +747,7 @@
       part(host, "p", data.invite.title + " · " + new Date(data.invite.start).toLocaleString());
       part(host, "p", data.coverage);
       button(host, "Draft quote", () => window.RichBriefPrepare(thread,
-        "Draft a quote for my review before “" + data.invite.title + "”. Check the recipient, terms, approved prices and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me.\n\n" +
+        "Draft a quote for my review before “" + data.invite.title + "”. Check the recipient, terms, approved prices, tax and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me.\n\n" +
         "The invitation lists " + data.invite.people.join(", ") + ". The meeting record says “" + data.evidence.words +
         "” (" + data.evidence.meeting + ", " + data.evidence.source.split(" ").pop() + ")."), true);
     }

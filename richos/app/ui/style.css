@@ -15940,11 +15940,10 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
   margin: 1rem 0; padding: 1rem; border: 1px solid var(--line-control);
   border-radius: 12px; background: var(--card); color: var(--ink);
 }
-.rb-items { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.rb-items th, .rb-items td { padding: .6rem .2rem; text-align: right; vertical-align: top; border-bottom: 1px solid var(--line); }
-.rb-items :is(td,th):first-child { text-align: left; }
-.rb-items thead { color: var(--ink-soft); }
-.rb-items tfoot { font-weight: 650; }
+.rb-items { list-style: none; padding: 0; }
+.rb-items li { padding-block: .6rem; border-bottom: 1px solid var(--line); }
+.rb-items span, .rb-total { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rb-items li, .rb-total { display: block; max-width: 100%; overflow-x: auto; }
 .rb-dates { display: grid; grid-template-columns: auto 1fr; gap: .45rem .8rem; align-items: baseline; }
 .rb-dates ins { color: var(--gold-text); text-decoration: none; font-weight: 650; }
 .rb-source { overflow-wrap: anywhere; }
