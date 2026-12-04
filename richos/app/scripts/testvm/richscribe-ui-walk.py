@@ -568,8 +568,20 @@ def main():
             self.more_options()
             seen = {'default_on': self.switch_on(title)}
             self.shot('writing-0-default.png')
-            self.ax('click', '--title', title, '--role', 'AXCheckBox', '--first')
+            # Pressed with the mouse where it shows, as a hand does (an accessibility press scrolls
+            # by itself). Just under More options the switch sits low in the sheet, so the notice
+            # opens past its fold unless the app scrolls it up: it must land wholly inside the
+            # sheet's visible part, below its header and above its bottom edge at the guest's
+            # 1680x1050 (writing-0-default.png: header bottom 234, sheet bottom 924).
+            sheet_top, sheet_bottom = 234, 924
+            sw = self.switch(title)
+            seen['switch'] = {k: sw.get(k) for k in ('x', 'y', 'w', 'h')}
+            self.mouse_click_center(sw)
             self.until(notice, 10, 'pressing the switch showed no privacy notice')
+            time.sleep(1)
+            r = self.rect('dict-writing-notice')
+            seen['notice'] = r
+            seen['notice_in_view'] = bool(r) and r['y'] >= sheet_top and r['y'] + r['h'] <= sheet_bottom
             seen['notice_words'] = self.shows_text('Your text and editing instruction are sent to Claude')
             self.shot('writing-1-notice.png')
             self.press_title('Not now')
@@ -588,6 +600,7 @@ def main():
             seen['saved_off'] = guest(self.vm, 'cat ' + shlex.quote(self.data + '/dictation.json'))[:1200]
             self.close_settings()
             problems = [k for k, bad in (('on by default', seen['default_on']), ('the notice lacks its words', not seen['notice_words']),
+                                         ('the notice opened out of view', not seen['notice_in_view']),
                                          ('on after Not now', seen['on_after_not_now']), ('notice left open after Continue', seen['notice_after_continue']),
                                          ('notice shown when turning off', seen['notice_after_off'])) if bad]
             if problems:
