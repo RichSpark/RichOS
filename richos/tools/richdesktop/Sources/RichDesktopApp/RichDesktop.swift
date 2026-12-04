@@ -562,6 +562,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add("Dock…", #selector(dockWindow), to: menu, shortcut: .dock)
         add("Focus Window Controls", #selector(focusWindowControls), to: menu)
+        if current == .desktop, desktopDock.reportedWriteFailure {
+            add("Retry Saving Desktop Links", #selector(retryDesktopLinks), to: menu)
+        }
         add("Fill or Back to Size…", #selector(fillGroup), to: menu, shortcut: .fill)
         add(docking.undoTitle ?? "Undo Layout Change", #selector(undoLayout), to: menu,
             shortcut: .layoutUndo)
@@ -824,6 +827,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.state = current == .desktop ? .on : .off
                 available = current != .desktop || backgroundOnly || NSApp.isHidden || catalogue.window?.isVisible == true || settingsWindow?.isVisible == true
             case #selector(undoLayout): available = docking.undoTitle != nil
+            case #selector(retryDesktopLinks): available = current == .desktop && !desktopDock.busy
             case #selector(back): available = historyIndex > 0
             case #selector(forward): available = historyIndex + 1 < history.count
             case #selector(stepInFromPointer): available = pendingFocus == nil && edit == nil
@@ -975,6 +979,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         docking.showCommand(action)
     }
     @objc private func undoLayout() { docking.undo() }
+    @objc private func retryDesktopLinks() { desktopDock.retryResting() }
 
     private func perform(_ command: DesktopShortcuts.Command) {
         revealForCommand()

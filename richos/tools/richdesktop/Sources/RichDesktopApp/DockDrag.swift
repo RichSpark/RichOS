@@ -110,7 +110,7 @@ final class DockDrag {
     private var nextCheck: TimeInterval = 0
     private var activity = 0
     private var reportedSkip = false
-    private var reportedWriteFailure = false
+    private(set) var reportedWriteFailure = false
     private var sizes: [UUID: DockSizing] = [:]
     private var enabled = false
     var notice: (String) -> Void = { _ in }
@@ -1166,14 +1166,21 @@ extension DockDrag {
     private static let restingFile = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/RichDesktop/Resting.json")
 
-    private func publishResting() {
+    func retryResting() {
+        guard reportedWriteFailure, !busy else { return }
+        publishResting(retrying: true)
+        if !reportedWriteFailure { notice("Desktop links saved for restart.") }
+        changed()
+    }
+
+    private func publishResting(retrying: Bool = false) {
         guard !borrowed else { return }
         do {
             try resting.write(Self.restingFile)
             reportedWriteFailure = false
         } catch {
-            if !reportedWriteFailure {
-                notice("Couldn’t keep these links for restart. Use + to save a view.")
+            if retrying || !reportedWriteFailure {
+                notice("Couldn’t save Desktop links for restart. Retry in the RichDesktop menu or use + to save a view.")
                 reportedWriteFailure = true
             }
         }
