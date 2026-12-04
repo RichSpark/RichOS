@@ -514,6 +514,9 @@ def main():
 
         def more_options(self):
             self.open_sheet()
+            # The Vocabulary section, with More options under it, draws once its read answers; on a
+            # fresh guest that comes after the sheet (walk-334600e4431e pressed it too early).
+            self.until(lambda: self.present('More options'), 30, 'the sheet showed no More options')
             if not self.shows_text('Clean up automatically'):
                 self.press_title('More options')
                 time.sleep(1)
