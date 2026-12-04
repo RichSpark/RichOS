@@ -321,6 +321,32 @@ final class WorkingLayoutTests: XCTestCase {
         }
     }
 
+    func testFourDocumentsKeepOnlyTheUnavoidableOverlap() throws {
+        let d = UUID()
+        let area = CGRect(x: 0, y: 69, width: 1280, height: 825)
+        let placements = [a, b, c, d].enumerated().map { index, id in
+            WindowPlacement(windowID: id, frame: CGRect(x: (index % 2) * 500, y: (index / 2) * 270,
+                                                       width: 400, height: 240))
+        }
+        let saved = try XCTUnwrap(WorkingLayout.capture(placements, primary: b, links: DockArrangement(),
+                                                       area: CGRect(x: 0, y: 0, width: 1600, height: 1000), scale: 1))
+        let limits = [a: CGSize(width: 574, height: 263), b: CGSize(width: 720, height: 448),
+                      c: CGSize(width: 708, height: 200), d: CGSize(width: 240, height: 150)]
+        let visit = try XCTUnwrap(saved.fit([a, b, c, d], in: area, scale: 1, limits: limits, zoom: false))
+        XCTAssertTrue(visit.overlaps)
+        XCTAssertTrue(visit.layout.arrangement.groups.isEmpty)
+        let frames = visit.placements.map(\.frame)
+        XCTAssertEqual(frames.count, 4)
+        for i in frames.indices {
+            XCTAssertTrue(area.contains(frames[i]))
+            for j in 0..<i {
+                let overlap = frames[i].intersection(frames[j])
+                if i == 1 && j == 0 { XCTAssertEqual(overlap.width, 14) }
+                else { XCTAssertTrue(overlap.isEmpty) }
+            }
+        }
+    }
+
     func testImpossibleSizesPreservePrimaryAndReportPreviewOnly() throws {
         let limits = [a: CGSize(width: 700, height: 520), b: CGSize(width: 650, height: 500),
                       c: CGSize(width: 1000, height: 900)]

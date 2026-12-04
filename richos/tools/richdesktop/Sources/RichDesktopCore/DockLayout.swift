@@ -71,6 +71,16 @@ public struct DockLayout: Codable, Equatable, Sendable {
     }
 
     public func plan(limits: [UUID: CGSize] = [:], scale: CGFloat = 1) -> Plan? {
+        project(limits: limits, scale: scale, independent: false)
+    }
+
+    // Only the temporary packing of separate pieces can overlap. Never
+    // return an overlapping split as a valid docking plan.
+    func independentFrames(limits: [UUID: CGSize], scale: CGFloat) -> [UUID: CGRect]? {
+        project(limits: limits, scale: scale, independent: true)?.frames
+    }
+
+    private func project(limits: [UUID: CGSize], scale: CGFloat, independent: Bool) -> Plan? {
         guard scale.isFinite, scale > 0, frame.isFiniteArea else { return nil }
         var result = Plan()
         func place(_ node: DockTree, _ rect: CGRect, _ path: [Bool]) -> Bool {
@@ -88,7 +98,13 @@ public struct DockLayout: Codable, Equatable, Sendable {
                 let length = rect.size.extent(axis)
                 let low = ceil((start + a.minimum(limits).extent(axis)) * scale)
                 let high = floor((start + length - b.minimum(limits).extent(axis)) * scale)
-                guard low <= high else { return false }
+                if low > high {
+                    guard independent else { return false }
+                    let edge: CGRectEdge = axis ? .minXEdge : .minYEdge
+                    let first = rect.divided(atDistance: min(length, low / scale - start), from: edge).slice
+                    let second = rect.divided(atDistance: max(0, high / scale - start), from: edge).remainder
+                    return place(a, first, path + [false]) && place(b, second, path + [true])
+                }
                 let edge = min(high, max(low, ((start + share * length) * scale).rounded())) / scale
                 let (first, second) = rect.divided(atDistance: edge - start, from: axis ? .minXEdge : .minYEdge)
                 return place(a, first, path + [false]) && place(b, second, path + [true])

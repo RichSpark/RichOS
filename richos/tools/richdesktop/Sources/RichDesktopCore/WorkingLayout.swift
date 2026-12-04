@@ -152,15 +152,14 @@ public struct WorkingLayout: Equatable, Sendable {
             targets[piece.id] = CGRect(x: max(area.minX, min(area.maxX - w, pixel(x))),
                                        y: max(area.minY, min(area.maxY - h, pixel(y))), width: w, height: h)
         }
-        let crowded = pieces.indices.contains { i in
-            pieces[..<i].contains { !targets[pieces[i].id]!.intersection(targets[$0.id]!).isEmpty }
-        }
-        if crowded {
-            if let separate = Self.separate(pieces, area: area, scale: scale) {
-                targets = separate
-            } else {
-                visit.overlaps = true
+        func crowded() -> Bool {
+            pieces.indices.contains { i in
+                pieces[..<i].contains { !targets[pieces[i].id]!.intersection(targets[$0.id]!).isEmpty }
             }
+        }
+        if crowded() {
+            targets = Self.arrange(pieces, area: area, scale: scale) ?? targets
+            visit.overlaps = crowded()
         }
         for piece in pieces {
             guard let frame = targets[piece.id], links.groups[piece.id] != nil else { continue }
@@ -294,8 +293,9 @@ public struct WorkingLayout: Equatable, Sendable {
     /// Try rows and columns in spatial order. Each row gets its own
     /// minimum height and each member its own minimum width. A temporary
     /// packing never creates a permanent link between independent pieces.
-    private static func separate(_ pieces: [Piece], area: CGRect, scale: CGFloat) -> [UUID: CGRect]? {
-        var best: (cost: CGFloat, frames: [UUID: CGRect])?
+    private static func arrange(_ pieces: [Piece], area: CGRect, scale: CGFloat) -> [UUID: CGRect]? {
+        let limits = Dictionary(uniqueKeysWithValues: pieces.map { ($0.id, $0.minimum) })
+        var best: (overflow: CGFloat, cost: CGFloat, frames: [UUID: CGRect])?
         for horizontal in [true, false] {
             let sorted = pieces.sorted { horizontal ? $0.frame.midY < $1.frame.midY : $0.frame.midX < $1.frame.midX }
             // Keep the balanced candidates for their proportions. Also
@@ -320,13 +320,21 @@ public struct WorkingLayout: Equatable, Sendable {
                     let ordered = row.sorted { horizontal ? $0.frame.midX < $1.frame.midX : $0.frame.midY < $1.frame.midY }
                     return chain(ordered.map { .window($0.id) }, axis: horizontal)
                 }, axis: !horizontal)
-                let limits = Dictionary(uniqueKeysWithValues: pieces.map { ($0.id, $0.minimum) })
-                guard let plan = DockLayout(frame: area, tree: tree).plan(limits: limits, scale: scale) else { continue }
+                // A pair fourteen points too wide should overlap by only
+                // fourteen points. Keep the closest packing even when none
+                // fits exactly. Any complete fit still wins.
+                let minimum = tree.minimum(limits)
+                let overflow = max(0, minimum.width / area.width - 1) + max(0, minimum.height / area.height - 1)
+                guard overflow <= (best?.overflow ?? .infinity),
+                      let frames = DockLayout(frame: area, tree: tree).independentFrames(limits: limits, scale: scale)
+                else { continue }
                 let cost = pieces.reduce(CGFloat.zero) { sum, piece in
-                    let frame = plan.frames[piece.id]!
+                    let frame = frames[piece.id]!
                     return sum + abs(log((frame.width / frame.height) / (piece.frame.width / piece.frame.height)))
                 }
-                if best == nil || cost < best!.cost { best = (cost, plan.frames) }
+                if best == nil || (overflow, cost) < (best!.overflow, best!.cost) {
+                    best = (overflow, cost, frames)
+                }
             }
         }
         return best?.frames
