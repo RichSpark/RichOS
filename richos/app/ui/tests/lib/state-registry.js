@@ -6873,6 +6873,7 @@ module.exports = [
   {"s": "The old date is no longer in this draft. Nothing was saved.", "c": "ACTIONABLE", "why": "The draft or invitation proposal stays in the conversation for a fresh selection.", "control": ".rb-card button", "fixture": null},
   {"s": "The request starts before this recording.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
   {"s": "The saved file is unavailable in this conversation. Check its location.", "c": "ACTIONABLE", "why": "The review stays open with its copy or saved-file controls when attachment or opening fails.", "control": ".rb-actions button", "fixture": null},
+  {"s": "Save the corrected copy first, then copy its text.", "c": "ACTIONABLE", "why": "Save corrected copy remains available when the clipboard cannot wait for a revision check.", "control": ".rb-actions .desk-btn--confirm", "fixture": null},
   {"s": "The selection changed. Review it before copying.", "c": "ACTIONABLE", "why": "The occurrence checkboxes select individual edits in the review.", "control": ".rb-review input", "fixture": null},
   {"s": "This conversation is unavailable.", "c": "ACTIONABLE", "why": "Use Chats to return to the conversation that owns this source.", "control": "#nr-chats", "fixture": null},
   {"s": "This covers only the rejoined segment.", "c": "INFORMATIONAL", "why": "Reports coverage, attribution or playback availability. A missing source cannot be recovered from this passage."},
