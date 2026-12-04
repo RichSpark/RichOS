@@ -61,16 +61,31 @@ extension DockLayout {
             let lowMoved = low != (axis ? old.frame.minX : old.frame.minY)
             let highMoved = high != (axis ? old.frame.maxX : old.frame.maxY)
             if lowMoved != highMoved {
-                let length = ((high - low) * answer / requested * scale).rounded() / scale
-                guard abs(length - (high - low)) <= bound else { return nil }
-                if axis {
-                    adjusted.frame.origin.x = lowMoved ? high - length : low
-                    adjusted.frame.size.width = length
-                } else {
-                    adjusted.frame.origin.y = lowMoved ? high - length : low
-                    adjusted.frame.size.height = length
+                // Inverting an already rounded split can miss the cell by one
+                // pixel. Find the nearest exact boundary in the small allowed
+                // interval, using only the preview calculator. No native probes.
+                let sign: CGFloat = answer > requested ? 1 : -1
+                guard bound.isFinite, scale.isFinite, scale > 0, scale <= 8 else { return nil }
+                var match: DockLayout?
+                for pixels in 0...Int(bound * scale) {
+                    let length = high - low + sign * CGFloat(pixels) / scale
+                    var candidate = adjusted
+                    if axis {
+                        candidate.frame.origin.x = lowMoved ? high - length : low
+                        candidate.frame.size.width = length
+                    } else {
+                        candidate.frame.origin.y = lowMoved ? high - length : low
+                        candidate.frame.size.height = length
+                    }
+                    guard safe.contains(candidate.frame),
+                          let actual = candidate.plan(scale: scale)?.frames[member] else { continue }
+                    if (axis ? actual.width : actual.height) == answer {
+                        match = candidate
+                        break
+                    }
                 }
-                guard safe.contains(adjusted.frame) else { return nil }
+                guard let match else { return nil }
+                adjusted = match
             } else {
                 guard let before = old.plan(scale: scale)?.frames[member] else { return nil }
                 let left = axis ? cell.minX != before.minX : cell.minY != before.minY

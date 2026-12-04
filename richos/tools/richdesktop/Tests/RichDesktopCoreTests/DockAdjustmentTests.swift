@@ -50,6 +50,24 @@ final class DockAdjustmentTests: XCTestCase {
                                              inside: safe, scale: 1))
     }
 
+    func testRepeatedOuterResizesKeepTheGridLinkedAcrossRoundedSplits() throws {
+        var current = DockLayout(frame: CGRect(x: 60, y: 65, width: 1140, height: 623),
+                                 tree: .split(horizontal: true, share: 597.0 / 1140, first: .window(a), second: .window(b)))
+        var grid = DockSizing()
+        grid.observe(CGSize(width: 550, height: 623))
+        grid.observe(CGSize(width: 543, height: 623), requested: CGSize(width: 545, height: 623),
+                     cell: CGSize(width: 7, height: 14))
+        for x: CGFloat in [93,42,111,51,125,65,102,38,115,70] {
+            let proposal = try XCTUnwrap(current.adjusting(a, side: .left, to: x, inside: safe))
+            current = try XCTUnwrap(proposal.aligned(from: current, sizing: [b: grid], inside: safe, scale: 1))
+            let cells = try XCTUnwrap(current.plan()?.frames)
+            XCTAssertEqual(cells[a]?.maxX, cells[b]?.minX)
+            XCTAssertEqual(cells[b]?.maxX, 1200)
+            XCTAssertEqual((try XCTUnwrap(cells[b]?.width) - 550).truncatingRemainder(dividingBy: 7), 0)
+            XCTAssertLessThanOrEqual(abs(current.frame.minX - x), 7)
+        }
+    }
+
     func testDividerCorrectionAcceptsEitherSideAndRejectsOtherAxis() throws {
         let answer = CGSize(width: 447, height: 520)
         for id in [a,b] {
