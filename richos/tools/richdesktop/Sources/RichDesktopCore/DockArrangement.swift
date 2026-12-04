@@ -158,6 +158,25 @@ public struct DockHistory {
     }
 }
 
+extension DockLayout {
+    /// Each intended boundary must map to one actual boundary. Two neighbors
+    /// individually within a pixel can otherwise leave a gap or overlap.
+    public func matches(_ actual: [UUID: CGRect], scale: CGFloat) -> Bool {
+        guard scale > 0, let plan = plan(scale: scale) else { return false }
+        var xs: [CGFloat: CGFloat] = [:], ys: [CGFloat: CGFloat] = [:]
+        func agrees(_ expected: CGFloat, _ value: CGFloat, _ edges: inout [CGFloat: CGFloat]) -> Bool {
+            if let previous = edges[expected] { return previous == value }
+            edges[expected] = value
+            return true
+        }
+        return plan.frames.allSatisfy { id, expected in
+            guard let frame = actual[id], frame.dockMatches(expected, tolerance: 1 / scale) else { return false }
+            return agrees(expected.minX, frame.minX, &xs) && agrees(expected.maxX, frame.maxX, &xs) &&
+                agrees(expected.minY, frame.minY, &ys) && agrees(expected.maxY, frame.maxY, &ys)
+        }
+    }
+}
+
 extension CGRect {
     public func dockMatches(_ other: CGRect, tolerance: CGFloat) -> Bool {
         abs(minX - other.minX) <= tolerance && abs(minY - other.minY) <= tolerance &&

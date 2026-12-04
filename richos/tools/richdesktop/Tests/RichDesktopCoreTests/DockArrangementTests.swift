@@ -2,6 +2,22 @@ import XCTest
 @testable import RichDesktopCore
 
 final class DockArrangementTests: XCTestCase {
+    func testIndividualPixelToleranceCannotBreakASharedEdge() throws {
+        let a = UUID(), b = UUID()
+        let pair = DockLayout(frame: CGRect(x: 40, y: 50, width: 800, height: 400),
+                              tree: .split(horizontal: true, share: 0.5, first: .window(a), second: .window(b)))
+        var frames = try XCTUnwrap(pair.plan(scale: 2)?.frames)
+        XCTAssertTrue(pair.matches(frames, scale: 2))
+        frames[b]?.origin.x += 0.5
+        XCTAssertFalse(pair.matches(frames, scale: 2))
+        frames[a]?.origin.x += 0.5
+        XCTAssertTrue(pair.matches(frames, scale: 2))
+        frames[b]?.origin.x -= 1
+        XCTAssertFalse(pair.matches(frames, scale: 2))
+        frames[b] = nil
+        XCTAssertFalse(pair.matches(frames, scale: 2))
+    }
+
     func testReleaseRequiresPresentedCurrentDestination() {
         var preview = DockPreview<String>()
         preview.select("below")

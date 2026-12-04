@@ -43,6 +43,7 @@ struct DockPlacement {
     let safe: CGRect
     let tolerance: CGFloat
     let permit: DockWritePermit
+    var groups: [DockLayout] = []
     var correction: ((Refusal) -> DockChange?)? = nil
 
     private func live(_ id: UUID) -> CGRect? {
@@ -147,7 +148,11 @@ struct DockPlacement {
                 result.adjusted = adjusted
                 placed = ids.allSatisfy(place)
             }
-            if placed, ids.allSatisfy(unchanged), allowed() {
+            let finalGroups = result.adjusted.map { change in
+                change.groups.compactMap { change.after.groups[$0] }
+            } ?? groups
+            if placed, finalGroups.allSatisfy({ $0.matches(last, scale: 1 / tolerance) }),
+               ids.allSatisfy(unchanged), allowed() {
                 result.accepted = last
                 return result
             }

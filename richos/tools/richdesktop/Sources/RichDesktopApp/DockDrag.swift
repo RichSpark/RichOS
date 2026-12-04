@@ -491,6 +491,8 @@ final class DockDrag {
 
     private func submit(_ request: DockPlacement, change: DockChange?, nudge: Bool = false, nativeResize: UUID? = nil,
                         undoing: DockChange? = nil, returningFromFill: UUID? = nil) {
+        var request = request
+        if let change { request.groups = change.groups.compactMap { change.after.groups[$0] } }
         clearNotice()
         permit = request.permit
         Task {
@@ -537,12 +539,16 @@ final class DockDrag {
         let stack = WindowAccessibility.order().filter { $0.process != getpid() }
         var next: [DockGrips.Target] = []
         for (id, group) in layout.groups {
-            guard let plan = group.plan(scale: screen.backingScaleFactor), display.nativeSafeFrame.contains(group.frame) else { continue }
-            let indices = plan.frames.compactMap { member, frame -> Int? in
-                guard let w = windows[member], w.isCurrent(in: stack) else { return nil }
-                return stack.firstIndex { $0.number == w.identity.number && $0.frame.dockMatches(frame, tolerance: 1 / screen.backingScaleFactor) }
+            guard display.nativeSafeFrame.contains(group.frame) else { continue }
+            var actual: [UUID: CGRect] = [:]
+            let indices = group.tree.members.compactMap { member -> Int? in
+                guard let w = windows[member], w.isCurrent(in: stack),
+                      let index = stack.firstIndex(where: { $0.number == w.identity.number }) else { return nil }
+                actual[member] = stack[index].frame
+                return index
             }
-            guard indices.count == plan.frames.count, let rear = indices.max(), let front = indices.min() else { continue }
+            guard group.matches(actual, scale: screen.backingScaleFactor),
+                  let rear = indices.max(), let front = indices.min() else { continue }
             let covers = (0..<rear).filter { !indices.contains($0) }.map { stack[$0].frame }
             let anchor = Int(stack[front].number)
             for seam in group.seams(avoiding: covers, scale: screen.backingScaleFactor) {
