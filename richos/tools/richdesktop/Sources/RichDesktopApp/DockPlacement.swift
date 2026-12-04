@@ -45,6 +45,7 @@ struct DockPlacement {
     }
 
     struct Result {
+        var sizes: [UUID: DockSizing] = [:]
         var accepted: [UUID: CGRect]?
         var refusal: Refusal?
         var adjusted: DockChange?
@@ -61,6 +62,7 @@ struct DockPlacement {
     let permit: DockWritePermit
     var titleEndpoint: (id: UUID, frame: CGRect)?
     var groups: [DockLayout] = []
+    var sizes: [UUID: DockSizing] = [:]
     var allowsRedraw = false
     var returning = false
     var correction: (([Refusal]) -> DockChange?)? = nil
@@ -146,7 +148,7 @@ struct DockPlacement {
     /// Runs only on NativeFocus's serial placement queue. Record every answered
     /// write, including an application's partial acceptance of a requested size.
     func apply(current: () -> Bool) -> Result {
-        var result = Result()
+        var result = Result(sizes: sizes)
         var targets = desired
         var last = original.merging(released) { _, moved in moved }
         let ids = original.keys.sorted { a, b in
@@ -213,10 +215,13 @@ struct DockPlacement {
                     // and reports any difference as an incomplete return.
                     target.size = actual.size
                 } else if actual.size != target.size {
-                    if allowed() {
-                        result.refusal = Refusal(id: id, requested: target.size, observed: actual.size, cell: cellHint(w.element))
-                    }
+                    guard allowed() else { return false }
+                    let cell = cellHint(w.element)
+                    result.sizes[id]?.observe(actual.size, requested: target.size, cell: cell)
+                    result.refusal = Refusal(id: id, requested: target.size, observed: actual.size, cell: cell)
                     return false
+                } else {
+                    result.sizes[id]?.observe(actual.size)
                 }
             }
             if last[id]?.origin != target.origin && !write(.move(target.origin), to: id, window: w) { return false }
@@ -263,7 +268,17 @@ struct DockPlacement {
             return stack.contains { $0.number == identity.number && $0.process == identity.process && $0.frame == last[id] }
         })
         if identified.count == ids.count, original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged) {
-            var placed = ids.allSatisfy(place)
+            func placeAll() -> Bool {
+                // Reuse the same fit calculation before moving any neighbor.
+                // A remembered refusal is never itself a successful placement.
+                for id in ids where last[id]?.size != targets[id]?.size {
+                    guard let size = targets[id]?.size, let answer = result.sizes[id]?.refused(size) else { continue }
+                    result.refusal = Refusal(id: id, requested: size, observed: answer, cell: nil)
+                    return false
+                }
+                return ids.allSatisfy(place)
+            }
+            var placed = placeAll()
             // A join has no correction. Direct adjustments accept one
             // answer. A recalled layout may learn both axes of each member.
             var answers: [Refusal] = []
@@ -274,7 +289,7 @@ struct DockPlacement {
                 targets = adjusted.result
                 result.adjusted = adjusted
                 result.refusal = nil
-                placed = ids.allSatisfy(place)
+                placed = placeAll()
                 if placed { result.refusal = refusal }
             }
             let finalGroups = result.adjusted.map { change in

@@ -84,6 +84,7 @@ final class NativeFocus {
         var links = DockArrangement()
         var incompleteRepair = false
         var separatedForFit = false
+        var sizes: [UUID: DockSizing] = [:]
     }
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = [],
@@ -97,9 +98,24 @@ final class NativeFocus {
             guard !Task.isCancelled, placements.currentGeneration == generation else { return VisitResult() }
             parentOrder = captured
         }
+        var sizes: [UUID: DockSizing] = [:]
+        if let scale = working?.layout.scale {
+            for item in desired {
+                guard let window = windows[item.windowID] else { continue }
+                var facts = sizing(window, scale: scale) ?? DockSizing()
+                facts.observe(window.frame.size)
+                sizes[item.windowID] = facts
+            }
+        }
         let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
-                                              generation: generation, working: working, keeping: parents)
+                                              generation: generation, working: working, sizes: sizes, keeping: parents)
         guard !Task.isCancelled, placements.currentGeneration == generation else { return VisitResult() }
+        if let scale = working?.layout.scale {
+            for (id, facts) in accepted.sizes {
+                guard let window = windows[id] else { continue }
+                measurements[window.identity] = Measurement(element: window.element, scale: scale, sizes: facts)
+            }
+        }
         if accepted.incompleteRepair { frameIssue?() }
         members = accepted.live.compactMap { windows[$0.windowID] }
         parentOrder?.visited.formUnion(members.map(\.identity))
@@ -408,11 +424,11 @@ private final class NativePlacementQueue: @unchecked Sendable {
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID>,
                safeAreas: [CGRect], generation: Int, working: WorkingLayout?,
-               keeping parents: Set<WindowIdentity>) async -> NativeFocus.VisitResult {
+               sizes: [UUID: DockSizing], keeping parents: Set<WindowIdentity>) async -> NativeFocus.VisitResult {
         await run {
             guard self.currentGeneration == generation else { return .init() }
             let selected = Set(desired.compactMap { windows[$0.windowID]?.identity })
-            var result = NativeFocus.VisitResult()
+            var result = NativeFocus.VisitResult(sizes: sizes)
             result.incompleteRepair = !self.restore(keeping: selected.union(parents), safeAreas: safeAreas, generation: generation)
             guard let working else {
                 for item in desired {
@@ -447,6 +463,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 else { return nil }
                 var request = DockPlacement(windows: participants, released: [:], original: original,
                                             desired: frames, safe: safe, tolerance: 1 / scale, permit: DockWritePermit())
+                request.sizes = result.sizes
                 request.allowsRedraw = true
                 request.groups = links.groups.values.filter { ids.isSuperset(of: $0.tree.members) }
                 request.correction = { answers in
@@ -458,6 +475,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
                                                      original: original, limits: limits)
                 }
                 let answer = self.placeVerified(request, generation: generation)
+                result.sizes = answer.sizes
                 if !answer.unrestored.isEmpty { result.incompleteRepair = true }
                 guard let accepted = answer.accepted else { return answer }
                 for (id, frame) in accepted {
