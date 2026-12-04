@@ -46,6 +46,24 @@ public struct DockArrangement: Codable, Equatable, Sendable {
         looseSizes[member] = nil
     }
 
+    /// Another owner finished a move or resize. Never invent a new frame for
+    /// a neighbor in this path. Keep each unaffected branch at its exact size.
+    public mutating func releaseChangedMember(_ member: UUID, scale: CGFloat) {
+        guard let id = group(of: member), let old = groups[id], let plan = old.plan(scale: scale),
+              var path = old.tree.path(to: member) else { return }
+        groups[id] = nil
+        filledFrom[id] = nil
+        looseSizes[member] = nil
+        while let side = path.popLast() {
+            guard let sibling = plan.nodes[path + [!side]] else { continue }
+            if case let .window(single) = sibling.tree {
+                looseSizes[single] = nil
+            } else {
+                groups[groups[id] == nil ? id : UUID()] = sibling
+            }
+        }
+    }
+
     public func resting() -> DockArrangement {
         var result = self
         for (id, frame) in filledFrom { result.groups[id]?.frame = frame }

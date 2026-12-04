@@ -351,7 +351,15 @@ final class DockDrag {
         defer { finish() }
         guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p),
               current(p.display, scale: p.scale) else {
-            if p.drop != nil {
+            if let drop = p.drop {
+                if competing(p), layout.group(of: drop.source) != nil,
+                   let source = p.windows[drop.source], let initial = drop.frames[drop.source],
+                   let row = WindowAccessibility.order().first(where: {
+                       $0.number == source.identity.number && $0.process == source.identity.process
+                   }), !row.frame.dockMatches(initial, tolerance: 1 / p.scale) {
+                    layout.releaseChangedMember(drop.source, scale: p.scale)
+                    changed()
+                }
                 DesktopTiming.record(.dockApproach, span: p.span, outcome: competing(p) ? .interrupted : .unavailable,
                                      total: p.windows.count, confirmed: p.engaged ? 1 : 0)
             }
@@ -423,7 +431,8 @@ final class DockDrag {
         guard frame != p.row.frame else { return }
         guard let change = p.resizeChange, resized(p, drop: drop, frame: frame) == change,
               outline.displayed(by: p.last.time) else {
-            layout.detach(source, limits: [:], scale: drop.scale)
+            layout.releaseChangedMember(source, scale: drop.scale)
+            changed()
             notice("Kept your resize. The window is now separate.")
             return
         }
@@ -511,7 +520,7 @@ final class DockDrag {
                     history.record(verified, returningFromFill: returningFromFill)
                 }
             } else if let nativeResize {
-                layout.detach(nativeResize, limits: [:], scale: 1 / request.tolerance)
+                layout.releaseChangedMember(nativeResize, scale: 1 / request.tolerance)
                 notice("The group couldn’t take that size. Check the separate window.")
             } else if !result.unrestored.isEmpty {
                 notice("Some windows changed. Check their positions before trying again.")

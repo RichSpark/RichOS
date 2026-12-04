@@ -2,6 +2,22 @@ import XCTest
 @testable import RichDesktopCore
 
 final class DockArrangementTests: XCTestCase {
+    func testExternalMoveRetainsOnlyIntactSplitsAtTheirActualFrames() throws {
+        let a = UUID(), b = UUID(), c = UUID(), d = UUID(), id = UUID()
+        let left = DockTree.split(horizontal: false, share: 0.6, first: .window(a), second: .window(b))
+        let right = DockTree.split(horizontal: false, share: 0.4, first: .window(c), second: .window(d))
+        let group = DockLayout(frame: CGRect(x: 40, y: 60, width: 1011, height: 633),
+                               tree: .split(horizontal: true, share: 0.5, first: left, second: right))
+        var layout = DockArrangement(groups: [id: group])
+        let before = layout.frames(scale: 2)
+        layout.releaseChangedMember(b, scale: 2)
+        XCTAssertTrue(layout.valid)
+        XCTAssertNil(layout.group(of: a))
+        XCTAssertNil(layout.group(of: b))
+        XCTAssertEqual(layout.group(of: c), id)
+        XCTAssertEqual(layout.frames(scale: 2), before.filter { $0.key == c || $0.key == d })
+    }
+
     func testRepairPreservesLaterMovesAndResizesIndependently() {
         let safe = CGRect(x: 0, y: 25, width: 1280, height: 700)
         let original = CGRect(x: 70, y: 80, width: 550, height: 380)
