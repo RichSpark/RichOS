@@ -429,7 +429,7 @@ def build_walk(folders, guest):
             # A real failure the app reports itself: the company's meetings folder cannot be written
             # (a full or read-only disk), so the recorder cannot start. SIGKILL of the recorder is no
             # such case: it leaves no card (the process is gone with no word; measured on this build).
-            zone = self.home + '/RichOS/corpus/companies/acme/evidence/meetings'
+            zone = self.home + '/RichOS/corpus/companies/alder/evidence/meetings'
             self.g(f'chmod a-w {shlex.quote(zone)}')
             self.panel_press('Take Notes')
             shown = self.panel_says('Try again', 40)

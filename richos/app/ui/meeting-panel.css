@@ -160,3 +160,12 @@ body { font-family: var(--font); }
 
 @media (prefers-reduced-motion:reduce){#fl,.fl-life i,.fl-rec-dot{animation:none !important}
   #fl.is-folding,#fl.is-bar,#fl.is-rec,.fl-body,.fl-vb,.fl-rec-fold,.fl-stop,.fl-stop-word,.fl-stop-sq,.fl-note-fold{transition:none !important}}
+/* Fixed hit areas survive a late font swap as well as every frame of the fold.
+   Keep recording grows only to the left of Stop. */
+.fl-rec .fl-ask{box-sizing:border-box;width:112px;height:40px}
+.fl-rec .fl-stop{box-sizing:border-box;width:72px;height:32px}
+#fl.is-confirm .fl-stop{width:166px}
+.fl-rec .fl-rec-time{width:64px;min-width:64px}
+/* The prompt has wider insets. Interpolating its padding on the first recording
+   frame would slide both buttons under the pointer for half a second. */
+#fl.is-rec{transition:background-color .35s ease,border-color .35s ease,border-radius .5s ease}
