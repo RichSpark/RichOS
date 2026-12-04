@@ -120,6 +120,23 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(follows(203, 207, 800, 120))
     }
 
+    func testCoalescedTravelPastTwoHeldEdgesKeepsTheExactCancelClaim() {
+        let original = CGRect(x: 340, y: 120, width: 750, height: 480)
+        let area = CGRect(x: 0, y: 25, width: 1280, height: 709)
+        let start = CGPoint(x: 430, y: 127)
+        var motion = DockMotion()
+        func follows(_ x: CGFloat, _ y: CGFloat, _ left: CGFloat) -> Bool {
+            motion.follows(from: start, to: CGPoint(x: x, y: y), original: original,
+                           now: CGRect(x: left, y: 253, width: 750, height: 480), safe: area)
+        }
+        XCTAssertFalse(follows(629, 330, 491))
+        XCTAssertTrue(follows(561, 260, 471))
+        XCTAssertTrue(follows(629, 330, 491))
+        XCTAssertTrue(follows(629, 330, 491))
+        XCTAssertFalse(follows(629, 330, 497))
+        XCTAssertFalse(follows(634, 335, 480))
+    }
+
     func testWarnOnlyForAnUntriedShrink() {
         var facts = DockSizing()
         facts.observe(CGSize(width: 708, height: 480))

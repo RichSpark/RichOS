@@ -233,6 +233,21 @@ public struct DockMotion {
                 guard !stationaryChange else { return false }
                 let clamped = abs(now.maxY - bounds.maxY) <= 2 || abs(now.minY - bounds.minY) <= 2 ||
                     abs(now.maxX - bounds.maxX) <= 2 || abs(now.minX - bounds.minX) <= 2
+                // At the Dock, macOS can hold the bottom edge and resist
+                // horizontal travel at the same time. A coalesced pointer
+                // sample can then run ahead of BOTH axes. Require a prior
+                // verified move, progress only along that sample and the
+                // same constrained edge. A later move at rest still fails.
+                func held(_ from: CGFloat, _ to: CGFloat, _ travel: CGFloat, _ end: CGFloat) -> Bool {
+                    let progress = to - from
+                    return abs(to - end) <= 64 && progress >= min(0, travel) && progress <= max(0, travel)
+                }
+                if abs(now.minY - limited.y) <= 2, limited.y != desired.y,
+                   abs(last.origin.y - limited.y) <= 2,
+                   held(last.origin.x, now.minX, point.x - last.pointer.x, limited.x) { return true }
+                if abs(now.minX - limited.x) <= 2, limited.x != desired.x,
+                   abs(last.origin.x - limited.x) <= 2,
+                   held(last.origin.y, now.minY, point.y - last.pointer.y, limited.y) { return true }
                 return clamped &&
                     tracks(point.x - last.pointer.x, now.minX - last.origin.x, bounds.minX, bounds.maxX - now.width, now.minX) &&
                     tracks(point.y - last.pointer.y, now.minY - last.origin.y, bounds.minY, bounds.maxY - now.height, now.minY)

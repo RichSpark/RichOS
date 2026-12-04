@@ -598,7 +598,11 @@ final class DockDrag {
         let stack = WindowAccessibility.order()
         guard let row = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }) else { return }
         if p.resizing { releaseResize(p, drop: drop, frame: row.frame); return }
-        guard follows(p, row.frame) || row.frame == p.row.frame else { return }
+        guard follows(p, row.frame) || row.frame == p.row.frame else {
+            trace.notice("Dock picture ended without a verified native release position")
+            if p.pull.restore { notice("Couldn’t verify the last move. Check the window’s position.") }
+            return
+        }
         let selected = p.selected.flatMap { offer -> DockOffer? in
             guard destination(p, stack: stack) == p.target, offer.pad?.contains(p.last.point) == true else {
                 trace.notice("Dock picture rejected because the release destination changed")
