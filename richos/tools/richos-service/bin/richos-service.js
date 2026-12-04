@@ -136,9 +136,12 @@ function main() {
             })).sort((a, b) => a.at - b.at);
             process.stdout.write(JSON.stringify(lines) + '\n');
           }
-        }).catch(() => {
-        fail('live transcription stopped; retained audio can still be decoded');
-      });
+        }).catch(error => {
+          // Decoder messages can contain file paths and arguments. Keep only the failure class.
+          const reason = /^[A-Z][A-Z0-9_]{1,31}$/.test(error?.code) ? error.code
+            : error?.signal ? 'signal' : Number.isInteger(error?.status) ? 'process exit ' + error.status : 'checkpoint error';
+          fail('live transcription stopped; retained audio can still be decoded (' + reason + ')');
+        });
       break;
     }
 

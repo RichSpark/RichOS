@@ -95,6 +95,37 @@ test('live normalization uses flushed native audio and refuses a changed recordi
   }
 });
 
+test('a lost live decoder gets one attempt to recover the same audio, without a duplicate passage', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-recovery-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pcm = Buffer.alloc(30 * 8000 * 4);
+  pcm.writeInt16LE(17, 0);
+  fs.writeFileSync(path.join(dir, 'audio-part-00.wav'), Buffer.concat([nativeHeader(8000, pcm.length), pcm]));
+  const toolchain = { provenance: 'test-decoder' };
+  const timeout = Object.assign(new Error('decoder timeout'), { code: 'ETIMEDOUT' });
+  let attempts = 0;
+  const fail = () => { attempts++; throw timeout; };
+  const advance = options => advanceLiveTranscription(dir, { model: 'test' }, { toolchain, decode: fail, ...options });
+  assert.throws(() => advance({ closed: true }), /decoder timeout/);
+  assert.equal(attempts, 1);
+  attempts = 0;
+  assert.throws(() => advance({ recorderIsRunning: () => !attempts }), /decoder timeout/);
+  assert.equal(attempts, 1);
+  attempts = 0;
+  assert.throws(() => advance({}), /decoder timeout/);
+  assert.equal(attempts, 2);
+  attempts = 0;
+  let original;
+  const recovered = advance({ decode: (_cache, wav) => {
+    if (!attempts) { original = wav; return fail(); }
+    assert.deepEqual(wav, original);
+    return { me: [{ text: 'Recovered', startMs: 0, endMs: 500, wordTimesMs: [0] }], others: [], toolchain };
+  } });
+  assert.deepEqual(recovered.asr.me.map(row => row.text), ['Recovered']);
+  assert.equal(recovered.decoded, 1);
+  assert.equal(advance({}).reused, 1);
+});
+
 test('live transcription checkpoints the flushed prefix and only decodes the tail after close', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-live-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

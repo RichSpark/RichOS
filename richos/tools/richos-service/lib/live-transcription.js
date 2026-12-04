@@ -269,7 +269,20 @@ export function advanceLiveTranscription(dir, options, {
       if (result) {
         reused += 1;
       } else {
-        const segments = decode(cache, wav, options, toolchain);
+        // A busy machine can lose one decoder process. Retry that same immutable
+        // window once, before advancing the cursor or publishing any passages.
+        // Leave a stopped recorder to the final pass. Never retry validation errors.
+        let segments;
+        try {
+          segments = decode(cache, wav, options, toolchain);
+        } catch (error) {
+          const transient = error.code === 'ETIMEDOUT' || error.code === 'EAGAIN' || error.signal || Number.isInteger(error.status);
+          if (closed || !transient || !recorderIsRunning()) throw error;
+          log.warn('live transcription retrying one window', {
+            timeout: error.code === 'ETIMEDOUT', status: error.status, signal: error.signal,
+          });
+          segments = decode(cache, wav, options, toolchain);
+        }
         if (segments.toolchain?.provenance !== toolchain.provenance) {
           throw new Error('native decoder changed while transcribing a chunk');
         }
