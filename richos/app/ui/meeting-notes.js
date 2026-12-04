@@ -775,10 +775,15 @@
     } else {
       part(host, "p", data.invite.title + " · " + new Date(data.invite.start).toLocaleString());
       part(host, "p", data.coverage);
-      button(host, "Draft quote", () => window.RichBriefPrepare(thread,
-        "Draft a quote for my review before “" + data.invite.title + "”. Check the recipient, terms, approved prices, tax and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me.\n\n" +
-        "The invitation lists " + data.invite.people.join(", ") + ". The meeting record says “" + data.evidence.words +
-        "” (" + data.evidence.meeting + ", " + data.evidence.source.split(" ").pop() + ")."), true);
+      button(host, "Draft quote", async action => {
+        // A calendar refresh can change the audience while the finding stays open.
+        const current = await check(thread, "review", {id});
+        if (!action.isConnected || revealedThread !== thread) return;
+        window.RichBriefPrepare(thread,
+          "Draft a quote for my review before “" + current.invite.title + "”. Check the recipient, terms, approved prices, tax and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me.\n\n" +
+          "The invitation lists " + current.invite.people.join(", ") + ". The meeting record says “" + current.evidence.words +
+          "” (" + current.evidence.meeting + ", " + current.evidence.source.split(" ").pop() + ").");
+      }, true);
     }
     button(host, "Close finding", () => { revealedThread = null; return refreshChecks(true); });
     host.hidden = false;

@@ -393,6 +393,35 @@ async function main() {
     await page.close();
   });
 
+  await run.check("an open finding rechecks the occurrence before preparing a quote", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke;
+      window.prepared = [];
+      window.RichBriefPrepare = (_,text) => window.prepared.push(text);
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "meeting_check" && args.action === "list") return [{id:"invite",found:true}];
+        if (cmd === "meeting_check" && args.action === "review") {
+          if (window.inviteChanged) throw Error("This finding is no longer current. Ask directly.");
+          return {summary:"Quote promised",invite:{title:"Renewal",start:Date.now()+600000,people:["dana@example.test"]},
+            evidence:{source:"brief-live call 00:11",words:"I promised a quote.",meeting:"Pricing"}};
+        }
+        return invoke(cmd,args);
+      };
+      return window.RichMeetingNotes.refreshChecks(true);
+    });
+    await page.getByRole("button",{name:"Review finding"}).click();
+    const draft = page.getByRole("button",{name:"Draft quote"});
+    await draft.click();
+    await page.waitForFunction(() => window.prepared.length === 1);
+    await page.evaluate(() => { window.prepared = []; window.inviteChanged = true; });
+    await draft.click();
+    await page.getByText(/finding is no longer current/).waitFor();
+    assertEqual(await page.evaluate(() => window.prepared),[],"no stale address reaches the composer");
+    await page.close();
+  });
+
   for (const theme of ["dark","light"]) await run.check("meeting evidence, selection and separate review in a narrow chat, " + theme, async () => {
     const page = await open(theme,{});
     await page.setViewportSize({width: 600,height: 740});

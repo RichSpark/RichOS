@@ -476,6 +476,10 @@ impl Selection {
         invite_current(invite, &local, paused, now_millis())
     }
 
+    fn reviewable(&self, paused: bool, now: u64, current: bool) -> bool {
+        self.finding.is_some() && current && (self.revealed || self.visible(paused, now))
+    }
+
     fn visible(&self, paused: bool, now: u64) -> bool {
         self.finding.is_some()
             && !self.revealed
@@ -734,7 +738,7 @@ pub fn meeting_check(
             if action == "review" {
                 let paused = m.inner.lock().unwrap().monitor.paused();
                 let row = m.update(|b| Ok(selected(b, id, &entity, &thread)?.clone()))?;
-                if !row.revealed && (!row.visible(paused, now) || !row.current_event(&m)) {
+                if !row.reviewable(paused, now, row.current_event(&m)) {
                     return Err("This finding is no longer current. Ask directly.".into());
                 }
             }
@@ -1126,13 +1130,13 @@ impl Meetings {
             && invitations(self).contains(invite)
     }
 
-    // A calendar refresh can withdraw a finding before it is opened.
+    // An open review can outlive a calendar revision. Withdraw it too.
     pub(super) fn invalidate_invites(&self) {
         let pending = self.checks.lock().ok().is_some_and(|g| {
             g.as_ref().is_some_and(|b| {
-                b.rows.values().any(|s| {
-                    matches!(s.target, Target::Event { .. }) && !s.revealed && s.finding.is_some()
-                })
+                b.rows
+                    .values()
+                    .any(|s| matches!(s.target, Target::Event { .. }) && s.finding.is_some())
             })
         });
         if !pending {
@@ -1141,11 +1145,7 @@ impl Meetings {
         let invites = invitations(self);
         let removed = self.update(|b| {
             let mut removed = false;
-            for row in b
-                .rows
-                .values_mut()
-                .filter(|s| !s.revealed && s.finding.is_some())
-            {
+            for row in b.rows.values_mut().filter(|s| s.finding.is_some()) {
                 if matches!(&row.target,Target::Event{invite,..} if !invites.contains(invite)) {
                     row.finding = None;
                     row.status = "Invitation changed. Ask directly.".into();
@@ -1587,6 +1587,25 @@ mod tests {
         assert!(!restored.visible(true, 899999));
         assert!(!restored.visible(false, 900000));
         assert!(!restored.summary(None).to_string().contains("promise"));
+        restored.revealed = true;
+        assert!(restored.reviewable(
+            false,
+            899999,
+            invite_current(invite, current, false, 899999)
+        ));
+        let mut replacement = invite.clone();
+        replacement.people.insert("lee@example.test".into());
+        assert!(!restored.reviewable(
+            false,
+            899999,
+            invite_current(invite, &[replacement], false, 899999)
+        ));
+        assert!(!restored.reviewable(
+            false,
+            invite.start,
+            invite_current(invite, current, false, invite.start)
+        ));
+        restored.revealed = false;
         restored.dismissed = true;
         assert!(!restored.visible(false, 899999));
     }
