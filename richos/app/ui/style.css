@@ -15500,7 +15500,11 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
   --swear-bar: var(--gold);
   position: fixed;
   z-index: 210;
-  width: 348px;
+  left: var(--swear-left);
+  width: min(348px, calc(100vw - var(--swear-left) - 10px));
+  max-height: calc(100vh - 20px);
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
   padding: 15px 18px 12px;
   border-radius: 12px;
@@ -15538,6 +15542,21 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
 }
 .swear-card [hidden] {
   display: none;
+}
+/* Keep the summary and controls in view while a long month list scrolls. */
+.swear-card [data-k="body"]:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.swear-head,
+.swear-state,
+.swear-hero,
+.swear-totals,
+.swear-sub,
+.swear-more,
+.swear-foot {
+  flex-shrink: 0;
 }
 .swear-head {
   display: flex;
@@ -15600,8 +15619,6 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
   display: grid;
   grid-template-columns: max-content 1fr max-content;
   column-gap: 12px;
-  /* A long history scrolls inside the card; the card never leaves the window. */
-  max-height: calc(100vh - 24rem);
   overflow-y: auto;
 }
 .swear-months li {

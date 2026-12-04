@@ -248,6 +248,51 @@ async function main() {
       }
     }
   });
+  await run.check("11 the rail card fits when earlier months are revealed and resets on reopening", async () => {
+    await page.evaluate(() => {
+      RichSettings.close();
+      deliverSwearMeter({ ...fixture.result, count: 110, revision: 100,
+        periods: { last_30_days: 10, undated: 0,
+          months: Array.from({ length: 11 }, (_, i) => ({ month: 202601 + i, count: 10 })) } });
+    });
+    const card = page.locator("#swear-card");
+    const more = card.locator(".swear-more");
+    const months = card.locator(".swear-months li");
+    const fits = async (stage) => {
+      const geometry = await card.evaluate(node => {
+        const { top, left, bottom, right } = node.getBoundingClientRect();
+        return { top, left, bottom, right, width: innerWidth, height: innerHeight,
+          title: node.querySelector(".swear-title").getBoundingClientRect().top };
+      });
+      assert(geometry.top >= 0 && geometry.left >= 0 && geometry.bottom <= geometry.height &&
+        geometry.right <= geometry.width && geometry.title >= 0, stage + ": " + JSON.stringify(geometry));
+    };
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await page.click("#nr-swear");
+    await fits("collapsed at the preferred minimum");
+    assertEqual(await more.textContent(), "Show 5 earlier months", "the reported action is offered");
+    await more.click();
+    assertEqual(await months.count(), 11, "all eleven months were revealed");
+    await fits("expanded at the preferred minimum");
+
+    // The native window lowers its preferred floor on smaller displays.
+    await page.setViewportSize({ width: 852, height: 644 });
+    await flushFrames(page);
+    await fits("expanded after resizing below the preferred minimum");
+    const scroll = card.locator(".swear-months");
+    const finalRow = await scroll.evaluate(node => {
+      node.scrollTop = node.scrollHeight;
+      return node.lastElementChild.getBoundingClientRect().bottom <= node.getBoundingClientRect().bottom + 1;
+    });
+    assert(finalRow, "the oldest revealed month is reachable");
+    await page.keyboard.press("Escape");
+    await page.click("#nr-swear");
+    await fits("reopened at the smaller size");
+    assertEqual(await months.count(), 6, "reopening restores six months");
+    assertEqual(await scroll.evaluate(node => node.scrollTop), 0, "reopening starts at the newest month");
+  });
   await context.close();
   await browser.close();
   return run.report();

@@ -123,6 +123,8 @@
       shown = shown >= total ? GLANCE : Math.min(total, shown + GLANCE);
       paintCard(shown > from ? from : undefined);
       sync();
+      const months = $("months");
+      months.scrollTop = shown > from ? months.scrollHeight : 0;
     });
   }
   function paintCard(revealFrom) {
@@ -172,10 +174,16 @@
   }
   function place() {
     const r = railBtn.getBoundingClientRect();
-    const foot = Math.min(window.innerHeight - 10, r.bottom + 14);
-    card.style.left = Math.round(r.right + 14) + "px";
+    const margin = 10;
+    card.style.setProperty("--swear-left", Math.round(r.right + 14) + "px");
+    const height = card.offsetHeight;
+    const foot = Math.min(window.innerHeight - margin, Math.max(r.bottom + 14, height + margin));
     card.style.bottom = Math.round(window.innerHeight - foot) + "px";
-    card.style.setProperty("--swear-arrow", Math.round(Math.max(10, foot - (r.top + r.height / 2) - 6)) + "px");
+    const arrow = foot - (r.top + r.height / 2) - 6;
+    card.style.setProperty("--swear-arrow", Math.round(Math.max(10, Math.min(height - 22, arrow))) + "px");
+    const months = $("months");
+    if (months.scrollHeight > months.clientHeight) months.tabIndex = 0;
+    else months.removeAttribute("tabindex");
   }
   function sync() {
     if (!railBtn) return;
@@ -189,8 +197,9 @@
     if (open && !wasOpen) {
       shown = GLANCE;
       paintCard();
-      place();
-    } else if (open) place();
+      $("months").scrollTop = 0;
+    }
+    if (open) place();
     card.classList.toggle("is-open", open);
     railBtn.setAttribute("aria-expanded", String(pinned && open));
     wasOpen = open;
