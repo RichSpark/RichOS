@@ -398,9 +398,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
                                             tolerance: 1 / scale, permit: DockWritePermit())
                 request.allowsRedraw = true
                 request.groups = group.map { [$0] } ?? []
-                request.correction = { refusal in
-                    working.accommodating(refusal.id, observed: refusal.observed, original: original)
-                }
+                request.visit = working
                 let answer = self.placeVerified(request, generation: generation)
                 if !answer.unrestored.isEmpty { result.incompleteRepair = true }
                 guard let accepted = answer.accepted else { continue }
