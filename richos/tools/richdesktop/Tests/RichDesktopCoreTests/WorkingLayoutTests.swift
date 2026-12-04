@@ -37,6 +37,23 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(actual.layout.arrangement, saved.layout.arrangement)
     }
 
+    func testSuspendingPreservesTheActualStackAndFillButSavingKeepsNormalBounds() throws {
+        var links = try sample().layout.arrangement
+        let normal = try XCTUnwrap(links.groups[group]?.frame)
+        links.filledFrom[group] = normal
+        links.groups[group]?.frame = wide
+        let frames = links.frames(scale: 2)
+        let stack = [b, c, a].map { WindowPlacement(windowID: $0, frame: frames[$0]!) }
+        let visit = try XCTUnwrap(WorkingLayout.suspended(stack, links: links, area: wide, scale: 2))
+        XCTAssertEqual(visit.layout.primary, b)
+        XCTAssertEqual(visit.layout.arrangement, links)
+        XCTAssertEqual(visit.placements, stack)
+        XCTAssertNil(WorkingLayout.suspended(Array(stack.dropFirst()), links: links, area: wide, scale: 2))
+        let saved = try XCTUnwrap(WorkingLayout.capture(stack, primary: b, links: links, area: wide, scale: 2))
+        XCTAssertEqual(saved.layout.arrangement.groups[group]?.frame, normal)
+        XCTAssertTrue(saved.layout.arrangement.filledFrom.isEmpty)
+    }
+
     func testCanvasOffsetMovesSplitAndLeavesTogetherOnLeftDisplay() throws {
         var visit = try sample()
         let before = visit

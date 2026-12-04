@@ -35,6 +35,20 @@ public struct WorkingLayout: Equatable, Sendable {
         return Self(placements: selected, layout: SavedLayout(area: area, scale: scale, primary: key, arrangement: subset))
     }
 
+    /// An in-memory parent keeps even its active Fill. A saved copy always
+    /// uses capture instead, which normalizes Fill to the local footprint.
+    public static func suspended(_ stack: [WindowPlacement], links: DockArrangement,
+                                 area: CGRect, scale: CGFloat) -> Self? {
+        guard let first = stack.first, Set(stack.map(\.windowID)).count == stack.count,
+              stack.allSatisfy({ CanvasGeometry.usable($0.frame) && area.contains($0.frame) }) else { return nil }
+        let frames = Dictionary(uniqueKeysWithValues: stack.map { ($0.windowID, $0.frame) })
+        guard links.groups.values.allSatisfy({ $0.matches(frames, scale: scale) }) else { return nil }
+        var result = Self(placements: stack, layout: SavedLayout(area: area, scale: scale,
+                                                                 primary: first.windowID, arrangement: links))
+        result.layout.arrangement = links
+        return result
+    }
+
     /// Only the currently confirmed selection may enter a visit. A draft can
     /// predate an explicit addition or a recovered document. Include each new
     /// member once, without attaching it to a split the user has since edited.

@@ -36,7 +36,7 @@ final class NativeFocus {
     }
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = [],
-               working: WorkingLayout? = nil) async -> VisitResult {
+               working: WorkingLayout? = nil, keeping parents: Set<WindowIdentity> = []) async -> VisitResult {
         let generation = placements.currentGeneration
         if parentOrder == nil, let first = desired.first,
            let display = safeAreas().first(where: { $0.intersects(first.frame) }) {
@@ -46,7 +46,7 @@ final class NativeFocus {
             parentOrder = captured
         }
         let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
-                                              generation: generation, working: working)
+                                              generation: generation, working: working, keeping: parents)
         guard !Task.isCancelled, placements.currentGeneration == generation else { return VisitResult() }
         if accepted.incompleteRepair { frameIssue?() }
         members = accepted.live.compactMap { windows[$0.windowID] }
@@ -275,12 +275,13 @@ private final class NativePlacementQueue: @unchecked Sendable {
     func finishPendingPlacement() async { await run {} }
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID>,
-               safeAreas: [CGRect], generation: Int, working: WorkingLayout?) async -> NativeFocus.VisitResult {
+               safeAreas: [CGRect], generation: Int, working: WorkingLayout?,
+               keeping parents: Set<WindowIdentity>) async -> NativeFocus.VisitResult {
         await run {
             guard self.currentGeneration == generation else { return .init() }
             let selected = Set(desired.compactMap { windows[$0.windowID]?.identity })
             var result = NativeFocus.VisitResult()
-            result.incompleteRepair = !self.restore(keeping: selected, safeAreas: safeAreas, generation: generation)
+            result.incompleteRepair = !self.restore(keeping: selected.union(parents), safeAreas: safeAreas, generation: generation)
             guard let working else {
                 for item in desired {
                     guard self.currentGeneration == generation else { break }
@@ -326,6 +327,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 }
                 if let key, let group {
                     result.links.groups[key] = answer.adjusted?.after.groups[key] ?? group
+                    result.links.filledFrom[key] = links.filledFrom[key]
                     for id in ids { result.links.looseSizes[id] = links.looseSizes[id] }
                 }
             }

@@ -49,6 +49,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let view: DesktopView
         let owner: DockDrag
         var draft: WorkingLayout?
+        var suspended: (plan: WorkingLayout, identities: [UUID: WindowIdentity], yielded: Bool)?
         var edited = false
         var additions: [WindowImport] = []
     }
@@ -617,6 +618,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let choice { choice.cancel(); return }
         let origin = current
         let seed = focusedMembers(in: origin) ?? []
+        suspendCurrentVisit()
         let suspended = visits
         let identities = Set(seed.compactMap { nativeWindows[$0]?.identity })
         let desktop = library.desktopViews?.contains { $0.id == workspaceID } == true
@@ -1436,10 +1438,24 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if case let .focus(id, members, _) = view, current.workspaceID == id {
             nested = current == .canvas(id) || focusedMembers(in: current).map { Set(members).isStrictSubset(of: Set($0)) } == true
         } else { nested = false }
-        if !nested { visits.removeAll() }
+        if nested { suspendCurrentVisit() }
+        else { visits.removeAll() }
         let owner = DockDrag(native: focus, borrowed: true)
         configure(owner)
         visits.append(Visit(view: view, owner: owner))
+    }
+
+    /// Retain the actual front document, stack and filled frames across
+    /// a child visit. Do not flatten an active parent into a saved layout.
+    private func suspendCurrentVisit() {
+        guard !visits.isEmpty, let coordinates, !loadingFocus, !docking.busy else { return }
+        let order = orderedMembers(Array(liveFrames.keys))
+        let stack = order.map { WindowPlacement(windowID: $0.id, frame: $0.frame) }
+        let identities = nativeWindows.filter { liveFrames[$0.key] != nil }.mapValues(\.identity)
+        guard stack.count == liveFrames.count, identities.count == stack.count,
+              let plan = WorkingLayout.suspended(stack, links: docking.arrangement,
+                                                 area: coordinates.nativeSafeFrame, scale: displayScale) else { return }
+        visits[visits.count - 1].suspended = (plan, identities, yieldsControls)
     }
 
     private func recordDraft(links: DockArrangement, edited: Bool) {
@@ -1464,6 +1480,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func workingLayout(for view: DesktopView, workspace: Workspace, members: Set<UUID>,
                                safe: CGRect, reserved: CGRect) -> WorkingLayout? {
         let ids = members.intersection(nativeWindows.keys)
+        if let parent = visits.last?.suspended {
+            visits[visits.count - 1].suspended = nil
+            if parent.plan.layout.area == safe, parent.plan.layout.scale == displayScale,
+               parent.identities == nativeWindows.filter({ ids.contains($0.key) }).mapValues(\.identity) {
+                yieldsControls = parent.yielded
+                return parent.plan
+            }
+            showFocusNotice("The display or windows changed. This view has been fitted again.")
+        }
         let confirmed = workspace.windows.compactMap { item -> WindowPlacement? in
             guard ids.contains(item.id), let window = nativeWindows[item.id] else { return nil }
             return WindowPlacement(windowID: item.id, frame: window.frame, source: item.source)
@@ -3115,7 +3140,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.updateControls()
             let desired = plan.map { working in working.placements.filter { !working.previewOnly.contains($0.windowID) } }
                 ?? FocusLayout.place(candidates, in: primaryFits ? reserved : safe).live
-            let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize, working: plan)
+            let parents = Set(self.visits.dropLast().flatMap { visit in
+                visit.suspended.map { Array($0.identities.values) } ?? []
+            })
+            let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize,
+                                                working: plan, keeping: parents)
             let live = applied.live
             guard !Task.isCancelled, self.generation == token else { return }
             self.liveFrames = Dictionary(uniqueKeysWithValues: live.map { ($0.windowID, $0.frame) })
