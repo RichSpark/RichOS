@@ -230,6 +230,7 @@ struct CaptureRun {
     dir: Option<PathBuf>,
     /// The capture reported `started`: audio is really being written.
     recording: bool,
+    live_unavailable: bool,
     stop: Option<EndReason>,
     /// A side that stalled during the recording, in the capture's own words: the notes must say
     /// the capture is partial instead of reading as complete (PRD V4).
@@ -1000,6 +1001,7 @@ impl Meetings {
                 continues,
                 dir: None,
                 recording: false,
+                live_unavailable: false,
                 stop: None,
                 warnings: Vec::new(),
                 _stdin: child.stdin.take().map(Arc::new),
@@ -1017,6 +1019,9 @@ impl Meetings {
                         if let Some((dir, zone)) = me.capture_line(pid, &line) {
                             if live.is_none() {
                                 live = me.start_live_transcription(pid, &dir, &zone);
+                                if live.is_none() {
+                                    me.live_ended(&dir);
+                                }
                             }
                         }
                     }
@@ -2173,6 +2178,7 @@ mod tests {
             continues: None,
             dir: None,
             recording: true,
+            live_unavailable: false,
             stop: None,
             warnings: Vec::new(),
             _stdin: None,

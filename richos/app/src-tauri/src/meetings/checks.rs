@@ -437,7 +437,7 @@ impl Selection {
                 Target::Event { invite, .. } => !paused && now < invite.start,
             }
     }
-    fn summary(&self) -> Value {
+    fn summary(&self, unavailable: Option<&Path>) -> Value {
         let label = match &self.target {
             Target::Draft { path, topic, .. } => format!(
                 "{} · {topic}",
@@ -449,7 +449,12 @@ impl Selection {
             "found":self.finding.is_some(),"revealed":self.revealed,"saved":self.saved});
         if self.armed {
             match &self.target {
-                Target::Draft { revision, .. } => summary["revision"] = json!(revision),
+                Target::Draft { revision, dir, .. } => {
+                    summary["revision"] = json!(revision);
+                    if unavailable == Some(dir.as_path()) {
+                        summary["status"] = json!("Live checking is unavailable. I’ll check the saved transcript if it becomes available. You can also ask directly.");
+                    }
+                }
                 Target::Event { invite, .. } => summary["start"] = json!(invite.start),
             }
         }
@@ -521,7 +526,15 @@ pub fn meeting_check(
     let now = now_millis();
     let result = match action.as_str() {
         "list" => {
-            let paused = m.inner.lock().unwrap().monitor.paused();
+            let (paused, unavailable) = {
+                let inner = m.inner.lock().unwrap();
+                let dir = inner
+                    .capture
+                    .as_ref()
+                    .filter(|run| run.live_unavailable)
+                    .and_then(|run| run.dir.clone());
+                (inner.monitor.paused(), dir)
+            };
             let guard = m.checks.lock().map_err(|_| UNAVAILABLE)?;
             let b = guard.as_ref().ok_or(UNAVAILABLE)?;
             return Ok(Value::Array(
@@ -529,7 +542,7 @@ pub fn meeting_check(
                     .values()
                     .filter(|s| s.thread == thread && s.entity == entity)
                     .filter(|s| s.finding.is_none() || s.revealed || s.visible(paused, now))
-                    .map(Selection::summary)
+                    .map(|row| row.summary(unavailable.as_deref()))
                     .collect(),
             ));
         }
@@ -598,7 +611,7 @@ pub fn meeting_check(
                     attempted: false,
                 };
                 let row = Selection::new(id.clone(), entity, thread, target);
-                let answer = row.summary();
+                let answer = row.summary(None);
                 book.rows.insert(id, row);
                 Ok(answer)
             })?
@@ -653,7 +666,7 @@ pub fn meeting_check(
                     budget,
                 };
                 let row = Selection::new(id.clone(), entity, thread, target);
-                let answer = row.summary();
+                let answer = row.summary(None);
                 book.rows.insert(id, row);
                 book.picked.remove(token);
                 Ok(answer)
@@ -667,7 +680,7 @@ pub fn meeting_check(
                 row.status = "Canceled.".into();
                 row.finding = None;
             }
-            Ok(row.summary())
+            Ok(row.summary(None))
         })?,
         "review" | "preview" | "copy" | "save" => {
             if action == "review" {
@@ -891,6 +904,23 @@ fn recent(zone: &Path, entity: &str) -> Vec<Line> {
 }
 
 impl Meetings {
+    // This belongs to the capture, including drafts selected after the pipe closes.
+    // Keep the selection armed for the ordinary final transcript. An old reader
+    // may finish after another recording starts.
+    pub(super) fn live_ended(&self, dir: &Path) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(run) = inner.capture.as_mut() else {
+                return;
+            };
+            if run.dir.as_deref() != Some(dir) || run.stop.is_some() {
+                return;
+            }
+            run.live_unavailable = true;
+        }
+        self.publish_checks();
+    }
+
     pub(super) fn finish_selection(self: &Arc<Self>, dir: &Path) {
         let armed = self.checks.lock().ok().is_some_and(|b| {
             b.as_ref().is_some_and(|b| {
@@ -1308,11 +1338,38 @@ pub(super) fn stream(m: Arc<Meetings>, dir: PathBuf, pipe: std::process::ChildSt
         }
         m.checkpoint(&dir, Some(lines), false);
     }
+    m.live_ended(&dir);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_stopped_live_reader_explains_the_final_check_only_for_its_armed_draft() {
+        let mut row = Selection::new(
+            "id".into(),
+            "company".into(),
+            "thread".into(),
+            Target::Draft {
+                path: "draft.md".into(),
+                revision: "v1".into(),
+                topic: "launch".into(),
+                dir: "call".into(),
+                budget: Budget::default(),
+            },
+        );
+        let unavailable = Some(Path::new("call"));
+        let summary = row.summary(unavailable);
+        assert_eq!(summary["armed"], true);
+        assert!(summary["status"]
+            .as_str()
+            .unwrap()
+            .contains("saved transcript"));
+        assert_eq!(row.summary(Some(Path::new("other"))), row.summary(None));
+        row.armed = false;
+        assert_eq!(row.summary(unavailable), row.summary(None));
+    }
+
     fn line(at: u64, text: &str) -> Line {
         Line {
             at,
@@ -1432,7 +1489,7 @@ mod tests {
         assert!(restored.visible(false, 899999));
         assert!(!restored.visible(true, 899999));
         assert!(!restored.visible(false, 900000));
-        assert!(!restored.summary().to_string().contains("promise"));
+        assert!(!restored.summary(None).to_string().contains("promise"));
         restored.dismissed = true;
         assert!(!restored.visible(false, 899999));
     }
