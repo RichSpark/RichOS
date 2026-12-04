@@ -197,6 +197,36 @@ public struct WorkingLayout: Equatable, Sendable {
         return DockChange(name: "Fit View", before: layout.arrangement, after: next, original: original, result: result)
     }
 
+    /// A wide reference may need a row to itself while three narrow
+    /// documents fit below. For each prefix keep the shortest packing
+    /// in spatial order. Reconstruct its row breaks without a search tree.
+    private static func compactRows(_ pieces: [Piece], width: CGFloat, horizontal: Bool) -> [[Piece]] {
+        var heights = Array(repeating: CGFloat.infinity, count: pieces.count + 1)
+        var start = Array(repeating: 0, count: pieces.count + 1)
+        heights[0] = 0
+        for end in 1...pieces.count {
+            var used: CGFloat = 0
+            var height: CGFloat = 0
+            for i in (0..<end).reversed() {
+                let size = pieces[i].minimum
+                used += horizontal ? size.width : size.height
+                if used > width { break }
+                height = max(height, horizontal ? size.height : size.width)
+                if heights[i] + height < heights[end] {
+                    heights[end] = heights[i] + height
+                    start[end] = i
+                }
+            }
+        }
+        var result: [[Piece]] = []
+        var end = pieces.count
+        while end > 0 {
+            result.append(Array(pieces[start[end]..<end]))
+            end = start[end]
+        }
+        return result.reversed()
+    }
+
     /// Try rows and columns in spatial order. Each row gets its own
     /// minimum height and each member its own minimum width. A temporary
     /// packing never creates a permanent link between independent pieces.
@@ -204,11 +234,16 @@ public struct WorkingLayout: Equatable, Sendable {
         var best: (cost: CGFloat, frames: [UUID: CGRect])?
         for horizontal in [true, false] {
             let sorted = pieces.sorted { horizontal ? $0.frame.midY < $1.frame.midY : $0.frame.midX < $1.frame.midX }
-            for count in 1...pieces.count {
-                var rows: [[Piece]] = []
-                for i in 0..<count {
-                    let section = sorted[(i * sorted.count / count)..<((i + 1) * sorted.count / count)]
-                    rows.append(section.sorted { horizontal ? $0.frame.midX < $1.frame.midX : $0.frame.midY < $1.frame.midY })
+            // Keep the balanced candidates for their proportions. Also
+            // try the most compact partition for unequal document minima.
+            for count in 0...pieces.count {
+                let rows: [[Piece]]
+                if count == 0 {
+                    rows = compactRows(sorted, width: horizontal ? area.width : area.height, horizontal: horizontal)
+                } else {
+                    rows = (0..<count).map { i in
+                        Array(sorted[(i * sorted.count / count)..<((i + 1) * sorted.count / count)])
+                    }
                 }
                 func chain(_ trees: [DockTree], axis: Bool) -> DockTree {
                     if trees.count == 1 { return trees[0] }
@@ -217,7 +252,10 @@ public struct WorkingLayout: Equatable, Sendable {
                                   first: chain(Array(trees[..<mid]), axis: axis),
                                   second: chain(Array(trees[mid...]), axis: axis))
                 }
-                let tree = chain(rows.map { chain($0.map { .window($0.id) }, axis: horizontal) }, axis: !horizontal)
+                let tree = chain(rows.map { row in
+                    let ordered = row.sorted { horizontal ? $0.frame.midX < $1.frame.midX : $0.frame.midY < $1.frame.midY }
+                    return chain(ordered.map { .window($0.id) }, axis: horizontal)
+                }, axis: !horizontal)
                 let limits = Dictionary(uniqueKeysWithValues: pieces.map { ($0.id, $0.minimum) })
                 guard let plan = DockLayout(frame: area, tree: tree).plan(limits: limits, scale: scale) else { continue }
                 let cost = pieces.reduce(CGFloat.zero) { sum, piece in

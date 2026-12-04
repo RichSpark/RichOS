@@ -134,6 +134,28 @@ final class WorkingLayoutTests: XCTestCase {
         }
     }
 
+    func testWideReferenceFitsAboveThreeNarrowDocumentsWithoutCoveringAny() throws {
+        let ids = [a, b, c, UUID()]
+        let stack = ids.enumerated().map { index, id in
+            WindowPlacement(windowID: id, frame: small.offsetBy(dx: CGFloat(index), dy: CGFloat(index)))
+        }
+        let saved = try XCTUnwrap(WorkingLayout.capture(stack, primary: b, links: .init(), area: small, scale: 1))
+        let limits = Dictionary(uniqueKeysWithValues: ids.map {
+            ($0, $0 == a ? CGSize(width: 800, height: 200) : CGSize(width: 280, height: 380))
+        })
+        let live = try XCTUnwrap(saved.fit(Set(ids), in: small, scale: 1, limits: limits, zoom: true))
+        XCTAssertFalse(live.overlaps)
+        XCTAssertTrue(live.previewOnly.isEmpty)
+        for item in live.placements {
+            XCTAssertTrue(small.contains(item.frame))
+            XCTAssertGreaterThanOrEqual(item.frame.width, limits[item.windowID]!.width)
+            XCTAssertGreaterThanOrEqual(item.frame.height, limits[item.windowID]!.height)
+            for other in live.placements where other.windowID != item.windowID {
+                XCTAssertTrue(item.frame.intersection(other.frame).isEmpty)
+            }
+        }
+    }
+
     func testImpossibleSizesPreservePrimaryAndReportPreviewOnly() throws {
         let limits = [a: CGSize(width: 700, height: 520), b: CGSize(width: 650, height: 500),
                       c: CGSize(width: 1000, height: 900)]
