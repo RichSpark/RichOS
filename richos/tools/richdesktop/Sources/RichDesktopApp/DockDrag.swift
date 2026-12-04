@@ -592,6 +592,18 @@ final class DockDrag {
             return
         }
         guard var edit = grip, edit.target == target else { return }
+        let delta = CGPoint(x: point.x - edit.start.x, y: point.y - edit.start.y)
+        if !edit.moved, hypot(delta.x, delta.y) >= 3 {
+            edit.moved = true
+            if target.seam == nil, layout.filledFrom[target.group] != nil {
+                notice("Choose Back to Size before moving the group.")
+                edit.canceled = true
+            }
+        }
+        // A final mouse-up may be farther along than the last delivered drag.
+        // Recompute with the same rounding and limits. Only a matching picture
+        // may commit, even when several pointer positions share one boundary.
+        let change = edit.moved && !edit.canceled ? gripChange(&edit, group: group, point: point, delta: delta) : nil
         if event.type == .leftMouseUp {
             grip = nil
             defer { outline.clear(); panel.resignKey() }
@@ -601,7 +613,7 @@ final class DockDrag {
                 else { bringForward(group) }
                 return
             }
-            guard let change = edit.change, outline.displayed(by: event.timestamp) else { return }
+            guard let change, change == edit.change, outline.displayed(by: event.timestamp) else { return }
             var request = placement(change, drop: edit.drop)
             if let path = edit.seam?.path, let proposed = change.after.groups[target.group] {
                 let drop = edit.drop
@@ -616,30 +628,6 @@ final class DockDrag {
             submit(request, change: change)
             return
         }
-        guard !edit.canceled else { return }
-        let delta = CGPoint(x: point.x - edit.start.x, y: point.y - edit.start.y)
-        guard edit.moved || hypot(delta.x, delta.y) >= 3 else { return }
-        edit.moved = true
-        let proposed: DockLayout?
-        if target.seam != nil {
-            edit.seam = edit.seam ?? DockLayout.seam(at: edit.start, movingTo: point, among: edit.seams)
-            guard let seam = edit.seam else { grip = edit; return }
-            let edge = CGPoint(x: seam.frame.midX + delta.x, y: seam.frame.midY + delta.y)
-            proposed = group.dividing(seam.path, at: edge, scale: edit.scale)?
-                .aligned(from: group, divider: seam.path, sizing: sizes, inside: edit.drop.safe, scale: edit.scale)
-        } else {
-            guard layout.filledFrom[target.group] == nil else { notice("Choose Back to Size before moving the group."); return }
-            proposed = group.translated(by: delta, inside: edit.drop.safe, scale: edit.scale)
-        }
-        guard let proposed else {
-            edit.change = nil
-            grip = edit
-            outline.clear()
-            return
-        }
-        var next = layout
-        next.groups[target.group] = proposed
-        let change = edit.drop.edit(target.seam == nil ? "Move Group" : "Adjust Divider", to: next)
         guard change != edit.change else { grip = edit; return }
         edit.change = change
         grip = edit
@@ -647,6 +635,23 @@ final class DockDrag {
         outline.show(on: edit.display, scale: edit.scale, source: edit.drop.source,
                      names: windows.mapValues { $0.application.localizedName ?? "Window" },
                      offers: [], selected: nil, frames: change.result, message: change.name + " · Esc cancels", anchor: point)
+    }
+
+    private func gripChange(_ edit: inout GripEdit, group: DockLayout, point: CGPoint, delta: CGPoint) -> DockChange? {
+        let proposed: DockLayout?
+        if edit.target.seam != nil {
+            edit.seam = edit.seam ?? DockLayout.seam(at: edit.start, movingTo: point, among: edit.seams)
+            guard let seam = edit.seam else { return nil }
+            let edge = CGPoint(x: seam.frame.midX + delta.x, y: seam.frame.midY + delta.y)
+            proposed = group.dividing(seam.path, at: edge, scale: edit.scale)?
+                .aligned(from: group, divider: seam.path, sizing: sizes, inside: edit.drop.safe, scale: edit.scale)
+        } else {
+            proposed = group.translated(by: delta, inside: edit.drop.safe, scale: edit.scale)
+        }
+        guard let proposed else { return nil }
+        var next = layout
+        next.groups[edit.target.group] = proposed
+        return edit.drop.edit(edit.target.seam == nil ? "Move Group" : "Adjust Divider", to: next)
     }
 
     private func placement(_ change: DockChange, drop: DockDrop) -> DockPlacement {
