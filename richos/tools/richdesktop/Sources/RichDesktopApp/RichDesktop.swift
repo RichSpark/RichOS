@@ -109,6 +109,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var preferredMember: UUID?
     private var placeStatuses: [UUID: CanvasPlace] = [:]
     private var pendingPlaceActions: Set<UUID> = []
+    private var revealingCandidate = false
     private var openingPlaces: [UUID: CanvasPlace] = [:]
     private var stagePreview = false
     private var paused: DesktopView?
@@ -3079,12 +3080,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let choices = available.filter {
                     $0.application.bundleIdentifier == source.bundleIdentifier && !assigned.contains($0.identity)
                 }
-                guard let chosen = ReconnectWindow.choose(choices, application: member.ownerName, safe: coordinates.appKitSafeFrame),
-                      self.generation == token else { return }
-                guard chosen.isCurrent(in: WindowAccessibility.order()) else {
-                    self.surface.showNotice("That window is no longer available. Choose Reconnect Window to try again.")
-                    return
-                }
+                guard let chosen = await self.chooseReconnect(choices, member: member, in: workspace,
+                                                              display: coordinates, token: token) else { return }
                 result = .linked(chosen)
             case "Show App":
                 guard let owner = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first,
@@ -3237,6 +3234,50 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return persist(updated)
     }
 
+    /// Keep row numbers stable while inspecting lookalikes. A choice never
+    /// authorizes another document that appeared while the picker was open.
+    private func chooseReconnect(_ choices: [NativeWindow], member: WorkspaceWindow, in workspace: Workspace,
+                                 display: DisplayCoordinates, token: Int) async -> NativeWindow? {
+        var revealed: NativeWindow?
+        var order: NativeOrder?
+        var selected: NativeWindow?
+        guard !revealingCandidate else { return nil }
+        revealingCandidate = true
+        defer { revealingCandidate = false }
+
+        func verified(_ candidate: NativeWindow) async -> NativeWindow? {
+            let now = await Task.detached { WindowAccessibility.snapshot(on: display.nativeFrame) }.value
+            guard generation == token, let owner = currentWorkspace, owner.id == workspace.id,
+                  !Self.link(owner, to: now).contains(where: { $0.key != member.id && $0.value.identity == candidate.identity })
+            else { return nil }
+            return now.first { $0.identity == candidate.identity && CFEqual($0.element, candidate.element) }
+        }
+
+        while generation == token, let action = ReconnectWindow.choose(choices, application: member.ownerName,
+                                                                        safe: display.appKitSafeFrame, revealed: revealed) {
+            if case .use(let chosen) = action {
+                selected = chosen
+                break
+            }
+            guard case .reveal(let candidate) = action else { break }
+            if order == nil { order = await focus.captureOrder(on: display.nativeFrame, visiting: []) }
+            order?.visited.insert(candidate.identity)
+            guard order != nil, generation == token, let window = await verified(candidate),
+                  await focus.bringForward([window], key: window) else {
+                if generation == token { surface.showNotice("Couldn’t reveal that window. Separate the windows and try again.") }
+                break
+            }
+            revealed = window
+        }
+        if generation == token, let order { await focus.returnOrder(order) }
+        guard generation == token, let selected else { return nil }
+        guard let window = await verified(selected) else {
+            if generation == token { surface.showNotice("That window changed. Choose Reconnect Window to try again.") }
+            return nil
+        }
+        return window
+    }
+
     private func refreshAfterExplicitOpen(in workspace: Workspace) async {
         if current.workspaceID == workspace.id { show(current, record: false) }
     }
@@ -3268,14 +3309,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                      actions: ["Open Window", "Keep Its Place"])
             case .missing:
                 status = CanvasPlace(label: "Original unavailable", detail: source.url?.path ?? "The saved place will stay here.",
-                                     actions: ["Locate", "Keep Its Place"])
+                                     actions: ["Locate", "Reconnect Window", "Keep Its Place"])
             case .failed:
                 status = CanvasPlace(label: "Needs you", detail: "The original could not be opened.",
                                      actions: ["Reconnect Window", source.kind == .application ? "Open App" : "Open Window"])
             default:
                 if source.kind == .document, source.url?.isFileURL == true, SourceRestore.resolveFile(source) == nil {
                     status = CanvasPlace(label: "Original unavailable", detail: source.url?.path ?? "The saved place will stay here.",
-                                         actions: ["Locate", "Keep Its Place"])
+                                         actions: ["Locate", "Reconnect Window", "Keep Its Place"])
                 } else if app?.isHidden == true {
                     status = CanvasPlace(label: "Hidden", detail: "Show this app to use its windows.", actions: ["Show App"])
                 } else if app != nil, item.visibility == .minimized {
@@ -3649,7 +3690,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func reassertOrPause() {
-        guard !loadingFocus, ordering == nil, paused == nil, panel.isVisible, !focus.members.isEmpty, let coordinates,
+        guard !revealingCandidate, !loadingFocus, ordering == nil, paused == nil, panel.isVisible, !focus.members.isEmpty, let coordinates,
               NSApp.modalWindow == nil, membersPopup?.isKeyWindow != true, settingsWindow?.isKeyWindow != true,
               catalogue.window?.isKeyWindow != true, !focus.isOrdered(on: panel, display: coordinates.nativeFrame) else { return }
         let token = generation
