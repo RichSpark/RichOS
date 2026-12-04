@@ -3201,6 +3201,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if action == "Reconnect Window" { self.surface.showNotice("“" + member.label + "” is reconnected.") }
             } else {
                 self.updatePlaces(workspace, with: self.nativeWindows)
+                if action == "Open Chat", case .needsChat = result {
+                    self.showFocusNotice("RichOS kept your current chat open. Finish any draft or active reply, then choose Open Chat again.", for: .seconds(8))
+                }
             }
         }
     }
