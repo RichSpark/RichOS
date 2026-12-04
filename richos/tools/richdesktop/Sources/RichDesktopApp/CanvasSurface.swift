@@ -64,9 +64,17 @@ final class CanvasSurface: NSView {
         DesktopFonts.text(size, weight: .medium)
     }
 
-    var tiles: [CanvasTile] = [] { didSet { needsDisplay = true } }
+    // AX asks for a hit, then reads its role, frame and actions in separate
+    // calls. Keep the same elements alive for the displayed canvas.
+    private struct TileKey: Hashable {
+        let id: UUID
+        let kind: CanvasTile.Kind
+    }
+    private var accessibleTiles: [TileKey: [CanvasAccessibilityButton]] = [:]
+    private var accessibleBounds: CGRect?
+    var tiles: [CanvasTile] = [] { didSet { accessibleTiles.removeAll(); needsDisplay = true } }
     var previews: [UUID: NSImage] = [:] { didSet { needsDisplay = true } }
-    var places: [UUID: CanvasPlace] = [:] { didSet { updateSpinner(); needsDisplay = true } }
+    var places: [UUID: CanvasPlace] = [:] { didSet { accessibleTiles.removeAll(); updateSpinner(); needsDisplay = true } }
     var pointerNotice: (CGPoint, String)? { didSet { updateSpinner(); needsDisplay = true } }
     var hovered: UUID? { didSet { needsDisplay = true } }
     var highlighted: Set<UUID> = [] { didSet { needsDisplay = true } }
@@ -445,6 +453,13 @@ final class CanvasSurface: NSView {
     }
 
     private func accessibleControls(for tile: CanvasTile) -> [CanvasAccessibilityButton] {
+        let screen = window?.convertToScreen(convert(bounds, to: nil))
+        if screen != accessibleBounds {
+            accessibleTiles.removeAll()
+            accessibleBounds = screen
+        }
+        let key = TileKey(id: tile.id, kind: tile.kind)
+        if let existing = accessibleTiles[key] { return existing }
         let place = places[tile.id]
         let name = [tile.title, place?.label ?? tile.map?.subtitle, place?.progress]
             .compactMap { $0 }.joined(separator: ", ")
@@ -459,6 +474,7 @@ final class CanvasSurface: NSView {
                 })
             }
         }
+        accessibleTiles[key] = items
         return items
     }
 
