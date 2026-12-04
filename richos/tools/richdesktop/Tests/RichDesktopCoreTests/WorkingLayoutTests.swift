@@ -66,6 +66,24 @@ final class WorkingLayoutTests: XCTestCase {
         for item in visit.placements { XCTAssertEqual(frames[item.windowID], item.frame) }
     }
 
+    func testCanvasUndoRestoresNativeSizeButKeepsNewReferencesAndLaterSaves() {
+        let source = WindowSource(kind: .application, bundleIdentifier: "example")
+        let member = WorkspaceWindow(id: a, label: "Original", source: source, nativeSize: small.size)
+        let before = Workspace(name: "Work", windows: [member], items: [.window(id: a, frame: small)])
+        var current = before
+        current.name = "Renamed"
+        current.windows[0].nativeSize = wide.size
+        current.windows[0].label = "Reconnected"
+        current.windows.append(WorkspaceWindow(id: b, label: "New", source: source, nativeSize: wide.size))
+        current.items = [.window(id: b, frame: wide)]
+        current.savedViews = [SavedView(name: "Later", placements: [WindowPlacement(windowID: b, frame: wide)])]
+        let restored = current.restoringCanvas(before)
+        XCTAssertEqual(restored.liveCanvasMembers, [a])
+        XCTAssertEqual(restored.name, "Renamed")
+        XCTAssertEqual(restored.windows.map(\.label), ["Reconnected", "New"])
+        XCTAssertEqual(restored.savedViews, current.savedViews)
+    }
+
     func testWorkspaceJoinMovesOnlyOneLeafAndArrangeTreatsThePairAsAUnit() throws {
         let named = UUID()
         let left = CGRect(x: 10, y: 30, width: 300, height: 320)

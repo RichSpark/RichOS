@@ -284,8 +284,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var next = CanvasArrangement.applying(change, to: before, origin: coordinates.nativeSafeFrame.origin,
                                                   scale: displayScale)
             if let prior = undoing?.canvas, owner.canvasMatches(prior.after) {
-                next.items = prior.before.items
-                next.arrangement = prior.before.arrangement
+                next = before.restoringCanvas(prior.before)
             }
             guard next != before else { return nil }
             updated.workspaces[index] = next
@@ -300,14 +299,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func restoreCanvas(_ before: Workspace) -> Bool {
         guard let index = library.workspaces.firstIndex(where: { $0.id == before.id }) else { return false }
         var updated = library
-        var restored = before
-        restored.savedViews = updated.workspaces[index].savedViews
-        // Keep newer document references and attachments when undoing a
-        // geometry edit. Saved snapshots may still refer to an added member.
-        let old = Set(restored.windows.map(\.id))
-        let needed = Set(restored.savedViews.flatMap { $0.placements.map(\.windowID) })
-        restored.windows = updated.workspaces[index].windows.filter { old.contains($0.id) || needed.contains($0.id) }
-        updated.workspaces[index] = restored
+        updated.workspaces[index] = updated.workspaces[index].restoringCanvas(before)
         guard persist(updated) else { return false }
         show(current, record: false)
         return true

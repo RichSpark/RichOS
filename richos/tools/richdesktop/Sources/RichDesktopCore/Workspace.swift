@@ -160,6 +160,26 @@ public struct Workspace: Codable, Identifiable, Equatable, Sendable {
         self.arranged = arranged
     }
 
+    /// Roll back geometry only. References and attachments can have been
+    /// repaired since the edit, and a later saved view may still use an
+    /// added window. A restored native size controls whether it opens live.
+    public func restoringCanvas(_ before: Workspace) -> Workspace {
+        guard before.id == id else { return self }
+        var next = self
+        next.items = before.items
+        next.arrangement = before.arrangement
+        next.arranged = before.arranged
+        let sizes = Dictionary(uniqueKeysWithValues: before.windows.map { ($0.id, $0.nativeSize) })
+        let saved = Set(savedViews.flatMap { $0.placements.map(\.windowID) })
+        next.windows = windows.compactMap { current in
+            guard let size = sizes[current.id] else { return saved.contains(current.id) ? current : nil }
+            var member = current
+            member.nativeSize = size
+            return member
+        }
+        return next
+    }
+
     /// A linked arrangement stays editable after Arrange scales it or
     /// puts it inside a free group. Ordinary miniatures keep their existing
     /// behavior. Test the canvas geometry before fitting it to the display.
