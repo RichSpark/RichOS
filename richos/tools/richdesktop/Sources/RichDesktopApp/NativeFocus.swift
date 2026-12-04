@@ -327,7 +327,8 @@ final class NativeFocus {
             panel.setFrameTopLeftPoint(CGPoint(x: screen.visibleFrame.midX - 109, y: screen.visibleFrame.maxY - 12))
         }
         await finishMenuTracking()
-        guard placements.currentGeneration == generation, !Task.isCancelled, foreground == active else { return .interrupted }
+        guard placements.currentGeneration == generation, !Task.isCancelled, foreground == active,
+              Self.presses == presses else { return .interrupted }
         panel.makeKeyAndOrderFront(nil)
         defer { if panel.isVisible { panel.orderOut(nil) } }
         if !NSApp.isActive {
@@ -346,7 +347,7 @@ final class NativeFocus {
             return .issues
         }
         let queue = placements
-        let ordered = await queue.run { original.reorder(from: start, raising: windows) {
+        await queue.run { original.reorder(from: start, raising: windows) {
             queue.currentGeneration == generation && NativeFocus.presses == presses && !WindowAccessibility.stageManagerEnabled
         } }
         await finishMenuTracking()
@@ -377,9 +378,11 @@ final class NativeFocus {
             } while ProcessInfo.processInfo.systemUptime < deadline
             return false
         }
-        if !ordered { trace.notice("Order return could not establish the intermediate stack") }
+        // Activating the intended document can itself finish the return.
+        // Intermediate checks govern permission for the next raise. Only
+        // the verified final stack and keyboard owner decide the result.
         if !verified { trace.notice("Order return could not verify the final stack and keyboard destination") }
-        return ordered && verified ? .complete : .issues
+        return verified ? .complete : .issues
     }
 
     private func safeAreas() -> [CGRect] {
