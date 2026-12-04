@@ -291,7 +291,17 @@ class Walk:
 
     def backdrop(self):
         """The backdrop panel's screen frame: RichDesktop's largest window."""
-        code, text = self.osa('tell application "System Events" to tell process "RichDesktop" to get {position, size} of every window')
+        # Asking for both properties of every window at once returns all
+        # positions followed by all sizes. Keep each window's four values together.
+        code, text = self.osa('''tell application "System Events" to tell process "RichDesktop"
+            set boxes to {}
+            repeat with w in every window
+                set end of boxes to {position, size} of w
+            end repeat
+            return boxes
+        end tell''')
+        if code:
+            return None
         nums = [float(v) for v in text.replace("{", "").replace("}", "").split(",") if v.strip().lstrip("-").replace(".", "").isdigit()]
         frames = [tuple(nums[i:i + 4]) for i in range(0, len(nums) - 3, 4)]
         return max(frames, key=lambda f: f[2] * f[3]) if frames else None
@@ -499,10 +509,13 @@ class Walk:
             stays = all(self.frames().get(k) == swept["after"][k] for k in swept["after"] if k[1] in swept["titles"])
             self.record("Esc while the live window has the keyboard leaves the view in place", stays)
             surface = self.backdrop()
-            if surface:
-                # The backdrop's left edge, halfway down: free of the focused windows, and clear of the Dock
-                # (its bottom-right corner is the Dock's Trash on the guest's display).
-                self.click(round(surface[0] + 60), round(surface[1] + surface[3] / 2))
+            # A fitted document can now cover either edge. Click actual
+            # background below the toolbar so Escape belongs to RichDesktop.
+            members = [r for k, r in swept["after"].items() if k[1] in swept["titles"]]
+            point = exposed_point(members + [surface], len(members)) if surface else None
+            if not point or self.click(*point)[0] != 0:
+                self.record("Reach exposed focus background before Escape", False)
+                return
             time.sleep(1)
             self.key(53)
             self.back_on_canvas("13-esc-out", swept)
