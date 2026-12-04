@@ -165,6 +165,7 @@ final class CanvasSurface: NSView {
         afterPaint = completion
         needsDisplay = true
         displayIfNeeded()
+        window?.displayIfNeeded()
         CATransaction.flush()
     }
 

@@ -1722,7 +1722,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ordering = nil
         previewTask?.cancel()
         mapTask?.cancel()
-        if view.workspaceID != current.workspaceID || !CGPreflightScreenCaptureAccess() { surface.previews = [:] }
+        if !surface.previews.isEmpty && (view.workspaceID != current.workspaceID || !CGPreflightScreenCaptureAccess()) {
+            surface.previews = [:]
+        }
         focusMonitor?.invalidate()
         focusMonitor = nil
         loadingFocus = false
@@ -1753,13 +1755,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastWorkspace = library.workspaces.contains { $0.id == id } ? id : desktopTile
         }
         if let id = view.workspaceID, let ids = focusedMembers(in: view), ids.count > 1 { lastFraming[id] = ids }
+        // A sweep starts on this already visible canvas. Keep its screen
+        // and stacking position. Let the first zoom frame reach the display
+        // before constructing new toolbar controls and menu items.
+        let sweeping = sweepSpan != nil && view.workspaceID == desktopTile && !deferFocus && panel.isVisible &&
+            focusedMembers(in: view) != nil && leftOut.isEmpty
         if view == .desktop {
             panel.orderOut(nil)
             restoreDesktopPlacements()
         } else {
-            updateScreen()
+            if !sweeping { updateScreen() }
             if mapSpan != nil { refreshDesktopPreview() }
-            render()
+            render(controls: !sweeping)
             if let mapSpan {
                 let count = desktopPreview.count
                 surface.afterPaint = { [weak self] in
@@ -1767,7 +1774,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     DesktopTiming.record(.desktopPreview, span: mapSpan, outcome: .complete, total: count, confirmed: count)
                 }
             }
-            panel.orderFrontRegardless()
+            if !sweeping { panel.orderFrontRegardless() }
             if view == .overview { refreshMap() }
             if focusedMembers(in: view) != nil {
                 let next = visibleWindowTiles()
@@ -1784,6 +1791,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if openLeaves.isEmpty { restoreDesktopPlacements() }
                 else { beginFocus(view, canvasLeaves: openLeaves) }
             } else { restoreDesktopPlacements() }
+            if sweeping {
+                let token = generation
+                RunLoop.main.perform { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.generation == token else { return }
+                        self.renderCanvasActions()
+                        self.rebuildMenu()
+                    }
+                }
+                return
+            }
             refreshPreviews()
         }
         rebuildMenu()
@@ -2090,7 +2108,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func render() {
+    private func render(controls: Bool = true) {
         surface.resetKeyboardSelection()
         surface.highlighted = []
         surface.hovered = nil
@@ -2113,8 +2131,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             render(workspace)
             if edit != nil { surface.highlighted = editSelection }
         }
-        renderCanvasActions()
-        placeGroupNameEditor()
+        if controls {
+            renderCanvasActions()
+            placeGroupNameEditor()
+        }
     }
 
     private func renderCanvasActions() {
