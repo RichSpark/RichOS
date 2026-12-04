@@ -64,6 +64,24 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(facts.width.untriedShrink(652, from: 708))
     }
 
+    func testRefusedShrinkCanBorrowFromANeighborOnACrowdedDisplay() throws {
+        let area = CGRect(x: 0, y: 25, width: 1280, height: 709)
+        let frames = [a: CGRect(x: 60, y: 65, width: 708, height: 450),
+                      b: CGRect(x: 670, y: 170, width: 585, height: 371)]
+        func picture(_ facts: [UUID: DockSizing]) throws -> DockChange {
+            let drop = DockDrop(source: b, layout: DockArrangement(), frames: frames, safe: area, scale: 1, sizing: facts)
+            return try XCTUnwrap(drop.offers(for: a).first { $0.side == .right }?.change)
+        }
+        let unknown = try XCTUnwrap(picture([:]).result[a]?.size)
+        XCTAssertLessThan(unknown.width, 708)
+        var facts = DockSizing()
+        facts.observe(CGSize(width: 708, height: 450), requested: unknown)
+        let adjusted = try picture([a: facts])
+        XCTAssertEqual(adjusted.result[a]?.width, 708)
+        XCTAssertEqual(adjusted.result[b]?.minX, 708)
+        XCTAssertEqual(adjusted.result[b]?.maxX, 1280)
+    }
+
     func testTransferOwnsBothPairsAndKeepsLastSurvivor() throws {
         let first = UUID(), other = UUID()
         func pair(_ a: UUID, _ b: UUID, _ x: CGFloat) -> DockLayout {

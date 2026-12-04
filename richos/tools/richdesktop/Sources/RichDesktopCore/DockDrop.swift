@@ -81,9 +81,23 @@ public struct DockDrop {
                 let delta = horizontal ? proposed.width - size.width : proposed.height - size.height
                 if delta == 0 { continue }
                 let leading = id == source && side.horizontal == horizontal && side.leading
-                guard let adjusted = next.growing(id, horizontal: horizontal, by: delta, leading: leading,
-                                                  inside: safe, limits: limits, scale: scale) else { return nil }
-                next = adjusted
+                if let adjusted = next.growing(id, horizontal: horizontal, by: delta, leading: leading,
+                                               inside: safe, limits: limits, scale: scale) {
+                    next = adjusted
+                } else {
+                    // The display is full. Give the observed size room at the
+                    // adjoining split before blocking this choice. This bound
+                    // applies only to this picture. One refusal is no proof of
+                    // a universal minimum for future layouts.
+                    guard delta > 0 else { return nil }
+                    var local = limits
+                    var minimum = local[id] ?? CGSize(width: 1, height: 1)
+                    if horizontal { minimum.width = max(minimum.width, proposed.width) }
+                    else { minimum.height = max(minimum.height, proposed.height) }
+                    local[id] = minimum
+                    guard let adjusted = next.realized(limits: local, scale: scale) else { return nil }
+                    next = adjusted
+                }
             }
         }
         guard let plan = next.plan(scale: scale), plan.frames.allSatisfy({ id, rect in
