@@ -1,0 +1,137 @@
+import Foundation
+
+/// One active layout. Window IDs refer to existing workspace members or the current
+/// Desktop's verified live attachments. Ordinary floating frames are read from the apps.
+public struct DockArrangement: Codable, Equatable, Sendable {
+    public var groups: [UUID: DockLayout]
+    public var looseSizes: [UUID: CGSize]
+    public var filledFrom: [UUID: CGRect]
+
+    public init(groups: [UUID: DockLayout] = [:], looseSizes: [UUID: CGSize] = [:], filledFrom: [UUID: CGRect] = [:]) {
+        self.groups = groups
+        self.looseSizes = looseSizes
+        self.filledFrom = filledFrom
+    }
+
+    public func group(of member: UUID) -> UUID? {
+        groups.first { $0.value.tree.path(to: member) != nil }?.key
+    }
+
+    public var valid: Bool {
+        var seen = Set<UUID>()
+        for layout in groups.values {
+            guard let plan = layout.plan(), plan.frames.count >= 2,
+                  seen.isDisjoint(with: plan.frames.keys) else { return false }
+            seen.formUnion(plan.frames.keys)
+        }
+        return filledFrom.keys.allSatisfy { groups[$0] != nil }
+    }
+
+    public func frames(scale: CGFloat) -> [UUID: CGRect] {
+        groups.values.reduce(into: [:]) { result, layout in
+            if let plan = layout.plan(scale: scale) { result.merge(plan.frames) { first, _ in first } }
+        }
+    }
+
+    /// Remove before computing a destination, including transfers within the same group.
+    /// A final survivor keeps its actual frame. Nothing outside this group needs repair.
+    public mutating func detach(_ member: UUID, limits: [UUID: CGSize], scale: CGFloat) {
+        guard let id = group(of: member), let old = groups[id] else { return }
+        if let next = old.removing(member, limits: limits, scale: scale), next.tree.members.count > 1 {
+            groups[id] = next
+        } else {
+            groups[id] = nil
+            filledFrom[id] = nil
+        }
+        looseSizes[member] = nil
+    }
+
+    public func resting() -> DockArrangement {
+        var result = self
+        for (id, frame) in filledFrom { result.groups[id]?.frame = frame }
+        result.filledFrom.removeAll()
+        return result
+    }
+
+    /// Independent copy for a framing. Only links between retained members survive.
+    public func subset(_ keep: Set<UUID>, frames: [UUID: CGRect]) -> DockArrangement {
+        var result = DockArrangement()
+        for (id, group) in groups {
+            guard let tree = group.tree.retaining(keep), tree.members.count > 1 else { continue }
+            let bounds = tree.members.compactMap { frames[$0] }.reduce(CGRect.null) { $0.union($1) }
+            guard !bounds.isNull else { continue }
+            result.groups[id] = DockLayout(frame: bounds, tree: tree)
+            for member in tree.members { result.looseSizes[member] = looseSizes[member] }
+        }
+        return result
+    }
+}
+
+/// Only an already presented preview of this exact choice can authorize a drop.
+/// Clearing and returning to the same pad requires a fresh presentation.
+public struct DockPreview<Choice: Equatable> {
+    public private(set) var choice: Choice?
+    public private(set) var revision: UInt64 = 0
+    private var presented: UInt64?
+    public init() {}
+
+    public mutating func select(_ value: Choice?) {
+        guard choice != value else { return }
+        revision &+= 1
+        choice = value
+        presented = nil
+    }
+
+    public mutating func didPresent(_ version: UInt64) {
+        if revision == version { presented = version }
+    }
+
+    public func release(over value: Choice?) -> Choice? {
+        presented == revision && value == choice ? choice : nil
+    }
+}
+
+/// A change owns only its participating windows and links. A later move of an
+/// unrelated window is never part of a rollback or Undo.
+public struct DockChange: Sendable {
+    public let name: String
+    public let before: DockArrangement
+    public let after: DockArrangement
+    public let original: [UUID: CGRect]
+    public let result: [UUID: CGRect]
+    public let groups: Set<UUID>
+
+    public init(name: String, before: DockArrangement, after: DockArrangement,
+                original: [UUID: CGRect], result: [UUID: CGRect]) {
+        self.name = name
+        self.before = before
+        self.after = after
+        self.original = original
+        self.result = result
+        groups = Set(before.groups.keys).union(after.groups.keys).filter {
+            before.groups[$0] != after.groups[$0] || before.filledFrom[$0] != after.filledFrom[$0]
+        }
+    }
+
+    public func reversed(in current: DockArrangement, frames: [UUID: CGRect], tolerance: CGFloat) -> DockArrangement? {
+        guard result.keys == original.keys,
+              groups.allSatisfy({ current.groups[$0] == after.groups[$0] && current.filledFrom[$0] == after.filledFrom[$0] }),
+              result.allSatisfy({ id, target in
+                  current.group(of: id) == after.group(of: id) && frames[id]?.dockMatches(target, tolerance: tolerance) == true
+              }) else { return nil }
+        var restored = current
+        for id in groups {
+            restored.groups[id] = before.groups[id]
+            restored.filledFrom[id] = before.filledFrom[id]
+        }
+        for id in original.keys { restored.looseSizes[id] = before.looseSizes[id] }
+        return restored.valid ? restored : nil
+    }
+}
+
+extension CGRect {
+    public func dockMatches(_ other: CGRect, tolerance: CGFloat) -> Bool {
+        abs(minX - other.minX) <= tolerance && abs(minY - other.minY) <= tolerance &&
+        abs(maxX - other.maxX) <= tolerance && abs(maxY - other.maxY) <= tolerance
+    }
+}
