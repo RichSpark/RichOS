@@ -365,7 +365,7 @@ enum WindowAccessibility {
         return candidates
     }
 
-    private static func source(for bundle: String, document: URL?) -> WindowSource {
+    static func source(for bundle: String, document: URL?) -> WindowSource {
         if let document, document.isFileURL {
             let bookmark = try? document.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: [.fileResourceIdentifierKey])
             return WindowSource(kind: .document, bundleIdentifier: bundle, url: document, bookmark: bookmark)

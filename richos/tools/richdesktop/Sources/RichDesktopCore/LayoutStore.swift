@@ -22,6 +22,16 @@ public struct DesktopFraming: Codable, Equatable, Identifiable, Sendable {
     public var windows: [WorkspaceWindow]
     public var view: SavedView
 
+    /// Reuse the member, source and catalog paths without inserting a
+    /// synthetic workspace into the user's library or Overview.
+    public var workspace: Workspace {
+        var result = Workspace(id: id, name: "Desktop", windows: windows,
+                               items: view.placements.map { .window(id: $0.windowID, frame: $0.frame) },
+                               savedViews: [view])
+        result.arrangement = view.layout?.arrangement
+        return result
+    }
+
     public init(windows: [WorkspaceWindow], view: SavedView) {
         self.windows = windows
         self.view = view
@@ -29,6 +39,22 @@ public struct DesktopFraming: Codable, Equatable, Identifiable, Sendable {
 }
 
 extension WorkspaceLibrary {
+    public var destinations: [Workspace] { workspaces + (desktopViews ?? []).map(\.workspace) }
+
+    /// Source repair and verified reattachment can update either owner.
+    /// A Desktop framing keeps only its own references and named snapshot.
+    @discardableResult
+    public mutating func updateMembers(in id: UUID, _ edit: (inout Workspace) -> Bool) -> Bool {
+        if let index = workspaces.firstIndex(where: { $0.id == id }) {
+            return edit(&workspaces[index])
+        }
+        guard let index = desktopViews?.firstIndex(where: { $0.id == id }),
+              var projected = desktopViews?[index].workspace, edit(&projected),
+              let view = projected.savedViews.first, view.id == id else { return false }
+        desktopViews?[index] = DesktopFraming(windows: projected.windows, view: view)
+        return true
+    }
+
     public var needsNewFormat: Bool {
         desktopViews != nil || workspaces.contains { workspace in
             workspace.arrangement != nil || workspace.savedViews.contains { $0.layout != nil }

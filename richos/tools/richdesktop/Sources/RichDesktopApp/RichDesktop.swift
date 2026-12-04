@@ -432,15 +432,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             shortcut: shortcuts?.isRegistered(.layoutUndo) == true ? .layoutUndo : nil)
         add("Saved Views", #selector(savedCatalogue), to: menu, shortcut: .saved)
         if current.workspaceID != nil, edit == nil { add("Choose Windows…", #selector(chooseWindows), to: menu) }
-        add("Save This View…", #selector(saveView), to: menu, shortcut: .save)
-        let names = library.workspaces.flatMap(\.savedViews).map { ($0.id, $0.name) }
+        add(selectedSavedView(in: current) == nil ? "Save This View…" : "Save as New…", #selector(saveView), to: menu, shortcut: .save)
+        let names = library.destinations.flatMap(\.savedViews).map { ($0.id, $0.name) }
             + (library.savedPlaces ?? []).map { ($0.id, $0.name) }
         for entry in names.prefix(6) {
             add(entry.1, #selector(openNamedView(_:)), to: menu).representedObject = entry.0.uuidString
         }
         if selectedSavedView(in: current) != nil {
             add("Update Saved View", #selector(updateSavedView), to: menu)
-            add("Put Back", #selector(putBack), to: menu)
+            add(selectedSavedView(in: current)?.layout == nil ? "Put Back" : "Go Back to Saved Layout", #selector(putBack), to: menu)
         }
         add("Settings…", #selector(settings), to: menu)
         if storageProblem {
@@ -742,13 +742,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func workspace(for id: UUID?) -> Workspace? {
         if id == desktopTile { return desk ?? Workspace(id: desktopTile, name: "Desktop", windows: [], items: []) }
-        if let entry = library.desktopViews?.first(where: { $0.id == id }) {
-            var workspace = Workspace(id: entry.id, name: "Desktop", windows: entry.windows,
-                                      items: entry.view.placements.map { .window(id: $0.windowID, frame: $0.frame) },
-                                      savedViews: [entry.view])
-            workspace.arrangement = entry.view.layout?.arrangement
-            return workspace
-        }
+        if let entry = library.desktopViews?.first(where: { $0.id == id }) { return entry.workspace }
         return library.workspaces.first { $0.id == id }
     }
 
@@ -1080,7 +1074,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             enterMapTile(id)
             return
         }
-        guard let workspace = library.workspaces.first(where: { $0.savedViews.contains(where: { $0.id == id }) }),
+        guard let workspace = library.destinations.first(where: { $0.savedViews.contains(where: { $0.id == id }) }),
               let saved = workspace.savedViews.first(where: { $0.id == id }) else { return }
         let view = DesktopView.saved(workspace.id, saved.id)
         guard reopening != view else { return }
@@ -1096,14 +1090,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func saveView() {
         closeSettings()
         guard !storageProblem, paused == nil else { return }
-        if let id = current.workspaceID, let index = library.workspaces.firstIndex(where: { $0.id == id }) {
-            trace.info("save view requested")
-            if let saved = selectedSavedView(in: current) {
-                if savedViewChanged || !addedMembers.isEmpty { saveFraming(at: index, replacing: saved) }
-                else { surface.hint = "“" + saved.name + "” is already saved the way it looks now." }
-            } else { saveFraming(at: index, replacing: nil) }
+        if current != .overview {
+            saveFraming(replacing: nil)
         } else if let safe = coordinates?.appKitSafeFrame {
-            let kind: SavedPlace.Kind = current == .desktop ? .desktop : .overview
+            let kind = SavedPlace.Kind.overview
             guard let name = SaveFramingSheet.choosePlace(kind, safe: safe) else { return }
             let place = SavedPlace(name: name, kind: kind)
             var updated = library
@@ -1117,57 +1107,95 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func updateSavedView() {
-        guard let saved = selectedSavedView(in: current),
-              let index = library.workspaces.firstIndex(where: { $0.id == current.workspaceID }) else { return }
-        saveFraming(at: index, replacing: saved)
+        guard let saved = selectedSavedView(in: current) else { return }
+        saveFraming(replacing: saved)
     }
 
     @objc private func putBack() {
         guard let saved = selectedSavedView(in: current) else { return }
         visitFrames[current] = nil
+        if !visits.isEmpty {
+            visits[visits.count - 1].draft = nil
+            visits[visits.count - 1].edited = false
+            visits[visits.count - 1].additions = []
+        }
+        addedMembers = []
         show(current, record: false, resize: Set(saved.placements.map(\.windowID)))
     }
 
-    private func saveFraming(at index: Int, replacing saved: SavedView?) {
-        guard !savingFraming, let coordinates else { return }
+    private func saveFraming(replacing saved: SavedView?) {
+        guard !savingFraming, !storageProblem, let coordinates, edit == nil, !docking.busy else { return }
         closeSettings()
         catalogue.close()
         savingFraming = true
-        let workspace = currentWorkspace ?? library.workspaces[index]
-        let selected = focusedMembers(in: current).map(Set.init)
         let token = generation
         let safe = coordinates.nativeSafeFrame
-        let scene = sweep
+        let existing = selectedSavedView(in: current)
+        let selected = focusedMembers(in: current).map(Set.init)
+        let onDesk = current == .desktop || current == .canvas(desktopTile)
         Task { [weak self] in
             guard let self else { return }
             defer { self.savingFraming = false }
+            await self.departing?.value
             await self.focus.finishPendingPlacement()
+            let visible = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
             guard self.generation == token else { return }
-            let current = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
-            guard self.generation == token else { return }
-            let candidates = Self.link(workspace, to: current)
-
-            func placements(_ members: [CanvasGeometry.Member]) -> [WindowPlacement] {
-                members.map { member in
-                    let before = saved?.placements.first { $0.windowID == member.id }
-                    let actual = candidates[member.id]?.frame.offsetBy(dx: -safe.minX, dy: -safe.minY)
-                    return WindowPlacement(windowID: member.id, frame: actual ?? before?.frame ?? member.frame, source: before?.source)
+            guard let workspace = onDesk ? self.makeDesk(visible) : self.currentWorkspace else { return }
+            let desktop = workspace.id == self.desktopTile || self.library.desktopViews?.contains { $0.id == workspace.id } == true
+            let candidates = Self.link(workspace, to: visible)
+            let links = self.visits.last?.owner.arrangement ?? workspace.arrangement ?? .init()
+            let modern = desktop || existing?.layout != nil || !links.groups.isEmpty || workspace.arrangement != nil
+            let models = Dictionary(uniqueKeysWithValues: workspace.windows.map { ($0.id, $0) })
+            let previous = Dictionary(uniqueKeysWithValues: (existing?.placements ?? []).map { ($0.windowID, $0) })
+            var all = CanvasGeometry.members(in: workspace.items).map { member -> WindowPlacement in
+                let old = previous[member.id]
+                let actual = candidates[member.id]?.frame
+                let frame = modern ? actual : actual?.offsetBy(dx: -safe.minX, dy: -safe.minY)
+                return WindowPlacement(windowID: member.id, frame: frame ?? old?.frame ?? member.frame,
+                                       source: old?.source ?? models[member.id]?.source)
+            }
+            let order = Dictionary(uniqueKeysWithValues: visible.enumerated().map { ($0.element.identity, $0.offset) })
+            if modern {
+                all.sort { left, right in
+                    let a = candidates[left.windowID].flatMap { order[$0.identity] } ?? Int.max
+                    let b = candidates[right.windowID].flatMap { order[$0.identity] } ?? Int.max
+                    return a < b
                 }
             }
-            let all = placements(CanvasGeometry.members(in: workspace.items))
-            let subset = selected.map { ids in placements(scene.filter { ids.contains($0.id) }) }
+            let subset = selected.map { ids in all.filter { ids.contains($0.windowID) } }
+            let primary = self.preferredMember ?? self.visits.last?.draft?.layout.primary
+            let scale = self.displayScale
+            func layout(_ stack: [WindowPlacement], _ links: DockArrangement) -> SavedLayout? {
+                guard modern else { return nil }
+                return WorkingLayout.capture(stack, primary: primary, links: links, area: safe, scale: scale)?.layout
+            }
+            let whole = layout(all, selected == nil ? links : workspace.arrangement ?? links)
+            let local = subset.flatMap { layout($0, links) }
             var snapshots: [UUID: WindowSource] = [:]
             for placement in all {
-                if let window = candidates[placement.windowID],
-                   let fresh = await SuiteSources.capture(window, includingShelf: true) {
-                    snapshots[placement.windowID] = fresh
+                if let window = candidates[placement.windowID] {
+                    if let fresh = await SuiteSources.capture(window, includingShelf: true) {
+                        snapshots[placement.windowID] = fresh
+                    } else if let bundle = window.application.bundleIdentifier, window.document != nil {
+                        snapshots[placement.windowID] = await Task.detached {
+                            WindowAccessibility.source(for: bundle, document: window.document)
+                        }.value
+                    }
                 }
                 guard self.generation == token else { return }
             }
             self.trace.info("show save view sheet")
             guard let choice = SaveFramingSheet.choose(workspace: workspace, selected: subset, all: all, existing: saved,
-                                                      snapshots: snapshots, safe: coordinates.appKitSafeFrame),
-                  self.generation == token, self.library.workspaces.indices.contains(index) else { return }
+                                                      snapshots: snapshots, safe: coordinates.appKitSafeFrame,
+                                                      selectedLayout: local, wholeLayout: whole, allowBookmark: onDesk),
+                  self.generation == token else { return }
+            if choice.bookmark {
+                let place = SavedPlace(name: choice.name, kind: .desktop)
+                var updated = self.library
+                updated.savedPlaces = (updated.savedPlaces ?? []) + [place]
+                if self.persist(updated) { self.currentPlace = place.id; self.showFocusNotice("Saved Desktop bookmark.") }
+                return
+            }
             let positions = choice.placements.map { placement in
                 var selected = placement
                 if let source = snapshots[placement.windowID] ?? placement.source {
@@ -1177,18 +1205,37 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             guard !positions.isEmpty else { return }
             var updated = self.library
-            updated.workspaces[index].windows = workspace.windows
-            updated.workspaces[index].items = workspace.items
-            let view = SavedView(id: saved?.id ?? UUID(), name: choice.name, placements: positions, savedAt: Date())
-            if let old = updated.workspaces[index].savedViews.firstIndex(where: { $0.id == view.id }) {
-                updated.workspaces[index].savedViews[old] = view
+            let view = SavedView(id: saved?.id ?? UUID(), name: choice.name, placements: positions,
+                                 savedAt: Date(), layout: choice.layout)
+            if desktop {
+                guard choice.layout != nil else { self.showFocusNotice("The layout changed. Choose the windows again."); return }
+                let records = positions.compactMap { item -> WorkspaceWindow? in
+                    guard var member = models[item.windowID] else { return nil }
+                    if let source = item.source { member.source = source }
+                    if let live = candidates[item.windowID] { member.attachment = live.identity.attachment }
+                    return member
+                }
+                let entry = DesktopFraming(windows: records, view: view)
+                var entries = updated.desktopViews ?? []
+                if let index = entries.firstIndex(where: { $0.id == entry.id }) { entries[index] = entry }
+                else { entries.append(entry) }
+                updated.desktopViews = entries
             } else {
-                updated.workspaces[index].savedViews.append(view)
+                guard let index = updated.workspaces.firstIndex(where: { $0.id == workspace.id }) else { return }
+                updated.workspaces[index].windows = workspace.windows
+                updated.workspaces[index].items = workspace.items
+                if let old = updated.workspaces[index].savedViews.firstIndex(where: { $0.id == view.id }) {
+                    updated.workspaces[index].savedViews[old] = view
+                } else {
+                    updated.workspaces[index].savedViews.append(view)
+                }
             }
             if self.persist(updated) {
-                self.addedMembers = []
-                self.show(.saved(workspace.id, view.id))
-                self.surface.showNotice("Saved “" + view.name + "”.")
+                if !onDesk {
+                    self.addedMembers = []
+                    self.show(.saved(desktop ? view.id : workspace.id, view.id))
+                }
+                self.showFocusNotice("Saved “" + view.name + "”.")
             }
         }
     }
@@ -1540,6 +1587,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let coordinates else { return }
         let stack = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
         guard !Task.isCancelled, generation == token, current == .canvas(desktopTile) else { return }
+        desk = makeDesk(stack)
+        nativeWindows = deskWindows
+        render()
+        refreshPreviews()
+        rebuildMenu()
+    }
+
+    private func makeDesk(_ stack: [NativeWindow]) -> Workspace {
         let snapshot = desktopDock.desktopMembers(stack, scale: displayScale)
         let byIdentity = Dictionary(uniqueKeysWithValues: snapshot.windows.map { ($0.value.identity, $0.key) })
         var workspace = Workspace(id: desktopTile, name: "Desktop", windows: [], items: [])
@@ -1551,12 +1606,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             workspace.items.append(.window(id: id, frame: window.frame))
         }
         workspace.arrangement = snapshot.links
-        desk = workspace
         deskWindows = snapshot.windows
-        nativeWindows = snapshot.windows
-        render()
-        refreshPreviews()
-        rebuildMenu()
+        return workspace
     }
 
     private func updateScreen() {
@@ -1785,7 +1836,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let count = addedMembers.count + (savedViewChanged ? 1 : 0)
                     label("●  \(count) change\(count == 1 ? "" : "s") since saved", style: .attention)
                     button("Update Saved View", #selector(updateSavedView), enabled: !storageProblem, primary: true)
-                    button("Put Back", #selector(putBack))
+                    button(saved.layout == nil ? "Put Back" : "Go Back to Saved Layout", #selector(putBack))
+                    button("Save as New…", #selector(saveView))
                 } else {
                     let time = saved.savedAt.map { DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) }
                     label(time.map { "Saved " + $0 } ?? "Saved")
@@ -2686,23 +2738,28 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateSource(_ source: WindowSource, for member: WorkspaceWindow, in workspace: Workspace, saved: SavedView?) -> Bool {
         var updated = library
-        guard let index = updated.workspaces.firstIndex(where: { $0.id == workspace.id }),
-              let position = updated.workspaces[index].windows.firstIndex(where: { $0.id == member.id }) else { return false }
-        updated.workspaces[index].windows[position].source = source
-        if let saved, let view = updated.workspaces[index].savedViews.firstIndex(where: { $0.id == saved.id }),
-           let item = updated.workspaces[index].savedViews[view].placements.firstIndex(where: { $0.windowID == member.id }) {
-            updated.workspaces[index].savedViews[view].placements[item].source = source
+        let changed = updated.updateMembers(in: workspace.id) { owner in
+            guard let position = owner.windows.firstIndex(where: { $0.id == member.id }) else { return false }
+            owner.windows[position].source = source
+            if let saved, let view = owner.savedViews.firstIndex(where: { $0.id == saved.id }),
+               let item = owner.savedViews[view].placements.firstIndex(where: { $0.windowID == member.id }) {
+                owner.savedViews[view].placements[item].source = source
+            }
+            return true
         }
+        guard changed else { return false }
         return persist(updated)
     }
 
     private func attach(_ window: NativeWindow, member id: UUID, workspaceID: UUID) -> Bool {
         var updated = library
-        guard let index = updated.workspaces.firstIndex(where: { $0.id == workspaceID }),
-              let position = updated.workspaces[index].windows.firstIndex(where: { $0.id == id }) else { return false }
-        updated.workspaces[index].windows[position].attachment = WorkspaceWindow.Attachment(process: window.identity.process,
-            launched: window.identity.launched, number: window.identity.number)
-        updated.workspaces[index].windows[position].visibility = nil
+        let changed = updated.updateMembers(in: workspaceID) { owner in
+            guard let position = owner.windows.firstIndex(where: { $0.id == id }) else { return false }
+            owner.windows[position].attachment = window.identity.attachment
+            owner.windows[position].visibility = nil
+            return true
+        }
+        guard changed else { return false }
         return persist(updated)
     }
 
@@ -3029,15 +3086,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.sourceRun = nil
             self.reopening = nil
             var updated = self.library
-            if !recovered.isEmpty, let index = updated.workspaces.firstIndex(where: { $0.id == workspace.id }) {
-                for slot in updated.workspaces[index].windows.indices {
-                    let id = updated.workspaces[index].windows[slot].id
-                    if let window = recovered[id] {
-                        updated.workspaces[index].windows[slot].attachment = WorkspaceWindow.Attachment(
-                            process: window.identity.process, launched: window.identity.launched, number: window.identity.number)
-                        updated.workspaces[index].windows[slot].visibility = nil
+            if !recovered.isEmpty, updated.updateMembers(in: workspace.id, { owner in
+                for slot in owner.windows.indices {
+                    if let window = recovered[owner.windows[slot].id] {
+                        owner.windows[slot].attachment = window.identity.attachment
+                        owner.windows[slot].visibility = nil
                     }
                 }
+                return true
+            }) {
                 if self.persist(updated) { self.show(view, record: false, resize: newWindows) }
             } else {
                 self.updatePlaces(workspace, with: self.nativeWindows)

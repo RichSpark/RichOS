@@ -14,7 +14,7 @@ final class SavedViewsPanel {
         guard let safe = safe ?? NSScreen.main?.visibleFrame else { return }
         close()
         let visible = Set(WindowAccessibility.order().map(\.number))
-        var entries = library.workspaces.flatMap { workspace in
+        var entries = library.destinations.flatMap { workspace in
             workspace.savedViews.filter { matching?.contains($0.id) ?? true }.map { view in
                 let members = Dictionary(uniqueKeysWithValues: workspace.windows.map { ($0.id, $0) })
                 let live = view.placements.contains { placement in

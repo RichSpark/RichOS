@@ -28,6 +28,26 @@ final class LayoutStoreTests: XCTestCase {
         return DesktopFraming(windows: [a,b], view: view)
     }
 
+    func testReconnectUpdatesOnlyTheChosenDesktopSnapshotAndKeepsItsLinks() throws {
+        let first = framing(), other = framing()
+        var library = WorkspaceLibrary()
+        library.desktopViews = [first, other]
+        XCTAssertEqual(library.destinations.map(\.id), [first.id, other.id])
+        XCTAssertTrue(library.workspaces.isEmpty)
+        let attachment = WorkspaceWindow.Attachment(process: 44, launched: Date(timeIntervalSince1970: 120), number: 10)
+        XCTAssertTrue(library.updateMembers(in: first.id) { workspace in
+            workspace.windows[0].attachment = attachment
+            return true
+        })
+        XCTAssertFalse(library.updateMembers(in: UUID()) { _ in XCTFail("unknown owner"); return true })
+        try store.save(library)
+        let restored = try store.load()
+        XCTAssertEqual(restored.desktopViews?.first?.windows.first?.attachment, attachment)
+        XCTAssertEqual(restored.desktopViews?.first?.view, first.view)
+        XCTAssertEqual(restored.desktopViews?.last, other)
+        XCTAssertTrue(restored.workspaces.isEmpty)
+    }
+
     func testLastCompatibleBytesSurviveExactlyAndVersionNeverRegresses() throws {
         let old = try store.save(WorkspaceLibrary(savedPlaces: [.init(name: "Desk", kind: .desktop)]))
         XCTAssertEqual(old.version, 1)
