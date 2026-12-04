@@ -410,7 +410,7 @@ async function main() {
           if (args.action === "list") return [{id:"selected",found:true}];
           if (args.action === "review") return {summary:"The date changed.",old:"March 3",new:"April 14",count:2,
             evidence:{source:"brief-live call 01:12",words:"Launch April 14"},path:"draft.md",revision:"old"};
-          if (args.action === "preview") return {path:"draft.md",revision:"new",changed:true,
+          if (args.action === "preview") return {path:"draft.md",revision:"new",changed:true,manual:true,
             parts:["Launch ",". Unrelated event ","."],old:"March 3",new:"April 14"};
           if (args.action === "copy") {
             if (window.changedAgain || args.data.picks[1]) throw Error("The draft changed. Review the latest version before copying or saving.");
@@ -482,6 +482,10 @@ async function main() {
     await page.getByRole("button",{name:"Review finding"}).click();
     await page.getByRole("button",{name:"Review 2 changes"}).click();
     await page.getByText("The draft changed. Review this version.",{exact:true}).waitFor();
+    assertEqual(await page.locator(".rb-change input:checked").count(),0,"old positions cannot select dates in an edited revision");
+    assert(await page.getByRole("button",{name:"Copy corrected text"}).isDisabled(),"choose the changed passages first");
+    await page.locator(".rb-change input").first().check();
+    await page.locator(".rb-change input").last().check();
     await page.getByRole("button",{name:"Copy corrected text"}).click();
     await page.getByText(/Review the latest version before copying/).waitFor();
     assert(!await page.evaluate(() => window.copiedSelection),"stale copy released no text");

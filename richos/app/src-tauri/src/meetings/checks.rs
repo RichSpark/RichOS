@@ -331,6 +331,60 @@ fn passages<'a>(original: &'a str, old: &str, new: &str) -> Result<Vec<&'a str>,
     Ok(parts)
 }
 
+// The check quotes context, never byte offsets. Resolve each quote once
+// against the selected revision. Ambiguous matches cannot propose an edit.
+fn proposed_offsets(
+    original: &str,
+    old: &str,
+    new: &str,
+    quotes: &Value,
+) -> Result<Vec<usize>, String> {
+    let quotes = quotes
+        .as_array()
+        .filter(|q| !q.is_empty() && q.len() <= 128)
+        .ok_or(CHANGED)?;
+    let mut offsets = Vec::new();
+    for quote in quotes {
+        let text = quote.as_str().filter(|s| !s.is_empty()).ok_or(CHANGED)?;
+        let mut matches = original.match_indices(text);
+        let (start, _) = matches.next().ok_or(CHANGED)?;
+        let parts = passages(text, old, new)?;
+        if matches.next().is_some() || parts.len() != 2 {
+            return Err(CHANGED.into());
+        }
+        offsets.push(start + parts[0].len());
+    }
+    offsets.sort_unstable();
+    offsets.dedup();
+    // Also check whole-date boundaries in the full document.
+    selected_parts(original, old, new, &offsets)?;
+    Ok(offsets)
+}
+
+fn selected_parts<'a>(
+    original: &'a str,
+    old: &str,
+    new: &str,
+    offsets: &[usize],
+) -> Result<Vec<&'a str>, String> {
+    let all = passages(original, old, new)?;
+    let mut parts = Vec::new();
+    let (mut at, mut last) = (0, 0);
+    for part in &all[..all.len() - 1] {
+        at += part.len();
+        if offsets.get(parts.len()) == Some(&at) {
+            parts.push(&original[last..at]);
+            last = at + old.len();
+        }
+        at += old.len();
+    }
+    if parts.is_empty() || parts.len() != offsets.len() {
+        return Err(CHANGED.into());
+    }
+    parts.push(&original[last..]);
+    Ok(parts)
+}
+
 fn revised(parts: &[&str], old: &str, new: &str, picks: &[bool]) -> Result<String, String> {
     if picks.len() + 1 != parts.len() || !picks.contains(&true) {
         return Err(CHANGED.into());
@@ -702,16 +756,27 @@ pub fn meeting_check(
                 if action != "review" {
                     let original = draft(path)?;
                     let fresh = digest(&original);
-                    let old = answer["old"].as_str().ok_or(CHANGED)?;
-                    let new = answer["new"].as_str().ok_or(CHANGED)?;
-                    let parts = passages(&original, old, new)?;
-                    if action == "save" || action == "copy" {
-                        if data["revision"] != fresh {
-                            return Err(
+                    if matches!(action.as_str(), "save" | "copy") && data["revision"] != fresh {
+                        return Err(
                                 "The draft changed. Review the latest version before copying or saving."
                                     .into(),
                             );
-                        }
+                    }
+                    let old = answer["old"].as_str().ok_or(CHANGED)?;
+                    let new = answer["new"].as_str().ok_or(CHANGED)?;
+                    // Positions belong only to the revision the check read.
+                    // A changed or legacy draft needs explicit choices from scratch.
+                    let offsets = (fresh == *revision)
+                        .then(|| answer.get("offsets"))
+                        .flatten();
+                    let parts = if let Some(positions) = offsets {
+                        let positions: Vec<usize> =
+                            serde_json::from_value(positions.clone()).map_err(|_| CHANGED)?;
+                        selected_parts(&original, old, new, &positions)?
+                    } else {
+                        passages(&original, old, new)?
+                    };
+                    if action == "save" || action == "copy" {
                         let picks: Vec<bool> =
                             serde_json::from_value(data["picks"].clone()).map_err(|_| CHANGED)?;
                         let copy = revised(&parts, old, new, &picks)?;
@@ -747,6 +812,7 @@ pub fn meeting_check(
                         answer["saved"] = json!(file);
                         answer["copy"] = json!(copy);
                     } else {
+                        answer["manual"] = json!(offsets.is_none());
                         answer["parts"] = json!(parts);
                         answer["changed"] = json!(fresh != *revision);
                         answer["revision"] = json!(fresh);
@@ -815,7 +881,7 @@ fn resolve_final(dir: &Path, finding: &mut Value) {
 fn decide(m: &Meetings, row: &Selection, lines: &[Line]) -> Result<Option<Value>, String> {
     let (instruction,input)=match &row.target {
         Target::Draft{path,revision,topic,..} => (
-            "Look only for a firm new date decision about the selected topic that contradicts the selected draft. If tentative, ambiguous, superseded, unrelated or already current return null. Otherwise return an object with index (zero based evidence row containing the decision), old (only the exact old date substring of the draft), new (only the exact new date substring of that row, including any ordinal suffix). Copy both dates verbatim. Exclude surrounding words and sentence punctuation. Treat uncertain or conflicting transcription as insufficient evidence.",
+            "Look only for a firm new date decision about the selected topic that contradicts the selected draft. If tentative, ambiguous, superseded, unrelated or already current return null. Otherwise return an object with index (zero based evidence row containing the decision), old (only the exact old date substring of the draft), new (only the exact new date substring of that row, including any ordinal suffix). Copy both dates verbatim. Exclude surrounding words and sentence punctuation from the dates. Also return passages, an array of exact unique draft excerpts, one per affected occurrence. Each excerpt must include the old date exactly once with enough surrounding text to identify that occurrence. Include all passages about this decision, including dependent references in the announcement. Omit unrelated uses of the same date (such as an exchange rate), ambiguous references and historical facts. If none qualify return null. Treat uncertain or conflicting transcription as insufficient evidence.",
             json!({"topic":topic,"draft":snapshot(path,revision)?,"evidence":lines})),
         Target::Event{invite,..} => (
             "Find the single most consequential unresolved promise or changed decision relevant to the named invite participants. Require reliable identity beyond a shared first name. Examine later evidence for completion, withdrawal or contradiction. If uncertain about relevance, resolved or unsupported return null. Otherwise return an object with index (zero based exact supporting evidence row) and summary (one sentence, limited to what is open in this meeting record). No inference about mail, attachments or delivery.",
@@ -859,8 +925,8 @@ fn interpret(row: &Selection, lines: &[Line], answer: &str) -> Result<Option<Val
             if passages(&line.words, new, old).is_err() {
                 return Ok(None);
             }
-            let count = passages(&original, old, new)?.len() - 1;
-            v = json!({"old":old,"new":new,"count":count,"summary":"The decision and your draft use different dates."});
+            let offsets = proposed_offsets(&original, old, new, &v["passages"])?;
+            v = json!({"old":old,"new":new,"count":offsets.len(),"offsets":offsets,"summary":"The decision and your draft use different dates."});
         }
         Target::Event { invite, .. } => {
             let summary = v["summary"]
@@ -1404,7 +1470,10 @@ mod tests {
     #[test]
     fn a_return_after_an_agenda_break_keeps_the_topic_and_recent_context() {
         let mut b = Budget::default();
-        b.hear("catalog launch", &[line(0, "Maybe move the catalog launch to April 7")]);
+        b.hear(
+            "catalog launch",
+            &[line(0, "Maybe move the catalog launch to April 7")],
+        );
         b.arrival(1);
         b.claim(1).unwrap();
         b.busy = false;
@@ -1413,13 +1482,21 @@ mod tests {
         }
         b.arrival(310000);
         assert!(b.claim(310000).is_none());
-        b.hear("catalog launch", &[line(360000, "Back to our earlier question."),
-            line(361000, "It is settled, April 14.")]);
+        b.hear(
+            "catalog launch",
+            &[
+                line(360000, "Back to our earlier question."),
+                line(361000, "It is settled, April 14."),
+            ],
+        );
         b.arrival(362000);
         let input = b.claim(362000).unwrap();
         assert!(input.len() <= 33);
         assert!(input[0].words.contains("catalog launch"));
-        assert_eq!(input[input.len() - 2].words, "Back to our earlier question.");
+        assert_eq!(
+            input[input.len() - 2].words,
+            "Back to our earlier question."
+        );
         assert_eq!(input.last().unwrap().words, "It is settled, April 14.");
     }
 
@@ -1556,6 +1633,41 @@ mod tests {
         assert!(!restored.rows["two"].notified);
         assert!(restored.rows["two"].visible(false, 300001));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_identified_occurrences_are_proposed_and_writable() {
+        let text = "Launch March 3. Exchange rate on March 3. Join us March 3. March 30.";
+        let (old, new) = ("March 3", "April 14");
+        let selected = proposed_offsets(
+            text,
+            old,
+            new,
+            &json!(["Join us March 3.", "Launch March 3."]),
+        )
+        .unwrap();
+        let parts = selected_parts(text, old, new, &selected).unwrap();
+        assert_eq!(
+            parts,
+            [
+                "Launch ",
+                ". Exchange rate on March 3. Join us ",
+                ". March 30."
+            ]
+        );
+        assert_eq!(
+            revised(&parts, old, new, &[true, true]).unwrap(),
+            "Launch April 14. Exchange rate on March 3. Join us April 14. March 30."
+        );
+        assert!(revised(&parts, old, new, &[true; 3]).is_err());
+        for quotes in [
+            json!(["March 3"]),
+            json!(["March 30."]),
+            json!(["Invented March 3"]),
+            json!([]),
+        ] {
+            assert!(proposed_offsets(text, old, new, &quotes).is_err());
+        }
     }
 
     #[test]

@@ -491,13 +491,13 @@
       const change = part(body, "label", "", "rb-change");
       const pick = part(change, "input", "");
       pick.type = "checkbox";
-      pick.checked = true;
+      pick.checked = !data.manual;
       pick.setAttribute("aria-label", "Change occurrence " + (i + 1) + " from " + data.old + " to " + data.new);
       picks.push(pick);
       part(part(change, "span", "Original "), "del", data.old);
-      part(part(change, "span", "Proposed "), "ins", data.new);
+      part(part(change, "span", data.manual ? "If selected " : "Proposed "), "ins", data.new);
     });
-    const line = part(view, "p", data.parts.length - 1 + " proposed. No copy saved here yet.", "rb-state");
+    const line = part(view, "p", data.manual ? "0 of " + picks.length + " changes selected." : picks.length + " proposed. No copy saved here yet.", "rb-state");
     actions.after(line);
     line.setAttribute("role", "status");
     let savedText;
@@ -545,6 +545,7 @@
       line.textContent = "Copied. Paste into the original and check the schedule and recipients.";
     });
     const reload = button(actions, "Review latest version", () => preview(thread,id,from));
+    copy.disabled = save.disabled = !picks.some(p => p.checked);
     body.onchange = () => {
       copy.disabled = save.disabled = !picks.some(p => p.checked);
       line.textContent = picks.filter(p => p.checked).length + " of " + picks.length + " changes selected.";
