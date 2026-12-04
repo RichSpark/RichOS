@@ -6186,12 +6186,13 @@ fn voice_speak_delta(app: AppHandle, text: String, reply: Option<ReplyId>) {
 /// words.
 #[richos_command::command]
 fn voice_speak_end(app: AppHandle, reply: Option<ReplyId>) {
+    let audible = !meetings::capturing(&app);
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
             if let Some(ctl) = slot.as_ref() {
                 if let Some(reply) = &reply {
-                    ctl.end_reply_speech(reply, true);
-                } else {
+                    ctl.end_reply_speech(reply, audible);
+                } else if audible {
                     ctl.speak_end();
                 }
             }
@@ -6245,11 +6246,16 @@ fn voice_turn_ended(app: AppHandle) {
 /// finish; the notice follows them. See `richos_voice::controller::CutOffDesk`.
 #[richos_command::command]
 fn voice_turn_cut_off(app: AppHandle, reason: Option<String>, reply: Option<ReplyId>) {
+    let silent = meetings::capturing(&app);
     if let Some(handle) = app.try_state::<VoiceHandle>() {
         if let Ok(slot) = handle.controller.lock() {
             if let Some(ctl) = slot.as_ref() {
                 if let Some(reply) = &reply {
                     ctl.end_reply_speech(reply, false);
+                }
+                if silent {
+                    ctl.turn_ended();
+                    return;
                 }
                 let observer = TauriVoiceEmitter { app: app.clone(), pending: None };
                 ctl.turn_cut_off(reason.as_deref(), &observer);

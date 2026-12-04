@@ -174,10 +174,7 @@ pub fn meeting_passage(
         let (path, version) = audio.ok_or("Recording unavailable. The quote is still here.")?;
         bound(&m, &thread)?;
         let inner = m.inner.lock().unwrap();
-        if inner.capture.is_some()
-            || !inner.draining.is_empty()
-            || inner.view == PanelView::Starting
-        {
+        if inner.audio_busy() {
             return Err("Playback available after recording.".into());
         }
         value["id"] = json!(app

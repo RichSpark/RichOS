@@ -77,9 +77,10 @@
     return h ? h + ":" + two(m) + ":" + two(r) : m + ":" + two(r);
   }
 
+  const audioBusy = v => !!(v?.audioBusy || v?.recording);
   function apply(v) {
     if (!v) return;
-    const changed = !!st?.recording !== !!v.recording;
+    const changed = audioBusy(st) !== audioBusy(v);
     st = v;
     if (v.review) openFinding(v.review);
     else refreshChecks();
@@ -356,7 +357,7 @@
         card.replaceChildren();
         const status = document.createElement("span");
         status.setAttribute("role", "status");
-        const recording = st?.recording || data.recording;
+        const recording = audioBusy(st) || data.recording;
         if (recording || !data.available) {
           part(card, "strong", source.stamp);
           status.textContent = !data.available ? "Recording unavailable." : "Playback available after recording.";
@@ -367,7 +368,7 @@
             play.disabled = true;
             try {
               const file = await bridge.invoke("meeting_passage", { ...args, play: true });
-              if (ticket !== revision || st?.recording || !card.isConnected || thread !== window.RichBriefThread()) return;
+              if (ticket !== revision || audioBusy(st) || !card.isConnected || thread !== window.RichBriefThread()) return;
               if (!window.RichOutput.openMoment(thread, { ...file, name: data.title, kind: "audio",
                 points: [], meetingClip: true }, play)) status.textContent = "Reopen this conversation to play the source.";
             } catch (error) { status.textContent = String(error); }
@@ -767,5 +768,5 @@
   }
 
   // For the page's own suite: the clock's spelling.
-  window.RichMeetingNotes = { clock, retrySlot, decorate, jobs, refreshChecks, recording: () => !!st?.recording };
+  window.RichMeetingNotes = { clock, retrySlot, decorate, jobs, refreshChecks, recording: () => audioBusy(st) };
 })();

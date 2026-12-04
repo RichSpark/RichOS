@@ -4689,7 +4689,7 @@ Bridge.listen("rich://question-upserted", ({payload}) => {
   if(!result.rejected) {
     questionUpdatePending = true;
     scheduleRender();
-    if(voiceMode && payload.question?.state==="open" && !spokenQuestionIds.has(payload.id)) {
+    if(voiceMode && !window.RichMeetingNotes?.recording?.() && !silentMeetingReplies.has(payload.turnId) && payload.question?.state==="open" && !spokenQuestionIds.has(payload.id)) {
       spokenQuestionIds.add(payload.id);
       Bridge.invoke("voice_speak_delta",{text:payload.text}).then(()=>Bridge.invoke("voice_speak_end")).catch(()=>{});
     }
@@ -5893,7 +5893,12 @@ Bridge.listen("rich://turn-completed", ({ payload }) => {
 // `richos-core`'s `upstream.rs` authored; for anything else it is whatever the backend said.
 // Nothing here parses it — one classifier owns that decision and it is not this file.
 Bridge.listen("rich://turn-error", ({ payload }) => {
+  const silent = silentMeetingReplies.delete(payload?.turnId);
   if (!voiceMode) return;
+  if (silent) {
+    Bridge.invoke("voice_turn_ended").catch(() => {});
+    return;
+  }
   Bridge.invoke("voice_turn_cut_off", { reason: (payload && payload.reason) || null, reply: voiceReply(payload) }).catch(() => {});
 });
 
@@ -10055,7 +10060,7 @@ window.RichMeetingScope = async state => {
   if (ticket !== navTicket || meetingConversation?.ask !== c.ask) return;
   if (isNarrow()) setRailOpenInstantly(false);
   window.RichOutput?.close({keepFocus:true});
-  const opening = openThread(c.thread);
+  const opening = mainView === "conversation" && activeThreadId === c.thread ? null : openThread(c.thread);
   const focus = () => {
     if (activeThreadId === c.thread && meetingConversation?.thread === c.thread) {
       paintMeetingScope();

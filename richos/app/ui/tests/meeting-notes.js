@@ -299,7 +299,7 @@ async function main() {
       window.testMeetingCalls = [];
       bridge.invoke = async (cmd,args) => {
         if (cmd === "meeting_passage") return {title:"Supplier terms",date:"24 November",speaker:"Speaker not identified",
-          words:"We would consider it.",available:true,recording:true};
+          words:"We would consider it.",available:true,recording:false};
         if (cmd === "meeting_coverage") return {meeting:"Planning",fromMs:0,throughMs:720000,gaps:[[60000,180000]],limited:false};
         if (cmd === "meeting_check") {
           window.testMeetingCalls.push(args);
@@ -326,6 +326,7 @@ async function main() {
         code.textContent = text;
         body.append(code);
       }
+      window.__RICHOS_MOCK__.meetingSet({recording:true,audioBusy:true});
       window.RichMeetingNotes.decorate(body,{});
       return window.RichMeetingNotes.refreshChecks(true);
     });
@@ -333,7 +334,11 @@ async function main() {
     assert(answer.includes("would consider") && answer.includes("Playback available after recording."),answer);
     assert(answer.includes("Missing 1:00 to 3:00") && answer.includes("Quote needs review"),answer);
     assertEqual(await page.locator("#fixture-answer button").count(),1,"no in-call Play or inconsistent quote action");
-    await page.locator("#fixture-answer button").click();
+    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:false,audioBusy:true}));
+    assertEqual(await page.locator(".rb-source button").count(),0,"no playback while the recorder drains");
+    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({audioBusy:false}));
+    await page.getByRole("button",{name:"Play from 00:01"}).waitFor();
+    await page.getByRole("button",{name:"Review quote",exact:true}).click();
     const copy = page.getByRole("button",{name:"Copy quote",exact:true});
     assert(await copy.isDisabled(),"review required");
     await page.locator(".rb-review input").check();

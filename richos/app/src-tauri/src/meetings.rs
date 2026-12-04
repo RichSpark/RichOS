@@ -110,6 +110,8 @@ pub struct MeetingState {
     pub available: bool,
     pub paused: bool,
     pub recording: bool,
+    #[serde(rename = "audioBusy")]
+    pub audio_busy: bool,
     pub conversation: Option<serde_json::Value>,
     pub review: Option<serde_json::Value>,
     #[serde(rename = "startedAt")]
@@ -763,6 +765,7 @@ impl Meetings {
             available: true,
             paused: inner.monitor.paused(),
             recording: inner.capture.is_some(),
+            audio_busy: inner.audio_busy(),
             review: self.review.lock().unwrap().clone(),
             conversation: inner.capture.as_ref().filter(|c| c.recording && c.stop.is_none()).and_then(|c| {
                 let ask = self.ask.lock().ok()?.filter(|(start, _)| *start == c.started_at);
@@ -952,6 +955,8 @@ impl Meetings {
             return;
         }
         self.show(PanelView::Starting);
+        // Stop any answer already queued before the microphone opens.
+        crate::voice_barge_in(self.app.clone());
         if let Some(files) = self.app.try_state::<crate::output_files::OutputFiles>() {
             files.close_meeting_clip();
         }
@@ -1920,8 +1925,14 @@ pub fn meeting_panel_drag(app: AppHandle) {
     }
 }
 
+impl Inner {
+    fn audio_busy(&self) -> bool {
+        self.capture.is_some() || !self.draining.is_empty() || self.view == PanelView::Starting
+    }
+}
+
 pub fn capturing(app: &AppHandle) -> bool {
-    meetings(app).is_ok_and(|m| m.inner.lock().map_or(true, |i| i.capture.is_some() || !i.draining.is_empty()))
+    meetings(app).is_ok_and(|m| m.inner.lock().map_or(true, |i| i.audio_busy()))
 }
 
 /// A press on the panel: `take` (Take Notes), `not-this-one` (the voice bar's ×), `stop`, `retry`.
@@ -2048,7 +2059,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { available: false, paused: false, recording: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
+        Err(_) => MeetingState { available: false, paused: false, recording: false, audio_busy: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
     }
 }
 
