@@ -1836,11 +1836,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let trusted = AXIsProcessTrusted()
             let available = await Task.detached {
-                let scanned = WindowAccessibility.snapshot(on: coordinates.nativeFrame)
-                guard trusted, !known.isEmpty else { return scanned }
-                let observed = Set(scanned.map(\.identity))
-                let missing = known.filter { !observed.contains($0.identity) }
-                return scanned + WindowAccessibility.revalidate(missing, on: coordinates.nativeFrame)
+                WindowAccessibility.snapshot(on: coordinates.nativeFrame, retaining: known)
             }.value
             guard !Task.isCancelled, self.generation == token else {
                 DesktopTiming.record(.canvasLink, span: linkSpan, outcome: .canceled)
@@ -3467,7 +3463,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if missingLive, AXIsProcessTrusted() {
                 // A surface change or sheet dismissal can briefly make AX and WindowServer disagree.
                 try? await Task.sleep(for: .milliseconds(120))
-                let retried = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
+                let known = workspace.windows.compactMap { member -> NativeWindow? in
+                    guard let window = self.nativeWindows[member.id],
+                          member.attachment == window.identity.attachment else { return nil }
+                    return window
+                }
+                let retried = await Task.detached {
+                    WindowAccessibility.snapshot(on: coordinates.nativeFrame, retaining: known)
+                }.value
                 guard !Task.isCancelled, self.generation == token else { return }
                 available = retried
                 linked = Self.link(workspace, to: retried)
