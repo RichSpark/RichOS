@@ -291,6 +291,19 @@ enum WindowAccessibility {
         }
     }
 
+    /// Reuse exact retained elements only while the complete native stack
+    /// still matches the picture. Placement checks each participating element
+    /// for eligibility and its current frame again before any write. Order
+    /// repair independently verifies retained bystanders before touching them.
+    static func snapshot(on display: CGRect, reusing recent: [NativeWindow]) -> [NativeWindow] {
+        guard !recent.isEmpty, AXIsProcessTrusted() else { return snapshot(on: display) }
+        let rows = visibleStack(on: display)
+        guard rows.count == recent.count, zip(recent, rows).allSatisfy({ window, row in
+            !window.application.isHidden && window.frame == row.frame && window.isCurrent(in: [row])
+        }) else { return snapshot(on: display) }
+        return recent
+    }
+
     static func snapshot(on display: CGRect, excluding pressed: NativeWindow? = nil) -> [NativeWindow] {
         guard AXIsProcessTrusted() else { return [] }
         // A native drag has already identified its own row and AX element

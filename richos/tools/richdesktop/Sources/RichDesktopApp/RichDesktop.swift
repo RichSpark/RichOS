@@ -3191,7 +3191,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // stack is enough for drawing only. Reidentify every real participant
         // independently below before any placement can begin.
         var motionEnd: TimeInterval = 0
-        if sweepSpan != nil, id == desktopTile, visits.last?.suspended == nil,
+        let directSweep = sweepSpan != nil && id == desktopTile && visits.last?.suspended == nil
+        let pictured = directSweep ? workspace.windows.compactMap { deskWindows[$0.id] } : []
+        if directSweep,
            let picture = workingLayout(for: view, workspace: workspace, members: Set(ids),
                                        windows: deskWindows, safe: safe, reserved: reserved) {
             motionEnd = surface.project(from: from, to: onCanvas(picture.placements))
@@ -3208,7 +3210,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !Task.isCancelled, self.generation == token else { return }
             self.returning = false
             var available = await Task.detached {
-                WindowAccessibility.snapshot(on: coordinates.nativeFrame)
+                WindowAccessibility.snapshot(on: coordinates.nativeFrame, reusing: pictured)
             }.value
             guard !Task.isCancelled, self.generation == token else { return }
             self.existingWindows = Set(available.map(\.identity))
