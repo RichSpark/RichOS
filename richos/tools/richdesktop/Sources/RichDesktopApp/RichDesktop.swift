@@ -3368,7 +3368,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     detail: "\(item.ownerName) opened the source. Its windows stayed where they were.",
                     actions: ["Reconnect Window"])
             case .needsChat:
-                status = CanvasPlace(label: "Needs you", detail: "RichOS is in another conversation.", actions: ["Open Chat"])
+                status = CanvasPlace(label: "Needs you", detail: "Open the saved conversation in RichOS.", actions: ["Open Chat"])
             case .needsWindow:
                 status = CanvasPlace(label: "Needs you", detail: "Choose an existing window.",
                     actions: ["Reconnect Window", source.kind == .application ? "Open App" : "Open Window"])
@@ -3503,15 +3503,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if reopening || source.kind == .richOS {
                         let fresh = await SuiteSources.capture(window, includingShelf: true)
                         guard !Task.isCancelled, self.generation == token else { return }
-                        if reopening {
-                            if fresh.map(source.matchesSuiteSnapshot) != true { self.restoredSources[id] = .needsWindow }
-                        } else if !SuiteSources.sameConversation(source, fresh) {
-                            self.restoredSources[id] = .needsChat
-                        }
+                        // The owner just checked this exact window. The user
+                        // may already have switched back without using Open Chat.
+                        // Only a new recall requires the saved Output position.
+                        let matches = reopening ? fresh.map(source.matchesSuiteSnapshot) == true
+                                                : SuiteSources.sameConversation(source, fresh)
+                        self.restoredSources[id] = matches ? nil : (reopening ? .needsWindow : .needsChat)
                     }
-                    // Restoring one member refreshes the whole view. The same
-                    // window can still contain a different chat or set of tabs.
-                    // Keep the owner's decision until it confirms the exact window.
+                    // A pending choice excludes the window. An explicitly
+                    // restored folder must still be the exact linked element.
                     guard let result = self.restoredSources[id] else { continue }
                     if case .linked(let confirmed, _) = result, confirmed.identity == window.identity,
                        CFEqual(confirmed.element, window.element) { continue }
