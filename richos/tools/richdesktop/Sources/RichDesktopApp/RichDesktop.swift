@@ -707,7 +707,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                seed: Set<UUID>, identities: Set<WindowIdentity>) {
         let choice = MemberChoice()
         self.choice = choice
-        choice.selected = seed.union(deskWindows.compactMap { identities.contains($0.value.identity) ? $0.key : nil })
+        let original = seed.union(deskWindows.compactMap { identities.contains($0.value.identity) ? $0.key : nil })
+        choice.selected = original
         choice.hover = { [weak self] id in
             self?.choice?.hovered = id
             self?.surface.hovered = id
@@ -730,6 +731,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let choice = self.choice, let id = current.workspaceID else { return }
             let ids = sweep.map(\.id).filter(choice.selected.contains)
             guard !ids.isEmpty else { return }
+            // Confirming the current selection keeps its unsaved split,
+            // order and Undo, just like dismissing the unchanged chooser.
+            if returnToOrigin, choice.selected == original, Set(ids) == original {
+                if id == desktopTile, !checkDeskPicture() { return }
+                choice.cancel()
+                return
+            }
             openFraming(id, members: ids)
         }
         let sidebar = choice.sidebar()
