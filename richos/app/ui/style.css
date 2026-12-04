@@ -15912,3 +15912,8 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
 .rb-bar > span { position: absolute; height: 100%; min-width: 2px; background: repeating-linear-gradient(120deg,var(--card) 0 3px,var(--ink) 3px 4px); }
 .rb-assignment .assignment-heading { margin: 0 0 .4rem; font-size: 1rem; }
 .rb-job[hidden] { display: none; }
+/* The persistent tool rail sits above Output. Reserve its width in the narrow
+   call window so it cannot cover the first column of a document or its controls. */
+@media (max-width: 1179px) {
+  #outpanel { max-width: calc(100vw - 3.25rem); }
+}

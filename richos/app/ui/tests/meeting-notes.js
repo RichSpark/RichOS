@@ -342,10 +342,10 @@ async function main() {
     assert(!(await text(page,"#meeting-checks")).includes("April"),"no finding details before review");
     await page.getByRole("button",{name:"Review finding"}).click();
     await page.getByRole("button",{name:"Review 2 changes"}).click();
-    assert((await text(page,".rb-review")).includes("draft changed"),"fresh revision is explicit");
+    await page.getByText("The draft changed. Review this version.",{exact:true}).waitFor();
     await page.locator(".rb-change input").last().uncheck();
     await page.getByRole("button",{name:"Save corrected copy"}).click();
-    assert((await text(page,".rb-review")).includes("separate.md"),"separate copy receipt");
+    await page.locator(".rb-review [role=status]").filter({hasText:"separate.md"}).waitFor();
     const save = await page.evaluate(() => window.testMeetingCalls.filter(x => x.action === "save"));
     assertEqual(save.length,1);
     assertEqual(save[0].data,{id:"selected",revision:"new",picks:[true,false]});
