@@ -129,9 +129,10 @@ final class DockDrag {
         }
         grips.action = { [weak self] target, event in self?.handle(target, event) }
         grips.fill = { [weak self] id in self?.fillFromHandle(id) }
-        grips.keyboard = { [weak self] target in
+        grips.keyboard = { [weak self] target, event in
             guard let self, let member = self.layout.groups[target.group]?.tree.members.first else { return }
-            self.showCommand(target.seam == nil ? .move : .divide, member: member, seam: target.seam?.path)
+            self.showCommand(target.seam == nil ? .move : .divide, member: member, seam: target.seam?.path,
+                             firstStep: event.flatMap(DockCommandPanel.adjustment))
         }
         grips.cancel = { [weak self] in
             self?.grip?.canceled = true
@@ -1386,7 +1387,15 @@ extension DockDrag {
         func name(_ id: UUID) -> String { names[id] ?? "Window" }
     }
 
-    func showCommand(_ action: DockCommandPanel.Action = .dock, member: UUID? = nil, seam: [Bool]? = nil) {
+    func focusControls() {
+        refreshGrips()
+        if !grips.focus() {
+            notice("No exposed group controls here. Use Dock… to choose a window and an action.")
+        }
+    }
+
+    func showCommand(_ action: DockCommandPanel.Action = .dock, member: UUID? = nil, seam: [Bool]? = nil,
+                     firstStep: (DockSide, CGFloat)? = nil) {
         closeCommand()
         guard enabled else {
             if !AXIsProcessTrusted() { notice("Allow Accessibility for RichDesktop in System Settings, then try again.") }
@@ -1439,6 +1448,13 @@ extension DockDrag {
             if let seam, let id = layout.group(of: source), let group = layout.groups[id] {
                 c.span = group.seams(avoiding: [], scale: c.scale).firstIndex { $0.path == seam } ?? 0
             }
+            // A disappearing handle must never redirect its first arrow to
+            // an unrelated window or a different divider.
+            if let member, action == .move || action == .divide {
+                guard source == member, let id = layout.group(of: member), let group = layout.groups[id],
+                      seam == nil || group.seams(avoiding: [], scale: c.scale).contains(where: { $0.path == seam })
+                else { notice("That control changed. Choose the group again."); return }
+            }
             command = c
             grips.hide()
             c.panel.dismiss = { [weak self] in self?.closeCommand() }
@@ -1446,7 +1462,8 @@ extension DockDrag {
             c.panel.arrow = { [weak self] in self?.step($0, amount: $1) }
             c.panel.apply = { [weak self] in self?.acceptCommand() }
             c.panel.reveal = { [weak self] in self?.revealCommandWindow(target: $0) }
-            updateCommand()
+            if let (side, amount) = firstStep { step(side, amount: amount) }
+            else { updateCommand() }
         }
     }
 

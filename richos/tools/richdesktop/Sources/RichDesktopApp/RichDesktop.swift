@@ -527,6 +527,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if reopening != nil { add("Stop Opening", #selector(stopOpening), to: menu) }
         menu.addItem(.separator())
         add("Dock…", #selector(dockWindow), to: menu, shortcut: shortcuts?.isRegistered(.dock) == true ? .dock : nil)
+        add("Focus Window Controls", #selector(focusWindowControls), to: menu)
         add("Fill or Back to Size…", #selector(fillGroup), to: menu, shortcut: shortcuts?.isRegistered(.fill) == true ? .fill : nil)
         add(docking.undoTitle ?? "Undo Layout Change", #selector(undoLayout), to: menu,
             shortcut: shortcuts?.isRegistered(.layoutUndo) == true ? .layoutUndo : nil)
@@ -917,6 +918,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func dockWindow() { requestLayoutCommand(.dock) }
+    @objc private func focusWindowControls() {
+        refreshDocking()
+        docking.focusControls()
+    }
     @objc private func fillGroup() { requestLayoutCommand(.fill) }
 
     private func requestLayoutCommand(_ action: DockCommandPanel.Action) {

@@ -117,6 +117,13 @@ final class DockCommandPanel: NSPanel {
     @objc private func confirm() { if accept.isEnabled { apply() } }
     override func cancelOperation(_ sender: Any?) { dismiss() }
 
+    static func adjustment(_ event: NSEvent) -> (DockSide, CGFloat)? {
+        guard (123...126).contains(event.keyCode),
+              event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return nil }
+        let directions: [DockSide] = [.left, .right, .below, .above]
+        return (directions[Int(event.keyCode - 123)], event.modifierFlags.contains(.shift) ? 1 : 16)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             switch event.keyCode {
@@ -134,8 +141,7 @@ final class DockCommandPanel: NSPanel {
                 else { confirm() }
                 return
             case 123...126:
-                let directions: [DockSide] = [.left, .right, .below, .above]
-                arrow(directions[Int(event.keyCode - 123)], event.modifierFlags.contains(.shift) ? 1 : 16)
+                if let (side, amount) = Self.adjustment(event) { arrow(side, amount) }
                 return
             default: break
             }

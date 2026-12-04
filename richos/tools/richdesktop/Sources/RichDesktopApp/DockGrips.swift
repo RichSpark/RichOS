@@ -18,7 +18,7 @@ final class DockGrips {
     var action: ((Target, NSEvent) -> Void)?
     var cancel: (() -> Void)?
     var fill: ((UUID) -> Void)?
-    var keyboard: ((Target) -> Void)?
+    var keyboard: ((Target, NSEvent?) -> Void)?
     private var panels: [Panel] = []
     private var targets: [Target] = []
     var windowNumbers: Set<CGWindowID> { Set(panels.compactMap { CGWindowID(exactly: $0.windowNumber) }) }
@@ -26,13 +26,72 @@ final class DockGrips {
     private final class Panel: NSPanel {
         override var canBecomeKey: Bool { true }
         override var canBecomeMain: Bool { false }
+        weak var owner: DockGrips?
+
+        override func becomeKey() {
+            super.becomeKey()
+            (contentView as? Grip)?.updateAppearance()
+        }
+
+        override func resignKey() {
+            super.resignKey()
+            (contentView as? Grip)?.updateAppearance()
+        }
+
+        override func sendEvent(_ event: NSEvent) {
+            if event.type == .keyDown, event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+                switch event.keyCode {
+                case 48:
+                    owner?.advance(from: self, backwards: event.modifierFlags.contains(.shift))
+                    return
+                case 53:
+                    owner?.cancel?()
+                    resignKey()
+                    return
+                case 36, 76, 49:
+                    if let button = firstResponder as? NSButton { button.performClick(nil); return }
+                default: break
+                }
+            }
+            super.sendEvent(event)
+        }
+    }
+
+    /// Keep each control at its document's level. Making it key doesn't
+    /// bring the group forward or change the user's document order.
+    func focus() -> Bool {
+        guard let panel = panels.first(where: { ($0.contentView as? Grip)?.target.seam == nil }) ?? panels.first
+        else { return false }
+        panel.makeKey()
+        return panel.makeFirstResponder(panel.contentView)
+    }
+
+    private func advance(from panel: Panel, backwards: Bool) {
+        guard let i = panels.firstIndex(of: panel) else { return }
+        if let grip = panel.contentView as? Grip {
+            if backwards && panel.firstResponder === grip.fill {
+                panel.makeFirstResponder(grip)
+                return
+            }
+            if !backwards && panel.firstResponder === grip && !grip.fill.isHidden {
+                panel.makeFirstResponder(grip.fill)
+                return
+            }
+        }
+        let next = panels[(i + (backwards ? -1 : 1) + panels.count) % panels.count]
+        next.makeKey()
+        if backwards, let grip = next.contentView as? Grip, !grip.fill.isHidden {
+            next.makeFirstResponder(grip.fill)
+        } else {
+            next.makeFirstResponder(next.contentView)
+        }
     }
 
     private final class Grip: NSView {
         let target: Target
         weak var owner: DockGrips?
         private var tracking: NSTrackingArea?
-        private let fill = NSButton(title: "Fill", target: nil, action: nil)
+        let fill = NSButton(title: "Fill", target: nil, action: nil)
         var indicated = false { didSet { if oldValue != indicated { needsDisplay = true } } }
         private var hot = false { didSet { updateAppearance() } }
         private var expanded = false
@@ -63,25 +122,14 @@ final class DockGrips {
         @objc private func toggleFill() { owner?.fill?(target.group) }
 
         override func accessibilityPerformPress() -> Bool {
-            owner?.keyboard?(target)
+            owner?.keyboard?(target, nil)
             return owner != nil
         }
 
-        override func becomeFirstResponder() -> Bool {
-            let ok = super.becomeFirstResponder()
-            if ok { updateAppearance(focused: true) }
-            return ok
-        }
-        override func resignFirstResponder() -> Bool {
-            let ok = super.resignFirstResponder()
-            if ok { updateAppearance(focused: false) }
-            return ok
-        }
-
-        private func updateAppearance(focused: Bool? = nil) {
+        func updateAppearance() {
             needsDisplay = true
             guard let window, let wide = target.expanded else { return }
-            let open = hot || (focused ?? (window.isKeyWindow && window.firstResponder === self))
+            let open = hot || window.isKeyWindow
             guard expanded != open else { return }
             expanded = open
             let frame = open ? wide : target.frame
@@ -117,7 +165,7 @@ final class DockGrips {
         override func keyDown(with event: NSEvent) {
             switch event.keyCode {
             case 53: owner?.cancel?()
-            case 36, 49, 123...126: owner?.keyboard?(target)
+            case 36, 49, 76, 123...126: owner?.keyboard?(target, event)
             default: super.keyDown(with: event)
             }
         }
@@ -139,7 +187,7 @@ final class DockGrips {
             theme.card.setFill()
             shape.fill()
             accent.setStroke()
-            shape.lineWidth = indicated ? 2 : 1
+            shape.lineWidth = indicated || window?.isKeyWindow == true ? 2 : 1
             shape.stroke()
             accent.setFill()
             if expanded {
@@ -199,6 +247,7 @@ final class DockGrips {
                                width: target.frame.width, height: target.frame.height)
             let panel = Panel(contentRect: frame,
                               styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.owner = self
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.hasShadow = false
