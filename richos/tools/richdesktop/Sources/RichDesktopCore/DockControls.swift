@@ -1,6 +1,31 @@
 import Foundation
 import CoreGraphics
 
+/// Keep action labels clear of every drop target, including neighboring spans.
+/// If a cell is crowded its optional name can yield to the action and pads.
+public func dockCaption(size: CGSize, near point: CGPoint, inside area: CGRect, avoiding obstacles: [CGRect]) -> CGRect? {
+    guard size.width > 0, size.height > 0, size.width <= area.width, size.height <= area.height else { return nil }
+    let x = min(area.maxX - size.width, max(area.minX, point.x - size.width / 2))
+    let y = min(area.maxY - size.height, max(area.minY, point.y - size.height / 2))
+    let preferred = CGRect(origin: CGPoint(x: x, y: y), size: size)
+    let exclusions = obstacles.map { $0.insetBy(dx: -5, dy: -5) }
+    if !exclusions.contains(where: { $0.intersects(preferred) }) { return preferred }
+    var best: CGRect?
+    var distance = CGFloat.infinity
+    for r in exclusions {
+        for origin in [CGPoint(x: x, y: r.maxY), CGPoint(x: x, y: r.minY - size.height),
+                       CGPoint(x: r.maxX, y: y), CGPoint(x: r.minX - size.width, y: y)] {
+            let candidate = CGRect(origin: origin, size: size)
+            let d = hypot(origin.x - x, origin.y - y)
+            if d < distance, area.contains(candidate), !exclusions.contains(where: { $0.intersects(candidate) }) {
+                best = candidate
+                distance = d
+            }
+        }
+    }
+    return best
+}
+
 extension DockLayout {
     public struct Seam: Equatable, Sendable {
         public let path: [Bool]

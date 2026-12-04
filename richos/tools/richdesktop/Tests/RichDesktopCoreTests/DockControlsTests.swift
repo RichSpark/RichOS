@@ -2,6 +2,16 @@ import XCTest
 @testable import RichDesktopCore
 
 final class DockControlsTests: XCTestCase {
+    func testCaptionYieldsToBothNestedPadsAndStaysOnScreen() throws {
+        let pads = [CGRect(x: 475, y: 40, width: 84, height: 56), CGRect(x: 475, y: 103, width: 84, height: 56)]
+        let size = CGSize(width: 210, height: 36)
+        let point = CGPoint(x: 517, y: 98)
+        let label = try XCTUnwrap(dockCaption(size: size, near: point, inside: safe, avoiding: pads))
+        XCTAssertTrue(safe.contains(label))
+        XCTAssertFalse(pads.contains { $0.intersects(label) })
+        XCTAssertNil(dockCaption(size: size, near: point, inside: label, avoiding: [label]))
+    }
+
     let safe = CGRect(x: 0, y: 25, width: 1280, height: 710)
     let group = DockLayout(frame: CGRect(x: 100, y: 120, width: 900, height: 500),
                            tree: .split(horizontal: true, share: 0.5, first: .window(UUID()),

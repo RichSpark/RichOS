@@ -67,7 +67,7 @@ final class DockOutline {
     @discardableResult
     func show(on display: DisplayCoordinates, scale: CGFloat, source: UUID, names: [UUID: String],
               offers: [DockOffer], selected: DockOffer?, frames: [UUID: CGRect] = [:],
-              message: String, anchor: CGPoint, settlingFrom: [UUID: CGRect]? = nil) -> Bool {
+              message: String, anchor: CGPoint, icons: [UUID: NSImage] = [:], settlingFrom: [UUID: CGRect]? = nil) -> Bool {
         let span = DesktopTiming.Span()
         stopRefresh()
         preview = DockPreview()
@@ -112,18 +112,25 @@ final class DockOutline {
             if dashed { path.setLineDash([7, 5], count: 2, phase: 0) }
             path.stroke()
         }
-        func label(_ text: String, at point: CGPoint, edge: NSColor) {
+        let visible = local(display.nativeSafeFrame.intersection(bounds)).insetBy(dx: 5, dy: 5)
+        var occupied = offers.compactMap(\.pad).map(local)
+        func label(_ text: String, at point: CGPoint, edge: NSColor, cell: CGRect? = nil, icon: NSImage? = nil) {
             guard !text.isEmpty else { return }
             let attrs: [NSAttributedString.Key: Any] = [.font: DesktopFonts.text(16, weight: .medium),
                                                        .foregroundColor: theme.ink]
             let string = NSAttributedString(string: text, attributes: attrs)
             let size = string.size()
-            let area = local(display.nativeSafeFrame.intersection(bounds)).insetBy(dx: 5, dy: 5)
-            let w = min(area.width, size.width + 26), h = size.height + 16
-            let rect = CGRect(x: min(area.maxX - w, max(area.minX, point.x - w / 2)),
-                              y: min(area.maxY - h, max(area.minY, point.y - h / 2)), width: w, height: h)
-            box(rect, theme.card, edge, 1.5, radius: 12)
-            string.draw(with: rect.insetBy(dx: 13, dy: 8), options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin])
+            let area = cell.map { visible.intersection($0) } ?? visible
+            let inset: CGFloat = icon == nil ? 0 : 26
+            let extent = CGSize(width: min(area.width, size.width + 26 + inset), height: size.height + 16)
+            guard extent.width > inset + 32,
+                  let rect = dockCaption(size: extent, near: point, inside: area, avoiding: occupied) else { return }
+            occupied.append(rect)
+            box(rect, theme.card, edge, 1.5, radius: 10)
+            icon?.draw(in: CGRect(x: rect.minX + 10, y: rect.midY - 10, width: 20, height: 20))
+            let textRect = CGRect(x: rect.minX + 13 + inset, y: rect.minY + 8,
+                                  width: rect.width - 26 - inset, height: size.height)
+            string.draw(with: textRect, options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin])
         }
         for (id, rect) in destinations {
             if let settlingFrom {
@@ -142,7 +149,6 @@ final class DockOutline {
             let line = id == source ? theme.goldText : theme.ink
             box(r, (id == source ? theme.gold : theme.ground).withAlphaComponent(0.18), theme.ground, 4)
             box(r, .clear, line, 2, dashed: true)
-            label(names[id] ?? "", at: CGPoint(x: r.midX, y: r.midY), edge: line)
         }
         for offer in offers {
             guard let pad = offer.pad else { continue }
@@ -150,7 +156,14 @@ final class DockOutline {
             box(r, theme.card, active ? theme.goldText : theme.control, active ? 3 : 1.5)
             guard let change = offer.change, let group = change.after.group(of: source),
                   let layout = change.after.groups[group], let plan = layout.plan(scale: scale) else {
-                label("×", at: CGPoint(x: r.midX, y: r.midY), edge: theme.attention)
+                let cross = NSBezierPath()
+                for sign: CGFloat in [-1, 1] {
+                    cross.move(to: CGPoint(x: r.midX - 7, y: r.midY - sign * 7))
+                    cross.line(to: CGPoint(x: r.midX + 7, y: r.midY + sign * 7))
+                }
+                theme.attention.setStroke()
+                cross.lineWidth = 2
+                cross.stroke()
                 continue
             }
             let inner = r.insetBy(dx: 12, dy: 9)
@@ -165,6 +178,13 @@ final class DockOutline {
         let p = selected?.pad ?? CGRect(origin: anchor, size: .zero)
         let y = p.minY - display.nativeSafeFrame.minY > 55 ? p.minY - 26 : p.maxY + 26
         label(message, at: CGPoint(x: p.midX - bounds.minX, y: bounds.maxY - y), edge: theme.goldText)
+        if settlingFrom == nil {
+            for (id, rect) in destinations {
+                let cell = local(rect).insetBy(dx: 8, dy: 8)
+                label(names[id] ?? "", at: CGPoint(x: cell.midX, y: cell.midY),
+                      edge: id == source ? theme.goldText : theme.ink, cell: cell, icon: icons[id])
+            }
+        }
         NSGraphicsContext.restoreGraphicsState()
         guard let image = context.makeImage() else { clear(); return false }
         let view = NSImageView(frame: CGRect(origin: .zero, size: bounds.size))

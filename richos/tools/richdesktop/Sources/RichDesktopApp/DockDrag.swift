@@ -329,16 +329,22 @@ final class DockDrag {
         if p.pull.canceled { message = p.pull.freely ? "Move freely" : "Canceled" }
         else if competing(p) { message = "Move freely" }
         else if let selected {
-            message = selected.change == nil ? "Doesn’t fit here" :
-                selected.side.rawValue.capitalized + " · " + selected.span.compactMap { p.names[$0] }.joined(separator: " + ")
+            let side = selected.side.rawValue.capitalized + (selected.side.horizontal ? " of " : " ")
+            let names = selected.span.compactMap { p.names[$0] }
+            let target = names.count > 2 ? "all \(names.count) windows" : names.joined(separator: " and ")
+            message = selected.change == nil ? "Doesn’t fit here" : side + target
             if selected.checksSize { message += " · Size needs checking" }
+            message += " · Esc cancels"
         } else if linked { message = p.pull.pulled ? "Release to undock · Esc cancels" : "Pull farther to undock" }
         else if target == nil { message = "Move · Esc cancels" }
         guard changedTarget || message != p.message || selected != p.selected else { return }
         p.message = message
         p.selected = selected
         guard outline.show(on: p.display, scale: p.scale, source: drop.source, names: p.names,
-                           offers: p.offers, selected: selected, message: message, anchor: p.last.point) else { abort(); return }
+                           offers: p.offers, selected: selected, message: message, anchor: p.last.point,
+                           icons: selected?.change?.result.keys.reduce(into: [:]) {
+                               $0[$1] = p.windows[$1]?.application.icon
+                           } ?? [:]) else { abort(); return }
     }
 
     private func release(_ p: Press) {
