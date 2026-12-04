@@ -827,6 +827,28 @@ const SURFACES = [
     },
   },
   {
+    name: "meeting-recording",
+    what: "the recording company, sharing reminder and private finding controls",
+    preset: { meetingNotes: {} },
+    drive: async (p) => {
+      await p.click('.nav-thread[data-thread-id="hiring"]');
+      await atHiringThread(p);
+      await p.evaluate(() => {
+        const bridge = window.RichBridge;
+        const invoke = bridge.invoke;
+        bridge.invoke = (cmd, args) => cmd === "meeting_check" && args.action === "list"
+          ? Promise.resolve([{ id: "selected", found: true }]) : invoke(cmd, args);
+        window.__RICHOS_MOCK__.meetingSet({
+          recording: true, conversation: { thread: "hiring", entity: "northwind", title: "Planning" },
+        });
+      });
+      await p.waitForSelector("#meeting-scope:not([hidden])");
+      await p.evaluate(() => window.RichMeetingNotes.refreshChecks(true));
+      await p.waitForSelector("#meeting-checks .rb-selection button");
+      await pageSettled(p);
+    },
+  },
+  {
     name: "meeting-notes-processing",
     what: "paused meeting prompts, notes processing and the calendar reconnect notice with its manual sign-in address",
     preset: {
