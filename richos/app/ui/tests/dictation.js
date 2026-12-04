@@ -581,6 +581,18 @@ async function main() {
     assertEqual(await writing.getAttribute('aria-checked'),'false',"declining leaves it off");
     assert(!(await calls(page)).some(c=>c.startsWith('dictation_writing_allowed:')),"declining saves nothing");
     await writing.click();
+    // A consent the app could not save is said in the notice itself; the switch stays off.
+    await page.evaluate(()=>{
+      const bridge=window.RichBridge, invoke=bridge.invoke;
+      bridge.invoke=function(cmd,args){
+        if (cmd==="dictation_writing_allowed"&&args&&args.on===true) { bridge.invoke=invoke; return Promise.reject("disk full"); }
+        return invoke.apply(this,arguments);
+      };
+    });
+    await notice.getByRole('button',{name:'Continue',exact:true}).click();
+    await page.waitForSelector('#dict-writing-panel .rp-status');
+    assertEqual(await text(page,'#dict-writing-panel .rp-status'),"Your change wasn't saved. Try again.","the failed save is said in the notice");
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"a failed save leaves it off");
     await notice.getByRole('button',{name:'Continue',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('[data-act="writing-allowed"]').getAttribute('aria-checked')==='true');
     assertEqual(await notice.count(),0,"the notice closes once accepted");
@@ -748,6 +760,12 @@ async function main() {
     ["writing-notice", ALLOWED, async p => {
       await sheet(p); await p.locator('[data-act="voc-more"]').click();
       await p.locator('[data-act="writing-allowed"]').click(); await p.waitForSelector('#dict-writing-notice');
+    }],
+    ["writing-notice-failed", ALLOWED, async p => {
+      await sheet(p); await p.locator('[data-act="voc-more"]').click();
+      await p.locator('[data-act="writing-allowed"]').click(); await p.waitForSelector('#dict-writing-notice');
+      await p.evaluate(()=>{ window.RichBridge.invoke=(cmd,args)=>cmd==="dictation_writing_allowed"&&args&&args.on===true?Promise.reject("disk full"):Promise.resolve({allowed:false}); });
+      await p.locator('[data-act="writing-consent"]').click(); await p.waitForSelector('#dict-writing-panel .rp-status');
     }],
   ];
   const ROOTS = "#dictation-sheet:not([hidden]) .dict-panel, #set-dictation-open";

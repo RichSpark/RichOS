@@ -206,7 +206,7 @@
     }).join("");
     return `<div class="mo-row"><span class="mo-row-main"><span class="mo-row-t">Learn spelling corrections</span><span class="mo-row-s">When you dictate again in the same supported field, RichScribe can check a short stretch of text around the last insertion. It saves up to 64 name changes on this Mac across companies and records whether the text changed. After two matching corrections it can reuse a spelling. Turning this or automatic cleanup off erases saved changes.</span></span><button class="dict-switch" type="button" role="switch" data-act="learn-spelling" aria-label="Learn spelling corrections" aria-checked="${!!spellingMemory}" ${writingBusy ? "disabled" : ""}></button></div>${rows}<p class="mo-note">${ICON.info}<span>To recover the original wording after cleanup, press Option + ${esc(keyName())} before you dictate again. If the text has changed, you can copy the original instead.</span></p>`;
   }
-  let writingAllowed = false, writingBusy = false, automaticCleanup = false, writingNotice = false;
+  let writingAllowed = false, writingBusy = false, automaticCleanup = false, writingNotice = false, noticeFailed = false;
   // Turning writing assistance on from Settings shows the privacy notice Clean up and Rewrite
   // show: the same writing panel (writing-notice.js, writing-notice.css), over this sheet as the
   // menu shows it over the app. Continue is the consent; Not now, Escape or a click beside it
@@ -226,9 +226,16 @@
       panel.appendChild(layer);
     }
     layer.querySelectorAll('[data-act="writing-cancel"], [data-act="writing-consent"]').forEach(b => { b.disabled = writingBusy; });
+    // A consent that could not be saved is said in the notice, where the answer was given.
+    let failed = layer.querySelector(".rp-status");
+    if (noticeFailed && !failed) {
+      failed = document.createElement("p"); failed.className = "rp-status is-bad"; failed.setAttribute("role", "alert");
+      failed.textContent = "Your change wasn't saved. Try again.";
+      layer.querySelector(".rp-body").appendChild(failed);
+    } else if (!noticeFailed && failed) failed.remove();
   }
   function closeNotice() {
-    writingNotice = false; paintNotice();
+    writingNotice = false; noticeFailed = false; paintNotice();
     const sw = col && col.querySelector('[data-act="writing-allowed"]'); if (sw) sw.focus({preventScroll:true});
   }
   window.addEventListener("richos:company-order-changed", () => {
@@ -375,12 +382,12 @@
       case "writing-consent": {
         if (writingBusy) return;
         if (!writingAllowed && button.dataset.act === "writing-allowed") {
-          writingNotice = true; paintNotice(); $("dict-writing-notice").querySelector('[data-act="writing-cancel"]').focus(); break;
+          writingNotice = true; noticeFailed = false; paintNotice(); $("dict-writing-notice").querySelector('[data-act="writing-cancel"]').focus(); break;
         }
         const on = !writingAllowed;
         writingBusy = true; vocabularyEpoch++; paint(); paintNotice();
         try { const next = await bridge.invoke("dictation_writing_allowed", {on}); writingAllowed = !!next.allowed; vocabularyError = null; }
-        catch (_error) { vocabularyError = "Your change wasn't saved. Try again."; }
+        catch (_error) { if (writingNotice) noticeFailed = true; else vocabularyError = "Your change wasn't saved. Try again."; }
         finally { writingBusy = false; paint(); }
         if (writingAllowed || !on) closeNotice(); else paintNotice();
         break;

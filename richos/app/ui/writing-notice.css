@@ -19,3 +19,6 @@
 .rpanel .rp-acts .dov-btn { height: 2.375rem; padding: 0 1.125rem; border-radius: 1.1875rem; }
 .rpanel .rp-copy { margin: 0; font-size: 1rem; color: var(--ink); line-height: 1.55; }
 .rpanel .rp-address { color: var(--ink-soft); font-size: 1rem; overflow-wrap: anywhere; }
+.rpanel .rp-status { display: flex; gap: 8px; align-items: center; margin: 0; font-size: 1rem; font-weight: 600; color: var(--ink); min-height: 1.5rem; }
+.rpanel .rp-status svg { width: 18px; height: 18px; color: var(--gold-text); }
+.rpanel .rp-status.is-bad { color: var(--gold-text); }
