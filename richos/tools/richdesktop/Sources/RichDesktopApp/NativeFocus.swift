@@ -540,13 +540,26 @@ private final class NativePlacementQueue: @unchecked Sendable {
     /// Use the same identity check, readback and bounded repair as a live
     /// edit. Never adopt an unrelated move between the size and position.
     private func position(_ window: NativeWindow, from original: CGRect, to frame: CGRect,
-                          safe: CGRect, generation: Int) -> CGRect? {
+                          safe: CGRect, generation: Int, returning: Bool = false) -> CGRect? {
         guard currentGeneration == generation, window.isCurrent(in: WindowAccessibility.order()) else { return nil }
         if original == frame { return window.currentFrame() == original ? original : nil }
         let id = UUID()
         var request = DockPlacement(windows: [id: window], released: [:], original: [id: original], desired: [id: frame],
                                     safe: safe, tolerance: 0.5, permit: DockWritePermit())
         request.allowsRedraw = true
+        if returning {
+            // macOS can give an app a size on display change that the
+            // app itself then refuses by a pixel. Keep its actual size
+            // and return the title bar. Never undo that near-exact return
+            // by putting the window back in the temporary view.
+            request.correction = { answers in
+                guard answers.count == 1, let answer = answers.first else { return nil }
+                let actual = CGRect(origin: frame.origin, size: answer.observed)
+                guard actual.intersects(safe) else { return nil }
+                return DockChange(name: "Return", before: DockArrangement(), after: DockArrangement(),
+                                  original: [id: original], result: [id: actual])
+            }
+        }
         return placeVerified(request, generation: generation).accepted?[id]
     }
 
@@ -579,7 +592,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 let visible = area.intersection(strip)
                 return visible.width >= min(80, strip.width) && visible.height == strip.height
             }
-            guard let safe, let actual = position(move.window, from: live, to: before, safe: safe, generation: generation) else {
+            guard let safe, let actual = position(move.window, from: live, to: before, safe: safe, generation: generation, returning: true) else {
                 trace.notice("Return could not place a retained window")
                 if currentGeneration == generation { moves[identity] = nil }
                 complete = false
