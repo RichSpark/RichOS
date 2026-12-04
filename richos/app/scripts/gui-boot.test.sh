@@ -409,6 +409,8 @@ declare_rules() {
     'the companion observed a microphone owner transition'
   routine '^\[richos\] meeting notes: the watcher ended; starting it again$' \
     'a watcher completed and is restarted; watcher errors remain unaccounted'
+  routine '^\[richos\] meeting notes: supplied instructions, history root granted=(true|false)$' \
+    'A company conversation gets meeting instructions even before its first recording creates the folder.'
   routine '^\[richos\] meeting notes: ask placement=true elapsed_ms=[0-9]+$' \
     'Ask opened the recording conversation beside the call'
   routine '^\[richos\] meeting notes: selected check outcome=(finding|no_match) elapsed_ms=[0-9]+$' \
@@ -426,8 +428,11 @@ declare_rules() {
     '[richos] meeting notes: the watcher could not run: it exited with exit status: 1' \
     'A companion that cannot watch is not a healthy meeting startup.'
   refused 'meeting notes folder failed' \
-    '[richos] meeting notes: /m/meeting-notes could not be made for Rich to read: permission denied' \
-    'A failed notes folder cannot be certified by the healthy meeting startup rules.'
+    '[richos] meeting notes: company folder unavailable (PermissionDenied)' \
+    'An inaccessible company folder must remain visible.'
+  refused 'meeting notes folder redirected' \
+    '[richos] meeting notes: skipped redirected company folder' \
+    'A redirected company folder is unsafe to grant.'
   refused 'meeting panel failed' \
     '[richos] meeting notes: the panel window could not be built: unavailable' \
     'A panel construction failure must remain visible.'
@@ -1039,6 +1044,8 @@ fi
 # output may race the boot-complete line, but cannot turn a failure into routine noise.
 { healthy_log
   printf '%s\n' \
+    '[richos] meeting notes: supplied instructions, history root granted=true' \
+    '[richos] meeting notes: supplied instructions, history root granted=false' \
     '[richos] meeting notes: the panel window is built' \
     '[richos] meeting notes: the panel laid out 420 x 200 (hidden)' \
     '[richos] meeting notes: microphone in use: Zoom (pid 42)' \
