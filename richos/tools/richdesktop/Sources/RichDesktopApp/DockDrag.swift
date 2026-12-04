@@ -419,9 +419,9 @@ final class DockDrag {
                 guard let w = windows[member], w.isCurrent(in: stack) else { return nil }
                 return stack.firstIndex { $0.number == w.identity.number && $0.frame.dockMatches(frame, tolerance: 1 / screen.backingScaleFactor) }
             }
-            guard indices.count == plan.frames.count, let rear = indices.max() else { continue }
+            guard indices.count == plan.frames.count, let rear = indices.max(), let front = indices.min() else { continue }
             let covers = (0..<rear).filter { !indices.contains($0) }.map { stack[$0].frame }
-            let anchor = Int(stack[rear].number)
+            let anchor = Int(stack[front].number)
             for seam in group.seams(avoiding: covers, scale: screen.backingScaleFactor) {
                 next.append(.init(group: id, frame: seam.frame, anchor: anchor, seam: seam, count: indices.count))
             }

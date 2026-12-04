@@ -2,7 +2,7 @@ import AppKit
 import RichDesktopCore
 
 /// Small ordinary-level input windows. Each one sits immediately above the
-/// rear member, so a newly covering document keeps its native clicks and scrolls.
+/// front member, so a newly covering document keeps its native clicks and scrolls.
 @MainActor
 final class DockGrips {
     struct Target: Equatable {
