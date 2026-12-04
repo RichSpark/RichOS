@@ -15621,7 +15621,32 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
   column-gap: 12px;
   grid-auto-rows: 1.875rem;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scroll-snap-type: y mandatory;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-control) transparent;
+  transition: box-shadow 160ms ease;
+}
+.swear-months::-webkit-scrollbar {
+  width: 6px;
+}
+.swear-months::-webkit-scrollbar-thumb {
+  background: var(--line-control);
+  border-radius: 3px;
+}
+.swear-months.has-above {
+  box-shadow: inset 0 1px 0 var(--line-control);
+}
+.swear-months.has-below {
+  box-shadow: inset 0 -1px 0 var(--line-control);
+}
+.swear-months.has-above.has-below {
+  box-shadow: inset 0 1px 0 var(--line-control), inset 0 -1px 0 var(--line-control);
+}
+.swear-months:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .swear-months li {
   grid-column: 1 / -1;
@@ -15713,6 +15738,9 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
+  .swear-months {
+    transition: none;
+  }
   .swear-card,
   .swear-card.is-open {
     transition: none;
