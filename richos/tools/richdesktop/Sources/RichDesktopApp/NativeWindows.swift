@@ -1,6 +1,22 @@
 import AppKit
+import Darwin
 import ApplicationServices
 import RichDesktopCore
+
+extension NSRunningApplication {
+    /// Finder can be registered without an AppKit launch date. Preserve
+    /// existing attachment dates when available. Otherwise require the
+    /// actual start time of this user's still-running process.
+    var windowLaunchDate: Date? {
+        if let launchDate { return launchDate }
+        guard !isTerminated, processIdentifier > 1 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(processIdentifier, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              info.pbi_uid == getuid(), info.pbi_start_tvsec > 0, !isTerminated else { return nil }
+        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000)
+    }
+}
 
 struct WindowIdentity: Hashable {
     let process: pid_t
@@ -19,7 +35,7 @@ struct NativeWindow {
     func currentFrame() -> CGRect? { WindowAccessibility.frame(element) }
 
     func isCurrent(in order: [WindowOrderEntry]) -> Bool {
-        !application.isTerminated && application.launchDate == identity.launched && order.contains {
+        !application.isTerminated && application.windowLaunchDate == identity.launched && order.contains {
             $0.number == identity.number && $0.process == identity.process
         }
     }
@@ -110,7 +126,7 @@ enum WindowAccessibility {
     }
 
     static func focusedStandardWindow(in app: NSRunningApplication, on display: CGRect) -> WindowIdentity? {
-        guard let launched = app.launchDate else { return nil }
+        guard let launched = app.windowLaunchDate else { return nil }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.12)
         guard let raw = value(root, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
@@ -149,7 +165,7 @@ enum WindowAccessibility {
             if let original = item.source.url {
                 return (value(window, kAXDocumentAttribute) as? String).flatMap(URL.init(string:)) == original
             }
-            guard let attach = item.attachment, attach.process == owner.processIdentifier, attach.launched == owner.launchDate,
+            guard let attach = item.attachment, attach.process == owner.processIdentifier, attach.launched == owner.windowLaunchDate,
                   let bounds = frame(window) else { return false }
             let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
             let sameGeometry = rows.filter { row in
@@ -164,7 +180,7 @@ enum WindowAccessibility {
     }
 
     static func visibility(of window: NativeWindow) -> WorkspaceWindow.Visibility? {
-        if window.application.isTerminated || window.application.launchDate != window.identity.launched { return .closed }
+        if window.application.isTerminated || window.application.windowLaunchDate != window.identity.launched { return .closed }
         if window.application.isHidden { return .hidden }
         if value(window.element, kAXMinimizedAttribute) as? Bool == true { return .minimized }
         if value(window.element, "AXFullScreen") as? Bool == true { return .fullscreen }
@@ -205,7 +221,7 @@ enum WindowAccessibility {
         let rowsByProcess = Dictionary(grouping: stack, by: \.process)
         var matches: [CGWindowID: NativeWindow] = [:]
         for app in applications {
-            guard let windowRows = rowsByProcess[app.processIdentifier], let launched = app.launchDate else { continue }
+            guard let windowRows = rowsByProcess[app.processIdentifier], let launched = app.windowLaunchDate else { continue }
             let root = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(root, timeout)
             let elements = (value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { element -> (AXUIElement, CGRect)? in
@@ -266,7 +282,7 @@ enum WindowAccessibility {
         let currentRows = Dictionary(grouping: current, by: \.process)
         func currentMatch(for row: WindowOrderEntry) -> NativeWindow? {
             guard let match = matches[row.number], match.identity.process == row.process,
-                  !match.application.isTerminated, match.application.launchDate == match.identity.launched,
+                  !match.application.isTerminated, match.application.windowLaunchDate == match.identity.launched,
                   sameGeometry(match.frame, row.frame),
                   currentRows[row.process]?.filter({ sameGeometry(match.frame, $0.frame) }).count == 1 else { return nil }
             return match

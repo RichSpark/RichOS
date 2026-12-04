@@ -20,7 +20,7 @@ final class SavedViewsPanel {
                 let live = view.placements.contains { placement in
                     guard let attachment = members[placement.windowID]?.attachment,
                           let owner = NSRunningApplication(processIdentifier: attachment.process),
-                          owner.launchDate == attachment.launched else { return false }
+                          owner.windowLaunchDate == attachment.launched else { return false }
                     return visible.contains(attachment.number)
                 }
                 let missing = view.placements.filter { placement in

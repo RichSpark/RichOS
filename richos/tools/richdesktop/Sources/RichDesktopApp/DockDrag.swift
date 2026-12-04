@@ -248,9 +248,13 @@ final class DockDrag {
 
     nonisolated private static func lookup(_ row: WindowOrderEntry, _ point: CGPoint, border: Bool, display: CGRect) -> Lookup {
         let number = row.number, pid = row.process
-        guard let app = NSRunningApplication(processIdentifier: pid), let launched = app.launchDate,
-              let before = WindowAccessibility.row(number), before.process == pid,
-              border || before.frame.size == row.frame.size else { return .reject("owner or size changed") }
+        guard let app = NSRunningApplication(processIdentifier: pid), let launched = app.windowLaunchDate else {
+            return .reject("unverified app lifetime")
+        }
+        guard let before = WindowAccessibility.row(number), before.process == pid else {
+            return .retry("pressed window unavailable")
+        }
+        guard border || before.frame.size == row.frame.size else { return .reject("size changed") }
         let root = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(root, 0.08)
         let x = before.frame.minX + point.x - row.frame.minX

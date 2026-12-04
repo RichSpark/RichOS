@@ -1702,7 +1702,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktopPreview = WindowAccessibility.order().compactMap { row in
             guard row.frame.intersects(coordinates.nativeFrame), let owner = apps[row.process] else { return nil }
             let linked = known[row.number].flatMap {
-                $0.identity.process == row.process && $0.identity.launched == owner.launchDate ? $0 : nil
+                $0.identity.process == row.process && $0.identity.launched == owner.windowLaunchDate ? $0 : nil
             }
             return CanvasMapPreview(frame: row.frame, name: linked?.title ?? owner.localizedName ?? "Window", icon: owner.icon)
         }
