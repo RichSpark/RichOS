@@ -66,6 +66,24 @@ final class DockDropTests: XCTestCase {
                                     now: original.offsetBy(dx: 28, dy: 130), safe: area, display: display))
     }
 
+    func testFreeAxisCatchesUpAtPhysicalBottomAfterThePointerStops() {
+        let display = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        let safe = CGRect(x: 0, y: 25, width: 1280, height: 709)
+        let original = CGRect(x: 440, y: 175, width: 810, height: 520)
+        let start = CGPoint(x: 530, y: 182), end = CGPoint(x: 414, y: 357.5)
+        var motion = DockMotion()
+        func tracks(_ pointer: CGPoint, x: CGFloat, y: CGFloat) -> Bool {
+            motion.follows(from: start, to: pointer, original: original,
+                           now: CGRect(origin: CGPoint(x: x, y: y), size: original.size),
+                           safe: safe, display: display)
+        }
+        XCTAssertFalse(tracks(end, x: 324, y: 280))
+        XCTAssertTrue(tracks(CGPoint(x: 480, y: 252), x: 390, y: 245))
+        XCTAssertTrue(tracks(end, x: 332, y: 280))
+        XCTAssertTrue(tracks(end, x: 324, y: 280))
+        XCTAssertFalse(tracks(end, x: 326, y: 280))
+    }
+
     func testNativeConstraintRequiresPriorMotionAndRejectsAnIndependentMove() {
         let original = CGRect(x: 340, y: 120, width: 750, height: 480)
         let area = CGRect(x: 0, y: 25, width: 1280, height: 709)

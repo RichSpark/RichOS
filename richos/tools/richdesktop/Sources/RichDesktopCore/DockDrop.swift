@@ -202,8 +202,18 @@ public struct DockMotion {
             across <= max(12, distance / 12)
         let direct = abs(x - dx) <= 12 && abs(y - dy) <= 12
         if !direct && !following {
-            guard let last, point != last.pointer || now.origin == last.origin else { return false }
+            guard let last else { return false }
+            let stationaryChange = point == last.pointer && now.origin != last.origin
             func constrained(by bounds: CGRect) -> Bool {
+                // Native tracking can finish the free axis a frame after the
+                // pointer stops at a display limit. Recognize the exact end
+                // of this established title drag, never a nearby later move.
+                let desired = CGPoint(x: original.minX + dx, y: original.minY + dy)
+                let limited = CGPoint(x: min(max(desired.x, bounds.minX), bounds.maxX - now.width),
+                                      y: min(max(desired.y, bounds.minY), bounds.maxY - now.height))
+                if desired != limited, bounds.contains(now),
+                   abs(now.minX - limited.x) <= 0.5, abs(now.minY - limited.y) <= 0.5 { return true }
+                guard !stationaryChange else { return false }
                 let clamped = abs(now.maxY - bounds.maxY) <= 2 || abs(now.minY - bounds.minY) <= 2 ||
                     abs(now.maxX - bounds.maxX) <= 2 || abs(now.minX - bounds.minX) <= 2
                 return clamped &&
@@ -216,7 +226,7 @@ public struct DockMotion {
             func resists(_ travel: CGFloat, _ actual: CGFloat) -> Bool {
                 actual >= min(0, travel) - 12 && actual <= max(0, travel) + 12
             }
-            let resisted = onTitle && ((abs(y) >= 3 && abs(y - dy) <= 12 && resists(dx, x)) ||
+            let resisted = !stationaryChange && onTitle && ((abs(y) >= 3 && abs(y - dy) <= 12 && resists(dx, x)) ||
                                        (abs(x) >= 3 && abs(x - dx) <= 12 && resists(dy, y)))
             guard resisted || constrained(by: safe) || display.map(constrained) == true else { return false }
         }
