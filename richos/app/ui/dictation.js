@@ -740,8 +740,9 @@
 
   // ---- the sheet's controls ---------------------------------------------------------------
   sheet.addEventListener("click", async event => {
+    // A click beside the writing notice, on the sheet or around it, answers the notice alone.
+    if (writingNotice && (event.target === sheet || event.target.id === "dict-writing-notice")) { if (!writingBusy) closeNotice(); return; }
     if (event.target === sheet) { close(); return; }
-    if (event.target.id === "dict-writing-notice") { if (!writingBusy) closeNotice(); return; }
     const b = event.target.closest("[data-act]");
     if (!b || !sheet.contains(b)) return;
     if (b.dataset.act.startsWith("voc-") || ["writing-allowed", "writing-consent", "writing-cancel", "writing-privacy", "automatic-cleanup", "learn-spelling", "forget-spelling"].includes(b.dataset.act)) { await vocabularyAction(b); return; }

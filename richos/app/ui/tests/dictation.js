@@ -556,6 +556,18 @@ async function main() {
     assert(await page.locator('#dictation-sheet').isVisible(),"Escape closes the notice, not Settings");
     assertEqual(await writing.getAttribute('aria-checked'),'false',"Escape leaves it off");
     assert(!(await calls(page)).some(c=>c.startsWith('dictation_writing_allowed:')),"Escape saves nothing");
+    // A click beside the notice, out on the dimmed app around Settings, closes the notice alone.
+    await writing.click();
+    await notice.waitFor();
+    const beside=await page.evaluate(()=>{
+      const r=document.querySelector('#dictation-sheet .dict-panel').getBoundingClientRect(), x=Math.round(r.left/2), y=Math.round(r.top+r.height/2);
+      return {x, y, onSheet:document.elementFromPoint(x,y)===document.getElementById('dictation-sheet')};
+    });
+    assert(beside.onSheet,"the point beside Settings is the sheet's own surround: "+JSON.stringify(beside));
+    await page.mouse.click(beside.x, beside.y);
+    await notice.waitFor({state:'detached'});
+    assert(await page.locator('#dictation-sheet').isVisible(),"a click beside the notice closes the notice, not Settings");
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"a click beside it leaves it off");
     await writing.click();
     await notice.waitFor();
     const words=await text(page,'#dict-writing-notice');
