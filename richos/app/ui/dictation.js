@@ -357,7 +357,11 @@
       case "writing-consent": {
         if (writingBusy) return;
         if (!writingAllowed && button.dataset.act === "writing-allowed") {
-          writingNotice = true; paint(); col.querySelector('[data-act="writing-decline"]').focus({preventScroll:true}); break;
+          // The notice opens below the switch, often past the sheet's fold: scroll it into view,
+          // or the click still looks like nothing happened (the CEO's report, 2026-12-04).
+          writingNotice = true; paint();
+          col.querySelector("#dict-writing-notice").scrollIntoView({block:"nearest"});
+          col.querySelector('[data-act="writing-decline"]').focus({preventScroll:true}); break;
         }
         const on = !writingAllowed;
         writingBusy = true; vocabularyEpoch++; paint();

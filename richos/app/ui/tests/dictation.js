@@ -524,8 +524,18 @@ async function main() {
     const writing=page.getByRole('switch',{name:'Allow writing assistance with Claude',exact:true});
     const notice=page.getByRole('group',{name:'Writing assistance',exact:true});
     assertEqual(await notice.count(),0,"no notice before the click");
+    // The switch at the bottom of the sheet's visible part, where the notice opens past the fold.
+    await writing.evaluate(n=>n.scrollIntoView({block:"end"}));
     await writing.click();
     await notice.waitFor();
+    const seen=()=>page.evaluate(()=>{
+      const n=document.getElementById('dict-writing-notice');
+      let s=n.parentElement;
+      while(s&&!(s.scrollHeight>s.clientHeight&&/(auto|scroll)/.test(getComputedStyle(s).overflowY))) s=s.parentElement;
+      const r=n.getBoundingClientRect(),c=s?s.getBoundingClientRect():{top:0,bottom:innerHeight};
+      return r.top>=Math.max(c.top,0)-1&&r.bottom<=Math.min(c.bottom,innerHeight)+1;
+    });
+    assert(await seen(),"the notice is scrolled into view when the switch is clicked, or the click looks like nothing happened");
     const words=await text(page,'#dict-writing-notice');
     assert(words.includes("Your text and editing instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits."),"the menu's own notice wording: "+words);
     assert(words.includes("www.anthropic.com/legal/privacy"));
