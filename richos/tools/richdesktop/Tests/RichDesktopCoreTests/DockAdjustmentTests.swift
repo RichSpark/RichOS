@@ -9,6 +9,18 @@ final class DockAdjustmentTests: XCTestCase {
                    tree: .split(horizontal: true, share: 0.5, first: .window(a), second: .window(b)))
     }
 
+    func testMakeRoomForBothSizesDuringDropAndRepair() {
+        let original = CGRect(x: 505, y: 190, width: 708, height: 480)
+        let released = CGRect(x: -99, y: 463, width: 708, height: 480)
+        let proposed = CGRect(x: 65, y: 383, width: 620, height: 342)
+        for (from, to) in [(released, proposed), (proposed, original)] {
+            let point = from.roomToResize(to: to, inside: safe)
+            XCTAssertTrue(safe.contains(CGRect(origin: point, size: from.size)))
+            XCTAssertTrue(safe.contains(CGRect(origin: point, size: to.size)))
+        }
+        XCTAssertEqual(proposed.roomToResize(to: original, inside: safe), original.origin)
+    }
+
     func testMoveClampsAsOneAndNeverResizes() throws {
         let moved = try XCTUnwrap(pair.translated(by: CGPoint(x: 600, y: -100), inside: safe, scale: 2))
         XCTAssertEqual(moved.frame, CGRect(x: 380, y: 25, width: 900, height: 520))

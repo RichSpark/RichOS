@@ -100,16 +100,12 @@ struct DockPlacement {
         func place(_ id: UUID) -> Bool {
             guard let target = targets[id], let w = windows[id], let before = last[id], unchanged(id) else { return false }
             if before.size != target.size {
-                // Make room first when growing toward a screen boundary.
-                if target.width + before.minX > safe.maxX ||
-                    target.height + before.minY > safe.maxY {
-                    let room = CGPoint(x: min(before.minX, target.minX), y: min(before.minY, target.minY))
-                    if room != before.origin {
-                        _ = WindowAccessibility.move(w.element, to: room)
-                        guard let observed = live(id) else { return false }
-                        last[id] = observed
-                        guard unchanged(id) else { return false }
-                    }
+                let room = before.roomToResize(to: target, inside: safe)
+                if room != before.origin {
+                    _ = WindowAccessibility.move(w.element, to: room)
+                    guard let observed = live(id) else { return false }
+                    last[id] = observed
+                    guard unchanged(id) else { return false }
                 }
                 let answered = WindowAccessibility.resize(w.element, to: target.size)
                 guard let actual = live(id) else { return false }
@@ -156,10 +152,18 @@ struct DockPlacement {
             let strip = CGRect(origin: origin, size: CGSize(width: restoreSize ? before.width : now.width, height: 22))
             let visible = safe.intersection(strip)
             if visible.width >= min(80, strip.width), visible.height == strip.height {
-                if restoreSize, live(id) == now, permit.owns(w.identity) {
+                var expected = now
+                if restoreSize && restoreOrigin {
+                    let room = now.roomToResize(to: before, inside: safe)
+                    if room != now.origin, live(id) == now, permit.owns(w.identity) {
+                        _ = WindowAccessibility.move(w.element, to: room)
+                        if let moved = live(id), moved.origin == room { expected = moved }
+                    }
+                }
+                if restoreSize, live(id) == expected, permit.owns(w.identity) {
                     _ = WindowAccessibility.resize(w.element, to: before.size)
                 }
-                if restoreOrigin, live(id)?.origin == applied.origin, permit.owns(w.identity) {
+                if restoreOrigin, live(id)?.origin == expected.origin, permit.owns(w.identity) {
                     _ = WindowAccessibility.move(w.element, to: before.origin)
                 }
             }

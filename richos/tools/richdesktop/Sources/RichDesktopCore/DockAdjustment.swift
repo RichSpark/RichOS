@@ -1,5 +1,16 @@
 import Foundation
 
+extension CGRect {
+    /// Some apps clamp an AX size to the space below the current title bar.
+    /// Use the same safe intermediate origin for forward placement and repair.
+    public func roomToResize(to target: CGRect, inside safe: CGRect) -> CGPoint {
+        guard !safe.contains(CGRect(origin: origin, size: target.size)) else { return origin }
+        let width = max(self.width, target.width), height = max(self.height, target.height)
+        return CGPoint(x: max(safe.minX, min(target.minX, safe.maxX - width)),
+                       y: max(safe.minY, min(target.minY, safe.maxY - height)))
+    }
+}
+
 extension DockLayout {
     public func translated(by delta: CGPoint, inside safe: CGRect, scale: CGFloat) -> DockLayout? {
         guard scale > 0, delta.x.isFinite, delta.y.isFinite, frame.width <= safe.width, frame.height <= safe.height else { return nil }
