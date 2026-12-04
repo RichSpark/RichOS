@@ -1414,9 +1414,18 @@ extension DockDrag {
         Task { [weak self] in
             await self?.placementTask?.value
             guard let self else { return }
-            refreshGrips()
-            if !grips.focus() {
-                notice("No exposed group controls here. Use Dock… to choose a window and an action.")
+            // A main-actor task can still run inside AppKit's menu tracking
+            // loop. Transfer keyboard ownership in the ordinary event loop,
+            // after the menu has returned the previous responder.
+            let revision = activity
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.activity == revision, self.enabled else { return }
+                    self.refreshGrips()
+                    if !self.grips.focus() {
+                        self.notice("No exposed group controls here. Use Dock… to choose a window and an action.")
+                    }
+                }
             }
         }
     }

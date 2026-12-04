@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import RichDesktopCore
 
 /// Small ordinary-level input windows. Each one sits immediately above the
@@ -27,14 +28,17 @@ final class DockGrips {
         override var canBecomeKey: Bool { true }
         override var canBecomeMain: Bool { false }
         weak var owner: DockGrips?
+        private static let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
 
         override func becomeKey() {
             super.becomeKey()
+            Self.trace.info("Window controls received keyboard focus")
             (contentView as? Grip)?.updateAppearance()
         }
 
         override func resignKey() {
             super.resignKey()
+            Self.trace.info("Window controls relinquished keyboard focus")
             (contentView as? Grip)?.updateAppearance()
         }
 
@@ -72,7 +76,7 @@ final class DockGrips {
         guard let panel = panels.first(where: { ($0.contentView as? Grip)?.target.seam == nil }) ?? panels.first
         else { return false }
         panel.makeKey()
-        return panel.makeFirstResponder(panel.contentView)
+        return panel.makeFirstResponder(panel.contentView) && panel.isKeyWindow
     }
 
     private func advance(from panel: Panel, backwards: Bool) {
