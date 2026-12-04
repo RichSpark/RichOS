@@ -438,10 +438,12 @@
         part(card, "strong", "Which event should I check for this company?");
         for (const invite of events) {
           const label = invite.title + " · " + new Date(invite.start).toLocaleString();
-          button(card, label + " · " + invite.organizer, () => {
+          const copies = events.filter(other => other.start === invite.start && other.title === invite.title);
+          const calendar = invite.vendor + (copies.length > 1 ? " · calendar ending " + invite.account.slice(-6) : "");
+          button(card, label + " · " + invite.organizer + (copies.length > 1 ? " · " + calendar : ""), () => {
             card.replaceChildren();
             part(card, "strong", label);
-            part(card, "span", "For " + window.RichBriefCompany(thread) + " · " + invite.vendor + " calendar", "rb-words");
+            part(card, "span", "For " + window.RichBriefCompany(thread) + " · " + calendar, "rb-words");
             part(card, "span", "Organizer · " + invite.organizer, "rb-words");
             part(card, "span", "Participants · " + invite.people.join(", "), "rb-words");
             part(card, "span", "Check once about ten minutes before this occurrence. Pausing meeting prompts silences the check.", "rb-words");
@@ -723,8 +725,9 @@
       part(host, "p", data.invite.title + " · " + new Date(data.invite.start).toLocaleString());
       part(host, "p", data.coverage);
       button(host, "Draft quote", () => window.RichBriefPrepare(thread,
-        "Prepare a quote for my review for " + data.invite.title + ". Verify the intended recipient, approved prices and agreed terms. Check the math. Do not send. Meeting evidence: " +
-        JSON.stringify(data.evidence) + ". Invitation participants: " + data.invite.people.join(", ")), true);
+        "Draft a quote for my review before “" + data.invite.title + "”. Check the recipient, terms, approved prices and arithmetic. Ask about any missing details. Leave sending to me.\n\n" +
+        "The invitation lists " + data.invite.people.join(", ") + ". The meeting record says “" + data.evidence.words +
+        "” (" + data.evidence.meeting + ", " + data.evidence.source.split(" ").pop() + ")."), true);
     }
     button(host, "Close finding", () => { revealedThread = null; return refreshChecks(true); });
     host.hidden = false;
@@ -748,18 +751,24 @@
     try {
       const rows = await check(thread, "list");
       if (ticket !== checkRead) return;
+      const earlier = document.createElement("details");
+      part(earlier, "summary", "Earlier meeting checks");
       for (const row of rows) {
         if (!row.armed && !row.found && row.status === "Canceled.") continue;
-        const card = part(host, "div", "", "rb-selection");
+        const past = !row.armed && (!row.found || row.revealed);
+        const card = part(past ? earlier : host, "div", "", "rb-selection");
         if (row.found) {
           part(card, "span", row.revealed ? row.label + " " : "RichBrief has a finding. ");
-          button(card, row.saved ? "Show saved copy" : "Review finding", () => reveal(thread,row.id,card), true);
+          button(card, row.saved ? "Show saved copy" : "Review finding", () => reveal(thread,row.id,host), true);
           if (!row.revealed) button(card,"Dismiss",() => check(thread,"dismiss",{id:row.id}));
         } else {
-          part(card, "span", row.label + " · " + row.status + " ");
+          const detail = row.start ? " · " + new Date(row.start).toLocaleString() :
+            row.revision ? " · revision " + row.revision.slice(0,12) : "";
+          part(card, "span", row.label + detail + " · " + row.status + " ");
         }
         if (row.armed) button(card, "Cancel check", () => check(thread,"cancel",{id:row.id}));
       }
+      if (earlier.childElementCount > 1) host.appendChild(earlier);
       host.hidden = !host.childElementCount;
     } catch (_) { if (ticket === checkRead) checkThread = null; }
   }

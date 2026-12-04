@@ -445,8 +445,15 @@ impl Selection {
             ),
             Target::Event { invite, .. } => invite.title.clone(),
         };
-        json!({"id":self.id,"label":label,"armed":self.armed,"status":self.status,
-            "found":self.finding.is_some(),"revealed":self.revealed,"saved":self.saved})
+        let mut summary = json!({"id":self.id,"label":label,"armed":self.armed,"status":self.status,
+            "found":self.finding.is_some(),"revealed":self.revealed,"saved":self.saved});
+        if self.armed {
+            match &self.target {
+                Target::Draft { revision, .. } => summary["revision"] = json!(revision),
+                Target::Event { invite, .. } => summary["start"] = json!(invite.start),
+            }
+        }
+        summary
     }
 }
 
