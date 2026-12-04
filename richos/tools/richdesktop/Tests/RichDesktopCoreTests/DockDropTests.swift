@@ -137,6 +137,23 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(follows(634, 335, 480))
     }
 
+    func testFillKeepsLocalFootprintAndReturnsTheEditedShare() throws {
+        let id = UUID()
+        let pair = DockLayout(frame: frame, tree: .split(horizontal: true, share: 0.5, first: .window(a), second: .window(b)))
+        let start = DockArrangement(groups: [id: pair])
+        let first = DockDrop(source: a, layout: start, frames: start.frames(scale: 1), safe: safe, scale: 1)
+        var full = try XCTUnwrap(first.togglingFill(id)?.after)
+        XCTAssertEqual(full.filledFrom[id], frame)
+        XCTAssertEqual(full.groups[id]?.frame.height, safe.height - 26)
+        XCTAssertEqual(full.groups[id]?.frame.maxY, safe.maxY)
+        full.groups[id] = full.groups[id]?.dividing([], at: CGPoint(x: safe.width * 0.6, y: 0))
+        let back = DockDrop(source: b, layout: full, frames: full.frames(scale: 1), safe: safe, scale: 1)
+        let normal = try XCTUnwrap(back.togglingFill(id)?.after)
+        XCTAssertTrue(normal.filledFrom.isEmpty)
+        XCTAssertEqual(normal.groups[id]?.frame, frame)
+        XCTAssertEqual(normal.frames(scale: 1)[a]?.width, frame.width * 0.6)
+    }
+
     func testWarnOnlyForAnUntriedShrink() {
         var facts = DockSizing()
         facts.observe(CGSize(width: 708, height: 480))

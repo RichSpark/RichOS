@@ -45,6 +45,17 @@ final class NativeFocus {
         return accepted
     }
 
+    func captureOrder(on display: CGRect, visiting members: [NativeWindow]) async -> NativeOrder? {
+        let active = foreground
+        var order = await placements.run { NativeOrder.capture(on: display, foreground: active) }
+        order?.visited = Set(members.map(\.identity))
+        return order
+    }
+
+    func returnOrder(_ order: NativeOrder) async {
+        if await restoreOrder(order, generation: placements.currentGeneration) == .issues { orderIssue?() }
+    }
+
     func placeDock(_ request: DockPlacement) async -> DockPlacement.Result {
         let generation = placements.currentGeneration
         var result = await placements.dock(request, generation: generation)

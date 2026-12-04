@@ -11,10 +11,14 @@ final class DockGrips {
         let anchor: Int
         let seam: DockLayout.Seam?
         let count: Int
+        var expanded: CGRect? = nil
+        var filled = false
     }
 
     var action: ((Target, NSEvent) -> Void)?
     var cancel: (() -> Void)?
+    var fill: ((UUID) -> Void)?
+    var keyboard: ((Target) -> Void)?
     private var panels: [Panel] = []
     private var targets: [Target] = []
     var windowNumbers: Set<CGWindowID> { Set(panels.compactMap { CGWindowID(exactly: $0.windowNumber) }) }
@@ -28,7 +32,10 @@ final class DockGrips {
         let target: Target
         weak var owner: DockGrips?
         private var tracking: NSTrackingArea?
-        private var hot = false { didSet { needsDisplay = true } }
+        private let fill = NSButton(title: "Fill", target: nil, action: nil)
+        private var hot = false { didSet { updateAppearance() } }
+        private var expanded = false
+        private var moveName: String { target.count == 2 ? "Move both" : "Move all \(target.count)" }
 
         init(_ target: Target, owner: DockGrips) {
             self.target = target
@@ -36,6 +43,12 @@ final class DockGrips {
             super.init(frame: CGRect(origin: .zero, size: target.frame.size))
             let name = target.seam.map { $0.horizontalMove ? "Adjust widths" : "Adjust heights" }
                 ?? (target.count == 2 ? "Move both" : "Move all \(target.count)")
+            fill.target = self
+            fill.action = #selector(toggleFill)
+            fill.isBordered = false
+            fill.font = DesktopFonts.text(14, weight: .medium)
+            fill.isHidden = true
+            if target.seam == nil { addSubview(fill) }
             toolTip = name
             setAccessibilityElement(true)
             setAccessibilityLabel(name)
@@ -46,6 +59,37 @@ final class DockGrips {
 
         required init?(coder: NSCoder) { fatalError("Programmatic view") }
         override var acceptsFirstResponder: Bool { true }
+        @objc private func toggleFill() { owner?.fill?(target.group) }
+
+        override func accessibilityPerformPress() -> Bool {
+            owner?.keyboard?(target)
+            return owner != nil
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            let ok = super.becomeFirstResponder()
+            if ok { updateAppearance(focused: true) }
+            return ok
+        }
+        override func resignFirstResponder() -> Bool {
+            let ok = super.resignFirstResponder()
+            if ok { updateAppearance(focused: false) }
+            return ok
+        }
+
+        private func updateAppearance(focused: Bool? = nil) {
+            needsDisplay = true
+            guard let window, let wide = target.expanded else { return }
+            let open = hot || (focused ?? (window.isKeyWindow && window.firstResponder === self))
+            guard expanded != open else { return }
+            expanded = open
+            let frame = open ? wide : target.frame
+            let rect = CGRect(x: frame.minX, y: CGDisplayBounds(CGMainDisplayID()).height - frame.maxY,
+                              width: frame.width, height: frame.height)
+            window.setFrame(rect, display: true)
+            fill.frame = CGRect(x: bounds.maxX - 56, y: 1, width: 52, height: bounds.height - 2)
+            fill.isHidden = !open
+        }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -70,7 +114,11 @@ final class DockGrips {
         override func mouseUp(with event: NSEvent) { owner?.action?(target, event) }
         override func cancelOperation(_ sender: Any?) { owner?.cancel?() }
         override func keyDown(with event: NSEvent) {
-            if event.keyCode == 53 { owner?.cancel?() } else { super.keyDown(with: event) }
+            switch event.keyCode {
+            case 53: owner?.cancel?()
+            case 36, 49, 123...126: owner?.keyboard?(target)
+            default: super.keyDown(with: event)
+            }
         }
 
         override func draw(_ dirtyRect: NSRect) {
@@ -92,11 +140,22 @@ final class DockGrips {
             accent.setStroke()
             shape.stroke()
             accent.setFill()
+            if expanded {
+                let font = DesktopFonts.text(14, weight: .medium)
+                (moveName as NSString).draw(at: CGPoint(x: 17, y: 4), withAttributes: [.font: font, .foregroundColor: theme.ink])
+                fill.contentTintColor = theme.goldText
+                return
+            }
             for row in [-1, 1] {
                 NSBezierPath(roundedRect: CGRect(x: bounds.midX - 15, y: bounds.midY + CGFloat(row) * 2 - 1,
                                                width: 30, height: 2), xRadius: 1, yRadius: 1).fill()
             }
         }
+    }
+
+    @objc private func restore(_ sender: NSButton) {
+        guard let index = panels.firstIndex(where: { $0 === sender.window }), targets.indices.contains(index) else { return }
+        fill?(targets[index].group)
     }
 
     func hide() {
@@ -122,7 +181,16 @@ final class DockGrips {
             panel.level = .normal
             panel.animationBehavior = .none
             panel.collectionBehavior = [.transient, .ignoresCycle]
-            panel.contentView = Grip(target, owner: self)
+            if target.filled {
+                let button = NSButton(title: "Back to Size", target: self, action: #selector(restore(_:)))
+                button.font = DesktopFonts.text(14, weight: .medium)
+                button.bezelStyle = .rounded
+                button.toolTip = "Return to the local size. Keep divider proportions and retire this Fill and its adjustments from Undo."
+                button.setAccessibilityHelp(button.toolTip)
+                panel.contentView = button
+            } else {
+                panel.contentView = Grip(target, owner: self)
+            }
             panel.order(.above, relativeTo: target.anchor)
             panels.append(panel)
         }

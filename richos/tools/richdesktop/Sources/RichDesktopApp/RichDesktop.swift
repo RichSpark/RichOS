@@ -292,6 +292,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         focus.selectionChanged()
         Task {
             await focus.exit()
+            await docking.endFills()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

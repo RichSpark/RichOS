@@ -87,9 +87,28 @@ public struct DockDrop {
         return join(in: room) ?? full
     }
 
+    /// Fill is a visit. Keep the normal footprint and reuse the current
+    /// shares on return so deliberate divider changes survive the visit.
+    public func togglingFill(_ id: UUID) -> DockChange? {
+        guard var group = layout.groups[id] else { return nil }
+        var next = layout
+        let normal = next.filledFrom.removeValue(forKey: id)
+        if let normal {
+            group.frame = normal
+        } else {
+            next.filledFrom[id] = group.frame
+            // Reserve only the return button's height and its two-point gap.
+            // Covering a title bar would steal the app's native controls.
+            group.frame = safe.divided(atDistance: 26, from: .minYEdge).remainder
+        }
+        guard let fitted = fit(group, side: nil), safe.contains(fitted.frame) else { return nil }
+        next.groups[id] = fitted
+        return edit(normal == nil ? "Fill" : "Back to Size", to: next)
+    }
+
     /// Adjust the picture before offering a known refusal again. Each window
     /// gets one pass. If two constraints conflict there is no valid picture.
-    private func fit(_ joined: DockLayout, side: DockSide) -> DockLayout? {
+    private func fit(_ joined: DockLayout, side: DockSide?) -> DockLayout? {
         guard var next = joined.realized(limits: limits, scale: scale) else { return nil }
         for id in joined.tree.members {
             guard let facts = sizing[id], let size = next.plan(scale: scale)?.frames[id]?.size else { continue }
@@ -97,7 +116,7 @@ public struct DockDrop {
             for horizontal in [true, false] {
                 let delta = horizontal ? proposed.width - size.width : proposed.height - size.height
                 if delta == 0 { continue }
-                let leading = id == source && side.horizontal == horizontal && side.leading
+                let leading = id == source && side?.horizontal == horizontal && side?.leading == true
                 if let adjusted = next.growing(id, horizontal: horizontal, by: delta, leading: leading,
                                                inside: safe, limits: limits, scale: scale) {
                     next = adjusted

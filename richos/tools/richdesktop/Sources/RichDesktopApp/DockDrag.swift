@@ -79,6 +79,8 @@ final class DockDrag {
     private let native: NativeFocus
     private var press: Press?
     private var pending: DockPlacement?
+    private var placementTask: Task<Void, Never>?
+    private var fillOrders: [UUID: NativeOrder] = [:]
     private var permit: DockWritePermit? { pending?.permit }
     private var ids: [WindowIdentity: UUID] = [:]
     private var windows: [UUID: NativeWindow] = [:]
@@ -109,6 +111,11 @@ final class DockDrag {
             self.abort()
         }
         grips.action = { [weak self] target, event in self?.handle(target, event) }
+        grips.fill = { [weak self] id in self?.fillFromHandle(id) }
+        grips.keyboard = { [weak self] target in
+            guard let self, let member = self.layout.groups[target.group]?.tree.members.first else { return }
+            self.showCommand(target.seam == nil ? .move : .divide, member: member)
+        }
         grips.cancel = { [weak self] in
             self?.grip?.canceled = true
             self?.outline.clear()
@@ -759,13 +766,30 @@ final class DockDrag {
         clearNotice()
         activity += 1
         pending = request
-        Task {
+        let entering = change.flatMap { Set($0.after.filledFrom.keys).subtracting($0.before.filledFrom.keys).first }
+        let leaving = change.flatMap { Set($0.before.filledFrom.keys).subtracting($0.after.filledFrom.keys).first }
+        let revision = activity
+        placementTask = Task {
+            defer {
+                pending = nil
+                placementTask = nil
+                refreshGrips()
+                changed()
+            }
+            var order: NativeOrder?
+            if entering != nil {
+                let members = request.original.keys.compactMap { request.windows[$0] }
+                order = await native.captureOrder(on: request.safe, visiting: members)
+                guard order != nil, activity == revision, request.permit.active else {
+                    notice("Couldn’t confirm the window order. Select a group member and try Fill again.")
+                    return
+                }
+            }
             let span = DesktopTiming.Span()
             let result = await native.placeDock(request)
             DesktopTiming.record(.dockPlacement, span: span, outcome: result.accepted == nil ? .issues : .complete,
                                  total: request.original.count, confirmed: result.accepted?.count ?? 0)
             guard permit === request.permit else { return }
-            pending = nil
             if let refusal = result.refusal, request.permit.active {
                 sizes[refusal.id, default: DockSizing()].observe(refusal.observed, requested: refusal.requested, cell: refusal.cell)
             }
@@ -803,8 +827,17 @@ final class DockDrag {
                 notice("Use the handle to move the group.")
             }
             if previous != layout { remember(previous, observed: result.accepted ?? [:]) }
-            refreshGrips()
-            changed()
+            guard result.accepted != nil, request.permit.active else { return }
+            if let entering, let order {
+                fillOrders[entering] = order
+                let members = order.parent.filter { order.visited.contains($0.identity) }
+                if revision == activity, let key = members.first, !(await native.bringForward(members, key: key)) {
+                    notice("Filled the group. Select a member to bring it forward.")
+                }
+            }
+            if let leaving, let order = fillOrders.removeValue(forKey: leaving) {
+                await native.returnOrder(order)
+            }
         }
     }
 
@@ -835,8 +868,14 @@ final class DockDrag {
             for seam in group.seams(avoiding: covers, scale: screen.backingScaleFactor) {
                 next.append(.init(group: id, frame: seam.frame, anchor: anchor, seam: seam, count: indices.count))
             }
-            if let frame = group.handle(inside: display.nativeSafeFrame, avoiding: covers) {
-                next.append(.init(group: id, frame: frame, anchor: anchor, seam: nil, count: indices.count))
+            let filled = layout.filledFrom[id] != nil
+            let size = CGSize(width: filled ? 142 : 76, height: 24)
+            if let frame = group.handle(inside: display.nativeSafeFrame, avoiding: covers, size: size) {
+                let wide = frame.insetBy(dx: -58, dy: 0)
+                let canExpand = display.nativeSafeFrame.contains(wide) && !group.frame.intersects(wide) &&
+                    !covers.contains { $0.intersects(wide) }
+                next.append(.init(group: id, frame: frame, anchor: anchor, seam: nil, count: indices.count,
+                                  expanded: canExpand && !filled ? wide : nil, filled: filled))
             }
         }
         grips.show(next)
@@ -925,20 +964,36 @@ final class DockDrag {
                       safe: drop.safe, tolerance: 1 / drop.scale, permit: DockWritePermit())
     }
 
-    private func fillChange(_ id: UUID, drop: DockDrop) -> DockChange? {
-        guard var group = layout.groups[id] else { return nil }
-        var next = layout
-        let returning = next.filledFrom[id] != nil
-        let normal = next.filledFrom.removeValue(forKey: id)
-        if normal == nil { next.filledFrom[id] = group.frame }
-        group.frame = normal ?? drop.safe
-        next.groups[id] = group
-        return drop.edit(returning ? "Back to Size" : "Fill", to: next)
+    func endFills() async {
+        await placementTask?.value
+        for id in Array(layout.filledFrom.keys) {
+            guard AXIsProcessTrusted(), let group = layout.groups[id], let source = group.tree.members.first,
+                  let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeFrame.contains(group.frame) == true }),
+                  let display = DisplayCoordinates(screen: screen) else { continue }
+            let scale = screen.backingScaleFactor
+            let drop = DockDrop(source: source, layout: layout, frames: layout.frames(scale: scale),
+                                safe: display.nativeSafeFrame, scale: scale, sizing: sizes)
+            toggleFill(id, drop: drop)
+            await placementTask?.value
+        }
+    }
+
+    private func fillFromHandle(_ id: UUID) {
+        guard enabled, permit == nil, press == nil, grip == nil, let group = layout.groups[id],
+              let source = group.tree.members.first,
+              let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeFrame.contains(group.frame) == true }),
+              let display = DisplayCoordinates(screen: screen) else { return }
+        let scale = screen.backingScaleFactor
+        toggleFill(id, drop: DockDrop(source: source, layout: layout, frames: layout.frames(scale: scale),
+                                    safe: display.nativeSafeFrame, scale: scale, sizing: sizes))
     }
 
     private func toggleFill(_ id: UUID, drop: DockDrop) {
         let returning = layout.filledFrom[id] != nil
-        guard let change = fillChange(id, drop: drop) else { return }
+        guard let change = drop.togglingFill(id) else {
+            notice("The group doesn’t fit here. Check its windows and try again.")
+            return
+        }
         submit(placement(change, drop: drop), change: change, returningFromFill: returning ? id : nil)
     }
 
@@ -1358,7 +1413,7 @@ extension DockDrag {
         case .fill:
             if let id = groupID, group != nil {
                 label = filled ? "Back to Size" : "Fill"
-                change = fillChange(id, drop: drop)
+                change = drop.togglingFill(id)
                 hint = filled ? "Keep the proportions and retire this Fill and its divider changes from Undo." :
                     "Use the display for this group. Back to Size returns it here."
             }
