@@ -413,10 +413,9 @@ async function main() {
           if (args.action === "preview") return {path:"draft.md",revision:"new",changed:true,
             parts:["Launch ",". Unrelated event ","."],old:"March 3",new:"April 14"};
           if (args.action === "copy") {
-            await Promise.resolve();
-            if (!window.writingDraft) throw Error("Clipboard write lost the click.");
-            if (args.data.picks[1]) throw Error("The draft changed. Review the latest version before copying or saving.");
-            return {copy:"Launch April 14. Unrelated event March 3."};
+            if (window.changedAgain || args.data.picks[1]) throw Error("The draft changed. Review the latest version before copying or saving.");
+            window.copiedSelection = args.data;
+            return {copied:true};
           }
           if (args.action === "saveQuote") return {saved:"quote.md"};
           if (args.action === "save") return {saved:"separate.md",copy:"Launch April 14. Unrelated event March 3."};
@@ -483,24 +482,19 @@ async function main() {
     await page.getByRole("button",{name:"Review finding"}).click();
     await page.getByRole("button",{name:"Review 2 changes"}).click();
     await page.getByText("The draft changed. Review this version.",{exact:true}).waitFor();
-    // Keep the host clipboard untouched. Model WebKit consuming a promised
-    // representation after the originating click and rejecting stale contents.
-    await page.evaluate(() => {
-      window.ClipboardItem = class { constructor(data) { this.data = data; } };
-      Object.defineProperty(navigator,"clipboard",{value:{async write([item]) {
-        window.writingDraft = true;
-        const blob = await item.data["text/plain"];
-        window.copiedDraft = await blob.text();
-      }}});
-    });
     await page.getByRole("button",{name:"Copy corrected text"}).click();
     await page.getByText(/Review the latest version before copying/).waitFor();
-    assert(!await page.evaluate(() => window.copiedDraft),"stale copy released no text");
+    assert(!await page.evaluate(() => window.copiedSelection),"stale copy released no text");
     await page.locator(".rb-change input").last().uncheck();
     await page.getByRole("button",{name:"Copy corrected text"}).click();
     await page.getByText(/Copied[.] Paste into the original/).waitFor();
     assertEqual(await page.getByText(/Review the latest version before copying/).count(),0,"the old error cleared");
-    assertEqual(await page.evaluate(() => window.copiedDraft),"Launch April 14. Unrelated event March 3.");
+    assertEqual(await page.evaluate(() => window.copiedSelection),{id:"selected",revision:"new",picks:[true,false]});
+    await page.evaluate(() => { window.changedAgain = true; });
+    await page.getByRole("button",{name:"Copy corrected text"}).click();
+    await page.getByText(/Review the latest version before copying/).waitFor();
+    assertEqual(await page.getByText(/Copied[.] Paste into the original/).count(),0,"no paste instruction after a rejected copy");
+    await page.evaluate(() => { window.changedAgain = false; });
     await page.getByRole("button",{name:"Save corrected copy"}).click();
     await page.locator(".rb-review [role=status]").filter({hasText:"separate.md"}).waitFor();
     const save = await page.evaluate(() => window.testMeetingCalls.filter(x => x.action === "save"));

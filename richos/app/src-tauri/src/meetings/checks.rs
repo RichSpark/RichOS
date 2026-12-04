@@ -722,7 +722,11 @@ pub fn meeting_check(
                             serde_json::from_value(data["picks"].clone()).map_err(|_| CHANGED)?;
                         let copy = revised(&parts, old, new, &picks)?;
                         if action == "copy" {
-                            return Ok(json!({"copy":copy}));
+                            // WebKit can put a rejected promise's error string on the
+                            // clipboard. Only touch the pasteboard after validation.
+                            crate::dictation::insert::copy_reviewed_text(&copy)
+                                .ok_or("Could not copy the text. Save a separate copy instead.")?;
+                            return Ok(json!({"copied":true}));
                         }
                         let file = zone
                             .join("review-copies")

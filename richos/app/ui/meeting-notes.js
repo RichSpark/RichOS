@@ -504,6 +504,7 @@
     const save = button(actions, "Save corrected copy", async () => {
       const selected = picks.map(p => p.checked);
       picks.forEach(p => { p.disabled = true; });
+      copy.disabled = reload.disabled = true;
       let answer;
       try {
         answer = await check(thread, "save", {id, revision:data.revision, picks:selected});
@@ -511,6 +512,8 @@
         picks.forEach(p => { p.disabled = false; });
         line.textContent = String(error);
         return;
+      } finally {
+        copy.disabled = reload.disabled = false;
       }
       line.textContent = "Saved separately at " + answer.saved + ". Update the original in your mail app.";
       if (answer.outputUnavailable) line.textContent += " I couldn’t add the file to the conversation.";
@@ -522,23 +525,22 @@
     }, true);
     const copy = button(actions, "Copy corrected text", async () => {
       const selected = picks.map(p => p.checked);
-      // WebKit requires the write itself during the click. Supply its contents
-      // only after the native revision check and the current selection agree.
+      line.textContent = "";
       if (thread !== window.RichBriefThread()) throw Error("Return to the original conversation.");
       if (savedText != null) {
         await navigator.clipboard.writeText(savedText);
       } else {
-        if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
-          throw Error("Save the corrected copy first, then copy its text.");
+        save.disabled = reload.disabled = true;
+        picks.forEach(p => { p.disabled = true; });
+        try {
+          await check(thread,"copy",{id,revision:data.revision,picks:selected});
+        } catch (error) {
+          line.textContent = String(error);
+          return;
+        } finally {
+          save.disabled = reload.disabled = false;
+          picks.forEach(p => { p.disabled = false; });
         }
-        const content = check(thread,"copy",{id,revision:data.revision,picks:selected}).then(answer => {
-          if (!view.isConnected || thread !== window.RichBriefThread() || picks.some((p,i) => p.checked !== selected[i])) {
-            throw Error("The selection changed. Review it before copying.");
-          }
-          return new Blob([answer.copy], {type:"text/plain"});
-        });
-        // Keep the specific review error even when WebKit reports only a rejected write.
-        await Promise.all([content, navigator.clipboard.write([new ClipboardItem({"text/plain":content})])]);
       }
       line.textContent = "Copied. Paste into the original and check the schedule and recipients.";
     });
