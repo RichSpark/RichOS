@@ -669,7 +669,7 @@ pub fn meeting_check(
             }
             Ok(row.summary())
         })?,
-        "review" | "preview" | "save" => {
+        "review" | "preview" | "copy" | "save" => {
             if action == "review" {
                 let paused = m.inner.lock().unwrap().monitor.paused();
                 let row = m.update(|b| Ok(selected(b, id, &entity, &thread)?.clone()))?;
@@ -698,16 +698,19 @@ pub fn meeting_check(
                     let old = answer["old"].as_str().ok_or(CHANGED)?;
                     let new = answer["new"].as_str().ok_or(CHANGED)?;
                     let parts = passages(&original, old, new)?;
-                    if action == "save" {
+                    if action == "save" || action == "copy" {
                         if data["revision"] != fresh {
                             return Err(
-                                "The draft changed. Review the latest version before saving."
+                                "The draft changed. Review the latest version before copying or saving."
                                     .into(),
                             );
                         }
                         let picks: Vec<bool> =
                             serde_json::from_value(data["picks"].clone()).map_err(|_| CHANGED)?;
                         let copy = revised(&parts, old, new, &picks)?;
+                        if action == "copy" {
+                            return Ok(json!({"copy":copy}));
+                        }
                         let file = zone
                             .join("review-copies")
                             .join(format!("Corrected-{}.md", &id[..16]));

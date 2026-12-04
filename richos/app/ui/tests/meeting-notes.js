@@ -338,6 +338,7 @@ async function main() {
             evidence:{source:"brief-live call 01:12",words:"Launch April 14"},path:"draft.md",revision:"old"};
           if (args.action === "preview") return {path:"draft.md",revision:"new",changed:true,
             parts:["Launch ",". Unrelated event ","."],old:"March 3",new:"April 14"};
+          if (args.action === "copy") throw Error("The draft changed. Review the latest version before copying or saving.");
           if (args.action === "saveQuote") return {saved:"quote.md"};
           if (args.action === "save") return {saved:"separate.md",copy:"Launch April 14. Unrelated event March 3."};
         }
@@ -392,6 +393,8 @@ async function main() {
     await page.getByRole("button",{name:"Review finding"}).click();
     await page.getByRole("button",{name:"Review 2 changes"}).click();
     await page.getByText("The draft changed. Review this version.",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Copy corrected text"}).click();
+    await page.getByText(/Review the latest version before copying/).waitFor();
     await page.locator(".rb-change input").last().uncheck();
     await page.getByRole("button",{name:"Save corrected copy"}).click();
     await page.locator(".rb-review [role=status]").filter({hasText:"separate.md"}).waitFor();

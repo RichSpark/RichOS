@@ -466,7 +466,9 @@
     view.dataset.subtitle = "Review changes";
     const actions = part(view,"div","","rb-actions");
     part(view, "strong", data.changed ? "The draft changed. Review this version." : "Review the corrected copy");
-    part(view, "p", data.path + " · revision " + data.revision.slice(0,12));
+    const location = part(view, "details", "");
+    part(location,"summary",view.dataset.title + " · revision " + data.revision.slice(0,12));
+    part(location,"span",data.path);
     part(view, "p", "Choose which dates to change. The original, its recipients and its schedule stay under your control.");
     const body = part(view, "div", "", "rb-document");
     const picks = [];
@@ -479,14 +481,13 @@
       pick.checked = true;
       pick.setAttribute("aria-label", "Change occurrence " + (i + 1) + " from " + data.old + " to " + data.new);
       picks.push(pick);
-      part(change, "span", " Original ");
-      part(change, "del", data.old);
-      part(change, "span", " Proposed ");
-      part(change, "ins", data.new);
+      part(part(change, "span", "Original "), "del", data.old);
+      part(part(change, "span", "Proposed "), "ins", data.new);
     });
     const line = part(view, "p", data.parts.length - 1 + " proposed. No copy saved here yet.", "rb-state");
     actions.after(line);
     line.setAttribute("role", "status");
+    let savedText;
     const save = button(actions, "Save corrected copy", async () => {
       const selected = picks.map(p => p.checked);
       picks.forEach(p => { p.disabled = true; });
@@ -503,14 +504,21 @@
       save.remove();
       reload.remove();
       openSaved(actions,answer.saved);
-      button(actions, "Copy corrected text", async () => {
-        await navigator.clipboard.writeText(answer.copy);
-        line.textContent = "Copied. Paste into the original and check the schedule and recipients.";
-      }).focus();
+      savedText = answer.copy;
+      copy.focus();
     }, true);
+    const copy = button(actions, "Copy corrected text", async () => {
+      const selected = picks.map(p => p.checked);
+      const text = savedText ?? (await check(thread,"copy",{id,revision:data.revision,picks:selected})).copy;
+      if (thread !== window.RichBriefThread() || picks.some((p,i) => p.checked !== selected[i])) {
+        throw Error("The selection changed. Review it before copying.");
+      }
+      await navigator.clipboard.writeText(text);
+      line.textContent = "Copied. Paste into the original and check the schedule and recipients.";
+    });
     const reload = button(actions, "Review latest version", () => preview(thread,id,from));
     body.onchange = () => {
-      save.disabled = !picks.some(p => p.checked);
+      copy.disabled = save.disabled = !picks.some(p => p.checked);
       line.textContent = picks.filter(p => p.checked).length + " of " + picks.length + " changes selected.";
     };
     window.RichOutput.reviewMeeting(thread, view, from);

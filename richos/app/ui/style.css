@@ -15905,12 +15905,18 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
 .rb-card button, #meeting-checks button, .rb-review button { margin: .35rem .4rem .1rem 0; white-space: normal; }
 .rb-review { margin: 1rem; user-select: text; -webkit-user-select: text; }
 .rb-document { white-space: pre-wrap; line-height: 2.1; }
-.rb-change { display: inline; font-size: 1rem; }
+.rb-change { font-size: 1rem; }
 .rb-change del, .rb-change ins { border: 1px solid var(--gold); border-radius: 5px; padding: .16rem .35rem; }
 .rb-change del { border-style: dashed; }
 .rb-change ins { text-decoration: none; font-weight: 650; }
 .rb-review label { display: block; margin-block: .6rem; }
-.rb-review label.rb-change { display: inline; }
+.rb-review label.rb-change {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem;
+  max-width: 100%; margin: .25rem .15rem; padding: .15rem .5rem;
+  border-radius: .5rem; background: var(--surface); cursor: pointer; vertical-align: middle;
+}
+.rb-change > span { overflow-wrap: anywhere; }
+.rb-review summary { cursor: pointer; }
 .rb-review input[type=checkbox] { width: 1.125rem; height: 1.125rem; vertical-align: middle; accent-color: var(--gold-text); }
 .rb-change:has(input:not(:checked)) del { text-decoration: none; }
 .rb-change:has(input:not(:checked)) ins { text-decoration: line-through; font-weight: 400; }
