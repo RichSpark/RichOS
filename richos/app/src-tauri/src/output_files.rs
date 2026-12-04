@@ -941,6 +941,14 @@ impl OutputFiles {
             }
         };
         if !(self.runner)(&args) {
+            // Match the conversation card on Macs without a Markdown handler.
+            // An explicit Open With choice must never open a different app.
+            if app_index.is_none() && kind_of(&name) == "md" {
+                let current = check(&located).map_err(|p| p.sentence())?;
+                if (self.runner)(&["-t".into(), current.path.to_string_lossy().into_owned()]) {
+                    return Ok(format!("Opening {name} in the text editor."));
+                }
+            }
             return Err(WOULD_NOT_OPEN.into());
         }
         Ok(match app {
@@ -2006,6 +2014,22 @@ mod tests {
         assert_eq!(*ran.lock().unwrap(), vec![vec![path.clone()], vec!["-R".to_string(), path]]);
         let unnamed = files.with_lister(no_apps);
         assert_eq!(unnamed.open(&id, None).unwrap(), "Opening brief.md.", "no default app named: Open, no name (§5.4)");
+    }
+
+    #[test]
+    fn markdown_editor_fallback_respects_an_explicit_app_and_other_file_types() {
+        let data = Dir::new("data");
+        let work = Dir::new("work");
+        let (files, _) = files(&data);
+        let md = work.file("Review copy.markdown", b"# Review");
+        let id = record(&files, &md);
+        let pdf = record(&files, &work.file("brief.pdf", b"%PDF"));
+        let expected = md.to_string_lossy().into_owned();
+        let files = files.with_runner(Arc::new(move |args| args == ["-t", expected.as_str()]));
+        files.file(&id).unwrap();
+        assert_eq!(files.open(&id, None).unwrap(), "Opening Review copy.markdown in the text editor.");
+        assert_eq!(files.open(&id, Some(0)).unwrap_err(), WOULD_NOT_OPEN);
+        assert_eq!(files.open(&pdf, None).unwrap_err(), WOULD_NOT_OPEN);
     }
 
     #[test]

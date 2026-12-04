@@ -11980,6 +11980,7 @@ body.bp-narrow #out-bottom .out-word {
 
 .tl-rfiles {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 14px;
   width: 100%;
@@ -11988,6 +11989,7 @@ body.bp-narrow #out-bottom .out-word {
 
 .tl-rfile {
   position: relative;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -12032,7 +12034,7 @@ body.bp-narrow #out-bottom .out-word {
   display: flex;
   align-items: center;
   gap: 14px;
-  flex: 1;
+  flex: 1 1 15rem;
   min-width: 0;
   padding: 0;
   border: 0;
@@ -12099,11 +12101,13 @@ body.bp-narrow #out-bottom .out-word {
 .tl-rfile-meta {
   font-size: 1rem;
   color: var(--ink-soft);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .tl-rfile-acts {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
@@ -12120,7 +12124,7 @@ body.bp-narrow #out-bottom .out-word {
   color: var(--accent-text);
   font: 500 1rem var(--font);
   cursor: pointer;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .tl-rfile-open svg {
@@ -12146,7 +12150,7 @@ body.bp-narrow #out-bottom .out-word {
   color: var(--ink-soft);
   font: 500 1rem var(--font);
   cursor: pointer;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .tl-rfile-finder:hover {
