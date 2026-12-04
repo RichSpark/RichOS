@@ -214,7 +214,7 @@ final class NativeFocus {
         return Set(above.map(\.number)).subtracting(allowed) == ids
     }
 
-    private func hasKeyboard(_ window: NativeWindow) async -> Bool {
+    func hasKeyboard(_ window: NativeWindow) async -> Bool {
         guard window.application.isActive else { return false }
         return await placements.run {
             window.isCurrent(in: WindowAccessibility.order()) && NativeOrder.focused(window)
@@ -243,17 +243,6 @@ final class NativeFocus {
         await placements.raise([window], generation: generation, since: presses)
         guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
         return await hasKeyboard(window)
-    }
-
-    // Activation already waits for the app. Sample the keyboard owner once
-    // after ordering. A later click belongs to the user, even mid-handoff.
-    func verifyHandoff(to requested: NativeWindow, since presses: UInt32) async -> Bool {
-        let current = Self.presses
-        let candidates = current == presses ? [requested] : members
-        for window in candidates where window.application.isActive {
-            if await hasKeyboard(window), window.application.isActive, Self.presses == current { return true }
-        }
-        return false
     }
 
     func exit() async {
