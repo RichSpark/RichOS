@@ -82,6 +82,14 @@ final class DockDrag {
     private var windows: [UUID: NativeWindow] = [:]
     private var layout = DockArrangement()
     private var history = DockHistory()
+    private var resting = RestingDesktop.read(DockDrag.restingFile)
+    private var suspended = Set<UUID>()
+    private var needsExactCheck = Set<UUID>()
+    private var checkingResting = false
+    private var nextCheck: TimeInterval = 0
+    private var activity = 0
+    private var reportedSkip = false
+    private var reportedWriteFailure = false
     private var sizes: [UUID: DockSizing] = [:]
     private var enabled = false
     var notice: (String) -> Void = { _ in }
@@ -107,12 +115,19 @@ final class DockDrag {
 
     func enable(_ value: Bool) {
         if !value || !AXIsProcessTrusted() {
-            if enabled { abort(); input.stop() }
+            if enabled {
+                abort()
+                input.stop()
+                suspended.formUnion(resting.groups.keys)
+                needsExactCheck = suspended
+                nextCheck = 0
+            }
             enabled = false
             return
         }
-        refreshGrips()
         enabled = true
+        checkResting()
+        refreshGrips()
         input.start()
     }
 
@@ -128,6 +143,7 @@ final class DockDrag {
     }
 
     func abort() {
+        activity += 1
         permit?.cancel()
         grip = nil
         grips.hide()
@@ -144,6 +160,7 @@ final class DockDrag {
     private func receive(_ event: DockInput.Pointer) {
         guard enabled, grip == nil else { return }
         if event.type == .leftMouseDown {
+            activity += 1
             finish()
             guard let row = event.pressedWindow, row.process != getpid() else { return }
             if let pending {
@@ -376,6 +393,7 @@ final class DockDrag {
 
     private func prepare(_ p: Press, _ candidates: [NativeWindow], captions: [String]? = nil) {
         for (index, w) in candidates.enumerated() {
+            guard !suspendedMember(w.identity) else { continue }
             let id = ids[w.identity] ?? UUID()
             if let known = windows[id], !CFEqual(w.element, known.element) { continue }
             ids[w.identity] = id
@@ -561,7 +579,9 @@ final class DockDrag {
                    let row = WindowAccessibility.order().first(where: {
                        $0.number == source.identity.number && $0.process == source.identity.process
                    }), !row.frame.dockMatches(initial, tolerance: 1 / p.scale) {
+                    let previous = layout
                     layout.releaseChangedMember(drop.source, scale: p.scale)
+                    remember(previous)
                     changed()
                 }
                 DesktopTiming.record(.dockApproach, span: p.span, outcome: competing(p) ? .interrupted : .unavailable,
@@ -643,7 +663,9 @@ final class DockDrag {
         guard frame != p.row.frame else { return }
         guard let change = p.resizeChange, resized(p, drop: drop, frame: frame) == change,
               outline.displayed(by: p.last.time) else {
+            let previous = layout
             layout.releaseChangedMember(source, scale: drop.scale)
+            remember(previous)
             changed()
             notice("Kept your resize. The window is now separate.")
             return
@@ -704,6 +726,7 @@ final class DockDrag {
         var request = request
         if let change { request.groups = change.groups.compactMap { change.after.groups[$0] } }
         clearNotice()
+        activity += 1
         pending = request
         Task {
             let span = DesktopTiming.Span()
@@ -715,6 +738,7 @@ final class DockDrag {
             if let refusal = result.refusal, request.permit.active {
                 sizes[refusal.id, default: DockSizing()].observe(refusal.observed, requested: refusal.requested, cell: refusal.cell)
             }
+            let previous = layout
             if let accepted = result.accepted, request.permit.active, let change = result.adjusted ?? change {
                 for (id, frame) in accepted { sizes[id, default: DockSizing()].observe(frame.size) }
                 layout = change.after
@@ -747,21 +771,25 @@ final class DockDrag {
             } else if nudge {
                 notice("Use the handle to move the group.")
             }
+            if previous != layout { remember(previous, observed: result.accepted ?? [:]) }
             refreshGrips()
             changed()
         }
     }
 
     private func refreshGrips() {
+        guard enabled else { grips.hide(); return }
         guard grip == nil, press == nil, permit == nil else { return }
-        guard !layout.groups.isEmpty, let screen = NSScreen.main, let display = DisplayCoordinates(screen: screen) else {
+        guard !layout.groups.isEmpty else {
             grips.hide()
             return
         }
         let stack = WindowAccessibility.order().filter { $0.process != getpid() }
         var next: [DockGrips.Target] = []
         for (id, group) in layout.groups {
-            guard display.nativeSafeFrame.contains(group.frame) else { continue }
+            guard !suspended.contains(id),
+                  let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeSafeFrame.contains(group.frame) == true }),
+                  let display = DisplayCoordinates(screen: screen) else { continue }
             var actual: [UUID: CGRect] = [:]
             let indices = group.tree.members.compactMap { member -> Int? in
                 guard let w = windows[member], w.isCurrent(in: stack),
@@ -780,7 +808,7 @@ final class DockDrag {
                 next.append(.init(group: id, frame: frame, anchor: anchor, seam: nil, count: indices.count))
             }
         }
-        grips.show(next, on: display)
+        grips.show(next)
     }
 
     private func handle(_ target: DockGrips.Target, _ event: NSEvent) {
@@ -793,6 +821,7 @@ final class DockDrag {
             let scale = screen.backingScaleFactor
             let drop = DockDrop(source: source, layout: layout, frames: layout.frames(scale: scale),
                                 safe: display.nativeSafeFrame, scale: scale, sizing: sizes)
+            activity += 1
             grip = GripEdit(target: target, display: display, scale: scale, start: point, drop: drop,
                             seams: group.seams(avoiding: [], scale: scale))
             return
@@ -887,5 +916,144 @@ final class DockDrag {
                 notice("Couldn’t bring the whole group forward. Select an individual window.")
             }
         }
+    }
+}
+
+extension DockDrag {
+    private static let restingFile = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/RichDesktop/Resting.json")
+
+    private func publishResting() {
+        do {
+            try resting.write(Self.restingFile)
+            reportedWriteFailure = false
+        } catch {
+            if !reportedWriteFailure {
+                notice("Couldn’t keep these links for restart. Use + to save a view.")
+                reportedWriteFailure = true
+            }
+        }
+    }
+
+    /// Replace only the groups changed by a verified operation. In particular,
+    /// a second display or a pair on another Space can still be suspended.
+    private func remember(_ previous: DockArrangement, observed: [UUID: CGRect] = [:], replacing priorRecord: RestingDesktop? = nil) {
+        let prior = priorRecord ?? resting
+        var frames = observed
+        for group in prior.groups.values { frames.merge(group.observed) { latest, _ in latest } }
+        for id in Set(previous.groups.keys).union(layout.groups.keys)
+            where previous.groups[id] != layout.groups[id] || previous.filledFrom[id] != layout.filledFrom[id] {
+            guard layout.filledFrom[id] == nil else { continue }
+            resting.groups[id] = nil
+            suspended.remove(id)
+            guard let group = layout.groups[id],
+                  let screen = NSScreen.screens.compactMap(RestingDesktop.Display.init).first(where: { $0.frame.contains(group.frame) })
+            else { continue }
+            let members = Set(group.tree.members)
+            resting.groups[id] = .init(display: screen, layout: group,
+                                      owners: windows.filter { members.contains($0.key) }.mapValues { $0.identity.attachment },
+                                      observed: frames.filter { members.contains($0.key) },
+                                      looseSizes: layout.looseSizes.filter { members.contains($0.key) })
+        }
+        if resting != prior || reportedWriteFailure { publishResting() }
+    }
+
+    private func suspendedMember(_ identity: WindowIdentity) -> Bool {
+        resting.groups.contains { id, group in
+            (suspended.contains(id) || layout.groups[id] == nil) && group.owners.values.contains(identity.attachment)
+        }
+    }
+
+    /// Use the existing controls heartbeat. Never issue an AX request on the
+    /// input thread or apply a snapshot taken across a drag, visit or edit.
+    private func checkResting() {
+        guard enabled, !checkingResting, !resting.groups.isEmpty, press == nil, grip == nil, permit == nil,
+              NSEvent.pressedMouseButtons == 0, ProcessInfo.processInfo.systemUptime >= nextCheck else { return }
+        checkingResting = true
+        nextCheck = ProcessInfo.processInfo.systemUptime + 0.8
+        let snapshot = resting, known = windows, revision = activity
+        Task {
+            let sample = await Task.detached(priority: .utility) {
+                RestingWindows.observe(snapshot, known: known)
+            }.value
+            checkingResting = false
+            guard enabled, activity == revision, snapshot == resting, AXIsProcessTrusted(),
+                  press == nil, grip == nil, permit == nil, NSEvent.pressedMouseButtons == 0 else { return }
+            reconcile(sample)
+        }
+    }
+
+    private func reconcile(_ sample: RestingWindows) {
+        let displays = NSScreen.screens.compactMap(RestingDesktop.Display.init)
+        let stack = WindowAccessibility.order()
+        let before = layout, previous = resting
+        var skipped = false
+        for (id, group) in previous.groups {
+            let members = Set(group.owners.keys)
+            let active = layout.groups[id] != nil && !needsExactCheck.contains(id)
+            let gone = members.intersection(sample.gone)
+            let live = sample.visible.filter { member, window in
+                members.contains(member) && window.isCurrent(in: stack) &&
+                    stack.first(where: { $0.number == window.identity.number })?.frame == window.frame
+            }
+            let frames = live.mapValues(\.frame)
+            let scale = group.display.scale
+            suspended.insert(id)
+            guard gone.isEmpty else {
+                if active {
+                    for member in gone { layout.releaseChangedMember(member, scale: scale) }
+                } else {
+                    forgetGroup(id)
+                    skipped = true
+                }
+                for member in gone {
+                    if let old = windows.removeValue(forKey: member) { ids[old.identity] = nil }
+                    sizes[member] = nil
+                }
+                continue
+            }
+            guard live.count == members.count, let display = displays.first(where: { $0.id == group.display.id }) else { continue }
+            if layout.filledFrom[id] != nil, layout.groups[id]?.matches(frames, scale: scale) == true {
+                suspended.remove(id)
+                continue
+            }
+            guard group.matches(display: display, owners: live.mapValues { $0.identity.attachment }, frames: frames) else {
+                if active {
+                    for member in members where frames[member] != group.observed[member] {
+                        layout.releaseChangedMember(member, scale: scale)
+                    }
+                } else {
+                    forgetGroup(id)
+                    skipped = true
+                }
+                continue
+            }
+            for (member, window) in live {
+                ids[window.identity] = member
+                windows[member] = window
+                sizes[member, default: DockSizing()].observe(window.frame.size)
+            }
+            layout.groups[id] = group.layout
+            layout.looseSizes.merge(group.looseSizes) { _, saved in saved }
+            suspended.remove(id)
+            needsExactCheck.remove(id)
+        }
+        if before != layout { remember(before, replacing: previous) }
+        else if previous != resting { publishResting() }
+        if skipped && !reportedSkip {
+            reportedSkip = true
+            notice("Some window links changed. Use Saved Views to reopen a layout.")
+        }
+        refreshGrips()
+        if before != layout { changed() }
+    }
+
+    private func forgetGroup(_ id: UUID) {
+        for member in resting.groups[id]?.layout.tree.members ?? [] { layout.looseSizes[member] = nil }
+        layout.groups[id] = nil
+        layout.filledFrom[id] = nil
+        resting.groups[id] = nil
+        suspended.remove(id)
+        needsExactCheck.remove(id)
     }
 }

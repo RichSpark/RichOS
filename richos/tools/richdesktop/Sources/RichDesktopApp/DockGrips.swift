@@ -105,12 +105,14 @@ final class DockGrips {
         targets.removeAll()
     }
 
-    func show(_ next: [Target], on display: DisplayCoordinates) {
+    func show(_ next: [Target]) {
         guard next != targets else { return }
         hide()
         targets = next
         for target in next {
-            let panel = Panel(contentRect: display.appKitRect(fromNative: target.frame),
+            let frame = CGRect(x: target.frame.minX, y: CGDisplayBounds(CGMainDisplayID()).height - target.frame.maxY,
+                               width: target.frame.width, height: target.frame.height)
+            let panel = Panel(contentRect: frame,
                               styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.isOpaque = false
             panel.backgroundColor = .clear

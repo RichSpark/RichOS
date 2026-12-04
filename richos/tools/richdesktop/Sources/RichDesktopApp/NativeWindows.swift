@@ -241,8 +241,9 @@ enum WindowAccessibility {
         return order().filter { $0.frame.intersects(display) && $0.process != owner }
     }
 
-    private static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
-                                       timeout: Float, excluding pressed: NativeWindow? = nil) -> [CGWindowID: NativeWindow] {
+    static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
+                                       timeout: Float, excluding pressed: NativeWindow? = nil,
+                                       includeSources: Bool = true) -> [CGWindowID: NativeWindow] {
         let rowsByProcess = Dictionary(grouping: stack, by: \.process)
         var matches: [CGWindowID: NativeWindow] = [:]
         for app in applications {
@@ -262,8 +263,8 @@ enum WindowAccessibility {
                       windowRows.filter({ sameGeometry($0.frame, frame) }).count == 1 else { continue }
                 // A drag needs identity and geometry only. Keep document
                 // lookups out of ordinary title-bar clicks and movements.
-                let label = pressed == nil ? (value(element, kAXTitleAttribute) as? String ?? "") : ""
-                let document = (pressed == nil ? value(element, kAXDocumentAttribute) as? String : nil).flatMap(URL.init(string:))
+                let label = includeSources && pressed == nil ? (value(element, kAXTitleAttribute) as? String ?? "") : ""
+                let document = (includeSources && pressed == nil ? value(element, kAXDocumentAttribute) as? String : nil).flatMap(URL.init(string:))
                     .flatMap { $0.isFileURL || ["https", "http"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
                 let identity = WindowIdentity(process: app.processIdentifier, launched: launched, number: row.number)
                 matches[row.number] = NativeWindow(identity: identity, application: app, element: element,
