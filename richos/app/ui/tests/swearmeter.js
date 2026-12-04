@@ -52,6 +52,24 @@ const resultVisible = page => page.locator("#set-swearmeter-result").evaluate(no
   const panel = menu.getBoundingClientRect(), foot = menu.querySelector(".sm-foot").getBoundingClientRect();
   return result.height > 0 && result.top >= Math.max(0, panel.top) && result.bottom <= Math.min(innerHeight, foot.top) + 1;
 });
+async function withRailHistory(browser, check, total = 24) {
+  const context = await browser.newContext({ viewport: { width: 1024, height: 700 }, reducedMotion: "reduce" });
+  try {
+    const page = await openApp(context);
+    await page.click("#set-swearmeter");
+    await page.evaluate(total => {
+      RichSettings.close();
+      const months = Array.from({ length: total }, (_, i) => {
+        const date = new Date(2026, 11 - i, 1);
+        return { month: date.getFullYear() * 100 + date.getMonth() + 1, count: 10 };
+      });
+      deliverSwearMeter({ ...fixture.result, count: 10 * total, revision: 100,
+        periods: { last_30_days: 10, undated: 0, months } });
+    }, total);
+    await page.click("#nr-swear");
+    await check(page, page.locator("#swear-card"));
+  } finally { await context.close(); }
+}
 async function main() {
   const run = createRun("SwearMeter maintained display");
   const { webkit } = loadPlaywright();
@@ -247,6 +265,150 @@ async function main() {
         } finally { await edgeContext.close(); }
       }
     }
+  });
+  await run.check("11 the rail card fits when earlier months are revealed and resets on reopening", async () => {
+    await page.evaluate(() => {
+      RichSettings.close();
+      deliverSwearMeter({ ...fixture.result, count: 110, revision: 100,
+        periods: { last_30_days: 10, undated: 0,
+          months: Array.from({ length: 11 }, (_, i) => ({ month: 202601 + i, count: 10 })) } });
+    });
+    const card = page.locator("#swear-card");
+    const more = card.locator(".swear-more");
+    const months = card.locator(".swear-months li");
+    const scroll = card.locator(".swear-months");
+    const wholeRows = () => scroll.evaluate(node => {
+      const viewport = node.getBoundingClientRect();
+      const rows = Array.from(node.children, row => row.getBoundingClientRect());
+      const visible = rows.filter(row => row.bottom > viewport.top + 1 && row.top < viewport.bottom - 1);
+      return visible.length > 0 && visible.every(row => row.top >= viewport.top - 1 && row.bottom <= viewport.bottom + 1);
+    });
+    const fits = async (stage) => {
+      const geometry = await card.evaluate(node => {
+        const { top, left, bottom, right } = node.getBoundingClientRect();
+        return { top, left, bottom, right, width: innerWidth, height: innerHeight,
+          title: node.querySelector(".swear-title").getBoundingClientRect().top };
+      });
+      assert(geometry.top >= 10 && geometry.left >= 0 && geometry.bottom <= geometry.height - 10 &&
+        geometry.right <= geometry.width && geometry.title >= 0, stage + ": " + JSON.stringify(geometry));
+    };
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await page.click("#nr-swear");
+    await fits("collapsed at the preferred minimum");
+    assertEqual(await more.textContent(), "Show 5 earlier months", "the reported action is offered");
+    await more.click();
+    assertEqual(await months.count(), 11, "all eleven months were revealed");
+    await fits("expanded at the preferred minimum");
+    assert(await wholeRows(), "all visible month rows are fully inside the list");
+
+    // The native window lowers its preferred floor on smaller displays.
+    await page.setViewportSize({ width: 852, height: 644 });
+    await flushFrames(page);
+    await fits("expanded after resizing below the preferred minimum");
+    await scroll.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await flushFrames(page);
+    const finalRow = await scroll.evaluate(node =>
+      node.lastElementChild.getBoundingClientRect().bottom <= node.getBoundingClientRect().bottom + 1);
+    assert(await wholeRows(), "the scrolled list also shows only whole rows");
+    assert(finalRow, "the oldest revealed month is reachable");
+    await page.keyboard.press("Escape");
+    await page.click("#nr-swear");
+    await fits("reopened at the smaller size");
+    assertEqual(await months.count(), 6, "reopening restores six months");
+    assertEqual(await scroll.evaluate(node => node.scrollTop), 0, "reopening starts at the newest month");
+    await more.click();
+    assert(await wholeRows(), "all visible month rows are fully inside the list");
+  });
+  await run.check("12 opening places the card for the full history before any press", async () => {
+    await withRailHistory(browser, async (view, card) => {
+      const position = await card.evaluate(node => {
+        const bounds = node.getBoundingClientRect(), rail = document.getElementById("nr-swear").getBoundingClientRect();
+        return { left: bounds.left, expectedLeft: Math.round(rail.right + 14),
+          bottom: bounds.bottom, expectedBottom: innerHeight - 10, width: bounds.width };
+      });
+      assertEqual([position.left, position.width], [position.expectedLeft, 348], "round 128 rail gap and width");
+      assertEqual(position.bottom, position.expectedBottom, "24-month history requires the full window budget at opening");
+    });
+  });
+  await run.check("13 expansion and collapse keep the bottom edge and button fixed", async () => {
+    await withRailHistory(browser, async (view, card) => {
+      const geometry = () => card.evaluate(node => {
+        const bounds = node.getBoundingClientRect(), more = node.querySelector(".swear-more").getBoundingClientRect();
+        return { bottom: bounds.bottom, button: more.top, top: bounds.top,
+          x: more.left + more.width / 2, y: more.top + more.height / 2 };
+      });
+      const initial = await geometry();
+      for (const count of [12, 18, 24, 6]) {
+        await view.mouse.click(initial.x, initial.y);
+        const current = await geometry();
+        assertEqual([current.bottom, current.button], [initial.bottom, initial.button], "stable edges at " + count + " months");
+        assertEqual(await card.locator(".swear-months li").count(), count, "the same pointer location works for every press");
+        assert(count === 6 ? current.top === initial.top : current.top < initial.top, "height changes at the top edge");
+      }
+    });
+  });
+  await run.check("14 every press reveals new months in view with context", async () => {
+    await withRailHistory(browser, async (_view, card) => {
+      for (const from of [6, 12, 18]) {
+        await card.locator(".swear-more").click();
+        const list = await card.locator(".swear-months").evaluate((node, previous) => {
+          const row = node.firstElementChild.offsetHeight, bounds = node.getBoundingClientRect();
+          const revealed = node.children[previous].getBoundingClientRect();
+          return { actual: node.scrollTop, expected: Math.min(node.scrollHeight - node.clientHeight, (previous - 1) * row),
+            visible: revealed.top >= bounds.top && revealed.bottom <= bounds.bottom };
+        }, from);
+        assertEqual(list.actual, list.expected, "scroll target after revealing months beyond " + from);
+        assert(list.visible, "first newly revealed month is fully visible");
+      }
+    });
+  });
+  await run.check("15 hidden months get hairlines, a thin scrollbar and a keyboard stop", async () => {
+    await withRailHistory(browser, async (view, card) => {
+      const list = card.locator(".swear-months");
+      const styling = () => list.evaluate(node => ({ shadow: getComputedStyle(node).boxShadow,
+        scrollbar: getComputedStyle(node).scrollbarWidth, focusable: node.getAttribute("tabindex") }));
+      assertEqual((await styling()).focusable, null, "six visible months need no scrollbar or keyboard stop");
+      await card.locator(".swear-more").click();
+      await card.locator(".swear-more").click();
+      await list.evaluate(node => { node.scrollTop = 0; });
+      await flushFrames(view);
+      const top = await styling();
+      assertEqual([top.scrollbar, top.focusable], ["thin", "0"], "scrollable history has a thin scrollbar and a keyboard stop");
+      assert(top.shadow.includes("-1px"), "hidden months below have a bottom hairline");
+      await list.evaluate(node => { node.scrollTop = node.scrollHeight; });
+      await flushFrames(view);
+      const bottom = await styling();
+      assert(bottom.shadow.includes(" 1px") && !bottom.shadow.includes("-1px"), "hidden months above have a top hairline");
+    });
+  });
+  await run.check("16 resizing repositions for full history and retains the top month when it fits", async () => {
+    await withRailHistory(browser, async (view, card) => {
+      for (let i = 0; i < 3; i++) await card.locator(".swear-more").click();
+      const list = card.locator(".swear-months");
+      await list.evaluate(node => { node.scrollTop = 150; });
+      await flushFrames(view);
+      const topMonth = () => list.evaluate(node => {
+        const index = Math.round(node.scrollTop / node.firstElementChild.offsetHeight);
+        return node.children[index].textContent;
+      });
+      const before = await topMonth();
+      await view.setViewportSize({ width: 1200, height: 790 });
+      await flushFrames(view);
+      assertEqual(await topMonth(), before, "resize preserves the same top month");
+      assertEqual(await card.evaluate(node => innerHeight - node.getBoundingClientRect().bottom), 10, "resize recalculates the full-history anchor");
+    });
+  });
+  await run.check("17 six months hang from the rail without a reveal button", async () => {
+    await withRailHistory(browser, async (_view, card) => {
+      assert(!(await card.locator(".swear-more").isVisible()), "six months have no reveal control");
+      const placement = await card.evaluate(node => {
+        const rail = document.getElementById("nr-swear").getBoundingClientRect();
+        return [node.getBoundingClientRect().bottom, Math.round(rail.bottom + 14)];
+      });
+      assertEqual(placement[0], placement[1], "six months keep the normal rail anchor");
+    }, 6);
   });
   await context.close();
   await browser.close();

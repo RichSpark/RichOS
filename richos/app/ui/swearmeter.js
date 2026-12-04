@@ -84,9 +84,10 @@
   // the Mac resources square's own behavior (`resources.js`), copied. The card: the last 30 days,
   // the daily average, the all-time total, then the months newest first, six at a glance, and one
   // button that reveals six more each press, in place (no pages).
-  const GLANCE = 6;
+  const GLANCE = 6, MARGIN = 10, RAIL_GAP = 14;
   const railBtn = document.getElementById("nr-swear");
   let card = null, pinned = false, hovering = false, hideTimer = 0, shown = GLANCE, wasOpen = false;
+  let monthCount = 0, cardBottom = 0, placedWidth = 0, placedHeight = 0;
   const fmt = (n) => Number(n).toLocaleString("en-US");
   const $ = (k) => card.querySelector('[data-k="' + k + '"]');
   function monthRows() {
@@ -118,11 +119,21 @@
     document.body.appendChild(card);
     card.addEventListener("pointerenter", () => { clearTimeout(hideTimer); if (card.classList.contains("is-open")) hovering = true; });
     card.addEventListener("pointerleave", () => { hideTimer = setTimeout(() => { hovering = false; sync(); }, 160); });
+    const list = $("months");
+    list.addEventListener("scroll", markHiddenMonths, { passive: true });
     $("more").addEventListener("click", () => {
-      const total = monthRows().length, from = shown;
-      shown = shown >= total ? GLANCE : Math.min(total, shown + GLANCE);
-      paintCard(shown > from ? from : undefined);
-      sync();
+      const before = shown;
+      shown = shown >= monthCount ? GLANCE : Math.min(monthCount, shown + GLANCE);
+      const revealing = shown > before;
+      paintCard(revealing ? before : undefined);
+      place(false);
+      const context = revealing ? (before - 1) * monthRowHeight() : 0;
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      list.scrollTo({
+        top: Math.min(context, list.scrollHeight - list.clientHeight),
+        behavior: revealing && !reducedMotion ? "smooth" : "instant",
+      });
+      markHiddenMonths();
     });
   }
   function paintCard(revealFrom) {
@@ -131,13 +142,14 @@
     $("state").hidden = ok;
     $("body").hidden = !ok;
     card.querySelector(".swear-range").hidden = !ok;
-    if (!ok) { $("state").textContent = words() + "."; $("foot").textContent = coverage(); return; }
+    if (!ok) { monthCount = 0; $("state").textContent = words() + "."; $("foot").textContent = coverage(); return; }
     const p = result.periods, n = p.last_30_days;
     $("big").textContent = fmt(n);
     $("unit").textContent = n === 1 ? "swear word" : "swear words";
     $("avg").textContent = n === 0 ? "0" : n < 15 ? "Under 1" : fmt(Math.round(n / 30));
     $("all").textContent = fmt(result.count);
     const rows = monthRows(), now = new Date(), thisYear = now.getFullYear(), thisMonth = thisYear * 100 + now.getMonth() + 1;
+    monthCount = rows.length;
     // A user with no counted month yet (seen on the real app, 2026-11-14): no "By month" over nothing.
     card.querySelector(".swear-sub").hidden = rows.length === 0;
     const max = Math.max(1, ...rows.map((r) => r.count));
@@ -170,12 +182,43 @@
     const notes = coverage();
     $("foot").textContent = (notes ? notes + " " : "") + "Words matched in your RichOS, Claude Code and Codex history. English dictionary.";
   }
-  function place() {
-    const r = railBtn.getBoundingClientRect();
-    const foot = Math.min(window.innerHeight - 10, r.bottom + 14);
-    card.style.left = Math.round(r.right + 14) + "px";
-    card.style.bottom = Math.round(window.innerHeight - foot) + "px";
-    card.style.setProperty("--swear-arrow", Math.round(Math.max(10, foot - (r.top + r.height / 2) - 6)) + "px");
+  function monthRowHeight() {
+    return parseFloat(getComputedStyle($("months")).gridAutoRows);
+  }
+  function markHiddenMonths() {
+    const list = $("months");
+    const end = list.scrollHeight - list.clientHeight;
+    list.classList.toggle("has-above", list.scrollTop > 1);
+    list.classList.toggle("has-below", list.scrollTop < end - 1);
+  }
+  function place(reanchor) {
+    const rail = railBtn.getBoundingClientRect();
+    card.style.setProperty("--swear-left", Math.round(rail.right + RAIL_GAP) + "px");
+    const list = $("months"), row = monthRowHeight();
+    const chrome = card.offsetHeight - list.offsetHeight;
+    if (reanchor) {
+      placedWidth = window.innerWidth;
+      placedHeight = window.innerHeight;
+      // Reserve room for the full history when opening, so expansion leaves the button in place.
+      const fullHeight = Math.min(placedHeight - 2 * MARGIN, chrome + monthCount * row);
+      cardBottom = Math.min(placedHeight - MARGIN, Math.max(rail.bottom + RAIL_GAP, fullHeight + MARGIN));
+    }
+    const visibleRows = Math.max(2, Math.floor((cardBottom - MARGIN - chrome) / row));
+    list.style.maxHeight = visibleRows * row + "px";
+    card.style.bottom = (placedHeight - cardBottom) + "px";
+    const arrow = cardBottom - (rail.top + rail.height / 2) - 6;
+    card.style.setProperty("--swear-arrow", Math.round(Math.max(10, Math.min(card.offsetHeight - 22, arrow))) + "px");
+    if (list.scrollHeight > list.clientHeight) list.tabIndex = 0;
+    else list.removeAttribute("tabindex");
+    markHiddenMonths();
+  }
+  function resizeCard() {
+    if (!wasOpen || (placedWidth === window.innerWidth && placedHeight === window.innerHeight)) return;
+    const list = $("months"), row = monthRowHeight();
+    const topMonth = Math.round(list.scrollTop / row);
+    place(true);
+    list.scrollTop = Math.min(topMonth * row, list.scrollHeight - list.clientHeight);
+    markHiddenMonths();
   }
   function sync() {
     if (!railBtn) return;
@@ -189,8 +232,10 @@
     if (open && !wasOpen) {
       shown = GLANCE;
       paintCard();
-      place();
-    } else if (open) place();
+      place(true);
+      $("months").scrollTop = 0;
+      markHiddenMonths();
+    }
     card.classList.toggle("is-open", open);
     railBtn.setAttribute("aria-expanded", String(pinned && open));
     wasOpen = open;
@@ -199,7 +244,10 @@
     if (!railBtn) return;
     railBtn.hidden = !show;
     if (!show) { pinned = false; hovering = false; }
-    if (card && card.classList.contains("is-open")) paintCard();
+    if (wasOpen) {
+      paintCard();
+      place(false);
+    }
     sync();
   }
   if (railBtn) {
@@ -229,7 +277,7 @@
     document.addEventListener("pointerdown", (e) => {
       if (pinned && !railBtn.contains(e.target) && !(card && card.contains(e.target))) { pinned = false; sync(); }
     });
-    window.addEventListener("resize", () => { if (card && card.classList.contains("is-open")) place(); });
+    window.addEventListener("resize", resizeCard);
     new MutationObserver(() => { if (document.body.classList.contains("home-open")) sync(); }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
   }
 
