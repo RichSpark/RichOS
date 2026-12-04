@@ -10,7 +10,6 @@ use std::os::unix::fs::OpenOptionsExt;
 const CHANGED: &str = "This selection changed. Review it again in its original conversation.";
 const UNAVAILABLE: &str = "I couldn’t verify this check. Ask Rich directly.";
 const LIMIT: usize = 64 * 1024;
-const TOPIC_MS: u64 = 5 * 60_000;
 const NUDGE: &str = "RichBrief has a finding.";
 
 fn digest(bytes: impl AsRef<[u8]>) -> String {
@@ -30,7 +29,6 @@ struct Line {
 struct Budget {
     count: u8,
     last: Option<u64>,
-    topic_at: Option<u64>,
     context: Option<Line>,
     pending: Vec<Line>,
     ready: bool,
@@ -106,15 +104,11 @@ impl Budget {
             }
             let mentioned = words(&line.words).any(|w| terms.contains(&w));
             if mentioned {
-                self.topic_at = Some(line.at);
                 self.context = Some(line.clone());
             }
-            if self
-                .topic_at
-                .is_some_and(|t| line.at.saturating_sub(t) <= TOPIC_MS)
-                && (mentioned || date_like(&line.words) || !self.pending.is_empty())
-                && !self.pending.contains(line)
-            {
+            // An agenda break does not expire an explicit selection. Keep the
+            // bounded lead-in too, so a later date can be judged in context.
+            if self.context.is_some() && !self.pending.contains(line) {
                 // Keep the topic anchor separately. When the rolling window
                 // fills, preserve the latest date as well as its nearby words.
                 self.pending.push(line.clone());
@@ -1407,6 +1401,28 @@ mod tests {
         b.arrival(95000);
         assert!(b.claim(95000).is_none());
     }
+    #[test]
+    fn a_return_after_an_agenda_break_keeps_the_topic_and_recent_context() {
+        let mut b = Budget::default();
+        b.hear("catalog launch", &[line(0, "Maybe move the catalog launch to April 7")]);
+        b.arrival(1);
+        b.claim(1).unwrap();
+        b.busy = false;
+        for i in 1..=60 {
+            b.hear("catalog launch", &[line(i * 5000, "Staffing discussion")]);
+        }
+        b.arrival(310000);
+        assert!(b.claim(310000).is_none());
+        b.hear("catalog launch", &[line(360000, "Back to our earlier question."),
+            line(361000, "It is settled, April 14.")]);
+        b.arrival(362000);
+        let input = b.claim(362000).unwrap();
+        assert!(input.len() <= 33);
+        assert!(input[0].words.contains("catalog launch"));
+        assert_eq!(input[input.len() - 2].words, "Back to our earlier question.");
+        assert_eq!(input.last().unwrap().words, "It is settled, April 14.");
+    }
+
     #[test]
     fn only_an_arrival_releases_pending_evidence_even_when_the_model_is_busy() {
         let mut b = Budget::default();
