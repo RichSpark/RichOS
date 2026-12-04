@@ -289,6 +289,286 @@ async function main() {
     await page.close();
   });
 
+  await run.check("a saved reply restores working controls and a late resize leaves the composer clear", async () => {
+    const page = await open("dark",{});
+    await page.evaluate(() => {
+      const thread = window.RichBriefThread();
+      window.__RICHOS_MOCK__.meetingSet({recording:true,conversation:{thread,entity:"acme"}});
+      const timeline = window.RichTimeline, model = timeline.createModel();
+      const host = document.createElement("div");
+      document.querySelector("#meeting-checks").before(host);
+      const common = {threadId:thread,entityId:"acme",turnId:"saved",visibility:"ceo",createdAt:1000};
+      const answer = "Select your draft. `brief-watch launch date`";
+      const draw = state => {
+        timeline.applySnapshot(model,{...common,items:[
+          {...common,id:"saved:text:0",kind:"rich_message",slot:"stream",sequence:0,text:answer},
+          {...common,id:"saved:duration",kind:"work_duration",slot:"terminal",state,startedAt:1000,activeMs:1500}
+        ]});
+        timeline.render(model,host,{now:3000,isExpanded:()=>true,copy:text=>{window.copied=text;}});
+      };
+      draw("working");
+      if (host.textContent.includes("brief-watch") || host.querySelector(".rb-card")) throw Error("raw or actionable while streaming");
+      draw("completed");
+      if (!host.querySelector(".rb-card button")) throw Error("missing picker on reload");
+      host.querySelector(".tl-rich-actions button").click();
+      if (window.copied !== "Select your draft.") throw Error("copied internal control");
+    });
+    await page.setViewportSize({width:600,height:740});
+    await page.waitForFunction(() => document.body.classList.contains("bp-narrow"));
+    assert(await page.evaluate(() => document.body.classList.contains("rail-closed")),"drawer covers the meeting");
+    await page.close();
+  });
+
+  await run.check("a meeting job follows its accepted turn through replay, stop and late delivery", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    const result = await page.evaluate(() => {
+      const root = document.createElement("div");
+      const stopped = [];
+      function reopen() {
+        root.innerHTML = '<section class="tl-turn" data-turn-id="ask"><code class="tl-md-code">brief-job</code></section>';
+        window.RichMeetingNotes.decorate(root);
+      }
+      const job = {id:"comparison",turnRef:"ledger:acme:ask",kind:"work",title:"Compare plans",state:"running",canStop:true};
+      const unrelated = [
+        {...job,id:"other-thread",turnRef:"ledger:other:ask"},
+        {...job,id:"other-turn",turnRef:"ledger:acme:elsewhere"},
+        {...job,id:"read-only",kind:"check"}
+      ];
+      const show = rows => window.RichMeetingNotes.jobs(root,"acme",{rows},id => stopped.push(id));
+      reopen();
+      show(unrelated);
+      const pending = root.textContent;
+      show([...unrelated,job]);
+      show([...unrelated,job]);
+      const running = root.textContent;
+      const controls = root.querySelectorAll("button");
+      controls[0].click();
+      show([{...job,state:"interrupted",canStop:false}]);
+      const canceled = root.textContent;
+      // Rebuild the saved reply. Only the ordinary register can establish a late finish.
+      reopen();
+      show([{...job,state:"settled",canStop:false}]);
+      return {pending,running,count:controls.length,stopped,canceled,late:root.textContent,
+        canStop:!!root.querySelector("button")};
+    });
+    assert(result.pending.includes("confirm a job") && !result.pending.includes("Running."),"no invented acceptance");
+    assert(result.running.includes("Running.") && result.count === 1,"one live control on repeated delivery");
+    assertEqual(result.stopped,["comparison"],"stop targets the accepted job");
+    assert(result.canceled.includes("Stopped.") && !result.canceled.includes("Running."),"cancellation replaces running");
+    assert(result.late.includes("Finished.") && !result.canStop,"reopened reply uses the final register state");
+    await page.close();
+  });
+
+  for (const theme of ["dark","light"]) await run.check("cancel restores the event picker, " + theme, async () => {
+    const page = await open(theme,{});
+    await page.setViewportSize({width:600,height:740});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke;
+      window.selectedEvent = false;
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "meeting_check" && args.action === "events") return [{title:"Supplier check",
+          start:Date.now()+720000,vendor:"google",account:"test",organizer:"Dana",people:["Dana"]}];
+        if (cmd === "meeting_check" && args.action === "event") window.selectedEvent = true;
+        return invoke(cmd,args);
+      };
+      const host = document.createElement("div");
+      host.id = "fixture-picker";
+      document.querySelector("#messages").append(host);
+      const code = document.createElement("code");
+      code.className = "tl-md-code";
+      code.textContent = "brief-event";
+      host.append(code);
+      window.RichMeetingNotes.decorate(host);
+    });
+    const host = page.locator("#fixture-picker");
+    const picker = host.getByRole("button",{name:"Choose the calendar occurrence"});
+    await picker.click();
+    await host.getByRole("button",{name:/Supplier check/}).click();
+    await host.getByRole("button",{name:"Cancel",exact:true}).click();
+    await picker.waitFor();
+    assert(await picker.evaluate(b => document.activeElement === b),"cancel restores keyboard access");
+    assert(!await page.evaluate(() => window.selectedEvent),"cancel never arms an event");
+    await page.close();
+  });
+
+  await run.check("rejoined evidence uses elapsed coverage and recording-local quotes", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke;
+      bridge.invoke = async (cmd,args) => cmd === "meeting_coverage" ? {
+        meeting:"Review",rejoined:true,segments:[{recording:"first"},{recording:"second"}],
+        fromMs:0,throughMs:103050,gaps:[[73000,79071],[79071,83000],[98000,103050]],
+        matched:args.quotes.map(([stamp,words,session]) => session === "first" && stamp === "00:16" && words === "Approved.")
+      } : invoke(cmd,args);
+      const host = document.createElement("div");
+      host.id = "joined-evidence";
+      document.querySelector("#meeting-checks").before(host);
+      for (const line of ['brief-live first 00:16 "Approved."','brief-live second 00:16 "Approved."','brief-coverage second id']) {
+        const code = document.createElement("code");
+        code.className = "tl-md-code";
+        code.textContent = line;
+        host.append(code);
+      }
+      window.RichMeetingNotes.decorate(host);
+    });
+    const host = page.locator("#joined-evidence");
+    await host.getByText(/Elapsed across recordings/).waitFor();
+    assert((await host.innerText()).includes("Missing 1:13 to 1:23, 1:38 to 1:44."),"adjacent gaps share one label and a later gap stays separate");
+    assert((await host.innerText()).includes("0:00 to 1:44"),"the displayed interval includes the rounded end of the last gap");
+    assertEqual(await host.locator(".rb-bar > span").count(),3,"the bar retains all measured intervals");
+    assert(!(await host.innerText()).includes("only the rejoined segment"),"coverage includes the earlier segment");
+    assert((await host.locator(".rb-live").first().innerText()).includes("Provisional"),"earlier citation matched");
+    assert((await host.locator(".rb-live").last().innerText()).includes("Source unverified"),"wrong segment cannot borrow a match");
+    await page.close();
+  });
+
+  await run.check("an open finding rechecks the occurrence before preparing a quote", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke;
+      window.prepared = [];
+      window.RichBriefPrepare = (_,text) => window.prepared.push(text);
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "meeting_check" && args.action === "list") return [{id:"invite",found:true}];
+        if (cmd === "meeting_check" && args.action === "review") {
+          if (window.inviteChanged) throw Error("This finding is no longer current. Ask directly.");
+          return {summary:"Quote promised",invite:{title:"Renewal",start:Date.now()+600000,people:["dana@example.test"]},
+            evidence:{source:"brief-live call 00:11",words:"I promised a quote.",meeting:"Pricing"}};
+        }
+        return invoke(cmd,args);
+      };
+      return window.RichMeetingNotes.refreshChecks(true);
+    });
+    await page.getByRole("button",{name:"Review finding"}).click();
+    const draft = page.getByRole("button",{name:"Draft quote"});
+    await draft.click();
+    await page.waitForFunction(() => window.prepared.length === 1);
+    await page.evaluate(() => { window.prepared = []; window.inviteChanged = true; });
+    await draft.click();
+    await page.getByText(/finding is no longer current/).waitFor();
+    assertEqual(await page.evaluate(() => window.prepared),[],"no stale address reaches the composer");
+    await page.close();
+  });
+
+  for (const theme of ["dark","light"]) await run.check("meeting evidence, selection and separate review in a narrow chat, " + theme, async () => {
+    const page = await open(theme,{});
+    await page.setViewportSize({width: 600,height: 740});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(() => {
+      const bridge = window.RichBridge;
+      const original = bridge.invoke;
+      window.testMeetingCalls = [];
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "meeting_passage") return {title:"Supplier terms",date:"24 November",speaker:"Speaker not identified",
+          words:"We would consider it.",available:true,recording:false,approximate:true};
+        if (cmd === "meeting_coverage") return {meeting:"Planning",matched:args.quotes.map(([stamp,words]) => stamp==="04:10" && words==="What about March 3?"),fromMs:0,throughMs:720000,gaps:[[60000,180000]],limited:false};
+        if (cmd === "meeting_check") {
+          window.testMeetingCalls.push(args);
+          if (args.action === "list") return [{id:"selected",found:true}];
+          if (args.action === "review") return {summary:"The date changed.",old:"March 3",new:"April 14",count:2,
+            evidence:{source:"brief-live call 01:12",words:"Launch April 14"},path:"draft.md",revision:"old"};
+          if (args.action === "preview") return {path:"draft.md",revision:"new",changed:true,manual:true,
+            parts:["Launch ",". Unrelated event ","."],old:"March 3",new:"April 14"};
+          if (args.action === "copy") {
+            if (window.changedAgain || args.data.picks[1]) throw Error("The draft changed. Review the latest version before copying or saving.");
+            window.copiedSelection = args.data;
+            return {copied:true};
+          }
+          if (args.action === "saveQuote") return {saved:"quote.md"};
+          if (args.action === "save") return {saved:"separate.md",copy:"Launch April 14. Unrelated event March 3."};
+        }
+        return original(cmd,args);
+      };
+      const body = document.createElement("div");
+      body.id = "fixture-answer";
+      document.querySelector("#meeting-checks").before(body);
+      const q = {recipient:"Dana West",email:"dana@example.test",prices:"Approved v3 row 2",
+        subject:"Your quote",terms:"Net 30",tax:"none",agreement:"24 November 00:07",currency:"USD",
+        items:[{name:"Unit",quantity:125,unitCents:3200}],totalCents:400000};
+      for (const text of ["brief-source session 3 00:01","brief-coverage session receipt",
+        'brief-live session 04:10 "What about March 3?"','brief-live session 04:11 "Unmatched"',
+        "brief-quote " + JSON.stringify({...q,agreement:{meeting:"Terms",date:"24 November",timestamp:"00:07"},
+          prices:{file:"Approved",revision:"v3",rows:"row 2"}}),
+        "brief-quote " + JSON.stringify({...q,tax:undefined}),
+        "brief-quote " + JSON.stringify({...q,tax:"unknown"}),
+        "brief-quote " + JSON.stringify({...q,prices:{file:"Approved",revision:"v3"}}),
+        "brief-quote " + JSON.stringify({...q,totalCents:400001})]) {
+        const code = document.createElement("code");
+        code.className = "tl-md-code";
+        code.textContent = text;
+        body.append(code);
+      }
+      window.__RICHOS_MOCK__.meetingSet({recording:true,audioBusy:true});
+      window.RichMeetingNotes.decorate(body,{});
+      return window.RichMeetingNotes.refreshChecks(true);
+    });
+    const answer = await text(page,"#fixture-answer");
+    assert(answer.includes("would consider") && answer.includes("Playback available after recording."),answer);
+    assert(answer.includes("Missing 1:00 to 3:00") && answer.includes("Quote incomplete"),answer);
+    const live = page.locator(".rb-live");
+    await live.first().getByText("Planning · Provisional").waitFor();
+    assert((await live.last().innerText()).includes("Source unverified"),"an unmatched quote stays unverified");
+    assert(!(await live.first().innerText()).includes("March 3"),"quote folds away");
+    await live.first().getByRole("button").click();
+    assert((await live.first().innerText()).includes("What about March 3?"),"time reveals the words");
+    assertEqual(await page.locator("#fixture-answer button").count(),3,"no in-call Play or inconsistent quote action");
+    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:false,audioBusy:true}));
+    assertEqual(await page.getByRole("button",{name:/^Play from /}).count(),0,"no playback while the recorder drains");
+    await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({audioBusy:false}));
+    await page.getByRole("button",{name:"Play from 00:01"}).waitFor();
+    await page.getByText(/Approximate playback/).waitFor();
+    await page.getByRole("button",{name:"Review quote",exact:true}).click();
+    const copy = page.getByRole("button",{name:"Copy quote",exact:true});
+    assert(await copy.isDisabled(),"review required");
+    await page.locator(".rb-review input").check();
+    assert(await copy.isEnabled(),"review enables manual handoff");
+    assertEqual(await page.locator(".rb-items li").count(),1);
+    assert(await page.locator(".rb-items span, .rb-total").evaluateAll(nodes =>
+      nodes.length === 4 && nodes.every(n => {
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        return range.getClientRects().length === 1;
+      })), "each quantity and monetary amount stays on one line in narrow Output");
+    await page.getByRole("button",{name:"Save a copy",exact:true}).click();
+    await page.locator(".rb-review [role=status]").filter({hasText:"quote.md"}).waitFor();
+    const quote = await page.evaluate(() => window.testMeetingCalls.find(x => x.action === "saveQuote").data);
+    assert(quote.mail.includes("dana@example.test") && quote.mail.includes("No tax applies.") && !quote.mail.includes("Approved"),"mail is separate from evidence");
+    assertEqual(quote.sources,["Terms · 24 November · 00:07","Approved · v3 · row 2"]);
+    await page.click("#op-close");
+    await page.evaluate(() => document.getElementById("fixture-answer").remove());
+    assert(!(await text(page,"#meeting-checks")).includes("April"),"no finding details before review");
+    await page.getByRole("button",{name:"Review finding"}).click();
+    await page.getByRole("button",{name:"Review 2 changes"}).click();
+    await page.getByText("The draft changed. Review this version.",{exact:true}).waitFor();
+    assertEqual(await page.locator(".rb-change input:checked").count(),0,"old positions cannot select dates in an edited revision");
+    assert(await page.getByRole("button",{name:"Copy corrected text"}).isDisabled(),"choose the changed passages first");
+    await page.locator(".rb-change input").first().check();
+    await page.locator(".rb-change input").last().check();
+    await page.getByRole("button",{name:"Copy corrected text"}).click();
+    await page.getByText(/Review the latest version before copying/).waitFor();
+    assert(!await page.evaluate(() => window.copiedSelection),"stale copy released no text");
+    await page.locator(".rb-change input").last().uncheck();
+    await page.getByRole("button",{name:"Copy corrected text"}).click();
+    await page.getByText(/Copied[.] Paste into the original/).waitFor();
+    assertEqual(await page.getByText(/Review the latest version before copying/).count(),0,"the old error cleared");
+    assertEqual(await page.evaluate(() => window.copiedSelection),{id:"selected",revision:"new",picks:[true,false]});
+    await page.evaluate(() => { window.changedAgain = true; });
+    await page.getByRole("button",{name:"Copy corrected text"}).click();
+    await page.getByText(/Review the latest version before copying/).waitFor();
+    assertEqual(await page.getByText(/Copied[.] Paste into the original/).count(),0,"no paste instruction after a rejected copy");
+    await page.evaluate(() => { window.changedAgain = false; });
+    await page.getByRole("button",{name:"Save corrected copy"}).click();
+    await page.locator(".rb-review [role=status]").filter({hasText:"separate.md"}).waitFor();
+    const save = await page.evaluate(() => window.testMeetingCalls.filter(x => x.action === "save"));
+    assertEqual(save.length,1);
+    assertEqual(save[0].data,{id:"selected",revision:"new",picks:[true,false]});
+    await page.close();
+  });
+
   await run.check("no renderer errors", async () => assertEqual(errors, []));
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;

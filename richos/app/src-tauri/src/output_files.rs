@@ -562,6 +562,7 @@ pub struct OutputFiles {
     runner: Runner,
     /// The app list last shown for each id: what *Open with…*'s index is compared against.
     shown: Mutex<HashMap<String, Apps>>,
+    clip: Mutex<Option<(Located, FileVersion)>>,
 }
 
 #[derive(Serialize)]
@@ -625,6 +626,7 @@ impl OutputFiles {
             lister: system_apps,
             runner: Arc::new(system_open),
             shown: Mutex::new(HashMap::new()),
+            clip: Mutex::new(None),
         }
     }
 
@@ -683,7 +685,27 @@ impl OutputFiles {
         media_moments::locate(&source.engine_state, binding.entity_id().as_str(), binding.thread_id(), id)
     }
 
+    pub(crate) fn close_meeting_clip(&self) {
+        self.clip.lock().unwrap().take();
+    }
+
+    pub(crate) fn meeting_clip(&self, thread: String, path: PathBuf, version: FileVersion) -> Result<String, String> {
+        if (self.active)().as_ref() != Some(&thread) { return Err(NOT_IN_RECORD.into()); }
+        let key = format!("{}:{version:?}", path.display());
+        let id = format!("rb_{}", entry_id(&thread, &key));
+        let located = Located { id: id.clone(), thread_id: thread, canonical: Some(path.clone()), path };
+        *self.clip.lock().unwrap() = Some((located, version));
+        Ok(id)
+    }
+
     fn preview_location(&self, id: &str) -> Result<(Located, Option<FileVersion>), PreviewLocationError> {
+        if id.starts_with("rb_") {
+            let active = (self.active)();
+            return self.clip.lock().unwrap().as_ref()
+                .filter(|(file, _)| file.id == id && Some(&file.thread_id) == active.as_ref())
+                .map(|(file, version)| (file.clone(), Some(version.clone())))
+                .ok_or(PreviewLocationError::MomentsOutsideConversation);
+        }
         if !id.starts_with("mm_") {
             return self.locate(id).map(|located| (located, None)).map_err(PreviewLocationError::Refused);
         }

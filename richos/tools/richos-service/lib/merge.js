@@ -10,6 +10,7 @@
  * "did we capture the call?" into measured numbers rather than a vibe.
  */
 
+import { createHash } from 'node:crypto';
 import { toAbsolute } from './contract.js';
 
 const DEAD_INTERVAL_MS = 30000;
@@ -125,13 +126,14 @@ export function paragraphs(segments) {
     words.forEach((w, k) => {
       if (last.words >= PARAGRAPH_SOFT_WORDS && SENTENCE_END.test(last.text)) {
         const wordStart = times ? times[k] : seg.startMs;
+        if (times && wordStart > last.startMs && wordStart < last.endMs) last.endMs = wordStart;
         const startMs = seg.displayStartMs === undefined ? wordStart : Math.max(wordStart, seg.displayStartMs);
         last = { startMs, endMs: seg.endMs, label: seg.label, text: '', words: 0 };
         out.push(last);
       }
       last.text = last.text ? `${last.text} ${w}` : w;
       last.words += 1;
-      last.endMs = seg.endMs;
+      last.endMs = Math.max(last.endMs ?? 0, seg.endMs ?? 0) || undefined;
     });
   }
   return out.map(({ words, ...p }) => p);
@@ -141,9 +143,11 @@ export function paragraphs(segments) {
  * Render the merged transcript to markdown.
  * @param {{segments: object[]}} merged
  * @param {Record<string, any>} record the session.json record (for the header)
+ * @param {object} [verification] optional existing verification record for playback times
  * @returns {string}
  */
-export function renderMarkdown(merged, record) {
+export function renderMarkdown(merged, record, verification) {
+  const intervals = {};
   const startedAt = Number(record?.startedAt || 0);
   const endedAt = Number(record?.endedAt || 0);
   const durationMin = startedAt && endedAt ? Math.round(((endedAt - startedAt) / 60000) * 10) / 10 : null;
@@ -178,11 +182,19 @@ export function renderMarkdown(merged, record) {
       ? [...merged.segments].sort((a, b) => displayedStart(a) - displayedStart(b))
       : merged.segments;
     for (const seg of paragraphs(ordered)) {
+      // Overlapping speakers make the next row an unreliable end time.
+      if (Number.isFinite(seg.startMs) && Number.isFinite(seg.endMs) && seg.endMs > seg.startMs) {
+        intervals[lines.length + 1] = [Math.floor(seg.startMs), Math.ceil(seg.endMs)];
+      }
       lines.push(`**[${stamp(seg.startMs)}] ${seg.label}:** ${seg.text}`);
       lines.push('');
     }
   }
-  return lines.join('\n');
+  const text = lines.join('\n');
+  if (verification) verification.passageTiming = {
+    transcriptSha256: createHash('sha256').update(text).digest('hex'), intervals,
+  };
+  return text;
 }
 
 /**
