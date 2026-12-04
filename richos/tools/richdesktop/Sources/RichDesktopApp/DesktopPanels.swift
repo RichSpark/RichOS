@@ -544,7 +544,9 @@ private final class DockPanel: NSPanel {
         // Only actual keyboard navigation holds an auto-hidden panel open.
         switch event.type {
         case .keyDown: usingKeyboard = true
-        case .leftMouseDown, .rightMouseDown: usingKeyboard = false
+        case .leftMouseDown, .rightMouseDown:
+            usingKeyboard = false
+            keyboardHint?.orderOut(nil)
         default: break
         }
         super.sendEvent(event)
@@ -571,7 +573,7 @@ private final class DockPanel: NSPanel {
         keyboardHint?.orderOut(nil)
         guard let button = responder as? DockButton else { return true }
         DispatchQueue.main.async { [weak self, weak button] in
-            guard let self, let button, self.isKeyWindow, self.firstResponder === button else { return }
+            guard let self, let button, self.usingKeyboard, self.isKeyWindow, self.firstResponder === button else { return }
             self.showKeyboardHint(for: button)
         }
         return true
