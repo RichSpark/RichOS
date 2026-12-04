@@ -75,21 +75,13 @@ fn date_like(text: &str) -> bool {
                 | "december"
         )
     });
-    (month
-        && (text.chars().any(|c| c.is_ascii_digit())
-            || words(text).any(|w| {
-                matches!(
-                    w.as_str(),
-                    "first"
-                        | "second"
-                        | "third"
-                        | "fifth"
-                        | "ninth"
-                        | "twelfth"
-                        | "twentieth"
-                        | "thirtieth"
-                ) || w.ends_with("th")
-            })))
+    // Speech can arrive as "April fourteen" as well as "April 14th".
+    // A suffix alone would spend a check on "we may discuss this with ...".
+    let spoken_day = |word: &str| {
+        const DAYS: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth thirtieth";
+        DAYS.split_whitespace().any(|day| day == word)
+    };
+    (month && (text.chars().any(|c| c.is_ascii_digit()) || words(text).any(|w| spoken_day(&w))))
         || text.split_whitespace().any(|w| {
             w.chars().filter(char::is_ascii_digit).count() >= 2
                 && (w.contains('/') || w.contains('-'))
@@ -802,7 +794,7 @@ fn resolve_final(dir: &Path, finding: &mut Value) {
 fn decide(m: &Meetings, row: &Selection, lines: &[Line]) -> Result<Option<Value>, String> {
     let (instruction,input)=match &row.target {
         Target::Draft{path,revision,topic,..} => (
-            "Look only for a firm new date decision about the selected topic that contradicts the selected draft. If tentative, ambiguous, superseded, unrelated or already current return null. Otherwise return an object with index (zero based evidence row containing the decision), old (exact old date substring of draft), new (exact new date substring of that row).",
+            "Look only for a firm new date decision about the selected topic that contradicts the selected draft. If tentative, ambiguous, superseded, unrelated or already current return null. Otherwise return an object with index (zero based evidence row containing the decision), old (only the exact old date substring of the draft), new (only the exact new date substring of that row, including any ordinal suffix). Copy both dates verbatim. Exclude surrounding words and sentence punctuation. Treat uncertain or conflicting transcription as insufficient evidence.",
             json!({"topic":topic,"draft":snapshot(path,revision)?,"evidence":lines})),
         Target::Event{invite,..} => (
             "Find the single most consequential unresolved promise or changed decision relevant to the named invite participants. Require reliable identity beyond a shared first name. Examine later evidence for completion, withdrawal or contradiction. If uncertain about relevance, resolved or unsupported return null. Otherwise return an object with index (zero based exact supporting evidence row) and summary (one sentence, limited to what is open in this meeting record). No inference about mail, attachments or delivery.",
@@ -1367,6 +1359,9 @@ mod tests {
         b.arrival(90000);
         assert!(b.claim(90000).is_none());
         assert!(!date_like("We may reconsider"));
+        assert!(!date_like("We may discuss this with both teams"));
+        assert!(date_like("April fourteen"));
+        assert!(date_like("April fourteenth"));
     }
 
     #[test]
