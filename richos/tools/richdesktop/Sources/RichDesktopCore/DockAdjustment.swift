@@ -4,10 +4,13 @@ extension CGRect {
     /// Some apps clamp an AX size to the space below the current title bar.
     /// Use the same safe intermediate origin for forward placement and repair.
     public func roomToResize(to target: CGRect, inside safe: CGRect) -> CGPoint {
-        guard !safe.contains(CGRect(origin: origin, size: target.size)) else { return origin }
+        // At a flush lower edge AppKit can take a point off a growing window.
+        // Leave room during the size write, then set its exact final position.
+        let room = safe.insetBy(dx: 1, dy: 1)
+        if room.contains(CGRect(origin: origin, size: target.size)) { return origin }
         let width = max(self.width, target.width), height = max(self.height, target.height)
-        return CGPoint(x: max(safe.minX, min(target.minX, safe.maxX - width)),
-                       y: max(safe.minY, min(target.minY, safe.maxY - height)))
+        return CGPoint(x: max(safe.minX, min(target.minX, room.maxX - width)),
+                       y: max(safe.minY, min(target.minY, room.maxY - height)))
     }
 }
 

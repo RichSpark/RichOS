@@ -19,6 +19,10 @@ final class DockAdjustmentTests: XCTestCase {
             XCTAssertTrue(safe.contains(CGRect(origin: point, size: to.size)))
         }
         XCTAssertEqual(proposed.roomToResize(to: original, inside: safe), original.origin)
+        let refused = CGRect(x: 95, y: 254, width: 708, height: 351)
+        let guest = CGRect(x: 0, y: 25, width: 1280, height: 709)
+        XCTAssertEqual(refused.roomToResize(to: original, inside: guest), original.origin)
+        XCTAssertLessThan(released.roomToResize(to: proposed, inside: guest).y + released.height, guest.maxY)
     }
 
     func testMoveClampsAsOneAndNeverResizes() throws {
