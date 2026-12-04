@@ -99,7 +99,11 @@ final class NativeFocus {
         }
         let selected = key ?? members.first
         let ordered = members.reversed().filter { $0.identity != selected?.identity } + [selected].compactMap { $0 }
-        await placements.raise(ordered, generation: generation)
+        let wanted = ordered.reversed().map(\.identity.number)
+        let front = foreign.prefix(wanted.count).map(\.number)
+        if front != wanted {
+            await placements.raise(ordered, generation: generation)
+        }
         guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
         let stable = await observe(timeout: .milliseconds(180)) { self.isOrdered(on: panel, display: display) }
         if !stable {
@@ -124,7 +128,17 @@ final class NativeFocus {
         return Set(above.map(\.number)).subtracting(allowed) == ids
     }
 
+    func hasKeyboard(_ window: NativeWindow) async -> Bool {
+        guard window.application.isActive else { return false }
+        return await placements.run {
+            window.isCurrent(in: WindowAccessibility.order()) && NativeOrder.focused(window)
+        }
+    }
+
     func activate(_ window: NativeWindow) async -> Bool {
+        let generation = placements.currentGeneration
+        if await hasKeyboard(window) { return true }
+        guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
         let activated: Bool
         if #available(macOS 14, *) {
             if !NSApp.isActive { NSApp.activate() }
@@ -135,8 +149,10 @@ final class NativeFocus {
             activated = window.application.activate(options: [.activateIgnoringOtherApps])
         }
         guard activated, await observe({ window.application.isActive }), !Task.isCancelled else { return false }
-        await placements.raise([window], generation: placements.currentGeneration)
-        return true
+        guard placements.currentGeneration == generation else { return false }
+        if await hasKeyboard(window) { return true }
+        await placements.raise([window], generation: generation)
+        return !Task.isCancelled && placements.currentGeneration == generation
     }
 
     func exit() async {
