@@ -1510,19 +1510,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func workingLayout(for view: DesktopView, workspace: Workspace, members: Set<UUID>,
-                               safe: CGRect, reserved: CGRect) -> WorkingLayout? {
-        let ids = members.intersection(nativeWindows.keys)
+                               windows: [UUID: NativeWindow], safe: CGRect, reserved: CGRect) -> WorkingLayout? {
+        let ids = members.intersection(windows.keys)
         if let parent = visits.last?.suspended {
             visits[visits.count - 1].suspended = nil
             if parent.plan.layout.area == safe, parent.plan.layout.scale == displayScale,
-               parent.identities == nativeWindows.filter({ ids.contains($0.key) }).mapValues(\.identity) {
+               parent.identities == windows.filter({ ids.contains($0.key) }).mapValues(\.identity) {
                 yieldsControls = parent.yielded
                 return parent.plan
             }
             showFocusNotice("The display or windows changed. This view has been fitted again.")
         }
         let confirmed = workspace.windows.compactMap { item -> WindowPlacement? in
-            guard ids.contains(item.id), let window = nativeWindows[item.id] else { return nil }
+            guard ids.contains(item.id), let window = windows[item.id] else { return nil }
             return WindowPlacement(windowID: item.id, frame: window.frame, source: item.source)
         }
         var original: WorkingLayout?
@@ -1663,11 +1663,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if focusedMembers(in: view) != nil {
                 let next = visibleWindowTiles()
                 let from = previousFrames.filter { next[$0.key] != nil }
-                surface.transition(from: from, to: next, duration: 0.15)
                 if deferFocus {
+                    surface.transition(from: from, to: next, duration: 0.15)
                     restoreDesktopPlacements()
                 } else {
-                    beginFocus(view, reopening: reopenSources, resize: resize, resuming: resuming)
+                    beginFocus(view, reopening: reopenSources, resize: resize, resuming: resuming, from: from)
                 }
             }
             else if let workspace = currentWorkspace, workspace.arranged == true, edit == nil {
@@ -3126,7 +3126,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func beginFocus(_ view: DesktopView, reopening: Bool = false, resize: Set<UUID> = [],
-                            canvasLeaves: [UUID]? = nil, resuming: [UUID: CGRect] = [:]) {
+                            canvasLeaves: [UUID]? = nil, resuming: [UUID: CGRect] = [:],
+                            from: [UUID: CGRect] = [:]) {
         guard let id = view.workspaceID, let selected = canvasLeaves ?? focusedMembers(in: view), let coordinates,
               let workspace = currentWorkspace, workspace.id == id else { return }
         let ids: [UUID]
@@ -3137,6 +3138,26 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let canvas = sweep
         let saved = selectedSavedView(in: view)
         let span = sweepSpan ?? DesktopTiming.Span()
+        let safe = coordinates.nativeSafeFrame
+        let reserved = CGRect(x: safe.minX, y: safe.minY + 44, width: safe.width,
+                              height: max(0, safe.height - 44 - controls.reservedHeight))
+        func onCanvas(_ items: [WindowPlacement]) -> [UUID: CGRect] {
+            Dictionary(uniqueKeysWithValues: items.map {
+                ($0.windowID, $0.frame.offsetBy(dx: -safe.minX, dy: -safe.minY))
+            })
+        }
+        // Start a sweep directly toward its working footprint. The pictured
+        // stack is enough for drawing only. Reidentify every real participant
+        // independently below before any placement can begin.
+        var motionEnd: TimeInterval = 0
+        if sweepSpan != nil, id == desktopTile, visits.last?.suspended == nil,
+           let picture = workingLayout(for: view, workspace: workspace, members: Set(ids),
+                                       windows: deskWindows, safe: safe, reserved: reserved) {
+            motionEnd = surface.project(from: from, to: onCanvas(picture.placements))
+            surface.linkedBounds = []
+        } else if !from.isEmpty {
+            surface.transition(from: from, to: visibleWindowTiles(), duration: 0.15)
+        }
         sweepSpan = nil
         loadingFocus = true
         placement = Task { [weak self] in
@@ -3221,39 +3242,29 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                                    y: safe.minY + tile.frame.midY - size.height / 2,
                                                                    width: size.width, height: size.height))
             }
-            let safe = coordinates.nativeSafeFrame
-            let reserved = CGRect(x: safe.minX, y: safe.minY + 44, width: safe.width,
-                                  height: max(0, safe.height - 44 - self.controls.reservedHeight))
             let primaryFits = candidates.first.map { $0.frame.height <= reserved.height && $0.frame.width <= reserved.width } ?? true
             self.yieldsControls = !primaryFits
-            let plan = self.workingLayout(for: view, workspace: workspace, members: selectedIDs, safe: safe, reserved: reserved)
+            let plan = self.workingLayout(for: view, workspace: workspace, members: selectedIDs,
+                                          windows: self.nativeWindows, safe: safe, reserved: reserved)
             self.updateControls()
             let desired = plan.map { working in working.placements.filter { !working.previewOnly.contains($0.windowID) } }
                 ?? FocusLayout.place(candidates, in: primaryFits ? reserved : safe).live
             let parents = Set(self.visits.dropLast().flatMap { visit in
                 visit.suspended.map { Array($0.identities.values) } ?? []
             })
+            // Let the real placement run during the animation. If native
+            // constraints change the result, animate only that correction.
+            motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(desired)))
             let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize,
                                                 working: plan, keeping: parents)
             let live = applied.live
             guard !Task.isCancelled, self.generation == token else { return }
             self.liveFrames = Dictionary(uniqueKeysWithValues: live.map { ($0.windowID, $0.frame) })
             self.trace.info("placed \(live.count, privacy: .public) of \(ids.count, privacy: .public) selected windows (\(candidates.count, privacy: .public) linked, \(desired.count, privacy: .public) planned)")
-            let original = self.visibleWindowTiles()
-            let destinations = Dictionary(uniqueKeysWithValues: live.map {
-                ($0.windowID, $0.frame.offsetBy(dx: -safe.minX, dy: -safe.minY))
-            })
-            if !destinations.isEmpty {
-                self.surface.transition(from: original, to: destinations, duration: 0.15)
-                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { try? await Task.sleep(for: .milliseconds(145)) }
-                guard !Task.isCancelled, self.generation == token else { return }
-                self.surface.tiles = self.surface.tiles.map { tile in
-                    guard let frame = destinations[tile.id], tile.kind == .window else { return tile }
-                    var located = tile
-                    located.frame = frame
-                    return located
-                }
-            }
+            motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(live)))
+            let remaining = motionEnd - ProcessInfo.processInfo.systemUptime
+            if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
+            guard !Task.isCancelled, self.generation == token else { return }
             let primary = self.preferredMember ?? plan?.layout.primary
             let keyWindow = primary.flatMap { self.liveFrames[$0] == nil ? nil : self.nativeWindows[$0] }
             if let window = keyWindow ?? self.focus.members.first {

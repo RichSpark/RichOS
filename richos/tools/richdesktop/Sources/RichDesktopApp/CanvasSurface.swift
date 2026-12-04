@@ -141,6 +141,22 @@ final class CanvasSurface: NSView {
         keyboardTarget = nil
     }
 
+    /// Put the destination in the model immediately. When the timer ends
+    /// while another app is redrawing, the picture stays at its destination.
+    @discardableResult
+    func project(from: [UUID: CGRect], to destinations: [UUID: CGRect]) -> TimeInterval {
+        let moving = from.filter { id, frame in destinations[id].map { $0 != frame } == true }
+        guard !moving.isEmpty else { return 0 }
+        tiles = tiles.map { tile in
+            guard tile.kind == .window, let frame = destinations[tile.id] else { return tile }
+            var placed = tile
+            placed.frame = frame
+            return placed
+        }
+        transition(from: moving, to: destinations, duration: 0.15)
+        return transitionStart + transitionDuration
+    }
+
     func transition(from: [UUID: CGRect], to: [UUID: CGRect], duration: TimeInterval) {
         stopTransition()
         guard !from.isEmpty else { return }
