@@ -30,6 +30,23 @@ final class RestingDesktopTests: XCTestCase {
         XCTAssertFalse(g.matches(display: .init(id: UUID(), frame: display.frame, scale: 2), owners: g.owners, frames: g.observed))
     }
 
+    func testFirstCanvasReadsOnlyCompleteUnchangedLinksBeforeMonitoringStarts() throws {
+        var receipt = RestingDesktop()
+        receipt.groups[pair] = group
+        let decoded = try JSONDecoder().decode(RestingDesktop.self, from: JSONEncoder().encode(receipt))
+        var frames = group.observed
+        frames[UUID()] = display.frame
+        func canvas() -> DockArrangement {
+            decoded.confirmed(on: display, owners: group.owners, frames: frames, active: .init())
+        }
+        XCTAssertEqual(canvas().groups[pair], group.layout)
+        XCTAssertEqual(canvas().looseSizes, group.looseSizes)
+        frames[b]?.origin.x += 0.5
+        XCTAssertTrue(canvas().groups.isEmpty)
+        frames[b] = nil
+        XCTAssertTrue(canvas().looseSizes.isEmpty)
+    }
+
     func testPrivateAtomicReplacementRemovalAndInvalidInput() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

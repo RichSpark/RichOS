@@ -13,10 +13,14 @@ extension WorkspaceWindow.Attachment {
 
 extension RestingDesktop.Display {
     @MainActor init?(_ screen: NSScreen) {
-        guard let display = DisplayCoordinates(screen: screen),
-              let value = CGDisplayCreateUUIDFromDisplayID(display.id)?.takeRetainedValue(),
+        guard let display = DisplayCoordinates(screen: screen) else { return nil }
+        self.init(coordinates: display)
+    }
+
+    init?(coordinates display: DisplayCoordinates) {
+        guard let value = CGDisplayCreateUUIDFromDisplayID(display.id)?.takeRetainedValue(),
               let uuid = UUID(uuidString: CFUUIDCreateString(nil, value) as String) else { return nil }
-        self.init(id: uuid, frame: display.nativeFrame, scale: screen.backingScaleFactor)
+        self.init(id: uuid, frame: display.nativeFrame, scale: display.scale)
     }
 }
 

@@ -1360,7 +1360,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await self.focus.finishPendingPlacement()
             let visible = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
             guard self.generation == token else { return }
-            guard let workspace = onDesk ? self.makeDesk(visible) : self.currentWorkspace else { return }
+            guard let workspace = onDesk ? self.makeDesk(visible, on: coordinates) : self.currentWorkspace else { return }
             let desktop = workspace.id == self.desktopTile || self.library.desktopViews?.contains { $0.id == workspace.id } == true
             // A matching app or document alone may still be the wrong
             // suite tab. Keep the original reference until this visit has
@@ -1961,7 +1961,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let chosen = choice?.selected ?? []
-        desk = makeDesk(stack)
+        desk = makeDesk(stack, on: coordinates)
         nativeWindows = deskWindows
         render()
         if !chosen.isSubset(of: Set(deskWindows.keys)) {
@@ -1971,8 +1971,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildMenu()
     }
 
-    private func makeDesk(_ stack: [NativeWindow]) -> Workspace {
-        let snapshot = desktopDock.desktopMembers(stack, scale: displayScale)
+    private func makeDesk(_ stack: [NativeWindow], on coordinates: DisplayCoordinates) -> Workspace {
+        let snapshot = desktopDock.desktopMembers(stack, on: coordinates)
         let byIdentity = Dictionary(uniqueKeysWithValues: snapshot.windows.map { ($0.value.identity, $0.key) })
         var workspace = Workspace(id: desktopTile, name: "Desktop", windows: [], items: [])
         for window in stack {

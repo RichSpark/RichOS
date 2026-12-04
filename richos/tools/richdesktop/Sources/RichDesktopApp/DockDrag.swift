@@ -120,6 +120,11 @@ final class DockDrag {
         self.native = native
         self.borrowed = borrowed
         resting = borrowed ? RestingDesktop() : RestingDesktop.read(Self.restingFile)
+        // Reserve stable member IDs even on quiet launch. A key alone
+        // never establishes a link. The complete receipt must match below.
+        for group in resting.groups.values {
+            for (id, owner) in group.owners { ids[owner.identity] = id }
+        }
         input.windowAtPress = { [weak self] point in self?.hit(point) }
         input.pointer = { [weak self] in self?.receive($0) }
         input.cancel = { [weak self] in self?.cancel(at: $0) }
@@ -183,7 +188,7 @@ final class DockDrag {
 
     /// Assign the same IDs to a miniature and its real windows. A stale
     /// WindowServer number must never transfer a selection to a replacement.
-    func desktopMembers(_ stack: [NativeWindow], scale: CGFloat) -> (windows: [UUID: NativeWindow], links: DockArrangement) {
+    func desktopMembers(_ stack: [NativeWindow], on coordinates: DisplayCoordinates) -> (windows: [UUID: NativeWindow], links: DockArrangement) {
         var live: [UUID: NativeWindow] = [:]
         for window in stack {
             let key = window.identity
@@ -193,13 +198,9 @@ final class DockDrag {
             windows[id] = window
             live[id] = window
         }
-        let frames = live.mapValues(\.frame)
-        var confirmed = layout
-        for (id, group) in layout.groups where !group.matches(frames, scale: scale) {
-            confirmed.groups[id] = nil
-            confirmed.filledFrom[id] = nil
-        }
-        return (live, confirmed)
+        guard let display = RestingDesktop.Display(coordinates: coordinates) else { return (live, .init()) }
+        return (live, resting.confirmed(on: display, owners: live.mapValues { $0.identity.attachment },
+                                        frames: live.mapValues(\.frame), active: layout))
     }
 
     func finishPlacement() async { await placementTask?.value }
