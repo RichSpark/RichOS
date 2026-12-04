@@ -3166,7 +3166,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await self.focus.finishPendingPlacement()
             guard !Task.isCancelled, self.generation == token else { return }
             self.returning = false
-            let available = await Task.detached {
+            var available = await Task.detached {
                 WindowAccessibility.snapshot(on: coordinates.nativeFrame)
             }.value
             guard !Task.isCancelled, self.generation == token else { return }
@@ -3184,6 +3184,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try? await Task.sleep(for: .milliseconds(120))
                 let retried = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
                 guard !Task.isCancelled, self.generation == token else { return }
+                available = retried
                 linked = Self.link(workspace, to: retried)
                 self.existingWindows.formUnion(retried.map(\.identity))
             }
@@ -3256,7 +3257,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // constraints change the result, animate only that correction.
             motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(desired)))
             let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize,
-                                                working: plan, keeping: parents)
+                                                working: plan, keeping: parents, recent: available)
             let live = applied.live
             guard !Task.isCancelled, self.generation == token else { return }
             self.liveFrames = Dictionary(uniqueKeysWithValues: live.map { ($0.windowID, $0.frame) })

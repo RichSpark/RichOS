@@ -36,12 +36,13 @@ final class NativeFocus {
     }
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = [],
-               working: WorkingLayout? = nil, keeping parents: Set<WindowIdentity> = []) async -> VisitResult {
+               working: WorkingLayout? = nil, keeping parents: Set<WindowIdentity> = [],
+               recent: [NativeWindow] = []) async -> VisitResult {
         let generation = placements.currentGeneration
         if parentOrder == nil, let first = desired.first,
            let display = safeAreas().first(where: { $0.intersects(first.frame) }) {
             let active = foreground
-            let captured = await placements.run { NativeOrder.capture(on: display, foreground: active) }
+            let captured = await placements.run { NativeOrder.capture(on: display, foreground: active, recent: recent) }
             guard !Task.isCancelled, placements.currentGeneration == generation else { return VisitResult() }
             parentOrder = captured
         }

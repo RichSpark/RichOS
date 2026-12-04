@@ -18,8 +18,17 @@ struct NativeOrder {
         return CFEqual(value, w.element)
     }
 
-    static func capture(on display: CGRect, foreground: pid_t?) -> NativeOrder? {
-        let stack = WindowAccessibility.snapshot(on: display)
+    static func capture(on display: CGRect, foreground: pid_t?, recent: [NativeWindow] = []) -> NativeOrder? {
+        // Entry has just identified the documents for this visit. Avoid a
+        // second AX scan of every app only when the entire visible stack
+        // still agrees. A missing row, change of order or move forces a scan.
+        let rows = WindowAccessibility.order().filter {
+            $0.process != ProcessInfo.processInfo.processIdentifier && $0.frame.intersects(display)
+        }
+        let unchanged = !recent.isEmpty && recent.count == rows.count && zip(recent, rows).allSatisfy { window, row in
+            window.frame == row.frame && window.isCurrent(in: [row])
+        }
+        let stack = unchanged ? recent : WindowAccessibility.snapshot(on: display)
         guard let first = stack.first, foreground == nil || foreground == first.identity.process,
               focused(first) else {
             trace.notice("Order capture skipped because no front document was verified")
