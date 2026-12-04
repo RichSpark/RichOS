@@ -7,6 +7,7 @@ public struct WorkingLayout: Equatable, Sendable {
     public var layout: SavedLayout
     public private(set) var previewOnly: Set<UUID> = []
     public private(set) var overlaps = false
+    public private(set) var scaledDown = false
 
     public init(placements: [WindowPlacement], layout: SavedLayout) {
         self.placements = placements
@@ -139,6 +140,7 @@ public struct WorkingLayout: Equatable, Sendable {
             max($0.frame.width, $0.frame.height) * (factor - 1) >= FocusLayout.titleStripHeight
         }
         let unit = enlarge ? factor : min(1, factor)
+        visit.scaledDown = !zoom && unit < 1
         func pixel(_ n: CGFloat) -> CGFloat { (n * scale).rounded() / scale }
         var targets: [UUID: CGRect] = [:]
         for piece in pieces {
@@ -182,6 +184,19 @@ public struct WorkingLayout: Equatable, Sendable {
         }
         visit.layout = SavedLayout(area: area, scale: scale, primary: visit.layout.primary, arrangement: links)
         return visit
+    }
+
+    /// On a smaller display a real minimum can require moving a loose
+    /// reference or separating a pair that no longer fits side by side.
+    /// Reuse the ordinary fit for the entire borrowed set. The library
+    /// keeps the original shares and membership for a larger display.
+    public func refitting(_ original: [UUID: CGRect], limits: [UUID: CGSize]) -> DockChange? {
+        guard let fitted = fit(Set(original.keys), in: layout.area, scale: layout.scale,
+                               limits: limits, zoom: false), fitted.previewOnly.isEmpty else { return nil }
+        let frames = Dictionary(uniqueKeysWithValues: fitted.placements.map { ($0.windowID, $0.frame) })
+        guard frames.keys == original.keys else { return nil }
+        return DockChange(name: "Fit View", before: layout.arrangement, after: fitted.layout.arrangement,
+                          original: original, result: frames)
     }
 
     /// A real app may reveal a minimum or cell size only during placement.

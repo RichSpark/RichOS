@@ -3574,6 +3574,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.loadingFocus = false
             if live.count < desired.count || plan?.previewOnly.isEmpty == false {
                 self.showFocusNotice("Some windows are previews. Choose Open on Desktop in the window list to use one individually.")
+            } else if applied.separatedForFit {
+                self.showFocusNotice("The split doesn’t fit here. These windows are separate for this visit. Your saved layout is unchanged.")
             }
             if canvasLeaves == nil {
                 self.surface.hint = live.isEmpty ? "Preview. The selected windows could not be placed here." : "In This View"

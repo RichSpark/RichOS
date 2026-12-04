@@ -62,6 +62,7 @@ final class NativeFocus {
         var live: [WindowPlacement] = []
         var links = DockArrangement()
         var incompleteRepair = false
+        var separatedForFit = false
     }
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = [],
@@ -411,38 +412,60 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 return result
             }
 
-            // A split is indivisible. Verify every neighbor or repair just
-            // that piece. Other loose documents and pairs stay independent.
+            // Normally verify one independent piece at a time. A smaller
+            // display can require reflow across pieces as apps reveal limits.
             let links = working.layout.arrangement
             let scale = working.layout.scale
             let targets = Dictionary(uniqueKeysWithValues: desired.map { ($0.windowID, $0.frame) })
             var handled = Set<UUID>()
             var placed: [UUID: CGRect] = [:]
-            for item in desired where !handled.contains(item.windowID) {
+            // If a combined fit fails, the ordinary pass below can still
+            // place unrelated pieces after a verified repair.
+            var attempts = desired.map { (joint: false, item: $0) }
+            if working.scaledDown, desired.count > 1, let first = desired.first {
+                attempts.insert((true, first), at: 0)
+            }
+            for (joint, item) in attempts {
                 guard self.currentGeneration == generation else { break }
+                guard !handled.contains(item.windowID) else { continue }
                 let key = links.group(of: item.windowID)
                 let group = key.flatMap { links.groups[$0] }
-                let ids = Set(group?.tree.members ?? [item.windowID])
-                handled.formUnion(ids)
+                let ids = joint ? Set(targets.keys) : Set(group?.tree.members ?? [item.windowID])
+                let bounds = joint ? working.layout.area : (group?.frame ?? item.frame)
                 let participants = windows.filter { ids.contains($0.key) }
-                // DockPlacement revalidates these exact starting frames against
-                // both Accessibility and WindowServer before its first write.
+                // DockPlacement checks both AX and WindowServer before writing.
                 let original = participants.mapValues(\.frame)
                 guard original.count == ids.count,
-                      let safe = safeAreas.first(where: { $0.contains(group?.frame ?? item.frame) }) else { continue }
+                      let safe = safeAreas.first(where: { $0.contains(bounds) }) else { continue }
                 var request = DockPlacement(windows: participants, released: [:], original: original,
                                             desired: targets.filter { ids.contains($0.key) }, safe: safe,
                                             tolerance: 1 / scale, permit: DockWritePermit())
                 request.allowsRedraw = true
-                request.groups = group.map { [$0] } ?? []
+                request.groups = joint ? Array(links.groups.values) : (group.map { [$0] } ?? [])
                 request.visit = working
+                request.refitTogether = joint
                 let answer = self.placeVerified(request, generation: generation)
                 if !answer.unrestored.isEmpty { result.incompleteRepair = true }
-                guard let accepted = answer.accepted else { continue }
+                if !joint { handled.formUnion(ids) }
+                guard let accepted = answer.accepted else {
+                    if joint {
+                        guard !result.incompleteRepair, let failed = answer.refusal?.id else { break }
+                        // Never retry the refused unit blindly.
+                        if let id = links.group(of: failed), let tree = links.groups[id]?.tree {
+                            handled.formUnion(tree.members)
+                        } else { handled.insert(failed) }
+                    }
+                    continue
+                }
                 for (id, frame) in accepted {
                     guard let window = participants[id], let before = original[id] else { continue }
                     self.remember(window, before: before, after: frame)
                     placed[id] = frame
+                }
+                if joint {
+                    result.links = answer.adjusted?.after ?? links
+                    result.separatedForFit = result.links.groups.count < links.groups.count
+                    break
                 }
                 if let key, let group {
                     result.links.groups[key] = answer.adjusted?.after.groups[key] ?? group

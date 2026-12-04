@@ -239,6 +239,31 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertNil(visit.accommodating(b, observed: CGSize(width: 800, height: 310), original: original, limits: limits))
     }
 
+    func testRecallSeparatesOnlyWhenActualNeighborsCannotShareTheWidth() throws {
+        let area = CGRect(x: 0, y: 25, width: 2560, height: 1320)
+        let pair = DockLayout(frame: CGRect(x: 110, y: 115, width: 1580, height: 525),
+                              tree: .split(horizontal: true, share: 780 / 1580, first: .window(a), second: .window(b)))
+        let links = DockArrangement(groups: [group: pair])
+        let original = links.frames(scale: 1)
+        let stack = [a, b].map { WindowPlacement(windowID: $0, frame: original[$0]!) }
+        let saved = try XCTUnwrap(WorkingLayout.capture(stack, primary: a, links: links, area: area, scale: 1))
+        let limits = [a: CGSize(width: 574, height: 263), b: CGSize(width: 720, height: 448)]
+        for width: CGFloat in [1280, 1294, 1600] {
+            let smaller = CGRect(x: 0, y: 69, width: width, height: 806)
+            let visit = try XCTUnwrap(saved.fit([a, b], in: smaller, scale: 1, limits: [:], zoom: false))
+            XCTAssertTrue(visit.scaledDown)
+            let adapted = try XCTUnwrap(visit.refitting(original, limits: limits))
+            XCTAssertEqual(adapted.after.groups[group] != nil, width >= 1294)
+            let first = try XCTUnwrap(adapted.result[a]), second = try XCTUnwrap(adapted.result[b])
+            XCTAssertTrue(smaller.contains(first) && smaller.contains(second))
+            XCTAssertTrue(first.intersection(second).isEmpty)
+            XCTAssertGreaterThanOrEqual(first.width, 574)
+            XCTAssertGreaterThanOrEqual(second.width, 720)
+            XCTAssertGreaterThanOrEqual(second.height, 448)
+        }
+        XCTAssertEqual(saved.layout.arrangement, links)
+    }
+
     func testClampBecomesTheLiveDividerOnlyForThisVisit() throws {
         let saved = try sample()
         let visit = try XCTUnwrap(saved.fit([a, b, c], in: small, scale: 2,

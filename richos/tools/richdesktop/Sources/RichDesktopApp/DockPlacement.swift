@@ -64,6 +64,7 @@ struct DockPlacement {
     var allowsRedraw = false
     var correction: ((Refusal) -> DockChange?)? = nil
     var visit: WorkingLayout?
+    var refitTogether = false
 
     func matchesNativeFrames(_ frames: [UUID: CGRect]) -> Bool {
         let stack = WindowAccessibility.order()
@@ -264,25 +265,33 @@ struct DockPlacement {
             // A direct resize still has exactly one correction. A join has none.
             var limits: [UUID: CGSize] = [:]
             while !placed, let refusal = result.refusal, limits[refusal.id] == nil {
+                let minimum = CGSize(
+                    width: refusal.observed.width > refusal.requested.width ? refusal.observed.width : 1,
+                    height: refusal.observed.height > refusal.requested.height ? refusal.observed.height : 1)
                 let adjusted: DockChange?
-                if let visit {
+                let previous = limits
+                limits[refusal.id] = minimum
+                if refitTogether, let visit {
+                    adjusted = visit.refitting(original, limits: limits)
+                } else if let visit {
                     adjusted = visit.accommodating(refusal.id, observed: refusal.observed,
-                                                   original: original, limits: limits)
+                                                   original: original, limits: previous)
                 } else {
                     guard result.adjusted == nil else { break }
                     adjusted = correction?(refusal)
                 }
                 guard let adjusted, adjusted.result.keys == original.keys,
                       adjusted.result != targets, ids.allSatisfy(unchanged) else { break }
-                limits[refusal.id] = CGSize(
-                    width: refusal.observed.width > refusal.requested.width ? refusal.observed.width : 1,
-                    height: refusal.observed.height > refusal.requested.height ? refusal.observed.height : 1)
                 targets = adjusted.result
                 result.adjusted = adjusted
+                // A failed combined fit may skip the refused piece and
+                // restore the rest independently. Only a fresh size refusal
+                // justifies that fallback after another placement attempt.
+                if refitTogether { result.refusal = nil }
                 placed = ids.allSatisfy(place)
             }
             let finalGroups = result.adjusted.map { change in
-                change.groups.compactMap { change.after.groups[$0] }
+                change.after.groups.values.filter { $0.tree.members.allSatisfy { original[$0] != nil } }
             } ?? groups
             if !allowed() { failure = "placement interrupted" }
             if placed, finalGroups.allSatisfy({ $0.matches(last, scale: 1 / tolerance) }),
