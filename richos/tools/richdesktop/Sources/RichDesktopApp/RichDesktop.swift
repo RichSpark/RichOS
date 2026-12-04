@@ -509,6 +509,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             shortcut: shortcuts?.isRegistered(.layoutUndo) == true ? .layoutUndo : nil)
         add("Saved Views", #selector(savedCatalogue), to: menu, shortcut: .saved)
         if current.workspaceID != nil, edit == nil { add("Choose Windows…", #selector(chooseWindows), to: menu) }
+        if visits.last?.edited == true { add(Self.localEditHint, nil, to: menu) }
         add(selectedSavedView(in: current) == nil ? "Save This View…" : "Save as New…", #selector(saveView), to: menu, shortcut: .save)
         let names = library.destinations.flatMap(\.savedViews).map { ($0.id, $0.name) }
             + (library.savedPlaces ?? []).map { ($0.id, $0.name) }
@@ -1037,7 +1038,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.settingsWindow = nil
     }
 
-    private func showFocusNotice(_ message: String, for duration: Duration = .seconds(5)) {
+    private static let localEditHint = "Only in this view · Save to keep"
+
+    private func showFocusNotice(_ message: String, for duration: Duration = .seconds(5), above anchor: CGRect? = nil) {
         guard let safe = coordinates?.appKitSafeFrame else { return }
         dismissFocusNotice()
         let text = message as NSString
@@ -1049,8 +1052,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let size = CGSize(width: width, height: max(44, ceil(lines.height) + 24))
         let notice = DesktopPopup(title: "RichDesktop notice", content: DesktopNotice(message: message, size: size))
         notice.ignoresMouseEvents = true
-        notice.setFrame(CGRect(x: safe.midX - size.width / 2, y: safe.maxY - size.height - 12,
-                               width: size.width, height: size.height).integral, display: true)
+        if let anchor {
+            notice.place(in: safe, above: anchor, alignLeading: true)
+        } else {
+            notice.setFrame(CGRect(x: safe.midX - size.width / 2, y: safe.maxY - size.height - 12,
+                                   width: size.width, height: size.height).integral, display: true)
+        }
+        NSAccessibility.post(element: notice, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         focusNotice = notice
         notice.orderFrontRegardless()
         focusNoticeExpiry = Task { [weak self] in
@@ -1443,10 +1452,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let key = preferredMember ?? focus.members.first.flatMap { byNumber[$0.identity.number] }
         visits[index].draft = WorkingLayout.capture(items, primary: key, links: links,
                                                      area: coordinates.nativeSafeFrame, scale: displayScale)
-        if edited && !visits[index].edited {
+        if edited && focusedMembers(in: current) != nil && !visits[index].edited {
             visits[index].edited = true
             savedViewChanged = true
-            showFocusNotice("Only in this view · Save to keep")
+            showFocusNotice(Self.localEditHint, above: controls.anchor(for: .save))
         }
         renderCanvasActions()
         rebuildMenu()
