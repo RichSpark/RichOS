@@ -110,7 +110,9 @@ struct DockPlacement {
                 let answered = WindowAccessibility.resize(w.element, to: target.size)
                 guard let actual = live(id) else { return false }
                 last[id] = actual
-                if abs(actual.width - target.width) > tolerance || abs(actual.height - target.height) > tolerance {
+                // Even a one-point size refusal can leave a gap at a shared
+                // seam. Account for it before publishing a linked layout.
+                if actual.size != target.size {
                     if answered && allowed() {
                         result.refusal = Refusal(id: id, requested: target.size, observed: actual.size, cell: cellHint(w.element))
                     }

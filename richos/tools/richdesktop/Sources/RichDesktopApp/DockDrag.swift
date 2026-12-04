@@ -356,8 +356,9 @@ final class DockDrag {
 
     private func resized(_ p: Press, drop: DockDrop, frame: CGRect) -> DockChange? {
         guard let id = layout.group(of: drop.source), layout.filledFrom[id] == nil,
-              let group = layout.groups[id], let nextGroup = group.resizing(drop.source, from: p.row.frame, to: frame,
-                                                                           inside: drop.safe, scale: drop.scale) else { return nil }
+              let group = layout.groups[id], let proposed = group.resizing(drop.source, from: p.row.frame, to: frame,
+                                                                         inside: drop.safe, scale: drop.scale),
+              let nextGroup = proposed.aligned(from: group, sizing: sizes, inside: drop.safe, scale: drop.scale) else { return nil }
         var next = layout
         next.groups[id] = nextGroup
         return drop.edit("Resize Group", to: next)
@@ -405,9 +406,10 @@ final class DockDrag {
                                     desired: change.result, safe: drop.safe, tolerance: 1 / drop.scale,
                                     permit: DockWritePermit())
         if let id = layout.group(of: source), let old = layout.groups[id], let proposed = change.after.groups[id] {
-            request.correction = { refusal in
+            request.correction = { [sizes] refusal in
                 guard let adjusted = proposed.settlingResize(from: old, member: refusal.id, observed: refusal.observed,
-                                                             inside: drop.safe, scale: drop.scale) else { return nil }
+                                                             inside: drop.safe, scale: drop.scale,
+                                                             step: sizes[refusal.id]?.correctionLimit) else { return nil }
                 var next = change.after
                 next.groups[id] = adjusted
                 return drop.edit(change.name, to: next)
@@ -541,9 +543,9 @@ final class DockDrag {
             var request = placement(change, drop: edit.drop)
             if let path = edit.seam?.path, let proposed = change.after.groups[target.group] {
                 let drop = edit.drop
-                request.correction = { refusal in
+                request.correction = { [sizes] refusal in
                     guard let adjusted = proposed.settlingDivider(path, member: refusal.id, observed: refusal.observed,
-                                                                  step: nil, inside: drop.safe, scale: drop.scale) else { return nil }
+                                                                  step: sizes[refusal.id]?.correctionLimit, inside: drop.safe, scale: drop.scale) else { return nil }
                     var next = change.after
                     next.groups[target.group] = adjusted
                     return drop.edit(change.name, to: next)
@@ -561,13 +563,20 @@ final class DockDrag {
             edit.seam = edit.seam ?? DockLayout.seam(at: edit.start, movingTo: point, among: edit.seams)
             guard let seam = edit.seam else { grip = edit; return }
             let edge = CGPoint(x: seam.frame.midX + delta.x, y: seam.frame.midY + delta.y)
-            proposed = group.dividing(seam.path, at: edge, scale: edit.scale)
+            proposed = group.dividing(seam.path, at: edge, scale: edit.scale)?
+                .aligned(from: group, divider: seam.path, sizing: sizes, inside: edit.drop.safe, scale: edit.scale)
         } else {
             guard layout.filledFrom[target.group] == nil else { notice("Choose Back to Size before moving the group."); return }
             proposed = group.translated(by: delta, inside: edit.drop.safe, scale: edit.scale)
         }
+        guard let proposed else {
+            edit.change = nil
+            grip = edit
+            outline.clear()
+            return
+        }
         var next = layout
-        if let proposed { next.groups[target.group] = proposed }
+        next.groups[target.group] = proposed
         let change = edit.drop.edit(target.seam == nil ? "Move Group" : "Adjust Divider", to: next)
         guard change != edit.change else { grip = edit; return }
         edit.change = change

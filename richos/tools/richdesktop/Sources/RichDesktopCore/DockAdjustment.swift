@@ -55,7 +55,7 @@ extension DockLayout {
             let requested = axis ? cell.width : cell.height
             let answer = axis ? observed.width : observed.height
             let bound = min(24, axis ? step?.width ?? 24 : step?.height ?? 24)
-            guard abs(answer - requested) > 1 / scale else { continue }
+            guard answer != requested else { continue }
             guard answer > 0, abs(answer - requested) <= bound else { return nil }
             let low = axis ? frame.minX : frame.minY, high = axis ? frame.maxX : frame.maxY
             let lowMoved = low != (axis ? old.frame.minX : old.frame.minY)
@@ -86,6 +86,33 @@ extension DockLayout {
               abs(actual.width - observed.width) <= 1 / scale,
               abs(actual.height - observed.height) <= 1 / scale else { return nil }
         return adjusted
+    }
+
+    /// Use the same bounded alignment for the picture and a newly learned
+    /// answer at release. If different members need incompatible positions,
+    /// leave the existing layout alone.
+    public func aligned(from old: DockLayout, divider: [Bool]? = nil, sizing: [UUID: DockSizing],
+                        inside safe: CGRect, scale: CGFloat) -> DockLayout? {
+        var next = self
+        for id in tree.members {
+            guard let facts = sizing[id], let cell = next.plan(scale: scale)?.frames[id] else { continue }
+            let size = facts.proposal(cell.size)
+            if size == cell.size { continue }
+            let corrected: DockLayout?
+            if let divider {
+                corrected = next.settlingDivider(divider, member: id, observed: size,
+                                                step: facts.correctionLimit, inside: safe, scale: scale)
+            } else {
+                corrected = next.settlingResize(from: old, member: id, observed: size,
+                                               inside: safe, scale: scale, step: facts.correctionLimit)
+            }
+            guard let corrected else { return nil }
+            next = corrected
+        }
+        guard let plan = next.plan(scale: scale), plan.frames.allSatisfy({ id, frame in
+            sizing[id].map { $0.proposal(frame.size) == frame.size } ?? true
+        }) else { return nil }
+        return next
     }
 
     /// A shared edge can move to accommodate one app's observed answer. Keep

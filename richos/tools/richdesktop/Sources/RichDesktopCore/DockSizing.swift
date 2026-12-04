@@ -44,10 +44,6 @@ public struct DockSizing: Equatable, Sendable {
             if let floor = refusals.filter({ $0.key >= value && $0.value > $0.key }).min(by: { $0.key < $1.key }) {
                 return floor.value
             }
-            if refusals.contains(where: { $0.key > $0.value && $0.key - $0.value <= 24 }),
-               let nearest = achieved.min(by: { abs($0 - value) < abs($1 - value) }) {
-                return nearest
-            }
             return value
         }
     }
@@ -59,6 +55,10 @@ public struct DockSizing: Equatable, Sendable {
     public mutating func observe(_ actual: CGSize, requested: CGSize? = nil, cell: CGSize? = nil) {
         width.observe(actual.width, requested: requested?.width, increment: cell?.width)
         height.observe(actual.height, requested: requested?.height, increment: cell?.height)
+    }
+
+    public var correctionLimit: CGSize {
+        CGSize(width: min(width.step ?? 24, 24), height: min(height.step ?? 24, 24))
     }
 
     public func proposal(_ size: CGSize) -> CGSize {

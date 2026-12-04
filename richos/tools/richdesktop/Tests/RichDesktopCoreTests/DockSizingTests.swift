@@ -32,6 +32,27 @@ final class DockSizingTests: XCTestCase {
         XCTAssertEqual(facts.height.proposal(452), 452)
     }
 
+    func testLearnedGridAlignsEvenAOnePointSeamBeforeRelease() throws {
+        var facts = DockSizing()
+        facts.observe(CGSize(width: 450, height: 520))
+        facts.observe(CGSize(width: 457, height: 520), requested: CGSize(width: 458, height: 520),
+                      cell: CGSize(width: 7, height: 14))
+        let proposed = try XCTUnwrap(pair.dividing([], at: CGPoint(x: 518, y: 100)))
+        let shown = try XCTUnwrap(proposed.aligned(from: pair, divider: [], sizing: [a: facts], inside: safe, scale: 1))
+        XCTAssertEqual(shown.frame, pair.frame)
+        XCTAssertEqual(shown.plan()?.frames[a]?.width, 457)
+        XCTAssertEqual(shown.plan()?.frames[b]?.minX, 517)
+        XCTAssertEqual(facts.correctionLimit.width, 7)
+    }
+
+    func testSingleRefusalDoesNotFreezeOtherSizes() {
+        var facts = DockSizing()
+        facts.observe(CGSize(width: 585, height: 371))
+        facts.observe(CGSize(width: 585, height: 427), requested: CGSize(width: 585, height: 431))
+        XCTAssertEqual(facts.height.proposal(431), 427)
+        XCTAssertEqual(facts.height.proposal(620), 620)
+    }
+
     func testMixedCornerAndClampRoundTrip() throws {
         let inner = try XCTUnwrap(pair.adjusting(b, side: .left, to: 580, inside: safe))
         let outer = try XCTUnwrap(inner.adjusting(b, side: .below, to: 710, inside: safe))
