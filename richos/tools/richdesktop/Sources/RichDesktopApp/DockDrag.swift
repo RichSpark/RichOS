@@ -261,7 +261,7 @@ final class DockDrag {
                 // A click in a separate document must leave the placement alone.
                 if let identity = pending.original.keys.lazy.compactMap({ pending.windows[$0]?.identity })
                     .first(where: { $0.number == row.number && $0.process == row.process }) {
-                    pending.permit.claim(identity, atDestination: pending.matchesNativeFrames(pending.desired))
+                    pending.permit.claim(identity)
                 }
                 return
             }

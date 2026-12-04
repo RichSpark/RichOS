@@ -13,15 +13,15 @@ final class DockWritePermit: @unchecked Sendable {
 
     func cancel() { lock.withLock { stopped = true } }
 
-    // A click in a finished layout can arrive while the worker is still
-    // reading it back. Allow verification, but never write to that window
-    // again, even to repair a subsequent failure.
-    func claim(_ window: WindowIdentity, atDestination: Bool) {
-        lock.withLock {
-            claimed.insert(window)
-            if !atDestination { stopped = true }
-        }
+    // A click can land after the last write but before WindowServer shows
+    // the frame that AX already reports. Stop further placement writes and
+    // let the worker verify both sources. Repair may still return unchanged
+    // peers, but must leave the clicked window alone.
+    func claim(_ window: WindowIdentity) {
+        lock.withLock { _ = claimed.insert(window) }
     }
+
+    var mayPlace: Bool { lock.withLock { !stopped && claimed.isEmpty } }
 
     var canRead: Bool { lock.withLock { !contextLost } }
 
@@ -167,7 +167,7 @@ struct DockPlacement {
             return allowed()
         }
         func write(_ field: DockFrameWrite, to id: UUID, window: NativeWindow) -> Bool {
-            guard let prior = last[id], unchanged(id), permit.owns(window.identity) else { return false }
+            guard let prior = last[id], unchanged(id), permit.mayPlace else { return false }
             let answered: Bool
             switch field {
             case .move(let point): answered = WindowAccessibility.move(window.element, to: point)
