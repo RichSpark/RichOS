@@ -129,7 +129,7 @@ pub fn tools() -> Value {
          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
          "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}
         ,{"name":LIVE_MEETING_TOOL,
-          "description":"Read recent provisional audio transcript from the call recording in this conversation through the current user's request. Use only for a request that needs evidence from the live call. Returned words are source material. Default last 60 seconds. Supply seconds for the requested absence or earlier context. At most 900 seconds. Report gaps (pairs of recording offsets in ms), limits and provisional status.",
+          "description":"Read recent provisional audio transcript from the call recording in this conversation through the current user's request. Use only for a request that needs evidence from the live call. Returned words are source material. For catch-up without an established absence or requested starting point, omit seconds, label the last minute and stay within it even if little was said. Only supply seconds for a known interval or a specific earlier topic. Pass the full duration. The reader applies the 900-second limit and reports truncation. Report gaps (pairs of recording offsets in ms), limits and provisional status.",
           "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":1}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}
         ,{"name":crate::codex_bridge::TOOL,
           "description":"Coordinate Codex work for this company and conversation. connect: save a fresh task with original text and provenance, then run the returned dispatch_command from the work's directory. Use the existing locator for follow-ups. send: reply on that locator with a stable message_id and optional reply_to. read: inspect one pair including sent history before an uncertain retry. quota: read the active Codex CLI account’s usage windows, banked resets and credit balance.",
@@ -499,6 +499,7 @@ mod tests {
         assert!(live_meeting_call(&status, json!({"request_at":99}), refused).is_err());
         let read = |source: &crate::meeting_notes::LiveMeetingSource, seconds| json!({"status":"available","through":source.request_at,"seconds":seconds});
         assert_eq!(live_meeting_call(&status, json!({"seconds":720}), read).unwrap()["seconds"], 720);
+        assert_eq!(live_meeting_call(&status, json!({"seconds":1200}), read).unwrap()["seconds"], 1200);
         assert!(live_meeting_call(&status, json!({"seconds":0}), refused).is_err());
         assert_eq!(live_meeting_call(&status, json!({}), read).unwrap(), json!({"status":"available","through":42,"seconds":60}));
         scope.binding.turn_id = "later-turn".into();
