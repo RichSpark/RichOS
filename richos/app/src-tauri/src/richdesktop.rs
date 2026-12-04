@@ -232,6 +232,13 @@ struct Library {
     workspaces: Vec<SavedWorkspace>,
     #[serde(default)]
     saved_places: Vec<NamedView>,
+    #[serde(default)]
+    desktop_views: Vec<DesktopFraming>,
+}
+
+#[derive(serde::Deserialize)]
+struct DesktopFraming {
+    view: NamedView,
 }
 
 #[derive(serde::Deserialize)]
@@ -300,8 +307,19 @@ fn list() -> Option<Library> {
     if data.len() as u64 > MAX {
         return None;
     }
-    let library: Library = serde_json::from_slice(&data).ok()?;
-    (library.version == 1).then_some(library)
+    read_library(&data)
+}
+
+fn read_library(data: &[u8]) -> Option<Library> {
+    let library: Library = serde_json::from_slice(data).ok()?;
+    matches!(library.version, 1 | 2).then_some(library)
+}
+
+fn contains(library: &Library, id: &str) -> bool {
+    library.workspaces.iter().any(|workspace| workspace.id.eq_ignore_ascii_case(id)
+        || workspace.saved_views.iter().any(|view| view.id.eq_ignore_ascii_case(id)))
+        || library.saved_places.iter().any(|place| place.id.eq_ignore_ascii_case(id))
+        || library.desktop_views.iter().any(|entry| entry.view.id.eq_ignore_ascii_case(id))
 }
 
 fn view_id(id: &str) -> bool {
@@ -343,6 +361,14 @@ fn search_library(library: Library, query: &str) -> Vec<SearchHit> {
             });
         }
     }
+    for DesktopFraming { view } in library.desktop_views {
+        let name = view.name.to_lowercase();
+        if view_id(&view.id) && (name.contains(&needle) || "desktop".contains(&needle)) {
+            push(name == needle, SearchHit {
+                id: view.id, name: view.name, workspace: "Desktop".into(), kind: SearchKind::SavedView,
+            });
+        }
+    }
     for place in library.saved_places {
         let name = place.name.to_lowercase();
         if view_id(&place.id) && name.contains(&needle) {
@@ -374,9 +400,35 @@ mod search_tests {
     }
 
     #[test]
+    fn desktop_layouts_use_the_same_search_and_open_ids_without_a_workspace() {
+        let mut data = serde_json::json!({
+            "version": 2, "workspaces": [],
+            "desktopViews": [
+                {"view": {"id": id(1), "name": "Desk pair"}, "windows": []},
+                {"view": {"id": id(2), "name": "Desk pair"}},
+                {"view": {"id": "bad", "name": "Desk pair"}}
+            ]
+        });
+        let parse = |value: &serde_json::Value| read_library(value.to_string().as_bytes());
+        let library = parse(&data).unwrap();
+        assert!(contains(&library, &id(1)));
+        assert!(!contains(&library, &id(3)));
+        let hits = search_library(library, "desk pair");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[1].id, id(2));
+        assert_eq!(hits[0].workspace, "Desktop");
+        assert!(matches!(hits[0].kind, SearchKind::SavedView));
+        assert_eq!(search_library(parse(&data).unwrap(), "desktop").len(), 2);
+        data["version"] = 3.into();
+        assert!(parse(&data).is_none());
+        assert!(read_library(br#"{"version":1,"workspaces":[]}"#).is_some());
+    }
+
+    #[test]
     fn exact_names_survive_the_cap_and_leave_room_for_inherited_views() {
         let library = Library {
             version: 1,
+            desktop_views: Vec::new(),
             workspaces: vec![
                 SavedWorkspace {
                     id: id(1),
@@ -410,11 +462,7 @@ pub async fn richdesktop_open_view(id: String) -> Result<(), String> {
     if !view_id(&id) { return Err("Saved view is unavailable.".into()); }
     tauri::async_runtime::spawn_blocking(move || {
         let desktop = bundle().ok_or("This build does not contain RichDesktop.")?;
-        let exists = list().is_some_and(|library| {
-            library.workspaces.iter().any(|workspace| workspace.id.eq_ignore_ascii_case(&id)
-                || workspace.saved_views.iter().any(|view| view.id.eq_ignore_ascii_case(&id)))
-                || library.saved_places.iter().any(|place| place.id.eq_ignore_ascii_case(&id))
-        });
+        let exists = list().is_some_and(|library| contains(&library, &id));
         if !exists {
             return Err("Saved view is unavailable.".into());
         }
