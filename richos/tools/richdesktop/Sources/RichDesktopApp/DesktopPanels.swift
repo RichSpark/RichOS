@@ -6,7 +6,7 @@ import OSLog
 @MainActor
 final class DesktopPanels: NSObject {
     enum Action: Hashable {
-        case overview, desktop, save, back, forward, saved, settings
+        case overview, desktop, save, back, forward, undo, saved, settings
 
         var title: String {
             switch self {
@@ -15,6 +15,7 @@ final class DesktopPanels: NSObject {
             case .save: return "Save This View"
             case .back: return "Back"
             case .forward: return "Forward"
+            case .undo: return "Undo Layout Change"
             case .saved: return "Saved Views"
             case .settings: return "Settings"
             }
@@ -29,6 +30,7 @@ final class DesktopPanels: NSObject {
             case .save: return "⌥⌘S"
             case .back: return "⌃⌥["
             case .forward: return "⌃⌥]"
+            case .undo: return nil
             case .saved: return "⌥Space"
             case .settings: return nil
             }
@@ -60,6 +62,12 @@ final class DesktopPanels: NSObject {
                 line([CGPoint(x: 11, y: 3.8), CGPoint(x: 5.8, y: 9), CGPoint(x: 11, y: 14.2)])
             case .forward:
                 line([CGPoint(x: 7, y: 3.8), CGPoint(x: 12.2, y: 9), CGPoint(x: 7, y: 14.2)])
+            case .undo:
+                line([CGPoint(x: 7, y: 2.5), CGPoint(x: 2.5, y: 7), CGPoint(x: 7, y: 11.5)])
+                path.move(to: CGPoint(x: 3, y: 7))
+                path.line(to: CGPoint(x: 10, y: 7))
+                path.curve(to: CGPoint(x: 11, y: 15.5), controlPoint1: CGPoint(x: 17, y: 7),
+                           controlPoint2: CGPoint(x: 18, y: 15.5))
             case .saved:
                 path.move(to: CGPoint(x: 5, y: 2.6))
                 path.line(to: CGPoint(x: 13, y: 2.6))
@@ -91,7 +99,9 @@ final class DesktopPanels: NSObject {
     private let right = DockPanel()
     private let ledge = DockPanel()
     private let primary: [Action] = [.overview, .desktop, .save, .back, .forward]
-    private let secondary: [Action] = [.saved, .settings]
+    private let secondary: [Action] = [.undo, .saved, .settings]
+    var undoName: String?
+    var previewUndo: ((Bool) -> Void)?
     private var menuControls: [Action: NSStatusItem] = [:]
     private var dockFrame: CGRect?
     private var autoHides = false
@@ -330,6 +340,7 @@ final class DesktopPanels: NSObject {
             button.isEnabled = !disabled.contains(action)
             let hint: String
             switch action {
+            case .undo: hint = undoName ?? action.title
             case .back: hint = previousName.map { "Back to " + $0 } ?? action.title
             case .forward: hint = nextName.map { "Forward to " + $0 } ?? action.title
             default: hint = action.title
@@ -495,6 +506,7 @@ final class DesktopPanels: NSObject {
         panel.update(actions: actions, labels: labels, depth: depth, height: frame.height, seeThrough: seeThrough,
                      selected: selected, disabled: disabled, previous: previousName, next: nextName,
                      onAction: onAction, onScroll: onScroll)
+        panel.configureUndo(name: undoName, preview: previewUndo)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
@@ -536,9 +548,19 @@ private final class DockPanel: NSPanel {
     }
 
     override func resignKey() {
+        if let button = firstResponder as? DockButton { button.preview?(false) }
         usingKeyboard = false
         keyboardHint?.orderOut(nil)
         super.resignKey()
+    }
+
+    func configureUndo(name: String?, preview: ((Bool) -> Void)?) {
+        guard let button = glass.button(for: .undo) as? DockButton else { return }
+        let title = name ?? DesktopPanels.Action.undo.title
+        button.preview = preview
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        button.setAccessibilityHelp(name == nil ? "No layout change to undo" : "Show the previous window positions")
     }
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -599,6 +621,7 @@ private final class DockPanel: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
+        if isVisible { (glass.button(for: .undo) as? DockButton)?.preview?(false) }
         usingKeyboard = false
         boundaryTimer?.invalidate()
         boundaryTimer = nil
@@ -687,7 +710,7 @@ private final class DockGlass: NSVisualEffectView {
                 selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, previous: String?, next: String?,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         let ledge = actions.isEmpty
-        let compact = actions.count == 7
+        let compact = actions.contains(.overview) && actions.contains(.undo)
         let controlHeight = min(38, max(1, height - 6))
         if seenActions != actions || showDepth != (depth != nil) {
             for arranged in controls.arrangedSubviews { controls.removeArrangedSubview(arranged); arranged.removeFromSuperview() }
@@ -695,7 +718,7 @@ private final class DockGlass: NSVisualEffectView {
             depthMarks.horizontal = ledge
             if depth != nil { controls.addArrangedSubview(depthMarks) }
             for action in actions {
-                if action == .save || (compact && action == .saved) { controls.addArrangedSubview(DockDivider()) }
+                if action == .save || (compact && action == .undo) { controls.addArrangedSubview(DockDivider()) }
                 let button = DockButton(action: action, perform: onAction)
                 controls.addArrangedSubview(button)
                 buttons[action] = button
@@ -862,8 +885,31 @@ private final class DockButton: NSButton {
         addTrackingArea(area)
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    var preview: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        if isEnabled { preview?(true) }
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        preview?(false)
+        return true
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        needsDisplay = true
+        if isEnabled { preview?(true) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        needsDisplay = true
+        preview?(false)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let palette = DesktopDesign(effectiveAppearance)

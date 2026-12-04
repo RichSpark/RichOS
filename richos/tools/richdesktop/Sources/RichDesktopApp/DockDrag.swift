@@ -75,6 +75,7 @@ final class DockDrag {
     private var command: Command?
     private let input = DockInput()
     private let outline = DockOutline()
+    private let undoOutline = DockOutline()
     private let native: NativeFocus
     private var press: Press?
     private var pending: DockPlacement?
@@ -145,6 +146,7 @@ final class DockDrag {
 
     func abort() {
         activity += 1
+        undoOutline.clear()
         closeCommand()
         permit?.cancel()
         grip = nil
@@ -162,6 +164,7 @@ final class DockDrag {
     private func receive(_ event: DockInput.Pointer) {
         guard enabled, grip == nil else { return }
         if event.type == .leftMouseDown {
+            undoOutline.clear()
             if let command {
                 guard let row = event.pressedWindow, row.process != getpid(), !command.revealing else { return }
                 closeCommand()
@@ -705,8 +708,18 @@ final class DockDrag {
         return "Undo " + entry.name
     }
 
-    func undo() {
-        guard undoTitle != nil, let entry = history.last else { return }
+    func previewUndo(_ show: Bool) {
+        undoOutline.clear()
+        guard show, let title = undoTitle, let entry = history.last,
+              let (display, scale, _, _) = undoDestination(entry), let first = entry.original.keys.first else { return }
+        let safe = display.nativeSafeFrame
+        _ = undoOutline.show(on: display, scale: scale, source: first,
+                             names: windows.mapValues { $0.application.localizedName ?? "Window" },
+                             offers: [], selected: nil, frames: entry.original, message: title,
+                             anchor: CGPoint(x: safe.midX, y: safe.maxY - 8))
+    }
+
+    private func undoDestination(_ entry: DockChange) -> (DisplayCoordinates, CGFloat, [UUID: CGRect], DockArrangement)? {
         let stack = WindowAccessibility.order()
         var current: [UUID: CGRect] = [:]
         for id in entry.result.keys {
@@ -717,7 +730,15 @@ final class DockDrag {
             guard let display = DisplayCoordinates(screen: screen) else { return false }
             return current.values.contains { display.nativeFrame.intersects($0) }
         }), let display = DisplayCoordinates(screen: screen),
-              let previous = entry.reversed(in: layout, frames: current, tolerance: 1 / screen.backingScaleFactor) else {
+              let previous = entry.reversed(in: layout, frames: current, tolerance: 1 / screen.backingScaleFactor),
+              entry.original.values.allSatisfy({ display.nativeSafeFrame.contains($0) }) else { return nil }
+        return (display, screen.backingScaleFactor, current, previous)
+    }
+
+    func undo() {
+        undoOutline.clear()
+        guard undoTitle != nil, let entry = history.last else { return }
+        guard let (display, scale, current, previous) = undoDestination(entry) else {
             history.consume(entry)
             notice("Can’t undo " + entry.name + ". The windows changed. Nothing moved.")
             changed()
@@ -726,7 +747,7 @@ final class DockDrag {
         let reversal = DockChange(name: "Undo " + entry.name, before: layout, after: previous,
                                   original: current, result: entry.original)
         let request = DockPlacement(windows: windows, released: [:], original: current, desired: entry.original,
-                                    safe: display.nativeSafeFrame, tolerance: 1 / screen.backingScaleFactor,
+                                    safe: display.nativeSafeFrame, tolerance: 1 / scale,
                                     permit: DockWritePermit())
         submit(request, change: reversal, undoing: entry)
     }

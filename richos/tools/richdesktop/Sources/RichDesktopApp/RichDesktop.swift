@@ -161,6 +161,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controls = DesktopPanels(onAction: { [weak self] action in self?.perform(action) }, onScroll: { [weak self] event in
             self?.scroll(event, at: CGPoint(x: -1, y: -1))
         })
+        controls.previewUndo = { [weak self] show in self?.docking.previewUndo(show) }
         wheel.pointThreshold = 24 * controls.sensitivity
         wheel.lineThreshold = 2 * controls.sensitivity
         appliedPreviews = controls.previewsEnabled
@@ -192,7 +193,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let lastDockNotice, lastDockNotice === focusNotice else { return }
             dismissFocusNotice()
         }
-        docking.changed = { [weak self] in self?.rebuildMenu() }
+        docking.changed = { [weak self] in self?.updateControls(); self?.rebuildMenu() }
         refreshDocking()
         shortcuts = DesktopShortcuts { [weak self] command in self?.perform(command) }
         updateScreen()
@@ -674,12 +675,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .back: back()
         case .forward: forward()
         case .saved: savedCatalogue()
+        case .undo: undoLayout()
         case .settings: settings()
         }
     }
 
     private func updateControls() {
         var enabled: Set<DesktopPanels.Action> = [.overview, .desktop, .saved, .settings]
+        controls.undoName = docking.undoTitle
+        if docking.undoTitle != nil { enabled.insert(.undo) }
         if historyIndex > 0 { enabled.insert(.back) }
         if historyIndex + 1 < history.count { enabled.insert(.forward) }
         if !storageProblem, paused == nil { enabled.insert(.save) }
