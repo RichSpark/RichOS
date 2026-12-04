@@ -722,7 +722,7 @@ final class DockDrag {
     }
 
     private func submit(_ request: DockPlacement, change: DockChange?, nudge: Bool = false, nativeResize: UUID? = nil,
-                        undoing: DockChange? = nil, returningFromFill: UUID? = nil) {
+                        undoing: DockChange? = nil, returningFromFill: UUID? = nil, recordUndo: Bool = true) {
         var request = request
         if let change { request.groups = change.groups.compactMap { change.after.groups[$0] } }
         clearNotice()
@@ -750,7 +750,7 @@ final class DockDrag {
                                  settlingFrom: request.desired)
                 }
                 if let undoing { history.consume(undoing) }
-                else {
+                else if recordUndo {
                     let verified = DockChange(name: change.name, before: change.before, after: change.after,
                                               original: change.original, result: accepted)
                     history.record(verified, returningFromFill: returningFromFill)
@@ -1001,6 +1001,12 @@ extension DockDrag {
             suspended.insert(id)
             guard gone.isEmpty else {
                 if active {
+                    if before != layout || previous != resting { continue }
+                    if closeGap(id, missing: gone, remaining: live, display: group.display) {
+                        refreshGrips()
+                        changed()
+                        return
+                    }
                     for member in gone { layout.releaseChangedMember(member, scale: scale) }
                 } else {
                     forgetGroup(id)
@@ -1046,6 +1052,37 @@ extension DockDrag {
         }
         refreshGrips()
         if before != layout { changed() }
+    }
+
+    /// Only close a gap for a confirmed live closure. A missing document at
+    /// launch, on another Space or during a visit never authorizes a write.
+    /// First retain exactly the branches still true at their current edges.
+    /// This is also the repair destination if a surviving app refuses.
+    private func closeGap(_ id: UUID, missing: Set<UUID>, remaining: [UUID: NativeWindow],
+                          display: RestingDesktop.Display) -> Bool {
+        guard let original = layout.groups[id], layout.filledFrom[id] == nil,
+              let screen = NSScreen.screens.first(where: { RestingDesktop.Display($0) == display }),
+              let safe = DisplayCoordinates(screen: screen)?.nativeSafeFrame,
+              let expected = resting.groups[id]?.observed,
+              remaining.count + missing.count == original.tree.members.count,
+              remaining.allSatisfy({ expected[$0.key] == $0.value.frame }),
+              let survivor = remaining.keys.first, remaining.count > 1 else { return false }
+        let previous = layout
+        var compact = layout
+        for member in missing {
+            compact.detach(member, limits: [:], scale: display.scale)
+            layout.releaseChangedMember(member, scale: display.scale)
+        }
+        remember(previous)
+        for member in missing {
+            if let old = windows.removeValue(forKey: member) { ids[old.identity] = nil }
+            sizes[member] = nil
+        }
+        let drop = DockDrop(source: survivor, layout: layout, frames: remaining.mapValues(\.frame),
+                            safe: safe, scale: display.scale, sizing: sizes)
+        guard let change = drop.edit("Close Gap", to: compact) else { return true }
+        submit(placement(change, drop: drop), change: change, recordUndo: false)
+        return true
     }
 
     private func forgetGroup(_ id: UUID) {
