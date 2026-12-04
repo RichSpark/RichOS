@@ -653,7 +653,12 @@ final class DockDrag {
                 layout.releaseChangedMember(nativeResize, scale: 1 / request.tolerance)
                 notice("The group couldn’t take that size. Check the separate window.")
             } else if !result.unrestored.isEmpty {
-                notice("Couldn’t verify every window. Check their positions before trying again.")
+                // A late partial size and a newer user move can both prevent
+                // exact repair. Name the affected app without claiming which
+                // fields changed. Never send these labels to diagnostics.
+                let apps = Set(result.unrestored.compactMap { request.windows[$0]?.application.localizedName })
+                let subject = apps.count == 1 ? apps.first.map { "in " + $0 } : nil
+                notice("Layout incomplete. Check the size and position " + (subject ?? "of the affected windows") + " before trying again.")
             } else if result.accepted == nil {
                 notice(result.refusal == nil ? "Couldn’t place the windows. Check them and try again." :
                     "That size didn’t fit. Drag again to see the updated choices.")
