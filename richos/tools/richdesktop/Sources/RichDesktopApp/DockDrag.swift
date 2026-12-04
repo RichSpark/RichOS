@@ -287,7 +287,7 @@ final class DockDrag {
             guard permit === request.permit else { return }
             permit = nil
             if let refusal = result.refusal, request.permit.active {
-                sizes[refusal.id, default: DockSizing()].observe(refusal.observed, requested: refusal.requested)
+                sizes[refusal.id, default: DockSizing()].observe(refusal.observed, requested: refusal.requested, cell: refusal.cell)
             }
             if let accepted = result.accepted, request.permit.active, let change {
                 for (id, frame) in accepted { sizes[id, default: DockSizing()].observe(frame.size) }

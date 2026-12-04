@@ -25,6 +25,7 @@ struct DockPlacement {
         let id: UUID
         let requested: CGSize
         let observed: CGSize
+        let cell: CGSize?
     }
 
     struct Result {
@@ -47,6 +48,35 @@ struct DockPlacement {
               w.isCurrent(in: WindowAccessibility.order()), !w.application.isHidden,
               WindowAccessibility.eligible(w.element) else { return nil }
         return w.currentFrame()
+    }
+
+    /// Some text grids expose a cell rectangle through public Accessibility
+    /// geometry. Ask only after a real refusal. Never request a string, value,
+    /// selection or character. Treat this as a hint until actual sizes agree.
+    private func cellHint(_ window: AXUIElement) -> CGSize? {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.045
+        var pending = [window]
+        for _ in 0..<32 {
+            guard permit.active, ProcessInfo.processInfo.systemUptime < deadline, !pending.isEmpty else { return nil }
+            let item = pending.removeFirst()
+            guard let role = WindowAccessibility.value(item, kAXRoleAttribute) as? String else { continue }
+            if role == kAXTextAreaRole {
+                var range = CFRange(location: 0, length: 1)
+                var bounds: CFTypeRef?
+                var rect = CGRect.zero
+                guard let parameter = AXValueCreate(.cfRange, &range),
+                      AXUIElementCopyParameterizedAttributeValue(item, kAXBoundsForRangeParameterizedAttribute as CFString,
+                                                                  parameter, &bounds) == .success,
+                      let bounds, CFGetTypeID(bounds) == AXValueGetTypeID(),
+                      AXValueGetValue(bounds as! AXValue, .cgRect, &rect),
+                      rect.width >= 2, rect.height >= 2 else { return nil }
+                return rect.size
+            }
+            guard [kAXWindowRole, kAXGroupRole, kAXScrollAreaRole, kAXSplitGroupRole].contains(role) else { continue }
+            let children = WindowAccessibility.value(item, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            pending.append(contentsOf: children.prefix(32))
+        }
+        return nil
     }
 
     /// Runs only on NativeFocus's serial placement queue. Record every answered
@@ -82,7 +112,9 @@ struct DockPlacement {
                 guard let actual = live(id) else { return false }
                 last[id] = actual
                 if abs(actual.width - target.width) > tolerance || abs(actual.height - target.height) > tolerance {
-                    if answered && allowed() { result.refusal = Refusal(id: id, requested: target.size, observed: actual.size) }
+                    if answered && allowed() {
+                        result.refusal = Refusal(id: id, requested: target.size, observed: actual.size, cell: cellHint(w.element))
+                    }
                     return false
                 }
             }
