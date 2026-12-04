@@ -475,7 +475,7 @@ async function main() {
     assertEqual(await page.locator('#dict-more-body button').count(),3,"preview and two independent writing controls");
     const writing=page.getByRole('switch',{name:'Allow writing assistance with Claude',exact:true});
     assertEqual(await writing.getAttribute('aria-checked'),'false');
-    assert(await writing.isDisabled(),"first consent belongs to the explicit action, not a settings shortcut");
+    assert(!(await writing.isDisabled()),"the switch can be clicked while off; it asks first (see the next check)");
     const automatic = page.getByRole("switch", {name:"Clean up automatically", exact:true});
     assertEqual(await automatic.getAttribute("aria-checked"),"false");
     const disclosure = await text(page, "#dict-more-body");
@@ -512,6 +512,96 @@ async function main() {
     await permitted.waitForFunction(()=>document.querySelector('[data-act="writing-allowed"]').getAttribute('aria-checked')==='false');
     assert((await calls(permitted)).includes('dictation_writing_allowed:false'),"permission can be revoked without changing local dictation");
     await permitted.close();
+  });
+
+  // The CEO, 2026-12-04: "When I click the "Allow writing assistance with Claude" toggle in
+  // RichScribe settings nothing happens". Clicking it while off shows the same privacy notice
+  // Clean up and Rewrite show (the menu's own writing panel, writing-notice.js and .css); Continue
+  // turns it on, Not now, Escape or a click beside it leave it off and the sheet open.
+  await run.check("Allow writing assistance with Claude turns on from Settings after its privacy notice, and off again", async () => {
+    const page=await open("light",ALLOWED);
+    await sheet(page);
+    await page.locator('[data-act="voc-more"]').click();
+    const writing=page.getByRole('switch',{name:'Allow writing assistance with Claude',exact:true});
+    const notice=page.getByRole('dialog',{name:'Writing assistance',exact:true});
+    assertEqual(await notice.count(),0,"no notice before the click");
+    // The switch at the bottom of the sheet's visible part, where the notice opens past the fold.
+    await writing.evaluate(n=>n.scrollIntoView({block:"end"}));
+    await writing.click();
+    await notice.waitFor();
+    const seen=()=>page.evaluate(()=>{
+      const n=document.querySelector('#dict-writing-notice > .rpanel');
+      let s=n.parentElement;
+      while(s&&!(s.scrollHeight>s.clientHeight&&/(auto|scroll)/.test(getComputedStyle(s).overflowY))) s=s.parentElement;
+      const r=n.getBoundingClientRect(),c=s?s.getBoundingClientRect():{top:0,bottom:innerHeight};
+      return r.top>=Math.max(c.top,0)-1&&r.bottom<=Math.min(c.bottom,innerHeight)+1;
+    });
+    assert(await seen(),"the notice is in view when the switch is clicked, or the click looks like nothing happened");
+    // The menu's notice, not a new one: its panel, head, copy and buttons, drawn by writing-notice.css.
+    const design=await page.evaluate(()=>{
+      const p=document.querySelector('#dict-writing-notice > .rpanel'), q=s=>p&&p.querySelector(s);
+      return {panel:!!p, radius:p&&getComputedStyle(p).borderTopLeftRadius, icon:!!q('.rp-head .rp-ic svg'), title:q('.rp-head .rp-title')?.textContent,
+        copies:p?p.querySelectorAll('.rp-body .rp-copy').length:0, quiet:q('.rp-acts .dov-btn.is-quiet')?.textContent, primary:q('.rp-acts .dov-btn:not(.is-quiet)')?.textContent,
+        actsPadding:q('.rp-acts')&&getComputedStyle(q('.rp-acts')).paddingTop};
+    });
+    assertEqual(design,{panel:true,radius:"20px",icon:true,title:"Writing assistance",copies:2,quiet:"Not now",primary:"Continue",actsPadding:"14px"},"the menu's writing panel");
+    // The keyboard stays in the notice: Tab and Shift+Tab go round its three buttons only.
+    const inNotice=()=>page.evaluate(()=>!!document.activeElement&&!!document.activeElement.closest('#dict-writing-panel'));
+    for (const key of ['Tab','Tab','Tab','Shift+Tab','Shift+Tab','Shift+Tab']) {
+      await page.keyboard.press(key);
+      assert(await inNotice(),key+" left the notice for "+await page.evaluate(()=>document.activeElement&&(document.activeElement.id||document.activeElement.dataset.act||document.activeElement.tagName)));
+    }
+    await page.keyboard.press('Escape');
+    await notice.waitFor({state:'detached'});
+    assert(await page.locator('#dictation-sheet').isVisible(),"Escape closes the notice, not Settings");
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"Escape leaves it off");
+    assert(!(await calls(page)).some(c=>c.startsWith('dictation_writing_allowed:')),"Escape saves nothing");
+    // A click beside the notice, out on the dimmed app around Settings, closes the notice alone.
+    await writing.click();
+    await notice.waitFor();
+    const beside=await page.evaluate(()=>{
+      const r=document.querySelector('#dictation-sheet .dict-panel').getBoundingClientRect(), x=Math.round(r.left/2), y=Math.round(r.top+r.height/2);
+      return {x, y, onSheet:document.elementFromPoint(x,y)===document.getElementById('dictation-sheet')};
+    });
+    assert(beside.onSheet,"the point beside Settings is the sheet's own surround: "+JSON.stringify(beside));
+    await page.mouse.click(beside.x, beside.y);
+    await notice.waitFor({state:'detached'});
+    assert(await page.locator('#dictation-sheet').isVisible(),"a click beside the notice closes the notice, not Settings");
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"a click beside it leaves it off");
+    await writing.click();
+    await notice.waitFor();
+    const words=await text(page,'#dict-writing-notice');
+    assert(words.includes("Your text and editing instruction are sent to Claude using your current account. Your voice stays on this Mac. This uses your Claude subscription limits."),"the menu's own notice wording: "+words);
+    assert(words.includes("www.anthropic.com/legal/privacy"));
+    await notice.getByRole('button',{name:"Anthropic's privacy policy",exact:true}).click();
+    assertEqual(await page.evaluate(()=>window.__RICHOS_OPENED__),["www.anthropic.com/legal/privacy"],"the policy opens through the opener allowlist");
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"reading the notice is not consent");
+    await notice.getByRole('button',{name:'Not now',exact:true}).click();
+    await notice.waitFor({state:'detached'});
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"declining leaves it off");
+    assert(!(await calls(page)).some(c=>c.startsWith('dictation_writing_allowed:')),"declining saves nothing");
+    await writing.click();
+    // A consent the app could not save is said in the notice itself; the switch stays off.
+    await page.evaluate(()=>{
+      const bridge=window.RichBridge, invoke=bridge.invoke;
+      bridge.invoke=function(cmd,args){
+        if (cmd==="dictation_writing_allowed"&&args&&args.on===true) { bridge.invoke=invoke; return Promise.reject("disk full"); }
+        return invoke.apply(this,arguments);
+      };
+    });
+    await notice.getByRole('button',{name:'Continue',exact:true}).click();
+    await page.waitForSelector('#dict-writing-panel .rp-status');
+    assertEqual(await text(page,'#dict-writing-panel .rp-status'),"Your change wasn't saved. Try again.","the failed save is said in the notice");
+    assertEqual(await writing.getAttribute('aria-checked'),'false',"a failed save leaves it off");
+    await notice.getByRole('button',{name:'Continue',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('[data-act="writing-allowed"]').getAttribute('aria-checked')==='true');
+    assertEqual(await notice.count(),0,"the notice closes once accepted");
+    assert((await calls(page)).includes('dictation_writing_allowed:true'),"accepting turns it on");
+    await writing.click();
+    await page.waitForFunction(()=>document.querySelector('[data-act="writing-allowed"]').getAttribute('aria-checked')==='false');
+    assertEqual(await notice.count(),0,"turning it off asks nothing");
+    assert((await calls(page)).includes('dictation_writing_allowed:false'),"and it turns off again");
+    await page.close();
   });
 
   await run.check("Accuracy: Faster is chosen and saved, and says so", async () => {
@@ -666,6 +756,16 @@ async function main() {
       await sheet(p); await p.evaluate(()=>window.__RICHOS_MOCK__.dictationVocabularySet({previewAvailable:false}));
       await p.locator('[data-act="voc-more"]').click();
       await p.waitForFunction(()=>document.querySelector('[data-act="voc-preview"]').disabled);
+    }],
+    ["writing-notice", ALLOWED, async p => {
+      await sheet(p); await p.locator('[data-act="voc-more"]').click();
+      await p.locator('[data-act="writing-allowed"]').click(); await p.waitForSelector('#dict-writing-notice');
+    }],
+    ["writing-notice-failed", ALLOWED, async p => {
+      await sheet(p); await p.locator('[data-act="voc-more"]').click();
+      await p.locator('[data-act="writing-allowed"]').click(); await p.waitForSelector('#dict-writing-notice');
+      await p.evaluate(()=>{ window.RichBridge.invoke=(cmd,args)=>cmd==="dictation_writing_allowed"&&args&&args.on===true?Promise.reject("disk full"):Promise.resolve({allowed:false}); });
+      await p.locator('[data-act="writing-consent"]').click(); await p.waitForSelector('#dict-writing-panel .rp-status');
     }],
   ];
   const ROOTS = "#dictation-sheet:not([hidden]) .dict-panel, #set-dictation-open";
