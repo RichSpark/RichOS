@@ -84,7 +84,7 @@ final class CanvasSurface: NSView {
     // window behind a document that can move, resize or become translucent.
     var liveIDs = Set<UUID>() { didSet { if oldValue != liveIDs { needsDisplay = true } } }
     var linkedBounds: [CGRect] = [] { didSet { needsDisplay = true } }
-    var sweepCount = 0 { didSet { needsDisplay = true } }
+    var sweepCaption = "" { didSet { if oldValue != sweepCaption { needsDisplay = true } } }
     var onPress: (() -> Void)?
     var onHover: ((CGPoint?) -> Void)?
     var onScroll: ((NSEvent, CGPoint) -> Void)?
@@ -428,7 +428,7 @@ final class CanvasSurface: NSView {
 
     private func resetDrag() {
         marquee = nil
-        sweepCount = 0
+        sweepCaption = ""
         anchor = nil
         dragged = nil
         dragOffset = .zero
@@ -552,13 +552,15 @@ final class CanvasSurface: NSView {
             let dash: [CGFloat] = [5, 4]
             outline.setLineDash(dash, count: dash.count, phase: 0)
             outline.stroke()
-            let count = "\(sweepCount) window\(sweepCount == 1 ? "" : "s")"
-            let width = CanvasSurface.titleWidth(count) + 22
+            let caption = sweepCaption.isEmpty ? "No windows selected" : sweepCaption
+            let width = min(bounds.width - 16, ceil((caption as NSString).size(withAttributes: [
+                .font: Self.labelFont(size: 16)
+            ]).width) + 22)
             let badge = CGRect(x: max(6, min(bounds.maxX - width - 8, marquee.minX)),
-                               y: max(49, marquee.minY - 32), width: width, height: 27)
+                               y: max(49, marquee.minY - 36), width: width, height: 31)
             palette.gold.setFill()
             NSBezierPath(roundedRect: badge, xRadius: 7, yRadius: 7).fill()
-            drawLabel(count, in: badge.insetBy(dx: 10, dy: 5), size: 14, color: palette.onGold)
+            drawLabel(caption, in: badge.insetBy(dx: 10, dy: 5), size: 16, color: palette.onGold)
         }
         if let (point, notice) = pointerNotice {
             let width = Self.titleWidth(notice) + 48

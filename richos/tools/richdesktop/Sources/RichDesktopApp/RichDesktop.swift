@@ -1953,7 +1953,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.liveIDs = []
         surface.linkedBounds = []
         surface.isMap = current == .overview
-        surface.sweepCount = 0
+        surface.sweepCaption = ""
         surface.allowsSweep = current.workspaceID != nil && edit == nil
         if current == .overview {
             surface.title = "Overview"
@@ -2627,6 +2627,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func sweepCaption(_ ids: [UUID], adding: Bool) -> String {
+        guard !ids.isEmpty else { return adding ? "Drag across windows to add them" : "No windows selected" }
+        let names = ids.compactMap { canvasOwners[$0] }
+        let subject: String
+        if names.count <= 3, Set(names).count == ids.count, names.allSatisfy({ !$0.isEmpty && $0.count <= 24 }) {
+            subject = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names.last!
+        } else {
+            subject = "\(ids.count) window\(ids.count == 1 ? "" : "s")"
+        }
+        return (adding ? "Let go to add " : "Let go to work with ") + subject
+    }
+
     private func frame(_ rectangle: CGRect, commit: Bool) {
         guard pendingFocus == nil, !wheelPreview, !stagePreview else { return }
         let unavailable = Set(currentWorkspace?.windows.filter { $0.visibility == .fullscreen || $0.visibility == .offSpace }.map(\.id) ?? [])
@@ -2634,14 +2646,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defer { if commit { frozenSweep = nil } }
         guard frozenSweep == sweep else {
             surface.highlighted = choice?.selected ?? []
-            surface.hint = "The windows changed. Choose them again."
+            surface.sweepCaption = "The windows changed. Choose them again."
+            surface.hint = surface.sweepCaption
             return
         }
         let ids = sweepTargets.touched(by: rectangle.intersection(canvasContent)).filter { !unavailable.contains($0) }
         if let choice {
             if commit { choice.selected.formUnion(ids) }
             surface.highlighted = choice.selected.union(ids)
-            surface.sweepCount = surface.highlighted.count
+            surface.sweepCaption = sweepCaption(ids.filter { !choice.selected.contains($0) }, adding: true)
             return
         }
         if !commit {
@@ -2651,7 +2664,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 surface.afterPaint = { DesktopTiming.record(.sweepFeedback, span: span, outcome: .complete) }
             }
             surface.highlighted = Set(ids)
-            surface.sweepCount = ids.count
+            surface.sweepCaption = sweepCaption(ids, adding: false)
         } else if let id = current.workspaceID, !ids.isEmpty {
             let operation = DesktopTiming.Span(id: sweepSpan?.id ?? UUID())
             sweepSpan = operation
@@ -2660,8 +2673,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             surface.afterPaint = { DesktopTiming.record(.sweepTransition, span: operation, outcome: .complete) }
         } else {
             surface.highlighted = []
-            surface.sweepCount = 0
-            surface.hint = "Drag across windows to focus"
+            surface.sweepCaption = ""
+            sweepSpan = nil
         }
     }
 
