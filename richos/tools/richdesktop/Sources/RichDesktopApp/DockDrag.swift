@@ -62,7 +62,8 @@ final class DockDrag {
     private let outline = DockOutline()
     private let native: NativeFocus
     private var press: Press?
-    private var permit: DockWritePermit?
+    private var pending: DockPlacement?
+    private var permit: DockWritePermit? { pending?.permit }
     private var ids: [WindowIdentity: UUID] = [:]
     private var windows: [UUID: NativeWindow] = [:]
     private var layout = DockArrangement()
@@ -132,8 +133,13 @@ final class DockDrag {
             let top = hit(event.point)
             let stack = WindowAccessibility.order()
             guard let row = stack.first(where: { $0.number == top }), row.process != getpid() else { return }
-            if let permit {
-                permit.cancel(claiming: ids.keys.first { $0.number == row.number && $0.process == row.process })
+            if let pending {
+                // Only a new claim on a participant can supersede this edit.
+                // A click in a separate document must leave the placement alone.
+                if let identity = pending.original.keys.lazy.compactMap({ pending.windows[$0]?.identity })
+                    .first(where: { $0.number == row.number && $0.process == row.process }) {
+                    pending.permit.cancel(claiming: identity)
+                }
                 return
             }
             let membership = ids.first { $0.key.number == row.number && $0.key.process == row.process }
@@ -497,14 +503,14 @@ final class DockDrag {
         var request = request
         if let change { request.groups = change.groups.compactMap { change.after.groups[$0] } }
         clearNotice()
-        permit = request.permit
+        pending = request
         Task {
             let span = DesktopTiming.Span()
             let result = await native.placeDock(request)
             DesktopTiming.record(.dockPlacement, span: span, outcome: result.accepted == nil ? .issues : .complete,
                                  total: request.original.count, confirmed: result.accepted?.count ?? 0)
             guard permit === request.permit else { return }
-            permit = nil
+            pending = nil
             if let refusal = result.refusal, request.permit.active {
                 sizes[refusal.id, default: DockSizing()].observe(refusal.observed, requested: refusal.requested, cell: refusal.cell)
             }
