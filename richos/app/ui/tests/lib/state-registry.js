@@ -6524,6 +6524,7 @@ module.exports = [
   {"s":"No bot joins the meeting.","c":"INFORMATIONAL","why":"The approved page copy describes the tool, its settings or how it is used."},
   {"s":"Open in Editor","c":"CONTROL","why":"The rail page names its existing action, setting or group of controls."},
   {"s":"Open the notes","c":"CONTROL","why":"The rail page names its existing action, setting or group of controls."},
+  {"s":"Opening {name} in the text editor.","c":"INFORMATIONAL","why":"Output confirms that macOS accepted the request to open the Markdown file in the text editor."},
   {"s":"Opening RichFiles Settings…","c":"INFORMATIONAL","why":"This transient status confirms a press while the existing action opens or checks its state."},
   {"s":"Opening the notes…","c":"INFORMATIONAL","why":"This transient status confirms a press while the existing action opens or checks its state."},
   {"s":"Opens PNG, JPEG, HEIC, WebP, GIF and six more kinds. Left and Right step through the folder.","c":"INFORMATIONAL","why":"The approved page copy describes the tool, its settings or how it is used."},
