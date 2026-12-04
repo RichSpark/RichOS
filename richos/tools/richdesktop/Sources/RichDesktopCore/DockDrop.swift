@@ -48,8 +48,7 @@ public struct DockDrop {
             let pads = menu ? [] : Self.pads(on: anchor, side: side, count: spans.count)
             return spans.enumerated().compactMap { index, path in
                 guard menu || index < pads.count, let span = nodes[path] else { return nil }
-                let result = destination.joining(source, size: size, at: path, side: side,
-                                                 inside: safe, limits: limits, scale: scale)
+                let result = joining(destination, size: size, path: path, side: side)
                 let change = result.flatMap { joined -> DockChange? in
                     guard let fitted = fit(joined, side: side) else { return nil }
                     var next = base
@@ -68,6 +67,24 @@ public struct DockDrop {
                                  change: change, checksSize: uncertain)
             }
         }
+    }
+
+    /// A growing app that spans the entire usable height has no room for
+    /// AppKit's one-point bottom clearance during the native size write.
+    /// Show that clearance in the picture only when a leaf actually needs
+    /// it. Preserve a full-height target and never rule out a tight minimum.
+    private func joining(_ destination: DockLayout, size: CGSize, path: [Bool], side: DockSide) -> DockLayout? {
+        func join(in bounds: CGRect) -> DockLayout? {
+            destination.joining(source, size: size, at: path, side: side, inside: bounds, limits: limits, scale: scale)
+        }
+        guard let full = join(in: safe) else { return nil }
+        guard full.frame.height == safe.height, destination.frame.height < safe.height,
+              full.plan(scale: scale)?.frames.contains(where: { member, rect in
+                  rect.height == safe.height && (frames[member]?.height ?? rect.height) < rect.height
+              }) == true else { return full }
+        var room = safe
+        room.size.height -= 1
+        return join(in: room) ?? full
     }
 
     /// Adjust the picture before offering a known refusal again. Each window

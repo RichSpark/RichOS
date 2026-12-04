@@ -6,6 +6,25 @@ final class DockDropTests: XCTestCase {
     let safe = CGRect(x: 0, y: 25, width: 1920, height: 1000)
     let frame = CGRect(x: 100, y: 90, width: 660, height: 540)
 
+    func testNestedJoinPicturesRoomForGrowingFullHeightPeer() throws {
+        let area = CGRect(x: 0, y: 25, width: 1280, height: 709)
+        let pair = DockLayout(frame: CGRect(x: 95, y: 125, width: 1080, height: 490),
+                              tree: .split(horizontal: true, share: 652.0 / 1080, first: .window(a), second: .window(b)))
+        var frames = try XCTUnwrap(pair.plan()?.frames)
+        frames[c] = CGRect(x: 505, y: 190, width: 708, height: 480)
+        var pdf = DockSizing()
+        pdf.observe(CGSize(width: 708, height: 351), requested: CGSize(width: 652, height: 351))
+        let drop = DockDrop(source: c, layout: DockArrangement(groups: [d: pair]), frames: frames,
+                            safe: area, scale: 1, sizing: [c: pdf])
+        let choice = drop.offers(for: a).first { $0.side == .below && $0.span == [a] }
+        let after = try XCTUnwrap(choice?.change?.result)
+        XCTAssertEqual(after[b]?.height, 708)
+        XCTAssertEqual(after[c]?.width, 708)
+        XCTAssertEqual(after[c]?.maxY, after[b]?.maxY)
+        XCTAssertEqual(after[a]?.maxY, after[c]?.minY)
+        XCTAssertEqual(after[a]?.maxX, after[b]?.minX)
+    }
+
     func testLastNativeMoveUsesOriginalGrabOffsetAndBackingPixels() {
         let initial = CGRect(x: 735, y: 225, width: 460, height: 390)
         let start = CGPoint(x: 835, y: 236)
