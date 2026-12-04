@@ -426,24 +426,39 @@ final class CanvasSurface: NSView {
         let covered = Set(tiles.filter { $0.kind == .coveredLabel }.map(\.id))
         for tile in tiles {
             if tile.kind == .window && covered.contains(tile.id) && places[tile.id] == nil { continue }
-            let place = places[tile.id]
-            let name = [tile.title, place?.label ?? tile.map?.subtitle, place?.progress]
-                .compactMap { $0 }.joined(separator: ", ")
-            let frame = tile.kind == .group ? groupLabelFrame(for: tile) : tile.frame
-            children.append(accessibleButton(name, frame: frame) { [weak self] in
-                guard let self else { return }
-                if self.editing { self.onClick?(CGPoint(x: frame.midX, y: frame.midY)) }
-                else { self.onKeyboardSelection?([tile.id]) }
-            })
-            if tile.kind == .window, let place {
-                for (action, frame) in placeButtons(in: tile.frame, place: place) {
-                    children.append(accessibleButton(action + " · " + tile.title, frame: frame) { [weak self] in
-                        self?.onPlaceAction?(tile.id, action)
-                    })
-                }
-            }
+            children.append(contentsOf: accessibleControls(for: tile))
         }
         return children
+    }
+
+    // The canvas draws its own tiles. Expose the same frontmost tile
+    // under the pointer to accessibility clients, including its actions.
+    // Real controls in the toolbar and chooser retain their native hit test.
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard let window else { return super.accessibilityHitTest(point) }
+        let local = convert(window.convertPoint(fromScreen: point), from: nil)
+        guard bounds.contains(local), !subviews.contains(where: { !$0.isHidden && $0.frame.contains(local) }),
+              let tile = tile(at: local) else { return super.accessibilityHitTest(point) }
+        let controls = accessibleControls(for: tile)
+        return controls.reversed().first { $0.accessibilityFrame().contains(point) } ?? controls.first
+    }
+
+    private func accessibleControls(for tile: CanvasTile) -> [CanvasAccessibilityButton] {
+        let place = places[tile.id]
+        let name = [tile.title, place?.label ?? tile.map?.subtitle, place?.progress]
+            .compactMap { $0 }.joined(separator: ", ")
+        let frame = tile.kind == .group ? groupLabelFrame(for: tile) : tile.frame
+        var items = [accessibleButton(name, frame: frame) { [weak self] in
+            self?.onKeyboardSelection?([tile.id])
+        }]
+        if tile.kind == .window, let place {
+            for (action, frame) in placeButtons(in: tile.frame, place: place) {
+                items.append(accessibleButton(action + " · " + tile.title, frame: frame) { [weak self] in
+                    self?.onPlaceAction?(tile.id, action)
+                })
+            }
+        }
+        return items
     }
 
     private func accessibleButton(_ name: String, frame: CGRect, press: @escaping () -> Void) -> CanvasAccessibilityButton {

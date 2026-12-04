@@ -2740,9 +2740,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if stagePreview { return }
         if edit != nil {
             if let tile = surface.tile(at: point) {
-                let unit = edit?.units([tile.id]) ?? [tile.id]
-                if unit.isSubset(of: editSelection) { editSelection.subtract(unit) }
-                else { editSelection.formUnion(unit) }
+                toggleEditSelection(tile.id)
             } else {
                 editSelection = []
             }
@@ -2779,8 +2777,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         popup.makeKeyAndOrderFront(nil)
     }
 
+    private func toggleEditSelection(_ id: UUID) {
+        let unit = edit?.units([id]) ?? [id]
+        if unit.isSubset(of: editSelection) { editSelection.subtract(unit) }
+        else { editSelection.formUnion(unit) }
+    }
+
     private func openViaKeyboard(_ selection: [UUID]) {
         guard pendingFocus == nil, let first = selection.first else { return }
+        // Accessibility identifies the exact member. Its center may
+        // belong to a different, overlapping document.
+        if edit != nil { toggleEditSelection(first); render(); return }
+        if let choice { choice.toggle(first); return }
+        if stagePreview { focusNamedWindow(first); return }
         if current == .overview { enterMapTile(first) }
         else if let id = current.workspaceID {
             var seen: Set<UUID> = []
