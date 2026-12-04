@@ -547,19 +547,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
         var request = DockPlacement(windows: [id: window], released: [:], original: [id: original], desired: [id: frame],
                                     safe: safe, tolerance: 0.5, permit: DockWritePermit())
         request.allowsRedraw = true
-        if returning {
-            // macOS can give an app a size on display change that the
-            // app itself then refuses by a pixel. Keep its actual size
-            // and return the title bar. Never undo that near-exact return
-            // by putting the window back in the temporary view.
-            request.correction = { answers in
-                guard answers.count == 1, let answer = answers.first else { return nil }
-                let actual = CGRect(origin: frame.origin, size: answer.observed)
-                guard actual.intersects(safe) else { return nil }
-                return DockChange(name: "Return", before: DockArrangement(), after: DockArrangement(),
-                                  original: [id: original], result: [id: actual])
-            }
-        }
+        request.returning = returning
         return placeVerified(request, generation: generation).accepted?[id]
     }
 

@@ -62,6 +62,7 @@ struct DockPlacement {
     var titleEndpoint: (id: UUID, frame: CGRect)?
     var groups: [DockLayout] = []
     var allowsRedraw = false
+    var returning = false
     var correction: (([Refusal]) -> DockChange?)? = nil
 
     func matchesNativeFrames(_ frames: [UUID: CGRect]) -> Bool {
@@ -198,14 +199,20 @@ struct DockPlacement {
             return answered && immediate && observed == last[id] && allowed()
         }
         func place(_ id: UUID) -> Bool {
-            guard let target = targets[id], let w = windows[id], let before = last[id] else { return false }
+            guard var target = targets[id], let w = windows[id], let before = last[id] else { return false }
             if before.size != target.size {
                 let room = before.roomToResize(to: target, inside: safe)
                 if room != before.origin && !write(.move(room), to: id, window: w) { return false }
                 guard write(.resize(target.size), to: id, window: w), let actual = last[id] else { return false }
                 // Even a one-point size refusal can leave a gap at a shared
                 // seam. Account for it before publishing a linked layout.
-                if actual.size != target.size {
+                if returning {
+                    // Restore position independently even if macOS gave the
+                    // app a size it cannot take back. Never resize again.
+                    // The caller compares the actual return to the original
+                    // and reports any difference as an incomplete return.
+                    target.size = actual.size
+                } else if actual.size != target.size {
                     if allowed() {
                         result.refusal = Refusal(id: id, requested: target.size, observed: actual.size, cell: cellHint(w.element))
                     }
