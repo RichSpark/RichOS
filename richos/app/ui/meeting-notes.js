@@ -702,19 +702,26 @@
       sources.forEach((s,i) => { if (d.matched?.[i]) s.markVerified(d.meeting); });
       const start = d.fromMs, end = d.throughMs;
       if (!(end > start)) throw Error();
-      const time = ms => clock(Math.floor(ms / 1000));
+      const firstSecond = ms => Math.floor(ms / 1000);
+      const lastSecond = ms => Math.ceil(ms / 1000);
       code.replaceChildren();
-      part(code,"strong",d.meeting + (d.segments ? " · Elapsed across recordings · " : " · ") + time(start) + " to " + time(end));
+      part(code,"strong",d.meeting + (d.segments ? " · Elapsed across recordings · " : " · ") + clock(firstSecond(start)) + " to " + clock(lastSecond(end)));
       const bar = part(code,"span","","rb-bar");
       bar.setAttribute("aria-hidden","true");
+      // Keep the measured bar exact. In the whole-second label, a missing
+      // tail and the break immediately after it can round into the same second.
+      const missing = [];
       for (const [a,b] of d.gaps) {
+        const from = firstSecond(a), to = lastSecond(b), previous = missing.at(-1);
+        if (previous && from <= previous.to) previous.to = Math.max(previous.to,to);
+        else missing.push({from,to});
         const gap = part(bar,"span","");
         gap.style.left = (100 * (a - start) / (end - start)) + "%";
         gap.style.width = (100 * (b - a) / (end - start)) + "%";
       }
       const scope = d.limited ? "Limited to the last 15 minutes. " :
         d.requestedSeconds === 60 ? "Last minute. " : "";
-      const gaps = d.gaps.length ? "Missing " + d.gaps.map(([a,b]) => time(a) + " to " + time(Math.ceil(b/1000)*1000)).join(", ") + "." :
+      const gaps = missing.length ? "Missing " + missing.map(({from,to}) => clock(from) + " to " + clock(to)).join(", ") + "." :
         "I read this whole interval.";
       part(code,"span",scope + (d.beforeRecording ? "The request starts before this recording. " : "") +
         (d.rejoined && !d.segments ? "This covers only the rejoined segment. " : "") + gaps + " Live text can still change.");

@@ -400,7 +400,7 @@ async function main() {
       const bridge = window.RichBridge, invoke = bridge.invoke;
       bridge.invoke = async (cmd,args) => cmd === "meeting_coverage" ? {
         meeting:"Review",rejoined:true,segments:[{recording:"first"},{recording:"second"}],
-        fromMs:0,throughMs:103000,gaps:[[73000,83000]],
+        fromMs:0,throughMs:103050,gaps:[[73000,79071],[79071,83000],[98000,103050]],
         matched:args.quotes.map(([stamp,words,session]) => session === "first" && stamp === "00:16" && words === "Approved.")
       } : invoke(cmd,args);
       const host = document.createElement("div");
@@ -416,7 +416,9 @@ async function main() {
     });
     const host = page.locator("#joined-evidence");
     await host.getByText(/Elapsed across recordings/).waitFor();
-    assert((await host.innerText()).includes("Missing 1:13 to 1:23"),"actual break is visible");
+    assert((await host.innerText()).includes("Missing 1:13 to 1:23, 1:38 to 1:44."),"adjacent gaps share one label and a later gap stays separate");
+    assert((await host.innerText()).includes("0:00 to 1:44"),"the displayed interval includes the rounded end of the last gap");
+    assertEqual(await host.locator(".rb-bar > span").count(),3,"the bar retains all measured intervals");
     assert(!(await host.innerText()).includes("only the rejoined segment"),"coverage includes the earlier segment");
     assert((await host.locator(".rb-live").first().innerText()).includes("Provisional"),"earlier citation matched");
     assert((await host.locator(".rb-live").last().innerText()).includes("Source unverified"),"wrong segment cannot borrow a match");
