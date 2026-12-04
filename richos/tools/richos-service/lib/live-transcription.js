@@ -427,83 +427,92 @@ export function removeLiveTranscriptionScratch(dir, { keepPrepared = false } = {
   }
 }
 
-function reuseExcerptCheckpoints(dir, options, fd, { header, frames, rate }, from, through, knownToolchain) {
-  const cached = { through: from, me: [], others: [] };
+// Keep each verified island. One damaged checkpoint must not hide a later decision.
+// Frame intervals are half open. Never decode a hole older than the live minute.
+function savedWindows(dir, options, fd, { header, frames, rate }, from, through, knownToolchain) {
   const candidate = path.join(dir, CHECKPOINTS);
-  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return cached;
+  if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return [];
   const cache = privateDirectory(candidate, dir);
-  const starts = fs.readdirSync(cache)
-    .filter((name) => /^\d+\.json$/.test(name))
-    .map((name) => Number.parseInt(name, 10))
-    .filter((start) => start < through)
+  const starts = fs.readdirSync(cache).filter(name => /^\d+\.json$/.test(name))
+    .map(name => Number.parseInt(name, 10))
+    .filter(start => start < through && start + MAX_WINDOW_SECONDS * rate > from)
     .sort((a, b) => a - b);
-  const startIndex = starts.findLastIndex((start) => start <= from);
-  if (startIndex < 0) return cached;
   const toolchain = knownToolchain ?? checkToolchain(resolveModel(options.model), options.model);
-  let cursor = starts[startIndex];
-  const fromMs = from * 1_000 / rate;
-  const withinExcerpt = (row) => (row.displayStartMs ?? row.startMs) >= fromMs;
-  const crossesStart = (row) => !withinExcerpt(row) && row.endMs > fromMs;
-  for (const start of starts.slice(startIndex)) {
-    if (start < cursor) continue;
-    if (start > cursor) break;
-    const bound = Math.min(frames, start + MAX_WINDOW_SECONDS * rate + CUT_SEARCH_SECONDS * rate);
+  const windows = [];
+  for (const start of starts) {
+    if (start < (windows.at(-1)?.to ?? 0)) continue;
+    const bound = Math.min(frames, start + (MAX_WINDOW_SECONDS + CUT_SEARCH_SECONDS) * rate);
     const { cut: to } = scanForQuietCut(fd, start + CORE_SECONDS * rate, bound, rate);
-    if (to === null || to > through) break;
+    if (to === null || to <= from || to > through || to - start > MAX_WINDOW_SECONDS * rate) continue;
     const wav = readWindow(fd, header, start, to);
     const saved = readCheckpoint(path.join(cache, `${start}.json`), checkpointKey(wav, start, to, options, toolchain),
       start * 1_000 / rate, to * 1_000 / rate);
-    if (!saved) break;
+    if (!saved) continue;
     const me = firstAudibleMs(wav, 0, rate) === null ? [] : saved.me;
     const others = firstAudibleMs(wav, 2, rate) === null ? [] : saved.others;
-    // A whole checkpoint cannot give us only the words after a cut through speech.
-    if (me.some(crossesStart) || others.some(crossesStart)) break;
-    cached.me.push(...me.filter(withinExcerpt));
-    cached.others.push(...others.filter(withinExcerpt));
-    cached.through = Math.max(from, to);
-    cursor = to;
+    const begins = row => (row.displayStartMs ?? row.startMs) >= from * 1_000 / rate;
+    if ([...me, ...others].some(row => !begins(row) && row.endMs > from * 1_000 / rate)) continue;
+    windows.push({ start: Math.max(start, from), to, me: me.filter(begins), others: others.filter(begins) });
   }
-  return cached;
+  return windows;
 }
 
-/** Reuse verified checkpoints in the flushed minute leading up to the request
- * and decode only audio the live worker has yet to reach. */
-export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, knownToolchain) {
+export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, knownToolchain, seconds = 60, onSaved) {
   const record = JSON.parse(fs.readFileSync(privateFile(path.join(dir, 'session.json'), dir), 'utf8'));
   if (record.status !== 'open' || !supportsLiveTranscription(dir, record)
-    || !Number.isSafeInteger(at) || !Number.isSafeInteger(record.startedAt) || at <= record.startedAt) return null;
+    || !Number.isSafeInteger(seconds) || seconds < 1 || !Number.isSafeInteger(at)
+    || !Number.isSafeInteger(record.startedAt) || at <= record.startedAt) return null;
   const fd = fs.openSync(privateFile(path.join(dir, AUDIO), dir), 'r');
   try {
     const audio = readHeader(fd);
     const { header, frames, rate } = audio;
-    const through = Math.min(frames, Math.floor((at - record.startedAt) * rate / 1_000));
-    if (!through) return null;
-    const from = Math.max(0, through - 60 * rate);
-    const cached = reuseExcerptCheckpoints(dir, options, fd, audio, from, through, knownToolchain);
-    if (cached.through < through) {
-      const wav = readWindow(fd, header, cached.through, through);
-      const meAudible = firstAudibleMs(wav, 0, rate);
-      const othersAudible = firstAudibleMs(wav, 2, rate);
-      if (meAudible !== null || othersAudible !== null) {
-        const work = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-excerpt-'));
-        try {
-          const decoded = decode(work, wav, options, knownToolchain);
-          if (meAudible !== null) cached.me.push(...absoluteSegments(decoded.me, cached.through, through, rate, meAudible));
-          if (othersAudible !== null) cached.others.push(...absoluteSegments(decoded.others, cached.through, through, rate, othersAudible));
-        } finally {
-          fs.rmSync(work, { recursive: true, force: true });
+    const requested = Math.floor((at - record.startedAt) * rate / 1_000);
+    const through = Math.min(frames, requested);
+    const from = Math.max(0, requested - Math.min(seconds, 900) * rate);
+    const ms = frame => frame * 1_000 / rate;
+    const windows = through > from ? savedWindows(dir, options, fd, audio, from, through, knownToolchain) : [];
+    function result(parts) {
+      const gaps = [], passages = [];
+      let cursor = from;
+      for (const part of parts) {
+        if (part.start > cursor) gaps.push([ms(cursor), ms(part.start)]);
+        cursor = part.to;
+        for (const [speaker, rows] of [['Me', part.me], ['Them', part.others]]) {
+          for (const row of rows) passages.push({ speaker, atMs: row.displayStartMs ?? row.startMs, text: row.text });
         }
       }
+      if (cursor < requested) gaps.push([ms(cursor), ms(requested)]);
+      return { recording: path.basename(dir), provisional: true, startedAt: record.startedAt,
+        requestedSeconds: seconds, limited: seconds > 900, beforeRecording: seconds * rate > requested,
+        fromMs: ms(from), throughMs: ms(requested), gaps,
+        passages: passages.sort((a, b) => a.atMs - b.atMs) };
     }
-    const passage = (segment, speaker) => ({
-      speaker,
-      atMs: segment.displayStartMs ?? segment.startMs,
-      text: segment.text,
-    });
-    const passages = [...cached.me.map((row) => passage(row, 'Me')), ...cached.others.map((row) => passage(row, 'Them'))]
-      .sort((a, b) => a.atMs - b.atMs);
-    if (!passages.length) return null;
-    return { fromMs: from * 1_000 / rate, throughMs: through * 1_000 / rate, passages };
+    const saved = result(windows);
+    onSaved?.(saved);
+    // Extend the continuous saved prefix of the final minute. Replace overlapping
+    // islands only if the single tail decode succeeds.
+    let tail = Math.max(from, requested - 60 * rate);
+    for (const part of windows) {
+      if (part.start > tail) break;
+      tail = Math.max(tail, part.to);
+    }
+    if (tail >= through) return saved;
+    const wav = readWindow(fd, header, tail, through);
+    const me = firstAudibleMs(wav, 0, rate), others = firstAudibleMs(wav, 2, rate);
+    const last = { start: tail, to: through, me: [], others: [] };
+    if (me !== null || others !== null) {
+      const work = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-excerpt-'));
+      try {
+        const decoded = decode(work, wav, options, knownToolchain);
+        if (me !== null) last.me = absoluteSegments(decoded.me, tail, through, rate, me);
+        if (others !== null) last.others = absoluteSegments(decoded.others, tail, through, rate, others);
+      } catch {
+        return saved;
+      } finally {
+        fs.rmSync(work, { recursive: true, force: true });
+      }
+    }
+    return result([...windows.filter(part => part.to <= tail), last]);
   } finally {
     fs.closeSync(fd);
   }

@@ -149,7 +149,11 @@ function main() {
       }
       const { model: selected, decodeArgs } = resolveTierForHost(tier || model);
       try {
-        const result = recentLiveExcerpt(dir, { model: selected, extraArgs: decodeArgs }, at);
+        const result = recentLiveExcerpt(dir, { model: selected, extraArgs: decodeArgs }, at,
+          undefined, undefined, Number(flag('seconds', 60)), saved => {
+            if (flag('save-partial') === true) fs.writeFileSync(path.join(process.env.TMPDIR, 'partial.json'),
+              JSON.stringify(saved), { flag: 'wx', mode: 0o600 });
+          });
         process.stdout.write(JSON.stringify(result) + '\n');
       } catch {
         fail('the recent live transcript could not be read');

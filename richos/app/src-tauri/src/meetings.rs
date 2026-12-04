@@ -1639,7 +1639,7 @@ fn transcription_command(action: &str, dir: &Path, zone: &Path, model: &Path, co
 }
 
 /// Runs in the status MCP process only when Rich asks for current-call evidence.
-pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource) -> serde_json::Value {
+pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource, seconds: u32) -> serde_json::Value {
     use std::os::unix::fs::DirBuilderExt;
     let started = Instant::now();
     richos_voice::stt::set_delivered_runtime_bin(source.runtime_bin.clone());
@@ -1649,14 +1649,16 @@ pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource) -> serde_jso
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
         let scratch = std::env::temp_dir().join(format!("richbrief-live-tool-{}-{now}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&scratch).ok()?;
-        command.arg("--at").arg(source.request_at.to_string()).env("TMPDIR", &scratch)
+        command.arg("--at").arg(source.request_at.to_string())
+            .arg("--seconds").arg(seconds.to_string()).arg("--save-partial").env("TMPDIR", &scratch)
             .stdout(Stdio::piped()).stderr(Stdio::null());
         let result = run_bounded_line(command, LIVE_EXCERPT_DEADLINE, |_| {});
+        let excerpt = result.ok().filter(|(status, _)| status.success())
+            .and_then(|(_, bytes)| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(|value| value["passages"].is_array())
+            .or_else(|| serde_json::from_slice(&std::fs::read(scratch.join("partial.json")).ok()?).ok());
         logged("removing the live meeting excerpt scratch", std::fs::remove_dir_all(scratch));
-        let (status, bytes) = result.ok()?;
-        if !status.success() { return None; }
-        serde_json::from_slice::<serde_json::Value>(&bytes).ok()
-            .filter(|value| value["passages"].as_array().is_some_and(|rows| !rows.is_empty()))
+        excerpt
     })();
     eprintln!("[richos] meeting notes: live excerpt available={} elapsed_ms={}", result.is_some(), started.elapsed().as_millis());
     match result {

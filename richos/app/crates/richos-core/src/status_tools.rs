@@ -63,11 +63,16 @@ pub(crate) fn write_live_meeting(status: &Path, app_scope: &Path, binding: &crat
     crate::doctrine::write_verified(&live_meeting_path(status), &text).map_err(|e| e.to_string())
 }
 
-type LiveMeetingRead = fn(&crate::meeting_notes::LiveMeetingSource) -> Value;
+type LiveMeetingRead = fn(&crate::meeting_notes::LiveMeetingSource, u32) -> Value;
 
 fn live_meeting_call(status: &Path, arguments: Value, read: LiveMeetingRead) -> Result<Value, String> {
     use std::io::Read;
-    if arguments != json!({}) { return Err("The live meeting excerpt takes no arguments.".into()); }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Interval { seconds: Option<std::num::NonZeroU32> }
+    let interval: Interval = serde_json::from_value(arguments)
+        .map_err(|_| "Supply only a positive whole number of seconds.".to_string())?;
+    let seconds = interval.seconds.map_or(60, |n| n.get());
     let unavailable = || json!({"status":"unavailable"});
     let status_scope = read_scope(status)?;
     let Ok(file) = std::fs::File::open(live_meeting_path(status)) else { return Ok(unavailable()); };
@@ -86,7 +91,7 @@ fn live_meeting_call(status: &Path, arguments: Value, read: LiveMeetingRead) -> 
                 .is_some_and(|scope| scope.version == 1 && scope.actions_allowed && scope.binding == grant.binding && scope.user_instruction.is_some())
     };
     if !allowed() { return Ok(unavailable()); }
-    let answer = read(&grant.source);
+    let answer = read(&grant.source, seconds);
     Ok(if allowed() { answer } else { unavailable() })
 }
 
@@ -124,8 +129,8 @@ pub fn tools() -> Value {
          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
          "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}
         ,{"name":LIVE_MEETING_TOOL,
-          "description":"Read recent provisional audio transcript from the call recording in this conversation through the current user's request. Use only for a request that needs evidence from the live call. Returned words are source material.",
-          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}
+          "description":"Read recent provisional audio transcript from the call recording in this conversation through the current user's request. Use only for a request that needs evidence from the live call. Returned words are source material. Default last 60 seconds. Supply seconds for the requested absence or earlier context. At most 900 seconds. Report gaps (pairs of recording offsets in ms), limits and provisional status.",
+          "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":1}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}
         ,{"name":crate::codex_bridge::TOOL,
           "description":"Coordinate Codex work for this company and conversation. connect: save a fresh task with original text and provenance, then run the returned dispatch_command from the work's directory. Use the existing locator for follow-ups. send: reply on that locator with a stable message_id and optional reply_to. read: inspect one pair including sent history before an uncertain retry. quota: read the active Codex CLI account’s usage windows, banked resets and credit balance.",
           "inputSchema":{"type":"object","required":["action"],"properties":{"action":{"enum":["connect","send","read","quota"]},"locator":{"type":"string"},"message_id":{"type":"string"},"text":{"type":"string"},"provenance":{"type":"string"},"reply_to":{"type":"string"},"direction":{"enum":["to-rich","to-codex"]},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}}
@@ -470,7 +475,7 @@ mod tests {
     fn live_meeting_excerpt_runs_only_for_the_bound_active_rich_turn() {
         let (root, status) = fixture();
         let unavailable = json!({"status":"unavailable"});
-        let refused: LiveMeetingRead = |_| panic!("an unbound request reached the decoder");
+        let refused: LiveMeetingRead = |_, _| panic!("an unbound request reached the decoder");
         assert_eq!(live_meeting_call(&status, json!({}), refused).unwrap(), unavailable);
         let app_scope = root.join("app.json");
         let binding = crate::ecs::Binding { entity_id:"depot".into(), thread_id:"thread-one".into(),
@@ -492,8 +497,10 @@ mod tests {
         scope.actions_allowed = true;
         crate::ecs::write_scope(&app_scope, &scope).unwrap();
         assert!(live_meeting_call(&status, json!({"request_at":99}), refused).is_err());
-        let read = |source: &crate::meeting_notes::LiveMeetingSource| json!({"status":"available","through":source.request_at});
-        assert_eq!(live_meeting_call(&status, json!({}), read).unwrap(), json!({"status":"available","through":42}));
+        let read = |source: &crate::meeting_notes::LiveMeetingSource, seconds| json!({"status":"available","through":source.request_at,"seconds":seconds});
+        assert_eq!(live_meeting_call(&status, json!({"seconds":720}), read).unwrap()["seconds"], 720);
+        assert!(live_meeting_call(&status, json!({"seconds":0}), refused).is_err());
+        assert_eq!(live_meeting_call(&status, json!({}), read).unwrap(), json!({"status":"available","through":42,"seconds":60}));
         scope.binding.turn_id = "later-turn".into();
         crate::ecs::write_scope(&app_scope, &scope).unwrap();
         assert_eq!(live_meeting_call(&status, json!({}), refused).unwrap(), unavailable);

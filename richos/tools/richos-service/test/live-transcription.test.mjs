@@ -286,7 +286,8 @@ test('live transcription checkpoints the flushed prefix and only decodes the tai
     };
   }, toolchain);
   assert.deepEqual(fresh, {
-    fromMs: 10_000, throughMs: 70_000,
+    recording: path.basename(dir), provisional: true, startedAt, requestedSeconds: 60,
+    limited: false, beforeRecording: false, gaps: [], fromMs: 10_000, throughMs: 70_000,
     passages: [
       { speaker: 'Them', atMs: 16_000, text: 'An earlier fact.' },
       { speaker: 'Me', atMs: 68_000, text: 'The new decision.' },
@@ -304,6 +305,14 @@ test('live transcription checkpoints the flushed prefix and only decodes the tai
     return { me: [segment('The new decision.', 20_000, 21_000)], others: [] };
   }, toolchain);
   assert.deepEqual(reused, fresh, 'cached text and a newly decoded tail respect the same cutoff');
+  const partial = recentLiveExcerpt(dir, options, requestedAt, () => { throw Error('tail unavailable'); }, toolchain, 720);
+  assert.equal(partial.beforeRecording, true);
+  assert.deepEqual(partial.gaps, [[48_000, 70_000]]);
+  assert.equal(partial.passages[0].text, 'An earlier fact.');
+  const limited = recentLiveExcerpt(dir, options, startedAt + 930_000, () => assert.fail('no audio in tail'), toolchain, 1200);
+  assert.equal(limited.fromMs, 30_000);
+  assert.equal(limited.limited, true);
+  assert.deepEqual(limited.gaps, [[71_920, 930_000]]);
   const crossing = JSON.parse(fs.readFileSync(checkpoint, 'utf8'));
   crossing.others = [segment('Words that continue after the cutoff.', 8_000, 12_000)];
   fs.writeFileSync(checkpoint, JSON.stringify(crossing));
@@ -399,4 +408,33 @@ test('live normalization reuse logs the interval from the app recording end', as
   assert.equal(runPipeline(dir).status, 'anomaly', 'Silence never reaches the speech decoder');
   const reuse = info.mock.calls.find(({ arguments: args }) => args[0] === 'live audio normalization reused');
   assert.deepEqual(reuse?.arguments[1], { readyAt, afterRecordedEndMs: 25 });
+});
+
+test('twelve minutes retain both sides of a missing checkpoint and stop at the request', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-interval-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rate = 8000, pcm = Buffer.alloc(750 * rate * 4);
+  for (let second = 1; second < 750; second += 24) {
+    pcm.fill(Buffer.from([0, 8, 0, 0]), second * rate * 4, (second + 1) * rate * 4);
+  }
+  const header = nativeHeader(rate, pcm.length);
+  header.writeUInt32LE(pcm.length + 36, 4);
+  header.writeUInt32LE(pcm.length, 40);
+  fs.writeFileSync(path.join(dir, 'audio-part-00.wav'), Buffer.concat([header, pcm]));
+  fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({
+    status: 'open', capture: { source: 'desktop-companion-macos' }, startedAt: 1000,
+  }));
+  const options = { model: 'large-v3-turbo-q5_0' }, toolchain = { provenance: 'fixture' };
+  let n = 0;
+  advanceLiveTranscription(dir, options, { toolchain, decode: () => ({
+    toolchain, me: [{ text: String(++n), startMs: 1000, endMs: 2000 }], others: [],
+  }) });
+  fs.unlinkSync(path.join(dir, '.live-transcription', String(120 * rate) + '.json'));
+  let decodes = 0;
+  const result = recentLiveExcerpt(dir, options, 721000, () => { decodes++; }, toolchain, 720);
+  assert.equal(decodes, 0);
+  assert.deepEqual(result.gaps, [[120000, 144000]]);
+  assert.equal(result.passages[0].text, '1');
+  assert.equal(result.passages.at(-1).text, '30');
+  assert.equal(result.passages.length, 29);
 });
