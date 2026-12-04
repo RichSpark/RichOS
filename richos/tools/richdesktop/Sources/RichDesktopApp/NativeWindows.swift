@@ -423,6 +423,9 @@ enum WindowAccessibility {
 
 struct DisplayCoordinates: Equatable {
     let id: CGDirectDisplayID
+    // A change in backing scale invalidates pixel rounding even when
+    // the logical display and usable rectangles stay exactly the same.
+    let scale: CGFloat
     let appKitFrame: CGRect
     let appKitSafeFrame: CGRect
     let nativeFrame: CGRect
@@ -430,6 +433,7 @@ struct DisplayCoordinates: Equatable {
     @MainActor init?(screen: NSScreen) {
         guard let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
         id = display.uint32Value
+        scale = screen.backingScaleFactor
         appKitFrame = screen.frame
         appKitSafeFrame = screen.visibleFrame
         nativeFrame = CGDisplayBounds(id)

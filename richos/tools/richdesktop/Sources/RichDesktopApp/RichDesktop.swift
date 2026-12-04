@@ -39,9 +39,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sweepChanged = false
     private var deskWindows: [UUID: NativeWindow] = [:]
     private var returnToWindow: NativeWindow?
-    private var displayScale: CGFloat {
-        NSScreen.screens.first { $0.frame == coordinates?.appKitFrame }?.backingScaleFactor ?? 1
-    }
+    private var displayScale: CGFloat { coordinates?.scale ?? 1 }
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/RichDesktop/Workspaces.json"))
     private let focus = NativeFocus()
