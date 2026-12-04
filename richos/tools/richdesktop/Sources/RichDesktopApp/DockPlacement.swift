@@ -31,6 +31,7 @@ struct DockPlacement {
     struct Result {
         var accepted: [UUID: CGRect]?
         var refusal: Refusal?
+        var adjusted: DockChange?
         var unrestored = Set<UUID>()
     }
 
@@ -42,6 +43,7 @@ struct DockPlacement {
     let safe: CGRect
     let tolerance: CGFloat
     let permit: DockWritePermit
+    var correction: ((Refusal) -> DockChange?)? = nil
 
     private func live(_ id: UUID) -> CGRect? {
         guard let w = windows[id], permit.owns(w.identity), AXIsProcessTrusted(),
@@ -83,11 +85,12 @@ struct DockPlacement {
     /// write, including an application's partial acceptance of a requested size.
     func apply(current: () -> Bool) -> Result {
         var result = Result()
+        var targets = desired
         var last = original.merging(released) { _, moved in moved }
         let ids = original.keys.sorted { a, b in
             // Finish shrinking before growing, with stable order for equal changes.
             func growth(_ id: UUID) -> CGFloat {
-                guard let from = last[id], let to = desired[id] else { return 0 }
+                guard let from = last[id], let to = targets[id] else { return 0 }
                 return to.width * to.height - from.width * from.height
             }
             return growth(a) == growth(b) ? a.uuidString < b.uuidString : growth(a) < growth(b)
@@ -95,7 +98,7 @@ struct DockPlacement {
         func allowed() -> Bool { current() && permit.active }
         func unchanged(_ id: UUID) -> Bool { allowed() && live(id) == last[id] && allowed() }
         func place(_ id: UUID) -> Bool {
-            guard let target = desired[id], let w = windows[id], let before = last[id], unchanged(id) else { return false }
+            guard let target = targets[id], let w = windows[id], let before = last[id], unchanged(id) else { return false }
             if before.size != target.size {
                 // Make room first when growing toward a screen boundary.
                 if target.width + before.minX > safe.maxX ||
@@ -130,10 +133,18 @@ struct DockPlacement {
         for id in ids {
             if let window = windows[id] { AXUIElementSetMessagingTimeout(window.element, 0.18) }
         }
-        if original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged),
-           ids.allSatisfy(place), ids.allSatisfy(unchanged), allowed() {
-            result.accepted = last
-            return result
+        if original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged) {
+            var placed = ids.allSatisfy(place)
+            if !placed, let refusal = result.refusal, let adjusted = correction?(refusal),
+               adjusted.result.keys == original.keys, adjusted.result != targets, ids.allSatisfy(unchanged) {
+                targets = adjusted.result
+                result.adjusted = adjusted
+                placed = ids.allSatisfy(place)
+            }
+            if placed, ids.allSatisfy(unchanged), allowed() {
+                result.accepted = last
+                return result
+            }
         }
 
         for id in ids.reversed() {

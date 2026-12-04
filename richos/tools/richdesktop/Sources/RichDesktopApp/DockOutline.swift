@@ -39,7 +39,11 @@ final class DockOutline {
     }
 
     func displayed(_ offer: DockOffer, by time: CFTimeInterval) -> Bool {
-        choice == offer && shown.map { $0 <= time } == true && onScreen
+        choice == offer && displayed(by: time)
+    }
+
+    func displayed(by time: CFTimeInterval) -> Bool {
+        shown.map { $0 <= time } == true && onScreen
     }
 
     private func confirm(_ display: CGDirectDisplayID, panel: NSPanel, span: DesktopTiming.Span) -> Bool {
@@ -161,7 +165,7 @@ final class DockOutline {
         panel.orderFrontRegardless()
         prior?.orderOut(nil)
         CATransaction.flush()
-        if selected != nil && !confirm(display.id, panel: panel, span: span) { clear(); return false }
+        if (selected != nil || !frames.isEmpty) && !confirm(display.id, panel: panel, span: span) { clear(); return false }
         return true
     }
 

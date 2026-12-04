@@ -22,6 +22,8 @@ final class DockDrag {
         var engaged = false
         var yielded = false
         var unavailable = false
+        var resizing = false
+        var resizeChange: DockChange?
         var timer: Timer?
         var message = ""
 
@@ -39,6 +41,21 @@ final class DockDrag {
         var names: [UUID: String] { windows.mapValues { $0.application.localizedName ?? "Window" } }
     }
 
+    private struct GripEdit {
+        let target: DockGrips.Target
+        let display: DisplayCoordinates
+        let scale: CGFloat
+        let start: CGPoint
+        let drop: DockDrop
+        let seams: [DockLayout.Seam]
+        var seam: DockLayout.Seam?
+        var change: DockChange?
+        var moved = false
+        var canceled = false
+    }
+
+    private let grips = DockGrips()
+    private var grip: GripEdit?
     private let input = DockInput()
     private let outline = DockOutline()
     private let native: NativeFocus
@@ -58,6 +75,11 @@ final class DockDrag {
         input.pointer = { [weak self] in self?.receive($0) }
         input.cancel = { [weak self] in self?.cancel(at: $0) }
         input.lost = { [weak self] in self?.abort() }
+        grips.action = { [weak self] target, event in self?.handle(target, event) }
+        grips.cancel = { [weak self] in
+            self?.grip?.canceled = true
+            self?.outline.clear()
+        }
     }
 
     func enable(_ value: Bool) {
@@ -67,6 +89,7 @@ final class DockDrag {
             return
         }
         let starting = !enabled
+        refreshGrips()
         enabled = true
         input.start()
         if starting {
@@ -76,6 +99,8 @@ final class DockDrag {
 
     func abort() {
         permit?.cancel()
+        grip = nil
+        grips.hide()
         finish()
     }
 
@@ -87,27 +112,28 @@ final class DockDrag {
     }
 
     private func receive(_ event: DockInput.Pointer) {
-        guard enabled else { return }
+        guard enabled, grip == nil else { return }
         if event.type == .leftMouseDown {
             finish()
             let top = hit(event.point)
-            guard let row = WindowAccessibility.order().first(where: { $0.number == top }) else { return }
+            guard let row = WindowAccessibility.order().first(where: { $0.number == top }), row.process != getpid() else { return }
             if let permit {
                 permit.cancel(claiming: ids.keys.first { $0.number == row.number && $0.process == row.process })
                 return
             }
+            let linked = ids.first { $0.key.number == row.number }.flatMap { layout.group(of: $0.value) } != nil
+            let title = event.point.y - row.frame.minY < 42 && event.point.y - row.frame.minY >= 3
+            let border = linked && !row.frame.insetBy(dx: 6, dy: 6).contains(event.point)
             guard !event.modified, event.clicks == 1, event.window == 0 || event.window == row.number,
-                  event.point.y - row.frame.minY < 42,
-                  event.point.y - row.frame.minY >= 3,
+                  title || border,
                   let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeFrame.contains(event.point) == true }),
                   let display = DisplayCoordinates(screen: screen) else { return }
-            let linked = ids.first { $0.key.number == row.number }.flatMap { layout.group(of: $0.value) } != nil
             let p = Press(event, row, display, screen.backingScaleFactor, linked: linked, capable: input.ready)
             press = p
             let point = event.point
             Task { [weak self, weak p] in
                 let candidates = await Task.detached(priority: .userInitiated) {
-                    Self.candidates(row, point, display.nativeFrame)
+                    Self.candidates(row, point, display.nativeFrame, border: border)
                 }.value
                 guard let self, let p, self.press === p else { return }
                 self.prepare(p, candidates)
@@ -136,13 +162,13 @@ final class DockDrag {
         return nil
     }
 
-    nonisolated private static func candidates(_ row: WindowOrderEntry, _ point: CGPoint, _ display: CGRect) -> [NativeWindow] {
+    nonisolated private static func candidates(_ row: WindowOrderEntry, _ point: CGPoint, _ display: CGRect, border: Bool) -> [NativeWindow] {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.08)
         var element: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &element) == .success,
               let element, let role = WindowAccessibility.value(element, kAXRoleAttribute) as? String,
-              [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role) else { return [] }
+              border || [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role) else { return [] }
         let hit = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute)
         let all = WindowAccessibility.snapshot(on: display).filter { window in
             var move = DarwinBoolean(false), resize = DarwinBoolean(false)
@@ -221,6 +247,10 @@ final class DockDrag {
         guard let source = stack.first(where: { $0.number == p.row.number }) else { abort(); return }
         let moving = follows(p, source.frame)
         let linked = layout.group(of: drop.source) != nil
+        if linked && (p.resizing || source.frame.size != p.row.frame.size) {
+            updateResize(p, drop: drop, frame: source.frame)
+            return
+        }
         let target = moving && (!linked || p.pull.pulled) ? destination(p, stack: stack) : nil
         guard p.engaged || target != nil || (linked && moving && !competing(p)) else { return }
         if !p.engaged {
@@ -257,8 +287,9 @@ final class DockDrag {
         defer { finish() }
         guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p) else { return }
         let stack = WindowAccessibility.order()
-        guard let row = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }),
-              follows(p, row.frame) || row.frame == p.row.frame else { return }
+        guard let row = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }) else { return }
+        if p.resizing { releaseResize(p, drop: drop, frame: row.frame); return }
+        guard follows(p, row.frame) || row.frame == p.row.frame else { return }
         let selected = p.selected.flatMap { offer in
             destination(p, stack: stack) == p.target && offer.pad?.contains(p.last.point) == true &&
                 outline.displayed(offer, by: p.last.time) ? offer : nil
@@ -278,6 +309,72 @@ final class DockDrag {
         let request = DockPlacement(windows: p.windows, released: [drop.source: row.frame], original: original,
                                     desired: change?.result ?? original, safe: drop.safe, tolerance: 1 / p.scale,
                                     permit: DockWritePermit())
+        submit(request, change: change, nudge: !p.pull.canceled && selected == nil)
+    }
+
+    private func resized(_ p: Press, drop: DockDrop, frame: CGRect) -> DockChange? {
+        guard let id = layout.group(of: drop.source), layout.filledFrom[id] == nil,
+              let group = layout.groups[id], let nextGroup = group.resizing(drop.source, from: p.row.frame, to: frame,
+                                                                           inside: drop.safe, scale: drop.scale) else { return nil }
+        var next = layout
+        next.groups[id] = nextGroup
+        return drop.edit("Resize Group", to: next)
+    }
+
+    private func updateResize(_ p: Press, drop: DockDrop, frame: CGRect) {
+        guard !competing(p), let id = layout.group(of: drop.source), layout.filledFrom[id] == nil else {
+            p.resizeChange = nil
+            outline.clear()
+            return
+        }
+        guard p.engaged || (p.capable && input.engage()) else { return }
+        p.engaged = true
+        p.resizing = true
+        let next = p.pull.canceled ? nil : resized(p, drop: drop, frame: frame)
+        let message = p.pull.canceled ? "Canceled" : next == nil ? "Resize this window" : "Resize together · Esc cancels"
+        guard next != p.resizeChange || message != p.message else { return }
+        p.resizeChange = next
+        p.message = message
+        outline.show(on: p.display, scale: p.scale, source: drop.source, names: p.names, offers: [], selected: nil,
+                     frames: next?.result ?? [:], message: message, anchor: p.last.point)
+    }
+
+    private func releaseResize(_ p: Press, drop: DockDrop, frame: CGRect) {
+        let source = drop.source
+        if p.pull.canceled {
+            let request = DockPlacement(windows: p.windows, released: [source: frame], original: [source: p.row.frame],
+                                        desired: [source: p.row.frame], safe: drop.safe, tolerance: 1 / drop.scale,
+                                        permit: DockWritePermit())
+            submit(request, change: nil)
+            return
+        }
+        guard frame != p.row.frame else { return }
+        guard let change = p.resizeChange, resized(p, drop: drop, frame: frame) == change,
+              outline.displayed(by: p.last.time) else {
+            layout.detach(source, limits: [:], scale: drop.scale)
+            notice("Kept your resize. The window is now separate.")
+            return
+        }
+        // The user's completed native resize is the repair destination. Layout
+        // Undo still owns the pre-press frame in the independent change record.
+        var repair = change.original
+        repair[source] = frame
+        var request = DockPlacement(windows: p.windows, released: [source: frame], original: repair,
+                                    desired: change.result, safe: drop.safe, tolerance: 1 / drop.scale,
+                                    permit: DockWritePermit())
+        if let id = layout.group(of: source), let old = layout.groups[id], let proposed = change.after.groups[id] {
+            request.correction = { refusal in
+                guard let adjusted = proposed.settlingResize(from: old, member: refusal.id, observed: refusal.observed,
+                                                             inside: drop.safe, scale: drop.scale) else { return nil }
+                var next = change.after
+                next.groups[id] = adjusted
+                return drop.edit(change.name, to: next)
+            }
+        }
+        submit(request, change: change, nativeResize: source)
+    }
+
+    private func submit(_ request: DockPlacement, change: DockChange?, nudge: Bool = false, nativeResize: UUID? = nil) {
         permit = request.permit
         Task {
             let span = DesktopTiming.Span()
@@ -289,18 +386,143 @@ final class DockDrag {
             if let refusal = result.refusal, request.permit.active {
                 sizes[refusal.id, default: DockSizing()].observe(refusal.observed, requested: refusal.requested, cell: refusal.cell)
             }
-            if let accepted = result.accepted, request.permit.active, let change {
+            if let accepted = result.accepted, request.permit.active, let change = result.adjusted ?? change {
                 for (id, frame) in accepted { sizes[id, default: DockSizing()].observe(frame.size) }
                 layout = change.after
                 history.append(change)
+            } else if let nativeResize {
+                layout.detach(nativeResize, limits: [:], scale: 1 / request.tolerance)
+                notice("The group couldn’t take that size. Check the separate window.")
             } else if !result.unrestored.isEmpty {
                 notice("Some windows changed. Check their positions before trying again.")
             } else if result.accepted == nil {
                 notice("The windows couldn’t take those positions. Try another side.")
-            } else if !p.pull.canceled && selected == nil {
+            } else if nudge {
                 notice("Use the handle to move the group.")
             }
+            refreshGrips()
             changed()
+        }
+    }
+
+    private func refreshGrips() {
+        guard grip == nil, press == nil, permit == nil else { return }
+        guard !layout.groups.isEmpty, let screen = NSScreen.main, let display = DisplayCoordinates(screen: screen) else {
+            grips.hide()
+            return
+        }
+        let stack = WindowAccessibility.order().filter { $0.process != getpid() }
+        var next: [DockGrips.Target] = []
+        for (id, group) in layout.groups {
+            guard let plan = group.plan(scale: screen.backingScaleFactor), display.nativeSafeFrame.contains(group.frame) else { continue }
+            let indices = plan.frames.compactMap { member, frame -> Int? in
+                guard let w = windows[member], w.isCurrent(in: stack) else { return nil }
+                return stack.firstIndex { $0.number == w.identity.number && $0.frame.dockMatches(frame, tolerance: 1 / screen.backingScaleFactor) }
+            }
+            guard indices.count == plan.frames.count, let rear = indices.max() else { continue }
+            let covers = (0..<rear).filter { !indices.contains($0) }.map { stack[$0].frame }
+            let anchor = Int(stack[rear].number)
+            for seam in group.seams(avoiding: covers, scale: screen.backingScaleFactor) {
+                next.append(.init(group: id, frame: seam.frame, anchor: anchor, seam: seam, count: indices.count))
+            }
+            if let frame = group.handle(inside: display.nativeSafeFrame, avoiding: covers) {
+                next.append(.init(group: id, frame: frame, anchor: anchor, seam: nil, count: indices.count))
+            }
+        }
+        grips.show(next, on: display)
+    }
+
+    private func handle(_ target: DockGrips.Target, _ event: NSEvent) {
+        guard let group = layout.groups[target.group], let source = group.tree.members.first,
+              let panel = event.window, let screen = panel.screen, let display = DisplayCoordinates(screen: screen) else { return }
+        let mouse = panel.convertPoint(toScreen: event.locationInWindow)
+        let point = CGPoint(x: mouse.x, y: CGDisplayBounds(CGMainDisplayID()).height - mouse.y)
+        if event.type == .leftMouseDown {
+            guard permit == nil, press == nil else { return }
+            let scale = screen.backingScaleFactor
+            let drop = DockDrop(source: source, layout: layout, frames: layout.frames(scale: scale),
+                                safe: display.nativeSafeFrame, scale: scale, sizing: sizes)
+            grip = GripEdit(target: target, display: display, scale: scale, start: point, drop: drop,
+                            seams: group.seams(avoiding: [], scale: scale))
+            return
+        }
+        guard var edit = grip, edit.target == target else { return }
+        if event.type == .leftMouseUp {
+            grip = nil
+            defer { outline.clear(); panel.resignKey() }
+            guard !edit.canceled else { return }
+            if !edit.moved, target.seam == nil {
+                if event.clickCount == 2 { toggleFill(target.group, drop: edit.drop) }
+                else { bringForward(group) }
+                return
+            }
+            guard let change = edit.change, outline.displayed(by: event.timestamp) else { return }
+            var request = placement(change, drop: edit.drop)
+            if let path = edit.seam?.path, let proposed = change.after.groups[target.group] {
+                let drop = edit.drop
+                request.correction = { refusal in
+                    guard let adjusted = proposed.settlingDivider(path, member: refusal.id, observed: refusal.observed,
+                                                                  step: nil, inside: drop.safe, scale: drop.scale) else { return nil }
+                    var next = change.after
+                    next.groups[target.group] = adjusted
+                    return drop.edit(change.name, to: next)
+                }
+            }
+            submit(request, change: change)
+            return
+        }
+        guard !edit.canceled else { return }
+        let delta = CGPoint(x: point.x - edit.start.x, y: point.y - edit.start.y)
+        guard edit.moved || hypot(delta.x, delta.y) >= 3 else { return }
+        edit.moved = true
+        let proposed: DockLayout?
+        if target.seam != nil {
+            edit.seam = edit.seam ?? DockLayout.seam(at: edit.start, movingTo: point, among: edit.seams)
+            guard let seam = edit.seam else { grip = edit; return }
+            let edge = CGPoint(x: seam.frame.midX + delta.x, y: seam.frame.midY + delta.y)
+            proposed = group.dividing(seam.path, at: edge, scale: edit.scale)
+        } else {
+            guard layout.filledFrom[target.group] == nil else { notice("Choose Back to Size before moving the group."); return }
+            proposed = group.translated(by: delta, inside: edit.drop.safe, scale: edit.scale)
+        }
+        var next = layout
+        if let proposed { next.groups[target.group] = proposed }
+        let change = edit.drop.edit(target.seam == nil ? "Move Group" : "Adjust Divider", to: next)
+        guard change != edit.change else { grip = edit; return }
+        edit.change = change
+        grip = edit
+        guard let change else { outline.clear(); return }
+        outline.show(on: edit.display, scale: edit.scale, source: edit.drop.source,
+                     names: windows.mapValues { $0.application.localizedName ?? "Window" },
+                     offers: [], selected: nil, frames: change.result, message: change.name + " · Esc cancels", anchor: point)
+    }
+
+    private func placement(_ change: DockChange, drop: DockDrop) -> DockPlacement {
+        DockPlacement(windows: windows, released: [:], original: change.original, desired: change.result,
+                      safe: drop.safe, tolerance: 1 / drop.scale, permit: DockWritePermit())
+    }
+
+    private func toggleFill(_ id: UUID, drop: DockDrop) {
+        guard var group = layout.groups[id] else { return }
+        var next = layout
+        let returning = next.filledFrom[id] != nil
+        let normal = next.filledFrom.removeValue(forKey: id)
+        if normal == nil { next.filledFrom[id] = group.frame }
+        group.frame = normal ?? drop.safe
+        next.groups[id] = group
+        guard let change = drop.edit(returning ? "Back to Size" : "Fill", to: next) else { return }
+        submit(placement(change, drop: drop), change: change)
+    }
+
+    private func bringForward(_ group: DockLayout) {
+        let members = group.tree.members.compactMap { windows[$0] }
+        let stack = WindowAccessibility.order()
+        let ordered = stack.compactMap { row in members.first { $0.identity.number == row.number } }
+        guard ordered.count == members.count, let key = ordered.first else { return }
+        Task {
+            if !(await native.bringForward(ordered, key: key)) {
+                notice("Couldn’t bring the whole group forward. Select an individual window.")
+            }
         }
     }
 }

@@ -1,0 +1,91 @@
+import Foundation
+
+extension DockLayout {
+    public func translated(by delta: CGPoint, inside safe: CGRect, scale: CGFloat) -> DockLayout? {
+        guard scale > 0, delta.x.isFinite, delta.y.isFinite, frame.width <= safe.width, frame.height <= safe.height else { return nil }
+        var result = self
+        let x = ((frame.minX + delta.x) * scale).rounded() / scale
+        let y = ((frame.minY + delta.y) * scale).rounded() / scale
+        result.frame.origin = CGPoint(x: max(safe.minX, min(x, safe.maxX - frame.width)),
+                                      y: max(safe.minY, min(y, safe.maxY - frame.height)))
+        return result
+    }
+
+    /// Infer only unambiguous single edges or corners from a native resize.
+    /// Moving both ends of one axis is external movement, never a linked edit.
+    public func resizing(_ member: UUID, from start: CGRect, to end: CGRect, inside safe: CGRect,
+                         limits: [UUID: CGSize] = [:], scale: CGFloat) -> DockLayout? {
+        let tolerance = 1 / scale
+        let moves: [(DockSide, CGFloat, CGFloat)] = [
+            (.left, start.minX, end.minX), (.right, start.maxX, end.maxX),
+            (.above, start.minY, end.minY), (.below, start.maxY, end.maxY)
+        ]
+        var result = self
+        var axes = Set<Bool>()
+        for (side, old, new) in moves where abs(old - new) > tolerance {
+            guard axes.insert(side.horizontal).inserted,
+                  let next = result.adjusting(member, side: side, to: new, inside: safe, limits: limits, scale: scale) else { return nil }
+            result = next
+        }
+        return axes.isEmpty ? nil : result
+    }
+
+    /// Use only axes the user actually resized. For an outer resize preserve
+    /// the opposite anchor and the split ratios. The resulting movement of
+    /// every edge must still fit the single-step correction budget.
+    public func settlingResize(from old: DockLayout, member: UUID, observed: CGSize,
+                               inside safe: CGRect, scale: CGFloat, step: CGSize? = nil) -> DockLayout? {
+        guard let proposed = plan(scale: scale), let cell = proposed.frames[member] else { return nil }
+        var adjusted = self
+        for axis in [true, false] {
+            let requested = axis ? cell.width : cell.height
+            let answer = axis ? observed.width : observed.height
+            let bound = min(24, axis ? step?.width ?? 24 : step?.height ?? 24)
+            guard abs(answer - requested) > 1 / scale else { continue }
+            guard answer > 0, abs(answer - requested) <= bound else { return nil }
+            let low = axis ? frame.minX : frame.minY, high = axis ? frame.maxX : frame.maxY
+            let lowMoved = low != (axis ? old.frame.minX : old.frame.minY)
+            let highMoved = high != (axis ? old.frame.maxX : old.frame.maxY)
+            if lowMoved != highMoved {
+                let length = ((high - low) * answer / requested * scale).rounded() / scale
+                guard abs(length - (high - low)) <= bound else { return nil }
+                if axis {
+                    adjusted.frame.origin.x = lowMoved ? high - length : low
+                    adjusted.frame.size.width = length
+                } else {
+                    adjusted.frame.origin.y = lowMoved ? high - length : low
+                    adjusted.frame.size.height = length
+                }
+                guard safe.contains(adjusted.frame) else { return nil }
+            } else {
+                guard let before = old.plan(scale: scale)?.frames[member] else { return nil }
+                let left = axis ? cell.minX != before.minX : cell.minY != before.minY
+                let right = axis ? cell.maxX != before.maxX : cell.maxY != before.maxY
+                guard left != right else { return nil }
+                let side: DockSide = axis ? (left ? .left : .right) : (left ? .above : .below)
+                guard let next = adjusted.settling(member, side: side, observed: answer, step: bound,
+                                                   inside: safe, scale: scale) else { return nil }
+                adjusted = next
+            }
+        }
+        guard let actual = adjusted.plan(scale: scale)?.frames[member],
+              abs(actual.width - observed.width) <= 1 / scale,
+              abs(actual.height - observed.height) <= 1 / scale else { return nil }
+        return adjusted
+    }
+
+    /// A shared edge can move to accommodate one app's observed answer. Keep
+    /// the opposite edge of that cell fixed. Never retry a second correction.
+    public func settlingDivider(_ path: [Bool], member: UUID, observed: CGSize, step: CGSize?,
+                                inside safe: CGRect, scale: CGFloat) -> DockLayout? {
+        guard let node = plan(scale: scale)?.nodes[path], case let .split(axis, _, a, b) = node.tree,
+              let before = plan(scale: scale)?.frames[member], a.members.contains(member) || b.members.contains(member)
+        else { return nil }
+        let first = a.members.contains(member)
+        let side: DockSide = axis ? (first ? .right : .left) : (first ? .below : .above)
+        guard seam(of: member, on: side) == path,
+              abs(axis ? before.height - observed.height : before.width - observed.width) <= 1 / scale else { return nil }
+        return settling(member, side: side, observed: axis ? observed.width : observed.height,
+                        step: axis ? step?.width : step?.height, inside: safe, scale: scale)
+    }
+}
