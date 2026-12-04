@@ -550,7 +550,7 @@ class Walk:
         time.sleep(1)
         self.shot("38-settings")
         self.tree("38-settings")
-        self.press(RD, "Done")
+        self.key(53)  # Settings is a popup. Escape dismisses it.
 
     def saved_view(self, swept):
         self.status_menu("Save This View…")
@@ -743,10 +743,14 @@ class Walk:
             time.sleep(2)
             self.shot(f"{t}-14-settings-over-hint")
             (self.out / f"{t}-14-windows.txt").write_text(self.hint_frame() + "\n")
-            self.press(RD, "Done")
+            self.key(53)
             time.sleep(6)
             self.shot(f"{t}-15-canvas")
-            self.tree(f"{t}-15-canvas")
+            canvas = self.tree(f"{t}-15-canvas")
+            ready = "RichDesktop Settings" not in canvas and "Show Live Windows" in canvas
+            self.record(f"{t}: Escape closes Settings and exposes the canvas", ready)
+            if not ready:
+                return
             ws = self.workspace()
             titles = list(self.labels(ws).values()) if ws else []
             pair = [x for x in titles if x in ("Notes.txt", "Draft.txt")]
