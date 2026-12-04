@@ -23,16 +23,15 @@ final class DesktopPanels: NSObject {
 
         var hasName: Bool { self == .overview || self == .desktop || self == .saved }
 
-        var shortcut: String? {
+        var shortcut: DesktopShortcuts.Command? {
             switch self {
-            case .overview: return "⌃⌥Space"
-            case .desktop: return "⌃⌥D"
-            case .save: return "⌥⌘S"
-            case .back: return "⌃⌥["
-            case .forward: return "⌃⌥]"
-            case .undo: return nil
-            case .saved: return "⌥Space"
-            case .settings: return nil
+            case .overview: return .overview
+            case .desktop: return .desktop
+            case .save: return .save
+            case .back: return .back
+            case .forward: return .forward
+            case .saved: return .saved
+            case .undo, .settings: return nil
             }
         }
 
@@ -100,6 +99,7 @@ final class DesktopPanels: NSObject {
     private let ledge = DockPanel()
     private let primary: [Action] = [.overview, .desktop, .save, .back, .forward]
     private let secondary: [Action] = [.undo, .saved, .settings]
+    weak var shortcuts: DesktopShortcuts?
     var undoName: String?
     var previewUndo: ((Bool) -> Void)?
     var approach: (() -> Void)?
@@ -339,15 +339,21 @@ final class DesktopPanels: NSObject {
             if item.isVisible != visible { item.isVisible = visible }
             guard visible, let button = item.button else { continue }
             button.isEnabled = !disabled.contains(action)
-            let hint: String
-            switch action {
-            case .undo: hint = undoName ?? action.title
-            case .back: hint = previousName.map { "Back to " + $0 } ?? action.title
-            case .forward: hint = nextName.map { "Forward to " + $0 } ?? action.title
-            default: hint = action.title
-            }
-            button.toolTip = hint + (action.shortcut.map { "  " + $0 } ?? "")
+            button.toolTip = hint(action)
         }
+    }
+
+    private func hint(_ action: Action) -> String {
+        let text: String
+        switch action {
+        case .undo: text = undoName ?? action.title
+        case .back: text = previousName.map { "Back to " + $0 } ?? "Back: nothing earlier"
+        case .forward: text = nextName.map { "Forward to " + $0 } ?? "Forward: nothing later"
+        default: text = action.title
+        }
+        guard !disabled.contains(action), let command = action.shortcut,
+              shortcuts?.isRegistered(command) == true else { return text }
+        return text + "  " + command.chord.label
     }
 
     @objc private func chooseMenuControl(_ sender: NSStatusBarButton) {
@@ -505,7 +511,7 @@ final class DesktopPanels: NSObject {
 
     private func show(_ panel: DockPanel, at frame: CGRect, actions: [Action], labels: Bool, depth: Int?) {
         panel.update(actions: actions, labels: labels, depth: depth, height: frame.height, seeThrough: seeThrough,
-                     selected: selected, disabled: disabled, previous: previousName, next: nextName,
+                     selected: selected, disabled: disabled, hint: hint,
                      onAction: onAction, onScroll: onScroll)
         panel.approach = actions.contains(.overview) ? approach : nil
         panel.configureUndo(name: undoName, preview: previewUndo)
@@ -640,10 +646,10 @@ private final class DockPanel: NSPanel {
     }
 
     func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, height: CGFloat, seeThrough: Bool,
-                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, previous: String?, next: String?,
+                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, hint: (DesktopPanels.Action) -> String,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         glass.update(actions: actions, labels: labels, depth: depth, height: height, seeThrough: seeThrough, selected: selected,
-                     disabled: disabled, previous: previous, next: next, onAction: onAction, onScroll: onScroll)
+                     disabled: disabled, hint: hint, onAction: onAction, onScroll: onScroll)
     }
 }
 
@@ -713,7 +719,7 @@ private final class DockGlass: NSVisualEffectView {
     override func updateLayer() { super.updateLayer(); applyMaterial() }
 
     func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, height: CGFloat, seeThrough: Bool,
-                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, previous: String?, next: String?,
+                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, hint: (DesktopPanels.Action) -> String,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         let ledge = actions.isEmpty
         let compact = actions.contains(.overview) && actions.contains(.undo)
@@ -740,14 +746,8 @@ private final class DockGlass: NSVisualEffectView {
             divider.heightLimit = controlHeight
         }
         for (action, button) in buttons {
-            let hint: String
-            switch action {
-            case .back: hint = previous.map { "Back to " + $0 } ?? "Back: nothing earlier"
-            case .forward: hint = next.map { "Forward to " + $0 } ?? "Forward: nothing later"
-            default: hint = action.title
-            }
             button.update(labels: labels, height: controlHeight, selected: action == selected,
-                          available: !disabled.contains(action), hint: hint)
+                          available: !disabled.contains(action), hint: hint(action))
         }
         let radius: CGFloat = min(height / 2, ledge ? 6 : compact ? 14 : 16)
         if glassRadius != radius {
@@ -877,9 +877,8 @@ private final class DockButton: NSButton {
         }
         isSelected = selected
         isEnabled = available
-        let key = available ? command.shortcut.map { "  " + $0 } ?? "" : ""
-        if toolTip != hint + key { toolTip = hint + key }
-        setAccessibilityHelp(hint + key)
+        if toolTip != hint { toolTip = hint }
+        setAccessibilityHelp(hint)
         needsDisplay = true
     }
 

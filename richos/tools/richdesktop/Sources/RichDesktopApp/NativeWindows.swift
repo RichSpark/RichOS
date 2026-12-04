@@ -261,17 +261,21 @@ enum WindowAccessibility {
         return AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
     }
 
-    static func revalidate(_ known: [NativeWindow], on display: CGRect) -> [NativeWindow] {
-        let eligible = known.filter { window in
-            !window.application.isHidden && Self.eligible(window.element)
-        }
+    /// A restored folder may now exactly cover a different window of the
+    /// same app. Never break a geometry tie by guessing. We can still check
+    /// the exact AX element and number we already observed together.
+    static func snapshot(on display: CGRect, retaining known: [NativeWindow]) -> [NativeWindow] {
+        let scanned = snapshot(on: display)
+        guard !known.isEmpty, AXIsProcessTrusted() else { return scanned }
+        let observed = Set(scanned.map(\.identity))
+        let missing = known.filter { !observed.contains($0.identity) }
+        guard !missing.isEmpty else { return scanned }
         let onDisplay = order().filter { $0.frame.intersects(display) }
-        return eligible.compactMap { window in
-            guard window.isCurrent(in: onDisplay),
-                  let row = onDisplay.first(where: {
-                      $0.number == window.identity.number && $0.process == window.identity.process
-                  }) else { return nil }
-            // This AX element and window number were already matched in this app instance.
+        return scanned + missing.compactMap { window in
+            guard !window.application.isHidden, window.isCurrent(in: onDisplay),
+                  let row = onDisplay.first(where: { $0.number == window.identity.number }),
+                  let frame = eligibleFrame(window.element), sameGeometry(frame, row.frame),
+                  !scanned.contains(where: { CFEqual($0.element, window.element) }) else { return nil }
             return NativeWindow(identity: window.identity, application: window.application, element: window.element,
                                 title: window.title, document: window.document, frame: row.frame)
         }
