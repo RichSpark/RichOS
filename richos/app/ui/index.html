@@ -26,6 +26,8 @@
     <link rel="stylesheet" href="assets/app-icons/richscribe-glyph.css" />
     <link rel="stylesheet" href="chat-list.css" />
     <link rel="stylesheet" href="cleaner.css" />
+    <!-- The RichScribe writing panel, shared with its menu: Settings shows its privacy notice in it. -->
+    <link rel="stylesheet" href="writing-notice.css" />
     <link rel="stylesheet" href="search-folder-settings.css" />
     <!-- The speckled ground's CSS half, from the design system, unedited. The app's own rules for
          it (which planes are ground, and the splash/home exclusion) are in style.css. -->
@@ -2021,6 +2023,8 @@
     <!-- Dictation's Settings row and sheet (round 19; dictation plan slice 2). AFTER accounts.js,
          so its row is registered below Claude accounts, as drawn; nothing shows until the app
          says dictation is there (`dictation_status`'s `ready`, DICTATION_READY). -->
+    <!-- The writing-assistance privacy notice, shared with the RichScribe menu; before dictation.js. -->
+    <script src="writing-notice.js"></script>
     <script src="dictation.js"></script>
     <script src="cleaner-settings.js"></script>
     <script src="glance-capture-settings.js"></script>
