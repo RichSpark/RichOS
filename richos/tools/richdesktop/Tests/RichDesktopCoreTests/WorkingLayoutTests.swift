@@ -91,6 +91,7 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(CanvasGeometry.members(in: edit.workspace.items).first { $0.id == b }?.groups, [named])
         edit.resize(a, to: CGSize(width: 240, height: 200))
         XCTAssertEqual(edit.workspace.arrangement?.groups[group]?.frame.size, CGSize(width: 480, height: 200))
+        XCTAssertEqual(Set(edit.workspace.liveCanvasMembers), [a, b])
         XCTAssertEqual(edit.workspace.arrangement?.groups[group]?.tree, tree)
         edit.undo()
         edit.undo()

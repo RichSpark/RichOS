@@ -160,6 +160,21 @@ public struct Workspace: Codable, Identifiable, Equatable, Sendable {
         self.arranged = arranged
     }
 
+    /// A linked arrangement stays editable after Arrange scales it or
+    /// puts it inside a free group. Ordinary miniatures keep their existing
+    /// behavior. Test the canvas geometry before fitting it to the display.
+    public var liveCanvasMembers: [UUID] {
+        let linked = Set(arrangement?.groups.values.flatMap { $0.tree.members } ?? [])
+        let sizes = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0.nativeSize) })
+        return CanvasGeometry.members(in: items).compactMap { member in
+            if linked.contains(member.id) { return member.id }
+            guard member.groups.isEmpty, let size = sizes[member.id],
+                  abs(member.frame.width - size.width) <= 1,
+                  abs(member.frame.height - size.height) <= 1 else { return nil }
+            return member.id
+        }
+    }
+
     public func savedMatches(selection: Set<UUID>) -> [SavedView] {
         savedViews.filter { Set($0.placements.map(\.windowID)) == selection }
     }

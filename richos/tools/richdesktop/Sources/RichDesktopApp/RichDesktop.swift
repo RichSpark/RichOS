@@ -498,6 +498,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         } else if current != .desktop {
             section(viewName(current), in: menu)
+            if case .canvas(let id) = current, edit == nil, let workspace = library.workspaces.first(where: { $0.id == id }),
+               workspace.arranged == true || !workspace.liveCanvasMembers.isEmpty {
+                add(workspace.arranged == true ? "Show Miniatures" : "Show Live Windows",
+                    #selector(toggleLiveCanvas), to: menu)
+            }
         }
         if let statusButton = status.button {
             statusButton.imagePosition = statusText.isEmpty ? .imageOnly : .imageLeading
@@ -1442,6 +1447,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await old.finishPlacement()
         }
         if !visits.isEmpty { visits[visits.count - 1].additions = addedMembers }
+        let focused = focusedMembers(in: view) != nil
+        let workspace = workspace(for: view.workspaceID)
+        let liveCanvas = workspace.map { view == .canvas($0.id) && ($0.arranged == true || edit != nil) } ?? false
+        guard focused || liveCanvas else { visits.removeAll(); return }
         if let index = visits.lastIndex(where: { $0.view == view }) {
             visits.removeSubrange((index + 1)..<visits.count)
             if fresh {
@@ -1452,10 +1461,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
-        let focused = focusedMembers(in: view) != nil
-        let workspace = workspace(for: view.workspaceID)
-        let liveCanvas = workspace.map { view == .canvas($0.id) && ($0.arranged == true || edit != nil) } ?? false
-        guard focused || liveCanvas else { visits.removeAll(); return }
         let nested: Bool
         if case let .focus(id, members, _) = view, current.workspaceID == id {
             nested = current == .canvas(id) || focusedMembers(in: current).map { Set(members).isStrictSubset(of: Set($0)) } == true
@@ -1661,7 +1666,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             else if let workspace = currentWorkspace, workspace.arranged == true, edit == nil {
-                let openLeaves = actualSizeLeaves(in: workspace)
+                let openLeaves = workspace.liveCanvasMembers
                 if openLeaves.isEmpty { restoreDesktopPlacements() }
                 else { beginFocus(view, canvasLeaves: openLeaves) }
             } else { restoreDesktopPlacements() }
@@ -2026,6 +2031,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     button("Stop Opening", #selector(stopOpening))
                 } else {
                     label("▱  Drag across a few windows and release to work with them at full size.", style: .ink)
+                }
+                if workspace.arranged == true || !workspace.liveCanvasMembers.isEmpty {
+                    button(workspace.arranged == true ? "Show Miniatures" : "Show Live Windows",
+                           #selector(toggleLiveCanvas), enabled: !storageProblem && !docking.busy,
+                           tip: workspace.arranged == true ? "Return to the workspace canvas" :
+                               "Work in the real windows here. Docking changes this workspace.")
                 }
                 button("Arrange", #selector(beginArrange), enabled: !storageProblem,
                        tip: "Move, resize and group the windows on this canvas")
@@ -2434,13 +2445,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshChoice(workspace)
     }
 
-    private func actualSizeLeaves(in workspace: Workspace) -> [UUID] {
-        let staged = Dictionary(uniqueKeysWithValues: workspace.windows.map { ($0.id, $0.nativeSize) })
-        return sweep.compactMap { tile in
-            guard tile.groups.count == 1, let size = staged[tile.id],
-                  abs(tile.frame.width - size.width) <= 1, abs(tile.frame.height - size.height) <= 1 else { return nil }
-            return tile.id
-        }
+    @objc private func toggleLiveCanvas() {
+        guard case .canvas(let id) = current, edit == nil, !storageProblem, !docking.busy,
+              let index = library.workspaces.firstIndex(where: { $0.id == id }) else { return }
+        var updated = library
+        let live = updated.workspaces[index].arranged != true
+        guard !live || canArrange() else { return }
+        updated.workspaces[index].arranged = live
+        if persist(updated) { show(current, record: false, freshVisit: true) }
     }
 
     private func groupTiles(for items: [CanvasItem]) -> [CanvasTile] {
