@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import RichDesktopCore
 
 /// Only primary mouse transitions are observed at rest. During an identified
 /// gesture the cancel handler compares the Escape virtual key only. No text is
@@ -9,6 +10,8 @@ final class DockInput {
     struct Pointer {
         let type: CGEventType
         let point: CGPoint
+        let press: UInt64
+        let secureAtPress: Bool
         let time: CFTimeInterval
         let modified: Bool
         let clicks: Int64
@@ -20,14 +23,12 @@ final class DockInput {
     var lost: (() -> Void)?
     private var mouse: CFMachPort?
     private var escape: CFMachPort?
-    private var active = false
-    private var released = false
-    private var held = false
+    private var keys = DockCancel()
     private var lastPoint = CGPoint.zero
 
     var observing: Bool { mouse.map { CGEvent.tapIsEnabled(tap: $0) } == true }
     var ready: Bool { observing && AXIsProcessTrusted() && !IsSecureEventInputEnabled() }
-    var ownsCancel: Bool { active && escape.map { CGEvent.tapIsEnabled(tap: $0) } == true }
+    var ownsCancel: Bool { keys.owner != nil && escape.map { CGEvent.tapIsEnabled(tap: $0) } == true }
 
     private func install(_ types: [CGEventType], passive: Bool) -> CFMachPort? {
         let mask = types.reduce(CGEventMask(0)) { $0 | 1 << $1.rawValue }
@@ -54,22 +55,23 @@ final class DockInput {
     func stop() {
         if let mouse { CFMachPortInvalidate(mouse) }
         mouse = nil
+        keys.pointer(nil)
         finish()
     }
 
-    func engage() -> Bool {
-        guard ready else { return false }
-        if active { return ownsCancel }
-        guard !held, !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape)) else { return false }
-        released = false
+    func stillDown(_ press: UInt64) -> Bool { keys.press == press }
+
+    func engage(_ press: UInt64) -> Bool {
+        guard ready, !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape)),
+              keys.engage(press) else { return false }
         escape = install([.keyDown, .keyUp], passive: false)
-        active = escape != nil
-        return ownsCancel
+        guard ownsCancel else { finish(); return false }
+        return true
     }
 
     func finish() {
-        active = false
-        if !held, let escape {
+        keys.finish()
+        if !keys.held, let escape {
             CFMachPortInvalidate(escape)
             self.escape = nil
         }
@@ -77,30 +79,34 @@ final class DockInput {
 
     private func receive(_ type: CGEventType, _ event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            held = false
+            keys = DockCancel()
             finish()
             lost?()
             return false
         }
         if type == .keyDown || type == .keyUp {
             guard event.getIntegerValueField(.keyboardEventKeycode) == kVK_Escape else { return false }
-            if type == .keyUp {
-                guard held else { return false }
-                held = false
-                if !active { finish() }
-                return true
+            let action = keys.escape(down: type == .keyDown,
+                                     repeating: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
+            if keys.owner == nil && !keys.held { finish() }
+            if action == .cancel {
+                let point = lastPoint
+                let owner = keys.owner
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.keys.owner == owner else { return }
+                    self.cancel?(point)
+                }
             }
-            if held { return true }
-            guard active && !released else { return false }
-            held = true
-            let point = lastPoint
-            DispatchQueue.main.async { [weak self] in self?.cancel?(point) }
-            return true
+            return action != .pass
         }
-        if type == .leftMouseUp { released = true }
+        if type == .leftMouseDown { keys.pointer(event.timestamp) }
+        guard let press = keys.press else { return false }
+        if type == .leftMouseUp { keys.pointer(nil) }
         lastPoint = event.location
         let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
-        let sample = Pointer(type: type, point: lastPoint, time: Double(event.timestamp) / 1_000_000_000,
+        let sample = Pointer(type: type, point: lastPoint, press: press,
+                             secureAtPress: type == .leftMouseDown && IsSecureEventInputEnabled(),
+                             time: Double(event.timestamp) / 1_000_000_000,
                              modified: !event.flags.intersection(modifiers).isEmpty,
                              clicks: event.getIntegerValueField(.mouseEventClickState),
                              window: CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)))

@@ -145,7 +145,8 @@ final class DockDrag {
                   title || border,
                   let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeFrame.contains(event.point) == true }),
                   let display = DisplayCoordinates(screen: screen) else { return }
-            let p = Press(event, row, display, screen.backingScaleFactor, linked: linked, capable: input.ready)
+            let p = Press(event, row, display, screen.backingScaleFactor, linked: linked,
+                          capable: !event.secureAtPress && input.ready)
             press = p
             // A native outer resize already has verified participants. A
             // second hit test at the original point can miss a moving border.
@@ -176,7 +177,7 @@ final class DockDrag {
                 self.track(p)
                 self.prepare(p, candidates)
             }
-        } else if let p = press {
+        } else if let p = press, p.last.press == event.press {
             p.last = event
             p.pull.move(to: event.point)
             if event.modified || competing(p) { p.yielded = true }
@@ -294,6 +295,20 @@ final class DockDrag {
         return match.key
     }
 
+    private func engage(_ p: Press) -> Bool {
+        if p.engaged { return true }
+        guard !p.unavailable, input.stillDown(p.last.press) else { return false }
+        guard p.capable, input.engage(p.last.press) else {
+            notice("Drag docking unavailable · Use Dock…")
+            p.unavailable = true
+            return false
+        }
+        clearNotice()
+        p.engaged = true
+        DesktopTiming.record(.dockApproach, span: p.span, outcome: .complete)
+        return true
+    }
+
     private func update(_ p: Press) {
         guard p.last.type == .leftMouseDragged else { return }
         guard let drop = p.drop else { return }
@@ -309,16 +324,7 @@ final class DockDrag {
         guard !p.resizeOnly else { return }
         let target = moving && (!linked || p.pull.pulled) ? destination(p, stack: stack) : nil
         guard p.engaged || target != nil || (linked && moving && !competing(p)) else { return }
-        if !p.engaged {
-            guard !p.unavailable, p.capable, input.engage() else {
-                if !p.unavailable { notice("Drag docking unavailable · Use Dock…") }
-                p.unavailable = true
-                return
-            }
-            clearNotice()
-            p.engaged = true
-            DesktopTiming.record(.dockApproach, span: p.span, outcome: .complete)
-        }
+        guard engage(p) else { return }
         let changedTarget = target != p.target
         if changedTarget {
             p.target = target
@@ -407,8 +413,7 @@ final class DockDrag {
             outline.clear()
             return
         }
-        guard p.engaged || (p.capable && input.engage()) else { return }
-        p.engaged = true
+        guard engage(p) else { return }
         p.resizing = true
         let next = p.pull.canceled ? nil : resized(p, drop: drop, frame: frame)
         let message = p.pull.canceled ? "Canceled" : next == nil ? "Resize this window" : "Resize together · Esc cancels"
