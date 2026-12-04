@@ -71,6 +71,25 @@ public struct DockArrangement: Codable, Equatable, Sendable {
         return result
     }
 
+    /// When another owner breaks Fill, return only the members that are
+    /// still exactly where Fill put them. A final survivor gets its own
+    /// local rectangle. No removed member appears in the placement.
+    public func afterBrokenFill(_ id: UUID, keeping keep: Set<UUID>, scale: CGFloat)
+        -> (group: DockLayout?, frames: [UUID: CGRect])? {
+        guard let normal = filledFrom[id], var local = groups[id],
+              keep.isSubset(of: local.tree.members), !keep.isEmpty else { return nil }
+        local.frame = normal
+        if keep.count == 1, let member = keep.first, let frame = local.plan(scale: scale)?.frames[member] {
+            return (nil, [member: frame])
+        }
+        for member in local.tree.members where !keep.contains(member) {
+            guard let smaller = local.removing(member, scale: scale) else { return nil }
+            local = smaller
+        }
+        guard let plan = local.plan(scale: scale) else { return nil }
+        return (keep.count > 1 ? local : nil, plan.frames)
+    }
+
     /// Independent copy for a framing. Only links between retained members survive.
     public func subset(_ keep: Set<UUID>, frames: [UUID: CGRect]) -> DockArrangement {
         var result = DockArrangement()
@@ -161,19 +180,20 @@ public struct DockHistory {
     public var last: DockChange? { entries.last }
 
     public mutating func record(_ change: DockChange, returningFromFill: UUID? = nil) {
-        if let id = returningFromFill {
-            guard let start = entries.lastIndex(where: {
-                $0.before.filledFrom[id] == nil && $0.after.filledFrom[id] != nil
-            }) else {
-                entries.removeAll { $0.before.filledFrom[id] != nil && $0.groups == [id] }
-                return
-            }
-            let kept = entries[start...].filter { $0.groups != [id] }
-            entries.replaceSubrange(start..., with: kept)
-            return
-        }
+        if let id = returningFromFill { retireFill(id); return }
         entries.append(change)
         if entries.count > 50 { entries.removeFirst(entries.count - 50) }
+    }
+
+    public mutating func retireFill(_ id: UUID) {
+        guard let start = entries.lastIndex(where: {
+            $0.before.filledFrom[id] == nil && $0.after.filledFrom[id] != nil
+        }) else {
+            entries.removeAll { $0.before.filledFrom[id] != nil && $0.groups == [id] }
+            return
+        }
+        let kept = entries[start...].filter { $0.groups != [id] }
+        entries.replaceSubrange(start..., with: kept)
     }
 
     public mutating func consume(_ entry: DockChange) {

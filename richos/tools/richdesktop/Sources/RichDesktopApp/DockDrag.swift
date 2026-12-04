@@ -597,7 +597,7 @@ final class DockDrag {
         guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p),
               current(p.display, scale: p.scale) else {
             if let drop = p.drop {
-                if competing(p), layout.group(of: drop.source) != nil,
+                if competing(p), let group = layout.group(of: drop.source), layout.filledFrom[group] == nil,
                    let source = p.windows[drop.source], let initial = drop.frames[drop.source],
                    let row = WindowAccessibility.order().first(where: {
                        $0.number == source.identity.number && $0.process == source.identity.process
@@ -634,7 +634,13 @@ final class DockDrag {
         DesktopTiming.record(.dockRelease, span: p.span, outcome: selected == nil ? .canceled : .complete)
         var change = selected?.change
         if selected == nil && !p.pull.restore {
-            guard layout.group(of: drop.source) != nil else { return }
+            guard let group = layout.group(of: drop.source) else { return }
+            if layout.filledFrom[group] != nil {
+                // Leave the native pull intact. The next idle check returns
+                // only unchanged peers to their local footprint.
+                nextCheck = 0
+                return
+            }
             var loose = row.frame
             if let size = layout.looseSizes[drop.source] {
                 loose.size = size
@@ -1097,6 +1103,19 @@ extension DockDrag {
             let frames = live.mapValues(\.frame)
             let scale = group.display.scale
             suspended.insert(id)
+            if layout.filledFrom[id] != nil, let filled = layout.groups[id] {
+                guard live.count + gone.count == members.count else { continue }
+                if gone.isEmpty, filled.matches(frames, scale: scale) {
+                    suspended.remove(id)
+                    needsExactCheck.remove(id)
+                    continue
+                }
+                guard before == layout, previous == resting else { continue }
+                endBrokenFill(id, observed: frames, display: group.display)
+                refreshGrips()
+                changed()
+                return
+            }
             guard gone.isEmpty else {
                 if active {
                     if before != layout || previous != resting { continue }
@@ -1117,10 +1136,6 @@ extension DockDrag {
                 continue
             }
             guard live.count == members.count, let display = displays.first(where: { $0.id == group.display.id }) else { continue }
-            if layout.filledFrom[id] != nil, layout.groups[id]?.matches(frames, scale: scale) == true {
-                suspended.remove(id)
-                continue
-            }
             guard group.matches(display: display, owners: live.mapValues { $0.identity.attachment }, frames: frames) else {
                 if active {
                     for member in members where frames[member] != group.observed[member] {
@@ -1150,6 +1165,33 @@ extension DockDrag {
         }
         refreshGrips()
         if before != layout { changed() }
+    }
+
+    private func endBrokenFill(_ id: UUID, observed: [UUID: CGRect], display: RestingDesktop.Display) {
+        let before = layout
+        let placed = before.groups[id]?.plan(scale: display.scale)?.frames ?? [:]
+        let remaining = observed.filter { placed[$0.key] == $0.value }
+        forgetGroup(id)
+        fillOrders[id] = nil
+        history.retireFill(id)
+        publishResting()
+        guard !remaining.isEmpty else { return }
+        guard let recovery = before.afterBrokenFill(id, keeping: Set(remaining.keys), scale: display.scale),
+              let screen = NSScreen.screens.first(where: { RestingDesktop.Display($0) == display }),
+              let safe = DisplayCoordinates(screen: screen)?.nativeSafeFrame,
+              recovery.frames.values.allSatisfy({ safe.contains($0) }) else {
+            notice("Fill ended. Check the remaining windows on this display.")
+            return
+        }
+        var next = layout
+        if let group = recovery.group {
+            next.groups[id] = group
+            for member in remaining.keys { next.looseSizes[member] = before.looseSizes[member] }
+        }
+        let change = DockChange(name: "Back to Size", before: layout, after: next, original: remaining, result: recovery.frames)
+        let request = DockPlacement(windows: windows, released: [:], original: remaining, desired: recovery.frames,
+                                    safe: safe, tolerance: 1 / display.scale, permit: DockWritePermit())
+        submit(request, change: change, recordUndo: false)
     }
 
     /// Only close a gap for a confirmed live closure. A missing document at

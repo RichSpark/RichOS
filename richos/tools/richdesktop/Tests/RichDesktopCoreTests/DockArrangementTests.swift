@@ -79,6 +79,22 @@ final class DockArrangementTests: XCTestCase {
         XCTAssertFalse(preview.displayed(by: 10))
     }
 
+    func testBrokenFillReturnsOnlyUnclaimedSurvivorsToTheirLocalPlaces() throws {
+        let a = UUID(), b = UUID(), c = UUID(), id = UUID()
+        let local = CGRect(x: 90, y: 110, width: 900, height: 600)
+        let tree = DockTree.split(horizontal: true, share: 0.5, first: .window(a),
+                                   second: .split(horizontal: false, share: 0.6, first: .window(b), second: .window(c)))
+        let full = DockLayout(frame: CGRect(x: 0, y: 51, width: 2560, height: 1300), tree: tree)
+        let arrangement = DockArrangement(groups: [id: full], filledFrom: [id: local])
+        let pair = try XCTUnwrap(arrangement.afterBrokenFill(id, keeping: [b,c], scale: 2))
+        XCTAssertEqual(pair.group?.frame, CGRect(x: 540, y: 110, width: 450, height: 600))
+        XCTAssertNil(pair.frames[a])
+        let single = try XCTUnwrap(arrangement.afterBrokenFill(id, keeping: [a], scale: 2))
+        XCTAssertNil(single.group)
+        XCTAssertEqual(single.frames, [a: CGRect(x: 90, y: 110, width: 450, height: 600)])
+        XCTAssertNil(arrangement.afterBrokenFill(id, keeping: [], scale: 2))
+    }
+
     func testBackToSizeRetiresOnlyThisFillAndItsAdjustments() throws {
         let a = UUID(), b = UUID(), group = UUID(), other = UUID()
         let normal = DockLayout(frame: CGRect(x: 50, y: 60, width: 850, height: 480),
