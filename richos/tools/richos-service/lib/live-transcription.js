@@ -475,7 +475,122 @@ function savedWindows(dir, options, fd, { header, frames, rate }, from, through,
   return windows;
 }
 
-export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, knownToolchain, seconds = 60, onSaved) {
+function windowEvidence(parts, from, requested, rate) {
+  const ms = frame => frame * 1_000 / rate;
+  const gaps = [], passages = [];
+  let cursor = from;
+  for (const part of parts) {
+    if (part.start > cursor) gaps.push([ms(cursor), ms(part.start)]);
+    cursor = part.to;
+    for (const [speaker, rows] of [['Me', part.me], ['Them', part.others]]) {
+      for (const row of rows) passages.push({ speaker, atMs: row.displayStartMs ?? row.startMs, text: row.text });
+    }
+  }
+  if (cursor < requested) gaps.push([ms(cursor), ms(requested)]);
+  return { gaps, passages: passages.sort((a, b) => a.atMs - b.atMs) };
+}
+
+function storedJson(folder, name) {
+  try {
+    const file = privateFile(path.join(folder, name), folder);
+    if (fs.statSync(file).size <= 16_000_000) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { /* Missing, unreadable or still being written. */ }
+  return null;
+}
+
+// Only the desktop can grant earlier parts of this same occurrence. Keep each
+// citation on its own recording clock. Coverage uses one elapsed timeline.
+function earlierSegments(dir, grant, start, from, options, toolchain) {
+  if (from >= start || ![grant?.entity, grant?.thread, grant?.event, grant?.first]
+    .every(value => typeof value === 'string' && value.length)) return [];
+  const zone = path.dirname(dir);
+  const linked = facts => facts?.entity === grant.entity && facts.thread === grant.thread && facts.eventId === grant.event;
+  const active = storedJson(dir, 'meeting.json');
+  if (!linked(active) || active.continues !== grant.first) return [];
+  const parts = [];
+  let preceding;
+  for (const entry of fs.readdirSync(zone, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === path.basename(dir)) continue;
+    const folder = path.join(zone, entry.name);
+    const facts = storedJson(folder, 'meeting.json');
+    if (!linked(facts) || (entry.name === grant.first ? facts.continues != null : facts.continues !== grant.first)) continue;
+    const record = storedJson(folder, 'session.json');
+    if (record?.status !== 'closed') continue;
+    const { startedAt, endedAt } = record;
+    if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(endedAt)
+      || endedAt <= startedAt || startedAt >= start) continue;
+    if (endedAt <= from) {
+      // The request may start inside a break. Retain its clock, never its speech.
+      if (!preceding || startedAt > preceding.startedAt) preceding = { recording: entry.name, startedAt };
+      continue;
+    }
+    const lo = Math.max(0, from - startedAt), hi = Math.min(start, endedAt) - startedAt;
+    const part = { recording: entry.name, startedAt, fromMs: lo, throughMs: hi, gaps: [[lo, hi]], passages: [] };
+    // A rejoin can precede final notes. Reuse verified checkpoints without
+    // launching another decoder or waiting for the previous notes worker.
+    let fd;
+    try {
+      fd = fs.openSync(privateFile(path.join(folder, AUDIO), folder), 'r');
+      const audio = readHeader(fd), rate = audio.rate;
+      const first = Math.ceil(lo * rate / 1000), last = Math.min(audio.frames, Math.floor(hi * rate / 1000));
+      const windows = savedWindows(folder, options, fd, audio, first, last, toolchain);
+      Object.assign(part, windowEvidence(windows, first, hi * rate / 1000, rate));
+    } catch { /* Keep missing intervals visible if a recording is unavailable. */ }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+    try { fillFinalPassages(folder, part); } catch { /* Final notes may still be in progress. */ }
+    parts.push(part);
+  }
+  parts.sort((a, b) => a.startedAt - b.startedAt);
+  if (preceding && (!parts.length || parts[0].startedAt > from)) {
+    const boundary = from - preceding.startedAt;
+    parts.unshift({ ...preceding, fromMs: boundary, throughMs: boundary, gaps: [], passages: [] });
+  }
+  return parts;
+}
+
+// A closed recording can have speech beyond its last checkpoint. Only fill
+// holes with complete measured rows from the matching final transcript.
+function fillFinalPassages(folder, part) {
+  const transcript = privateFile(path.join(folder, 'transcript.md'), folder);
+  if (!part.gaps.length || fs.statSync(transcript).size > 16_000_000) return;
+  const text = fs.readFileSync(transcript, 'utf8');
+  const timing = storedJson(folder, 'verification.json')?.passageTiming;
+  if (timing?.transcriptSha256 !== createHash('sha256').update(text).digest('hex')) return;
+  const lines = text.split('\n'), missing = part.gaps;
+  for (const [line, pair] of Object.entries(timing.intervals)) {
+    const [a, b] = pair;
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || b <= a || a < part.fromMs || b > part.throughMs
+      || !missing.some(([x, y]) => a < y && b > x)) continue;
+    const row = /^\*\*\[[\d:]+\] (.*?):\*\* (.+)$/.exec(lines[Number(line) - 1]);
+    if (!row) continue;
+    part.passages.push({ speaker: row[1], atMs: a, text: row[2] });
+    part.gaps = part.gaps.flatMap(([x, y]) => b <= x || a >= y ? [[x, y]] :
+      [[x, Math.min(a, y)], [Math.max(b, x), y]].filter(([u, v]) => u < v));
+  }
+  part.passages.sort((a, b) => a.atMs - b.atMs);
+}
+
+function acrossRejoin(active, earlier, from) {
+  if (!earlier.length) return active;
+  const startedAt = earlier[0].startedAt, gaps = [], breaks = [], passages = [], segments = [];
+  let cursor = Math.max(0, from - startedAt);
+  for (const part of [...earlier, active]) {
+    const offset = part.startedAt - startedAt;
+    segments.push({ recording: part.recording, offsetMs: offset });
+    if (offset + part.fromMs > cursor) {
+      const gap = [cursor, offset + part.fromMs];
+      gaps.push(gap);
+      breaks.push(gap);
+    }
+    for (const [a, b] of part.gaps) gaps.push([offset + a, offset + b]);
+    for (const row of part.passages) passages.push({ ...row, recording: part.recording });
+    cursor = offset + part.throughMs;
+  }
+  return { ...active, startedAt, segments, gaps, breaks, passages, beforeRecording: from < startedAt,
+    fromMs: Math.max(0, from - startedAt), throughMs: cursor };
+}
+
+export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, knownToolchain, seconds = 60, onSaved, rejoin) {
   const record = JSON.parse(fs.readFileSync(privateFile(path.join(dir, 'session.json'), dir), 'utf8'));
   if (record.status !== 'open' || !supportsLiveTranscription(dir, record)
     || !Number.isSafeInteger(seconds) || seconds < 1 || !Number.isSafeInteger(at)
@@ -489,21 +604,12 @@ export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, known
     const from = Math.max(0, requested - Math.min(seconds, 900) * rate);
     const ms = frame => frame * 1_000 / rate;
     const windows = through > from ? savedWindows(dir, options, fd, audio, from, through, knownToolchain) : [];
+    const lower = at - Math.min(seconds, 900) * 1000;
+    const previous = earlierSegments(dir, rejoin, record.startedAt, lower, options, knownToolchain);
     function result(parts) {
-      const gaps = [], passages = [];
-      let cursor = from;
-      for (const part of parts) {
-        if (part.start > cursor) gaps.push([ms(cursor), ms(part.start)]);
-        cursor = part.to;
-        for (const [speaker, rows] of [['Me', part.me], ['Them', part.others]]) {
-          for (const row of rows) passages.push({ speaker, atMs: row.displayStartMs ?? row.startMs, text: row.text });
-        }
-      }
-      if (cursor < requested) gaps.push([ms(cursor), ms(requested)]);
-      return { recording: path.basename(dir), provisional: true, startedAt: record.startedAt,
+      return acrossRejoin({ recording: path.basename(dir), provisional: true, startedAt: record.startedAt,
         requestedSeconds: seconds, limited: seconds > 900, beforeRecording: seconds * rate > requested,
-        fromMs: ms(from), throughMs: ms(requested), gaps,
-        passages: passages.sort((a, b) => a.atMs - b.atMs) };
+        fromMs: ms(from), throughMs: ms(requested), ...windowEvidence(parts, from, requested, rate) }, previous, lower);
     }
     const saved = result(windows);
     onSaved?.(saved);

@@ -164,7 +164,7 @@ function main() {
           undefined, undefined, Number(flag('seconds', 60)), saved => {
             if (flag('save-partial') === true) fs.writeFileSync(path.join(process.env.TMPDIR, 'partial.json'),
               JSON.stringify(saved), { flag: 'wx', mode: 0o600 });
-          });
+          }, JSON.parse(flag('rejoin', 'null')));
         process.stdout.write(JSON.stringify(result) + '\n');
       } catch {
         fail('the recent live transcript could not be read');

@@ -393,6 +393,36 @@ async function main() {
     await page.close();
   });
 
+  await run.check("rejoined evidence uses elapsed coverage and recording-local quotes", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke;
+      bridge.invoke = async (cmd,args) => cmd === "meeting_coverage" ? {
+        meeting:"Review",rejoined:true,segments:[{recording:"first"},{recording:"second"}],
+        fromMs:0,throughMs:103000,gaps:[[73000,83000]],
+        matched:args.quotes.map(([stamp,words,session]) => session === "first" && stamp === "00:16" && words === "Approved.")
+      } : invoke(cmd,args);
+      const host = document.createElement("div");
+      host.id = "joined-evidence";
+      document.querySelector("#meeting-checks").before(host);
+      for (const line of ['brief-live first 00:16 "Approved."','brief-live second 00:16 "Approved."','brief-coverage second id']) {
+        const code = document.createElement("code");
+        code.className = "tl-md-code";
+        code.textContent = line;
+        host.append(code);
+      }
+      window.RichMeetingNotes.decorate(host);
+    });
+    const host = page.locator("#joined-evidence");
+    await host.getByText(/Elapsed across recordings/).waitFor();
+    assert((await host.innerText()).includes("Missing 1:13 to 1:23"),"actual break is visible");
+    assert(!(await host.innerText()).includes("only the rejoined segment"),"coverage includes the earlier segment");
+    assert((await host.locator(".rb-live").first().innerText()).includes("Provisional"),"earlier citation matched");
+    assert((await host.locator(".rb-live").last().innerText()).includes("Source unverified"),"wrong segment cannot borrow a match");
+    await page.close();
+  });
+
   await run.check("an open finding rechecks the occurrence before preparing a quote", async () => {
     const page = await open("light",{});
     await page.evaluate(() => window.RichBriefOpenThread("acme"));

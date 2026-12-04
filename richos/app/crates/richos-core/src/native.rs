@@ -6386,6 +6386,7 @@ for prompt,expected in cases:
             "quoted_live_meeting_evidence\nThem: Three customers are in the pilot.\n").unwrap();
         profile.set_live_meeting_reader(move |binding, at| {
             (binding.thread_id() == thread && matches!(at, 42 | 43)).then(|| crate::meeting_notes::LiveMeetingSource {
+                rejoin: None,
                 dir: dir.clone(), zone: zone.clone(), corpus: corpus.clone(), runtime_bin: None, request_at: at,
             })
         });

@@ -696,16 +696,15 @@
     const [session,id] = text.split(" ");
     code.textContent = "Checking the recorded interval…";
     try {
-      const cited = sources.filter(s => s.session === session);
-      const quotes = cited.map(s => [s.stamp,s.words]);
+      const quotes = sources.map(s => [s.stamp,s.words,s.session]);
       const d = await bridge.invoke("meeting_coverage",{thread,session,id,quotes});
       if (thread !== window.RichBriefThread()) return;
-      cited.forEach((s,i) => { if (d.matched?.[i]) s.markVerified(d.meeting); });
+      sources.forEach((s,i) => { if (d.matched?.[i]) s.markVerified(d.meeting); });
       const start = d.fromMs, end = d.throughMs;
       if (!(end > start)) throw Error();
       const time = ms => clock(Math.floor(ms / 1000));
       code.replaceChildren();
-      part(code,"strong",d.meeting + " · " + time(start) + " to " + time(end));
+      part(code,"strong",d.meeting + (d.segments ? " · Elapsed across recordings · " : " · ") + time(start) + " to " + time(end));
       const bar = part(code,"span","","rb-bar");
       bar.setAttribute("aria-hidden","true");
       for (const [a,b] of d.gaps) {
@@ -718,7 +717,7 @@
       const gaps = d.gaps.length ? "Missing " + d.gaps.map(([a,b]) => time(a) + " to " + time(Math.ceil(b/1000)*1000)).join(", ") + "." :
         "I read this whole interval.";
       part(code,"span",scope + (d.beforeRecording ? "The request starts before this recording. " : "") +
-        (d.rejoined ? "This covers only the rejoined segment. " : "") + gaps + " Live text can still change.");
+        (d.rejoined && !d.segments ? "This covers only the rejoined segment. " : "") + gaps + " Live text can still change.");
     } catch (_) { code.textContent = "I couldn’t verify coverage. Parts of the discussion may be missing."; }
   }
 

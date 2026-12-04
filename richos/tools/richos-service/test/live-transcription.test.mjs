@@ -489,3 +489,58 @@ test('the cited condition continues through a listener interruption', () => {
   assert.deepEqual(verification.passageTiming.intervals[row + 2], [12000, 12800]);
   assert.match(verification.passageTiming.transcriptSha256, /^[0-9a-f]{64}$/);
 });
+
+test('a granted rejoin reads earlier checkpoints before notes, keeps local citations and measures the break', t => {
+  const zone = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-rejoin-'));
+  t.after(() => fs.rmSync(zone, { recursive: true, force: true }));
+  const options = { model: 'fixture' }, toolchain = { provenance: 'fixture' };
+  const grant = { first: 'first', entity: 'alder', thread: 'original', event: 'review' };
+  const rate = 8000, capture = { source: 'desktop-companion-macos' };
+  const put = (dir, file, value) => fs.writeFileSync(path.join(dir,file), JSON.stringify(value));
+  function recording(name, start, duration, status, thread = grant.thread) {
+    const dir = path.join(zone,name);
+    fs.mkdirSync(dir);
+    const pcm = Buffer.alloc(duration * rate * 4);
+    if (name !== 'active') pcm.fill(Buffer.from([0,8,0,0]),16*rate*4,19*rate*4);
+    const header = nativeHeader(rate,pcm.length);
+    header.writeUInt32LE(pcm.length+36,4);
+    header.writeUInt32LE(pcm.length,40);
+    fs.writeFileSync(path.join(dir,'audio-part-00.wav'),Buffer.concat([header,pcm]));
+    put(dir,'session.json',{status,capture,startedAt:start,endedAt:start+duration*1000});
+    put(dir,'meeting.json',{entity:grant.entity,thread,eventId:grant.event,continues:name==='first'?null:'first'});
+    return dir;
+  }
+  const first = recording('first',1000,73,'closed');
+  recording('foreign',1000,73,'closed','different');
+  const active = recording('active',84000,25,'open');
+  const decision = 'The pilot needs your approval.';
+  let n = 0;
+  advanceLiveTranscription(first,options,{toolchain,decode:()=>({
+    toolchain,others:[],me:n++ ? [] : [{text:decision,startMs:16000,endMs:19000}],
+  })});
+  const read = (scope, seconds = 90) => recentLiveExcerpt(active,options,104000,
+    () => assert.fail('no new decode of an earlier recording'),toolchain,seconds,undefined,scope);
+  assert.deepEqual(read(undefined).passages,[]);
+  assert.deepEqual(read({...grant,thread:'different'}).passages,[]);
+  assert.deepEqual(read(grant,10).passages,[]);
+  const result = read(grant);
+  assert.deepEqual(result.segments,[{recording:'first',offsetMs:0},{recording:'active',offsetMs:83000}]);
+  assert.equal(result.fromMs,13000);
+  assert.equal(result.throughMs,103000);
+  assert.equal(result.beforeRecording,false);
+  assert.deepEqual(result.breaks, [[73000,83000]]);
+  assert.ok(result.gaps.some(([a,b]) => a===73000 && b===83000));
+  const duringBreak = read(grant,25);
+  assert.deepEqual(duringBreak.gaps, [[78000,83000]]);
+  assert.deepEqual(duringBreak.passages, []);
+  assert.deepEqual(result.passages,[{speaker:'Me',atMs:16000,text:decision,recording:'first'}]);
+
+  // Final speech that had no checkpoint can fill only its own measured span.
+  const verification = {};
+  const text = renderMarkdown({segments:[{startMs:72000,endMs:72800,label:'Them',text:'Approved.'}]},{},verification);
+  fs.writeFileSync(path.join(first,'transcript.md'),text);
+  put(first,'verification.json',verification);
+  assert.equal(read(grant).passages.at(-1).text,'Approved.');
+  fs.appendFileSync(path.join(first,'transcript.md'),'changed');
+  assert.deepEqual(read(grant).passages,result.passages);
+});

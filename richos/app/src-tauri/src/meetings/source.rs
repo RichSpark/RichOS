@@ -72,7 +72,11 @@ fn fingerprints(excerpt: &Value) -> std::collections::BTreeSet<String> {
         .flatten()
         .filter_map(|p| {
             let at = p["atMs"].as_f64()?;
-            Some(fingerprint((at / 1000.) as u64, p["text"].as_str()?))
+            let hash = fingerprint((at / 1000.) as u64, p["text"].as_str()?);
+            Some(match p["recording"].as_str() {
+                Some(name) => format!("{name}/{hash}"),
+                None => hash,
+            })
         })
         .collect()
 }
@@ -94,6 +98,9 @@ pub(super) fn coverage(dir: &Path, excerpt: &Value) -> Option<String> {
         "beforeRecording",
     ] {
         facts[key] = excerpt.get(key)?.clone();
+    }
+    if excerpt["segments"].is_array() {
+        facts["segments"] = excerpt["segments"].clone();
     }
     facts["quotes"] = json!(fingerprints(excerpt));
     let bytes = serde_json::to_vec(&facts).ok()?;
@@ -124,7 +131,7 @@ pub fn meeting_coverage(
     thread: String,
     session: String,
     id: String,
-    quotes: Option<Vec<(String, String)>>,
+    quotes: Option<Vec<(String, String, String)>>,
 ) -> Result<Value, String> {
     let why = "The original coverage is unavailable.";
     let m = meetings(&app)?;
@@ -132,7 +139,7 @@ pub fn meeting_coverage(
     if !valid_name(&session) || id.len() != 20 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(why.into());
     }
-    let dir = zone.join(session);
+    let dir = zone.join(&session);
     if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         return Err(why.into());
     }
@@ -152,11 +159,20 @@ pub fn meeting_coverage(
     let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| why)?;
     let known: std::collections::BTreeSet<String> =
         serde_json::from_value(value["quotes"].take()).unwrap_or_default();
+    let multiple = value["segments"].is_array();
     value["matched"] = json!(quotes
         .unwrap_or_default()
         .iter()
-        .map(|(stamp, words)| seconds(stamp)
-            .is_some_and(|at| known.contains(&fingerprint(at, words))))
+        .map(
+            |(stamp, words, recording)| seconds(stamp).is_some_and(|at| {
+                let hash = fingerprint(at, words);
+                if multiple {
+                    known.contains(&format!("{recording}/{hash}"))
+                } else {
+                    recording == &session && known.contains(&hash)
+                }
+            })
+        )
         .collect::<Vec<_>>());
     value["meeting"] = json!(format!(
         "{} · {}",
@@ -237,6 +253,16 @@ mod tests {
         assert!(!known.contains(&fingerprint(74, words)));
         assert!(!known.contains(&fingerprint(73, "We granted it.")));
         assert!(!json!(known).to_string().contains(words));
+    }
+
+    #[test]
+    fn rejoined_quotes_are_bound_to_their_own_recording_clock() {
+        let known = fingerprints(
+            &json!({"passages":[{"recording":"first","atMs":16000,"text":"Approved."}]}),
+        );
+        let hash = fingerprint(16, "Approved.");
+        assert!(known.contains(&format!("first/{hash}")));
+        assert!(!known.contains(&format!("second/{hash}")));
     }
 
     #[test]

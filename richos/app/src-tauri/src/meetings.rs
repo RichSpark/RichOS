@@ -1498,10 +1498,18 @@ impl Meetings {
     }
 
     fn live_context(&self, binding: &richos_core::entity::ThreadBinding, request_at: u64) -> Option<meeting_notes::LiveMeetingSource> {
-        let (dir, zone) = self.inner.lock().ok()?.capture.as_ref()?
-            .live_scope(binding.entity_id().as_str(), binding.thread_id(), request_at)?;
+        let (dir, zone, rejoin) = {
+            let inner = self.inner.lock().ok()?;
+            let run = inner.capture.as_ref()?;
+            let (dir, zone) = run.live_scope(binding.entity_id().as_str(), binding.thread_id(), request_at)?;
+            let rejoin = run.continues.as_ref().zip(run.event_id.as_ref()).map(|(first, event)| meeting_notes::LiveRejoin {
+                first: first.clone(), event: event.clone(), entity: binding.entity_id().as_str().to_owned(),
+                thread: binding.thread_id().to_owned(),
+            });
+            (dir, zone, rejoin)
+        };
         Some(meeting_notes::LiveMeetingSource {
-            dir, zone, request_at, corpus: self.corpus_root(),
+            rejoin, dir, zone, request_at, corpus: self.corpus_root(),
             runtime_bin: richos_voice::stt::delivered_runtime_bin_dir(),
         })
     }
@@ -1703,6 +1711,9 @@ pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource, seconds: u32
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
         let scratch = std::env::temp_dir().join(format!("richbrief-live-tool-{}-{now}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&scratch).ok()?;
+        if let Some(rejoin) = &source.rejoin {
+            command.arg("--rejoin").arg(serde_json::to_string(rejoin).ok()?);
+        }
         command.arg("--at").arg(source.request_at.to_string())
             .arg("--seconds").arg(seconds.to_string()).arg("--save-partial").env("TMPDIR", &scratch)
             .stdout(Stdio::piped()).stderr(Stdio::null());
