@@ -1875,6 +1875,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             self.panel.orderFrontRegardless()
+            // Returning the borrowed documents can hand the keyboard back
+            // to their app after Arrange has already appeared.
+            if self.edit != nil, self.namingGroup == nil, self.addWindowsPopup == nil {
+                self.focusArrangement()
+            }
             if self.current == .canvas(self.desktopTile) { await self.refreshDesk(token) }
         }
     }
@@ -2251,6 +2256,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !bounds.isNull { arrangeViewport = (bounds, canvasScale) }
         editSelection = []
         show(current, record: false)
+        focusArrangement()
+    }
+
+    private func focusArrangement() {
+        panel.permitsKeyboardFocus = true
+        panel.makeKey()
+        panel.makeFirstResponder(surface)
     }
 
     @objc private func cancelArrange() {

@@ -340,6 +340,7 @@ final class CanvasSurface: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if Int(event.keyCode) == kVK_Escape { cancelOperation(nil); return }
         if Int(event.keyCode) == kVK_Return, onPrimaryKey?() == true { return }
         var seen: Set<UUID> = []
         let candidates = tiles.filter { $0.kind != .coveredLabel && seen.insert($0.id).inserted }
