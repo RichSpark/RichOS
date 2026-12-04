@@ -19,6 +19,15 @@ final class DockControlsTests: XCTestCase {
         }
     }
 
+    func testCaptionCanEscapeAnIntersectionOfTwoRows() throws {
+        let safe = CGRect(x: 0, y: 0, width: 500, height: 300)
+        let pads = [CGRect(x: 200, y: 0, width: 60, height: 300),
+                    CGRect(x: 0, y: 100, width: 500, height: 60)]
+        let result = try XCTUnwrap(dockCaption(size: CGSize(width: 150, height: 36),
+            near: CGPoint(x: 250, y: 145), inside: safe, avoiding: pads))
+        XCTAssertEqual(result, CGRect(x: 265, y: 165, width: 150, height: 36))
+    }
+
     func testCaptionYieldsToBothNestedPadsAndStaysOnScreen() throws {
         let pads = [CGRect(x: 475, y: 40, width: 84, height: 56), CGRect(x: 475, y: 103, width: 84, height: 56)]
         let size = CGSize(width: 210, height: 36)

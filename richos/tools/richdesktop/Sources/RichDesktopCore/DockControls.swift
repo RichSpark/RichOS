@@ -19,11 +19,14 @@ public func dockCaption(size: CGSize, near point: CGPoint, inside area: CGRect, 
     if !exclusions.contains(where: { $0.intersects(preferred) }) { return preferred }
     var best: CGRect?
     var distance = CGFloat.infinity
-    for r in exclusions {
-        for origin in [CGPoint(x: x, y: r.maxY), CGPoint(x: x, y: r.minY - size.height),
-                       CGPoint(x: r.maxX, y: y), CGPoint(x: r.minX - size.width, y: y)] {
-            let candidate = CGRect(origin: origin, size: size)
-            let d = hypot(origin.x - x, origin.y - y)
+    // Two pads can force a diagonal move. The closest free rectangle
+    // touches an obstacle on each displaced axis, possibly different ones.
+    let xs = [x] + exclusions.flatMap { [$0.maxX, $0.minX - size.width] }
+    let ys = [y] + exclusions.flatMap { [$0.maxY, $0.minY - size.height] }
+    for left in xs {
+        for bottom in ys {
+            let candidate = CGRect(origin: CGPoint(x: left, y: bottom), size: size)
+            let d = hypot(left - x, bottom - y)
             if d < distance, area.contains(candidate), !exclusions.contains(where: { $0.intersects(candidate) }) {
                 best = candidate
                 distance = d
