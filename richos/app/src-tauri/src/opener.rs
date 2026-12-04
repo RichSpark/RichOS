@@ -182,7 +182,14 @@ pub fn open_attached_with(
     let path = resolve_attached(root, thread_id, id)?;
     // The recorded path is canonical and absolute, so it begins with `/` and `open` cannot
     // read it as an option.
-    runner(&["/usr/bin/open", &path.to_string_lossy()])
+    let result = runner(&["/usr/bin/open", &path.to_string_lossy()]);
+    if result.is_ok() || richos_core::output::kind_of(&path.to_string_lossy()) != "md" {
+        return result;
+    }
+    // A fresh Mac may have no Markdown association. As in document search,
+    // use its text editor. The first open may have waited on a system dialog.
+    let checked = resolve_attached(root, thread_id, id)?;
+    runner(&["/usr/bin/open", "-t", &checked.to_string_lossy()])
 }
 
 fn run(argv: &[&str]) -> Result<(), String> {
@@ -360,6 +367,28 @@ mod tests {
         open_attached_with(&root, "t1", &id, &runner).unwrap();
         let canonical = std::fs::canonicalize(&file).unwrap();
         assert_eq!(*ran.borrow(), vec!["/usr/bin/open".to_string(), canonical.to_string_lossy().into_owned()]);
+
+        // A clean Mac can have no Markdown handler. Retry only Markdown in its
+        // text editor and resolve the attachment again if the first open failed.
+        let md = dir.join("Review copy.MD");
+        std::fs::write(&md, "# Review").unwrap();
+        let out = rich_files::call(&scope, rich_files::TOOL, json!({"path": md})).unwrap();
+        let note = out["id"].as_str().unwrap();
+        let calls = RefCell::new(Vec::new());
+        let editor = |argv: &[&str]| {
+            calls.borrow_mut().push(argv.join(" "));
+            if argv.get(1) == Some(&"-t") { Ok(()) } else { Err("no handler".into()) }
+        };
+        assert!(open_attached_with(&root, "t1", &id, &editor).is_err());
+        assert_eq!(calls.borrow().len(), 1);
+        calls.borrow_mut().clear();
+        open_attached_with(&root, "t1", note, &editor).unwrap();
+        let path = std::fs::canonicalize(&md).unwrap();
+        assert_eq!(*calls.borrow(), [format!("/usr/bin/open {}", path.display()), format!("/usr/bin/open -t {}", path.display())]);
+        assert_eq!(open_attached_with(&root, "t1", note, &|_| {
+            std::fs::remove_file(&md).unwrap();
+            Err("no handler".into())
+        }), Err(FILE_GONE.into()));
 
         // Only that conversation's record opens it; a made-up id and a path are refused.
         assert_eq!(open_attached_with(&root, "t2", &id, &runner), Err(NOT_ATTACHED.into()));
