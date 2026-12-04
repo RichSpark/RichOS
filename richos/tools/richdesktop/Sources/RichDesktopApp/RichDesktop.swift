@@ -171,7 +171,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             canvasActions.topAnchor.constraint(equalTo: surface.topAnchor),
             canvasActions.heightAnchor.constraint(equalToConstant: 44),
         ])
-        surface.onPress = { [weak self] in self?.beginInput() }
+        surface.onPress = { [weak self] in self?.beginInput() ?? false }
         surface.onHover = { [weak self] in self?.hover($0) }
         surface.onClick = { [weak self] in self?.click($0) }
         surface.onFrame = { [weak self] in self?.frame($0, commit: $1) }
@@ -2732,12 +2732,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if first { showFocusNotice(Self.localEditHint, above: controls.anchor(for: .save)) }
     }
 
-    private func beginInput() {
+    private func beginInput() -> Bool {
+        // A moving picture is not a second invitation to zoom. In particular,
+        // never take the keyboard back from a document being exposed.
+        guard !loadingFocus else { return false }
         sweepSpan = nil
         panel.permitsKeyboardFocus = true
         panel.makeKey()
         panel.makeFirstResponder(surface)
         reassertOrPause()
+        return true
     }
 
     private func hover(_ point: CGPoint?) {
@@ -3547,11 +3551,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let keyWindow = primary.flatMap { self.liveFrames[$0] == nil ? nil : self.nativeWindows[$0] }
             var needsKeyboardChoice = false
             if let window = keyWindow ?? self.focus.members.first {
-                self.trace.info("handoff requesting keyboard focus")
-                _ = await self.focus.activate(window, since: presses)
-                guard !Task.isCancelled, self.generation == token else { return }
+                // Put the backdrop in its final place before offering keyboard
+                // focus. Never order it over an app that just received a click.
                 let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame,
                                                         keeping: window, since: presses)
+                guard !Task.isCancelled, self.generation == token else { return }
+                if ordered {
+                    self.trace.info("handoff requesting keyboard focus")
+                    _ = await self.focus.activate(window, since: presses)
+                }
+                guard !Task.isCancelled, self.generation == token else { return }
                 let activated = await self.focus.verifyHandoff(to: window, since: presses)
                 guard !Task.isCancelled, self.generation == token else { return }
                 self.trace.info("handoff activation \(activated, privacy: .public), verified order \(ordered, privacy: .public)")

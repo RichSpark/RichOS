@@ -94,7 +94,7 @@ final class CanvasSurface: NSView {
     var liveIDs = Set<UUID>() { didSet { if oldValue != liveIDs { needsDisplay = true } } }
     var linkedBounds: [CGRect] = [] { didSet { needsDisplay = true } }
     var sweepCaption = "" { didSet { if oldValue != sweepCaption { needsDisplay = true } } }
-    var onPress: (() -> Void)?
+    var onPress: (() -> Bool)?
     var onHover: ((CGPoint?) -> Void)?
     var onScroll: ((NSEvent, CGPoint) -> Void)?
     var onClick: ((CGPoint) -> Void)?
@@ -222,6 +222,7 @@ final class CanvasSurface: NSView {
             return group
         }
         return tiles.first {
+            if $0.kind == .window && liveIDs.contains($0.id) { return false }
             if $0.kind == .workspace {
                 return CGRect(x: $0.frame.minX, y: $0.frame.minY,
                               width: $0.frame.width, height: $0.frame.height + 70).contains(point)
@@ -252,12 +253,12 @@ final class CanvasSurface: NSView {
 
     override func mouseDown(with event: NSEvent) {
         NSApp.preventWindowOrdering()
+        guard onPress?() == true else { resetDrag(); return }
         anchor = point(event)
         if editing, let anchor, let tile = tile(at: anchor) {
             dragged = tile
             resizing = isResizeHandle(tile, at: anchor)
         }
-        onPress?()
     }
 
     override func mouseDragged(with event: NSEvent) {
