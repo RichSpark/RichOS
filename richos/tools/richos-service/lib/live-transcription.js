@@ -464,8 +464,13 @@ function savedWindows(dir, options, fd, { header, frames, rate }, from, through,
     const me = firstAudibleMs(wav, 0, rate) === null ? [] : saved.me;
     const others = firstAudibleMs(wav, 2, rate) === null ? [] : saved.others;
     const begins = row => (row.displayStartMs ?? row.startMs) >= from * 1_000 / rate;
-    if ([...me, ...others].some(row => !begins(row) && row.endMs > from * 1_000 / rate)) continue;
-    windows.push({ start: Math.max(start, from), to, me: me.filter(begins), others: others.filter(begins) });
+    // Never quote across the cutoff. Only the omitted utterance is missing.
+    // Keep other complete passages, including an overlapping second speaker.
+    let covered = Math.max(start, from);
+    for (const row of [...me, ...others]) {
+      if (!begins(row)) covered = Math.max(covered, Math.ceil(row.endMs * rate / 1_000));
+    }
+    windows.push({ start: Math.min(covered, to), to, me: me.filter(begins), others: others.filter(begins) });
   }
   return windows;
 }
@@ -502,12 +507,11 @@ export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, known
     }
     const saved = result(windows);
     onSaved?.(saved);
-    // Extend the continuous saved prefix of the final minute. Replace overlapping
-    // islands only if the single tail decode succeeds.
+    // A fresh decode must never displace a verified passage. Keep any earlier
+    // holes explicit when a later saved window already contains speech.
     let tail = Math.max(from, requested - 60 * rate);
     for (const part of windows) {
-      if (part.start > tail) break;
-      tail = Math.max(tail, part.to);
+      if (part.start <= tail || part.me.length || part.others.length) tail = Math.max(tail, part.to);
     }
     if (tail >= through) return saved;
     const wav = readWindow(fd, header, tail, through);

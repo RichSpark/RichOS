@@ -352,6 +352,14 @@ test('live transcription checkpoints the flushed prefix and only decodes the tai
     return { me: [], others: [segment('After the cutoff.', 100, 300)] };
   }, toolchain);
   assert.equal(clipped.passages[0].text, 'After the cutoff.', 'a cut through a sentence decodes the leading continuation');
+  crossing.others.push(segment('The pilot needs approval.', 16_000, 19_000));
+  fs.writeFileSync(checkpoint, JSON.stringify(crossing));
+  const inside = recentLiveExcerpt(dir, options, startedAt + 100_000,
+    () => { throw Error('no tail'); }, toolchain, 90);
+  assert.deepEqual(inside.gaps[0], [10_000, 12_000]);
+  assert.deepEqual(inside.passages, [{ speaker: 'Them', atMs: 16_000, text: 'The pilot needs approval.' }]);
+  const short = recentLiveExcerpt(dir, options, requestedAt, () => ({ me: [], others: [] }), toolchain);
+  assert.deepEqual(short.passages, inside.passages, 'a tail decode cannot replace a saved decision');
   assert.equal(recentLiveExcerpt(dir, options, startedAt - 1, () => assert.fail('future recording decoded')), null);
   fs.writeFileSync(record, JSON.stringify({ status: 'closed', capture, startedAt }));
   assert.equal(recentLiveExcerpt(dir, options, requestedAt, () => assert.fail('closed recording decoded')), null);
