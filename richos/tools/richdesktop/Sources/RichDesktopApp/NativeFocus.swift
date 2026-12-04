@@ -142,10 +142,27 @@ final class NativeFocus {
     private func restoreOrder(_ original: NativeOrder, generation: Int, explicit: Bool = false) async -> Bool {
         let active = foreground
         if await placements.run({ original.verified() }) { return true }
-        guard let sequence = await placements.run({ original.repairPlan(foreground: explicit ? nil : active) }),
+        guard let plan = await placements.run({ original.repairPlan(foreground: explicit ? nil : active) }),
               placements.currentGeneration == generation, !Task.isCancelled, foreground == active else { return false }
-        // Keep focus here while raising other apps' documents. Raising a
-        // same-app peer with that app active would briefly redirect typing.
+        // Activation alone can leave the visited document key. Give the
+        // transition a real key window while raising passive documents.
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 218, height: 38),
+                            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        panel.title = explicit ? "Bringing windows forward…" : "Returning to Desktop…"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.animationBehavior = .none
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        let label = NSTextField(labelWithString: panel.title)
+        label.sizeToFit()
+        label.setFrameOrigin(CGPoint(x: (218 - label.frame.width) / 2, y: (38 - label.frame.height) / 2))
+        panel.contentView?.addSubview(label)
+        if let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeSafeFrame == original.display }) {
+            panel.setFrameTopLeftPoint(CGPoint(x: screen.visibleFrame.midX - 109, y: screen.visibleFrame.maxY - 12))
+        }
+        panel.makeKeyAndOrderFront(nil)
+        defer { panel.orderOut(nil) }
         if !NSApp.isActive {
             if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
             if !NSApp.isActive {
@@ -157,12 +174,12 @@ final class NativeFocus {
                 }
             }
         }
-        guard await observe({ NSApp.isActive }), placements.currentGeneration == generation, !Task.isCancelled else {
+        guard await observe({ NSApp.isActive && panel.isKeyWindow }), placements.currentGeneration == generation, !Task.isCancelled else {
             trace.notice("Order return could not establish temporary keyboard ownership")
             return false
         }
         let queue = placements
-        let ordered = await queue.run { original.reorder(sequence) { queue.currentGeneration == generation } }
+        let ordered = await queue.run { original.reorder(plan) { queue.currentGeneration == generation } }
         guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return false }
         let target = original.key.application
         if #available(macOS 14, *) {

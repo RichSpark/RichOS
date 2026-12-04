@@ -1,7 +1,6 @@
 import AppKit
 import OSLog
 import RichDesktopCore
-import RichDesktopCore
 
 /// One visit's original documents. The key is checked independently from
 /// stacking. App activation alone does not identify a document.
@@ -63,7 +62,12 @@ struct NativeOrder {
         }
     }
 
-    func repairPlan(foreground: pid_t?) -> [NativeWindow]? {
+    struct Plan {
+        let start: [WindowIdentity]
+        let raises: [NativeWindow]
+    }
+
+    func repairPlan(foreground: pid_t?) -> Plan? {
         guard let live = current(), let front = live.first else {
             Self.trace.notice("Order return skipped because the live documents changed")
             return nil
@@ -78,12 +82,12 @@ struct NativeOrder {
             return nil
         }
         let byID = Dictionary(uniqueKeysWithValues: parent.map { ($0.identity, $0) })
-        return ids.compactMap { byID[$0] }
+        return Plan(start: live.map(\.identity), raises: ids.compactMap { byID[$0] })
     }
 
     /// Only while RichDesktop is active. Raising a passive peer when its app
     /// is already frontmost can silently give that document the keyboard.
-    func reorder(_ sequence: [NativeWindow], valid: () -> Bool) -> Bool {
+    func reorder(_ plan: Plan, valid: () -> Bool) -> Bool {
         let ids = Set(parent.map(\.identity))
         func stack() -> [WindowIdentity] {
             let rows = WindowAccessibility.order().filter { $0.process != getpid() && $0.frame.intersects(display) }
@@ -91,23 +95,45 @@ struct NativeOrder {
                 ids.first { $0.number == row.number && $0.process == row.process }
             }
         }
-        var expected = stack()
-        guard expected.count == ids.count else { return false }
-        for w in sequence {
-            guard valid(), NSRunningApplication.current.isActive, expected == stack(),
-                  w.isCurrent(in: WindowAccessibility.order()), WindowAccessibility.eligible(w.element) else { return false }
+        let own = AXUIElementCreateApplication(getpid())
+        AXUIElementSetMessagingTimeout(own, 0.12)
+        func ownsKeyboard() -> Bool {
+            valid() && WindowAccessibility.value(own, kAXFrontmostAttribute) as? Bool == true
+        }
+        var expected = plan.start
+        for (index, w) in plan.raises.enumerated() {
+            guard ownsKeyboard() else {
+                Self.trace.notice("Order return lost keyboard ownership before raise \(index)")
+                return false
+            }
+            guard expected == stack(), w.isCurrent(in: WindowAccessibility.order()),
+                  WindowAccessibility.eligible(w.element), valid() else {
+                Self.trace.notice("Order return observed a changed stack before raise \(index)")
+                return false
+            }
             let prior = expected
-            w.raise()
+            let status = AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
+            guard status == .success else {
+                Self.trace.notice("Order return raise \(index) failed with AX status \(status.rawValue)")
+                return false
+            }
             expected = [w.identity] + prior.filter { $0 != w.identity }
-            let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.35
             var observed = stack()
             while observed == prior && observed != expected && valid() && ProcessInfo.processInfo.systemUptime < deadline {
                 Thread.sleep(forTimeInterval: 0.006)
                 observed = stack()
             }
-            guard observed == expected else { return false }
+            guard observed == expected else {
+                if observed == prior {
+                    Self.trace.notice("Order return raise \(index) had no effect")
+                } else {
+                    Self.trace.notice("Order return raise \(index) changed additional positions")
+                }
+                return false
+            }
         }
-        guard valid(), NSRunningApplication.current.isActive, expected == parent.map(\.identity) else { return false }
+        guard ownsKeyboard(), expected == parent.map(\.identity), stack() == expected else { return false }
         let app = AXUIElementCreateApplication(key.identity.process)
         AXUIElementSetMessagingTimeout(app, 0.15)
         AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, key.element)
