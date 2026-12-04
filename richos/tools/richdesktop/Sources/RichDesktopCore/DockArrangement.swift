@@ -129,6 +129,35 @@ public struct DockChange: Equatable, Sendable {
     }
 }
 
+/// One history per active layout. Only verified operations enter it. A failed
+/// reversal leaves the entry in place. Back to Size retires just that group's
+/// Fill and the adjustments made inside it.
+public struct DockHistory {
+    private var entries: [DockChange] = []
+    public init() {}
+    public var last: DockChange? { entries.last }
+
+    public mutating func record(_ change: DockChange, returningFromFill: UUID? = nil) {
+        if let id = returningFromFill {
+            guard let start = entries.lastIndex(where: {
+                $0.before.filledFrom[id] == nil && $0.after.filledFrom[id] != nil
+            }) else {
+                entries.removeAll { $0.before.filledFrom[id] != nil && $0.groups == [id] }
+                return
+            }
+            let kept = entries[start...].filter { $0.groups != [id] }
+            entries.replaceSubrange(start..., with: kept)
+            return
+        }
+        entries.append(change)
+        if entries.count > 50 { entries.removeFirst(entries.count - 50) }
+    }
+
+    public mutating func consume(_ entry: DockChange) {
+        if entries.last == entry { entries.removeLast() }
+    }
+}
+
 extension CGRect {
     public func dockMatches(_ other: CGRect, tolerance: CGFloat) -> Bool {
         abs(minX - other.minX) <= tolerance && abs(minY - other.minY) <= tolerance &&

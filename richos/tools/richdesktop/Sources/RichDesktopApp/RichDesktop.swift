@@ -352,6 +352,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Resume View", #selector(resume), to: menu)
         if reopening != nil { add("Stop Opening", #selector(stopOpening), to: menu) }
         menu.addItem(.separator())
+        add(docking.undoTitle ?? "Undo Layout Change", #selector(undoLayout), to: menu,
+            shortcut: shortcuts?.isRegistered(.layoutUndo) == true ? .layoutUndo : nil)
         add("Saved Views", #selector(savedCatalogue), to: menu, shortcut: .saved)
         add("Save This View…", #selector(saveView), to: menu, shortcut: .save)
         let names = library.workspaces.flatMap(\.savedViews).map { ($0.id, $0.name) }
@@ -492,6 +494,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case #selector(desktop):
                 item.state = current == .desktop ? .on : .off
                 available = current != .desktop || backgroundOnly || NSApp.isHidden || catalogue.window?.isVisible == true || settingsWindow?.isVisible == true
+            case #selector(undoLayout): available = docking.undoTitle != nil
             case #selector(back): available = historyIndex > 0
             case #selector(forward): available = historyIndex + 1 < history.count
             case #selector(stepInFromPointer): available = pendingFocus == nil && edit == nil
@@ -521,7 +524,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let shortcut {
             let equivalents: [DesktopShortcuts.Command: String] = [
                 .overview: " ", .desktop: "d", .stepOut: String(UnicodeScalar(NSUpArrowFunctionKey)!),
-                .stepIn: String(UnicodeScalar(NSDownArrowFunctionKey)!), .back: "[", .forward: "]", .save: "s", .saved: " ",
+                .stepIn: String(UnicodeScalar(NSDownArrowFunctionKey)!), .back: "[", .forward: "]", .save: "s", .saved: " ", .layoutUndo: "z",
             ]
             item.keyEquivalent = equivalents[shortcut] ?? ""
             item.keyEquivalentModifierMask = shortcut == .save ? [.option, .command] :
@@ -602,6 +605,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stepIn(at: surface.convert(pointer, from: nil), wheelDriven: false)
     }
 
+    @objc private func undoLayout() { docking.undo() }
+
     private func perform(_ command: DesktopShortcuts.Command) {
         revealForCommand()
         switch command {
@@ -613,6 +618,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .forward: forward()
         case .save: saveView()
         case .saved: savedCatalogue()
+        case .layoutUndo: undoLayout()
         }
     }
 

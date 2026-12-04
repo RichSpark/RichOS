@@ -64,7 +64,7 @@ final class DockDrag {
     private var ids: [WindowIdentity: UUID] = [:]
     private var windows: [UUID: NativeWindow] = [:]
     private var layout = DockArrangement()
-    private var history: [DockChange] = []
+    private var history = DockHistory()
     private var sizes: [UUID: DockSizing] = [:]
     private var enabled = false
     var notice: (String) -> Void = { _ in }
@@ -374,7 +374,39 @@ final class DockDrag {
         submit(request, change: change, nativeResize: source)
     }
 
-    private func submit(_ request: DockPlacement, change: DockChange?, nudge: Bool = false, nativeResize: UUID? = nil) {
+    var undoTitle: String? {
+        guard enabled, permit == nil, press == nil, grip == nil, let entry = history.last else { return nil }
+        return "Undo " + entry.name
+    }
+
+    func undo() {
+        guard undoTitle != nil, let entry = history.last else { return }
+        let stack = WindowAccessibility.order()
+        var current: [UUID: CGRect] = [:]
+        for id in entry.result.keys {
+            guard let w = windows[id], w.isCurrent(in: stack) else { continue }
+            current[id] = stack.first { $0.number == w.identity.number }?.frame
+        }
+        guard let screen = NSScreen.screens.first(where: { screen in
+            guard let display = DisplayCoordinates(screen: screen) else { return false }
+            return current.values.contains { display.nativeFrame.intersects($0) }
+        }), let display = DisplayCoordinates(screen: screen),
+              let previous = entry.reversed(in: layout, frames: current, tolerance: 1 / screen.backingScaleFactor) else {
+            history.consume(entry)
+            notice("Can’t undo " + entry.name + ". The windows changed. Nothing moved.")
+            changed()
+            return
+        }
+        let reversal = DockChange(name: "Undo " + entry.name, before: layout, after: previous,
+                                  original: current, result: entry.original)
+        let request = DockPlacement(windows: windows, released: [:], original: current, desired: entry.original,
+                                    safe: display.nativeSafeFrame, tolerance: 1 / screen.backingScaleFactor,
+                                    permit: DockWritePermit())
+        submit(request, change: reversal, undoing: entry)
+    }
+
+    private func submit(_ request: DockPlacement, change: DockChange?, nudge: Bool = false, nativeResize: UUID? = nil,
+                        undoing: DockChange? = nil, returningFromFill: UUID? = nil) {
         permit = request.permit
         Task {
             let span = DesktopTiming.Span()
@@ -389,7 +421,12 @@ final class DockDrag {
             if let accepted = result.accepted, request.permit.active, let change = result.adjusted ?? change {
                 for (id, frame) in accepted { sizes[id, default: DockSizing()].observe(frame.size) }
                 layout = change.after
-                history.append(change)
+                if let undoing { history.consume(undoing) }
+                else {
+                    let verified = DockChange(name: change.name, before: change.before, after: change.after,
+                                              original: change.original, result: accepted)
+                    history.record(verified, returningFromFill: returningFromFill)
+                }
             } else if let nativeResize {
                 layout.detach(nativeResize, limits: [:], scale: 1 / request.tolerance)
                 notice("The group couldn’t take that size. Check the separate window.")
@@ -511,7 +548,7 @@ final class DockDrag {
         group.frame = normal ?? drop.safe
         next.groups[id] = group
         guard let change = drop.edit(returning ? "Back to Size" : "Fill", to: next) else { return }
-        submit(placement(change, drop: drop), change: change)
+        submit(placement(change, drop: drop), change: change, returningFromFill: returning ? id : nil)
     }
 
     private func bringForward(_ group: DockLayout) {

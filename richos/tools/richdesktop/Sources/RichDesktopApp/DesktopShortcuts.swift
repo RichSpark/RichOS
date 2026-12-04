@@ -3,7 +3,7 @@ import Carbon
 @MainActor
 final class DesktopShortcuts {
     enum Command: UInt32, CaseIterable {
-        case overview = 1, desktop, stepOut, stepIn, back, forward, save, saved
+        case overview = 1, desktop, stepOut, stepIn, back, forward, save, saved, layoutUndo
 
         var title: String {
             switch self {
@@ -15,6 +15,7 @@ final class DesktopShortcuts {
             case .forward: return "Forward"
             case .save: return "Save This View"
             case .saved: return "Saved Views"
+            case .layoutUndo: return "Undo Layout Change"
             }
         }
 
@@ -29,6 +30,7 @@ final class DesktopShortcuts {
             case .forward: return (UInt32(kVK_ANSI_RightBracket), navigation, "⌃⌥]")
             case .save: return (UInt32(kVK_ANSI_S), UInt32(optionKey | cmdKey), "⌥⌘S")
             case .saved: return (UInt32(kVK_Space), UInt32(optionKey), "⌥Space")
+            case .layoutUndo: return (UInt32(kVK_ANSI_Z), navigation, "⌃⌥Z")
             }
         }
     }

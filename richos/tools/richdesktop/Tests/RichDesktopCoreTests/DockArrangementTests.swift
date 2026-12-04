@@ -20,6 +20,34 @@ final class DockArrangementTests: XCTestCase {
         XCTAssertEqual(preview.release(over: "below"), "below")
     }
 
+    func testBackToSizeRetiresOnlyThisFillAndItsAdjustments() throws {
+        let a = UUID(), b = UUID(), group = UUID(), other = UUID()
+        let normal = DockLayout(frame: CGRect(x: 50, y: 60, width: 850, height: 480),
+                                tree: .split(horizontal: true, share: 0.5, first: .window(a), second: .window(b)))
+        let local = DockArrangement(groups: [group: normal])
+        var filled = local
+        filled.filledFrom[group] = normal.frame
+        filled.groups[group]?.frame = CGRect(x: 0, y: 25, width: 1280, height: 700)
+        var changed = filled
+        changed.groups[group] = try XCTUnwrap(filled.groups[group]?.dividing([], at: CGPoint(x: 750, y: 0)))
+        func entry(_ name: String, _ before: DockArrangement, _ after: DockArrangement) -> DockChange {
+            DockChange(name: name, before: before, after: after, original: [:], result: [:])
+        }
+        var history = DockHistory()
+        let join = entry("Join", DockArrangement(), local)
+        let otherEdit = entry("Move", DockArrangement(), DockArrangement(groups: [other: normal]))
+        history.record(join)
+        history.record(entry("Fill", local, filled))
+        history.record(otherEdit)
+        history.record(entry("Divide", filled, changed))
+        history.record(entry("Restore", changed, changed.resting()), returningFromFill: group)
+        XCTAssertEqual(history.last, otherEdit)
+        history.consume(join)
+        XCTAssertEqual(history.last, otherEdit)
+        history.consume(otherEdit)
+        XCTAssertEqual(history.last, join)
+    }
+
     func testUndoOnlyOwnsItsPairAndRejectsNewerMemberMove() throws {
         let a = UUID(), b = UUID(), c = UUID(), d = UUID(), pair = UUID(), other = UUID()
         let rect = CGRect(x: 30, y: 40, width: 900, height: 500)
