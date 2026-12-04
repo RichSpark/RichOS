@@ -191,8 +191,17 @@ final class DockDrag {
             p.last = event
             p.pull.move(to: event.point)
             if event.modified || competing(p) { p.yielded = true }
+            // Process every exit, even when a busy display combines several
+            // moves into one paint. Never restore the previous confirmation
+            // merely because the pointer came back to the same pad.
+            if let pad = p.selected?.pad, !pad.contains(event.point) {
+                p.selected = nil
+                p.message = ""
+            }
             if event.type == .leftMouseUp { release(p) }
-            else { update(p) }
+            // The display timer below reads the newest sample. Replaying
+            // expensive hit tests for queued points compares the past
+            // pointer to the current native frame and can erase a valid picture.
         }
     }
 
@@ -427,13 +436,15 @@ final class DockDrag {
             return
         }
         guard !p.resizeOnly else { return }
-        // WindowServer and the queued pointer can be a frame apart. Keep
-        // an already verified destination while the same title is under
-        // the pointer. Still hit-test every sample, including pad exits.
-        // A new destination and the final release require verified motion.
-        let onTitle = source.frame.size == p.row.frame.size && source.frame.contains(p.last.point) &&
-            p.last.point.y - source.frame.minY <= 42
-        let continuing = p.target != nil && onTitle
+        // While drawing, the native pointer may have moved ahead of the
+        // last delivered sample. Keep an already verified destination only
+        // if the title is still under one of those positions. The live
+        // pointer never selects a pad or authorizes release.
+        func onTitle(_ point: CGPoint) -> Bool {
+            source.frame.contains(point) && point.y - source.frame.minY <= 42
+        }
+        let continuing = !moving && p.target != nil && source.frame.size == p.row.frame.size &&
+            (onTitle(p.last.point) || CGEvent(source: nil).map { onTitle($0.location) } == true)
         let hit = (moving || continuing) && (!linked || p.pull.pulled) ? destination(p, stack: stack) : nil
         let target = moving || hit == p.target ? hit : nil
         if target == nil, !p.pull.canceled, p.selected?.pad?.contains(p.last.point) == true, !p.reportedLoss {
@@ -500,9 +511,16 @@ final class DockDrag {
         guard let row = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }) else { return }
         if p.resizing { releaseResize(p, drop: drop, frame: row.frame); return }
         guard follows(p, row.frame) || row.frame == p.row.frame else { return }
-        let selected = p.selected.flatMap { offer in
-            destination(p, stack: stack) == p.target && offer.pad?.contains(p.last.point) == true &&
-                outline.displayed(offer, by: p.last.time) ? offer : nil
+        let selected = p.selected.flatMap { offer -> DockOffer? in
+            guard destination(p, stack: stack) == p.target, offer.pad?.contains(p.last.point) == true else {
+                trace.notice("Dock picture rejected because the release destination changed")
+                return nil
+            }
+            guard outline.displayed(offer, by: p.last.time) else {
+                trace.notice("Dock picture was not confirmed by release")
+                return nil
+            }
+            return offer
         }
         DesktopTiming.record(.dockRelease, span: p.span, outcome: selected == nil ? .canceled : .complete)
         var change = selected?.change
