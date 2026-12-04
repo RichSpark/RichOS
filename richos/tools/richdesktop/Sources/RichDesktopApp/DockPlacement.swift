@@ -57,6 +57,8 @@ struct DockPlacement {
     var allowsRedraw = false
     var correction: ((Refusal) -> DockChange?)? = nil
 
+    private var replyBudget: TimeInterval { allowsRedraw ? 1.6 : 0.6 }
+
     private func live(_ id: UUID) -> CGRect? {
         guard let w = windows[id], permit.owns(w.identity), AXIsProcessTrusted() else { return nil }
         // AX can describe an earlier position even while the native window
@@ -68,7 +70,7 @@ struct DockPlacement {
         var deadline: TimeInterval?
         while true {
             guard permit.owns(w.identity), !w.application.isHidden,
-                  let frame = WindowAccessibility.eligibleFrame(w.element, childReadBudget: allowsRedraw ? 1.6 : 0.6),
+                  let frame = WindowAccessibility.eligibleFrame(w.element, childReadBudget: replyBudget),
                   let row = WindowAccessibility.row(w.identity.number),
                   w.isCurrent(in: [row]), AXIsProcessTrusted(), permit.owns(w.identity) else { return nil }
             if frame == row.frame { return frame }
@@ -192,11 +194,9 @@ struct DockPlacement {
         // the next move can then time out. Allow that redraw throughout
         // this transaction on the worker. Never repeat a write on timeout.
         let participants = ids.compactMap { windows[$0]?.element }
-        for element in participants { AXUIElementSetMessagingTimeout(element, allowsRedraw ? 1.6 : 0.18) }
+        for element in participants { AXUIElementSetMessagingTimeout(element, Float(replyBudget)) }
         defer {
-            if allowsRedraw {
-                for element in participants { AXUIElementSetMessagingTimeout(element, 0.18) }
-            }
+            for element in participants { AXUIElementSetMessagingTimeout(element, 0.18) }
         }
         // Quartz reports the release before the app necessarily processes
         // its final native movement. Read back the exact element on the worker.

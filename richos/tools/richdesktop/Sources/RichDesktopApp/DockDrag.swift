@@ -891,15 +891,15 @@ final class DockDrag {
                 }
             }
             let span = DesktopTiming.Span()
-            let progress = request.allowsRedraw ? Task { @MainActor in
+            let progress = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(250))
-                if !Task.isCancelled, request.permit.active {
-                    notice(entering != nil ? "Filling the display…" : leaving != nil ? "Returning windows to size…" : "Arranging windows…")
-                }
-            } : nil
+                guard !Task.isCancelled, request.permit.active else { return false }
+                notice(entering != nil ? "Filling the display…" : leaving != nil ? "Returning windows to size…" : "Arranging windows…")
+                return true
+            }
             let result = await native.placeDock(request, borrowed: borrowed)
-            progress?.cancel()
-            if progress != nil { clearNotice() }
+            progress.cancel()
+            if await progress.value { clearNotice() }
             DesktopTiming.record(.dockPlacement, span: span, outcome: result.accepted == nil ? .issues : .complete,
                                  total: request.original.count, confirmed: result.accepted?.count ?? 0)
             guard permit === request.permit else { return }
@@ -1040,7 +1040,8 @@ final class DockDrag {
                 return
             }
             guard let change, change == edit.change, outline.displayed(by: event.timestamp) else { return }
-            let request = adjustment(change, drop: edit.drop, group: target.group, divider: edit.seam?.path)
+            var request = adjustment(change, drop: edit.drop, group: target.group, divider: edit.seam?.path)
+            request.allowsRedraw = true
             submit(request, change: change)
             return
         }
