@@ -553,10 +553,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if let statusButton = status.button {
-            statusButton.imagePosition = statusText.isEmpty ? .imageOnly : .imageLeading
-            statusButton.title = statusText.isEmpty ? "" : " " + statusText
+            // Keep the pointer target still during a return. Expanding and
+            // shrinking it with the focus count can move the icon out from
+            // under a click. The menu and canvas already show that count.
             statusButton.toolTip = statusText.isEmpty ? "RichDesktop" : "RichDesktop · " + statusText
-            statusButton.setAccessibilityLabel("RichDesktop")
+            statusButton.setAccessibilityHelp(statusText.isEmpty ? nil : statusText)
         }
         add("Overview", #selector(overview), to: menu, shortcut: .overview)
         add("Desktop", #selector(desktop), to: menu, shortcut: .desktop)
