@@ -33,26 +33,34 @@ struct NativeOrder {
     /// lose a document while WindowServer is catching up with the last move.
     /// A different intervening window must never be raised over by accident.
     func current() -> [NativeWindow]? {
-        let rows = WindowAccessibility.order().filter { $0.process != getpid() && $0.frame.intersects(display) }
         let byNumber = Dictionary(uniqueKeysWithValues: parent.map { ($0.identity.number, $0) })
-        var live: [NativeWindow] = []
-        for row in rows {
-            if live.count == parent.count { break }
-            guard let w = byNumber[row.number], row.process == w.identity.process else {
-                Self.trace.notice("Order return found an intervening window")
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.35
+        while true {
+            let rows = WindowAccessibility.order().filter { $0.process != getpid() && $0.frame.intersects(display) }
+            var live: [NativeWindow] = []
+            for row in rows.prefix(parent.count) {
+                guard let w = byNumber[row.number], row.process == w.identity.process else {
+                    Self.trace.notice("Order return found an intervening window")
+                    return nil
+                }
+                guard w.isCurrent(in: rows), !w.application.isHidden, WindowAccessibility.eligible(w.element),
+                      let frame = w.currentFrame() else {
+                    Self.trace.notice("Order return lost a retained document")
+                    return nil
+                }
+                if !frame.dockMatches(row.frame, tolerance: 1) { break }
+                live.append(w)
+            }
+            if live.count == parent.count { return live }
+            // AX can have answered the final frame write while the compositor
+            // is still moving that window. Observe both again on the placement
+            // queue. No raises are allowed until all live identities agree.
+            guard rows.count >= parent.count, ProcessInfo.processInfo.systemUptime < deadline else {
+                Self.trace.notice("Order return could not reconcile native and accessibility frames")
                 return nil
             }
-            guard w.isCurrent(in: rows), !w.application.isHidden, WindowAccessibility.eligible(w.element) else {
-                Self.trace.notice("Order return lost a retained document")
-                return nil
-            }
-            guard let frame = w.currentFrame(), frame.dockMatches(row.frame, tolerance: 1) else {
-                Self.trace.notice("Order return found different native and accessibility frames")
-                return nil
-            }
-            live.append(w)
+            Thread.sleep(forTimeInterval: 0.012)
         }
-        return live.count == parent.count ? live : nil
     }
 
     func repairPlan(foreground: pid_t?) -> [NativeWindow]? {
