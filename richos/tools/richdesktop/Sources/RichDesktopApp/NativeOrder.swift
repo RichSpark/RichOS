@@ -1,6 +1,7 @@
 import AppKit
 import OSLog
 import RichDesktopCore
+import RichDesktopCore
 
 /// One visit's original documents. The key is checked independently from
 /// stacking. App activation alone does not identify a document.
@@ -28,12 +29,30 @@ struct NativeOrder {
         return NativeOrder(display: display, parent: stack, key: first)
     }
 
+    /// Keep the actual elements across the visit. Rediscovery by geometry can
+    /// lose a document while WindowServer is catching up with the last move.
+    /// A different intervening window must never be raised over by accident.
     func current() -> [NativeWindow]? {
-        let live = WindowAccessibility.snapshot(on: display)
-        guard live.count == parent.count, live.allSatisfy({ window in
-            parent.contains { $0.identity == window.identity && CFEqual($0.element, window.element) }
-        }) else { return nil }
-        return live
+        let rows = WindowAccessibility.order().filter { $0.process != getpid() && $0.frame.intersects(display) }
+        let byNumber = Dictionary(uniqueKeysWithValues: parent.map { ($0.identity.number, $0) })
+        var live: [NativeWindow] = []
+        for row in rows {
+            if live.count == parent.count { break }
+            guard let w = byNumber[row.number], row.process == w.identity.process else {
+                Self.trace.notice("Order return found an intervening window")
+                return nil
+            }
+            guard w.isCurrent(in: rows), !w.application.isHidden, WindowAccessibility.eligible(w.element) else {
+                Self.trace.notice("Order return lost a retained document")
+                return nil
+            }
+            guard let frame = w.currentFrame(), frame.dockMatches(row.frame, tolerance: 1) else {
+                Self.trace.notice("Order return found different native and accessibility frames")
+                return nil
+            }
+            live.append(w)
+        }
+        return live.count == parent.count ? live : nil
     }
 
     func repairPlan(foreground: pid_t?) -> [NativeWindow]? {
@@ -59,7 +78,8 @@ struct NativeOrder {
     func reorder(_ sequence: [NativeWindow], valid: () -> Bool) -> Bool {
         let ids = Set(parent.map(\.identity))
         func stack() -> [WindowIdentity] {
-            WindowAccessibility.order().compactMap { row in
+            let rows = WindowAccessibility.order().filter { $0.process != getpid() && $0.frame.intersects(display) }
+            return rows.prefix(ids.count).compactMap { row in
                 ids.first { $0.number == row.number && $0.process == row.process }
             }
         }
@@ -68,9 +88,16 @@ struct NativeOrder {
         for w in sequence {
             guard valid(), NSRunningApplication.current.isActive, expected == stack(),
                   w.isCurrent(in: WindowAccessibility.order()), WindowAccessibility.eligible(w.element) else { return false }
+            let prior = expected
             w.raise()
-            expected = [w.identity] + expected.filter { $0 != w.identity }
-            guard stack() == expected else { return false }
+            expected = [w.identity] + prior.filter { $0 != w.identity }
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+            var observed = stack()
+            while observed == prior && observed != expected && valid() && ProcessInfo.processInfo.systemUptime < deadline {
+                Thread.sleep(forTimeInterval: 0.006)
+                observed = stack()
+            }
+            guard observed == expected else { return false }
         }
         guard valid(), NSRunningApplication.current.isActive, expected == parent.map(\.identity) else { return false }
         let app = AXUIElementCreateApplication(key.identity.process)
