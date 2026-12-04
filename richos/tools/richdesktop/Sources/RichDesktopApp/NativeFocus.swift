@@ -29,19 +29,27 @@ final class NativeFocus {
         await placements.finishPendingPlacement()
     }
 
-    func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = []) async -> [WindowPlacement] {
+    struct VisitResult {
+        var live: [WindowPlacement] = []
+        var links = DockArrangement()
+        var incompleteRepair = false
+    }
+
+    func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = [],
+               working: WorkingLayout? = nil) async -> VisitResult {
         let generation = placements.currentGeneration
         if parentOrder == nil, let first = desired.first,
            let display = safeAreas().first(where: { $0.intersects(first.frame) }) {
             let active = foreground
             let captured = await placements.run { NativeOrder.capture(on: display, foreground: active) }
-            guard !Task.isCancelled, placements.currentGeneration == generation else { return [] }
+            guard !Task.isCancelled, placements.currentGeneration == generation else { return VisitResult() }
             parentOrder = captured
         }
         let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
-                                              generation: generation)
-        guard !Task.isCancelled, placements.currentGeneration == generation else { return [] }
-        members = accepted.compactMap { windows[$0.windowID] }
+                                              generation: generation, working: working)
+        guard !Task.isCancelled, placements.currentGeneration == generation else { return VisitResult() }
+        if accepted.incompleteRepair { frameIssue?() }
+        members = accepted.live.compactMap { windows[$0.windowID] }
         parentOrder?.visited.formUnion(members.map(\.identity))
         return accepted
     }
@@ -267,20 +275,64 @@ private final class NativePlacementQueue: @unchecked Sendable {
     func finishPendingPlacement() async { await run {} }
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID>,
-               safeAreas: [CGRect], generation: Int) async -> [WindowPlacement] {
+               safeAreas: [CGRect], generation: Int, working: WorkingLayout?) async -> NativeFocus.VisitResult {
         await run {
-            guard self.currentGeneration == generation else { return [] }
+            guard self.currentGeneration == generation else { return .init() }
             let selected = Set(desired.compactMap { windows[$0.windowID]?.identity })
-            _ = self.restore(keeping: selected, safeAreas: safeAreas, generation: generation)
-            var accepted: [WindowPlacement] = []
-            for placement in desired {
-                guard self.currentGeneration == generation else { break }
-                guard let window = windows[placement.windowID], let actual = self.place(window, at: placement.frame,
-                    resize: resize.contains(placement.windowID), safeAreas: safeAreas, generation: generation)
-                else { continue }
-                accepted.append(WindowPlacement(windowID: placement.windowID, frame: actual))
+            var result = NativeFocus.VisitResult()
+            result.incompleteRepair = !self.restore(keeping: selected, safeAreas: safeAreas, generation: generation)
+            guard let working else {
+                for item in desired {
+                    guard self.currentGeneration == generation else { break }
+                    guard let window = windows[item.windowID], let actual = self.place(window, at: item.frame,
+                        resize: resize.contains(item.windowID), safeAreas: safeAreas, generation: generation) else { continue }
+                    result.live.append(WindowPlacement(windowID: item.windowID, frame: actual))
+                }
+                return result
             }
-            return accepted
+
+            // A split is indivisible. Verify every neighbor or repair just
+            // that piece. Other loose documents and pairs stay independent.
+            let links = working.layout.arrangement
+            let scale = working.layout.scale
+            let targets = Dictionary(uniqueKeysWithValues: desired.map { ($0.windowID, $0.frame) })
+            var handled = Set<UUID>()
+            var placed: [UUID: CGRect] = [:]
+            for item in desired where !handled.contains(item.windowID) {
+                guard self.currentGeneration == generation else { break }
+                let key = links.group(of: item.windowID)
+                let group = key.flatMap { links.groups[$0] }
+                let ids = Set(group?.tree.members ?? [item.windowID])
+                handled.formUnion(ids)
+                let participants = windows.filter { ids.contains($0.key) }
+                let original = participants.compactMapValues { $0.currentFrame() }
+                guard original.count == ids.count, ids.allSatisfy({ original[$0] == participants[$0]?.frame }),
+                      let safe = safeAreas.first(where: { $0.contains(group?.frame ?? item.frame) }) else { continue }
+                var request = DockPlacement(windows: participants, released: [:], original: original,
+                                            desired: targets.filter { ids.contains($0.key) }, safe: safe,
+                                            tolerance: 1 / scale, permit: DockWritePermit())
+                request.allowsRedraw = true
+                request.groups = group.map { [$0] } ?? []
+                request.correction = { refusal in
+                    working.accommodating(refusal.id, observed: refusal.observed, original: original)
+                }
+                let answer = request.apply { self.currentGeneration == generation }
+                if !answer.unrestored.isEmpty { result.incompleteRepair = true }
+                guard let accepted = answer.accepted else { continue }
+                for (id, frame) in accepted {
+                    guard let window = participants[id], let before = original[id] else { continue }
+                    self.remember(window, before: before, after: frame)
+                    placed[id] = frame
+                }
+                if let key, let group {
+                    result.links.groups[key] = answer.adjusted?.after.groups[key] ?? group
+                    for id in ids { result.links.looseSizes[id] = links.looseSizes[id] }
+                }
+            }
+            result.live = desired.compactMap { item in
+                placed[item.windowID].map { WindowPlacement(windowID: item.windowID, frame: $0) }
+            }
+            return result
         }
     }
 

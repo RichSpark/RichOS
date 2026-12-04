@@ -3072,7 +3072,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.updateControls()
             let desired = plan.map { working in working.placements.filter { !working.previewOnly.contains($0.windowID) } }
                 ?? FocusLayout.place(candidates, in: primaryFits ? reserved : safe).live
-            let live = await self.focus.apply(desired, windows: self.nativeWindows, resize: plan == nil ? resize : selectedIDs)
+            let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize, working: plan)
+            let live = applied.live
             guard !Task.isCancelled, self.generation == token else { return }
             self.liveFrames = Dictionary(uniqueKeysWithValues: live.map { ($0.windowID, $0.frame) })
             self.trace.info("placed \(live.count, privacy: .public) of \(ids.count, privacy: .public) selected windows (\(candidates.count, privacy: .public) linked, \(desired.count, privacy: .public) planned)")
@@ -3118,12 +3119,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DesktopTiming.record(.desktopHandoff, span: span, outcome: .unavailable, total: ids.count)
             }
             self.loadingFocus = false
+            if live.count < desired.count || plan?.previewOnly.isEmpty == false {
+                self.showFocusNotice("Some windows couldn’t fit together. Choose a window in the member list to open it individually.")
+            }
             if canvasLeaves == nil {
                 self.surface.hint = live.isEmpty ? "Preview. The selected windows could not be placed here." : "In This View"
             }
             self.renderCanvasActions()
             if !live.isEmpty {
-                self.docking.attach(self.nativeWindows, frames: self.liveFrames, links: plan?.layout.arrangement ?? .init(),
+                self.docking.attach(self.nativeWindows, frames: self.liveFrames, links: applied.links,
                                     scale: self.displayScale)
                 self.recordDraft(links: self.docking.arrangement, edited: false)
                 self.refreshDocking()

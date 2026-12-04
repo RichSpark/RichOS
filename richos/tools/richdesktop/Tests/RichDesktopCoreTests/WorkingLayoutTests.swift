@@ -62,6 +62,20 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(saved.fit([a, b, c], in: wide, scale: 2, limits: [:], zoom: false), saved)
     }
 
+    func testOneMeasuredMinimumFitsOnlyTheAffectedPairAndLeavesTheParentAlone() throws {
+        let saved = try sample()
+        let visit = try XCTUnwrap(saved.fit([a, c], in: small, scale: 1, limits: [:], zoom: true))
+        let frames = visit.layout.arrangement.frames(scale: 1)
+        var size = try XCTUnwrap(frames[a]?.size)
+        size.width += 45
+        let adjusted = try XCTUnwrap(visit.accommodating(a, observed: size, original: frames))
+        XCTAssertEqual(adjusted.result[a]?.size, size)
+        XCTAssertEqual(adjusted.result[a]?.maxX, adjusted.result[c]?.minX)
+        XCTAssertEqual(adjusted.after.frames(scale: 1), adjusted.result)
+        XCTAssertEqual(visit.layout.arrangement.frames(scale: 1), frames)
+        XCTAssertNil(visit.accommodating(a, observed: CGSize(width: 1200, height: 400), original: frames))
+    }
+
     func testClampBecomesTheLiveDividerOnlyForThisVisit() throws {
         let saved = try sample()
         let visit = try XCTUnwrap(saved.fit([a, b, c], in: small, scale: 2,

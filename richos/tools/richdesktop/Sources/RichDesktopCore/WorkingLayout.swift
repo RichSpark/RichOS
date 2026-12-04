@@ -125,6 +125,51 @@ public struct WorkingLayout: Equatable, Sendable {
         return visit
     }
 
+    /// A real app may reveal a minimum or cell size only during placement.
+    /// Allow one different, verified fit of that piece. Never change another
+    /// piece, add an overlap or write the adaptation back to the snapshot.
+    public func accommodating(_ id: UUID, observed: CGSize, original: [UUID: CGRect]) -> DockChange? {
+        guard let item = placements.first(where: { $0.windowID == id }), item.frame.size != observed,
+              observed.width > 0, observed.height > 0 else { return nil }
+        var next = layout.arrangement
+        let area = layout.area
+        var result: [UUID: CGRect]
+        if let key = next.group(of: id), var group = next.groups[key] {
+            let limits = [id: observed]
+            let minimum = group.tree.minimum(limits)
+            guard minimum.width <= area.width, minimum.height <= area.height else { return nil }
+            group.frame.size.width = max(group.frame.width, minimum.width)
+            group.frame.size.height = max(group.frame.height, minimum.height)
+            group.frame.origin.x = min(group.frame.minX, area.maxX - group.frame.width)
+            group.frame.origin.y = min(group.frame.minY, area.maxY - group.frame.height)
+            guard var fitted = group.realized(limits: limits, scale: layout.scale) else { return nil }
+            for axis in [true, false] {
+                guard let frame = fitted.plan(scale: layout.scale)?.frames[id] else { return nil }
+                let delta = axis ? observed.width - frame.width : observed.height - frame.height
+                if delta == 0 { continue }
+                let sides: [DockSide] = axis ? [.right, .left] : [.below, .above]
+                guard let adjusted = sides.compactMap({ side -> DockLayout? in
+                    let edge = axis ? (side.leading ? frame.minX - delta : frame.maxX + delta)
+                                    : (side.leading ? frame.minY - delta : frame.maxY + delta)
+                    return fitted.adjusting(id, side: side, to: edge, inside: area, scale: layout.scale)
+                }).first else { return nil }
+                fitted = adjusted
+            }
+            guard let frames = fitted.plan(scale: layout.scale)?.frames else { return nil }
+            next.groups[key] = fitted
+            result = frames
+        } else {
+            let x = min(item.frame.minX, area.maxX - observed.width)
+            let y = min(item.frame.minY, area.maxY - observed.height)
+            result = [id: CGRect(origin: CGPoint(x: x, y: y), size: observed)]
+        }
+        guard result.keys == original.keys, result[id]?.size == observed,
+              result.values.allSatisfy({ area.contains($0) }) else { return nil }
+        let others = placements.filter { result[$0.windowID] == nil && !previewOnly.contains($0.windowID) }
+        for frame in result.values where others.contains(where: { !$0.frame.intersection(frame).isEmpty }) { return nil }
+        return DockChange(name: "Fit View", before: layout.arrangement, after: next, original: original, result: result)
+    }
+
     /// Try rows and columns in spatial order. Each row gets its own
     /// minimum height and each member its own minimum width. A temporary
     /// packing never creates a permanent link between independent pieces.
