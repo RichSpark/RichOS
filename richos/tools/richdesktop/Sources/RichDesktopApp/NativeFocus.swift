@@ -84,7 +84,14 @@ final class NativeFocus {
         return result
     }
 
-    func reassert(on panel: NSPanel, display: CGRect, keeping key: NativeWindow?) async -> Bool {
+    // Only compare the press count during a handoff. There is no global
+    // click listener, content capture or synthesized input.
+    nonisolated static var presses: UInt32 {
+        CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+    }
+
+    func reassert(on panel: NSPanel, display: CGRect, keeping key: NativeWindow?,
+                  since presses: UInt32? = nil) async -> Bool {
         let generation = placements.currentGeneration
         let before = WindowAccessibility.order()
         let ids = Set(members.map { $0.identity.number })
@@ -102,8 +109,8 @@ final class NativeFocus {
         let ordered = members.reversed().filter { $0.identity != selected?.identity } + [selected].compactMap { $0 }
         let wanted = ordered.reversed().map(\.identity.number)
         let front = foreign.prefix(wanted.count).map(\.number)
-        if front != wanted {
-            await placements.raise(ordered, generation: generation)
+        if front != wanted, presses == nil || Self.presses == presses {
+            await placements.raise(ordered, generation: generation, since: presses)
         }
         guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
         let stable = await observe(timeout: .milliseconds(180)) { self.isOrdered(on: panel, display: display) }
@@ -136,14 +143,16 @@ final class NativeFocus {
         }
     }
 
-    func activate(_ window: NativeWindow) async -> Bool {
+    func activate(_ window: NativeWindow, since presses: UInt32? = nil) async -> Bool {
         let generation = placements.currentGeneration
         if await hasKeyboard(window) { return true }
-        guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
+        guard !Task.isCancelled, placements.currentGeneration == generation,
+              presses == nil || presses == Self.presses else { return false }
         let activated: Bool
         if #available(macOS 14, *) {
             if !NSApp.isActive { NSApp.activate() }
             guard await observe({ NSApp.isActive }) else { return false }
+            guard presses == nil || presses == Self.presses else { return false }
             NSApp.yieldActivation(to: window.application)
             activated = window.application.activate(from: NSRunningApplication.current, options: [])
         } else {
@@ -152,21 +161,21 @@ final class NativeFocus {
         guard activated, await observe({ window.application.isActive }), !Task.isCancelled else { return false }
         guard placements.currentGeneration == generation else { return false }
         if await hasKeyboard(window) { return true }
-        await placements.raise([window], generation: generation)
+        await placements.raise([window], generation: generation, since: presses)
         guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
         return await hasKeyboard(window)
     }
 
-    /// Once the requested document has had the keyboard, a person can
-    /// immediately click another exposed member. Verify that exact document
-    /// instead of tearing down a usable visit or taking the keyboard back.
-    func verifyHandoff(to requested: NativeWindow, initiallyConfirmed: Bool) async -> Bool {
+    /// A person can click an exposed member before the first keyboard
+    /// check returns. Accept that choice only after a new press and a
+    /// positive identity and keyboard check on another selected document.
+    func verifyHandoff(to requested: NativeWindow, since presses: UInt32) async -> Bool {
         let generation = placements.currentGeneration
         let deadline = ProcessInfo.processInfo.systemUptime + 0.18
         repeat {
             guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
             if await hasKeyboard(requested) { return true }
-            if initiallyConfirmed {
+            if Self.presses != presses {
                 for other in members where other.identity != requested.identity && other.application.isActive {
                     if await hasKeyboard(other) {
                         trace.info("Handoff confirmed a subsequent member selection")
@@ -424,11 +433,12 @@ private final class NativePlacementQueue: @unchecked Sendable {
         await run { self.placeVerified(request, generation: generation) }
     }
 
-    func raise(_ windows: [NativeWindow], generation: Int) async {
+    func raise(_ windows: [NativeWindow], generation: Int, since presses: UInt32? = nil) async {
         await run {
             let visible = WindowAccessibility.order()
             for window in windows {
                 guard self.currentGeneration == generation else { break }
+                if let presses, NativeFocus.presses != presses { break }
                 if window.isCurrent(in: visible) { window.raise() }
             }
         }
@@ -461,23 +471,27 @@ private final class NativePlacementQueue: @unchecked Sendable {
     }
 
     private func restore(keeping selected: Set<WindowIdentity>, safeAreas: [CGRect], generation: Int) -> Bool {
+        let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
         var complete = true
         for identity in Array(moves.keys) where !selected.contains(identity) {
             guard currentGeneration == generation else { return false }
             guard let move = moves[identity], move.window.isCurrent(in: WindowAccessibility.order()),
                   let live = move.window.currentFrame() else {
+                trace.notice("Return could not verify a retained window")
                 moves[identity] = nil
                 complete = false
                 continue
             }
             let before = CGRect(origin: live.origin == move.applied.origin ? move.original.origin : live.origin,
                                 size: live.size == move.applied.size ? move.original.size : live.size)
+            if live != move.applied { trace.info("Return preserved independently changed native geometry") }
             let strip = CGRect(x: before.minX, y: before.minY, width: before.width, height: min(22, before.height))
             let safe = safeAreas.first { area in
                 let visible = area.intersection(strip)
                 return visible.width >= min(80, strip.width) && visible.height == strip.height
             }
             guard let safe, let actual = position(move.window, from: live, to: before, safe: safe, generation: generation) else {
+                trace.notice("Return could not place a retained window")
                 if currentGeneration == generation { moves[identity] = nil }
                 complete = false
                 continue

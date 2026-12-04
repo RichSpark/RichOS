@@ -3475,6 +3475,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Let the real placement run during the animation. If native
             // constraints change the result, animate only that correction.
             motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(desired)))
+            let presses = NativeFocus.presses
             let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize,
                                                 working: plan, keeping: parents, recent: available)
             let live = applied.live
@@ -3489,10 +3490,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let keyWindow = primary.flatMap { self.liveFrames[$0] == nil ? nil : self.nativeWindows[$0] }
             if let window = keyWindow ?? self.focus.members.first {
                 self.trace.info("handoff requesting keyboard focus")
-                let initial = await self.focus.activate(window)
+                _ = await self.focus.activate(window, since: presses)
                 guard !Task.isCancelled, self.generation == token else { return }
-                let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame, keeping: window)
-                let activated = await self.focus.verifyHandoff(to: window, initiallyConfirmed: initial)
+                let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame,
+                                                        keeping: window, since: presses)
+                let activated = await self.focus.verifyHandoff(to: window, since: presses)
                 guard !Task.isCancelled, self.generation == token else { return }
                 self.trace.info("handoff activation \(activated, privacy: .public), verified order \(ordered, privacy: .public)")
                 DesktopTiming.record(.desktopHandoff, span: span, outcome: activated && ordered ? .complete : .issues,
