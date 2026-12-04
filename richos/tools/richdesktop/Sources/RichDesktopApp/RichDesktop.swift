@@ -702,10 +702,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         choice.open = { [weak self] in
             guard let self, let choice = self.choice, let id = current.workspaceID else { return }
-            if current == .canvas(desktopTile), picturedStack == nil || !checkDeskPicture() {
-                surface.showNotice("The windows changed. Check the selection and try again.")
-                return
-            }
             let ids = sweep.map(\.id).filter(choice.selected.contains)
             guard !ids.isEmpty else { return }
             openFraming(id, members: ids)
@@ -2752,7 +2748,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
-        if commit, current == .canvas(desktopTile), picturedStack == nil || !checkDeskPicture() {
+        if commit, choice != nil, current == .canvas(desktopTile), picturedStack == nil || !checkDeskPicture() {
             sweepChanged = true
         }
         guard !sweepChanged, frozenSweep == sweep else {
@@ -2807,10 +2803,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if workspace == desktopTile, current == .canvas(desktopTile) {
             // A sweep borrows exactly what was shown. Never substitute a
             // matching document or launch an app when the stack has changed.
-            let stack = WindowAccessibility.order()
+            guard !returning, let stack = picturedStack, checkDeskPicture() else {
+                surface.highlighted = choice?.selected ?? []
+                sweepSpan = nil
+                surface.showNotice("The windows changed. Choose them again.")
+                return
+            }
             let byNumber = Dictionary(uniqueKeysWithValues: deskWindows.map { ($0.value.identity.number, $0.key) })
             let currentOrder = stack.compactMap { byNumber[$0.number] }
-            guard !returning, currentOrder == desk?.items.map(\.id),
+            guard currentOrder == desk?.items.map(\.id),
                   deskWindows.values.allSatisfy({ window in
                       window.isCurrent(in: stack) && stack.first { $0.number == window.identity.number }?.frame == window.frame
                   }) else {
