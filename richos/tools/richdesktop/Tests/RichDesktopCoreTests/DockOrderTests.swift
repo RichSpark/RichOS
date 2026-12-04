@@ -1,0 +1,30 @@
+import XCTest
+@testable import RichDesktopCore
+
+final class DockOrderTests: XCTestCase {
+    func testInterleavedPassiveNoteAndPeer() {
+        let parent = ["a", "note", "peer", "pdf"]
+        let live = ["pdf", "a", "note", "peer"]
+        XCTAssertEqual(DockOrder.raises(from: live, to: parent, visited: ["a","pdf"]), ["peer","note","a"])
+        XCTAssertEqual(DockOrder.raises(from: parent, to: parent, visited: ["a"]), [])
+        XCTAssertNil(DockOrder.raises(from: ["pdf","peer","note","a"], to: parent, visited: ["a","pdf"]))
+        XCTAssertNil(DockOrder.raises(from: ["a","note","other","pdf"], to: parent, visited: ["a","pdf"]))
+    }
+
+    func testMinimumRaisesForEveryFourWindowOrder() throws {
+        let target = [1,2,3,4]
+        for a in target {
+            for b in target where b != a {
+                for c in target where c != a && c != b {
+                    let live = [a,b,c] + target.filter { ![a,b,c].contains($0) }
+                    let raises = try XCTUnwrap(DockOrder.raises(from: live, to: target, visited: Set(target)))
+                    func applying(_ steps: [Int]) -> [Int] {
+                        steps.reduce(live) { stack, id in [id] + stack.filter { $0 != id } }
+                    }
+                    XCTAssertEqual(applying(raises), target)
+                    for id in raises { XCTAssertNotEqual(applying(raises.filter { $0 != id }), target) }
+                }
+            }
+        }
+    }
+}

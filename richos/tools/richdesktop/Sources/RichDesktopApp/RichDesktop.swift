@@ -179,6 +179,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         status.button?.setAccessibilityLabel("RichDesktop")
         status.button?.toolTip = "RichDesktop"
+        focus.orderIssue = { [weak self] in
+            self?.showFocusNotice("Window order changed. Select the document you want to continue in.")
+        }
         docking.notice = { [weak self] message in self?.showFocusNotice(message) }
         docking.changed = { [weak self] in self?.rebuildMenu() }
         refreshDocking()

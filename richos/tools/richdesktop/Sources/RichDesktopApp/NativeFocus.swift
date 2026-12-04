@@ -9,6 +9,13 @@ final class NativeFocus {
     private let placements = NativePlacementQueue()
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     private(set) var members: [NativeWindow] = []
+    private var parentOrder: NativeOrder?
+    var orderIssue: (() -> Void)?
+
+    private var foreground: pid_t? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != owner else { return nil }
+        return pid
+    }
     var ungroupedFrontWindows: Set<WindowIdentity> = []
 
     func selectionChanged() {
@@ -23,10 +30,18 @@ final class NativeFocus {
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = []) async -> [WindowPlacement] {
         let generation = placements.currentGeneration
+        if parentOrder == nil, let first = desired.first,
+           let display = safeAreas().first(where: { $0.intersects(first.frame) }) {
+            let active = foreground
+            let captured = await placements.run { NativeOrder.capture(on: display, foreground: active) }
+            guard !Task.isCancelled, placements.currentGeneration == generation else { return [] }
+            parentOrder = captured
+        }
         let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
                                               generation: generation)
         guard !Task.isCancelled, placements.currentGeneration == generation else { return [] }
         members = accepted.compactMap { windows[$0.windowID] }
+        parentOrder?.visited.formUnion(members.map(\.identity))
         return accepted
     }
 
@@ -92,7 +107,60 @@ final class NativeFocus {
 
     func exit() async {
         members.removeAll()
-        await placements.restore(safeAreas: safeAreas(), generation: placements.currentGeneration)
+        let generation = placements.currentGeneration
+        await placements.restore(safeAreas: safeAreas(), generation: generation)
+        guard !Task.isCancelled, generation == placements.currentGeneration, let original = parentOrder else { return }
+        let span = DesktopTiming.Span()
+        let restored = await restoreOrder(original, generation: generation)
+        guard !Task.isCancelled, generation == placements.currentGeneration else { return }
+        parentOrder = nil
+        DesktopTiming.record(.dockReturn, span: span, outcome: restored ? .complete : .issues)
+        if !restored { orderIssue?() }
+    }
+
+    func bringForward(_ members: [NativeWindow], key: NativeWindow) async -> Bool {
+        let generation = placements.currentGeneration
+        guard let display = safeAreas().first(where: { $0.intersects(key.frame) }) else { return false }
+        let stack = await placements.run { WindowAccessibility.snapshot(on: display) }
+        let ids = Set(members.map(\.identity))
+        guard ids.isSubset(of: Set(stack.map(\.identity))), generation == placements.currentGeneration else { return false }
+        let ordered = members + stack.filter { !ids.contains($0.identity) }
+        let target = NativeOrder(display: display, parent: ordered, key: key, visited: ids)
+        return await restoreOrder(target, generation: generation, explicit: true)
+    }
+
+    private func restoreOrder(_ original: NativeOrder, generation: Int, explicit: Bool = false) async -> Bool {
+        let active = foreground
+        if await placements.run({ original.verified() }) { return true }
+        guard let sequence = await placements.run({ original.repairPlan(foreground: explicit ? nil : active) }),
+              placements.currentGeneration == generation, !Task.isCancelled, foreground == active else { return false }
+        // Keep focus here while raising other apps' documents. Raising a
+        // same-app peer with that app active would briefly redirect typing.
+        if !NSApp.isActive {
+            if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+            if !NSApp.isActive {
+                let process = owner
+                await placements.run {
+                    let own = AXUIElementCreateApplication(process)
+                    AXUIElementSetMessagingTimeout(own, 0.12)
+                    _ = AXUIElementSetAttributeValue(own, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                }
+            }
+        }
+        guard await observe({ NSApp.isActive }), placements.currentGeneration == generation, !Task.isCancelled else { return false }
+        let queue = placements
+        let ordered = await queue.run { original.reorder(sequence) { queue.currentGeneration == generation } }
+        guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return false }
+        let target = original.key.application
+        if #available(macOS 14, *) {
+            NSApp.yieldActivation(to: target)
+            _ = target.activate(from: .current, options: [])
+        } else {
+            _ = target.activate(options: [.activateIgnoringOtherApps])
+        }
+        guard await observe({ target.isActive }), placements.currentGeneration == generation, !Task.isCancelled else { return false }
+        let verified = await placements.run { original.verified() }
+        return ordered && verified
     }
 
     private func safeAreas() -> [CGRect] {
@@ -217,7 +285,8 @@ private final class NativePlacementQueue: @unchecked Sendable {
         }
     }
 
-    private func run<T>(_ action: @escaping () -> T) async -> T {
+
+    func run<T>(_ action: @escaping () -> T) async -> T {
         await withCheckedContinuation { continuation in
             queue.async { continuation.resume(returning: action()) }
         }
