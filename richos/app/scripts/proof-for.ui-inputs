@@ -69,7 +69,7 @@
 @home   richos/app/ui/home.js richos/app/ui/home-growth.js richos/app/ui/home-video.js richos/app/ui/home.css richos/app/ui/swearmeter.js richos/app/ui/home/field-engine.js richos/app/ui/home/field-ghost.js richos/app/ui/home/field-prep.js richos/app/ui/home/field-ref.js
 @splash  richos/app/ui/splash.js richos/app/ui/splash-library.js richos/app/ui/splash.css richos/app/ui/theme-boot.js
 @phone   richos/app/ui/phone.js richos/app/ui/qr.js
-@app-title-styles richos/app/ui/chat-list.css richos/app/ui/cleaner.css richos/app/ui/context-meter.css richos/app/ui/dictation-overlay.css richos/app/ui/fonts/fonts.css richos/app/ui/home.css richos/app/ui/instructions-update.css richos/app/ui/keep-alive.css richos/app/ui/openings.css richos/app/ui/search-folder-settings.css richos/app/ui/speckle.css richos/app/ui/splash.css richos/app/ui/style.css richos/app/ui/suite-tools.css richos/app/ui/terminal-and-git.css richos/app/ui/video-anywhere.css
+@app-title-styles richos/app/ui/chat-list.css richos/app/ui/cleaner.css richos/app/ui/context-meter.css richos/app/ui/dictation-overlay.css richos/app/ui/fonts/fonts.css richos/app/ui/home.css richos/app/ui/instructions-update.css richos/app/ui/keep-alive.css richos/app/ui/openings.css richos/app/ui/search-folder-settings.css richos/app/ui/speckle.css richos/app/ui/splash.css richos/app/ui/style.css richos/app/ui/suite-tools.css richos/app/ui/terminal-and-git.css richos/app/ui/video-anywhere.css richos/app/ui/writing-notice.css
 
 # FIXTURES (`ui/tests/fixtures/*`) are named on the row of the suite that LOADS them, found by
 # reference in the suite's code (`path.join(__dirname, "fixtures", "<name>")`,
