@@ -589,7 +589,7 @@ final class DockDrag {
                 layout.releaseChangedMember(nativeResize, scale: 1 / request.tolerance)
                 notice("The group couldn’t take that size. Check the separate window.")
             } else if !result.unrestored.isEmpty {
-                notice("Some windows changed. Check their positions before trying again.")
+                notice("Couldn’t verify every window. Check their positions before trying again.")
             } else if result.accepted == nil {
                 notice(result.refusal == nil ? "Couldn’t place the windows. Check them and try again." :
                     "That size didn’t fit. Drag again to see the updated choices.")
