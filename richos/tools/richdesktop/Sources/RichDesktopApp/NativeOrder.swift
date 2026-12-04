@@ -1,9 +1,11 @@
 import AppKit
+import OSLog
 import RichDesktopCore
 
 /// One visit's original documents. The key is checked independently from
 /// stacking. App activation alone does not identify a document.
 struct NativeOrder {
+    private static let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     let display: CGRect
     let parent: [NativeWindow]
     let key: NativeWindow
@@ -19,7 +21,10 @@ struct NativeOrder {
     static func capture(on display: CGRect, foreground: pid_t?) -> NativeOrder? {
         let stack = WindowAccessibility.snapshot(on: display)
         guard let first = stack.first, foreground == nil || foreground == first.identity.process,
-              focused(first) else { return nil }
+              focused(first) else {
+            trace.notice("Order capture skipped because no front document was verified")
+            return nil
+        }
         return NativeOrder(display: display, parent: stack, key: first)
     }
 
@@ -32,10 +37,19 @@ struct NativeOrder {
     }
 
     func repairPlan(foreground: pid_t?) -> [NativeWindow]? {
-        guard let live = current(), let front = live.first,
-              foreground == nil || (front.identity.process == foreground && Self.focused(front) &&
-                                    (front.identity == key.identity || visited.contains(front.identity))),
-              let ids = DockOrder.raises(from: live.map(\.identity), to: parent.map(\.identity), visited: visited) else { return nil }
+        guard let live = current(), let front = live.first else {
+            Self.trace.notice("Order return skipped because the live documents changed")
+            return nil
+        }
+        guard foreground == nil || (front.identity.process == foreground && Self.focused(front) &&
+                                    (front.identity == key.identity || visited.contains(front.identity))) else {
+            Self.trace.notice("Order return preserved an independent or unverified front document")
+            return nil
+        }
+        guard let ids = DockOrder.raises(from: live.map(\.identity), to: parent.map(\.identity), visited: visited) else {
+            Self.trace.notice("Order return preserved an independent stack change")
+            return nil
+        }
         let byID = Dictionary(uniqueKeysWithValues: parent.map { ($0.identity, $0) })
         return ids.compactMap { byID[$0] }
     }

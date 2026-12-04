@@ -147,7 +147,10 @@ final class NativeFocus {
                 }
             }
         }
-        guard await observe({ NSApp.isActive }), placements.currentGeneration == generation, !Task.isCancelled else { return false }
+        guard await observe({ NSApp.isActive }), placements.currentGeneration == generation, !Task.isCancelled else {
+            trace.notice("Order return could not establish temporary keyboard ownership")
+            return false
+        }
         let queue = placements
         let ordered = await queue.run { original.reorder(sequence) { queue.currentGeneration == generation } }
         guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return false }
@@ -158,8 +161,13 @@ final class NativeFocus {
         } else {
             _ = target.activate(options: [.activateIgnoringOtherApps])
         }
-        guard await observe({ target.isActive }), placements.currentGeneration == generation, !Task.isCancelled else { return false }
+        guard await observe({ target.isActive }), placements.currentGeneration == generation, !Task.isCancelled else {
+            trace.notice("Order return could not reactivate the intended application")
+            return false
+        }
         let verified = await placements.run { original.verified() }
+        if !ordered { trace.notice("Order return could not establish the intermediate stack") }
+        if !verified { trace.notice("Order return could not verify the final stack and keyboard destination") }
         return ordered && verified
     }
 
