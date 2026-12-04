@@ -3055,12 +3055,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
             }
-            self.nativeWindows = linked
             if reopening, let saved {
-                for item in saved.placements where item.source?.kind == .richFiles || item.source?.kind == .richOS {
-                    self.nativeWindows.removeValue(forKey: item.windowID)
+                for item in saved.placements {
+                    guard let source = item.source, source.kind == .richFiles || source.kind == .richOS,
+                          let window = linked[item.windowID] else { continue }
+                    let fresh = await SuiteSources.capture(window, includingShelf: true)
+                    guard !Task.isCancelled, self.generation == token else { return }
+                    // Preserve an exact live match. Any difference still goes
+                    // through the owning app's explicit restore contract.
+                    if fresh.map(source.matchesSuiteSnapshot) != true { linked[item.windowID] = nil }
                 }
             }
+            self.nativeWindows = linked
             self.updatePlaces(workspace, with: self.nativeWindows)
             let stageManagerEnabled = CFPreferencesCopyAppValue("GloballyEnabled" as CFString,
                                                                 "com.apple.WindowManager" as CFString) as? Bool == true

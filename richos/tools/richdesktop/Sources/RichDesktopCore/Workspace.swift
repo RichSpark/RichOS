@@ -12,6 +12,21 @@ public struct WindowSource: Codable, Equatable, Sendable {
     public var bookmark: Data?
     public var suiteState: Data?
 
+    /// Only compare an already identified window with its owner's fresh
+    /// snapshot. Key order is immaterial. Array order, reference identity,
+    /// tabs, Shelf contents and conversation state must all agree.
+    public func matchesSuiteSnapshot(_ live: WindowSource) -> Bool {
+        guard kind == .richFiles || kind == .richOS, kind == live.kind,
+              bundleIdentifier == live.bundleIdentifier else { return false }
+        func canonical(_ bytes: Data?) -> Data? {
+            guard let bytes, let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  !object.isEmpty else { return nil }
+            return try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        }
+        guard let saved = canonical(suiteState) else { return false }
+        return saved == canonical(live.suiteState)
+    }
+
     public init(kind: Kind, bundleIdentifier: String, url: URL? = nil, bookmark: Data? = nil, suiteState: Data? = nil) {
         self.kind = kind
         self.bundleIdentifier = bundleIdentifier

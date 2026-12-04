@@ -2,6 +2,20 @@ import XCTest
 @testable import RichDesktopCore
 
 final class LayoutStoreTests: XCTestCase {
+    func testSuiteRecallRequiresExactOwnerSnapshotButIgnoresObjectKeyOrder() {
+        func source(_ json: String, owner: String = "files") -> WindowSource {
+            WindowSource(kind: .richFiles, bundleIdentifier: owner, suiteState: Data(json.utf8))
+        }
+        let saved = source(#"{"session":"one","shelf":[1,2]}"#)
+        XCTAssertTrue(saved.matchesSuiteSnapshot(source(#"{"shelf":[1,2],"session":"one"}"#)))
+        XCTAssertFalse(saved.matchesSuiteSnapshot(source(#"{"session":"two","shelf":[1,2]}"#)))
+        XCTAssertFalse(saved.matchesSuiteSnapshot(source(#"{"session":"one","shelf":[2,1]}"#)))
+        XCTAssertFalse(saved.matchesSuiteSnapshot(source(#"{"session":"one","shelf":[1,2]}"#, owner: "other")))
+        for invalid in ["", "{}", "[]", "broken"] {
+            XCTAssertFalse(source(invalid).matchesSuiteSnapshot(source(invalid)))
+        }
+    }
+
     private var folder: URL!
     private var store: WorkspaceStore { WorkspaceStore(file: folder.appendingPathComponent("Workspaces.json")) }
 
