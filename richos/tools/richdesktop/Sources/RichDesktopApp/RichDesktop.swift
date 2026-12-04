@@ -210,6 +210,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         status.button?.setAccessibilityLabel("RichDesktop")
         status.button?.toolTip = "RichDesktop"
+        focus.frameIssue = { [weak self] in
+            self?.showFocusNotice("Some windows couldn’t return to their earlier positions. Choose them on Desktop.")
+        }
         focus.orderIssue = { [weak self] in
             self?.showFocusNotice("Window order changed. Select the document you want to continue in.")
         }

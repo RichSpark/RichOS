@@ -54,7 +54,7 @@ struct DockPlacement {
     let permit: DockWritePermit
     var titleEndpoint: (id: UUID, frame: CGRect)?
     var groups: [DockLayout] = []
-    var changingFill = false
+    var allowsRedraw = false
     var correction: ((Refusal) -> DockChange?)? = nil
 
     private func live(_ id: UUID) -> CGRect? {
@@ -138,12 +138,7 @@ struct DockPlacement {
             switch field {
             case .move(let point): answered = WindowAccessibility.move(window.element, to: point)
             case .resize(let size):
-                // A full-display redraw in RichFiles can take over a second.
-                // Give this single explicit resize time to answer on the
-                // worker. Never resend a timeout or accept a late result.
-                if changingFill { AXUIElementSetMessagingTimeout(window.element, 1.6) }
                 answered = WindowAccessibility.resize(window.element, to: size)
-                if changingFill { AXUIElementSetMessagingTimeout(window.element, 0.18) }
             }
             let first = live(id)
             let immediate = first != nil
@@ -175,8 +170,16 @@ struct DockPlacement {
             return last[id]?.dockMatches(target, tolerance: tolerance) == true
         }
 
-        for id in ids {
-            if let window = windows[id] { AXUIElementSetMessagingTimeout(window.element, 0.18) }
+        // A large explicit layout change can keep an app redrawing after
+        // it answers the size request. Even the eligibility read before
+        // the next move can then time out. Allow that redraw throughout
+        // this transaction on the worker. Never repeat a write on timeout.
+        let participants = ids.compactMap { windows[$0]?.element }
+        for element in participants { AXUIElementSetMessagingTimeout(element, allowsRedraw ? 1.6 : 0.18) }
+        defer {
+            if allowsRedraw {
+                for element in participants { AXUIElementSetMessagingTimeout(element, 0.18) }
+            }
         }
         // Quartz reports the release before the app necessarily processes
         // its final native movement. Read back the exact element on the worker.

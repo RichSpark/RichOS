@@ -11,6 +11,7 @@ final class NativeFocus {
     private(set) var members: [NativeWindow] = []
     private var parentOrder: NativeOrder?
     var orderIssue: (() -> Void)?
+    var frameIssue: (() -> Void)?
 
     private var foreground: pid_t? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != owner else { return nil }
@@ -132,7 +133,8 @@ final class NativeFocus {
     func exit() async {
         members.removeAll()
         let generation = placements.currentGeneration
-        await placements.restore(safeAreas: safeAreas(), generation: generation)
+        let restored = await placements.restore(safeAreas: safeAreas(), generation: generation)
+        if !restored, generation == placements.currentGeneration { frameIssue?() }
         guard !Task.isCancelled, generation == placements.currentGeneration, let original = parentOrder else { return }
         let span = DesktopTiming.Span()
         let outcome = await restoreOrder(original, generation: generation)
@@ -269,7 +271,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
         await run {
             guard self.currentGeneration == generation else { return [] }
             let selected = Set(desired.compactMap { windows[$0.windowID]?.identity })
-            self.restore(keeping: selected, safeAreas: safeAreas)
+            _ = self.restore(keeping: selected, safeAreas: safeAreas, generation: generation)
             var accepted: [WindowPlacement] = []
             for placement in desired {
                 guard self.currentGeneration == generation else { break }
@@ -316,59 +318,59 @@ private final class NativePlacementQueue: @unchecked Sendable {
         }
     }
 
-    func restore(safeAreas: [CGRect], generation: Int) async {
-        await run {
-            guard self.currentGeneration == generation else { return }
-            self.restore(keeping: [], safeAreas: safeAreas)
-        }
+    func restore(safeAreas: [CGRect], generation: Int) async -> Bool {
+        await run { self.restore(keeping: [], safeAreas: safeAreas, generation: generation) }
+    }
+
+    /// Use the same identity check, readback and bounded repair as a live
+    /// edit. Never adopt an unrelated move between the size and position.
+    private func position(_ window: NativeWindow, from original: CGRect, to frame: CGRect,
+                          safe: CGRect, generation: Int) -> CGRect? {
+        guard currentGeneration == generation, window.isCurrent(in: WindowAccessibility.order()) else { return nil }
+        if original == frame { return window.currentFrame() == original ? original : nil }
+        let id = UUID()
+        var request = DockPlacement(windows: [id: window], released: [:], original: [id: original], desired: [id: frame],
+                                    safe: safe, tolerance: 0.5, permit: DockWritePermit())
+        request.allowsRedraw = true
+        return request.apply { self.currentGeneration == generation }.accepted?[id]
     }
 
     private func place(_ window: NativeWindow, at frame: CGRect, resize: Bool, safeAreas: [CGRect], generation: Int) -> CGRect? {
-        guard window.isCurrent(in: WindowAccessibility.order()), let original = window.currentFrame() else { return nil }
-        if original.size != frame.size {
-            guard resize, safeAreas.contains(where: { $0.contains(frame) }) else { return nil }
-            _ = WindowAccessibility.resize(window.element, to: frame.size)
-        }
-        if original.origin != frame.origin || original.size != frame.size, currentGeneration == generation {
-            _ = WindowAccessibility.move(window.element, to: frame.origin)
-        }
-        guard let actual = window.currentFrame() else { return nil }
-        if actual != original {
-            remember(window, before: original, after: actual)
-        }
-        // WindowServer can snap a point to the physical pixel grid on a scaled display.
-        // Keep the observed frame and reject any relocation beyond that rounding difference.
-        let verified = abs(actual.minX - frame.minX) <= 1 && abs(actual.minY - frame.minY) <= 1 && actual.size == frame.size
-        if !verified { restore(window: window.identity, safeAreas: safeAreas) }
-        return verified ? actual : nil
+        guard let original = window.currentFrame(), resize || original.size == frame.size,
+              let safe = safeAreas.first(where: { $0.contains(frame) }) ??
+                safeAreas.first(where: { original.size == frame.size && $0.intersects(frame) }),
+              let actual = position(window, from: original, to: frame, safe: safe, generation: generation) else { return nil }
+        if actual != original { remember(window, before: original, after: actual) }
+        return actual
     }
 
-    private func restore(keeping selected: Set<WindowIdentity>, safeAreas: [CGRect]) {
+    private func restore(keeping selected: Set<WindowIdentity>, safeAreas: [CGRect], generation: Int) -> Bool {
+        var complete = true
         for identity in Array(moves.keys) where !selected.contains(identity) {
-            restore(window: identity, safeAreas: safeAreas)
+            guard currentGeneration == generation else { return false }
+            guard let move = moves[identity], move.window.isCurrent(in: WindowAccessibility.order()),
+                  let live = move.window.currentFrame() else {
+                moves[identity] = nil
+                complete = false
+                continue
+            }
+            let before = CGRect(origin: live.origin == move.applied.origin ? move.original.origin : live.origin,
+                                size: live.size == move.applied.size ? move.original.size : live.size)
+            let strip = CGRect(x: before.minX, y: before.minY, width: before.width, height: min(22, before.height))
+            let safe = safeAreas.first { area in
+                let visible = area.intersection(strip)
+                return visible.width >= min(80, strip.width) && visible.height == strip.height
+            }
+            guard let safe, let actual = position(move.window, from: live, to: before, safe: safe, generation: generation) else {
+                if currentGeneration == generation { moves[identity] = nil }
+                complete = false
+                continue
+            }
+            moves[identity] = nil
+            if actual != before { complete = false }
         }
+        return complete
     }
-
-    private func restore(window identity: WindowIdentity, safeAreas: [CGRect]) {
-        guard let move = moves.removeValue(forKey: identity),
-              move.window.isCurrent(in: WindowAccessibility.order()),
-              let liveFrame = move.window.currentFrame() else { return }
-        let restoreSize = move.original.size != move.applied.size && liveFrame.size == move.applied.size
-        let restoreOrigin = move.original.origin != move.applied.origin && liveFrame.origin == move.applied.origin
-        let before = CGRect(origin: restoreOrigin ? move.original.origin : liveFrame.origin,
-                            size: restoreSize ? move.original.size : liveFrame.size)
-        let titleStrip = CGRect(x: before.minX, y: before.minY, width: before.width, height: min(22, before.height))
-        let canReach = safeAreas.contains { area in
-            let visible = area.intersection(titleStrip)
-            return visible.width >= min(80, titleStrip.width) && visible.height == titleStrip.height
-        }
-        guard canReach else { return }
-        if restoreSize { _ = WindowAccessibility.resize(move.window.element, to: before.size) }
-        if restoreOrigin, move.window.currentFrame()?.origin == liveFrame.origin {
-            _ = WindowAccessibility.move(move.window.element, to: before.origin)
-        }
-    }
-
 
     func run<T>(_ action: @escaping () -> T) async -> T {
         await withCheckedContinuation { continuation in
