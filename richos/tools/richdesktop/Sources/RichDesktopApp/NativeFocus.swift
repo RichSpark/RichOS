@@ -121,11 +121,11 @@ final class NativeFocus {
         await placements.restore(safeAreas: safeAreas(), generation: generation)
         guard !Task.isCancelled, generation == placements.currentGeneration, let original = parentOrder else { return }
         let span = DesktopTiming.Span()
-        let restored = await restoreOrder(original, generation: generation)
+        let outcome = await restoreOrder(original, generation: generation)
         guard !Task.isCancelled, generation == placements.currentGeneration else { return }
         parentOrder = nil
-        DesktopTiming.record(.dockReturn, span: span, outcome: restored ? .complete : .issues)
-        if !restored { orderIssue?() }
+        DesktopTiming.record(.dockReturn, span: span, outcome: outcome)
+        if outcome == .issues { orderIssue?() }
     }
 
     func bringForward(_ members: [NativeWindow], key: NativeWindow) async -> Bool {
@@ -136,14 +136,15 @@ final class NativeFocus {
         guard ids.isSubset(of: Set(stack.map(\.identity))), generation == placements.currentGeneration else { return false }
         let ordered = members + stack.filter { !ids.contains($0.identity) }
         let target = NativeOrder(display: display, parent: ordered, key: key, visited: ids)
-        return await restoreOrder(target, generation: generation, explicit: true)
+        return await restoreOrder(target, generation: generation, explicit: true) == .complete
     }
 
-    private func restoreOrder(_ original: NativeOrder, generation: Int, explicit: Bool = false) async -> Bool {
+    private func restoreOrder(_ original: NativeOrder, generation: Int, explicit: Bool = false) async -> DesktopTiming.Outcome {
         let active = foreground
-        if await placements.run({ original.verified() }) { return true }
+        if await placements.run({ original.verified() }) { return .complete }
         guard let plan = await placements.run({ original.repairPlan(foreground: explicit ? nil : active) }),
-              placements.currentGeneration == generation, !Task.isCancelled, foreground == active else { return false }
+              placements.currentGeneration == generation, !Task.isCancelled, foreground == active else { return .issues }
+        guard case .raise(let start, let windows) = plan else { return .interrupted }
         // Activation alone can leave the visited document key. Give the
         // transition a real key window while raising passive documents.
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 218, height: 38),
@@ -177,11 +178,11 @@ final class NativeFocus {
         }
         guard await observe({ NSApp.isActive && panel.isKeyWindow }), placements.currentGeneration == generation, !Task.isCancelled else {
             trace.notice("Order return could not establish temporary keyboard ownership")
-            return false
+            return .issues
         }
         let queue = placements
-        let ordered = await queue.run { original.reorder(plan) { queue.currentGeneration == generation } }
-        guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return false }
+        let ordered = await queue.run { original.reorder(from: start, raising: windows) { queue.currentGeneration == generation } }
+        guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return .issues }
         // Retire our key surface before the handoff. Ordering out a key
         // panel after activating the document can disturb its first responder.
         panel.orderOut(nil)
@@ -194,12 +195,12 @@ final class NativeFocus {
         }
         guard await observe({ target.isActive }), placements.currentGeneration == generation, !Task.isCancelled else {
             trace.notice("Order return could not reactivate the intended application")
-            return false
+            return .issues
         }
         let verified = await placements.run { original.verified() }
         if !ordered { trace.notice("Order return could not establish the intermediate stack") }
         if !verified { trace.notice("Order return could not verify the final stack and keyboard destination") }
-        return ordered && verified
+        return ordered && verified ? .complete : .issues
     }
 
     private func safeAreas() -> [CGRect] {

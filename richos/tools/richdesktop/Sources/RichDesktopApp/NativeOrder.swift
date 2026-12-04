@@ -62,9 +62,9 @@ struct NativeOrder {
         }
     }
 
-    struct Plan {
-        let start: [WindowIdentity]
-        let raises: [NativeWindow]
+    enum Plan {
+        case preserveUserChoice
+        case raise(from: [WindowIdentity], windows: [NativeWindow])
     }
 
     func repairPlan(foreground: pid_t?) -> Plan? {
@@ -72,22 +72,26 @@ struct NativeOrder {
             Self.trace.notice("Order return skipped because the live documents changed")
             return nil
         }
-        guard foreground == nil || (front.identity.process == foreground && Self.focused(front) &&
-                                    (front.identity == key.identity || visited.contains(front.identity))) else {
-            Self.trace.notice("Order return preserved an independent or unverified front document")
-            return nil
+        if let foreground {
+            guard front.identity.process == foreground, Self.focused(front) else {
+                Self.trace.notice("Order return could not verify the front document")
+                return nil
+            }
+            if front.identity != key.identity && !visited.contains(front.identity) {
+                return .preserveUserChoice
+            }
         }
         guard let ids = DockOrder.raises(from: live.map(\.identity), to: parent.map(\.identity), visited: visited) else {
             Self.trace.notice("Order return preserved an independent stack change")
             return nil
         }
         let byID = Dictionary(uniqueKeysWithValues: parent.map { ($0.identity, $0) })
-        return Plan(start: live.map(\.identity), raises: ids.compactMap { byID[$0] })
+        return .raise(from: live.map(\.identity), windows: ids.compactMap { byID[$0] })
     }
 
     /// Only while RichDesktop is active. Raising a passive peer when its app
     /// is already frontmost can silently give that document the keyboard.
-    func reorder(_ plan: Plan, valid: () -> Bool) -> Bool {
+    func reorder(from start: [WindowIdentity], raising windows: [NativeWindow], valid: () -> Bool) -> Bool {
         let ids = Set(parent.map(\.identity))
         func stack() -> [WindowIdentity] {
             let rows = WindowAccessibility.order().filter { $0.process != getpid() && $0.frame.intersects(display) }
@@ -100,8 +104,8 @@ struct NativeOrder {
         func ownsKeyboard() -> Bool {
             valid() && WindowAccessibility.value(own, kAXFrontmostAttribute) as? Bool == true
         }
-        var expected = plan.start
-        for (index, w) in plan.raises.enumerated() {
+        var expected = start
+        for (index, w) in windows.enumerated() {
             guard ownsKeyboard() else {
                 Self.trace.notice("Order return lost keyboard ownership before raise \(index)")
                 return false
