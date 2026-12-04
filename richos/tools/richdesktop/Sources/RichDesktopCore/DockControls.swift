@@ -1,6 +1,13 @@
 import Foundation
 import CoreGraphics
 
+/// Include every pad and outline, plus room for the nearby caption. Clip
+/// only at the physical display, including displays with negative origins.
+public func dockPictureBounds(anchor: CGRect, shapes: [CGRect], display: CGRect) -> CGRect {
+    let area = shapes.reduce(anchor) { $0.union($1) }
+    return area.insetBy(dx: -320, dy: -100).integral.intersection(display)
+}
+
 /// Keep action labels clear of every drop target, including neighboring spans.
 /// If a cell is crowded its optional name can yield to the action and pads.
 public func dockCaption(size: CGSize, near point: CGPoint, inside area: CGRect, avoiding obstacles: [CGRect]) -> CGRect? {

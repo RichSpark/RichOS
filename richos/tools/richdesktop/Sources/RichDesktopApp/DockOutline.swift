@@ -75,9 +75,7 @@ final class DockOutline {
         let destinations = selected?.change?.result ?? frames
         let marker = selected?.pad ?? CGRect(origin: anchor, size: CGSize(width: 1, height: 1))
         let shapes = Array(destinations.values) + offers.compactMap(\.pad)
-        let area = shapes.reduce(marker) { $0.union($1) }
-        // A small cue should not allocate and paint a full Retina display.
-        let bounds = area.insetBy(dx: 320, dy: 100).integral.intersection(display.nativeFrame)
+        let bounds = dockPictureBounds(anchor: marker, shapes: shapes, display: display.nativeFrame)
         guard !bounds.isNull else { clear(); return false }
         let panel = NSPanel(contentRect: display.appKitRect(fromNative: bounds), styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)

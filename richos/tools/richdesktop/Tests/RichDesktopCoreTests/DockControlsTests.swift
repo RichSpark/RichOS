@@ -2,6 +2,23 @@ import XCTest
 @testable import RichDesktopCore
 
 final class DockControlsTests: XCTestCase {
+    func testPictureIncludesSmallTargetsAndBothOuterEdges() {
+        let screen = CGRect(x: -1280, y: 0, width: 1280, height: 800)
+        let marker = CGRect(x: -605, y: 425, width: 1, height: 1)
+        let cue = dockPictureBounds(anchor: marker, shapes: [], display: screen)
+        XCTAssertTrue(cue.contains(marker.insetBy(dx: -150, dy: -35)))
+        XCTAssertLessThan(cue.width * cue.height, screen.width * screen.height)
+        let shapes = [CGRect(x: -1279, y: 25, width: 590, height: 431),
+                      CGRect(x: -689, y: 25, width: 550, height: 431),
+                      CGRect(x: -78, y: 673, width: 76, height: 54)]
+        for count in 1...shapes.count {
+            let visible = Array(shapes.prefix(count))
+            let picture = dockPictureBounds(anchor: marker, shapes: visible, display: screen)
+            XCTAssertTrue(screen.contains(picture))
+            XCTAssertTrue(visible.allSatisfy { picture.contains($0) })
+        }
+    }
+
     func testCaptionYieldsToBothNestedPadsAndStaysOnScreen() throws {
         let pads = [CGRect(x: 475, y: 40, width: 84, height: 56), CGRect(x: 475, y: 103, width: 84, height: 56)]
         let size = CGSize(width: 210, height: 36)
