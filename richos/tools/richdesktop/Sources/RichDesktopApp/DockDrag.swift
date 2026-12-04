@@ -12,6 +12,7 @@ final class DockDrag {
         let start: CGPoint
         let row: WindowOrderEntry
         let capable: Bool
+        var motion = DockMotion()
         var pull: DockPull
         var windows: [UUID: NativeWindow] = [:]
         var drop: DockDrop?
@@ -226,9 +227,7 @@ final class DockDrag {
     }
 
     private func follows(_ p: Press, _ r: CGRect) -> Bool {
-        let dx = p.last.point.x - p.start.x, dy = p.last.point.y - p.start.y
-        return r.size == p.row.frame.size && hypot(r.minX - p.row.frame.minX, r.minY - p.row.frame.minY) >= 3 &&
-            abs(r.minX - p.row.frame.minX - dx) <= 12 && abs(r.minY - p.row.frame.minY - dy) <= 12
+        p.motion.follows(from: p.start, to: p.last.point, original: p.row.frame, now: r, safe: p.display.nativeSafeFrame)
     }
 
     private func destination(_ p: Press, stack: [WindowOrderEntry]) -> UUID? {

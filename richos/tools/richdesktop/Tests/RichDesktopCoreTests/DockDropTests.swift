@@ -6,6 +6,23 @@ final class DockDropTests: XCTestCase {
     let safe = CGRect(x: 0, y: 25, width: 1920, height: 1000)
     let frame = CGRect(x: 100, y: 90, width: 660, height: 540)
 
+    func testNativeConstraintRequiresPriorMotionAndRejectsAnIndependentMove() {
+        let original = CGRect(x: 340, y: 120, width: 750, height: 480)
+        let area = CGRect(x: 0, y: 25, width: 1280, height: 709)
+        var trace = DockMotion()
+        func follows(_ dx: CGFloat, _ dy: CGFloat, _ x: CGFloat, _ y: CGFloat) -> Bool {
+            trace.follows(from: .zero, to: CGPoint(x: dx, y: dy), original: original,
+                          now: CGRect(origin: CGPoint(x: x, y: y), size: original.size), safe: area)
+        }
+        XCTAssertFalse(follows(199, 203, 491, 253))
+        XCTAssertTrue(follows(131, 133, 471, 253))
+        XCTAssertTrue(follows(151, 153, 491, 253))
+        XCTAssertTrue(follows(199, 203, 539, 253))
+        XCTAssertTrue(follows(199, 203, 539, 253))
+        XCTAssertFalse(follows(199, 203, 544, 253))
+        XCTAssertFalse(follows(203, 207, 800, 120))
+    }
+
     func testTransferOwnsBothPairsAndKeepsLastSurvivor() throws {
         let first = UUID(), other = UUID()
         func pair(_ a: UUID, _ b: UUID, _ x: CGFloat) -> DockLayout {

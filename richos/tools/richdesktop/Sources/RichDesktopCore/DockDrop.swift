@@ -137,6 +137,36 @@ public struct DockDrop {
     }
 }
 
+/// A title drag must first move the original window with the pointer. After
+/// that, native edge resistance can change the grab offset. Follow successive
+/// positions only while the motion still agrees or meets a screen constraint.
+public struct DockMotion {
+    private var last: (pointer: CGPoint, origin: CGPoint)?
+
+    public init() {}
+
+    public mutating func follows(from start: CGPoint, to point: CGPoint, original: CGRect, now: CGRect, safe: CGRect) -> Bool {
+        guard original.size == now.size, hypot(now.minX - original.minX, now.minY - original.minY) >= 3 else { return false }
+        func tracks(_ pointer: CGFloat, _ window: CGFloat, _ lower: CGFloat, _ upper: CGFloat, _ position: CGFloat) -> Bool {
+            if abs(pointer - window) <= 12 { return true }
+            return last != nil && ((pointer > window && abs(position - upper) <= 2) ||
+                                   (pointer < window && abs(position - lower) <= 2))
+        }
+        let dx = point.x - start.x, dy = point.y - start.y
+        let direct = abs(now.minX - original.minX - dx) <= 12 && abs(now.minY - original.minY - dy) <= 12
+        if !direct {
+            let clamped = abs(now.maxY - safe.maxY) <= 2 || abs(now.minY - safe.minY) <= 2 ||
+                abs(now.maxX - safe.maxX) <= 2 || abs(now.minX - safe.minX) <= 2
+            guard let last, clamped || (point == last.pointer && now.origin == last.origin),
+                  point != last.pointer || now.origin == last.origin,
+                  tracks(point.x - last.pointer.x, now.minX - last.origin.x, safe.minX, safe.maxX - now.width, now.minX),
+                  tracks(point.y - last.pointer.y, now.minY - last.origin.y, safe.minY, safe.maxY - now.height, now.minY) else { return false }
+        }
+        last = (point, now.origin)
+        return true
+    }
+}
+
 /// Keep the maximum excursion, including a return over a target after Escape.
 public struct DockPull {
     private let origin: CGPoint
