@@ -359,6 +359,7 @@ test('live transcription checkpoints the flushed prefix and only decodes the tai
   assert.deepEqual(inside.gaps[0], [10_000, 12_000]);
   assert.deepEqual(inside.passages, [{ speaker: 'Them', atMs: 16_000, text: 'The pilot needs approval.' }]);
   const short = recentLiveExcerpt(dir, options, requestedAt, () => ({ me: [], others: [] }), toolchain);
+  assert.deepEqual(short.gaps[0], [10_000,12_000], 'a clipped utterance beside saved speech remains explicit');
   assert.deepEqual(short.passages, inside.passages, 'a tail decode cannot replace a saved decision');
   assert.equal(recentLiveExcerpt(dir, options, startedAt - 1, () => assert.fail('future recording decoded')), null);
   fs.writeFileSync(record, JSON.stringify({ status: 'closed', capture, startedAt }));
@@ -476,6 +477,21 @@ test('twelve minutes retain both sides of a missing checkpoint and stop at the r
   assert.equal(result.passages[0].text, '1');
   assert.equal(result.passages.at(-1).text, '30');
   assert.equal(result.passages.length, 29);
+
+  // Lose a second checkpoint inside the live minute, before saved speech.
+  fs.unlinkSync(path.join(dir, '.live-transcription', String(672 * rate) + '.json'));
+  const failed = recentLiveExcerpt(dir, options, 721000, () => { throw Error('unavailable'); }, toolchain, 720);
+  assert.deepEqual(failed.gaps, [[120000,144000],[672000,696000]]);
+  assert.equal(failed.passages.at(-1).text, '30');
+  const lengths = [];
+  const repaired = recentLiveExcerpt(dir, options, 721000, (_scratch, wav) => {
+    lengths.push(wav.readUInt32LE(40) / (rate * 4));
+    return { me: [{ text: 'Recovered decision', startMs: 1000, endMs: 2000 }], others: [] };
+  }, toolchain, 720);
+  assert.deepEqual(lengths, [24], 'only the recent missing audio needs decoding');
+  assert.deepEqual(repaired.gaps, [[120000,144000]]);
+  assert.deepEqual(repaired.passages.slice(-2).map(p => [p.atMs,p.text]),
+    [[673000,'Recovered decision'],[697000,'30']]);
 });
 
 test('the cited condition continues through a listener interruption', () => {

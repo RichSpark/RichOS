@@ -470,7 +470,7 @@ function savedWindows(dir, options, fd, { header, frames, rate }, from, through,
     for (const row of [...me, ...others]) {
       if (!begins(row)) covered = Math.max(covered, Math.ceil(row.endMs * rate / 1_000));
     }
-    windows.push({ start: Math.min(covered, to), to, me: me.filter(begins), others: others.filter(begins) });
+    windows.push({ audioStart: start, start: Math.min(covered, to), to, me: me.filter(begins), others: others.filter(begins) });
   }
   return windows;
 }
@@ -613,29 +613,44 @@ export function recentLiveExcerpt(dir, options, at, decode = decodeWindow, known
     }
     const saved = result(windows);
     onSaved?.(saved);
-    // A fresh decode must never displace a verified passage. Keep any earlier
-    // holes explicit when a later saved window already contains speech.
+    // Fill only within the live minute. Split at saved speech so a missing
+    // earlier checkpoint can be read without replacing a verified decision.
+    const fills = [];
     let tail = Math.max(from, requested - 60 * rate);
     for (const part of windows) {
-      if (part.start <= tail || part.me.length || part.others.length) tail = Math.max(tail, part.to);
-    }
-    if (tail >= through) return saved;
-    const wav = readWindow(fd, header, tail, through);
-    const me = firstAudibleMs(wav, 0, rate), others = firstAudibleMs(wav, 2, rate);
-    const last = { start: tail, to: through, me: [], others: [] };
-    if (me !== null || others !== null) {
-      const work = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-excerpt-'));
-      try {
-        const decoded = decode(work, wav, options, knownToolchain);
-        if (me !== null) last.me = absoluteSegments(decoded.me, tail, through, rate, me);
-        if (others !== null) last.others = absoluteSegments(decoded.others, tail, through, rate, others);
-      } catch {
-        return saved;
-      } finally {
-        fs.rmSync(work, { recursive: true, force: true });
+      if (part.start <= tail) tail = Math.max(tail, part.to);
+      else if (part.me.length || part.others.length) {
+        // A cut through a saved utterance is still a gap. Do not decode
+        // that fragment over another speaker in the same checkpoint.
+        if (tail < part.audioStart) fill(tail, part.audioStart);
+        tail = part.to;
       }
     }
-    return result([...windows.filter(part => part.to <= tail), last]);
+    if (tail < through) fill(tail, through);
+    if (!fills.length) return saved;
+    // A successful read may span saved silence. On failure retain even the
+    // silent checkpoints so only the genuinely missing interval is marked.
+    const kept = windows.filter(w => !fills.some(f => f.start <= w.start && w.to <= f.to));
+    return result([...kept, ...fills].sort((a, b) => a.start - b.start));
+
+    function fill(start, to) {
+      const wav = readWindow(fd, header, start, to);
+      const me = firstAudibleMs(wav, 0, rate), others = firstAudibleMs(wav, 2, rate);
+      const part = { start, to, me: [], others: [] };
+      if (me !== null || others !== null) {
+        const work = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-excerpt-'));
+        try {
+          const decoded = decode(work, wav, options, knownToolchain);
+          if (me !== null) part.me = absoluteSegments(decoded.me, start, to, rate, me);
+          if (others !== null) part.others = absoluteSegments(decoded.others, start, to, rate, others);
+        } catch {
+          return;
+        } finally {
+          fs.rmSync(work, { recursive: true, force: true });
+        }
+      }
+      fills.push(part);
+    }
   } finally {
     fs.closeSync(fd);
   }
