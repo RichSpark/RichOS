@@ -301,10 +301,12 @@ final class NativeFocus {
 
     private func restoreOrder(_ original: NativeOrder, generation: Int, explicit: Bool = false) async -> DesktopTiming.Outcome {
         let active = foreground
+        let presses = Self.presses
         if await placements.run({ original.verified() }) { return .complete }
         guard !WindowAccessibility.stageManagerEnabled,
               let plan = await placements.run({ original.repairPlan(foreground: explicit ? nil : active) }),
-              placements.currentGeneration == generation, !Task.isCancelled, foreground == active else { return .issues }
+              placements.currentGeneration == generation, !Task.isCancelled, foreground == active,
+              Self.presses == presses else { return .issues }
         guard case .raise(let start, let windows) = plan else { return .interrupted }
         // Activation alone can leave the visited document key. Give the
         // transition a real key window while raising passive documents.
@@ -345,10 +347,11 @@ final class NativeFocus {
         }
         let queue = placements
         let ordered = await queue.run { original.reorder(from: start, raising: windows) {
-            queue.currentGeneration == generation && !WindowAccessibility.stageManagerEnabled
+            queue.currentGeneration == generation && NativeFocus.presses == presses && !WindowAccessibility.stageManagerEnabled
         } }
         await finishMenuTracking()
-        guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return .issues }
+        guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled,
+              Self.presses == presses else { return .issues }
         // Retire our key surface before the handoff. Ordering out a key
         // panel after activating the document can disturb its first responder.
         panel.orderOut(nil)

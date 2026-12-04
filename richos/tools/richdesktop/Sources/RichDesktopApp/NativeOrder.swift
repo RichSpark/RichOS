@@ -152,7 +152,10 @@ struct NativeOrder {
             expected = [w.identity] + prior.filter { $0 != w.identity }
             let deadline = ProcessInfo.processInfo.systemUptime + 0.35
             var observed = stack()
-            while observed == prior && observed != expected && valid() && ProcessInfo.processInfo.systemUptime < deadline {
+            // WindowServer can publish an intermediate order during a raise.
+            // Observe only. The next write still requires the exact stack,
+            // unchanged input ownership and a fresh identity check.
+            while observed != expected && valid() && ProcessInfo.processInfo.systemUptime < deadline {
                 Thread.sleep(forTimeInterval: 0.006)
                 observed = stack()
             }
