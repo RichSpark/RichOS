@@ -16,6 +16,7 @@ final class DockDrag {
         var pull: DockPull
         var windows: [UUID: NativeWindow] = [:]
         var unresolvedHit: NativeWindow?
+        var checkedPeer = false
         var drop: DockDrop?
         var last: DockInput.Pointer
         var target: UUID?
@@ -202,6 +203,14 @@ final class DockDrag {
                 p.unresolvedHit = hit
                 return
             }
+            if p.drop != nil {
+                guard !candidates.isEmpty else { return }
+                p.target = nil
+                p.selected = nil
+                p.offers = []
+                p.windows.removeAll()
+                self.outline.clear()
+            }
             self.prepare(p, candidates)
         }
     }
@@ -243,7 +252,7 @@ final class DockDrag {
         }
         var frames = p.windows.mapValues(\.frame)
         frames[source] = p.row.frame
-        DesktopTiming.record(.dockSource, span: p.span, outcome: .complete)
+        DesktopTiming.record(.dockSource, span: p.span, outcome: .complete, total: candidates.count, confirmed: frames.count)
         for (id, frame) in frames { sizes[id, default: DockSizing()].observe(frame.size) }
         p.drop = DockDrop(source: source, layout: layout, frames: frames, safe: p.display.nativeSafeFrame,
                           scale: p.scale, sizing: sizes)
@@ -276,14 +285,25 @@ final class DockDrag {
     }
 
     private func follows(_ p: Press, _ r: CGRect) -> Bool {
-        p.motion.follows(from: p.start, to: p.last.point, original: p.row.frame, now: r, safe: p.display.nativeSafeFrame)
+        p.motion.follows(from: p.start, to: p.last.point, original: p.row.frame, now: r,
+                         safe: p.display.nativeSafeFrame, display: p.display.nativeFrame)
     }
 
     private func destination(_ p: Press, stack: [WindowOrderEntry]) -> UUID? {
         guard !competing(p), !p.pull.canceled,
               let number = hit(p.last.point, ignoring: p.row.number),
-              let row = stack.first(where: { $0.number == number && $0.frame.contains(p.last.point) }),
-              let match = p.windows.first(where: { $0.value.identity.number == row.number && $0.value.identity.process == row.process }),
+              let row = stack.first(where: { $0.number == number && $0.frame.contains(p.last.point) }) else { return nil }
+        // AX may still have reported both documents at the original frame
+        // during the first moving sample. Resolve the exposed peer once,
+        // after it is actually under the pointer. Never infer it by title.
+        if !p.checkedPeer, row.process == p.row.process, row.frame == p.row.frame,
+           !p.windows.values.contains(where: { $0.identity.number == number }),
+           let source = p.drop?.source, let hit = p.windows[source], p.last.type == .leftMouseDragged {
+            p.checkedPeer = true
+            resolve(p, hit: hit, afterMovement: true)
+            return nil
+        }
+        guard let match = p.windows.first(where: { $0.value.identity.number == row.number && $0.value.identity.process == row.process }),
               row.frame == match.value.frame else { return nil }
         return match.key
     }
@@ -341,7 +361,13 @@ final class DockDrag {
 
     private func release(_ p: Press) {
         defer { finish() }
-        guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p) else { return }
+        guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p) else {
+            if p.drop != nil {
+                DesktopTiming.record(.dockApproach, span: p.span, outcome: competing(p) ? .interrupted : .unavailable,
+                                     total: p.windows.count, confirmed: p.engaged ? 1 : 0)
+            }
+            return
+        }
         let stack = WindowAccessibility.order()
         guard let row = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }) else { return }
         if p.resizing { releaseResize(p, drop: drop, frame: row.frame); return }

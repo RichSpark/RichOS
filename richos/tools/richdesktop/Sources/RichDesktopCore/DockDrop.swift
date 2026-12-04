@@ -153,7 +153,8 @@ public struct DockMotion {
 
     public init() {}
 
-    public mutating func follows(from start: CGPoint, to point: CGPoint, original: CGRect, now: CGRect, safe: CGRect) -> Bool {
+    public mutating func follows(from start: CGPoint, to point: CGPoint, original: CGRect, now: CGRect, safe: CGRect,
+                                 display: CGRect? = nil) -> Bool {
         guard original.size == now.size, hypot(now.minX - original.minX, now.minY - original.minY) >= 3 else { return false }
         func tracks(_ pointer: CGFloat, _ window: CGFloat, _ lower: CGFloat, _ upper: CGFloat, _ position: CGFloat) -> Bool {
             if abs(pointer - window) <= 12 { return true }
@@ -174,12 +175,15 @@ public struct DockMotion {
             distance - along <= 48 && across <= 12
         let direct = abs(x - dx) <= 12 && abs(y - dy) <= 12
         if !direct && !trailing {
-            let clamped = abs(now.maxY - safe.maxY) <= 2 || abs(now.minY - safe.minY) <= 2 ||
-                abs(now.maxX - safe.maxX) <= 2 || abs(now.minX - safe.minX) <= 2
-            guard let last, clamped || (point == last.pointer && now.origin == last.origin),
-                  point != last.pointer || now.origin == last.origin,
-                  tracks(point.x - last.pointer.x, now.minX - last.origin.x, safe.minX, safe.maxX - now.width, now.minX),
-                  tracks(point.y - last.pointer.y, now.minY - last.origin.y, safe.minY, safe.maxY - now.height, now.minY) else { return false }
+            guard let last, point != last.pointer || now.origin == last.origin else { return false }
+            func constrained(by bounds: CGRect) -> Bool {
+                let clamped = abs(now.maxY - bounds.maxY) <= 2 || abs(now.minY - bounds.minY) <= 2 ||
+                    abs(now.maxX - bounds.maxX) <= 2 || abs(now.minX - bounds.minX) <= 2
+                return clamped &&
+                    tracks(point.x - last.pointer.x, now.minX - last.origin.x, bounds.minX, bounds.maxX - now.width, now.minX) &&
+                    tracks(point.y - last.pointer.y, now.minY - last.origin.y, bounds.minY, bounds.maxY - now.height, now.minY)
+            }
+            guard constrained(by: safe) || display.map(constrained) == true else { return false }
         }
         last = (point, now.origin)
         return true

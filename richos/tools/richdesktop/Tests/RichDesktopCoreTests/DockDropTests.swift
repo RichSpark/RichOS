@@ -17,6 +17,17 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(motion.follows(from: start, to: start, original: original, now: original.offsetBy(dx: 5, dy: 0), safe: safe))
     }
 
+    func testNativeWindowCanStopAtPhysicalBottomWithDockVisible() {
+        let original = CGRect(x: 460, y: 190, width: 750, height: 480)
+        let area = CGRect(x: 0, y: 25, width: 1280, height: 709)
+        let display = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        var motion = DockMotion()
+        XCTAssertTrue(motion.follows(from: .zero, to: CGPoint(x: 24, y: 130), original: original,
+                                    now: original.offsetBy(dx: 24, dy: 130), safe: area, display: display))
+        XCTAssertTrue(motion.follows(from: .zero, to: CGPoint(x: 28, y: 187), original: original,
+                                    now: original.offsetBy(dx: 28, dy: 130), safe: area, display: display))
+    }
+
     func testNativeConstraintRequiresPriorMotionAndRejectsAnIndependentMove() {
         let original = CGRect(x: 340, y: 120, width: 750, height: 480)
         let area = CGRect(x: 0, y: 25, width: 1280, height: 709)
