@@ -13,6 +13,17 @@ public struct WorkingLayout: Equatable, Sendable {
         self.layout = layout
     }
 
+    /// A rename or copy of an incomplete visit must keep the original
+    /// split, including the absent neighbor. A reduced working layout is
+    /// only the temporary fit for the documents available today.
+    public static func retained(_ saved: SavedView?, selection: Set<UUID>?, available: Set<UUID>,
+                                edited: Bool) -> Self? {
+        guard !edited, let saved, let layout = saved.layout, let selection,
+              selection == Set(saved.placements.map(\.windowID)),
+              !selection.isSubset(of: available) else { return nil }
+        return Self(placements: saved.placements, layout: layout)
+    }
+
     /// Use the local footprint even if a member is currently filling the
     /// screen. Keep the stack separate from the document receiving typing.
     public static func capture(_ stack: [WindowPlacement], primary: UUID?, links: DockArrangement,

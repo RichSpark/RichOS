@@ -15,6 +15,16 @@ final class WorkingLayoutTests: XCTestCase {
         return try XCTUnwrap(WorkingLayout.capture(stack, primary: b, links: links, area: wide, scale: 2))
     }
 
+    func testCopyOfIncompleteVisitKeepsAbsentBranchAndOriginalOrder() throws {
+        let full = try sample()
+        let saved = SavedView(name: "Work", placements: full.placements, layout: full.layout)
+        let all: Set<UUID> = [a, b, c]
+        XCTAssertEqual(WorkingLayout.retained(saved, selection: all, available: [a, c], edited: false), full)
+        XCTAssertNil(WorkingLayout.retained(saved, selection: all, available: all, edited: false))
+        XCTAssertNil(WorkingLayout.retained(saved, selection: all, available: [a, c], edited: true))
+        XCTAssertNil(WorkingLayout.retained(saved, selection: [a, c], available: [a], edited: false))
+    }
+
     func testReconnectedAndAddedMembersKeepExistingDraftAndIgnoreOutsiders() throws {
         let saved = try sample()
         let draft = try XCTUnwrap(saved.fit([a, b], in: small, scale: 2, limits: [:], zoom: true))

@@ -1316,7 +1316,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard self.generation == token else { return }
             guard let workspace = onDesk ? self.makeDesk(visible) : self.currentWorkspace else { return }
             let desktop = workspace.id == self.desktopTile || self.library.desktopViews?.contains { $0.id == workspace.id } == true
-            let candidates = Self.link(workspace, to: visible)
+            // A matching app or document alone may still be the wrong
+            // suite tab. Keep the original reference until this visit has
+            // confirmed that member against its owning app.
+            let candidates = Self.link(workspace, to: visible).filter { id, window in
+                guard existing?.placements.contains(where: { $0.windowID == id }) == true else { return true }
+                guard let member = self.nativeWindows[id] else { return false }
+                return member.identity == window.identity && CFEqual(member.element, window.element)
+            }
+            let unavailable = Set(workspace.windows.map(\.id)).subtracting(candidates.keys)
+            let retained = WorkingLayout.retained(existing, selection: selected, available: Set(self.liveFrames.keys),
+                                                  edited: self.visits.last?.edited == true)
             let links = self.visits.last?.owner.arrangement ?? workspace.arrangement ?? .init()
             let modern = desktop || existing?.layout != nil || !links.groups.isEmpty || workspace.arrangement != nil
             let models = Dictionary(uniqueKeysWithValues: workspace.windows.map { ($0.id, $0) })
@@ -1336,7 +1346,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return a < b
                 }
             }
-            let subset = selected.map { ids in all.filter { ids.contains($0.windowID) } }
+            let subset = retained?.placements ?? selected.map { ids in all.filter { ids.contains($0.windowID) } }
             let primary = self.preferredMember ?? self.visits.last?.draft?.layout.primary
             let scale = self.displayScale
             func layout(_ stack: [WindowPlacement], _ links: DockArrangement) -> SavedLayout? {
@@ -1344,7 +1354,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return WorkingLayout.capture(stack, primary: primary, links: links, area: safe, scale: scale)?.layout
             }
             let whole = layout(all, selected == nil ? links : workspace.arrangement ?? links)
-            let local = subset.flatMap { layout($0, links) }
+            let local = retained?.layout ?? subset.flatMap { layout($0, links) }
             var snapshots: [UUID: WindowSource] = [:]
             for placement in all {
                 if let window = candidates[placement.windowID] {
@@ -1361,7 +1371,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.trace.info("show save view sheet")
             guard let choice = SaveFramingSheet.choose(workspace: workspace, selected: subset, all: all, existing: saved,
                                                       snapshots: snapshots, safe: coordinates.appKitSafeFrame,
-                                                      selectedLayout: local, wholeLayout: whole, allowBookmark: onDesk),
+                                                      unavailable: unavailable, selectedLayout: local, wholeLayout: whole, allowBookmark: onDesk),
                   self.generation == token else { return }
             if choice.bookmark {
                 let place = SavedPlace(name: choice.name, kind: .desktop)

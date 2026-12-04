@@ -13,13 +13,13 @@ enum SaveFramingSheet {
     }
 
     static func choose(workspace: Workspace, selected: [RichDesktopCore.WindowPlacement]?, all: [RichDesktopCore.WindowPlacement], existing: SavedView?,
-                       snapshots: [UUID: WindowSource], safe: CGRect, selectedLayout: SavedLayout? = nil,
+                       snapshots: [UUID: WindowSource], safe: CGRect, unavailable: Set<UUID>, selectedLayout: SavedLayout? = nil,
                        wholeLayout: SavedLayout? = nil, allowBookmark: Bool = false) -> Choice? {
         let modal = DesktopModal<Choice>()
         let title = existing == nil ? "Save This View" : "Update Saved View"
         return modal.run(title: title, safe: safe) {
             FramingContent(workspace: workspace, selected: selected, all: all, existing: existing,
-                           snapshots: snapshots, maxHeight: safe.height - 32, selectedLayout: selectedLayout,
+                           snapshots: snapshots, unavailable: unavailable, maxHeight: safe.height - 32, selectedLayout: selectedLayout,
                            wholeLayout: wholeLayout, allowBookmark: allowBookmark,
                            cancel: modal.cancel, save: modal.submit)
         }
@@ -56,12 +56,13 @@ private struct FramingContent: View {
     let all: [RichDesktopCore.WindowPlacement]
     let existing: SavedView?
     let snapshots: [UUID: WindowSource]
+    let unavailable: Set<UUID>
     let maxHeight: CGFloat
     let cancel: () -> Void
     let save: (SaveFramingSheet.Choice) -> Void
 
     init(workspace: Workspace, selected: [RichDesktopCore.WindowPlacement]?, all: [RichDesktopCore.WindowPlacement], existing: SavedView?,
-         snapshots: [UUID: WindowSource], maxHeight: CGFloat, selectedLayout: SavedLayout?,
+         snapshots: [UUID: WindowSource], unavailable: Set<UUID>, maxHeight: CGFloat, selectedLayout: SavedLayout?,
          wholeLayout: SavedLayout?, allowBookmark: Bool, cancel: @escaping () -> Void,
          save: @escaping (SaveFramingSheet.Choice) -> Void) {
         self.workspace = workspace
@@ -69,6 +70,7 @@ private struct FramingContent: View {
         self.all = all
         self.existing = existing
         self.snapshots = snapshots
+        self.unavailable = unavailable
         self.selectedLayout = selectedLayout
         self.wholeLayout = wholeLayout
         self.allowBookmark = allowBookmark
@@ -130,17 +132,22 @@ private struct FramingContent: View {
                         }.buttonStyle(.borderless)
                     }
                 }
+                if !checked.isDisjoint(with: unavailable) {
+                    Text("Some windows aren’t here. Keep them checked to save their places and original references.")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(placements, id: \.windowID) { placement in
                             if let member = members[placement.windowID] {
                                 let on = checked.contains(member.id)
+                                let missing = unavailable.contains(member.id)
                                 let source = snapshots[member.id] ?? placement.source ?? member.source
                                 Button {
                                     if on { checked.remove(member.id) } else { checked.insert(member.id) }
                                 } label: {
                                     DesktopSheetRow(name: member.label, detail: metadata(source, member: member),
-                                        icon: member.applicationIcon, outcome: on ? capability(source) : "Left out", selected: on)
+                                        icon: member.applicationIcon, outcome: on ? (missing ? "Keep place" : capability(source)) : "Left out", selected: on)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityRepresentation {
