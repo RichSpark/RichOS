@@ -59,6 +59,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var wheelSettled: Timer?
     private var catalogue: SavedViewsPanel!
     private var dockMonitor: Timer?
+    private var dockingSuspensions = Set<Notification.Name>()
     private var yieldsControls = false
     private var backgroundOnly: Bool
     private var library = WorkspaceLibrary()
@@ -207,6 +208,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(foregroundChanged),
                                                             name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.willSleepNotification,
+                     NSWorkspace.didWakeNotification, NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidResignActiveNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(dockingEnvironmentChanged(_:)),
+                                                              name: name, object: nil)
+        }
         if DesktopLogin.suite != nil {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(suiteQuit(_:)),
                                                                 name: NSWorkspace.didTerminateApplicationNotification, object: nil)
@@ -250,8 +258,20 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
+    @objc private func dockingEnvironmentChanged(_ event: Notification) {
+        docking.leaveContext()
+        switch event.name {
+        case NSWorkspace.didWakeNotification: dockingSuspensions.remove(NSWorkspace.willSleepNotification)
+        case NSWorkspace.screensDidWakeNotification: dockingSuspensions.remove(NSWorkspace.screensDidSleepNotification)
+        case NSWorkspace.sessionDidBecomeActiveNotification: dockingSuspensions.remove(NSWorkspace.sessionDidResignActiveNotification)
+        case NSWorkspace.activeSpaceDidChangeNotification: break
+        default: dockingSuspensions.insert(event.name)
+        }
+        refreshDocking()
+    }
+
     private func refreshDocking() {
-        docking.enable(current == .desktop && !backgroundOnly && !storageProblem &&
+        docking.enable(dockingSuspensions.isEmpty && current == .desktop && !backgroundOnly && !storageProblem &&
                        UserDefaults.standard.object(forKey: "WindowDocking") as? Bool != false)
     }
 
@@ -2773,7 +2793,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func displaysChanged() {
-        docking.abort()
+        docking.leaveContext()
         guard let previous = coordinates else { updateScreen(); updateControls(); return }
         let displays = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
         guard let surviving = displays.first(where: { $0.id == previous.id }),

@@ -100,6 +100,17 @@ final class DockDrag {
         }
     }
 
+    func leaveContext() {
+        permit?.leaveContext()
+        abort()
+    }
+
+    private func current(_ display: DisplayCoordinates, scale: CGFloat) -> Bool {
+        AXIsProcessTrusted() && NSScreen.screens.contains {
+            $0.backingScaleFactor == scale && DisplayCoordinates(screen: $0) == display
+        }
+    }
+
     func abort() {
         permit?.cancel()
         grip = nil
@@ -332,7 +343,8 @@ final class DockDrag {
 
     private func release(_ p: Press) {
         defer { finish() }
-        guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p) else {
+        guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p),
+              current(p.display, scale: p.scale) else {
             if p.drop != nil {
                 DesktopTiming.record(.dockApproach, span: p.span, outcome: competing(p) ? .interrupted : .unavailable,
                                      total: p.windows.count, confirmed: p.engaged ? 1 : 0)
@@ -557,7 +569,7 @@ final class DockDrag {
         if event.type == .leftMouseUp {
             grip = nil
             defer { outline.clear(); panel.resignKey() }
-            guard !edit.canceled else { return }
+            guard !edit.canceled, current(edit.display, scale: edit.scale) else { return }
             if !edit.moved, target.seam == nil {
                 if event.clickCount == 2 { toggleFill(target.group, drop: edit.drop) }
                 else { bringForward(group) }

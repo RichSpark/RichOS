@@ -7,6 +7,7 @@ import RichDesktopCore
 final class DockWritePermit: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
+    private var contextLost = false
     private var claimed = Set<WindowIdentity>()
 
     func cancel(claiming window: WindowIdentity? = nil) {
@@ -16,8 +17,15 @@ final class DockWritePermit: @unchecked Sendable {
         }
     }
 
+    func leaveContext() {
+        lock.withLock {
+            stopped = true
+            contextLost = true
+        }
+    }
+
     var active: Bool { lock.withLock { !stopped } }
-    func owns(_ id: WindowIdentity) -> Bool { lock.withLock { !claimed.contains(id) } }
+    func owns(_ id: WindowIdentity) -> Bool { lock.withLock { !contextLost && !claimed.contains(id) } }
 }
 
 struct DockPlacement {
