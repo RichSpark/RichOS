@@ -1181,7 +1181,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let saved = workspace.savedViews.first(where: { $0.id == id }) else { return }
         let view = DesktopView.saved(workspace.id, saved.id)
         guard reopening != view else { return }
-        show(view, reopenSources: reopenSources)
+        show(view, reopenSources: reopenSources, freshVisit: true)
     }
 
     @objc private func receiveOpenView(_ event: Notification) {
@@ -1216,14 +1216,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func putBack() {
         guard let saved = selectedSavedView(in: current) else { return }
-        visitFrames[current] = nil
-        if !visits.isEmpty {
-            visits[visits.count - 1].draft = nil
-            visits[visits.count - 1].edited = false
-            visits[visits.count - 1].additions = []
-        }
-        addedMembers = []
-        show(current, record: false, resize: Set(saved.placements.map(\.windowID)))
+        show(current, record: false, freshVisit: true, resize: Set(saved.placements.map(\.windowID)))
     }
 
     private func saveFraming(replacing saved: SavedView?) {
@@ -1336,7 +1329,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self.persist(updated) {
                 if !onDesk {
                     self.addedMembers = []
-                    self.show(.saved(desktop ? view.id : workspace.id, view.id))
+                    self.show(.saved(desktop ? view.id : workspace.id, view.id), freshVisit: true)
                 }
                 self.showFocusNotice("Saved “" + view.name + "”.")
             }
@@ -1406,7 +1399,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A nested selection borrows its parent's draft. Leaving the chain
     /// releases all drafts, including their Undo stacks. History stores
     /// destinations only. Drain any in-flight native repair before reuse.
-    private func changeVisit(to view: DesktopView) {
+    private func changeVisit(to view: DesktopView, fresh: Bool) {
         let old = docking
         old.enable(false)
         returning = true
@@ -1418,6 +1411,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !visits.isEmpty { visits[visits.count - 1].additions = addedMembers }
         if let index = visits.lastIndex(where: { $0.view == view }) {
             visits.removeSubrange((index + 1)..<visits.count)
+            if fresh {
+                // Revert or replace ends the draft and its Undo history together.
+                let owner = DockDrag(native: focus, borrowed: true)
+                configure(owner)
+                visits[index] = Visit(view: view, owner: owner)
+            }
             return
         }
         let focused = focusedMembers(in: view) != nil
@@ -1486,7 +1485,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return fit
     }
 
-    private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false, deferFocus: Bool = false,
+    private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false,
+                      freshVisit: Bool = false, deferFocus: Bool = false,
                       resize: Set<UUID> = [], resuming: [UUID: CGRect] = [:]) {
         let mapSpan = view == .overview ? DesktopTiming.Span() : nil
         if edit != nil, view != current {
@@ -1500,7 +1500,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         frozenSweep = nil
         dismissChoice()
         if view != .desktop { returnToWindow = nil }
-        changeVisit(to: view)
+        changeVisit(to: view, fresh: freshVisit)
         let previousFrames = visibleWindowTiles()
         surface.stopTransition()
         surface.clearNotice()
@@ -1518,7 +1518,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             restoredSources = [:]
             visitFrames = [:]
         }
-        if reopenSources { visitFrames[view] = nil }
+        if freshVisit { visitFrames[view] = nil }
         authorizingAccessibility = false
         openingPlaces = [:]
         stagePreview = false
@@ -1530,7 +1530,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         newReferences = [:]
         dismissedReferences = []
         referenceOffered = nil
-        if view != current { addedMembers = visits.last?.additions ?? [] }
+        if freshVisit || view != current { addedMembers = visits.last?.additions ?? [] }
         if view.workspaceID != current.workspaceID { absentMembers = [:] }
         ordering = nil
         previewTask?.cancel()
