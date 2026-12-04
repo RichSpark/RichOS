@@ -6,6 +6,17 @@ final class DockDropTests: XCTestCase {
     let safe = CGRect(x: 0, y: 25, width: 1920, height: 1000)
     let frame = CGRect(x: 100, y: 90, width: 660, height: 540)
 
+    func testCoalescedNativeMovementStillRequiresThePressedTitleAndDirection() {
+        let start = CGPoint(x: 845, y: 180)
+        let original = CGRect(x: 670, y: 170, width: 550, height: 371)
+        let point = CGPoint(x: 594, y: 280)
+        var motion = DockMotion()
+        let actual = CGRect(x: 445, y: 270, width: 550, height: 371)
+        XCTAssertTrue(motion.follows(from: start, to: point, original: original, now: actual, safe: safe))
+        XCTAssertFalse(motion.follows(from: start, to: point, original: original, now: actual.offsetBy(dx: 0, dy: -80), safe: safe))
+        XCTAssertFalse(motion.follows(from: start, to: start, original: original, now: original.offsetBy(dx: 5, dy: 0), safe: safe))
+    }
+
     func testNativeConstraintRequiresPriorMotionAndRejectsAnIndependentMove() {
         let original = CGRect(x: 340, y: 120, width: 750, height: 480)
         let area = CGRect(x: 0, y: 25, width: 1280, height: 709)

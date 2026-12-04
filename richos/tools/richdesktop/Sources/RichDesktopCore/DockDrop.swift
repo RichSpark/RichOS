@@ -161,8 +161,19 @@ public struct DockMotion {
                                    (pointer < window && abs(position - lower) <= 2))
         }
         let dx = point.x - start.x, dy = point.y - start.y
-        let direct = abs(now.minX - original.minX - dx) <= 12 && abs(now.minY - original.minY - dy) <= 12
-        if !direct {
+        let distance = hypot(dx, dy)
+        guard distance >= 3 else { return false }
+        let x = now.minX - original.minX, y = now.minY - original.minY
+        // WindowServer can coalesce samples and native magnetic edges can
+        // consume part of the travel. Accept bounded lag along the drag only
+        // when the pointer is still on the title strip of the pressed window.
+        let along = (x * dx + y * dy) / distance
+        let across = abs(x * dy - y * dx) / distance
+        let onTitle = now.contains(point) && point.y - now.minY <= 42
+        let trailing = onTitle && along >= 3 && along <= distance + 12 &&
+            distance - along <= 48 && across <= 12
+        let direct = abs(x - dx) <= 12 && abs(y - dy) <= 12
+        if !direct && !trailing {
             let clamped = abs(now.maxY - safe.maxY) <= 2 || abs(now.minY - safe.minY) <= 2 ||
                 abs(now.maxX - safe.maxX) <= 2 || abs(now.minX - safe.minX) <= 2
             guard let last, clamped || (point == last.pointer && now.origin == last.origin),

@@ -145,7 +145,7 @@ final class DockDrag {
         } else if let p = press {
             p.last = event
             p.pull.move(to: event.point)
-            if event.modified { p.yielded = true }
+            if event.modified || competing(p) { p.yielded = true }
             if event.type == .leftMouseUp { release(p) }
             else { update(p) }
         }
