@@ -103,6 +103,25 @@ final class DockDropTests: XCTestCase {
         XCTAssertFalse(tracks(end, x: 326, y: 280))
     }
 
+    func testFreeAxisCanFinishAtTheSameInsetDockEdge() {
+        let safe = CGRect(x: 0, y: 25, width: 2560, height: 1330)
+        let original = CGRect(x: 1810, y: 785, width: 510, height: 460)
+        let start = CGPoint(x: 2054.8, y: 796)
+        var motion = DockMotion()
+        func follows(_ x: CGFloat, _ y: CGFloat, _ left: CGFloat, _ top: CGFloat) -> Bool {
+            motion.follows(from: start, to: CGPoint(x: x, y: y), original: original,
+                           now: CGRect(x: left, y: top, width: 510, height: 460), safe: safe)
+        }
+        XCTAssertFalse(follows(814, 1030, 569, 894))
+        XCTAssertTrue(follows(1500, 900, 1255, 889))
+        XCTAssertTrue(follows(1469, 906, 1224, 894))
+        XCTAssertTrue(follows(845, 1024, 600, 894))
+        XCTAssertTrue(follows(814, 1030, 600, 894))
+        XCTAssertTrue(follows(814, 1030, 569, 894))
+        XCTAssertFalse(follows(814, 1030, 571, 894))
+        XCTAssertFalse(follows(814, 1030, 569, 893))
+    }
+
     func testNativeConstraintRequiresPriorMotionAndRejectsAnIndependentMove() {
         let original = CGRect(x: 340, y: 120, width: 750, height: 480)
         let area = CGRect(x: 0, y: 25, width: 1280, height: 709)

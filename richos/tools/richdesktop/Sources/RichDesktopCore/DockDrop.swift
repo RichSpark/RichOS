@@ -251,6 +251,16 @@ public struct DockMotion {
                                       y: min(max(desired.y, bounds.minY), bounds.maxY - now.height))
                 if desired != limited, bounds.contains(now),
                    abs(now.minX - limited.x) <= 0.5, abs(now.minY - limited.y) <= 0.5 { return true }
+                // AppKit can hold a document one point inside the usable
+                // edge. The free axis may finish after the pointer stops.
+                // Require the very same held coordinate and the exact free
+                // endpoint. A later independent move on either axis fails.
+                if bounds.contains(now) {
+                    if limited.y != desired.y, now.minY == last.origin.y, abs(now.minY - limited.y) <= 2,
+                       abs(now.minX - desired.x) <= 0.5 { return true }
+                    if limited.x != desired.x, now.minX == last.origin.x, abs(now.minX - limited.x) <= 2,
+                       abs(now.minY - desired.y) <= 0.5 { return true }
+                }
                 guard !stationaryChange else { return false }
                 let clamped = abs(now.maxY - bounds.maxY) <= 2 || abs(now.minY - bounds.minY) <= 2 ||
                     abs(now.maxX - bounds.maxX) <= 2 || abs(now.minX - bounds.minX) <= 2
