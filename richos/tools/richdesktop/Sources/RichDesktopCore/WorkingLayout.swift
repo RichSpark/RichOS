@@ -85,6 +85,26 @@ public struct WorkingLayout: Equatable, Sendable {
         }
     }
 
+    /// A saved window may occupy the toolbar strip. Give the documents
+    /// priority when the pictured selection already fits the display.
+    public func fitForVisit(_ members: Set<UUID>, safe: CGRect, reserved: CGRect,
+                            scale: CGFloat, zoom: Bool) -> (plan: Self?, yieldsControls: Bool) {
+        if !zoom {
+            let bounds = placements.lazy.filter { members.contains($0.windowID) }
+                .reduce(CGRect.null) { $0.union($1.frame) }
+            if safe.contains(bounds), !reserved.contains(bounds) {
+                return (fit(members, in: safe, scale: scale, limits: [:], zoom: false), true)
+            }
+        }
+        let inset = fit(members, in: reserved, scale: scale, limits: [:], zoom: zoom)
+        if let inset, !inset.overlaps, inset.previewOnly.isEmpty { return (inset, false) }
+        if let full = fit(members, in: safe, scale: scale, limits: [:], zoom: zoom),
+           inset == nil || full.previewOnly.count < (inset?.previewOnly.count ?? 0) || !full.overlaps {
+            return (full, true)
+        }
+        return (inset, false)
+    }
+
     private struct Piece {
         let id: UUID
         let tree: DockTree
@@ -128,7 +148,7 @@ public struct WorkingLayout: Equatable, Sendable {
         let bounds = pieces.reduce(CGRect.null) { $0.union($1.frame) }
         // A control inset changes the available rectangle. Keep an already
         // clear framing exactly where it was, including on repeated visits.
-        let clear = layout.area.contains(area) && area.contains(bounds)
+        let clear = area.contains(bounds)
         let origin = zoom ? bounds : clear ? area : layout.area
         guard CanvasGeometry.usable(origin) else { return nil }
         let factor = min(area.width / origin.width, area.height / origin.height)

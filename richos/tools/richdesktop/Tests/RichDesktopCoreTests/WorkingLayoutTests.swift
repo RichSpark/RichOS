@@ -65,6 +65,24 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertGreaterThan(larger.placements[0].frame.width, stack[0].frame.width)
     }
 
+    func testRecallYieldsToolbarInsteadOfShrinkingThePicturedWindow() throws {
+        let safe = CGRect(x: 0, y: 25, width: 1440, height: 850)
+        let reserved = CGRect(x: 0, y: 69, width: 1440, height: 806)
+        let pictured = CGRect(x: 40, y: 30, width: 900, height: 600)
+        let clear = CGRect(x: 40, y: 90, width: 900, height: 600)
+        let saved = try XCTUnwrap(WorkingLayout.capture(
+            [WindowPlacement(windowID: a, frame: pictured), WindowPlacement(windowID: b, frame: clear)],
+            primary: a, links: .init(), area: safe, scale: 2))
+        let covered = saved.fitForVisit([a], safe: safe, reserved: reserved, scale: 2, zoom: false)
+        XCTAssertTrue(covered.yieldsControls)
+        XCTAssertEqual(try XCTUnwrap(covered.plan).placements.first?.frame, pictured)
+
+        // An omitted window in the toolbar strip must not hide available controls.
+        let unobstructed = saved.fitForVisit([b], safe: safe, reserved: reserved, scale: 2, zoom: false)
+        XCTAssertFalse(unobstructed.yieldsControls)
+        XCTAssertEqual(try XCTUnwrap(unobstructed.plan).placements.first?.frame, clear)
+    }
+
     func testControlsDoNotShrinkAnAlreadyClearFramingOnEveryReturn() throws {
         let saved = try sample()
         let inset = wide.insetBy(dx: 0, dy: 44)

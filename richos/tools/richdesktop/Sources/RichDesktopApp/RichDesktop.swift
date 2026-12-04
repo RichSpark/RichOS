@@ -1670,16 +1670,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             zoom = false
         }
         guard let original = original?.including(confirmed) else { return nil }
-        let fit = original.fit(ids, in: reserved, scale: displayScale, limits: [:], zoom: zoom)
-        if fit == nil || fit?.overlaps == true || fit?.previewOnly.isEmpty == false {
-            let full = original.fit(ids, in: safe, scale: displayScale, limits: [:], zoom: zoom)
-            if let full, fit == nil || full.previewOnly.count < (fit?.previewOnly.count ?? 0) || !full.overlaps {
-                yieldsControls = true
-                return full
-            }
-        }
-        yieldsControls = false
-        return fit
+        let visit = original.fitForVisit(ids, safe: safe, reserved: reserved, scale: displayScale, zoom: zoom)
+        yieldsControls = visit.yieldsControls
+        return visit.plan
     }
 
     private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false,
