@@ -85,7 +85,7 @@ final class DockDrag {
 
     init(native: NativeFocus) {
         self.native = native
-        input.windowAtPress = { [weak self] point in self?.hit(point).flatMap(WindowAccessibility.row) }
+        input.windowAtPress = { [weak self] point in self?.hit(point) }
         input.pointer = { [weak self] in self?.receive($0) }
         input.cancel = { [weak self] in self?.cancel(at: $0) }
         input.lost = { [weak self] in self?.abort() }
@@ -270,6 +270,12 @@ final class DockDrag {
         guard let sampled = WindowAccessibility.row(number), sampled.process == pid,
               sampled.frame == before.frame else { return .retry("title moved during hit") }
         if role == kAXApplicationRole { return .retry("application only") }
+        guard let raw = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute),
+              CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .retry("no window at hit") }
+        let hit = raw as! AXUIElement
+        guard let actual = WindowAccessibility.frame(hit),
+              let last = WindowAccessibility.row(number), last.process == pid,
+              actual == sampled.frame else { return .retry("moving frame mismatch") }
         guard border || [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role) else {
             switch role {
             case kAXButtonRole: return .reject("button")
@@ -278,12 +284,6 @@ final class DockDrag {
             default: return .reject("other control")
             }
         }
-        guard let raw = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute),
-              CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .retry("no window at hit") }
-        let hit = raw as! AXUIElement
-        guard let actual = WindowAccessibility.frame(hit),
-              let last = WindowAccessibility.row(number), last.process == pid,
-              actual == sampled.frame || actual == last.frame else { return .retry("moving frame mismatch") }
         guard WindowAccessibility.eligible(hit) else { return .reject("ineligible window") }
         let source = NativeWindow(identity: WindowIdentity(process: pid, launched: launched, number: number),
                                   application: app, element: hit, title: app.localizedName ?? "Window",

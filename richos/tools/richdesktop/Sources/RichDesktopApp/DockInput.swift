@@ -2,6 +2,55 @@ import AppKit
 import Carbon
 import RichDesktopCore
 
+/// WindowServer may deliver the first movement before a passive observer
+/// receives mouse-down. Sample the starting bounds in dispatch order. Only
+/// mouse-down takes this path. Always pass it through unchanged. The worker
+/// never waits for the main thread, Accessibility or a target application.
+private final class PressBounds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sample: (UInt64, [WindowOrderEntry])?
+
+    func install() -> CFMachPort? {
+        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+                options: .defaultTap, eventsOfInterest: 1 << CGEventType.leftMouseDown.rawValue,
+                callback: { _, type, event, context in
+                    if type == .leftMouseDown, let context {
+                        Unmanaged<PressBounds>.fromOpaque(context).takeUnretainedValue().capture(event)
+                    }
+                    return Unmanaged.passUnretained(event)
+                }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
+              let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return nil }
+        let worker = Thread { [self] in
+            withExtendedLifetime(self) {
+                CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
+                while CFMachPortIsValid(port) {
+                    autoreleasepool { _ = CFRunLoopRunInMode(.defaultMode, 1, true) }
+                }
+            }
+        }
+        worker.name = "RichDesktop press bounds"
+        worker.qualityOfService = .userInteractive
+        worker.start()
+        return port
+    }
+
+    private func capture(_ event: CGEvent) {
+        let number = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
+        let point = event.location
+        let rows = number == 0 ? WindowAccessibility.order().filter { $0.frame.contains(point) }
+            : [WindowAccessibility.row(number)].compactMap { $0 }
+        lock.withLock { sample = (event.timestamp, rows) }
+    }
+
+    func take(_ timestamp: UInt64, number: CGWindowID?) -> WindowOrderEntry? {
+        lock.withLock {
+            guard let (time, rows) = sample, time == timestamp else { return nil }
+            sample = nil
+            return rows.first { $0.number == number }
+        }
+    }
+}
+
 /// Only primary mouse transitions are observed at rest. During an identified
 /// gesture the cancel handler compares the Escape virtual key only. No text is
 /// requested. An Escape held past mouse-up still owns its matching release.
@@ -18,16 +67,21 @@ final class DockInput {
         let pressedWindow: WindowOrderEntry?
     }
 
-    var windowAtPress: ((CGPoint) -> WindowOrderEntry?)?
+    var windowAtPress: ((CGPoint) -> CGWindowID?)?
     var pointer: ((Pointer) -> Void)?
     var cancel: ((CGPoint) -> Void)?
     var lost: (() -> Void)?
+    private let bounds = PressBounds()
+    private var down: CFMachPort?
     private var mouse: CFMachPort?
     private var escape: CFMachPort?
     private var keys = DockCancel()
     private var lastPoint = CGPoint.zero
 
-    var observing: Bool { mouse.map { CGEvent.tapIsEnabled(tap: $0) } == true }
+    var observing: Bool {
+        guard let down, let mouse else { return false }
+        return CGEvent.tapIsEnabled(tap: down) && CGEvent.tapIsEnabled(tap: mouse)
+    }
     var ready: Bool { observing && AXIsProcessTrusted() && !IsSecureEventInputEnabled() }
     var ownsCancel: Bool { keys.owner != nil && escape.map { CGEvent.tapIsEnabled(tap: $0) } == true }
 
@@ -49,11 +103,16 @@ final class DockInput {
 
     func start() {
         guard !observing, AXIsProcessTrusted() else { return }
-        if let mouse { CFMachPortInvalidate(mouse) }
+        stop()
         mouse = install([.leftMouseDown, .leftMouseDragged, .leftMouseUp], passive: true)
+        // Install last, ahead of the passive observer at the same tap.
+        if mouse != nil { down = bounds.install() }
+        if down == nil { stop() }
     }
 
     func stop() {
+        if let down { CFMachPortInvalidate(down) }
+        down = nil
         if let mouse { CFMachPortInvalidate(mouse) }
         mouse = nil
         keys.pointer(nil)
@@ -105,23 +164,24 @@ final class DockInput {
         if type == .leftMouseUp { keys.pointer(nil) }
         lastPoint = event.location
         let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
-        // Freeze only the native window number and bounds before dispatching
-        // any work. A continuous drag may leave the press location immediately.
-        // This calls WindowServer only. No app receives an AX query here.
-        let row = type == .leftMouseDown ? windowAtPress?(lastPoint) : nil
-        let number = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
+        var row: WindowOrderEntry?
+        if type == .leftMouseDown {
+            let number = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
+            row = bounds.take(event.timestamp, number: number == 0 ? windowAtPress?(lastPoint) : number)
+        }
         let sample = Pointer(type: type, point: lastPoint, press: press,
                              secureAtPress: type == .leftMouseDown && IsSecureEventInputEnabled(),
                              time: Double(event.timestamp) / 1_000_000_000,
                              modified: !event.flags.intersection(modifiers).isEmpty,
                              clicks: event.getIntegerValueField(.mouseEventClickState),
-                             pressedWindow: number == 0 || number == row?.number ? row : nil)
+                             pressedWindow: row)
         // Preserve ordering with cancel. No drawing or app query runs in the callback.
         DispatchQueue.main.async { [weak self] in self?.pointer?(sample) }
         return false
     }
 
     deinit {
+        if let down { CFMachPortInvalidate(down) }
         if let mouse { CFMachPortInvalidate(mouse) }
         if let escape { CFMachPortInvalidate(escape) }
     }
