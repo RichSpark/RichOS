@@ -656,6 +656,7 @@ function main() {
         schedulerFlags: process.argv.slice(3).filter((a) => a.startsWith('--')).map((a) => a.replace(/^--/, '').split('=')[0]),
         deps: {
           ...(desktopCalendar ? { out: () => {} } : {}),
+          ...(desktopCalendar && flag('verify-event') ? { verifyEvent: String(flag('verify-event')) } : {}),
           ...(desktopCalendar && sub === 'connect' ? {
             onBrowserUnavailable: (authorizationUrl) => process.stdout.write(JSON.stringify({ authorizationUrl }) + '\n'),
           } : {}),
@@ -691,7 +692,7 @@ function main() {
         .then((r) => {
           if (desktopCalendar && sub === 'sync') {
             // A null result means the pass could not check account health. An empty list clears it.
-            const status = {
+            const status = flag('verify-event') ? { revision: r.verifiedRevision || null } : {
               calendarRecovery: r.calendarRecovery ?? null,
               calendarInstances: r.calendarInstances ?? null,
             };

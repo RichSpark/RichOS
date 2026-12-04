@@ -969,6 +969,17 @@ export async function sync(deps = {}) {
       continue;
     }
 
+    // A successful incremental poll (even an empty one) cannot prove that a
+    // selected invitation is still readable. Use the adapter's bounded fresh
+    // view, without advancing the normal cursor, ingesting or promoting items.
+    if (deps.verifyEvent) {
+      const entry = enabled.find(e => e.source === 'calendar'
+        && deps.verifyEvent.startsWith(d.vendor + ':calendar:' + e.adapter.sourceInstanceId + ':'));
+      if (!entry) continue;
+      const verifiedRevision = await currentInvitation(entry.adapter, deps.verifyEvent);
+      return { exitCode: verifiedRevision ? 0 : 1, verifiedRevision };
+    }
+
     const identity = identityFrom(account);
     polled = true;
 
@@ -1407,4 +1418,21 @@ export function doctorLine(deps = {}) {
   } catch (err) {
     return `unavailable — ${String(err.message || err)}`;
   }
+}
+
+
+// Return only the provider's revision of the exact account and occurrence.
+// Both calendar adapters carry complete events in their list responses.
+export async function currentInvitation(adapter, id) {
+  const result = await adapter.listChanges(null);
+  if (result.degraded) return null;
+  let revision = null;
+  for (const ref of result.items) {
+    const item = adapter.toSourceItem(await adapter.fetchItem(ref));
+    if (item.sourceItemId !== id) continue;
+    const flags = item.content.structured;
+    if (revision || !item.provenance.vendorEtag || flags.cancelled || flags.withdrawn || flags.removed) return null;
+    revision = item.provenance.vendorEtag;
+  }
+  return revision;
 }
