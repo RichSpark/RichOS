@@ -185,16 +185,18 @@ public struct WorkingLayout: Equatable, Sendable {
     }
 
     /// A real app may reveal a minimum or cell size only during placement.
-    /// Allow one different, verified fit of that piece. Never change another
-    /// piece, add an overlap or write the adaptation back to the snapshot.
-    public func accommodating(_ id: UUID, observed: CGSize, original: [UUID: CGRect]) -> DockChange? {
-        guard let item = placements.first(where: { $0.windowID == id }), item.frame.size != observed,
+    /// Fit the affected piece around the answers seen on this visit. Never
+    /// change another piece or write the adaptation back to the snapshot.
+    public func accommodating(_ id: UUID, observed: CGSize, original: [UUID: CGRect],
+                              limits: [UUID: CGSize] = [:]) -> DockChange? {
+        guard let item = placements.first(where: { $0.windowID == id }),
               observed.width > 0, observed.height > 0 else { return nil }
         var next = layout.arrangement
         let area = layout.area
         var result: [UUID: CGRect]
         if let key = next.group(of: id), var group = next.groups[key] {
-            let limits = [id: observed]
+            var limits = limits
+            limits[id] = observed
             let minimum = group.tree.minimum(limits)
             guard minimum.width <= area.width, minimum.height <= area.height else { return nil }
             group.frame.size.width = max(group.frame.width, minimum.width)
@@ -210,7 +212,7 @@ public struct WorkingLayout: Equatable, Sendable {
                 guard let adjusted = sides.compactMap({ side -> DockLayout? in
                     let edge = axis ? (side.leading ? frame.minX - delta : frame.maxX + delta)
                                     : (side.leading ? frame.minY - delta : frame.maxY + delta)
-                    return fitted.adjusting(id, side: side, to: edge, inside: area, scale: layout.scale)
+                    return fitted.adjusting(id, side: side, to: edge, inside: area, limits: limits, scale: layout.scale)
                 }).first else { return nil }
                 fitted = adjusted
             }

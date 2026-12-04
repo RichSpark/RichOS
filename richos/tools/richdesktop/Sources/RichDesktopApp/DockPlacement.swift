@@ -63,6 +63,7 @@ struct DockPlacement {
     var groups: [DockLayout] = []
     var allowsRedraw = false
     var correction: ((Refusal) -> DockChange?)? = nil
+    var visit: WorkingLayout?
 
     func matchesNativeFrames(_ frames: [UUID: CGRect]) -> Bool {
         let stack = WindowAccessibility.order()
@@ -241,8 +242,25 @@ struct DockPlacement {
         })
         if identified.count == ids.count, original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged) {
             var placed = ids.allSatisfy(place)
-            if !placed, let refusal = result.refusal, let adjusted = correction?(refusal),
-               adjusted.result.keys == original.keys, adjusted.result != targets, ids.allSatisfy(unchanged) {
+            // Two neighbors can each reveal a different minimum when a
+            // saved view opens on a smaller display. Fit once per distinct
+            // answer, retaining just the dimensions that needed more room.
+            // A direct resize still has exactly one correction. A join has none.
+            var limits: [UUID: CGSize] = [:]
+            while !placed, let refusal = result.refusal, limits[refusal.id] == nil {
+                let adjusted: DockChange?
+                if let visit {
+                    adjusted = visit.accommodating(refusal.id, observed: refusal.observed,
+                                                   original: original, limits: limits)
+                } else {
+                    guard result.adjusted == nil else { break }
+                    adjusted = correction?(refusal)
+                }
+                guard let adjusted, adjusted.result.keys == original.keys,
+                      adjusted.result != targets, ids.allSatisfy(unchanged) else { break }
+                limits[refusal.id] = CGSize(
+                    width: refusal.observed.width > refusal.requested.width ? refusal.observed.width : 1,
+                    height: refusal.observed.height > refusal.requested.height ? refusal.observed.height : 1)
                 targets = adjusted.result
                 result.adjusted = adjusted
                 placed = ids.allSatisfy(place)
@@ -261,6 +279,8 @@ struct DockPlacement {
             trace.notice("Dock picture placement could not verify the released native frames")
         } else if result.refusal == nil {
             trace.notice("Dock picture placement did not verify after handoff: \(failure, privacy: .public)")
+        } else {
+            trace.notice("The requested size did not fit after native verification")
         }
         result.unrestored = repair(last: last, verified: identified, order: ids.reversed())
         return result

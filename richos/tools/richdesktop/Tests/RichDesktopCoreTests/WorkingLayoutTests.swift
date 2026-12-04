@@ -196,6 +196,26 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertNil(visit.accommodating(a, observed: CGSize(width: 1200, height: 400), original: frames))
     }
 
+    func testSmallerDisplayFitsBothMeasuredWidthsWithoutChangingSavedShares() throws {
+        let area = CGRect(x: 0, y: 25, width: 1280, height: 840)
+        let frame = CGRect(x: 55, y: 125, width: 790, height: 263)
+        let tree = DockTree.split(horizontal: true, share: 0.5, first: .window(a), second: .window(b))
+        let links = DockArrangement(groups: [group: DockLayout(frame: frame, tree: tree)])
+        let original = links.frames(scale: 1)
+        let stack = [a, b].map { WindowPlacement(windowID: $0, frame: original[$0]!) }
+        let visit = try XCTUnwrap(WorkingLayout.capture(stack, primary: a, links: links, area: area, scale: 1))
+        let first = try XCTUnwrap(visit.accommodating(a, observed: CGSize(width: 500, height: 263), original: original))
+        XCTAssertEqual(first.result[b]?.width, 290)
+        let limits = [a: CGSize(width: 500, height: 1)]
+        let second = try XCTUnwrap(visit.accommodating(b, observed: CGSize(width: 620, height: 310),
+                                                     original: original, limits: limits))
+        XCTAssertEqual(second.result[a], CGRect(x: 55, y: 125, width: 500, height: 310))
+        XCTAssertEqual(second.result[b], CGRect(x: 555, y: 125, width: 620, height: 310))
+        XCTAssertEqual(second.after.frames(scale: 1), second.result)
+        XCTAssertEqual(visit.layout.arrangement, links)
+        XCTAssertNil(visit.accommodating(b, observed: CGSize(width: 800, height: 310), original: original, limits: limits))
+    }
+
     func testClampBecomesTheLiveDividerOnlyForThisVisit() throws {
         let saved = try sample()
         let visit = try XCTUnwrap(saved.fit([a, b, c], in: small, scale: 2,
