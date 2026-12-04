@@ -33,9 +33,7 @@ struct Budget {
     #[serde(default)]
     candidate: Option<Line>,
     #[serde(default)]
-    checked_date: Option<Line>,
-    #[serde(default)]
-    indirect_reads: u8,
+    checked_dates: Vec<String>,
     pending: Vec<Line>,
     ready: bool,
     consumed: u64,
@@ -136,37 +134,29 @@ fn decision_cue(text: &str) -> bool {
             .any(|s| lower.contains(s))
 }
 
-// Only a new confirmation should reopen a date that was already checked.
-// This is a reason to ask for review, never proof of an agreement.
-fn confirmation(text: &str) -> bool {
-    let lower = text.to_lowercase().replace('’', "'");
-    !lower.contains("n't")
-        && !words(&lower).any(|w| matches!(w.as_str(), "not" | "no" | "never" | "maybe"))
-        && (words(&lower).any(|w| {
-            matches!(
-                w.as_str(),
-                "decided" | "settled" | "agreed" | "confirmed" | "final"
-            )
-        }) || lower.contains("go with ")
-            || lower.contains("locked in"))
+fn same_passage(a: &Line, b: &Line) -> bool {
+    a.at.abs_diff(b.at) < 1000 && a.words == b.words
+}
+
+fn passage_key(line: &Line) -> String {
+    words(&line.words).collect::<Vec<_>>().join(" ")
 }
 
 impl Budget {
+    fn unseen(&self, line: &Line) -> bool {
+        line.at >= self.consumed
+            && (!date_like(&line.words) || !self.checked_dates.contains(&passage_key(line)))
+    }
+
     fn hear(&mut self, topic: &str, lines: &[Line]) {
         let terms: Vec<_> = words(topic)
             .filter(|w| !matches!(w.as_str(), "the" | "a" | "of" | "for" | "date" | "and"))
             .collect();
         for line in lines {
-            if line.at < self.consumed {
+            if !self.unseen(line) {
                 continue;
             }
-            // The two audio channels can put the same sentence on opposite
-            // sides of a checkpoint. A shifted timestamp is no new evidence.
             let near = |other: &Line| line.at.abs_diff(other.at) <= 30_000;
-            let checked = self.checked_date.as_ref().filter(|l| near(l));
-            if checked.is_some_and(|l| words(&l.words).eq(words(&line.words))) {
-                continue;
-            }
             let mentioned = words(&line.words).any(|w| terms.contains(&w));
             if mentioned {
                 self.context = Some(line.clone());
@@ -177,12 +167,16 @@ impl Budget {
             if self.pending.contains(line) {
                 continue;
             }
-            // Keep the topic across agenda changes, but a bare date about a
-            // different subject should not use a check. A decision can
-            // be split across adjacent sentences in either order.
             let dated = date_like(&line.words);
             let cue = mentioned || decision_cue(&line.words);
-            if dated
+            if self.count == 2 {
+                // A nearby topic can belong to the next agenda item. Only
+                // spend the last live read when the dated passage names it.
+                // Otherwise the final transcript gets the remaining read.
+                if dated && mentioned && terms.iter().all(|t| words(&line.words).any(|w| w == *t)) {
+                    self.candidate = Some(line.clone());
+                }
+            } else if dated
                 && (near(anchor)
                     || words(&line.words).count() <= 3
                     || cue
@@ -201,8 +195,6 @@ impl Budget {
                     .find(|l| near(l) && date_like(&l.words))
                 {
                     self.candidate = Some(date.clone());
-                } else if !dated && self.candidate.is_none() && confirmation(&line.words) {
-                    self.candidate = checked.cloned();
                 }
             }
             // Keep the eligible date separately through spacing and busy
@@ -216,53 +208,78 @@ impl Budget {
     // Remember an eligible arrival while the previous read is finishing.
     // Releasing that read is not itself another arrival or a timer.
     fn arrival(&mut self, now: u64) {
-        self.ready = self
-            .last
-            .is_none_or(|last| now.saturating_sub(last) >= 30_000);
+        self.ready = self.spaced(now);
     }
 
-    fn claim(&mut self, now: u64) -> Option<Vec<Line>> {
-        if !self.ready
-            || self.busy
-            || self.count >= 3
-            || self.last.is_some_and(|t| now.saturating_sub(t) < 30_000)
-        {
-            return None;
-        }
-        let context = self.context.as_ref()?;
-        let date = self.candidate.as_ref()?;
-        // The speaker can name the topic on either side of the date. A
-        // return to an unnamed subject only introduces what follows it.
-        let indirect = context.at.abs_diff(date.at) > 30_000
-            && !self
-                .pending
-                .iter()
-                .any(|l| l.at <= date.at && date.at - l.at <= 30_000 && returns_to_topic(&l.words));
-        // At most two reads can rely on context alone. Count those reads
-        // directly. A named tentative proposal leaves both follow-ups open.
-        if indirect && self.indirect_reads >= 2 {
-            return None;
-        }
-        let candidate = self.candidate.take()?;
-        self.checked_date = Some(candidate.clone());
-        self.indirect_reads += u8::from(indirect);
-        self.last = Some(now);
-        self.count += 1;
-        self.busy = true;
+    fn spaced(&self, now: u64) -> bool {
+        self.last
+            .is_none_or(|last| now.saturating_sub(last) >= 30_000)
+    }
+
+    fn available(&self, now: u64) -> bool {
+        !self.busy && self.count < 3 && self.spaced(now)
+    }
+
+    fn pending_lines(&mut self) -> Vec<Line> {
         let mut lines = std::mem::take(&mut self.pending);
-        for extra in [context.clone(), candidate] {
-            if !lines.contains(&extra) {
+        for extra in [self.context.clone(), self.candidate.take()]
+            .into_iter()
+            .flatten()
+        {
+            if self.unseen(&extra) && !lines.contains(&extra) {
                 lines.push(extra);
             }
         }
-        lines.sort_by_key(|l| l.at);
-        self.ready = false;
-        self.consumed = lines
+        lines
+    }
+
+    fn claim(&mut self, now: u64) -> Option<Vec<Line>> {
+        if !self.ready || !self.available(now) || self.candidate.is_none() || self.closed {
+            return None;
+        }
+        let lines = self.pending_lines();
+        // Remember every dated passage in the read. A second audio channel
+        // can put the same words at a different time in the next checkpoint.
+        self.checked_dates.extend(
+            lines
+                .iter()
+                .filter(|l| date_like(&l.words))
+                .map(passage_key),
+        );
+        Some(self.take(now, lines))
+    }
+
+    fn finish(&mut self, now: u64, mut lines: Vec<Line>) -> Option<Vec<Line>> {
+        self.closed = true;
+        if !self.available(now) {
+            return None;
+        }
+        // Use the full unseen interval, even if the decision has fallen out
+        // of the live window. Prefer final citations wherever available.
+        lines.retain(|l| self.unseen(l));
+        for pending in self.pending_lines() {
+            if self.unseen(&pending) && !lines.iter().any(|l| same_passage(l, &pending)) {
+                lines.push(pending);
+            }
+        }
+        lines
             .iter()
-            .map(|l| (l.at / 1000 + 1) * 1000)
-            .max()
-            .unwrap_or(self.consumed);
-        Some(lines)
+            .any(|l| date_like(&l.words))
+            .then(|| self.take(now, lines))
+    }
+
+    fn take(&mut self, now: u64, mut lines: Vec<Line>) -> Vec<Line> {
+        self.last = Some(now);
+        self.count += 1;
+        self.busy = true;
+        self.ready = false;
+        lines.sort_by_key(|l| l.at);
+        if let Some(last) = lines.last() {
+            // Final timestamps have whole-second precision. Another
+            // sentence in this second may be new. The words distinguish it.
+            self.consumed = last.at / 1000 * 1000;
+        }
+        lines
     }
 }
 
@@ -826,7 +843,7 @@ pub fn meeting_check(
                         );
                     }
                     budget.count = previous.count;
-                    budget.indirect_reads = previous.indirect_reads;
+                    budget.checked_dates = previous.checked_dates.clone();
                     budget.last = previous.last;
                     budget.consumed = previous.consumed;
                 }
@@ -984,10 +1001,6 @@ fn final_lines(dir: &Path) -> Vec<Line> {
             })
         })
         .collect()
-}
-
-fn same_passage(a: &Line, b: &Line) -> bool {
-    a.at.abs_diff(b.at) < 1000 && a.words == b.words
 }
 
 fn resolve_final(dir: &Path, finding: &mut Value) {
@@ -1180,7 +1193,6 @@ impl Meetings {
         if !selected {
             return;
         }
-        let lines = arrival.as_deref().unwrap_or_default();
         let claim = self.update(|book| {
             let Some(row) = book
                 .rows
@@ -1192,27 +1204,17 @@ impl Meetings {
             let Target::Draft { topic, budget, .. } = &mut row.target else {
                 return Ok(None);
             };
-            if closed {
-                budget.closed = true;
-                // The final transcript supersedes provisional timestamps. Carry pending
-                // evidence across the boundary, without checking old passages twice.
-                let mut retained = std::mem::take(&mut budget.pending);
-                retained.retain(|pending| !lines.iter().any(|l| same_passage(l, pending)));
-                if let Some(date) = &mut budget.candidate {
-                    if let Some(current) = lines.iter().find(|l| same_passage(l, date)) {
-                        *date = current.clone();
-                    }
-                }
-                budget.hear(topic, lines);
-                budget.pending.extend(retained);
-            } else if !budget.closed {
-                budget.hear(topic, lines);
-            }
             let now = now_millis();
-            if arrival.is_some() {
-                budget.arrival(now);
-            }
-            let Some(input) = budget.claim(now) else {
+            let input = if closed {
+                budget.finish(now, arrival.unwrap_or_default())
+            } else {
+                if let Some(lines) = arrival {
+                    budget.hear(topic, &lines);
+                    budget.arrival(now);
+                }
+                budget.claim(now)
+            };
+            let Some(input) = input else {
                 if budget.closed && !budget.busy {
                     row.armed = false;
                     row.status = "Recording ended. Ask directly to check the final notes.".into();
@@ -1393,7 +1395,8 @@ impl Meetings {
                     if budget.closed {
                         closed = Some(dir.clone());
                     }
-                    if budget.count >= 3 {
+                    let final_read = matches!(&row.target, Target::Draft { budget, .. } if budget.closed);
+                    if budget.count >= 3 || final_read {
                         current.armed = false;
                     }
                 }
@@ -1409,6 +1412,8 @@ impl Meetings {
                     current.armed = false;
                     NUDGE
                 }
+                Ok(None) if current.armed && matches!(&current.target, Target::Draft { budget, .. } if budget.count == 2) =>
+                    "No firm conflict yet. One check left. I’ll look for the date and topic together during the call. Otherwise I’ll check the final notes.",
                 Ok(None) if current.armed => "No firm conflict yet. Still checking.",
                 Ok(None) => "No supported finding in this check. Ask directly for more detail.",
                 Err(_) => UNAVAILABLE,
@@ -1422,7 +1427,13 @@ impl Meetings {
                 if current.finding.is_some() && closed.is_some() {
                     self.close_finding(&current, dir);
                 } else if current.armed {
-                    self.checkpoint(dir, None, false);
+                    // Finalization may have arrived during a live read. The
+                    // transcript is already on disk. Never persist it in the selection.
+                    if closed.is_some() {
+                        self.checkpoint(dir, Some(final_lines(dir)), true);
+                    } else {
+                        self.checkpoint(dir, None, false);
+                    }
                 }
             }
         }
@@ -1584,7 +1595,9 @@ mod tests {
         assert!(b.claim(30099).is_none());
         b.hear("launch", &[line(32000, "Unrelated")]);
         b.arrival(30100);
-        assert_eq!(b.claim(30100).unwrap()[1].words, "Settled on April 14");
+        let read = b.claim(30100).unwrap();
+        assert_eq!(read[0].words, "Settled on April 14");
+        assert!(!read.iter().any(|l| l.words.contains("April 4")));
         b.busy = false;
         assert!(b.claim(62000).is_none());
         b.hear("launch", &[line(400000, "May 3")]);
@@ -1637,29 +1650,40 @@ mod tests {
                 line(104_000, "That’s final for the catalog launch."),
             ],
         ] {
-            let mut b = Budget::default();
-            for (now, lines) in [
-                (
-                    28_000,
-                    vec![line(10_000, "Maybe the catalog launch should be April 7.")],
-                ),
-                (
-                    76_000,
-                    vec![line(62_000, "What if we moved it to April 10?")],
-                ),
-                (124_000, decision),
-            ] {
-                b.hear("catalog launch", &lines);
-                b.arrival(now);
-                let read = b.claim(now).expect("each fresh proposal reaches review");
-                assert!(read.contains(&lines[0]));
-                b.busy = false;
+            let mut b = two_proposals();
+            b.hear("catalog launch", &decision);
+            b.arrival(124_000);
+            assert!(b.claim(124_000).is_none());
+            let mut transcript = decision.clone();
+            for i in 1..=80 {
+                let later = line(110_000 + i * 1000, "Staffing discussion");
+                b.hear("catalog launch", std::slice::from_ref(&later));
+                transcript.push(later);
             }
+            assert!(!b.pending.contains(&decision[0]));
+            let read = b.finish(200_000, transcript).unwrap();
+            assert_eq!(read.first(), Some(&decision[0]));
+            assert_eq!(read.len(), decision.len() + 80);
             assert_eq!(b.count, 3);
-            b.hear("catalog launch", &[line(160_000, "Launch April 15.")]);
-            b.arrival(160_000);
-            assert!(b.claim(160_000).is_none());
+            b.busy = false;
+            assert!(b
+                .finish(240_000, vec![line(230_000, "Launch April 15.")])
+                .is_none());
         }
+    }
+
+    fn two_proposals() -> Budget {
+        let mut b = Budget::default();
+        for (now, words) in [
+            (28_000, "Maybe the catalog launch should be April 7."),
+            (76_000, "What if we moved it to April 10?"),
+        ] {
+            b.hear("catalog launch", &[line(now - 10_000, words)]);
+            b.arrival(now);
+            assert_eq!(b.claim(now).unwrap(), vec![line(now - 10_000, words)]);
+            b.busy = false;
+        }
+        b
     }
 
     #[test]
@@ -1695,51 +1719,100 @@ mod tests {
         let decision = line(190_820, "Okay, let us go with April 14th.");
         b.hear(topic, std::slice::from_ref(&decision));
         b.arrival(215_000);
-        assert!(b.claim(215_000).unwrap().contains(&decision));
+        assert!(b.claim(215_000).is_none());
+        let final_read = b.finish(230_000, vec![decision.clone()]).unwrap();
+        assert!(final_read.contains(&decision));
+        assert!(!final_read.iter().any(|l| l.words.contains("April 10th")));
         assert_eq!(b.count, 3);
     }
 
     #[test]
-    fn a_fresh_confirmation_can_settle_an_already_checked_date() {
-        let mut b = Budget::default();
-        let date = line(1000, "Maybe the launch should be April 10.");
-        b.hear("launch", std::slice::from_ref(&date));
-        b.arrival(1);
-        b.claim(1).unwrap();
-        b.busy = false;
+    fn a_confirmation_or_echo_cannot_resubmit_a_judged_date() {
+        let mut b = two_proposals();
         b.hear(
-            "launch",
-            &[line(5000, "Maybe the launch should be April 10?")],
+            "catalog launch",
+            &[
+                line(
+                    81_000,
+                    "The supplier invoice is confirmed. Finance can go ahead.",
+                ),
+                line(82_000, "What if we moved it to APRIL 10."),
+            ],
         );
-        b.arrival(31_000);
-        assert!(b.claim(31_000).is_none());
-        let confirmation = line(9000, "We have decided. That is final.");
-        b.hear("launch", std::slice::from_ref(&confirmation));
-        b.arrival(35_000);
-        let input = b.claim(35_000).unwrap();
-        assert!(input.contains(&date) && input.contains(&confirmation));
+        b.arrival(120_000);
+        assert!(b.claim(120_000).is_none());
+        let firm = line(152_000, "We agreed to move the catalog launch to April 14.");
+        b.hear("catalog launch", std::slice::from_ref(&firm));
+        b.arrival(168_000);
+        let read = b.claim(168_000).unwrap();
+        assert!(read.contains(&firm));
+        assert!(!read.iter().any(|l| l.words.contains("10")));
+        assert_eq!(b.count, 3);
     }
 
     #[test]
-    fn naming_the_topic_after_the_date_can_release_the_reserved_read() {
+    fn an_agenda_switch_cannot_spend_the_last_live_read_on_payroll() {
         let mut b = Budget::default();
-        b.hear("launch", &[line(0, "Discuss launch")]);
-        for at in [60_000, 120_000] {
-            b.hear("launch", &[line(at, "Invoice confirmed March 30.")]);
-            b.arrival(at);
-            b.claim(at).unwrap();
+        let topic = "catalog launch";
+        b.hear(topic, &[line(10_000, "Let's discuss the catalog launch.")]);
+        for (at, text) in [
+            (62_000, "The supplier confirmed March 30."),
+            (110_000, "The board agreed to April 2."),
+        ] {
+            b.hear(topic, &[line(at, text)]);
+            b.arrival(at + 10_000);
+            b.claim(at + 10_000).unwrap();
             b.busy = false;
         }
-        b.hear("launch", &[line(200_000, "April 14.")]);
-        b.arrival(200_000);
-        assert!(b.claim(200_000).is_none());
-        b.hear("launch", &[line(201_000, "That is final for the launch.")]);
-        b.arrival(201_000);
-        assert!(b
-            .claim(201_000)
-            .unwrap()
-            .iter()
-            .any(|l| l.words == "April 14."));
+        b.hear(
+            topic,
+            &[
+                line(151_000, "Payroll moved to April 5."),
+                line(155_000, "Thanks. Next on the agenda is the catalog launch."),
+            ],
+        );
+        b.arrival(168_000);
+        assert!(b.claim(168_000).is_none());
+        let firm = line(201_000, "We agreed to move the catalog launch to April 14.");
+        b.hear(topic, std::slice::from_ref(&firm));
+        b.arrival(216_000);
+        assert!(b.claim(216_000).unwrap().contains(&firm));
+        assert_eq!(b.count, 3);
+    }
+
+    #[test]
+    fn final_read_respects_spacing_and_busy_state_and_prefers_the_final_source() {
+        let mut b = two_proposals();
+        let live = line(88_300, "April 14.");
+        b.hear("catalog launch", std::slice::from_ref(&live));
+        let mut saved = line(88_000, "April 14.");
+        saved.source = "final transcript".into();
+        let transcript = vec![
+            line(70_000, "What if we moved it to April 10?"),
+            saved.clone(),
+        ];
+        assert!(b.finish(105_999, transcript.clone()).is_none());
+        b.busy = true;
+        assert!(b.finish(106_000, transcript.clone()).is_none());
+        b.busy = false;
+        assert_eq!(b.finish(107_000, transcript).unwrap(), vec![saved]);
+        assert_eq!(b.count, 3);
+    }
+
+    #[test]
+    fn the_final_second_can_contain_both_an_echo_and_a_new_decision() {
+        let mut b = two_proposals();
+        let decision = line(66_000, "April 14 instead.");
+        let read = b
+            .finish(
+                110_000,
+                vec![
+                    line(66_000, "What if we moved it to April 10?"),
+                    decision.clone(),
+                ],
+            )
+            .unwrap();
+        assert_eq!(read, vec![decision]);
     }
 
     #[test]
@@ -1780,7 +1853,9 @@ mod tests {
         assert!(b.claim(190_000).is_none());
         b.hear("launch", &[line(191_000, "April 14.")]);
         b.arrival(191_000);
+        assert_eq!(b.count, 1);
         assert_eq!(b.claim(191_000).unwrap().last().unwrap().words, "April 14.");
+        assert_eq!(b.count, 2);
     }
 
     #[test]
@@ -1808,7 +1883,8 @@ mod tests {
         b.arrival(362000);
         let input = b.claim(362000).unwrap();
         assert!(input.len() <= 33);
-        assert!(input[0].words.contains("catalog launch"));
+        assert!(b.context.as_ref().unwrap().words.contains("catalog launch"));
+        assert!(!input.iter().any(|l| l.words.contains("April 7")));
         assert_eq!(
             input[input.len() - 2].words,
             "Back to our earlier question."
@@ -1831,9 +1907,7 @@ mod tests {
         assert!(b.claim(51000).is_none());
         b.busy = false;
         let lines = b.claim(52000).unwrap();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].words, "Maybe launch March 3");
-        assert_eq!(lines[1].words, "We decided April 14");
+        assert_eq!(lines, vec![line(20000, "We decided April 14")]);
         b.busy = false;
         b.hear("launch", &lines);
         b.arrival(90000);
