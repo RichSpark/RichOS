@@ -123,8 +123,7 @@
       shown = shown >= total ? GLANCE : Math.min(total, shown + GLANCE);
       paintCard(shown > from ? from : undefined);
       sync();
-      const months = $("months");
-      months.scrollTop = shown > from ? months.scrollHeight : 0;
+      $("months").scrollTop = 0;
     });
   }
   function paintCard(revealFrom) {
@@ -176,12 +175,19 @@
     const r = railBtn.getBoundingClientRect();
     const margin = 10;
     card.style.setProperty("--swear-left", Math.round(r.right + 14) + "px");
+    const months = $("months");
+    months.style.maxHeight = "";
+    if (months.scrollHeight > months.clientHeight) {
+      // Use the available space without exposing a fraction of a row.
+      const rowHeight = parseFloat(getComputedStyle(months).gridAutoRows);
+      const available = parseFloat(getComputedStyle(months).height);
+      months.style.maxHeight = Math.floor(available / rowHeight) * rowHeight + "px";
+    }
     const height = card.offsetHeight;
     const foot = Math.min(window.innerHeight - margin, Math.max(r.bottom + 14, height + margin));
     card.style.bottom = Math.round(window.innerHeight - foot) + "px";
     const arrow = foot - (r.top + r.height / 2) - 6;
     card.style.setProperty("--swear-arrow", Math.round(Math.max(10, Math.min(height - 22, arrow))) + "px");
-    const months = $("months");
     if (months.scrollHeight > months.clientHeight) months.tabIndex = 0;
     else months.removeAttribute("tabindex");
   }

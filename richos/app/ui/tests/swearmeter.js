@@ -258,6 +258,17 @@ async function main() {
     const card = page.locator("#swear-card");
     const more = card.locator(".swear-more");
     const months = card.locator(".swear-months li");
+    const scroll = card.locator(".swear-months");
+    const wholeRows = () => scroll.evaluate(node => {
+      const viewport = node.getBoundingClientRect();
+      const rows = Array.from(node.children, row => row.getBoundingClientRect());
+      const visible = rows.filter(row => row.bottom > viewport.top + 1 && row.top < viewport.bottom - 1);
+      return visible.length > 0 && visible.every(row => row.top >= viewport.top - 1 && row.bottom <= viewport.bottom + 1);
+    });
+    const startsAtNewest = async () => {
+      assertEqual(await scroll.evaluate(node => node.scrollTop), 0, "expansion starts at the newest month");
+      assert(await wholeRows(), "all visible month rows are fully inside the list");
+    };
     const fits = async (stage) => {
       const geometry = await card.evaluate(node => {
         const { top, left, bottom, right } = node.getBoundingClientRect();
@@ -276,22 +287,25 @@ async function main() {
     await more.click();
     assertEqual(await months.count(), 11, "all eleven months were revealed");
     await fits("expanded at the preferred minimum");
+    await startsAtNewest();
 
     // The native window lowers its preferred floor on smaller displays.
     await page.setViewportSize({ width: 852, height: 644 });
     await flushFrames(page);
     await fits("expanded after resizing below the preferred minimum");
-    const scroll = card.locator(".swear-months");
-    const finalRow = await scroll.evaluate(node => {
-      node.scrollTop = node.scrollHeight;
-      return node.lastElementChild.getBoundingClientRect().bottom <= node.getBoundingClientRect().bottom + 1;
-    });
+    await scroll.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await flushFrames(page);
+    const finalRow = await scroll.evaluate(node =>
+      node.lastElementChild.getBoundingClientRect().bottom <= node.getBoundingClientRect().bottom + 1);
+    assert(await wholeRows(), "the scrolled list also shows only whole rows");
     assert(finalRow, "the oldest revealed month is reachable");
     await page.keyboard.press("Escape");
     await page.click("#nr-swear");
     await fits("reopened at the smaller size");
     assertEqual(await months.count(), 6, "reopening restores six months");
     assertEqual(await scroll.evaluate(node => node.scrollTop), 0, "reopening starts at the newest month");
+    await more.click();
+    await startsAtNewest();
   });
   await context.close();
   await browser.close();
