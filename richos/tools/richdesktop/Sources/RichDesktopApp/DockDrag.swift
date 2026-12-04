@@ -54,6 +54,7 @@ final class DockDrag {
         }
 
         var names: [UUID: String] = [:]
+        var icons: [UUID: NSImage] = [:]
     }
 
     private struct GripEdit {
@@ -134,6 +135,7 @@ final class DockDrag {
             enabled = false
             return
         }
+        if !enabled { outline.prepare(CGMainDisplayID()) }
         enabled = true
         checkResting()
         refreshGrips()
@@ -427,6 +429,13 @@ final class DockDrag {
         p.drop = DockDrop(source: source, layout: layout, frames: frames, safe: p.display.nativeSafeFrame,
                           scale: p.scale, sizing: sizes)
         update(p)
+        // Resolving a cold app icon can take longer than the remaining
+        // drag. Names are always ready. Decoration never delays a picture.
+        let applications = p.windows.mapValues(\.application)
+        DispatchQueue.global(qos: .utility).async {
+            let icons: [UUID: NSImage] = applications.compactMapValues { $0.icon }
+            DispatchQueue.main.async { [weak p] in p?.icons = icons }
+        }
     }
 
     private func track(_ p: Press) {
@@ -575,9 +584,7 @@ final class DockDrag {
         p.selected = selected
         guard outline.show(on: p.display, scale: p.scale, source: drop.source, names: p.names,
                            offers: p.offers, selected: selected, message: message, anchor: p.last.point,
-                           icons: selected?.change?.result.keys.reduce(into: [:]) {
-                               $0[$1] = p.windows[$1]?.application.icon
-                           } ?? [:]) else { abort(); return }
+                           icons: p.icons) else { abort(); return }
     }
 
     private func release(_ p: Press) {

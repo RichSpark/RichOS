@@ -11,6 +11,16 @@ import RichDesktopCore
 final class DockOutline {
     private var panel: NSPanel?
     private var refresh: CVDisplayLink?
+    private var displayClock: (id: CGDirectDisplayID, link: CVDisplayLink)?
+
+    /// Display discovery can be slow on the first approach. Prepare the
+    /// stopped clock once. Each picture still has its own panel and callback.
+    func prepare(_ display: CGDirectDisplayID) {
+        guard displayClock?.id != display else { return }
+        var link: CVDisplayLink?
+        guard CVDisplayLinkCreateWithCGDisplay(display, &link) == kCVReturnSuccess, let link else { return }
+        displayClock = (display, link)
+    }
     private var preview = DockPreview()
     private var choice: DockOffer?
 
@@ -46,8 +56,9 @@ final class DockOutline {
     }
 
     private func confirm(_ display: CGDirectDisplayID, panel: NSPanel, span: DesktopTiming.Span) -> Bool {
-        var link: CVDisplayLink?
-        guard CVDisplayLinkCreateWithCGDisplay(display, &link) == kCVReturnSuccess, let link else { return false }
+        prepare(display)
+        guard let clock = displayClock, clock.id == display else { return false }
+        let link = clock.link
         let status = CVDisplayLinkSetOutputHandler(link) { [weak self, weak panel] _, _, _, _, _ in
             let tick = CACurrentMediaTime()
             DispatchQueue.main.async {
