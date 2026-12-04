@@ -829,8 +829,8 @@ final class DockDrag {
                                     desired: change.result, safe: drop.safe, tolerance: 1 / drop.scale,
                                     permit: DockWritePermit())
         if let id = layout.group(of: source), let old = layout.groups[id], let proposed = change.after.groups[id] {
-            request.correction = { [sizes = drop.sizing] refusal, limits in
-                guard limits.count == 1 else { return nil }
+            request.correction = { [sizes = drop.sizing] answers in
+                guard answers.count == 1, let refusal = answers.first else { return nil }
                 guard let adjusted = proposed.settlingResize(from: old, member: refusal.id, observed: refusal.observed,
                                                              inside: drop.safe, scale: drop.scale,
                                                              step: sizes[refusal.id]?.correctionLimit) else { return nil }
@@ -1125,8 +1125,8 @@ final class DockDrag {
     private func adjustment(_ change: DockChange, drop: DockDrop, group: UUID?, divider: [Bool]?) -> DockPlacement {
         var request = placement(change, drop: drop)
         if let id = group, let divider, let proposed = change.after.groups[id] {
-            request.correction = { [sizes = drop.sizing] refusal, limits in
-                guard limits.count == 1 else { return nil }
+            request.correction = { [sizes = drop.sizing] answers in
+                guard answers.count == 1, let refusal = answers.first else { return nil }
                 guard let adjusted = proposed.settlingDivider(divider, member: refusal.id, observed: refusal.observed,
                                                               step: sizes[refusal.id]?.correctionLimit,
                                                               inside: drop.safe, scale: drop.scale) else { return nil }

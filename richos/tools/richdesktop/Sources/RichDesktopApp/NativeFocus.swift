@@ -449,8 +449,11 @@ private final class NativePlacementQueue: @unchecked Sendable {
                                             desired: frames, safe: safe, tolerance: 1 / scale, permit: DockWritePermit())
                 request.allowsRedraw = true
                 request.groups = links.groups.values.filter { ids.isSuperset(of: $0.tree.members) }
-                request.correction = { refusal, limits in
-                    together ? working.refitting(original, limits: limits)
+                request.correction = { answers in
+                    guard let refusal = answers.last,
+                          let limits = WorkingLayout.measuredLimits(answers.map { ($0.id, $0.requested, $0.observed) })
+                    else { return nil }
+                    return together ? working.refitting(original, limits: limits)
                              : working.accommodating(refusal.id, observed: refusal.observed,
                                                      original: original, limits: limits)
                 }

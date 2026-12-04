@@ -239,6 +239,17 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertNil(visit.accommodating(b, observed: CGSize(width: 800, height: 310), original: original, limits: limits))
     }
 
+    func testRefitCanLearnWidthThenHeightWithoutRepeatingARefusal() throws {
+        let width = (a, CGSize(width: 390, height: 448), CGSize(width: 574, height: 448))
+        let height = (a, CGSize(width: 1280, height: 200), CGSize(width: 1280, height: 248))
+        let other = (b, CGSize(width: 400, height: 263), CGSize(width: 720, height: 448))
+        let limits = try XCTUnwrap(WorkingLayout.measuredLimits([width, other, height]))
+        XCTAssertEqual(limits[a], CGSize(width: 574, height: 248))
+        XCTAssertEqual(limits[b], other.2)
+        XCTAssertNil(WorkingLayout.measuredLimits([width, other, width]))
+        XCTAssertNil(WorkingLayout.measuredLimits([height, width, height]))
+    }
+
     func testRecallSeparatesOnlyWhenActualNeighborsCannotShareTheWidth() throws {
         let area = CGRect(x: 0, y: 25, width: 2560, height: 1320)
         let pair = DockLayout(frame: CGRect(x: 110, y: 115, width: 1580, height: 525),

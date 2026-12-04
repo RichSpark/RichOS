@@ -62,7 +62,7 @@ struct DockPlacement {
     var titleEndpoint: (id: UUID, frame: CGRect)?
     var groups: [DockLayout] = []
     var allowsRedraw = false
-    var correction: ((Refusal, [UUID: CGSize]) -> DockChange?)? = nil
+    var correction: (([Refusal]) -> DockChange?)? = nil
 
     func matchesNativeFrames(_ frames: [UUID: CGRect]) -> Bool {
         let stack = WindowAccessibility.order()
@@ -257,17 +257,12 @@ struct DockPlacement {
         })
         if identified.count == ids.count, original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged) {
             var placed = ids.allSatisfy(place)
-            // Two neighbors can each reveal a different minimum when a
-            // saved view opens on a smaller display. Fit once per distinct
-            // answer, retaining just the dimensions that needed more room.
-            // A direct resize still has exactly one correction. A join has none.
-            var limits: [UUID: CGSize] = [:]
-            while !placed, let refusal = result.refusal, limits[refusal.id] == nil {
-                let minimum = CGSize(
-                    width: refusal.observed.width > refusal.requested.width ? refusal.observed.width : 1,
-                    height: refusal.observed.height > refusal.requested.height ? refusal.observed.height : 1)
-                limits[refusal.id] = minimum
-                guard let adjusted = correction?(refusal, limits), adjusted.result.keys == original.keys,
+            // A join has no correction. Direct adjustments accept one
+            // answer. A recalled layout may learn both axes of each member.
+            var answers: [Refusal] = []
+            while !placed, let refusal = result.refusal, answers.count < ids.count * 2 {
+                answers.append(refusal)
+                guard let adjusted = correction?(answers), adjusted.result.keys == original.keys,
                       adjusted.result != targets, ids.allSatisfy(unchanged) else { break }
                 targets = adjusted.result
                 result.adjusted = adjusted

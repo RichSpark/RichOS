@@ -186,6 +186,21 @@ public struct WorkingLayout: Equatable, Sendable {
         return visit
     }
 
+    /// A narrower fit can reveal a width limit first and a height limit
+    /// later. Keep both. Stop if a further refusal teaches no new axis.
+    public static func measuredLimits(_ answers: [(UUID, CGSize, CGSize)]) -> [UUID: CGSize]? {
+        var limits: [UUID: CGSize] = [:]
+        for (id, requested, actual) in answers {
+            let prior = limits[id] ?? CGSize(width: 1, height: 1)
+            let width = actual.width > requested.width && prior.width == 1
+            let height = actual.height > requested.height && prior.height == 1
+            guard limits[id] == nil || width || height else { return nil }
+            limits[id] = CGSize(width: width ? actual.width : prior.width,
+                                height: height ? actual.height : prior.height)
+        }
+        return limits
+    }
+
     /// On a smaller display a real minimum can require moving a loose
     /// reference or separating a pair that no longer fits side by side.
     /// Reuse the ordinary fit for the entire borrowed set. The library
