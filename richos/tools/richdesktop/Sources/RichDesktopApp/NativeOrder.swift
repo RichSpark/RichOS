@@ -121,7 +121,7 @@ struct NativeOrder {
 
     /// Only while RichDesktop is active. Raising a passive peer when its app
     /// is already frontmost can silently give that document the keyboard.
-    func reorder(from start: [WindowIdentity], raising windows: [NativeWindow], valid: () -> Bool) -> Bool {
+    func reorder(from start: [WindowIdentity], raising windows: [NativeWindow], valid: () -> Bool) {
         let ids = Set(parent.map(\.identity))
         func stack() -> [WindowIdentity] {
             return documentRows().prefix(ids.count).compactMap { row in
@@ -137,12 +137,12 @@ struct NativeOrder {
         for (index, w) in windows.enumerated() {
             guard ownsKeyboard() else {
                 Self.trace.notice("Order return lost keyboard ownership before raise \(index)")
-                return false
+                return
             }
             guard expected == stack(), w.isCurrent(in: WindowAccessibility.order()),
                   Self.confirmedFrame(w) != nil, valid() else {
                 Self.trace.notice("Order return observed a changed stack before raise \(index)")
-                return false
+                return
             }
             let prior = expected
             let status = AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
@@ -152,10 +152,7 @@ struct NativeOrder {
             expected = [w.identity] + prior.filter { $0 != w.identity }
             let deadline = ProcessInfo.processInfo.systemUptime + 0.35
             var observed = stack()
-            // WindowServer can publish an intermediate order during a raise.
-            // Observe only. The next write still requires the exact stack,
-            // unchanged input ownership and a fresh identity check.
-            while observed != expected && valid() && ProcessInfo.processInfo.systemUptime < deadline {
+            while observed == prior && observed != expected && valid() && ProcessInfo.processInfo.systemUptime < deadline {
                 Thread.sleep(forTimeInterval: 0.006)
                 observed = stack()
             }
@@ -168,14 +165,9 @@ struct NativeOrder {
                 } else if observed != expected {
                     Self.trace.notice("Order return raise \(index) changed additional positions")
                 }
-                return false
+                return
             }
         }
-        guard ownsKeyboard(), expected == parent.map(\.identity), stack() == expected else { return false }
-        // The last raise already placed the intended document first.
-        // Setting AXFocusedWindow on a background app can leave its editor
-        // without keyboard input even when the window reports as focused.
-        return true
     }
 
     func verified() -> Bool {
