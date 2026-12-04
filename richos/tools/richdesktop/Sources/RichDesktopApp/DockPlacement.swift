@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import OSLog
 import RichDesktopCore
 
 /// The input path can withdraw consent while an app is answering an AX request.
@@ -51,6 +52,7 @@ struct DockPlacement {
     let safe: CGRect
     let tolerance: CGFloat
     let permit: DockWritePermit
+    var titleEndpoint: (id: UUID, frame: CGRect)?
     var groups: [DockLayout] = []
     var correction: ((Refusal) -> DockChange?)? = nil
 
@@ -163,6 +165,24 @@ struct DockPlacement {
         for id in ids {
             if let window = windows[id] { AXUIElementSetMessagingTimeout(window.element, 0.18) }
         }
+        // Quartz reports the release before the app necessarily processes
+        // its final native movement. Read back the exact element on the worker.
+        // A magnetic edge can legitimately keep the sampled position. Allow
+        // one refresh for delivery in that case. Never write a predicted frame.
+        let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
+        if let end = titleEndpoint, let sampled = released[end.id], sampled != end.frame, allowed() {
+            var settled = live(end.id)
+            if settled == sampled {
+                Thread.sleep(forTimeInterval: 1.0 / 60)
+                settled = live(end.id)
+            }
+            if settled == end.frame, allowed() {
+                last[end.id] = end.frame
+                trace.notice("Dock picture handoff observed the final native move")
+            } else if settled != sampled {
+                trace.notice("Dock picture handoff found a different position")
+            }
+        }
         // The exact AX element hit at press and the corresponding native
         // number must agree after release. This also disambiguates two
         // documents that started at identical frames.
@@ -189,6 +209,11 @@ struct DockPlacement {
             }
         }
 
+        if identified.count != ids.count {
+            trace.notice("Dock picture placement could not verify the released native frames")
+        } else if result.refusal == nil {
+            trace.notice("Dock picture placement did not verify after handoff")
+        }
         result.unrestored = repair(last: last, verified: identified, order: ids.reversed())
         return result
     }

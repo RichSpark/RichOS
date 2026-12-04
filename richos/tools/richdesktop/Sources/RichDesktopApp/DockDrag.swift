@@ -534,9 +534,11 @@ final class DockDrag {
             change = drop.detached(at: loose)
         }
         let original = change?.original ?? [drop.source: p.row.frame]
-        let request = DockPlacement(windows: p.windows, released: [drop.source: row.frame], original: original,
+        var request = DockPlacement(windows: p.windows, released: [drop.source: row.frame], original: original,
                                     desired: change?.result ?? original, safe: drop.safe, tolerance: 1 / p.scale,
                                     permit: DockWritePermit())
+        request.titleEndpoint = (drop.source, DockMotion.endpoint(from: p.start, to: p.last.point,
+                                                                  original: p.row.frame, scale: p.scale))
         submit(request, change: change, nudge: !p.pull.canceled && selected == nil)
     }
 

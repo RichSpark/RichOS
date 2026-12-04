@@ -163,6 +163,16 @@ public struct DockDrop {
 /// that, native edge resistance can change the grab offset. Follow successive
 /// positions only while the motion still agrees or meets a screen constraint.
 public struct DockMotion {
+    /// Mouse-up may precede delivery of the last native move. The only
+    /// additional position the gesture can own is the exact end of the
+    /// original title drag. A nearby independent move is never close enough.
+    public static func endpoint(from start: CGPoint, to release: CGPoint, original: CGRect, scale: CGFloat) -> CGRect {
+        func pixel(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+        return CGRect(x: pixel(original.minX + release.x - start.x),
+                      y: pixel(original.minY + release.y - start.y),
+                      width: original.width, height: original.height)
+    }
+
     private var last: (pointer: CGPoint, origin: CGPoint)?
 
     public init() {}
