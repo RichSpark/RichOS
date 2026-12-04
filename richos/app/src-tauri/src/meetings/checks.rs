@@ -33,7 +33,7 @@ struct Budget {
     #[serde(default)]
     candidate: Option<Line>,
     #[serde(default)]
-    indirect: bool,
+    indirect_reads: u8,
     pending: Vec<Line>,
     ready: bool,
     consumed: u64,
@@ -188,20 +188,20 @@ impl Budget {
         }
         let context = self.context.as_ref()?;
         let date = self.candidate.as_ref()?;
-        // Returning to the subject cannot make an earlier invoice date relevant.
-        let leads = |l: &Line| l.at <= date.at && date.at - l.at <= 30_000;
-        let indirect = !leads(context)
+        // The speaker can name the topic on either side of the date. A
+        // return to an unnamed subject only introduces what follows it.
+        let indirect = context.at.abs_diff(date.at) > 30_000
             && !self
                 .pending
                 .iter()
-                .any(|l| leads(l) && returns_to_topic(&l.words));
-        // Two speculative reads must not exhaust the budget. Wait for a
-        // date with a nearby topic mention or an explicit return to it.
-        if self.count == 2 && self.indirect && indirect {
+                .any(|l| l.at <= date.at && date.at - l.at <= 30_000 && returns_to_topic(&l.words));
+        // At most two reads can rely on context alone. Count those reads
+        // directly. A named tentative proposal leaves both follow-ups open.
+        if indirect && self.indirect_reads >= 2 {
             return None;
         }
         let candidate = self.candidate.take()?;
-        self.indirect = indirect;
+        self.indirect_reads += u8::from(indirect);
         self.last = Some(now);
         self.count += 1;
         self.busy = true;
@@ -779,6 +779,7 @@ pub fn meeting_check(
                         );
                     }
                     budget.count = previous.count;
+                    budget.indirect_reads = previous.indirect_reads;
                     budget.last = previous.last;
                     budget.consumed = previous.consumed;
                 }
@@ -1581,6 +1582,62 @@ mod tests {
             assert_eq!(b.claim(900_000).unwrap().last().unwrap().words, decision);
             assert_eq!(b.count, 2);
         }
+    }
+
+    #[test]
+    fn two_tentative_dates_leave_the_third_read_for_the_decision() {
+        for decision in [
+            vec![line(103_000, "Okay, let’s go with April 14.")],
+            vec![
+                line(103_000, "April 14."),
+                line(104_000, "That’s final for the catalog launch."),
+            ],
+        ] {
+            let mut b = Budget::default();
+            for (now, lines) in [
+                (
+                    28_000,
+                    vec![line(10_000, "Maybe the catalog launch should be April 7.")],
+                ),
+                (
+                    76_000,
+                    vec![line(62_000, "What if we moved it to April 10?")],
+                ),
+                (124_000, decision),
+            ] {
+                b.hear("catalog launch", &lines);
+                b.arrival(now);
+                let read = b.claim(now).expect("each fresh proposal reaches review");
+                assert!(read.contains(&lines[0]));
+                b.busy = false;
+            }
+            assert_eq!(b.count, 3);
+            b.hear("catalog launch", &[line(160_000, "Launch April 15.")]);
+            b.arrival(160_000);
+            assert!(b.claim(160_000).is_none());
+        }
+    }
+
+    #[test]
+    fn naming_the_topic_after_the_date_can_release_the_reserved_read() {
+        let mut b = Budget::default();
+        b.hear("launch", &[line(0, "Discuss launch")]);
+        for at in [60_000, 120_000] {
+            b.hear("launch", &[line(at, "Invoice confirmed March 30.")]);
+            b.arrival(at);
+            b.claim(at).unwrap();
+            b.busy = false;
+        }
+        b.hear("launch", &[line(200_000, "April 14.")]);
+        b.arrival(200_000);
+        assert!(b.claim(200_000).is_none());
+        b.hear("launch", &[line(201_000, "That is final for the launch.")]);
+        b.arrival(201_000);
+        assert!(b
+            .claim(201_000)
+            .unwrap()
+            .iter()
+            .any(|l| l.words == "April 14."));
     }
 
     #[test]
