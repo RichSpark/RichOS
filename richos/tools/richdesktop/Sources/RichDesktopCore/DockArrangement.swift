@@ -217,3 +217,25 @@ extension CGRect {
         abs(maxX - other.maxX) <= tolerance && abs(maxY - other.maxY) <= tolerance
     }
 }
+
+/// A position write can own only the position. Likewise a size reply, even
+/// one rounded by the app, never grants permission to restore a new origin.
+/// Without an answer, only an exact, independently observed result qualifies.
+public enum DockFrameWrite {
+    case move(CGPoint)
+    case resize(CGSize)
+
+    public func attributable(from prior: CGRect, observed: CGRect, answered: Bool, tolerance: CGFloat) -> CGRect {
+        var owned = prior
+        switch self {
+        case .move(let point):
+            let limit = answered ? tolerance : 0
+            if abs(observed.minX - point.x) <= limit && abs(observed.minY - point.y) <= limit {
+                owned.origin = observed.origin
+            }
+        case .resize(let size):
+            if answered || observed.size == size { owned.size = observed.size }
+        }
+        return owned
+    }
+}

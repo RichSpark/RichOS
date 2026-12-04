@@ -2,6 +2,21 @@ import XCTest
 @testable import RichDesktopCore
 
 final class DockArrangementTests: XCTestCase {
+    func testInterleavedWritesNeverOwnTheOtherField() {
+        let start = CGRect(x: 10, y: 40, width: 400, height: 300)
+        let actual = CGRect(x: 70, y: 80, width: 500, height: 350)
+        let safe = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        let move = DockFrameWrite.move(actual.origin)
+        let resize = DockFrameWrite.resize(CGSize(width: 502, height: 350))
+        let moved = move.attributable(from: start, observed: actual, answered: true, tolerance: 1)
+        let resized = resize.attributable(from: start, observed: actual, answered: true, tolerance: 1)
+        XCTAssertEqual(actual.repairing(from: moved, to: start, inside: safe), CGRect(origin: start.origin, size: actual.size))
+        XCTAssertEqual(actual.repairing(from: resized, to: start, inside: safe), CGRect(origin: actual.origin, size: start.size))
+        XCTAssertEqual(resize.attributable(from: start, observed: actual, answered: false, tolerance: 1), start)
+        XCTAssertEqual(move.attributable(from: start, observed: actual, answered: false, tolerance: 1), moved)
+        XCTAssertEqual(DockFrameWrite.move(.zero).attributable(from: start, observed: actual, answered: true, tolerance: 1), start)
+    }
+
     func testExternalMoveRetainsOnlyIntactSplitsAtTheirActualFrames() throws {
         let a = UUID(), b = UUID(), c = UUID(), d = UUID(), id = UUID()
         let left = DockTree.split(horizontal: false, share: 0.6, first: .window(a), second: .window(b))

@@ -106,34 +106,47 @@ struct DockPlacement {
         }
         func allowed() -> Bool { current() && permit.active }
         func unchanged(_ id: UUID) -> Bool { allowed() && live(id) == last[id] && allowed() }
+        func write(_ field: DockFrameWrite, to id: UUID, window: NativeWindow) -> Bool {
+            guard let prior = last[id], unchanged(id) else { return false }
+            let answered: Bool
+            switch field {
+            case .move(let point): answered = WindowAccessibility.move(window.element, to: point)
+            case .resize(let size): answered = WindowAccessibility.resize(window.element, to: size)
+            }
+            var observed = live(id)
+            let immediate = observed != nil
+            if !immediate {
+                // An AX timeout does not recall an already sent write. Give
+                // the same element a bounded chance to answer for repair only.
+                // A new claim revokes this check even at an identical frame.
+                let deadline = ProcessInfo.processInfo.systemUptime + 1.6
+                while observed == nil, permit.owns(window.identity), AXIsProcessTrusted(),
+                      ProcessInfo.processInfo.systemUptime < deadline {
+                    Thread.sleep(forTimeInterval: 0.04)
+                    observed = live(id)
+                }
+            }
+            guard let observed else { return false }
+            last[id] = field.attributable(from: prior, observed: observed, answered: answered && immediate,
+                                          tolerance: tolerance)
+            return answered && immediate && observed == last[id] && allowed()
+        }
         func place(_ id: UUID) -> Bool {
-            guard let target = targets[id], let w = windows[id], let before = last[id], unchanged(id) else { return false }
+            guard let target = targets[id], let w = windows[id], let before = last[id] else { return false }
             if before.size != target.size {
                 let room = before.roomToResize(to: target, inside: safe)
-                if room != before.origin {
-                    _ = WindowAccessibility.move(w.element, to: room)
-                    guard let observed = live(id) else { return false }
-                    last[id] = observed
-                    guard unchanged(id) else { return false }
-                }
-                let answered = WindowAccessibility.resize(w.element, to: target.size)
-                guard let actual = live(id) else { return false }
-                last[id] = actual
+                if room != before.origin && !write(.move(room), to: id, window: w) { return false }
+                guard write(.resize(target.size), to: id, window: w), let actual = last[id] else { return false }
                 // Even a one-point size refusal can leave a gap at a shared
                 // seam. Account for it before publishing a linked layout.
                 if actual.size != target.size {
-                    if answered && allowed() {
+                    if allowed() {
                         result.refusal = Refusal(id: id, requested: target.size, observed: actual.size, cell: cellHint(w.element))
                     }
                     return false
                 }
             }
-            if last[id]?.origin != target.origin {
-                guard unchanged(id) else { return false }
-                _ = WindowAccessibility.move(w.element, to: target.origin)
-                guard let actual = live(id) else { return false }
-                last[id] = actual
-            }
+            if last[id]?.origin != target.origin && !write(.move(target.origin), to: id, window: w) { return false }
             return last[id]?.dockMatches(target, tolerance: tolerance) == true
         }
 
@@ -190,7 +203,7 @@ struct DockPlacement {
                     let room = now.roomToResize(to: before, inside: safe)
                     if room != now.origin, live(id) == now, permit.owns(w.identity) {
                         _ = WindowAccessibility.move(w.element, to: room)
-                        if let moved = live(id), moved.origin == room { expected = moved }
+                        if let moved = live(id), moved.origin == room { expected.origin = room }
                     }
                 }
                 if restoreSize, live(id) == expected, permit.owns(w.identity) {
