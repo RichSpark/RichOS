@@ -2,6 +2,15 @@ import XCTest
 @testable import RichDesktopCore
 
 final class DockOrderTests: XCTestCase {
+    func testExplicitRaiseEndsAtDeepestMemberAndPreservesInterveningPeers() {
+        let live = ["note", "a", "peer", "b", "other", "setup"]
+        XCTAssertEqual(DockOrder.raiseDepth(["b", "a"], in: live), 4)
+        XCTAssertEqual(DockOrder.raises(from: Array(live.prefix(4)), to: ["b", "a", "note", "peer"], visited: ["a", "b"]), ["a", "b"])
+        XCTAssertNil(DockOrder.raiseDepth(["missing", "a"], in: live))
+        XCTAssertNil(DockOrder.raiseDepth(["a", "a"], in: live))
+        XCTAssertNil(DockOrder.raiseDepth(["a", "b"], in: ["a", "a", "b"]))
+    }
+
     func testInterleavedPassiveNoteAndPeer() {
         let parent = ["a", "note", "peer", "pdf"]
         let live = ["pdf", "a", "note", "peer"]

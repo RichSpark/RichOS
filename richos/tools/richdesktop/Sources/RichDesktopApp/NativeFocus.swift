@@ -133,8 +133,11 @@ final class NativeFocus {
         guard let display = safeAreas().first(where: { $0.intersects(key.frame) }) else { return false }
         let stack = await placements.run { WindowAccessibility.snapshot(on: display) }
         let ids = Set(members.map(\.identity))
-        guard ids.isSubset(of: Set(stack.map(\.identity))), generation == placements.currentGeneration else { return false }
-        let ordered = members + stack.filter { !ids.contains($0.identity) }
+        guard let depth = DockOrder.raiseDepth(members.map(\.identity), in: stack.map(\.identity)),
+              generation == placements.currentGeneration else { return false }
+        // Keep the original member elements. Never substitute a newly
+        // discovered document for one of the windows the user requested.
+        let ordered = members + stack.prefix(depth).filter { !ids.contains($0.identity) }
         let target = NativeOrder(display: display, parent: ordered, key: key, visited: ids)
         return await restoreOrder(target, generation: generation, explicit: true) == .complete
     }
