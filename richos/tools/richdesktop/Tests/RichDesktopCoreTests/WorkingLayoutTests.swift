@@ -15,6 +15,40 @@ final class WorkingLayoutTests: XCTestCase {
         return try XCTUnwrap(WorkingLayout.capture(stack, primary: b, links: links, area: wide, scale: 2))
     }
 
+    func testWorkspaceJoinMovesOnlyOneLeafAndArrangeTreatsThePairAsAUnit() throws {
+        let named = UUID()
+        let left = CGRect(x: 10, y: 30, width: 300, height: 320)
+        let right = left.offsetBy(dx: 300, dy: 0)
+        let bystander = left.offsetBy(dx: 0, dy: 360)
+        let prior = right.offsetBy(dx: 120, dy: 180)
+        let workspace = Workspace(name: "Research", windows: [], items: [
+            .group(id: named, name: "Keep me", frame: left.union(bystander), items: [
+                .window(id: a, frame: left), .window(id: c, frame: bystander)
+            ]), .window(id: b, frame: prior)
+        ])
+        let tree = DockTree.split(horizontal: true, share: 0.5, first: .window(a), second: .window(b))
+        let links = DockArrangement(groups: [group: DockLayout(frame: left.union(right), tree: tree)])
+        var join = DockChange(name: "Dock", before: .init(), after: links, original: [a: left, b: prior], result: [a: left, b: right])
+        join.join = .init(moving: b, target: a)
+        let result = CanvasArrangement.applying(join, to: workspace, origin: .zero, scale: 1)
+        let members = CanvasGeometry.members(in: result.items)
+        XCTAssertEqual(members.first { $0.id == b }?.groups, [named])
+        XCTAssertEqual(members.first { $0.id == c }?.frame, bystander)
+        var edit = CanvasArrangement(result)
+        edit.moveWindow(b, into: nil, by: CGVector(dx: 50, dy: 0))
+        XCTAssertEqual(edit.workspace.arrangement?.groups[group]?.frame, left.union(right).offsetBy(dx: 50, dy: 0))
+        XCTAssertEqual(CanvasGeometry.members(in: edit.workspace.items).first { $0.id == b }?.groups, [named])
+        edit.resize(a, to: CGSize(width: 240, height: 200))
+        XCTAssertEqual(edit.workspace.arrangement?.groups[group]?.frame.size, CGSize(width: 480, height: 200))
+        XCTAssertEqual(edit.workspace.arrangement?.groups[group]?.tree, tree)
+        edit.undo()
+        edit.undo()
+        XCTAssertEqual(edit.workspace, result)
+        edit.remove([a])
+        XCTAssertNil(edit.workspace.arrangement)
+        XCTAssertEqual(edit.workspace.items.flatMap(\.windowIDs), [c])
+    }
+
     func testReturnBoundsStackKeyAndIndependentPruning() throws {
         let saved = try sample()
         XCTAssertEqual(saved.layout.arrangement.groups[group]?.frame, wide.insetBy(dx: 200, dy: 100))

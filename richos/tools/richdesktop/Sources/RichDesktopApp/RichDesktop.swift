@@ -227,11 +227,60 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             dismissFocusNotice()
         }
         owner.changed = { [weak self] in self?.updateControls(); self?.rebuildMenu() }
-        owner.edited = { [weak self, weak owner] links, frames in
-            guard let self, let owner, owner === self.docking, !self.visits.isEmpty else { return }
-            self.liveFrames.merge(frames) { _, next in next }
-            self.recordDraft(links: links, edited: true)
+        owner.joinHint = { [weak self] join in
+            guard let self, case .canvas = current, let workspace = currentWorkspace else { return nil }
+            let items = CanvasGeometry.members(in: workspace.items)
+            let from = items.first { $0.id == join.moving }?.groups.last
+            let to = items.first { $0.id == join.target }?.groups.last
+            guard from != to else { return nil }
+            let labels = Dictionary(uniqueKeysWithValues: surface.tiles.filter { $0.kind == .group }.map { ($0.id, $0.title) })
+            return "Move from " + (from.flatMap { labels[$0] } ?? "canvas") + " to " + (to.flatMap { labels[$0] } ?? "canvas")
         }
+        owner.canvasMatches = { [weak self] expected in
+            guard let actual = self?.currentWorkspace else { return false }
+            return actual.id == expected.id && actual.items == expected.items && actual.arrangement == expected.arrangement
+        }
+        owner.undoCanvas = { [weak self] edit in self?.restoreCanvas(edit.before) ?? false }
+        owner.edited = { [weak self, weak owner] change, undoing in
+            guard let self, let owner, owner === self.docking, !self.visits.isEmpty else { return nil }
+            self.liveFrames.merge(change.result) { _, next in next }
+            guard case .canvas(let id) = current, let coordinates,
+                  let index = library.workspaces.firstIndex(where: { $0.id == id }) else {
+                self.recordDraft(links: change.after, edited: true)
+                return nil
+            }
+            let before = library.workspaces[index]
+            var updated = library
+            var next = CanvasArrangement.applying(change, to: before, origin: coordinates.nativeSafeFrame.origin,
+                                                  scale: displayScale)
+            if let prior = undoing?.canvas, owner.canvasMatches(prior.after) {
+                next.items = prior.before.items
+                next.arrangement = prior.before.arrangement
+            }
+            guard next != before else { return nil }
+            updated.workspaces[index] = next
+            guard persist(updated) else {
+                showFocusNotice("The windows changed here. The workspace wasn’t saved. Use Undo or save this view.")
+                return nil
+            }
+            return .init(before: before, after: next)
+        }
+    }
+
+    private func restoreCanvas(_ before: Workspace) -> Bool {
+        guard let index = library.workspaces.firstIndex(where: { $0.id == before.id }) else { return false }
+        var updated = library
+        var restored = before
+        restored.savedViews = updated.workspaces[index].savedViews
+        // Keep newer document references and attachments when undoing a
+        // geometry edit. Saved snapshots may still refer to an added member.
+        let old = Set(restored.windows.map(\.id))
+        let needed = Set(restored.savedViews.flatMap { $0.placements.map(\.windowID) })
+        restored.windows = updated.workspaces[index].windows.filter { old.contains($0.id) || needed.contains($0.id) }
+        updated.workspaces[index] = restored
+        guard persist(updated) else { return false }
+        show(current, record: false)
+        return true
     }
 
     private func continueLaunch() {
@@ -1319,7 +1368,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let focused = focusedMembers(in: view) != nil
         let workspace = workspace(for: view.workspaceID)
-        let liveCanvas = view == .canvas(workspace?.id ?? desktopTile) && workspace?.arranged == true
+        let liveCanvas = workspace.map { view == .canvas($0.id) && ($0.arranged == true || edit != nil) } ?? false
         guard focused || liveCanvas else { visits.removeAll(); return }
         let nested: Bool
         if case let .focus(id, members, _) = view, current.workspaceID == id {
@@ -1926,7 +1975,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var updated = library
         updated.workspaces[index] = edit.workspace
         updated.workspaces[index].arranged = true
+        let before = library.workspaces[index]
         if persist(updated) {
+            docking.recordArrange(from: before, to: updated.workspaces[index])
             endArrange()
             surface.showNotice("Arrangement kept.")
         }
@@ -2016,7 +2067,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if resize {
             let size = surface.arrangedSize(of: tile, from: start, to: end)
             edit?.resize(tile.id, to: CGSize(width: size.width / canvasScale, height: size.height / canvasScale))
-            editSelection = [tile.id]
+            editSelection = edit?.units([tile.id]) ?? [tile.id]
         } else {
             if !editSelection.contains(tile.id) { editSelection = [tile.id] }
             let frame = member?.frame ?? tile.frame
@@ -2173,6 +2224,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         surface.tiles = windows + groupTiles(for: presented)
         surface.arrangeGroups = edit == nil ? [:] : groupMembers
+        if let edit {
+            for member in sweep { surface.arrangeGroups[member.id] = Array(edit.units([member.id])) }
+        }
         refreshWindowTags(in: workspace)
     }
 
@@ -2326,7 +2380,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if stagePreview { return }
         if edit != nil {
             if let tile = surface.tile(at: point) {
-                if !editSelection.insert(tile.id).inserted { editSelection.remove(tile.id) }
+                let unit = edit?.units([tile.id]) ?? [tile.id]
+                if unit.isSubset(of: editSelection) { editSelection.subtract(unit) }
+                else { editSelection.formUnion(unit) }
             } else {
                 editSelection = []
             }

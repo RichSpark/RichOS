@@ -142,6 +142,23 @@ public struct DockChange: Equatable, Sendable {
     public let original: [UUID: CGRect]
     public let result: [UUID: CGRect]
     public let groups: Set<UUID>
+    public struct Join: Equatable, Sendable {
+        public let moving: UUID
+        public let target: UUID
+    }
+    public var join: Join?
+
+    /// Only named canvas edits need to remember free group membership.
+    /// These value copies share unchanged storage and live only in Undo.
+    public struct CanvasEdit: Equatable, Sendable {
+        public let before: Workspace
+        public let after: Workspace
+        public init(before: Workspace, after: Workspace) {
+            self.before = before
+            self.after = after
+        }
+    }
+    public var canvas: CanvasEdit?
 
     public init(name: String, before: DockArrangement, after: DockArrangement,
                 original: [UUID: CGRect], result: [UUID: CGRect]) {

@@ -89,7 +89,17 @@ final class DockDrag {
     private var history = DockHistory()
     private let borrowed: Bool
     private var resting: RestingDesktop
-    var edited: (DockArrangement, [UUID: CGRect]) -> Void = { _, _ in }
+    var edited: (DockChange, DockChange?) -> DockChange.CanvasEdit? = { _, _ in nil }
+    var joinHint: (DockChange.Join) -> String? = { _ in nil }
+    var undoCanvas: (DockChange.CanvasEdit) -> Bool = { _ in false }
+    var canvasMatches: (Workspace) -> Bool = { _ in false }
+
+    func recordArrange(from before: Workspace, to after: Workspace) {
+        var entry = DockChange(name: "Arrange", before: layout, after: layout, original: [:], result: [:])
+        entry.canvas = .init(before: before, after: after)
+        history.record(entry)
+        changed()
+    }
     var arrangement: DockArrangement { layout }
     var busy: Bool { press != nil || grip != nil || pending != nil }
     private var suspended = Set<UUID>()
@@ -634,6 +644,7 @@ final class DockDrag {
             let names = selected.span.compactMap { p.names[$0] }
             let target = names.count > 2 ? "all \(names.count) windows" : names.joined(separator: " and ")
             message = selected.change == nil ? "Doesn’t fit here" : side + target
+            if let join = selected.change?.join, let hint = joinHint(join) { message += " · " + hint }
             if selected.checksSize { message += " · Size needs checking" }
             message += " · Esc cancels"
         } else if linked { message = p.pull.pulled ? "Release to undock · Esc cancels" : "Pull farther to undock" }
@@ -783,7 +794,8 @@ final class DockDrag {
     }
 
     var undoTitle: String? {
-        guard enabled, command == nil, permit == nil, press == nil, grip == nil, let entry = history.last else { return nil }
+        guard command == nil, permit == nil, press == nil, grip == nil, let entry = history.last,
+              enabled || (entry.canvas != nil && entry.result.isEmpty) else { return nil }
         return "Undo " + entry.name
     }
 
@@ -817,6 +829,16 @@ final class DockDrag {
     func undo() {
         undoOutline.clear()
         guard undoTitle != nil, let entry = history.last else { return }
+        if let canvas = entry.canvas, entry.result.isEmpty {
+            guard canvasMatches(canvas.after) else {
+                history.consume(entry)
+                notice("The workspace changed. Skipped this Arrange edit.")
+                changed()
+                return
+            }
+            if undoCanvas(canvas) { history.consume(entry); changed() }
+            return
+        }
         guard let (display, scale, current, previous) = undoDestination(entry) else {
             history.consume(entry)
             notice("Can’t undo " + entry.name + ". The windows changed. Nothing moved.")
@@ -885,12 +907,12 @@ final class DockDrag {
                                  offers: [], selected: nil, frames: accepted, message: "", anchor: frame.origin,
                                  settlingFrom: request.desired)
                 }
+                var verified = DockChange(name: change.name, before: change.before, after: change.after,
+                                          original: change.original, result: accepted)
+                verified.join = change.join
+                verified.canvas = edited(verified, undoing)
                 if let undoing { history.consume(undoing) }
-                else if recordUndo {
-                    let verified = DockChange(name: change.name, before: change.before, after: change.after,
-                                              original: change.original, result: accepted)
-                    history.record(verified, returningFromFill: returningFromFill)
-                }
+                else if recordUndo { history.record(verified, returningFromFill: returningFromFill) }
             } else if let nativeResize {
                 layout.releaseChangedMember(nativeResize, scale: 1 / request.tolerance)
                 notice("The group couldn’t take that size. Check the separate window.")
@@ -909,7 +931,6 @@ final class DockDrag {
             }
             if previous != layout { remember(previous, observed: result.accepted ?? [:]) }
             guard result.accepted != nil, request.permit.active else { return }
-            if let frames = result.accepted, change != nil { edited(layout, frames) }
             if let entering, let order {
                 fillOrders[entering] = order
                 let members = order.parent.filter { order.visited.contains($0.identity) }
@@ -1492,6 +1513,7 @@ extension DockDrag {
                     change = offer.change
                     hint = change == nil ? "Doesn’t fit here. Choose another side or include more windows." :
                         (offer.checksSize ? "Size needs checking. " : "") + "Arrows choose a side. Press again for a wider span. Return docks. Esc cancels."
+                    if let join = change?.join, let detail = joinHint(join) { hint = detail + ". " + hint }
                 }
             }
         case .undock:
