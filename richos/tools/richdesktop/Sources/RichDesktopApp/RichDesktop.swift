@@ -1380,14 +1380,20 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let retained = WorkingLayout.retained(existing, selection: selected, available: Set(self.liveFrames.keys),
                                                   edited: self.visits.last?.edited == true)
             let links = self.visits.last?.owner.arrangement ?? workspace.arrangement ?? .init()
-            let modern = desktop || existing?.layout != nil || !links.groups.isEmpty || workspace.arrangement != nil
+            // A new save must reproduce the pictured sizes even when every
+            // window is loose. Keep position-only behavior for legacy updates.
+            let modern = saved == nil || saved?.layout != nil || !links.groups.isEmpty || workspace.arrangement != nil
             let models = Dictionary(uniqueKeysWithValues: workspace.windows.map { ($0.id, $0) })
             let previous = Dictionary(uniqueKeysWithValues: (existing?.placements ?? []).map { ($0.windowID, $0) })
             var all = CanvasGeometry.members(in: workspace.items).map { member -> WindowPlacement in
                 let old = previous[member.id]
-                let actual = candidates[member.id]?.frame
-                let frame = modern ? actual : actual?.offsetBy(dx: -safe.minX, dy: -safe.minY)
-                return WindowPlacement(windowID: member.id, frame: frame ?? old?.frame ?? member.frame,
+                // Canvas and legacy coordinates are relative to the usable
+                // display. Live windows and saved layouts use screen coordinates.
+                let previousScreen = existing?.layout == nil ? nil : old?.frame
+                let screen = candidates[member.id]?.frame ?? previousScreen
+                    ?? (old?.frame ?? member.frame).offsetBy(dx: safe.minX, dy: safe.minY)
+                let frame = modern ? screen : screen.offsetBy(dx: -safe.minX, dy: -safe.minY)
+                return WindowPlacement(windowID: member.id, frame: frame,
                                        source: old?.source ?? models[member.id]?.source)
             }
             let order = Dictionary(uniqueKeysWithValues: visible.enumerated().map { ($0.element.identity, $0.offset) })
@@ -1440,11 +1446,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return selected
             }
             guard !positions.isEmpty else { return }
+            guard !modern || choice.layout != nil else { self.showFocusNotice("The layout changed. Choose the windows again."); return }
             var updated = self.library
             let view = SavedView(id: saved?.id ?? UUID(), name: choice.name, placements: positions,
                                  savedAt: Date(), layout: choice.layout)
             if desktop {
-                guard choice.layout != nil else { self.showFocusNotice("The layout changed. Choose the windows again."); return }
                 let records = positions.compactMap { item -> WorkspaceWindow? in
                     guard var member = models[item.windowID] else { return nil }
                     if let source = item.source { member.source = source }
