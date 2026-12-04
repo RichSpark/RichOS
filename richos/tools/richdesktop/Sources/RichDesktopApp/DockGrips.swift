@@ -49,6 +49,10 @@ final class DockGrips {
                     owner?.advance(from: self, backwards: event.modifierFlags.contains(.shift))
                     return
                 case 53:
+                    if let back = contentView as? Button {
+                        back.performClick(nil)
+                        return
+                    }
                     owner?.cancel?()
                     resignKey()
                     return
@@ -73,9 +77,19 @@ final class DockGrips {
     /// Keep each control at its document's level. Making it key doesn't
     /// bring the group forward or change the user's document order.
     func focus() -> Bool {
-        guard let panel = panels.first(where: { ($0.contentView as? Grip)?.target.seam == nil }) ?? panels.first
-        else { return false }
-        panel.makeKey()
+        // Start with the front exposed group, even if another group's
+        // controls happened to be created first.
+        let anchors = Set(targets.map(\.anchor))
+        guard let front = WindowAccessibility.order().first(where: { anchors.contains(Int($0.number)) }) else { return false }
+        let candidates = targets.indices.filter { targets[$0].anchor == Int(front.number) }
+        guard let index = candidates.first(where: { targets[$0].seam == nil }) ?? candidates.first else { return false }
+        let panel = panels[index]
+        // AppKit can immediately give the keyboard back to the previous
+        // app if an already ordered nonactivating panel only calls makeKey.
+        // Use the same explicit handoff as the command panel. Keep its
+        // document-relative stacking position after the handoff.
+        panel.makeKeyAndOrderFront(nil)
+        panel.order(.above, relativeTo: targets[index].anchor)
         return panel.makeFirstResponder(panel.contentView) && panel.isKeyWindow
     }
 
