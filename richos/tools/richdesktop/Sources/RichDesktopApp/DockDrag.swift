@@ -1409,9 +1409,15 @@ extension DockDrag {
     }
 
     func focusControls() {
-        refreshGrips()
-        if !grips.focus() {
-            notice("No exposed group controls here. Use Dock… to choose a window and an action.")
+        // Let the menu finish tracking and any active Fill finish restoring
+        // order before making the destination panel the keyboard owner.
+        Task { [weak self] in
+            await self?.placementTask?.value
+            guard let self else { return }
+            refreshGrips()
+            if !grips.focus() {
+                notice("No exposed group controls here. Use Dock… to choose a window and an action.")
+            }
         }
     }
 

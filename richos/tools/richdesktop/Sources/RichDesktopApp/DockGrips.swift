@@ -49,12 +49,21 @@ final class DockGrips {
                     resignKey()
                     return
                 case 36, 76, 49:
-                    if let button = firstResponder as? NSButton { button.performClick(nil); return }
+                    if let button = (firstResponder as? NSButton) ?? (contentView as? NSButton) {
+                        button.performClick(nil)
+                        return
+                    }
                 default: break
                 }
             }
             super.sendEvent(event)
         }
+    }
+
+    // These small panels have no standard key-view loop. Their buttons
+    // must accept explicit keyboard focus even with Full Keyboard Access off.
+    private final class Button: NSButton {
+        override var acceptsFirstResponder: Bool { true }
     }
 
     /// Keep each control at its document's level. Making it key doesn't
@@ -91,7 +100,7 @@ final class DockGrips {
         let target: Target
         weak var owner: DockGrips?
         private var tracking: NSTrackingArea?
-        let fill = NSButton(title: "Fill", target: nil, action: nil)
+        let fill = Button(title: "Fill", target: nil, action: nil)
         var indicated = false { didSet { if oldValue != indicated { needsDisplay = true } } }
         private var hot = false { didSet { updateAppearance() } }
         private var expanded = false
@@ -240,6 +249,10 @@ final class DockGrips {
 
     func show(_ next: [Target]) {
         guard next != targets else { return }
+        // Raising one member changes the ordering anchor. Preserve keyboard
+        // focus only if the same exposed control survives that refresh.
+        let focused = panels.firstIndex(where: \.isKeyWindow).map { targets[$0] }
+        let onFill = panels.contains { $0.isKeyWindow && $0.firstResponder is NSButton && $0.contentView is Grip }
         hide()
         targets = next
         for target in next {
@@ -257,7 +270,7 @@ final class DockGrips {
             panel.animationBehavior = .none
             panel.collectionBehavior = [.transient, .ignoresCycle]
             if target.filled {
-                let button = NSButton(title: "Back to Size", target: self, action: #selector(restore(_:)))
+                let button = Button(title: "Back to Size", target: self, action: #selector(restore(_:)))
                 button.font = DesktopFonts.text(14, weight: .medium)
                 button.bezelStyle = .rounded
                 button.toolTip = "Return to the local size. Keep divider proportions and retire this Fill and its adjustments from Undo."
@@ -268,6 +281,15 @@ final class DockGrips {
             }
             panel.order(.above, relativeTo: target.anchor)
             panels.append(panel)
+            if let focused, focused.group == target.group, focused.filled == target.filled,
+               focused.seam?.path == target.seam?.path {
+                panel.makeKey()
+                if onFill, let grip = panel.contentView as? Grip, !grip.fill.isHidden {
+                    panel.makeFirstResponder(grip.fill)
+                } else {
+                    panel.makeFirstResponder(panel.contentView)
+                }
+            }
         }
     }
 }
