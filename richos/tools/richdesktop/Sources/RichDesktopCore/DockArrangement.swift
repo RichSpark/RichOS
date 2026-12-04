@@ -39,11 +39,12 @@ public struct DockArrangement: Codable, Equatable, Sendable {
         guard let id = group(of: member), let old = groups[id] else { return }
         if let next = old.removing(member, limits: limits, scale: scale), next.tree.members.count > 1 {
             groups[id] = next
+            looseSizes[member] = nil
         } else {
             groups[id] = nil
             filledFrom[id] = nil
+            for id in old.tree.members { looseSizes[id] = nil }
         }
-        looseSizes[member] = nil
     }
 
     /// Another owner finished a move or resize. Never invent a new frame for
