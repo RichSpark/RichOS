@@ -414,6 +414,23 @@
     const card = document.createElement("span");
     card.className = "rb-card";
     code.replaceWith(card);
+    function choose(label, data, receipt) {
+      button(card, label, async () => {
+        cancel.disabled = true;
+        try {
+          await check(thread, kind, data);
+          card.textContent = receipt;
+        } finally {
+          cancel.disabled = false;
+        }
+      }, true);
+      const cancel = button(card, "Cancel", () => {
+        if (thread !== window.RichBriefThread()) throw Error("Return to the original conversation.");
+        const next = proposal(card, kind, topic);
+        part(next, "span", "No new check selected.", "rb-status").setAttribute("role","status");
+        next.querySelector("button").focus();
+      });
+    }
     if (kind === "draft") {
       button(card, "Choose the draft to check", async () => {
         const picked = await bridge.invoke("meeting_pick_draft", {thread});
@@ -424,11 +441,8 @@
         part(card, "span", picked.path + " · revision " + picked.revision.slice(0, 12), "rb-words");
         part(card, "span", picked.preview, "rb-preview");
         part(card, "span", "Check this copy during this recording. Nothing will be changed or sent.", "rb-words");
-        button(card, "Check this draft", async () => {
-          await check(thread, "draft", {topic, token:picked.token, startedAt:picked.startedAt});
-          card.textContent = "Selected for this recording. You can cancel below.";
-        }, true);
-        button(card, "Cancel", () => { card.textContent = "No new check selected."; });
+        choose("Check this draft", {topic, token:picked.token, startedAt:picked.startedAt},
+          "Selected for this recording. You can cancel below.");
       });
     } else {
       button(card, "Choose the calendar occurrence", async () => {
@@ -447,15 +461,12 @@
             part(card, "span", "Organizer · " + invite.organizer, "rb-words");
             part(card, "span", "Participants · " + invite.people.join(", "), "rb-words");
             part(card, "span", "Check once about ten minutes before this occurrence. Pausing meeting prompts silences the check.", "rb-words");
-            button(card, "Check before this event", async () => {
-              await check(thread, "event", {invite});
-              card.textContent = "Selected. You can cancel below.";
-            }, true);
-            button(card, "Cancel", () => { card.textContent = "No new check selected."; });
+            choose("Check before this event", {invite}, "Selected. You can cancel below.");
           });
         }
       });
     }
+    return card;
   }
 
   async function preview(thread, id, from) {

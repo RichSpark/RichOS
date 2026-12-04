@@ -319,6 +319,39 @@ async function main() {
     await page.close();
   });
 
+  for (const theme of ["dark","light"]) await run.check("cancel restores the event picker, " + theme, async () => {
+    const page = await open(theme,{});
+    await page.setViewportSize({width:600,height:740});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke;
+      window.selectedEvent = false;
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "meeting_check" && args.action === "events") return [{title:"Supplier check",
+          start:Date.now()+720000,vendor:"google",account:"test",organizer:"Dana",people:["Dana"]}];
+        if (cmd === "meeting_check" && args.action === "event") window.selectedEvent = true;
+        return invoke(cmd,args);
+      };
+      const host = document.createElement("div");
+      host.id = "fixture-picker";
+      document.querySelector("#messages").append(host);
+      const code = document.createElement("code");
+      code.className = "tl-md-code";
+      code.textContent = "brief-event";
+      host.append(code);
+      window.RichMeetingNotes.decorate(host);
+    });
+    const host = page.locator("#fixture-picker");
+    const picker = host.getByRole("button",{name:"Choose the calendar occurrence"});
+    await picker.click();
+    await host.getByRole("button",{name:/Supplier check/}).click();
+    await host.getByRole("button",{name:"Cancel",exact:true}).click();
+    await picker.waitFor();
+    assert(await picker.evaluate(b => document.activeElement === b),"cancel restores keyboard access");
+    assert(!await page.evaluate(() => window.selectedEvent),"cancel never arms an event");
+    await page.close();
+  });
+
   for (const theme of ["dark","light"]) await run.check("meeting evidence, selection and separate review in a narrow chat, " + theme, async () => {
     const page = await open(theme,{});
     await page.setViewportSize({width: 600,height: 740});
