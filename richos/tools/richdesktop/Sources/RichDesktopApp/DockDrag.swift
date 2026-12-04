@@ -295,24 +295,36 @@ final class DockDrag {
         guard AXUIElementCopyElementAtPosition(root, Float(x), Float(y), &element) == .success,
               let element, AXUIElementGetPid(element, &owner) == .success, owner == pid,
               let role = WindowAccessibility.value(element, kAXRoleAttribute) as? String else { return .retry("hit unavailable") }
-        // A title can travel several points before the app answers. In that
-        // case this hit describes a different spot, even if it found a real
-        // control. Do not classify it as the user's press.
-        guard let sampled = WindowAccessibility.row(number), sampled.process == pid,
-              sampled.frame == before.frame else { return .retry("title moved during hit") }
+        guard let sampled = WindowAccessibility.row(number), sampled.process == pid else {
+            return .retry("pressed window unavailable")
+        }
         if role == kAXApplicationRole { return .retry("application only") }
         guard let raw = role == kAXWindowRole ? element : WindowAccessibility.value(element, kAXWindowAttribute),
               CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .retry("no window at hit") }
         let hit = raw as! AXUIElement
         guard let actual = WindowAccessibility.frame(hit) else { return .retry("missing frame") }
-        if actual != sampled.frame {
-            // A lagging answer is evidence only for the already hit title.
-            // Never infer identity by proximity, match a coincident peer or
-            // reject a control based on an out-of-date content location.
-            guard role == kAXWindowRole, observed.contains(actual),
-                  !WindowAccessibility.order().contains(where: {
-                      $0.process == pid && $0.number != number && $0.frame == actual
-                  }) else { return .retry("moving frame mismatch") }
+        if before.frame != sampled.frame || actual != sampled.frame {
+            // Both native samples must put the hit on this title. A control
+            // reported while the window moves may describe a different spot.
+            let spot = CGPoint(x: x, y: y)
+            guard role == kAXWindowRole, actual.size == row.frame.size, sampled.frame.size == row.frame.size,
+                  sampled.frame.contains(spot), (3..<42).contains(y - sampled.frame.minY) else {
+                return .retry("title moved during hit")
+            }
+            let peers = WindowAccessibility.order().filter { $0.process == pid && $0.number != number }
+            guard !peers.contains(where: { $0.frame == actual || $0.frame.contains(spot) }) else {
+                return .retry("ambiguous moving title")
+            }
+            if actual != before.frame && actual != sampled.frame && !observed.contains(actual) {
+                // A fast drag can skip a sampled position altogether. Only
+                // accept that case when both services expose exactly one
+                // possible window and the hit is that very AX element.
+                let owner = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(owner, 0.08)
+                guard peers.isEmpty,
+                      let all = WindowAccessibility.value(owner, kAXWindowsAttribute) as? [AXUIElement],
+                      all.count == 1, CFEqual(all[0], hit) else { return .retry("moving frame mismatch") }
+            }
         }
         guard border || [kAXWindowRole, kAXStaticTextRole, kAXGroupRole, kAXToolbarRole, "AXTitleBar"].contains(role) else {
             switch role {
