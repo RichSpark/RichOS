@@ -650,7 +650,7 @@
       detail.hidden = !detail.hidden;
       toggle.setAttribute("aria-expanded",String(!detail.hidden));
     };
-    return {session,stamp,words,confirm(meeting) {
+    return {session,stamp,words,markVerified(meeting) {
       label.textContent = meeting + " · Provisional";
       origin.textContent = "Matched the saved excerpt at " + stamp + ".";
     }};
@@ -666,7 +666,7 @@
       const quotes = cited.map(s => [s.stamp,s.words]);
       const d = await bridge.invoke("meeting_coverage",{thread,session,id,quotes});
       if (thread !== window.RichBriefThread()) return;
-      cited.forEach((s,i) => { if (d.matched?.[i]) s.confirm(d.meeting); });
+      cited.forEach((s,i) => { if (d.matched?.[i]) s.markVerified(d.meeting); });
       const start = d.fromMs, end = d.throughMs;
       if (!(end > start)) throw Error();
       const time = ms => clock(Math.floor(ms / 1000));
