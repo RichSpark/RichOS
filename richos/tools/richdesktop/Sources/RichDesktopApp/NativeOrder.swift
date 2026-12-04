@@ -134,9 +134,9 @@ struct NativeOrder {
             }
         }
         guard ownsKeyboard(), expected == parent.map(\.identity), stack() == expected else { return false }
-        let app = AXUIElementCreateApplication(key.identity.process)
-        AXUIElementSetMessagingTimeout(app, 0.15)
-        AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, key.element)
+        // The last raise already placed the intended document first.
+        // Setting AXFocusedWindow on a background app can leave its editor
+        // without keyboard input even when the window reports as focused.
         return true
     }
 

@@ -155,6 +155,7 @@ final class NativeFocus {
         panel.hidesOnDeactivate = false
         panel.isMovable = false
         let label = NSTextField(labelWithString: panel.title)
+        label.font = DesktopFonts.text(16, weight: .medium)
         label.sizeToFit()
         label.setFrameOrigin(CGPoint(x: (218 - label.frame.width) / 2, y: (38 - label.frame.height) / 2))
         panel.contentView?.addSubview(label)
@@ -162,7 +163,7 @@ final class NativeFocus {
             panel.setFrameTopLeftPoint(CGPoint(x: screen.visibleFrame.midX - 109, y: screen.visibleFrame.maxY - 12))
         }
         panel.makeKeyAndOrderFront(nil)
-        defer { panel.orderOut(nil) }
+        defer { if panel.isVisible { panel.orderOut(nil) } }
         if !NSApp.isActive {
             if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
             if !NSApp.isActive {
@@ -181,6 +182,9 @@ final class NativeFocus {
         let queue = placements
         let ordered = await queue.run { original.reorder(plan) { queue.currentGeneration == generation } }
         guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return false }
+        // Retire our key surface before the handoff. Ordering out a key
+        // panel after activating the document can disturb its first responder.
+        panel.orderOut(nil)
         let target = original.key.application
         if #available(macOS 14, *) {
             NSApp.yieldActivation(to: target)
