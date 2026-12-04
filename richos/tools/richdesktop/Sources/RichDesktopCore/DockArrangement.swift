@@ -93,7 +93,7 @@ public struct DockPreview<Choice: Equatable> {
 
 /// A change owns only its participating windows and links. A later move of an
 /// unrelated window is never part of a rollback or Undo.
-public struct DockChange: Sendable {
+public struct DockChange: Equatable, Sendable {
     public let name: String
     public let before: DockArrangement
     public let after: DockArrangement

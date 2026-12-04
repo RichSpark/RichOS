@@ -1,0 +1,53 @@
+import XCTest
+@testable import RichDesktopCore
+
+final class DockDropTests: XCTestCase {
+    let a = UUID(), b = UUID(), c = UUID(), d = UUID()
+    let safe = CGRect(x: 0, y: 25, width: 1920, height: 1000)
+    let frame = CGRect(x: 100, y: 90, width: 660, height: 540)
+
+    func testTransferOwnsBothPairsAndKeepsLastSurvivor() throws {
+        let first = UUID(), other = UUID()
+        func pair(_ a: UUID, _ b: UUID, _ x: CGFloat) -> DockLayout {
+            DockLayout(frame: CGRect(x: x, y: 100, width: 1100, height: 600),
+                       tree: .split(horizontal: true, share: 0.5, first: .window(a), second: .window(b)))
+        }
+        let before = DockArrangement(groups: [first: pair(a,b,100), other: pair(c,d,600)])
+        let frames = before.frames(scale: 2)
+        let drop = DockDrop(source: b, layout: before, frames: frames, safe: safe, scale: 2)
+        let pads = drop.offers(for: c).filter { $0.side == .below }
+        XCTAssertEqual(pads.map(\.span), [[c], [c,d]])
+        XCTAssertLessThan(try XCTUnwrap(pads.first?.pad).midY, try XCTUnwrap(pads.last?.pad).midY)
+        let change = try XCTUnwrap(pads.last?.change)
+        XCTAssertEqual(change.groups, [first, other])
+        XCTAssertEqual(change.result[a], frames[a])
+        XCTAssertNil(change.after.group(of: a))
+        XCTAssertEqual(change.after.group(of: b), other)
+        XCTAssertEqual(change.reversed(in: change.after, frames: change.result, tolerance: 0), before)
+    }
+
+    func testBlockedPadsStillExplainAndMenuMatches() throws {
+        let drop = DockDrop(source: b, layout: DockArrangement(), frames: [a: frame, b: frame],
+                            safe: safe, scale: 1, limits: [b: safe.size])
+        let pads = drop.offers(for: a)
+        XCTAssertEqual(pads.count, 4)
+        XCTAssertTrue(pads.allSatisfy { $0.change == nil && $0.pad?.contains(CGPoint(x: frame.midX, y: frame.midY)) == false })
+        XCTAssertEqual(pads.map(\.change), drop.offers(for: a, menu: true).map(\.change))
+    }
+
+    func testCancelTracksMaximumTravelAfterFirstEscapeIncludingRelease() {
+        for linked in [false, true] {
+            for distance in [0, 10, 29, 30, 100] {
+                var pull = DockPull(at: .zero, linked: linked)
+                let esc = CGPoint(x: 120, y: 50)
+                pull.move(to: esc)
+                pull.cancel(at: esc)
+                pull.move(to: CGPoint(x: 120 + distance, y: 50))
+                pull.cancel(at: esc)
+                pull.move(to: esc)
+                XCTAssertTrue(pull.canceled)
+                XCTAssertEqual(pull.restore, linked || distance < 30)
+            }
+        }
+    }
+}

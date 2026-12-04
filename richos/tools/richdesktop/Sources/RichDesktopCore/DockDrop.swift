@@ -1,0 +1,139 @@
+import Foundation
+
+/// A menu choice and its optional direct target refer to the same placement.
+/// A nil result is a visible refusal. Releasing there restores the original move.
+public struct DockOffer: Equatable, Sendable {
+    public let side: DockSide
+    public let span: [UUID]
+    public let pad: CGRect?
+    public let change: DockChange?
+}
+
+/// Snapshot from before the native press. All previews use these frames even
+/// while the source moves across them. The destination stays still until release.
+public struct DockDrop {
+    public let source: UUID
+    public let layout: DockArrangement
+    public let frames: [UUID: CGRect]
+    public let safe: CGRect
+    public let scale: CGFloat
+    public let limits: [UUID: CGSize]
+    private let newGroup = UUID()
+
+    public init(source: UUID, layout: DockArrangement, frames: [UUID: CGRect], safe: CGRect,
+                scale: CGFloat, limits: [UUID: CGSize] = [:]) {
+        self.source = source
+        self.layout = layout
+        self.frames = frames
+        self.safe = safe
+        self.scale = scale
+        self.limits = limits
+    }
+
+    public func offers(for target: UUID, menu: Bool = false) -> [DockOffer] {
+        guard source != target, let moving = frames[source], let anchor = frames[target],
+              layout.group(of: source).flatMap({ layout.filledFrom[$0] }) == nil,
+              layout.group(of: target).flatMap({ layout.filledFrom[$0] }) == nil else { return [] }
+        var base = layout
+        base.detach(source, limits: limits, scale: scale)
+        let group = base.group(of: target) ?? newGroup
+        let destination = base.groups[group] ?? DockLayout(frame: anchor, tree: .window(target))
+        guard let nodes = destination.plan(limits: limits, scale: scale)?.nodes else { return [] }
+        let size = layout.looseSizes[source] ?? moving.size
+        return DockSide.allCases.flatMap { side -> [DockOffer] in
+            let spans = destination.spans(at: target, side: side, all: menu)
+            let pads = menu ? [] : Self.pads(on: anchor, side: side, count: spans.count)
+            return spans.enumerated().compactMap { index, path in
+                guard menu || index < pads.count, let span = nodes[path] else { return nil }
+                let result = destination.joining(source, size: size, at: path, side: side,
+                                                 inside: safe, limits: limits, scale: scale)
+                let change = result.flatMap { joined -> DockChange? in
+                    var next = base
+                    next.groups[group] = joined
+                    next.looseSizes[source] = size
+                    if layout.group(of: target) == nil { next.looseSizes[target] = anchor.size }
+                    return edit(layout.group(of: source) == nil ? "Dock" : "Transfer", to: next)
+                }
+                return DockOffer(side: side, span: span.tree.members, pad: menu ? nil : pads[index], change: change)
+            }
+        }
+    }
+
+    public func detached(at frame: CGRect) -> DockChange? {
+        guard layout.group(of: source) != nil else { return nil }
+        var next = layout
+        next.detach(source, limits: limits, scale: scale)
+        return edit("Undock", to: next, floating: [source: frame])
+    }
+
+    /// Include surviving singles for identity checks even when their frames stay put.
+    public func edit(_ name: String, to next: DockArrangement, floating: [UUID: CGRect] = [:]) -> DockChange? {
+        guard next.valid else { return nil }
+        let changed = Set(layout.groups.keys).union(next.groups.keys).filter {
+            layout.groups[$0] != next.groups[$0] || layout.filledFrom[$0] != next.filledFrom[$0]
+        }
+        var ids = Set(floating.keys)
+        var desired = floating
+        for id in changed {
+            ids.formUnion(layout.groups[id]?.tree.members ?? [])
+            if let group = next.groups[id] {
+                guard let plan = group.plan(limits: limits, scale: scale),
+                      plan.frames == group.plan(scale: scale)?.frames,
+                      safe.contains(group.frame) else { return nil }
+                ids.formUnion(plan.frames.keys)
+                desired.merge(plan.frames) { _, new in new }
+            }
+        }
+        let before = frames.filter { ids.contains($0.key) }
+        guard !ids.isEmpty, before.count == ids.count else { return nil }
+        return DockChange(name: name, before: layout, after: next, original: before,
+                          result: desired.merging(before) { proposed, _ in proposed })
+    }
+
+    /// Reserve the middle for ordinary overlap. Broader spans sit closer to
+    /// the outside. On small targets omit extra choices from the pointer path.
+    static func pads(on r: CGRect, side: DockSide, count: Int) -> [CGRect] {
+        let small = r.width < 440 || r.height < 330
+        let w: CGFloat = small ? 66 : 84, h: CGFloat = small ? 44 : 56
+        let depth = side.horizontal ? w : h
+        let room = (side.horizontal ? r.width - w : r.height - h) / 2 - 14
+        let n = min(count, max(0, Int((room + 7) / (depth + 7))))
+        return (0..<n).map { index in
+            let inset = 14 + CGFloat(n - index - 1) * (depth + 7)
+            var pad = CGRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h)
+            switch side {
+            case .left: pad.origin.x = r.minX + inset
+            case .right: pad.origin.x = r.maxX - inset - w
+            case .above: pad.origin.y = r.minY + inset
+            case .below: pad.origin.y = r.maxY - inset - h
+            }
+            return pad
+        }
+    }
+}
+
+/// Keep the maximum excursion, including a return over a target after Escape.
+public struct DockPull {
+    private let origin: CGPoint
+    private let linked: Bool
+    private var canceledAt: CGPoint?
+    public private(set) var pulled = false
+    public private(set) var freely = false
+    public var canceled: Bool { canceledAt != nil }
+    public var restore: Bool { canceled ? !freely : linked && !pulled }
+
+    public init(at origin: CGPoint, linked: Bool) {
+        self.origin = origin
+        self.linked = linked
+    }
+
+    public mutating func cancel(at point: CGPoint) {
+        if canceledAt == nil { canceledAt = point }
+    }
+
+    public mutating func move(to point: CGPoint) {
+        if let canceledAt {
+            if !linked && hypot(point.x - canceledAt.x, point.y - canceledAt.y) >= 30 { freely = true }
+        } else if hypot(point.x - origin.x, point.y - origin.y) >= 30 { pulled = true }
+    }
+}
