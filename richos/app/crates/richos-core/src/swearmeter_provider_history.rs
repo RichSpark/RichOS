@@ -410,22 +410,30 @@ fn read_codex(
     let mut query = db
         .prepare("SELECT created_at_ms, item_json, thread_id FROM thread_items WHERE item_type='userMessage'")
         .map_err(io::Error::other)?;
+    let mut forms = db
+        .prepare(
+            "SELECT item_json FROM thread_items
+             WHERE thread_id = ?1 AND item_type = 'agentMessage'
+             AND CASE WHEN json_valid(item_json) THEN json_extract(item_json, '$.id') END = ?2",
+        )
+        .map_err(io::Error::other)?;
     let mut items = query.query([]).map_err(io::Error::other)?;
-    let mut incomplete = false;
+    let mut complete = true;
     while let Some(row) = items.next().map_err(io::Error::other)? {
         let (Ok(at), Ok(raw)) = (row.get::<_, u64>(0), row.get_ref(1)) else {
-            incomplete = true;
+            complete = false;
             continue;
         };
-        if let Ok(thread) = row.get::<_, String>(2) {
-            indexed.insert(thread);
+        let thread = row.get::<_, String>(2).ok();
+        if let Some(thread) = &thread {
+            indexed.insert(thread.clone());
         }
         let Some(message) = raw
             .as_str()
             .ok()
             .and_then(|raw| serde_json::from_str::<Message>(raw).ok())
         else {
-            incomplete = true;
+            complete = false;
             continue;
         };
         let text = message
@@ -435,15 +443,25 @@ fn read_codex(
             .map(|item| item.text)
             .collect::<Vec<_>>()
             .join("\n");
-        match crate::swearmeter_codex_history::count_codex_input(&text) {
-            Ok(Some(count)) => {
-                rows.insert(Submission::with_count(at, &text, count));
-            }
-            Ok(None) => {}
-            Err(_) => incomplete = true,
+        let count = crate::swearmeter_codex_history::count_codex_input(
+            &text,
+            &mut complete,
+            |id, index, _, answer| {
+                let raw = forms
+                    .query_row(rusqlite::params![thread.as_deref()?, id], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .ok()?;
+                serde_json::from_str::<crate::swearmeter_codex_history::FormQuestions>(&raw)
+                    .ok()?
+                    .selected(index, answer)
+            },
+        );
+        if let Some(count) = count {
+            rows.insert(Submission::with_count(at, &text, count));
         }
     }
-    Ok(!incomplete)
+    Ok(complete)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -632,19 +650,34 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE thread_items(created_at_ms INTEGER, item_type TEXT, item_json TEXT, thread_id TEXT);",
         ).unwrap();
-        let reply = concat!(
-            "<send_user_message_question_reply>\n",
-            r#"[{"questionItemId":"one","question":"a damn question","answer":"I said \"shit\"!"},"#,
-            r#"{"questionItemId":"two","question":"a hell of a question","answer":"nothing"}]"#,
-            "\n</send_user_message_question_reply>\n"
-        );
+        let questions = json!({"type":"agentMessage","id":"question-message","questions":[
+            {"title":"a damn question","options":null},
+            {"title":"a hell of a question","options":["A damn mess"]},
+        ]});
+        db.execute(
+            "INSERT INTO thread_items VALUES(500,'agentMessage',?1,'fixture')",
+            rusqlite::params![questions.to_string()],
+        ).unwrap();
+
+        let wrap = |body: serde_json::Value| {
+            format!("<send_user_message_question_reply>\n{body}\n</send_user_message_question_reply>")
+        };
+        let typed = wrap(json!({
+            "questionItemId":r#"["request_user_input_async","question-message",0]"#,
+            "question":"a damn question","answer":"I said \"shit\"!"
+        }));
+        let clicked = wrap(json!([{
+            "questionItemId":r#"["request_user_input_async","question-message",1]"#,
+            "question":"a hell of a question","answer":"A damn mess"
+        }]));
+        let unchecked = wrap(json!([{
+            "questionItemId":r#"["request_user_input_async","missing-message",0]"#,
+            "question":"a hell of a question","answer":"A damn mess"
+        }]));
+        let prefixed = format!("[from: example@example.test]\n{clicked}");
         let ordinary_json = r#"[{"question":"damn","answer":"shit"}]"#;
-        let malformed = concat!(
-            "<send_user_message_question_reply>\n",
-            r#"[{"questionItemId":"broken","question":"shit"}]"#,
-            "\n</send_user_message_question_reply>"
-        );
-        for (at, text) in [(1000, reply), (2000, ordinary_json), (3000, malformed)] {
+        for (at, text) in [(1000, typed.as_str()), (1500, prefixed.as_str()),
+                           (2000, ordinary_json), (3000, unchecked.as_str())] {
             let raw = json!({"content":[{"type":"text","text":text}]}).to_string();
             db.execute(
                 "INSERT INTO thread_items VALUES(?1,'userMessage',?2,'fixture')",
@@ -652,6 +685,8 @@ mod tests {
             ).unwrap();
         }
         drop(db);
+        let determined = read_through(None, Some(&fixture.0), 2000);
+        assert_eq!(determined.count, 3);
         let result = read_through(None, Some(&fixture.0), 3000);
         assert_eq!(result.count, 3);
         assert!(result.incomplete);

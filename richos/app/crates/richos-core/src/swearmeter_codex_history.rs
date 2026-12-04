@@ -4,6 +4,7 @@ use crate::{
     swearmeter_claude_history::{open_regular, read_record},
     swearmeter_provider_history::{is_user_text, Submission},
 };
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -111,6 +112,8 @@ fn parse(mut reader: impl BufRead) -> io::Result<(Vec<Submission>, bool)> {
     let mut line = Vec::new();
     let mut complete = true;
     let mut session_seen = false;
+    let mut forms = HashMap::<String, FormQuestions>::new();
+    let mut unkeyed_questions = Vec::<FormQuestion>::new();
     let mut items: Vec<(u8, Option<String>, Submission)> = Vec::new();
     loop {
         line.clear();
@@ -125,6 +128,9 @@ fn parse(mut reader: impl BufRead) -> io::Result<(Vec<Submission>, bool)> {
             &b"\"session_meta\""[..],
             &b"\"input_text\""[..],
             &b"\"user_message\""[..],
+            &b"\"request_user_input\""[..],
+            &b"\"request_user_input_async\""[..],
+            &b"\"questions\""[..],
         ]
         .iter()
         .any(|key| line.windows(key.len()).any(|piece| piece == *key))
@@ -146,6 +152,30 @@ fn parse(mut reader: impl BufRead) -> io::Result<(Vec<Submission>, bool)> {
             }
             session_seen = true;
             continue;
+        }
+        if row["type"] == "response_item" {
+            if payload["type"] == "function_call"
+                && payload["name"].as_str().is_some_and(is_form_tool)
+            {
+                if let Some((id, questions)) = payload["call_id"].as_str().zip(
+                    payload["arguments"]
+                        .as_str()
+                        .and_then(|raw| serde_json::from_str::<FormQuestions>(raw).ok()),
+                ) {
+                    forms.insert(id.to_owned(), questions);
+                }
+                continue;
+            }
+            if payload["type"] == "message" && payload["role"] == "assistant" {
+                if let Ok(questions) = FormQuestions::deserialize(payload) {
+                    if let Some(id) = payload["id"].as_str() {
+                        forms.insert(id.to_owned(), questions);
+                    } else {
+                        unkeyed_questions.extend(questions.questions);
+                    }
+                }
+                continue;
+            }
         }
         let (priority, text) = if row["type"] == "response_item"
             && payload["type"] == "message"
@@ -187,13 +217,17 @@ fn parse(mut reader: impl BufRead) -> io::Result<(Vec<Submission>, bool)> {
         } else {
             continue;
         };
-        let count = match count_codex_input(&text) {
-            Ok(Some(count)) => count,
-            Ok(None) => continue,
-            Err(InvalidFormReply) => {
-                complete = false;
-                continue;
+        let Some(count) = count_codex_input(&text, &mut complete, |id, index, title, answer| {
+            if let Some(form) = forms.get(id) {
+                return form.selected(index, answer);
             }
+            // Some assistant message records carry questions without an item ID.
+            // A unique title in this rollout can identify that question.
+            let mut matches = unkeyed_questions.iter().filter(|q| q.title == title);
+            let question = matches.next()?;
+            matches.next().is_none().then(|| question.selected(answer))
+        }) else {
+            continue;
         };
         let Some(at) = row["timestamp"]
             .as_str()
@@ -281,33 +315,111 @@ fn image_wrapper(content: &[Value], index: usize) -> bool {
     index >= 2 && text_at(index) == Some("</image>") && image_at(index - 1) && opening_at(index - 2)
 }
 
-pub(crate) struct InvalidFormReply;
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FormOption {
+    Label(String),
+    Choice { label: String },
+}
 
-/// Filter generated dispatches and extract the authored part of Codex form replies.
-/// The index and rollout use the same tagged JSON representation for these replies.
-pub(crate) fn count_codex_input(text: &str) -> Result<Option<u64>, InvalidFormReply> {
+#[derive(Deserialize)]
+struct FormQuestion {
+    #[serde(alias = "question")]
+    title: String,
+    options: Option<Vec<FormOption>>,
+}
+
+impl FormQuestion {
+    fn selected(&self, answer: &str) -> bool {
+        self.options.iter().flatten().any(|option| {
+            let label = match option {
+                FormOption::Label(label) | FormOption::Choice { label } => label,
+            };
+            label == answer
+        })
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FormQuestions {
+    questions: Vec<FormQuestion>,
+}
+
+impl FormQuestions {
+    pub(crate) fn selected(&self, index: usize, answer: &str) -> Option<bool> {
+        self.questions.get(index).map(|question| question.selected(answer))
+    }
+}
+
+fn is_form_tool(name: &str) -> bool {
+    matches!(name, "request_user_input" | "request_user_input_async")
+}
+
+/// Use the matched question's options to distinguish a choice from typed text.
+/// A possible match without its question record qualifies the total as partial.
+pub(crate) fn count_codex_input(
+    text: &str,
+    complete: &mut bool,
+    mut selected: impl FnMut(&str, usize, &str, &str) -> Option<bool>,
+) -> Option<u64> {
     const FORM_OPEN: &str = "<send_user_message_question_reply>";
     const FORM_CLOSE: &str = "</send_user_message_question_reply>";
 
     let text = text.trim();
     if text.is_empty() || is_richos_dispatch(text) {
-        return Ok(None);
+        return None;
     }
-    let Some(form) = text.strip_prefix(FORM_OPEN) else {
-        return Ok(Some(crate::swearmeter::count(text)));
+    let form_text = text
+        .strip_prefix("[from: ")
+        .and_then(|rest| rest.split_once("]\n"))
+        .map_or(text, |(_, rest)| rest.trim_start());
+    let Some(form) = form_text.strip_prefix(FORM_OPEN) else {
+        return Some(crate::swearmeter::count(text));
     };
 
-    #[derive(serde::Deserialize)]
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Reply {
+        question_item_id: String,
+        question: String,
         answer: String,
     }
-    let body = form.strip_suffix(FORM_CLOSE).ok_or(InvalidFormReply)?;
-    let replies: Vec<Reply> = serde_json::from_str(body).map_err(|_| InvalidFormReply)?;
-    let count = replies
-        .iter()
-        .map(|reply| crate::swearmeter::count(&reply.answer))
-        .sum();
-    Ok(Some(count))
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Replies {
+        Many(Vec<Reply>),
+        One(Reply),
+    }
+
+    let Some(replies) = form
+        .strip_suffix(FORM_CLOSE)
+        .and_then(|body| serde_json::from_str::<Replies>(body).ok())
+    else {
+        *complete = false;
+        return None;
+    };
+    let replies = match replies {
+        Replies::Many(replies) => replies,
+        Replies::One(reply) => vec![reply],
+    };
+    let mut count = 0;
+    for reply in replies {
+        let matches = crate::swearmeter::count(&reply.answer);
+        if matches == 0 {
+            continue;
+        }
+        let choice = serde_json::from_str::<(String, String, usize)>(&reply.question_item_id)
+            .ok()
+            .filter(|(tool, _, _)| is_form_tool(tool))
+            .and_then(|(_, id, index)| selected(&id, index, &reply.question, &reply.answer));
+        match choice {
+            Some(false) => count += matches,
+            Some(true) => {}
+            None => *complete = false,
+        }
+    }
+    Some(count)
 }
 
 /// Codex records RichOS's stdin dispatch as a user item. Recognize its framing
@@ -397,15 +509,24 @@ mod tests {
     fn codex_archive_counts_only_answers_and_deduplicates_form_renderings() {
         use serde_json::json;
 
-        let reply = concat!(
-            "<send_user_message_question_reply>\n",
-            r#"[{"questionItemId":"one","question":"What the hell?","answer":"damn-shit"},"#,
-            r#"{"questionItemId":"two","question":"What a damn mess.","answer":""}]"#,
-            "\n</send_user_message_question_reply>\n"
-        );
+        let title = "What the hell?";
+        let second_title = "What a damn mess.";
+        let answers = json!([
+            {"questionItemId":r#"["request_user_input_async","question-call",0]"#,
+             "question":title,"answer":"damn-shit"},
+            {"questionItemId":r#"["request_user_input_async","question-call",1]"#,
+             "question":second_title,"answer":"A damn mess"}
+        ]);
+        let reply = format!("<send_user_message_question_reply>\n{answers}\n</send_user_message_question_reply>\n");
         let malformed = "<send_user_message_question_reply>\nshit";
+        let arguments = json!({"questions":[
+            {"title":title},
+            {"title":second_title,"options":[{"label":"A damn mess","description":"A generated choice"}]},
+        ]});
         let rows = [
             json!({"type":"session_meta","payload":{"source":"vscode"}}),
+            json!({"type":"response_item","payload":{"type":"function_call",
+                "name":"request_user_input_async","call_id":"question-call","arguments":arguments.to_string()}}),
             json!({"timestamp":"2026-12-01T15:00:00.000Z","type":"response_item","payload":{
                 "type":"message","role":"user","content":[{"type":"input_text","text":reply}],
                 "internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}),
@@ -417,7 +538,7 @@ mod tests {
         assert!(complete);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].count, 1);
-        assert_eq!(items[0].text_digest, Submission::new(0, reply).text_digest);
+        assert_eq!(items[0].text_digest, Submission::new(0, &reply).text_digest);
 
         let malformed_row = json!({"timestamp":"2026-12-01T15:00:01.000Z","type":"event_msg","payload":{
             "type":"user_message","message":malformed}});

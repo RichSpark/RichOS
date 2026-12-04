@@ -91,8 +91,8 @@ fn configured_root(variable: &str, home: &Path, directory: &str) -> PathBuf {
 }
 
 const REFRESH_MS: u64 = 60 * 60 * 1000;
-// Version 3 projects only the answer fields of generated Codex form replies.
-const CACHE_SCHEMA: u32 = 3;
+// Version 4 excludes generated questions and choices from Codex form counts.
+const CACHE_SCHEMA: u32 = 4;
 type ProviderScope = [Option<[u8; 32]>; 2];
 
 struct ProviderSources {
@@ -358,7 +358,7 @@ mod tests {
         let path = directory.path().join("counts");
         let scope = [Some([11; 32]), None];
         assert!(SavedHistory::load(&path, scope).is_none());
-        for schema in [1, 2] {
+        for schema in [1, 2, 3] {
             let mut prior_reader = SavedHistory::new(scope, 1_794_597_600_000, History::default());
             prior_reader.schema = schema;
             prior_reader.save(&path).unwrap();
