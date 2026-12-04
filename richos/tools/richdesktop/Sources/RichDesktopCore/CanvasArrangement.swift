@@ -191,7 +191,7 @@ public struct CanvasArrangement {
     /// groups which were outside the live visit. Reparent only the moved
     /// leaf of a join. Existing free groups keep their names and projection.
     public static func applying(_ change: DockChange, to original: Workspace,
-                                origin: CGPoint, scale: CGFloat) -> Workspace {
+                                origin: CGPoint, scale: CGFloat, live: [UUID: CGRect] = [:]) -> Workspace {
         var workspace = original
         let normal = change.after.resting()
         let local = normal.frames(scale: scale)
@@ -207,6 +207,14 @@ public struct CanvasArrangement {
         }
         let affected = Set(change.result.keys)
         var frames: [UUID: CGRect] = [:]
+        // Before the first split, loose windows open at the fitted canvas
+        // positions. The linked canvas uses display-relative positions.
+        // Carry across exactly the loose windows already shown there.
+        if original.arrangement == nil, !normal.groups.isEmpty {
+            for id in original.liveCanvasMembers {
+                frames[id] = live[id]?.offsetBy(dx: -origin.x, dy: -origin.y)
+            }
+        }
         for (id, actual) in change.result {
             frames[id] = (local[id] ?? actual).offsetBy(dx: -origin.x, dy: -origin.y)
         }

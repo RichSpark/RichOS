@@ -290,7 +290,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let before = library.workspaces[index]
             var updated = library
             var next = CanvasArrangement.applying(change, to: before, origin: coordinates.nativeSafeFrame.origin,
-                                                  scale: displayScale)
+                                                  scale: displayScale, live: self.liveFrames)
             if let prior = undoing?.canvas, owner.canvasMatches(prior.after) {
                 next = before.restoringCanvas(prior.before)
             }

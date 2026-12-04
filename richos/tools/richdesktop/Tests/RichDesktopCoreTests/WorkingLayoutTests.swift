@@ -106,6 +106,29 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(restored.savedViews, current.savedViews)
     }
 
+    func testFirstSplitKeepsUnrelatedLivePositionsAcrossArrangeAndRecall() throws {
+        let source = WindowSource(kind: .application, bundleIdentifier: "example")
+        let size = CGSize(width: 300, height: 240)
+        let members = [a, b, c].map { WorkspaceWindow(id: $0, label: "Document", source: source, nativeSize: size) }
+        let loose = CGRect(origin: CGPoint(x: 70, y: 580), size: size)
+        let workspace = Workspace(name: "Work", windows: members, items: [
+            .window(id: a, frame: loose.offsetBy(dx: 0, dy: -450)),
+            .window(id: b, frame: loose.offsetBy(dx: 600, dy: -450)),
+            .window(id: c, frame: loose)
+        ])
+        let first = CGRect(origin: CGPoint(x: -1500, y: 90), size: size)
+        let second = first.offsetBy(dx: 300, dy: 0)
+        let tree = DockTree.split(horizontal: true, share: 0.5, first: .window(a), second: .window(b))
+        let links = DockArrangement(groups: [group: DockLayout(frame: first.union(second), tree: tree)])
+        let join = DockChange(name: "Dock", before: .init(), after: links,
+                              original: [a: first, b: second], result: [a: first, b: second])
+        let live = loose.offsetBy(dx: wide.minX - 10, dy: wide.minY + 32)
+        let result = CanvasArrangement.applying(join, to: workspace, origin: wide.origin, scale: 1, live: [c: live])
+        let local = try XCTUnwrap(CanvasGeometry.members(in: result.items).first { $0.id == c })
+        XCTAssertEqual(local.frame.offsetBy(dx: wide.minX, dy: wide.minY), live)
+        XCTAssertEqual(result.restoringCanvas(workspace), workspace)
+    }
+
     func testWorkspaceJoinMovesOnlyOneLeafAndArrangeTreatsThePairAsAUnit() throws {
         let named = UUID()
         let left = CGRect(x: 10, y: 30, width: 300, height: 320)
