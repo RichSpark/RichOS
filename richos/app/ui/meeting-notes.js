@@ -389,11 +389,13 @@
   function button(host, label, run, primary = false) {
     const b = part(host, "button", label, "desk-btn" + (primary ? " desk-btn--confirm" : ""));
     b.type = "button";
+    let status;
     b.onclick = async () => {
       if (b.disabled) return;
       b.disabled = true;
       b.setAttribute("aria-busy", "true");
-      const status = part(host, "span", "Working…", "rb-status");
+      status?.remove();
+      status = part(host, "span", "Working…", "rb-status");
       status.setAttribute("role", "status");
       try { await run(b); status.remove(); }
       catch (error) { status.textContent = String(error); }
@@ -520,11 +522,24 @@
     }, true);
     const copy = button(actions, "Copy corrected text", async () => {
       const selected = picks.map(p => p.checked);
-      const text = savedText ?? (await check(thread,"copy",{id,revision:data.revision,picks:selected})).copy;
-      if (thread !== window.RichBriefThread() || picks.some((p,i) => p.checked !== selected[i])) {
-        throw Error("The selection changed. Review it before copying.");
+      // WebKit requires the write itself during the click. Supply its contents
+      // only after the native revision check and the current selection agree.
+      if (thread !== window.RichBriefThread()) throw Error("Return to the original conversation.");
+      if (savedText != null) {
+        await navigator.clipboard.writeText(savedText);
+      } else {
+        if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+          throw Error("Save the corrected copy first, then copy its text.");
+        }
+        const content = check(thread,"copy",{id,revision:data.revision,picks:selected}).then(answer => {
+          if (!view.isConnected || thread !== window.RichBriefThread() || picks.some((p,i) => p.checked !== selected[i])) {
+            throw Error("The selection changed. Review it before copying.");
+          }
+          return new Blob([answer.copy], {type:"text/plain"});
+        });
+        // Keep the specific review error even when WebKit reports only a rejected write.
+        await Promise.all([content, navigator.clipboard.write([new ClipboardItem({"text/plain":content})])]);
       }
-      await navigator.clipboard.writeText(text);
       line.textContent = "Copied. Paste into the original and check the schedule and recipients.";
     });
     const reload = button(actions, "Review latest version", () => preview(thread,id,from));
