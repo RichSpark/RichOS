@@ -11,6 +11,11 @@ struct NativeOrder {
     let key: NativeWindow
     var visited = Set<WindowIdentity>()
 
+    // An existing sheet can sit below the documents being borrowed.
+    // Never raise across it. Remember that part of the stack only to
+    // prove it stayed exactly as it was, including the sheet itself.
+    private(set) var fixedTail: ArraySlice<WindowOrderEntry> = []
+
     static func focused(_ w: NativeWindow) -> Bool {
         let app = AXUIElementCreateApplication(w.identity.process)
         AXUIElementSetMessagingTimeout(app, 0.12)
@@ -25,7 +30,23 @@ struct NativeOrder {
             trace.notice("Order capture skipped because no front document was verified")
             return nil
         }
-        return NativeOrder(display: display, parent: stack, key: first)
+        var result = NativeOrder(display: display, parent: stack, key: first)
+        let numbers = Set(stack.map(\.identity.number))
+        let rows = result.documentRows()
+        if let start = rows.firstIndex(where: { !numbers.contains($0.number) }), start > 0,
+           let end = rows.lastIndex(where: { numbers.contains($0.number) }), start < end,
+           rows.filter({ numbers.contains($0.number) }).map(\.number) == stack.map(\.identity.number) {
+            result.fixedTail = rows[start...end]
+        }
+        return result
+    }
+
+    private func documentRows() -> [WindowOrderEntry] {
+        let rows = WindowAccessibility.order().filter { $0.process != getpid() && $0.frame.intersects(display) }
+        guard !fixedTail.isEmpty else { return rows }
+        guard rows.count >= fixedTail.endIndex, rows[fixedTail.indices] == fixedTail else { return [] }
+        let numbers = Set(parent.map(\.identity.number))
+        return Array(rows.prefix(fixedTail.startIndex)) + fixedTail.filter { numbers.contains($0.number) }
     }
 
     static func confirmedFrame(_ window: NativeWindow) -> CGRect? {
@@ -43,7 +64,7 @@ struct NativeOrder {
         let byNumber = Dictionary(uniqueKeysWithValues: parent.map { ($0.identity.number, $0) })
         let deadline = ProcessInfo.processInfo.systemUptime + 0.35
         while true {
-            let rows = WindowAccessibility.order().filter { $0.process != getpid() && $0.frame.intersects(display) }
+            let rows = documentRows()
             var live: [NativeWindow] = []
             for row in rows.prefix(parent.count) {
                 guard let w = byNumber[row.number], row.process == w.identity.process else {
@@ -93,6 +114,7 @@ struct NativeOrder {
             Self.trace.notice("Order return preserved an independent stack change")
             return nil
         }
+        guard fixedTail.isEmpty || ids.count <= fixedTail.startIndex else { return nil }
         let byID = Dictionary(uniqueKeysWithValues: parent.map { ($0.identity, $0) })
         return .raise(from: live.map(\.identity), windows: ids.compactMap { byID[$0] })
     }
@@ -102,8 +124,7 @@ struct NativeOrder {
     func reorder(from start: [WindowIdentity], raising windows: [NativeWindow], valid: () -> Bool) -> Bool {
         let ids = Set(parent.map(\.identity))
         func stack() -> [WindowIdentity] {
-            let rows = WindowAccessibility.order().filter { $0.process != getpid() && $0.frame.intersects(display) }
-            return rows.prefix(ids.count).compactMap { row in
+            return documentRows().prefix(ids.count).compactMap { row in
                 ids.first { $0.number == row.number && $0.process == row.process }
             }
         }
