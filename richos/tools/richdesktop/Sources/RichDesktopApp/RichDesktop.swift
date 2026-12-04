@@ -398,7 +398,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Put Back", #selector(putBack), to: menu)
         }
         add("Settings…", #selector(settings), to: menu)
-        if storageProblem { section("Workspace File Unavailable", in: menu) }
+        if storageProblem {
+            section("Workspace File Unavailable", in: menu)
+            add("Retry Opening Workspaces…", #selector(retryLibrary), to: menu)
+        }
         menu.addItem(.separator())
         add("Quit RichDesktop", #selector(quit), to: menu)
         menu.autoenablesItems = false
@@ -533,7 +536,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case #selector(resume): available = paused != nil
             case #selector(newWorkspace): available = !storageProblem && !importLoading
             case #selector(saveView):
-                available = current != .desktop && !storageProblem && paused == nil && !savingFraming
+                available = !storageProblem && paused == nil && !savingFraming
             case #selector(updateSavedView): available = !storageProblem && paused == nil && !savingFraming
             case #selector(putBack): available = paused == nil
             default: available = true
@@ -1065,17 +1068,64 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func retryLibrary() {
+        guard storageProblem else { return }
+        while storageProblem {
+            do {
+                library = try store.load()
+                storageProblem = false
+                refreshDocking()
+                rebuildMenu()
+                if current == .overview { refreshMap() }
+            } catch {
+                guard retryStorage(error, opening: true) else { return }
+            }
+        }
+    }
+
+    private func retryStorage(_ error: Error, opening: Bool) -> Bool {
+        let reason: String
+        switch error as? WorkspaceStore.StoreError {
+        case .unsupportedVersion:
+            reason = "Use a compatible RichDesktop version to open this library."
+        case .invalidLibrary:
+            reason = "The library contains damaged or unfamiliar data. Keep a copy and use a compatible version or restore a known good copy."
+        case .changedOnDisk:
+            reason = "The library changed outside this operation. Quit and reopen RichDesktop to see those changes."
+        case .backupMismatch:
+            reason = "The recovery copy differs from this library. Quit RichDesktop and keep that copy somewhere safe before moving it out of the folder."
+        case nil:
+            reason = error.localizedDescription
+        }
+        let alert = NSAlert()
+        alert.messageText = opening ? "Couldn’t open workspaces" : "Changes weren’t saved"
+        alert.informativeText = reason + "\n\n" + store.file.path + "\n\nQuit RichDesktop before restoring a copy. Keep the current file separately so you can recover later edits."
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     @discardableResult
     private func persist(_ updated: WorkspaceLibrary) -> Bool {
-        do {
-            try store.save(updated)
-            library = updated
-            rebuildMenu()
-            return true
-        } catch {
-            surface.hint = "The workspace could not be saved. Its previous version is available."
-            return false
+        guard !storageProblem else { return false }
+        let previous = library
+        if previous.version == 1 && updated.needsNewFormat {
+            let alert = NSAlert()
+            alert.messageText = "Upgrade your workspace library?"
+            alert.informativeText = "Saving this layout needs a newer format. Older versions of RichDesktop won’t open it. We’ll keep a verified copy of the old library beside it as " + store.backup.lastPathComponent + ". Restoring that copy leaves out later changes."
+            alert.addButton(withTitle: "Upgrade and Save")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            guard alert.runModal() == .alertFirstButtonReturn else { return false }
         }
+        repeat {
+            do {
+                library = try store.save(updated, replacing: previous)
+                rebuildMenu()
+                return true
+            } catch {
+                guard retryStorage(error, opening: false) else { return false }
+            }
+        } while true
     }
 
     private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false, deferFocus: Bool = false,
