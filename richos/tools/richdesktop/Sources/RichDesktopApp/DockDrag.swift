@@ -15,8 +15,7 @@ final class DockDrag {
         var motion = DockMotion()
         var pull: DockPull
         var windows: [UUID: NativeWindow] = [:]
-        var unresolvedHit: AXUIElement?
-        var movedFrame: CGRect?
+        var unresolvedHit: NativeWindow?
         var drop: DockDrop?
         var last: DockInput.Pointer
         var target: UUID?
@@ -167,7 +166,7 @@ final class DockDrag {
         return nil
     }
 
-    nonisolated private static func pressedWindow(_ row: WindowOrderEntry, _ point: CGPoint, border: Bool) -> AXUIElement? {
+    nonisolated private static func pressedWindow(_ row: WindowOrderEntry, _ point: CGPoint, border: Bool) -> NativeWindow? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.08)
         var element: AXUIElement?
@@ -178,19 +177,25 @@ final class DockDrag {
               CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
         let hit = raw as! AXUIElement
         var pid: pid_t = 0
-        guard AXUIElementGetPid(hit, &pid) == .success, pid == row.process else { return nil }
-        return hit
+        guard AXUIElementGetPid(hit, &pid) == .success, pid == row.process,
+              let app = NSRunningApplication(processIdentifier: pid), let launched = app.launchDate,
+              WindowAccessibility.eligible(hit), let actual = WindowAccessibility.frame(hit),
+              WindowAccessibility.order().contains(where: {
+                  $0.process == pid && $0.number == row.number && ($0.frame == actual || actual == row.frame)
+              }) else { return nil }
+        return NativeWindow(identity: WindowIdentity(process: pid, launched: launched, number: row.number),
+                            application: app, element: hit, title: app.localizedName ?? "Window", document: nil, frame: row.frame)
     }
 
     // Two same-app documents can start at exactly the same bounds. Keep the
     // actual pressed element. Once movement separates them, match both again
     // and require the same element to own the moving WindowServer number.
-    private func resolve(_ p: Press, hit: AXUIElement, afterMovement: Bool) {
+    private func resolve(_ p: Press, hit: NativeWindow, afterMovement: Bool) {
         let row = p.row, display = p.display.nativeFrame
         p.unresolvedHit = nil
         Task { [weak self, weak p] in
             let candidates = await Task.detached(priority: .userInitiated) {
-                Self.candidates(row, hit, display)
+                Self.candidates(row, hit, display, separated: afterMovement)
             }.value
             guard let self, let p, self.press === p else { return }
             if candidates.isEmpty && !afterMovement {
@@ -201,16 +206,26 @@ final class DockDrag {
         }
     }
 
-    nonisolated private static func candidates(_ row: WindowOrderEntry, _ hit: AXUIElement, _ display: CGRect) -> [NativeWindow] {
-        let all = WindowAccessibility.snapshot(on: display).filter { window in
+    nonisolated private static func candidates(_ row: WindowOrderEntry, _ hit: NativeWindow, _ display: CGRect,
+                                                separated: Bool) -> [NativeWindow] {
+        let stack = WindowAccessibility.order()
+        guard hit.isCurrent(in: stack) else { return [] }
+        let peers = stack.filter { $0.process == row.process && $0.frame == row.frame && $0.number != row.number }
+        if !peers.isEmpty && !separated { return [] }
+        // The source moves between AX and WindowServer samples. Use the
+        // original hit for it and independently verify both frames before
+        // the first write. Stationary destinations still need a unique match.
+        var candidates = WindowAccessibility.snapshot(on: display)
+        if candidates.contains(where: { $0.identity == hit.identity && !CFEqual($0.element, hit.element) }) { return [] }
+        candidates.removeAll { $0.identity == hit.identity || CFEqual($0.element, hit.element) }
+        candidates.append(hit)
+        let all = candidates.filter { window in
             var move = DarwinBoolean(false), resize = DarwinBoolean(false)
             return AXUIElementIsAttributeSettable(window.element, kAXPositionAttribute as CFString, &move) == .success &&
                 AXUIElementIsAttributeSettable(window.element, kAXSizeAttribute as CFString, &resize) == .success &&
                 move.boolValue && resize.boolValue
         }
-        guard all.contains(where: {
-            $0.identity.number == row.number && $0.identity.process == row.process && CFEqual(hit, $0.element)
-        }) else { return [] }
+        guard all.contains(where: { $0.identity == hit.identity }) else { return [] }
         return all
     }
 
@@ -278,8 +293,7 @@ final class DockDrag {
         if let hit = p.unresolvedHit,
            let now = WindowAccessibility.order().first(where: { $0.number == p.row.number && $0.process == p.row.process }),
            follows(p, now.frame) {
-            if p.movedFrame == now.frame { resolve(p, hit: hit, afterMovement: true) }
-            p.movedFrame = now.frame
+            resolve(p, hit: hit, afterMovement: true)
         }
         guard let drop = p.drop else { return }
         if p.engaged && (!input.ready || !input.ownsCancel) { abort(); return }

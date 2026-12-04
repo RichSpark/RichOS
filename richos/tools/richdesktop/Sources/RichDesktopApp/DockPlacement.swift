@@ -131,6 +131,18 @@ struct DockPlacement {
         for id in ids {
             if let window = windows[id] { AXUIElementSetMessagingTimeout(window.element, 0.18) }
         }
+        // The exact AX element hit at press and the corresponding native
+        // number must agree after release. This also disambiguates two
+        // documents that started at identical frames.
+        let stack = WindowAccessibility.order()
+        let identified = ids.allSatisfy { id in
+            guard let identity = windows[id]?.identity else { return false }
+            return stack.contains { $0.number == identity.number && $0.process == identity.process && $0.frame == last[id] }
+        }
+        guard identified else {
+            result.unrestored.formUnion(released.keys)
+            return result
+        }
         if original.keys == desired.keys, last.keys == original.keys, ids.allSatisfy(unchanged) {
             var placed = ids.allSatisfy(place)
             if !placed, let refusal = result.refusal, let adjusted = correction?(refusal),
