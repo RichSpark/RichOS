@@ -2799,19 +2799,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if !commit {
-            if sweepSpan == nil {
-                let span = DesktopTiming.Span()
-                sweepSpan = span
-                surface.afterPaint = { DesktopTiming.record(.sweepFeedback, span: span, outcome: .complete) }
-            }
+            let first = sweepSpan == nil
+            let span = sweepSpan ?? DesktopTiming.Span()
+            sweepSpan = span
             surface.highlighted = Set(ids)
             surface.sweepCaption = sweepCaption(ids, adding: false)
+            if first {
+                surface.presentFirstFrame { DesktopTiming.record(.sweepFeedback, span: span, outcome: .complete) }
+            }
         } else if let id = current.workspaceID, !ids.isEmpty {
             let operation = DesktopTiming.Span(id: sweepSpan?.id ?? UUID())
             sweepSpan = operation
             trace.info("sweep commit \(ids.count, privacy: .public) members")
             openFraming(id, members: ids)
-            surface.afterPaint = { DesktopTiming.record(.sweepTransition, span: operation, outcome: .complete) }
         } else {
             surface.highlighted = []
             surface.sweepCaption = ""
@@ -3320,6 +3320,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             surface.linkedBounds = []
         } else if !from.isEmpty {
             surface.transition(from: from, to: visibleWindowTiles(), duration: 0.15)
+        }
+        if let operation = sweepSpan {
+            surface.presentFirstFrame { DesktopTiming.record(.sweepTransition, span: operation, outcome: .complete) }
         }
         sweepSpan = nil
         loadingFocus = true

@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import QuartzCore
 import RichDesktopCore
 
 struct CanvasTile {
@@ -108,6 +109,7 @@ final class CanvasSurface: NSView {
     private var dragOffset: CGVector = .zero
     private var dragMembers: Set<UUID> = []
     private var resizing = false
+    private var frameInterval: TimeInterval = 1.0 / 60
     private var transitionStart: TimeInterval = 0
     private var transitionFrom: [UUID: CGRect] = [:]
     private var transitionTo: [UUID: CGRect] = [:]
@@ -157,12 +159,22 @@ final class CanvasSurface: NSView {
         return transitionStart + transitionDuration
     }
 
+    /// Submit the first changed picture before unrelated menu and source
+    /// work. Later samples coalesce normally with the display refresh.
+    func presentFirstFrame(_ completion: @escaping () -> Void) {
+        afterPaint = completion
+        needsDisplay = true
+        displayIfNeeded()
+        CATransaction.flush()
+    }
+
     func transition(from: [UUID: CGRect], to: [UUID: CGRect], duration: TimeInterval) {
         stopTransition()
         guard !from.isEmpty else { return }
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         transitionFrom = from
         transitionTo = to
+        frameInterval = 1 / Double(max(1, window?.screen?.maximumFramesPerSecond ?? 60))
         transitionStart = ProcessInfo.processInfo.systemUptime
         transitionDuration = reduced ? 0 : duration
         landed = Set(to.keys)
@@ -466,7 +478,9 @@ final class CanvasSurface: NSView {
         for original in tiles.reversed() where !liveIDs.contains(original.id) {
             var tile = drawnTile(original)
             if tile.kind == .window, let start = transitionFrom[tile.id], let end = transitionTo[tile.id] {
-                let elapsed = ProcessInfo.processInfo.systemUptime - transitionStart
+                // The starting picture is already on screen. Draw the next
+                // refresh even when an immediate draw follows mouse-up.
+                let elapsed = max(frameInterval, ProcessInfo.processInfo.systemUptime - transitionStart)
                 let fraction = transitionDuration <= 0 ? 1 : CGFloat(min(1, elapsed / transitionDuration))
                 let ease = 1 - pow(1 - fraction, 3)
                 tile.frame = CGRect(x: start.minX + (end.minX - start.minX) * ease,
