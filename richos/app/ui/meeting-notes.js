@@ -81,6 +81,8 @@
     if (!v) return;
     const changed = !!st?.recording !== !!v.recording;
     st = v;
+    if (v.review) openFinding(v.review);
+    else refreshChecks();
     if (v.recording) window.RichOutput?.stopMeetingClip?.();
     if (changed) for (const card of document.querySelectorAll(".rb-source")) card.refresh?.();
     window.RichMeetingScope?.(v).catch(() => pageStatus("The meeting chat could not open. Try Ask Rich again."));
@@ -383,24 +385,341 @@
     card.refresh();
   }
 
+  function button(host, label, run, primary = false) {
+    const b = part(host, "button", label, "desk-btn" + (primary ? " desk-btn--primary" : ""));
+    b.type = "button";
+    b.onclick = async () => {
+      if (b.disabled) return;
+      b.disabled = true;
+      b.setAttribute("aria-busy", "true");
+      const status = part(host, "span", "Working…", "rb-status");
+      status.setAttribute("role", "status");
+      try { await run(b); status.remove(); }
+      catch (error) { status.textContent = String(error); }
+      finally { b.disabled = false; b.removeAttribute("aria-busy"); }
+    };
+    return b;
+  }
+
+  async function check(thread, action, data = {}) {
+    if (!thread || thread !== window.RichBriefThread()) throw Error("Open the original conversation first.");
+    const result = await bridge.invoke("meeting_check", { thread, action, data });
+    if (thread !== window.RichBriefThread()) throw Error("Return to the original conversation.");
+    return result;
+  }
+
+  function proposal(code, kind, topic) {
+    const thread = window.RichBriefThread();
+    const card = document.createElement("span");
+    card.className = "rb-card";
+    code.replaceWith(card);
+    if (kind === "draft") {
+      button(card, "Choose the draft to check", async () => {
+        const picked = await bridge.invoke("meeting_pick_draft", {thread});
+        if (!picked || thread !== window.RichBriefThread()) return;
+        if (!picked.startedAt) throw Error("Start recording in this conversation first.");
+        card.replaceChildren();
+        part(card, "strong", topic);
+        part(card, "span", picked.path + " · revision " + picked.revision.slice(0, 12), "rb-words");
+        part(card, "span", picked.preview, "rb-preview");
+        part(card, "span", "Check this copy during this recording. Nothing will be changed or sent.", "rb-words");
+        button(card, "Check this draft", async () => {
+          await check(thread, "draft", {topic, token:picked.token, startedAt:picked.startedAt});
+          card.textContent = "Selected for this recording. You can cancel below.";
+        }, true);
+        button(card, "Cancel", () => { card.textContent = "No new check selected."; });
+      });
+    } else {
+      button(card, "Choose the calendar occurrence", async () => {
+        const events = await check(thread, "events");
+        if (!events.length) throw Error("No verified upcoming invitations. Ask Rich to check the meeting record directly.");
+        card.replaceChildren();
+        part(card, "strong", "Which event should I check for this company?");
+        for (const invite of events) {
+          const label = invite.title + " · " + new Date(invite.start).toLocaleString();
+          button(card, label + " · " + invite.organizer, () => {
+            card.replaceChildren();
+            part(card, "strong", label);
+            part(card, "span", invite.vendor + " · " + invite.account + " · " + invite.people.join(", "), "rb-words");
+            part(card, "span", "Check once about ten minutes before this occurrence. Pausing meeting prompts silences the check.", "rb-words");
+            button(card, "Check before this event", async () => {
+              await check(thread, "event", {invite});
+              card.textContent = "Selected. You can cancel below.";
+            }, true);
+            button(card, "Cancel", () => { card.textContent = "No new check selected."; });
+          });
+        }
+      });
+    }
+  }
+
+  async function preview(thread, id, from) {
+    const data = await check(thread, "preview", {id});
+    const view = document.createElement("div");
+    view.className = "rb-review";
+    part(view, "strong", data.changed ? "The draft changed. Review this version." : "Review the corrected copy");
+    part(view, "p", data.path + " · revision " + data.revision.slice(0,12));
+    part(view, "p", "Choose which dates to change. The original, its recipients and its schedule stay under your control.");
+    const body = part(view, "div", "", "rb-document");
+    const picks = [];
+    data.parts.forEach((text, i) => {
+      body.appendChild(document.createTextNode(text));
+      if (i === data.parts.length - 1) return;
+      const change = part(body, "label", "", "rb-change");
+      const pick = part(change, "input", "");
+      pick.type = "checkbox";
+      pick.checked = true;
+      pick.setAttribute("aria-label", "Change occurrence " + (i + 1) + " from " + data.old + " to " + data.new);
+      picks.push(pick);
+      part(change, "span", " Original ");
+      part(change, "del", data.old);
+      part(change, "span", " Proposed ");
+      part(change, "ins", data.new);
+    });
+    const line = part(view, "p", "Proposed changes. No copy saved here yet.");
+    line.setAttribute("role", "status");
+    const save = button(view, "Save corrected copy", async () => {
+      const selected = picks.map(p => p.checked);
+      picks.forEach(p => { p.disabled = true; });
+      let answer;
+      try {
+        answer = await check(thread, "save", {id, revision:data.revision, picks:selected});
+      } catch (error) {
+        picks.forEach(p => { p.disabled = false; });
+        line.textContent = String(error);
+        return;
+      }
+      line.textContent = "Saved separately at " + answer.saved + ". Update the original in your mail app.";
+      if (answer.outputUnavailable) line.textContent += " I couldn’t add the file to the conversation.";
+      save.remove();
+      reload.remove();
+      button(view, "Copy corrected text", async () => {
+        await navigator.clipboard.writeText(answer.copy);
+        line.textContent = "Copied. Paste into the original and check the schedule and recipients.";
+      }).focus();
+    }, true);
+    const reload = button(view, "Review latest version", () => preview(thread,id,from));
+    body.onchange = () => {
+      save.disabled = !picks.some(p => p.checked);
+      line.textContent = picks.filter(p => p.checked).length + " of " + picks.length + " changes selected.";
+    };
+    window.RichOutput.reviewMeeting(thread, view, from);
+  }
+
+  function quote(code, text) {
+    const card = document.createElement("span");
+    card.className = "rb-card";
+    code.replaceWith(card);
+    const thread = window.RichBriefThread();
+    const filled = v => typeof v === "string" && v.trim().length > 0 && v.length <= 2000;
+    let q, money;
+    try {
+      q = JSON.parse(text);
+      if (![q.recipient,q.email,q.subject,q.terms,q.agreement,q.prices,q.currency].every(filled)
+          || !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(q.email)
+          || /[\r\n]/.test(q.recipient + q.subject) || !/^[A-Z]{3}$/.test(q.currency)
+          || !Array.isArray(q.items) || !q.items.length || q.items.length > 100) throw Error();
+      const fmt = new Intl.NumberFormat(undefined,{style:"currency",currency:q.currency,currencyDisplay:"code"});
+      if (fmt.resolvedOptions().maximumFractionDigits !== 2) throw Error();
+      money = cents => fmt.format(cents / 100);
+      let total = 0;
+      for (const row of q.items) {
+        if (!filled(row.name) || ![row.quantity,row.unitCents].every(n => Number.isSafeInteger(n) && n > 0)) throw Error();
+        total += row.quantity * row.unitCents;
+      }
+      if (!Number.isSafeInteger(total) || total > 1e14 || total !== q.totalCents) throw Error();
+    } catch (_) {
+      card.textContent = "Quote needs review. Check the recipient, prices, terms and total with Rich before sharing.";
+      return;
+    }
+    part(card,"strong",q.recipient + " · " + money(q.totalCents));
+    button(card,"Review quote", from => {
+      if (thread !== window.RichBriefThread()) throw Error("Return to the original conversation.");
+      const view = document.createElement("div");
+      view.className = "rb-review";
+      part(view,"strong","Quote for " + q.recipient + " · " + money(q.totalCents));
+      const lines = q.items.map(r => r.name + " · " + r.quantity + " × " + money(r.unitCents) + " = " + money(r.quantity * r.unitCents));
+      const mail = ["To: " + q.recipient + " <" + q.email + ">", "Subject: " + q.subject, "", ...lines,
+        "Total: " + money(q.totalCents), "", q.terms].join("\n");
+      part(view,"p",mail,"rb-preview");
+      part(view,"strong","Sources for your review");
+      part(view,"p",q.agreement);
+      part(view,"p",q.prices);
+      const status = part(view,"p","The line items add up. Check the sources and recipient before copying. Nothing has been sent.");
+      status.setAttribute("role","status");
+      const label = part(view,"label","");
+      const tick = part(label,"input","");
+      tick.type = "checkbox";
+      label.appendChild(document.createTextNode(" I checked the recipient, prices and terms against these sources."));
+      const copy = button(view,"Copy quote",async () => {
+        if (!tick.checked || thread !== window.RichBriefThread()) return;
+        await navigator.clipboard.writeText(mail);
+        status.textContent = "Copied without the source notes. Review and send in your mail app.";
+      },true);
+      copy.disabled = true;
+      tick.onchange = () => { copy.disabled = !tick.checked; };
+      view.dataset.title = "Review quote";
+      window.RichOutput.reviewMeeting(thread,view,from);
+    },true);
+  }
+
+  async function coverage(code, text) {
+    const thread = window.RichBriefThread();
+    code.className = "rb-coverage";
+    const [session,id] = text.split(" ");
+    code.textContent = "Checking the recorded interval…";
+    try {
+      const d = await bridge.invoke("meeting_coverage",{thread,session,id});
+      if (thread !== window.RichBriefThread()) return;
+      const start = d.fromMs, end = d.throughMs;
+      if (!(end > start)) throw Error();
+      const time = ms => clock(Math.floor(ms / 1000));
+      code.replaceChildren();
+      part(code,"strong",d.meeting + " · " + time(start) + " to " + time(end));
+      const bar = part(code,"span","","rb-bar");
+      bar.setAttribute("aria-hidden","true");
+      for (const [a,b] of d.gaps) {
+        const gap = part(bar,"span","");
+        gap.style.left = (100 * (a - start) / (end - start)) + "%";
+        gap.style.width = (100 * (b - a) / (end - start)) + "%";
+      }
+      const scope = d.limited ? "Limited to the last 15 minutes. " :
+        d.requestedSeconds === 60 ? "Last minute. " : "";
+      const gaps = d.gaps.length ? "Missing " + d.gaps.map(([a,b]) => time(a) + " to " + time(Math.ceil(b/1000)*1000)).join(", ") + "." :
+        "I read this whole interval.";
+      part(code,"span",scope + (d.beforeRecording ? "The request starts before this recording. " : "") +
+        (d.rejoined ? "This covers only the rejoined segment. " : "") + gaps + " Live text can still change.");
+    } catch (_) { code.textContent = "I couldn’t verify coverage. Parts of the discussion may be missing."; }
+  }
+
+  // Each card is a projection of the ordinary assignment register. Never start
+  // work from a rendered message or invent a running state while awaiting it.
+  function jobs(root, thread, assignments, stop) {
+    const grouped = new Map();
+    const prefix = "ledger:" + thread + ":";
+    for (const row of assignments.rows) {
+      if (!row.turnRef?.startsWith(prefix) || ["check","investigate"].includes(row.kind)) continue;
+      const id = row.turnRef.slice(prefix.length);
+      if (!grouped.has(id)) grouped.set(id,[]);
+      grouped.get(id).push(row);
+    }
+    for (const section of root.querySelectorAll(".tl-turn[data-turn-id]")) {
+      const rows = grouped.get(section.dataset.turnId);
+      const marker = section.querySelector(".rb-job");
+      let card = section.querySelector(".rb-assignment");
+      if (!marker && !card && !(rows && st?.conversation?.thread === thread)) continue;
+      if (!card) card = part(section,"div","","rb-assignment rb-card");
+      const key = JSON.stringify([rows,!!assignments.error]);
+      if (card.dataset.key === key) continue;
+      card.dataset.key = key;
+      card.replaceChildren();
+      if (!rows) {
+        card.textContent = "I can’t confirm a job for this request yet. Check its status before asking again.";
+        continue;
+      }
+      window.RichWorkSummary.renderAssignments({rows},card,stop);
+    }
+  }
+  async function reveal(thread, id, host) {
+    const data = await check(thread, "review", {id});
+    if (!host.isConnected) host = $("meeting-checks");
+    ++checkRead;
+    revealedThread = thread;
+    host.replaceChildren();
+    part(host, "strong", data.summary);
+    const proof = part(host, "code", data.evidence.source + " · “" + data.evidence.words + "”", "rb-source");
+    const source = window.RichTimeline.meetingSource(data.evidence.source.replace("brief-source ", "meeting-source "));
+    if (source) sourceCard(proof, source);
+    else proof.textContent = data.evidence.source.replace(/^brief-live /, "") + " · “" + data.evidence.words + "” · Live text can still change.";
+    if (data.old) {
+      part(host, "p", "Was " + data.old + " · Now " + data.new);
+      part(host, "p", data.path + " · revision " + data.revision.slice(0,12));
+      if (data.saved) part(host,"p","Separate copy saved at " + data.saved + ". Check the original schedule and recipients yourself.");
+      else button(host, "Review " + data.count + (data.count === 1 ? " change" : " changes"), b => preview(thread,id,b), true);
+    } else {
+      part(host, "p", data.invite.title + " · " + new Date(data.invite.start).toLocaleString());
+      part(host, "p", data.coverage);
+      button(host, "Draft quote", () => window.RichBriefPrepare(thread,
+        "Prepare a quote for my review for " + data.invite.title + ". Verify the intended recipient, approved prices and agreed terms. Check the math. Do not send. Meeting evidence: " +
+        JSON.stringify(data.evidence) + ". Invitation participants: " + data.invite.people.join(", ")), true);
+    }
+    button(host, "Close finding", () => { revealedThread = null; return refreshChecks(true); });
+    host.hidden = false;
+    host.tabIndex = -1;
+    host.focus();
+  }
+
+  let checkThread, revealedThread, checkRead = 0, openingFinding = null, lastRequest;
+  async function refreshChecks(force = false) {
+    const host = $("meeting-checks");
+    if (!host) return;
+    const thread = window.RichBriefThread?.();
+    if (thread && thread === revealedThread) return;
+    revealedThread = null;
+    if (!force && thread === checkThread) return;
+    checkThread = thread;
+    const ticket = ++checkRead;
+    host.hidden = true;
+    host.replaceChildren();
+    if (!thread || !st?.available) return;
+    try {
+      const rows = await check(thread, "list");
+      if (ticket !== checkRead) return;
+      for (const row of rows) {
+        if (!row.armed && !row.found && row.status === "Canceled.") continue;
+        const card = part(host, "div", "", "rb-selection");
+        if (row.found) {
+          part(card, "span", row.revealed ? row.label + " " : "RichBrief has a finding. ");
+          button(card, row.saved ? "Show saved copy" : "Review finding", () => reveal(thread,row.id,card), true);
+          if (!row.revealed) button(card,"Dismiss",() => check(thread,"dismiss",{id:row.id}));
+        } else {
+          part(card, "span", row.label + " · " + row.status + " ");
+        }
+        if (row.armed) button(card, "Cancel check", () => check(thread,"cancel",{id:row.id}));
+      }
+      host.hidden = !host.childElementCount;
+    } catch (_) { if (ticket === checkRead) checkThread = null; }
+  }
+
+  async function openFinding(request) {
+    if (!request || openingFinding === request.id || lastRequest === request.request) return;
+    lastRequest = request.request;
+    openingFinding = request.id;
+    try {
+      await window.RichBriefOpenThread(request.thread);
+      revealedThread = null;
+      await refreshChecks(true);
+      await reveal(request.thread,request.id,$("meeting-checks"));
+    } catch (error) {
+      const host = $("meeting-checks");
+      if (host) { host.hidden = false; part(host,"p",String(error),"rb-status"); }
+    } finally { openingFinding = null; }
+  }
+  if (bridge.listen) bridge.listen("meeting-check-changed", () => {
+    if (!openingFinding) refreshChecks(true);
+  });
+
   function decorate(body, item) {
     if (!window.RichBriefThread?.()) return;
     for (const code of body.querySelectorAll("code.tl-md-code")) {
       const text = code.textContent;
-      if (text.startsWith("brief-source ")) {
+      if (text.startsWith("brief-quote ")) quote(code,text.slice(12));
+      else if (text === "brief-job") { code.className = "rb-job"; code.hidden = true; }
+      else if (text.startsWith("brief-watch ")) proposal(code, "draft", text.slice(12));
+      else if (text === "brief-event") proposal(code, "event", "");
+      else if (text.startsWith("brief-source ")) {
         const source = window.RichTimeline.meetingSource(text.replace("brief-source ", "meeting-source "));
         if (source) sourceCard(code, source);
       } else if (text.startsWith("brief-live ")) {
         code.className = "rb-source";
         code.textContent = text.slice(11) + " · Live text can still change.";
       } else if (text.startsWith("brief-coverage ")) {
-        code.className = "rb-coverage";
-        code.textContent = text.slice(15);
+        coverage(code,text.slice(15));
       }
     }
     if (body.querySelector(".rb-source,.rb-coverage")) body.classList.add("rb-answer");
   }
 
   // For the page's own suite: the clock's spelling.
-  window.RichMeetingNotes = { clock, retrySlot, decorate, recording: () => !!st?.recording };
+  window.RichMeetingNotes = { clock, retrySlot, decorate, jobs, refreshChecks, recording: () => !!st?.recording };
 })();

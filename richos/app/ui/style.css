@@ -15889,3 +15889,26 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
 .rb-words, .rb-source [role=status]:not(:empty) { display: block; margin-top: .4rem; }
 .rb-source [role=status] { color: var(--ink-soft); }
 #meeting-scope { white-space: normal; overflow-wrap: anywhere; }
+
+#meeting-checks, .rb-card, .rb-preview { max-height: 34vh; overflow: auto; overflow-wrap: anywhere; }
+.rb-card, .rb-preview, .rb-status, #meeting-checks .rb-source { display: block; margin-block: .6rem; white-space: pre-wrap; }
+.rb-card, .rb-selection, .rb-review {
+  padding: 1rem; color: var(--ink); background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; font: 400 1rem/1.5 var(--font); overflow-wrap: anywhere;
+}
+.rb-card button, #meeting-checks button, .rb-review button { margin: .35rem .4rem .1rem 0; white-space: normal; }
+.rb-review { margin: 1rem; user-select: text; -webkit-user-select: text; }
+.rb-document { white-space: pre-wrap; line-height: 2.1; }
+.rb-change { display: inline; font-size: 1rem; }
+.rb-change del, .rb-change ins { border: 1px solid var(--gold); border-radius: 5px; padding: .16rem .35rem; }
+.rb-change del { border-style: dashed; }
+.rb-change ins { text-decoration: none; font-weight: 650; }
+.rb-review label { display: block; margin-block: .6rem; }
+.rb-review label.rb-change { display: inline; }
+.rb-review input[type=checkbox] { width: 1.125rem; height: 1.125rem; vertical-align: middle; accent-color: var(--gold-text); }
+.rb-change:has(input:not(:checked)) del { text-decoration: none; }
+.rb-change:has(input:not(:checked)) ins { text-decoration: line-through; font-weight: 400; }
+.rb-bar { display: block; position: relative; height: .55rem; margin: .6rem 0; overflow: hidden; border-radius: 5px; background: var(--gold-text); }
+.rb-bar > span { position: absolute; height: 100%; min-width: 2px; background: repeating-linear-gradient(120deg,var(--card) 0 3px,var(--ink) 3px 4px); }
+.rb-assignment .assignment-heading { margin: 0 0 .4rem; font-size: 1rem; }
+.rb-job[hidden] { display: none; }

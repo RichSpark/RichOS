@@ -160,6 +160,9 @@ body { font-family: var(--font); }
 
 @media (prefers-reduced-motion:reduce){#fl,.fl-life i,.fl-rec-dot{animation:none !important}
   #fl.is-folding,#fl.is-bar,#fl.is-rec,.fl-body,.fl-vb,.fl-rec-fold,.fl-stop,.fl-stop-word,.fl-stop-sq,.fl-note-fold{transition:none !important}}
+
+#fl.is-rec:has(.fl-finding){border-radius:14px}
+.fl-finding{padding:10px 6px 5px;font-size:1rem}
 /* Fixed hit areas survive a late font swap as well as every frame of the fold.
    Keep recording grows only to the left of Stop. */
 .fl-rec .fl-ask{box-sizing:border-box;width:112px;height:40px}

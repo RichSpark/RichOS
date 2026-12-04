@@ -556,7 +556,7 @@ export async function watchLiveTranscription(dir, options, recorderPid, onChunk)
           decoded: result.decoded, reused: result.reused, skippedSilentChannels: result.skippedSilentChannels,
           longWindows: result.longWindows,
           elapsedMs: Math.round(performance.now() - start),
-        });
+        }, result.asr);
       }
       await delay(1_000);
     }

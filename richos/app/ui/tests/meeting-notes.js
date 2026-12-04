@@ -289,6 +289,69 @@ async function main() {
     await page.close();
   });
 
+  for (const theme of ["dark","light"]) await run.check("meeting evidence, selection and separate review in a narrow chat, " + theme, async () => {
+    const page = await open(theme,{});
+    await page.setViewportSize({width: 600,height: 740});
+    await page.evaluate(() => window.RichBriefOpenThread("acme"));
+    await page.evaluate(() => {
+      const bridge = window.RichBridge;
+      const original = bridge.invoke;
+      window.testMeetingCalls = [];
+      bridge.invoke = async (cmd,args) => {
+        if (cmd === "meeting_passage") return {title:"Supplier terms",date:"24 November",speaker:"Speaker not identified",
+          words:"We would consider it.",available:true,recording:true};
+        if (cmd === "meeting_coverage") return {meeting:"Planning",fromMs:0,throughMs:720000,gaps:[[60000,180000]],limited:false};
+        if (cmd === "meeting_check") {
+          window.testMeetingCalls.push(args);
+          if (args.action === "list") return [{id:"selected",found:true}];
+          if (args.action === "review") return {summary:"The date changed.",old:"March 3",new:"April 14",count:2,
+            evidence:{source:"brief-live call 01:12",words:"Launch April 14"},path:"draft.md",revision:"old"};
+          if (args.action === "preview") return {path:"draft.md",revision:"new",changed:true,
+            parts:["Launch ",". Unrelated event ","."],old:"March 3",new:"April 14"};
+          if (args.action === "save") return {saved:"separate.md",copy:"Launch April 14. Unrelated event March 3."};
+        }
+        return original(cmd,args);
+      };
+      const body = document.createElement("div");
+      body.id = "fixture-answer";
+      document.querySelector("#meeting-checks").before(body);
+      const q = {recipient:"Dana West",email:"dana@example.test",prices:"Approved v3 row 2",
+        subject:"Your quote",terms:"Net 30",agreement:"24 November 00:07",currency:"USD",
+        items:[{name:"Unit",quantity:125,unitCents:3200}],totalCents:400000};
+      for (const text of ["brief-source session 3 00:01","brief-coverage session receipt",
+        "brief-quote " + JSON.stringify(q),"brief-quote " + JSON.stringify({...q,totalCents:400001})]) {
+        const code = document.createElement("code");
+        code.className = "tl-md-code";
+        code.textContent = text;
+        body.append(code);
+      }
+      window.RichMeetingNotes.decorate(body,{});
+      return window.RichMeetingNotes.refreshChecks(true);
+    });
+    const answer = await text(page,"#fixture-answer");
+    assert(answer.includes("would consider") && answer.includes("Playback available after recording."),answer);
+    assert(answer.includes("Missing 1:00 to 3:00") && answer.includes("Quote needs review"),answer);
+    assertEqual(await page.locator("#fixture-answer button").count(),1,"no in-call Play or inconsistent quote action");
+    await page.locator("#fixture-answer button").click();
+    const copy = page.getByRole("button",{name:"Copy quote",exact:true});
+    assert(await copy.isDisabled(),"review required");
+    await page.locator(".rb-review input").check();
+    assert(await copy.isEnabled(),"review enables manual handoff");
+    await page.click("#op-close");
+    await page.evaluate(() => document.getElementById("fixture-answer").remove());
+    assert(!(await text(page,"#meeting-checks")).includes("April"),"no finding details before review");
+    await page.getByRole("button",{name:"Review finding"}).click();
+    await page.getByRole("button",{name:"Review 2 changes"}).click();
+    assert((await text(page,".rb-review")).includes("draft changed"),"fresh revision is explicit");
+    await page.locator(".rb-change input").last().uncheck();
+    await page.getByRole("button",{name:"Save corrected copy"}).click();
+    assert((await text(page,".rb-review")).includes("separate.md"),"separate copy receipt");
+    const save = await page.evaluate(() => window.testMeetingCalls.filter(x => x.action === "save"));
+    assertEqual(save.length,1);
+    assertEqual(save[0].data,{id:"selected",revision:"new",picks:[true,false]});
+    await page.close();
+  });
+
   await run.check("no renderer errors", async () => assertEqual(errors, []));
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;

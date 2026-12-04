@@ -377,7 +377,7 @@
       if (ctx.announce) ctx.announce(filesWord(state.list.count) + " from this thread");
     }
     if (ctx.onLinksChanged) ctx.onLinksChanged();
-    if (!state.open || git.active || state.view === "media") return;
+    if (!state.open || git.active || state.view === "media" || state.view === "meeting") return;
     // Redrawn under him: focus stays on the same control of the same file (D6's re-read can land
     // a few milliseconds after the panel put focus on its first row).
     const anchor = focusAnchor();
@@ -1115,7 +1115,7 @@
     const subtitle = media.outOfScope ? "" : point ? clock(point.startMs) + " · " + point.label : clock(snapshot.time ?? 0);
     const sub = el("op-sub");
     const label = media.meetingClip && !media.outOfScope ?
-      (snapshot.playing ? "Playing" : "Paused") + " · " + clock(snapshot.time ?? 0) : subtitle;
+      (snapshot.missing ? "Recording unavailable" : media.player && !media.player.paused ? "Playing" : media.wantsPlay ? "Loading" : "Paused") + " · " + clock(snapshot.time ?? 0) : subtitle;
     if (sub.textContent !== label) sub.textContent = label;
     sub.hidden = !subtitle;
     window.dispatchEvent(new CustomEvent("rich:media-playback", { detail: snapshot }));
@@ -1137,7 +1137,18 @@
     const player = media.player;
     if (player && player.readyState >= 1) {
       if (media.target !== null) {
-        const end = Math.min(media.durationMs - 1, player.duration * 1000 - 1);
+        const end = media.meetingClip ? player.duration * 1000 - 1 :
+          Math.min(media.durationMs - 1, player.duration * 1000 - 1);
+        if (media.meetingClip && (!Number.isFinite(end) || media.target > end)) {
+          media.wantsPlay = false;
+          media.missing = true;
+          player.pause();
+          player.removeAttribute("src");
+          player.load();
+          el("op-body").textContent = "This passage is outside the available recording.";
+          publishMedia(media);
+          return;
+        }
         if (Number.isFinite(end) && end >= 0) {
           player.currentTime = Math.max(0, Math.min(media.target, end)) / 1000;
           media.target = null;
@@ -1181,7 +1192,10 @@
       publishMedia(media);
     }, { once: true });
     if (media.meetingClip && media.endMs) player.addEventListener("timeupdate", () => {
-      if (player.currentTime * 1000 >= media.endMs && !player.paused) player.pause();
+      if (player.currentTime * 1000 >= media.endMs && !player.paused) {
+        player.pause();
+        player.currentTime = media.startMs / 1000;
+      }
     });
     player.addEventListener("play", () => {
       media.wantsPlay = !player.paused;
@@ -1291,7 +1305,16 @@
     }
     paintButtons();
     if (git.active) closeGit();
-    if (opts.media) showMedia(opts.media);
+    if (opts.meeting) {
+      clearMedia();
+      state.view = "meeting";
+      state.file = null;
+      setHead("Output", opts.meeting.dataset.title || "Review changes", "For your review");
+      el("op-body").dataset.view = "meeting";
+      el("op-body").replaceChildren(opts.meeting);
+      el("op-body").scrollTop = 0;
+      el("op-close")?.focus({preventScroll:true});
+    } else if (opts.media) showMedia(opts.media);
     else if (opts.file) showFile(opts.file, opts);
     else showList(opts);
     // OPENING READS THE DISK AGAIN (§4.6: "every read re-stats … never cached across calls").
@@ -1315,7 +1338,7 @@
     // the panel hides: the composer goes home first, so focus can return to it.
     pullReset();
     clearMedia();
-    if (state.view === "media") el("op-body").replaceChildren();
+    if (state.view === "media" || state.view === "meeting") el("op-body").replaceChildren();
     state.open = false;
     state.view = "list";
     state.file = null;
@@ -1442,7 +1465,7 @@
     state.filenameFilter = "";
     el("op-filename-filter").value = "";
     clearMedia();
-    if (state.view === "media") el("op-body").replaceChildren();
+    if (state.view === "media" || state.view === "meeting") el("op-body").replaceChildren();
     state.thread = next;
     // The pill names the thread the panel now shows (§9.4).
     if (next) pullPaintPill();
@@ -2616,13 +2639,16 @@
       }
       return true;
     },
+    reviewMeeting(thread, meeting, returnTo) {
+      if (thread === state.thread) open({meeting,returnTo});
+    },
     stopMeetingClip() {
       if (state.media?.meetingClip) { clearMedia(); close(); }
     },
     openMoment(threadId, file, from) {
       if (!state.thread || state.thread !== threadId) return false;
       const media = state.media;
-      if (media?.id === file.id) {
+      if (media?.id === file.id && !file.meetingClip) {
         if (media.outOfScope) return false;
         const active = mediaSnapshot().active;
         if (file.toggle && !media.player?.ended && active === file.startMs) {

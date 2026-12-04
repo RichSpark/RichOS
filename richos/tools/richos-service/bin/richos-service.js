@@ -128,7 +128,15 @@ function main() {
       }
       const { model: selected, decodeArgs } = resolveTierForHost(tier || model);
       watchLiveTranscription(assertPrivateTree(dir), { model: selected, extraArgs: decodeArgs }, pid,
-        (timing) => log.info('live transcription checkpoint', timing)).catch(() => {
+        (timing, asr) => {
+          log.info('live transcription checkpoint', timing);
+          if (flag('passages') === true) {
+            const lines = [...asr.me, ...asr.others].map(row => ({
+              at: Math.round(row.displayStartMs ?? row.startMs), words: row.text, source: '',
+            })).sort((a, b) => a.at - b.at);
+            process.stdout.write(JSON.stringify(lines) + '\n');
+          }
+        }).catch(() => {
         fail('live transcription stopped; retained audio can still be decoded');
       });
       break;

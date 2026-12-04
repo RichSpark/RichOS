@@ -25,6 +25,7 @@
 //! [`Meetings::recording_closed`]'s job.
 
 mod beside;
+pub mod checks;
 pub mod source;
 
 use crate::dictation::appkit::{self, Win};
@@ -110,6 +111,7 @@ pub struct MeetingState {
     pub paused: bool,
     pub recording: bool,
     pub conversation: Option<serde_json::Value>,
+    pub review: Option<serde_json::Value>,
     #[serde(rename = "startedAt")]
     pub started_at: Option<u64>,
     /// "preparing", "transcript-failed", "notes-failed", or none.
@@ -392,6 +394,8 @@ pub struct Meetings {
     marker: PathBuf,
     calendar_requests: mpsc::Sender<CalendarAccount>,
     ask: Mutex<Option<(u64, u64)>>,
+    checks: Mutex<Option<checks::Book>>,
+    review: Mutex<Option<serde_json::Value>>,
     inner: Mutex<Inner>,
 }
 
@@ -427,6 +431,8 @@ pub fn start(app: &AppHandle) {
     let meetings = Arc::new(Meetings {
         app: app.clone(),
         companion,
+        checks: Mutex::new(checks::load(&marker)),
+        review: Mutex::new(None),
         marker,
         calendar_requests,
         ask: Mutex::new(None),
@@ -452,6 +458,7 @@ pub fn start(app: &AppHandle) {
         }),
     });
     app.manage(meetings.clone());
+    meetings.publish_checks();
     // Meetings recorded before a quit, an update or a crash whose notes were never said: found
     // NOW, before the watcher can start this launch's first recording (whose meeting.json is
     // written at its start and must never be taken for a previous launch's), and finished one at
@@ -469,15 +476,24 @@ pub fn start(app: &AppHandle) {
     let clock = meetings.clone();
     std::thread::Builder::new()
         .name("meeting-clock".into())
-        .spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let now = now_millis();
-            let actions = {
-                let mut guard = clock.inner.lock().unwrap();
-                let inner = &mut *guard;
-                inner.monitor.clock(now, &inner.calendar)
-            };
-            clock.apply(actions);
+        .spawn(move || {
+            let mut finding = clock.finding();
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let now = now_millis();
+                let actions = {
+                    let mut guard = clock.inner.lock().unwrap();
+                    let inner = &mut *guard;
+                    inner.monitor.clock(now, &inner.calendar)
+                };
+                clock.apply(actions);
+                clock.due(now);
+                let current = clock.finding();
+                if current != finding {
+                    finding = current;
+                    clock.publish_checks();
+                }
+            }
         })
         .ok();
     // The calendar: one pass at launch and every five minutes, one at a time (this one thread).
@@ -568,6 +584,7 @@ impl Meetings {
             (actions, recovery_changed)
         };
         self.apply(actions);
+        self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
     }
 
@@ -724,7 +741,7 @@ impl Meetings {
         self.inner.lock().unwrap().view = view.clone();
         self.ensure_panel();
         // Hidden too: the page fades the panel out and then reports 0 x 0, which hides the window.
-        logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, &view));
+        logged("the panel event", self.app.emit_to(PANEL, EVENT_PANEL, self.panel_view()));
     }
 
     /// The capture companion's processes this app started and is holding now (the watcher, the
@@ -746,6 +763,7 @@ impl Meetings {
             available: true,
             paused: inner.monitor.paused(),
             recording: inner.capture.is_some(),
+            review: self.review.lock().unwrap().clone(),
             conversation: inner.capture.as_ref().filter(|c| c.recording && c.stop.is_none()).and_then(|c| {
                 let ask = self.ask.lock().ok()?.filter(|(start, _)| *start == c.started_at);
                 Some(serde_json::json!({"thread": c.thread.as_ref()?, "entity": c.entity.as_ref()?,
@@ -822,9 +840,10 @@ impl Meetings {
         let Some(window) = self.app.get_webview_window(PANEL) else { return };
         let Ok(ns) = window.ns_window() else { return };
         let win = Win(ns as *mut _);
+        let finding = self.finding().is_some();
         let (hidden, changed) = {
             let mut inner = self.inner.lock().unwrap();
-            let hidden = w <= 0.0 || h <= 0.0 || inner.view == PanelView::Hidden;
+            let hidden = w <= 0.0 || h <= 0.0 || (inner.view == PanelView::Hidden && !finding);
             let now = Some((w.round() as i64, h.round() as i64, hidden));
             let changed = inner.last_layout != now;
             inner.last_layout = now;
@@ -1322,6 +1341,7 @@ impl Meetings {
     /// the design's own words; the recording and the transcript are never lost.
     fn prepare_notes(&self, dir: &Path, zone: &Path, facts: MeetingFacts) {
         self.run_notes(dir, zone, facts, None);
+        self.app.state::<Arc<Meetings>>().inner().finish_selection(dir);
     }
 
     fn run_notes(&self, dir: &Path, zone: &Path, facts: MeetingFacts, retry: Option<SavedRetry>) {
@@ -1482,15 +1502,22 @@ impl Meetings {
         };
         let command = transcription_command("live-transcribe", dir, zone, &model, &self.corpus_root());
         let result = command.and_then(|mut command| {
-            command.arg("--recorder-pid").arg(recorder_pid.to_string())
+            command.arg("--passages").arg("--recorder-pid").arg(recorder_pid.to_string())
                 .process_group(0)
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
                 .spawn()
                 .map_err(|e| e.to_string())
         });
         match result {
-            Ok(child) => Some(child),
+            Ok(mut child) => {
+                if let Some(pipe) = child.stdout.take() {
+                    let owner = self.app.state::<Arc<Meetings>>().inner().clone();
+                    let dir = dir.to_owned();
+                    std::thread::spawn(move || checks::stream(owner, dir, pipe));
+                }
+                Some(child)
+            },
             Err(e) => {
                 eprintln!("[richos] meeting notes: live transcription could not start: {e}");
                 None
@@ -1677,7 +1704,8 @@ pub fn read_live_excerpt(source: &meeting_notes::LiveMeetingSource, seconds: u32
     })();
     eprintln!("[richos] meeting notes: live excerpt available={} elapsed_ms={}", result.is_some(), started.elapsed().as_millis());
     match result {
-        Some(excerpt) => serde_json::json!({ "status": "available", "excerpt": excerpt }),
+        Some(excerpt) => serde_json::json!({ "status": "available",
+            "coverageReference": source::coverage(&source.dir, &excerpt), "excerpt": excerpt }),
         None => serde_json::json!({ "status": "unavailable" }),
     }
 }
@@ -1870,8 +1898,8 @@ fn meetings(app: &AppHandle) -> Result<Arc<Meetings>, String> {
 
 /// What the panel should show now (its page asks once when it loads).
 #[richos_command::command]
-pub fn meeting_panel_state(app: AppHandle) -> Option<PanelView> {
-    meetings(&app).ok().map(|m| m.inner.lock().unwrap().view.clone())
+pub fn meeting_panel_state(app: AppHandle) -> Option<serde_json::Value> {
+    meetings(&app).ok().map(|m| m.panel_view())
 }
 
 /// The panel's page laid out a view: the window it needs, shadow room included.
@@ -1983,6 +2011,7 @@ pub fn meeting_set_paused(app: AppHandle, paused: bool) -> Result<MeetingState, 
         actions
     };
     m.apply(actions);
+    m.publish_checks();
     Ok(m.state())
 }
 
@@ -2019,7 +2048,7 @@ pub fn meeting_reconnect_calendar(app: AppHandle, vendor: String, account: Strin
 pub fn meeting_state(app: AppHandle) -> MeetingState {
     match meetings(&app) {
         Ok(m) => m.state(),
-        Err(_) => MeetingState { available: false, paused: false, recording: false, conversation: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
+        Err(_) => MeetingState { available: false, paused: false, recording: false, conversation: None, review: None, started_at: None, processing: None, notes_ready: None, retry_turns: Vec::new(), calendar_recovery: Vec::new() },
     }
 }
 

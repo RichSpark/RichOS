@@ -626,7 +626,7 @@ pub async fn attach_pick_files(app: tauri::AppHandle, window: tauri::WebviewWind
 
 /// The plus's panel. Empty when he cancels; [`PICKER_FAILED`] when it could not be shown.
 #[cfg(target_os = "macos")]
-mod panel {
+pub(crate) mod panel {
     use super::PICKER_FAILED;
     use objc2::msg_send;
     use objc2::rc::Retained;
@@ -739,7 +739,7 @@ mod panel {
 /// Off macOS the plugin's file picker is the nearest thing: it offers files only (rfd has no
 /// files-and-folders mode), and folders still arrive by drop.
 #[cfg(not(target_os = "macos"))]
-mod panel {
+pub(crate) mod panel {
     use super::PICKER_FAILED;
     use std::path::PathBuf;
 

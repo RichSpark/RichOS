@@ -11,7 +11,7 @@ pub(super) fn bound(m: &Meetings, thread: &str) -> Result<(String, PathBuf), Str
     Ok((entity, zone))
 }
 
-fn seconds(stamp: &str) -> Option<u64> {
+pub(super) fn seconds(stamp: &str) -> Option<u64> {
     let parts = stamp
         .split(':')
         .map(str::parse::<u64>)
@@ -47,6 +47,95 @@ fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64,
     ))
 }
 
+// Save only the measured intervals, never another transcript. Rich quotes this
+// short reference. Reopening a conversation draws the original gaps even when
+// the live checkpoints have since been reclaimed.
+pub(super) fn coverage(dir: &Path, excerpt: &Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut facts = json!({});
+    for key in [
+        "fromMs",
+        "throughMs",
+        "gaps",
+        "requestedSeconds",
+        "limited",
+        "beforeRecording",
+    ] {
+        facts[key] = excerpt.get(key)?.clone();
+    }
+    let bytes = serde_json::to_vec(&facts).ok()?;
+    let id = format!("{:x}", Sha256::digest(&bytes))[..20].to_owned();
+    let path = dir.join(format!("coverage-{id}.json"));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+    {
+        Ok(mut file) => file.write_all(&bytes).ok()?,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AlreadyExists
+                && std::fs::symlink_metadata(&path).ok()?.is_file()
+                && std::fs::read(&path).ok()? == bytes => {}
+        Err(_) => return None,
+    }
+    Some(format!(
+        "brief-coverage {} {id}",
+        dir.file_name()?.to_str()?
+    ))
+}
+
+#[richos_command::command]
+pub fn meeting_coverage(
+    app: AppHandle,
+    thread: String,
+    session: String,
+    id: String,
+) -> Result<Value, String> {
+    let why = "The original coverage is unavailable.";
+    let m = meetings(&app)?;
+    let (entity, zone) = bound(&m, &thread)?;
+    if !valid_name(&session) || id.len() != 20 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(why.into());
+    }
+    let dir = zone.join(session);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return Err(why.into());
+    }
+    let facts = meeting_notes::read_facts(&dir).ok_or(why)?;
+    if facts.entity.as_ref() != Some(&entity) || facts.thread.as_ref() != Some(&thread) {
+        return Err(why.into());
+    }
+    let path = dir.join(format!("coverage-{id}.json"));
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 64 * 1024) {
+        return Err(why.into());
+    }
+    let bytes = std::fs::read(path).map_err(|_| why)?;
+    use sha2::{Digest, Sha256};
+    if !format!("{:x}", Sha256::digest(&bytes)).starts_with(&id) {
+        return Err(why.into());
+    }
+    let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| why)?;
+    value["meeting"] = json!(format!(
+        "{} · {}",
+        facts.title.unwrap_or_else(|| "Meeting".into()),
+        facts.date_line
+    ));
+    value["rejoined"] = json!(facts.continues.is_some());
+    Ok(value)
+}
+
+fn valid_name(session: &str) -> bool {
+    !session.is_empty()
+        && !session.starts_with('.')
+        && session.len() <= 160
+        && session
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+}
+
 // Resolve the transcript again on Play. Only the app chooses the recording and
 // only the currently active company may supply it, including for a rejoin.
 #[richos_command::command]
@@ -61,13 +150,7 @@ pub fn meeting_passage(
     let missing = "The source is unavailable. Check the original meeting record.";
     let m = meetings(&app)?;
     let (entity, zone) = bound(&m, &thread)?;
-    if session.is_empty()
-        || session.starts_with('.')
-        || session.len() > 160
-        || !session
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
-    {
+    if !valid_name(&session) {
         return Err(missing.into());
     }
     let dir = zone.join(&session);

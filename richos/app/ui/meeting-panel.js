@@ -203,19 +203,50 @@ window.RichMeetingPanel = (function () {
   }
 
   // ---- what Rust says ----
+  function panelError(why) {
+    var line = fl.querySelector(".fl-error");
+    if (!line) {
+      line = document.createElement("p");
+      line.className = "fl-error";
+      line.setAttribute("role","status");
+      fl.appendChild(line);
+    }
+    line.textContent = String(why);
+    line.hidden = false;
+    report();
+  }
+  function findingLine() {
+    fl.querySelector(".fl-finding")?.remove();
+    if (state.finding) {
+      const line = document.createElement("div");
+      line.className = "fl-finding";
+      line.innerHTML = "RichBrief has a finding." + btns([
+        { label:"Review finding", act:"review", primary:true }, { label:"Dismiss", act:"dismiss" }
+      ]);
+      fl.appendChild(line);
+    }
+    report();
+  }
   function render(next) {
     var prev = state; state = next || { view: "hidden" };
     if (state.view !== "recording") stopClock();
     switch (state.view) {
       case "prompt":
-        if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub) return;   // the same prompt: keep the bar
+        if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub && prev.finding === state.finding) return;   // the same prompt: keep the bar
         card(state.title, state.sub, [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }], true);
+        if (state.finding) findingLine();
+        break;
+      case "finding":
+        card("RichBrief has a finding.", null, [
+          { label:"Review finding", act:"review", primary:true }, { label:"Dismiss", act:"dismiss" }
+        ], false);
         break;
       case "starting":
         recPanel(true, null);
         break;
       case "recording":
         if (prev.view !== "recording" || prev.note !== state.note || prev.startedAt !== state.startedAt) { recPanel(false, state.note); armFold(5000); }
+        if (prev.finding !== state.finding || (!!state.finding !== !!fl.querySelector(".fl-finding"))) findingLine();
         startClock(state.startedAt);
         break;
       case "problem":
@@ -232,6 +263,9 @@ window.RichMeetingPanel = (function () {
   fl.addEventListener("click", function (e) {
     var b = e.target.closest("[data-act]"); if (!b) return;
     var act = b.dataset.act;
+    if (act === "review" || act === "dismiss") {
+      return tauri?.core.invoke("meeting_finding", {id:state.finding, dismiss:act === "dismiss"}).catch(panelError);
+    }
     if (act === "stop") return confirmStop(!confirmTimer);
     if (act === "confirm-stop" || act === "ask") {
       if (act === "confirm-stop" && !confirmTimer) return;
@@ -259,8 +293,7 @@ window.RichMeetingPanel = (function () {
   if (tauri && tauri.event) {
     tauri.event.listen("meeting-panel", function (e) { render(e.payload); });
     tauri.event.listen("meeting-panel-error", function (e) {
-      var line = fl.querySelector(".fl-error");
-      if (line) { line.textContent = e.payload; line.hidden = false; report(); }
+      panelError(e.payload);
     });
     tauri.event.listen("meeting-level", function (e) { level(e.payload); });
     invoke("meeting_panel_state").then(function (s) { if (s) render(s); });

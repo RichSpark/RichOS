@@ -202,6 +202,13 @@ async function main() {
     assertEqual((await calls(page, "meeting_answer")).at(-1).answer, "ask", "Ask still works");
     assert(!(await calls(page, "meeting_answer")).some(a => a.answer === "stop"), "no accidental Stop");
     await stop.click();
+    await page.waitForFunction(() => document.querySelector(".fl-stop")?.textContent === "Stop");
+    assert(!(await calls(page,"meeting_answer")).some(a => a.answer === "stop"), "timeout keeps recording");
+    await say(page,"meeting-panel",{view:"recording",startedAt:Date.now(),note:null,finding:"opaque"});
+    assert((await page.locator(".fl-finding").innerText()).includes("RichBrief has a finding."),"only generic copy");
+    await page.locator(".fl-finding [data-act=dismiss]").click();
+    assertEqual((await calls(page,"meeting_finding")).at(-1).dismiss,true);
+    await stop.click();
     await page.locator(".fl-stop-yes").click();
     const answer = (await calls(page, "meeting_answer")).at(-1);
     assert(answer.answer === "stop" && answer.startedAt > 0, "confirmed Stop names the recording");

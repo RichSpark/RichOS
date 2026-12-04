@@ -2331,6 +2331,7 @@ function flushRender() {
       return openThread(threadId, { reopen: true });
     },
   });
+  window.RichMeetingNotes?.jobs?.(messagesEl, activeThreadId, assignments, stopAssignment);
   // The DOM was just rebuilt; re-mark the open worker's chip.
   markSelectedChip();
   if (turns.some((t) => t.stream.some((i) => i.kind === "rich_message"))) sessionAvatarShown = true;
@@ -10008,9 +10009,24 @@ async function openMessageAnchor(anchor) {
   }
 }
 
-window.RichBriefThread = () => mainView === "conversation" ? activeThreadId : null;
+window.RichBriefThread = () => ["opening","conversation"].includes(mainView) ? activeThreadId : null;
 var meetingConversation, lastMeetingAsk;
+window.RichBriefOpenThread = async thread => {
+  if (isNarrow()) setRailOpenInstantly(false);
+  const ticket = navTicket;
+  if (!threadRow(thread)) await refreshNavigation();
+  if (ticket !== navTicket || !threadRow(thread)) throw Error("This conversation is unavailable.");
+  await openThread(thread);
+};
+window.RichBriefPrepare = (thread, text) => {
+  if (thread !== window.RichBriefThread()) return;
+  if (inputEl.value.trim()) throw Error("Finish your current message first.");
+  inputEl.value = text;
+  inputEl.dispatchEvent(new Event("input", {bubbles:true}));
+  inputEl.focus();
+};
 function paintMeetingScope() {
+  window.RichMeetingNotes?.refreshChecks?.();
   const line = el("meeting-scope");
   if (!line) return;
   const c = meetingConversation;
@@ -10036,6 +10052,8 @@ window.RichMeetingScope = async state => {
   if (ticket !== navTicket || meetingConversation?.ask !== c.ask || threadRow(c.thread)?.entity_id !== c.entity) return;
   if (voiceMode) await exitVoiceMode();
   if (ticket !== navTicket || meetingConversation?.ask !== c.ask) return;
+  if (isNarrow()) setRailOpenInstantly(false);
+  window.RichOutput?.close({keepFocus:true});
   const opening = openThread(c.thread);
   const focus = () => {
     if (activeThreadId === c.thread && meetingConversation?.thread === c.thread) {
