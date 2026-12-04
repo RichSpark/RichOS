@@ -364,6 +364,7 @@
         } else {
           const play = part(card, "button", "Play from " + source.stamp, "desk-btn");
           play.type = "button";
+          if (data.approximate) status.textContent = "Approximate playback. Up to 30 seconds from the transcript time.";
           play.onclick = async () => {
             play.disabled = true;
             try {

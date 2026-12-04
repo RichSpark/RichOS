@@ -432,7 +432,7 @@ async function main() {
       window.testMeetingCalls = [];
       bridge.invoke = async (cmd,args) => {
         if (cmd === "meeting_passage") return {title:"Supplier terms",date:"24 November",speaker:"Speaker not identified",
-          words:"We would consider it.",available:true,recording:false};
+          words:"We would consider it.",available:true,recording:false,approximate:true};
         if (cmd === "meeting_coverage") return {meeting:"Planning",matched:args.quotes.map(([stamp,words]) => stamp==="04:10" && words==="What about March 3?"),fromMs:0,throughMs:720000,gaps:[[60000,180000]],limited:false};
         if (cmd === "meeting_check") {
           window.testMeetingCalls.push(args);
@@ -488,6 +488,7 @@ async function main() {
     assertEqual(await page.getByRole("button",{name:/^Play from /}).count(),0,"no playback while the recorder drains");
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({audioBusy:false}));
     await page.getByRole("button",{name:"Play from 00:01"}).waitFor();
+    await page.getByText(/Approximate playback/).waitFor();
     await page.getByRole("button",{name:"Review quote",exact:true}).click();
     const copy = page.getByRole("button",{name:"Copy quote",exact:true});
     assert(await copy.isDisabled(),"review required");

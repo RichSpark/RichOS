@@ -24,27 +24,38 @@ pub(super) fn seconds(stamp: &str) -> Option<u64> {
     }
 }
 
-fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64, Option<u64>)> {
+fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64)> {
     let mut lines = text.lines().skip(line.checked_sub(1)?);
     let (speaker, words) = lines
         .next()?
         .strip_prefix(&format!("**[{stamp}] "))?
         .split_once(":**")?;
     let start = seconds(stamp)?;
-    let end = lines
-        .filter_map(|s| seconds(s.strip_prefix("**[")?.split_once(']')?.0))
-        .find(|t| *t > start);
     let speaker = match speaker {
         "Me" => "Microphone · speaker not identified",
         "Them" | "Unknown" | "" => "Speaker not identified",
         other => other,
     };
-    Some((
-        speaker.to_owned(),
-        words.trim().to_owned(),
-        start * 1000,
-        end.map(|s| s * 1000),
-    ))
+    Some((speaker.to_owned(), words.trim().to_owned(), start * 1000))
+}
+
+// The line numbers and times belong to exactly one rendered transcript.
+// Never infer a speaker's end from another speaker starting to talk.
+fn measured_clip(dir: &Path, text: &str, line: usize, second_ms: u64) -> Option<(u64, u64)> {
+    use sha2::{Digest, Sha256};
+    let path = dir.join("verification.json");
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > 16_000_000 {
+        return None;
+    }
+    let record: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let timing = &record["passageTiming"];
+    if timing["transcriptSha256"] != format!("{:x}", Sha256::digest(text)) {
+        return None;
+    }
+    let pair = &timing["intervals"][line.to_string()];
+    let (start, end) = (pair[0].as_u64()?, pair[1].as_u64()?);
+    (start / 1000 == second_ms / 1000 && end > start).then_some((start, end))
 }
 
 // Bind quoted words to their original second without keeping a second transcript.
@@ -194,10 +205,12 @@ pub fn meeting_passage(
         return Err(missing.into());
     }
     let text = std::fs::read_to_string(transcript).map_err(|_| missing)?;
-    let (speaker, words, start, end) = passage(&text, line, &stamp).ok_or(missing)?;
+    let (speaker, words, second) = passage(&text, line, &stamp).ok_or(missing)?;
+    let measured = measured_clip(&dir, &text, line, second);
+    let (start, end) = measured.unwrap_or((second, second + 30_000));
     let audio = FileVersion::capture_recording(&dir.join("audio-part-00.wav")).ok();
     let mut value = json!({"title":facts.title.unwrap_or_else(|| "Meeting".into()), "date":facts.date_line,
-        "speaker":speaker,"words":words,"startMs":start,"endMs":end,"partial":!facts.warnings.is_empty(),
+        "speaker":speaker,"words":words,"startMs":start,"endMs":end,"approximate":measured.is_none(),"partial":!facts.warnings.is_empty(),
         "available":audio.is_some(),"recording":capturing(&app)});
     if play {
         let (path, version) = audio.ok_or("Recording unavailable. The quote is still here.")?;
@@ -227,13 +240,33 @@ mod tests {
     }
 
     #[test]
+    fn playback_uses_the_cited_end_across_an_interruption_only_for_the_same_transcript() {
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir().join(format!("meeting-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "**[00:10] Them:** Only if you commit.\n**[00:12] Me:** Right.";
+        assert!(measured_clip(&dir, text, 1, 10000).is_none());
+        let timing = json!({"transcriptSha256":format!("{:x}",Sha256::digest(text)),
+            "intervals":{"1":[10120,15020],"2":[12000,12800]}});
+        std::fs::write(
+            dir.join("verification.json"),
+            json!({"passageTiming":timing}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(measured_clip(&dir, text, 1, 10000), Some((10120, 15020)));
+        assert!(measured_clip(&dir, "edited", 1, 10000).is_none());
+        assert!(measured_clip(&dir, text, 2, 10000).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn exact_words_require_both_the_line_and_the_time() {
         let text =
             "# Transcript\n**[21:18] Them:** We would consider it.\n\n**[21:24] Me:** Thanks.";
-        let (who, words, start, end) = passage(text, 2, "21:18").unwrap();
+        let (who, words, start) = passage(text, 2, "21:18").unwrap();
         assert_eq!(who, "Speaker not identified");
         assert_eq!(words, "We would consider it.");
-        assert_eq!((start, end), (1278000, Some(1284000)));
+        assert_eq!(start, 1278000);
         assert!(passage(text, 0, "21:18").is_none());
         assert!(passage(text, 2, "21:24").is_none());
     }

@@ -477,3 +477,15 @@ test('twelve minutes retain both sides of a missing checkpoint and stop at the r
   assert.equal(result.passages.at(-1).text, '30');
   assert.equal(result.passages.length, 29);
 });
+
+test('the cited condition continues through a listener interruption', () => {
+  const verification = {};
+  const text = renderMarkdown({ segments: [
+    { startMs: 10120, endMs: 15020, label: 'Them', text: 'Only if you commit to ten thousand.' },
+    { startMs: 12000, endMs: 12800, label: 'Me', text: 'Right.' },
+  ] }, {}, verification);
+  const row = text.split('\n').findIndex(line => line.includes('Only if')) + 1;
+  assert.deepEqual(verification.passageTiming.intervals[row], [10120, 15020]);
+  assert.deepEqual(verification.passageTiming.intervals[row + 2], [12000, 12800]);
+  assert.match(verification.passageTiming.transcriptSha256, /^[0-9a-f]{64}$/);
+});
