@@ -516,7 +516,14 @@ def main():
             self.open_sheet()
             # The Vocabulary section, with More options under it, draws once its read answers; on a
             # fresh guest that comes after the sheet (walk-334600e4431e pressed it too early).
-            self.until(lambda: self.present('More options'), 30, 'the sheet showed no More options')
+            # walk-43d4b156777d (2026-12-04) still had none after 30 s; opening the sheet again reads it again.
+            try:
+                self.until(lambda: self.present('More options'), 30, 'the sheet showed no More options')
+            except StepFailed:
+                self.shot('more-options-missing.png')
+                self.close_settings()
+                self.open_sheet()
+                self.until(lambda: self.present('More options'), 30, 'the sheet showed no More options, opened twice')
             if not self.shows_text('Clean up automatically'):
                 self.press_title('More options')
                 time.sleep(1)
@@ -569,6 +576,18 @@ def main():
             leave it off with Settings open, Continue turns it on, and pressing it again turns it off."""
             title = 'Allow writing assistance with Claude'
             notice = lambda: self.by_id('dict-writing-panel')
+
+            def panel_press(label):
+                # The panel's own button, pressed with the mouse: the main window carries other
+                # "Not now" buttons (the first-run sheets), and on 2026-12-04 a press by title
+                # alone did not reach the notice's (it stayed open).
+                box = self.rect('dict-writing-panel')
+                nodes = [n for n in self.ax('find', '--title', label, '--role', 'AXButton') if not n.get('meta') and n.get('w')]
+                inside = [n for n in nodes if box and box['x'] <= n['x'] + n['w'] / 2 <= box['x'] + box['w']
+                          and box['y'] <= n['y'] + n['h'] / 2 <= box['y'] + box['h']]
+                if not inside:
+                    raise StepFailed('no ' + label + ' button inside the notice: ' + json.dumps(dict(panel=box, buttons=nodes))[:800])
+                self.mouse_click_center(inside[0])
             self.more_options()
             seen = {'default_on': self.switch_on(title)}
             self.shot('writing-0-default.png')
@@ -595,12 +614,12 @@ def main():
             self.shot('writing-1b-escape.png')
             self.mouse_click_center(self.switch(title))
             self.until(notice, 10, 'pressing the switch again showed no privacy notice')
-            self.press_title('Not now')
+            panel_press('Not now')
             self.until(lambda: notice() is None, 10, 'Not now did not close the notice')
             seen['on_after_not_now'] = self.switch_on(title)
-            self.ax('click', '--title', title, '--role', 'AXCheckBox', '--first')
-            self.until(notice, 10, 'the second press showed no privacy notice')
-            self.press_title('Continue')
+            self.mouse_click_center(self.switch(title))
+            self.until(notice, 10, 'the next press showed no privacy notice')
+            panel_press('Continue')
             self.until(lambda: self.switch_on(title) is True or None, 15, 'Continue did not turn the switch on')
             seen['notice_after_continue'] = bool(notice())
             self.shot('writing-2-on.png')
