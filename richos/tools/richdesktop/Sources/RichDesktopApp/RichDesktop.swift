@@ -373,6 +373,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func dockingEnvironmentChanged(_ event: Notification) {
         docking.leaveContext()
+        if !visits.isEmpty, paused == nil { pauseFocus(leavingContext: true) }
+        else { focus.selectionChanged(leavingContext: true) }
         switch event.name {
         case NSWorkspace.didWakeNotification: dockingSuspensions.remove(NSWorkspace.willSleepNotification)
         case NSWorkspace.screensDidWakeNotification: dockingSuspensions.remove(NSWorkspace.screensDidSleepNotification)
@@ -3549,12 +3551,23 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func pauseFocus() {
+    private func pauseFocus(leavingContext: Bool = false) {
+        generation += 1
+        handoff?.cancel()
+        placement?.cancel()
+        ordering?.cancel()
+        ordering = nil
+        sourceTask?.cancel()
+        sourceRun = nil
+        reopening = nil
+        openingPlaces = [:]
+        focus.selectionChanged(leavingContext: leavingContext)
         dismissFocusNotice()
         stopObservingFocusedEscape()
         trace.info("pause \(self.current.diagnosticName, privacy: .public)")
         paused = current
         loadingFocus = false
+        refreshDocking()
         focusMonitor?.invalidate()
         focusMonitor = nil
         panel.orderOut(nil)
@@ -3578,12 +3591,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let surviving = displays.first(where: { $0.id == previous.id }),
               surviving.appKitFrame == previous.appKitFrame, surviving.nativeFrame == previous.nativeFrame else {
             trace.info("active display geometry changed")
+            focus.selectionChanged(leavingContext: true)
             desktop()
             updateScreen()
             updateControls()
             return
         }
         guard surviving != previous else { return }
+        if !visits.isEmpty, paused == nil { pauseFocus(leavingContext: true) }
         coordinates = surviving
         panel.setFrame(surviving.appKitSafeFrame, display: true)
         if current != .desktop { render() }

@@ -19,8 +19,8 @@ final class NativeFocus {
     }
     var ungroupedFrontWindows: Set<WindowIdentity> = []
 
-    func selectionChanged() {
-        placements.invalidate()
+    func selectionChanged(leavingContext: Bool = false) {
+        placements.invalidate(leavingContext: leavingContext)
         members.removeAll()
         ungroupedFrontWindows = []
     }
@@ -271,7 +271,26 @@ private final class NativePlacementQueue: @unchecked Sendable {
 
     var currentGeneration: Int { gate.withLock { generation } }
 
-    func invalidate() { gate.withLock { generation += 1 } }
+    // Only one request can be writing on this queue. A normal navigation
+    // may still repair its last verified fields. A display or Space change
+    // also withdraws permission to repair in the old coordinate system.
+    private var writing: DockWritePermit?
+
+    func invalidate(leavingContext: Bool) {
+        gate.withLock {
+            generation += 1
+            if leavingContext { writing?.leaveContext() }
+        }
+    }
+
+    private func placeVerified(_ request: DockPlacement, generation expected: Int) -> DockPlacement.Result {
+        gate.withLock {
+            writing = request.permit
+            if generation != expected { request.permit.leaveContext() }
+        }
+        defer { gate.withLock { writing = nil } }
+        return request.apply { self.currentGeneration == expected }
+    }
 
     func finishPendingPlacement() async { await run {} }
 
@@ -318,7 +337,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 request.correction = { refusal in
                     working.accommodating(refusal.id, observed: refusal.observed, original: original)
                 }
-                let answer = request.apply { self.currentGeneration == generation }
+                let answer = self.placeVerified(request, generation: generation)
                 if !answer.unrestored.isEmpty { result.incompleteRepair = true }
                 guard let accepted = answer.accepted else { continue }
                 for (id, frame) in accepted {
@@ -360,7 +379,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
     }
 
     func dock(_ request: DockPlacement, generation: Int) async -> DockPlacement.Result {
-        await run { request.apply { self.currentGeneration == generation } }
+        await run { self.placeVerified(request, generation: generation) }
     }
 
     func raise(_ windows: [NativeWindow], generation: Int) async {
@@ -387,7 +406,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
         var request = DockPlacement(windows: [id: window], released: [:], original: [id: original], desired: [id: frame],
                                     safe: safe, tolerance: 0.5, permit: DockWritePermit())
         request.allowsRedraw = true
-        return request.apply { self.currentGeneration == generation }.accepted?[id]
+        return placeVerified(request, generation: generation).accepted?[id]
     }
 
     private func place(_ window: NativeWindow, at frame: CGRect, resize: Bool, safeAreas: [CGRect], generation: Int) -> CGRect? {
