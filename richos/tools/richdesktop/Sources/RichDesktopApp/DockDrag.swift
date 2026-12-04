@@ -94,8 +94,10 @@ final class DockDrag {
     var undoCanvas: (DockChange.CanvasEdit) -> Bool = { _ in false }
     var canvasMatches: (Workspace) -> Bool = { _ in false }
 
-    func recordArrange(from before: Workspace, to after: Workspace, name: String = "Arrange") {
-        var entry = DockChange(name: name, before: layout, after: layout, original: [:], result: [:])
+    var canvasPicture: () -> (DisplayCoordinates, CGFloat, [UUID: CGRect])? = { nil }
+
+    func recordArrange(from before: Workspace, to after: Workspace, picture: [UUID: CGRect], name: String = "Arrange") {
+        var entry = DockChange(name: name, before: layout, after: layout, original: picture, result: [:])
         entry.canvas = .init(before: before, after: after)
         history.record(entry)
         changed()
@@ -812,12 +814,31 @@ final class DockDrag {
 
     func previewUndo(_ show: Bool) {
         undoOutline.clear()
-        guard show, let title = undoTitle, let entry = history.last,
-              let (display, scale, _, _) = undoDestination(entry), let first = entry.original.keys.first else { return }
+        guard show, let title = undoTitle, let entry = history.last else { return }
+        let display: DisplayCoordinates, scale: CGFloat, frames: [UUID: CGRect], names: [UUID: String]
+        if let edit = entry.canvas, entry.result.isEmpty {
+            guard canvasMatches(edit.after), let (screen, factor, now) = canvasPicture() else { return }
+            display = screen
+            scale = factor
+            let origin = display.nativeSafeFrame.origin
+            let changed = entry.original.filter { now[$0.key] != $0.value }
+            // Grouping or renaming can change relationships without moving
+            // a frame. Keep the original picture visible in that case.
+            frames = (changed.isEmpty ? entry.original : changed).mapValues {
+                $0.offsetBy(dx: origin.x, dy: origin.y)
+            }
+            names = Dictionary(uniqueKeysWithValues: edit.before.windows.map { ($0.id, $0.label) })
+        } else {
+            guard let destination = undoDestination(entry) else { return }
+            display = destination.0
+            scale = destination.1
+            frames = entry.original
+            names = windows.mapValues { $0.application.localizedName ?? "Window" }
+        }
+        guard let first = frames.keys.first else { return }
         let safe = display.nativeSafeFrame
-        _ = undoOutline.show(on: display, scale: scale, source: first,
-                             names: windows.mapValues { $0.application.localizedName ?? "Window" },
-                             offers: [], selected: nil, frames: entry.original, message: title,
+        _ = undoOutline.show(on: display, scale: scale, source: first, names: names,
+                             offers: [], selected: nil, frames: frames, message: title,
                              anchor: CGPoint(x: safe.midX, y: safe.maxY - 8))
     }
 

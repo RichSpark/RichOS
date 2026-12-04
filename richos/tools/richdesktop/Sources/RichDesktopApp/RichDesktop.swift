@@ -120,6 +120,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var editSelection: Set<UUID> = []
     private var canvasScale: CGFloat = 1
     private var arrangeViewport: (bounds: CGRect, scale: CGFloat)?
+    private var beforeArrange: [UUID: CGRect] = [:]
     private var importLoading = false
     private var addWindowsPopup: DesktopPopup?
     private var choice: MemberChoice?
@@ -269,6 +270,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         owner.canvasMatches = { [weak self] expected in
             guard let actual = self?.currentWorkspace else { return false }
             return actual.id == expected.id && actual.items == expected.items && actual.arrangement == expected.arrangement
+        }
+        owner.canvasPicture = { [weak self] in
+            guard let self, let coordinates, edit == nil else { return nil }
+            return (coordinates, displayScale, picturedMembers)
         }
         owner.undoCanvas = { [weak self] edit in self?.restoreCanvas(edit.before) ?? false }
         owner.edited = { [weak self, weak owner] change, undoing in
@@ -2185,9 +2190,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return earlier.first { $0.frame.intersects(title) }?.id
     }
 
+    // The painted members already account for fit, nesting, miniature
+    // scale and any live documents. Keep that actual destination for Undo.
+    private var picturedMembers: [UUID: CGRect] {
+        Dictionary(uniqueKeysWithValues: sweep.map { ($0.id, $0.frame) })
+    }
+
     @objc private func beginArrange() {
         closeSettings()
         guard NSApp.modalWindow == nil, let workspace = currentWorkspace, canArrange() else { return }
+        beforeArrange = picturedMembers
         edit = CanvasArrangement(workspace)
         let bounds = CanvasGeometry.enclosingFrame(workspace.items.map(\.frame))
         if !bounds.isNull { arrangeViewport = (bounds, canvasScale) }
@@ -2203,6 +2215,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func endArrange() {
         arrangeViewport = nil
+        beforeArrange = [:]
         edit = nil
         editSelection = []
         show(current, record: false)
@@ -2216,7 +2229,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updated.workspaces[index].arranged = true
         let before = library.workspaces[index]
         if persist(updated) {
-            docking.recordArrange(from: before, to: updated.workspaces[index])
+            docking.recordArrange(from: before, to: updated.workspaces[index], picture: beforeArrange)
             endArrange()
             surface.showNotice("Arrangement kept.")
         }
@@ -2531,7 +2544,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var updated = library
         updated.workspaces[index] = next
         if persist(updated) {
-            docking.recordArrange(from: before, to: next, name: "Remove from Workspace")
+            docking.recordArrange(from: before, to: next, picture: picturedMembers, name: "Remove from Workspace")
             show(current, record: false)
             showFocusNotice("Removed from this workspace. The window stays open in its app.")
         }
