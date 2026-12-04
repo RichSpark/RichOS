@@ -1178,16 +1178,7 @@ impl EngineLeaseFactory {
         profile.install_quota_gate(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
         profile.install_git_name_wait(&executable).map_err(|e| CognitionError::Io(e.to_string()))?;
 
-        // This company's meeting notes (Granola PRD V4): the folder is made here when the corpus
-        // exists, so a meeting recorded later in this lease is already readable.
-        let corpus = meetings_corpus_root(self.loro_install.lock().unwrap().as_ref());
-        if let (Some(binding), true) = (binding, corpus.is_dir()) {
-            let zone = richos_core::meeting_notes::meeting_zone(&corpus, Some(binding.entity_id().as_str()));
-            if let Err(e) = std::fs::create_dir_all(&zone) {
-                eprintln!("[richos] meeting notes: {} could not be made for Rich to read: {e}", zone.display());
-            }
-        }
-        profile.meetings_corpus = Some(corpus);
+        profile.meetings_corpus = Some(meetings_corpus_root(self.loro_install.lock().unwrap().as_ref()));
         #[cfg(target_os = "macos")]
         {
             let app = self.app.clone();

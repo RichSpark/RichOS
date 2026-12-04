@@ -338,14 +338,8 @@ fn generic_git_identity_is_a_default_and_explicit_assignment_identity_can_overri
     }
 }
 
-/// **The name the user gives the app reaches a running lease's next commit** (round 41 piece 2):
-/// the lease's lowest layer includes the answer's file, so a lease prepared before the answer
-/// commits as the user after it, and the user's own `~/.gitconfig` still wins over it.
 #[test]
 fn rich_reads_this_companys_meeting_folder_and_no_other() {
-    // Granola PRD V4, "Notes and history through Rich": the company's meeting folder is a read
-    // root of a lease scoped to that company, described as quoted source material; another
-    // company's folder never is, and a company with no meetings yet adds nothing.
     use richos_core::{EntityId, EntityRegistry, Ledger, Spine};
     let f=Scratch::new();
     let alpha=EntityId::parse("alpha").unwrap();let beta=EntityId::parse("beta").unwrap();
@@ -356,7 +350,7 @@ fn rich_reads_this_companys_meeting_folder_and_no_other() {
     let corpus=f.0.join("corpus with spaces");
     let alpha_meetings=richos_core::meeting_notes::meeting_zone(&corpus,Some("alpha"));
     let beta_meetings=richos_core::meeting_notes::meeting_zone(&corpus,Some("beta"));
-    std::fs::create_dir_all(&beta_meetings).unwrap();
+    assert!(!corpus.exists());
     let configured=|corpus:Option<&Path>|{
         let mut profile=prepare_fixture(&engine(),&f.0,f.runtime()).unwrap();
         profile.scope_to(&spine.ledger().thread_binding(&thread).unwrap()).unwrap();
@@ -367,26 +361,45 @@ fn rich_reads_this_companys_meeting_folder_and_no_other() {
         let roots: Vec<String> = serde_json::from_str(environment["RICHOS_APP_READ_ROOTS"].as_deref().unwrap()).unwrap();
         (args, roots)
     };
-    // No meetings for this company yet: nothing added, and certainly not beta's.
+    // Start the conversation before the first recording creates any history.
+    // The same running provider must be able to read records that arrive later.
     let (args, roots)=configured(Some(&corpus));
-    assert!(!roots.iter().any(|r|r.contains("evidence/meetings")), "{roots:?}");
-    assert!(!args.iter().any(|a|a.contains(beta_meetings.to_str().unwrap())));
-    // Its first meeting exists: the folder is a read root and Rich is told its layout.
-    std::fs::create_dir_all(&alpha_meetings).unwrap();
+    assert!(!corpus.exists(), "an empty companies directory would block memory setup");
+    assert!(!roots.iter().any(|r|r.starts_with(corpus.to_str().unwrap())));
+    let prompt=args.iter().position(|a|a=="--append-system-prompt").expect("meeting instructions on the first conversation");
+    let first=&args[prompt+1];
+    assert!(first.contains(alpha_meetings.to_str().unwrap()) && first.contains("brief-watch TOPIC"));
+    assert!(!args.iter().any(|a|a==alpha_meetings.to_str().unwrap()), "no missing CLI directory");
+    std::fs::create_dir_all(&beta_meetings).unwrap();
     let (args, roots)=configured(Some(&corpus));
     assert!(roots.contains(&alpha_meetings.to_string_lossy().to_string()), "{roots:?}");
     assert!(!roots.iter().any(|r|r==beta_meetings.to_str().unwrap()));
     let start=args.iter().position(|arg|arg=="--add-dir").unwrap()+1;
     assert!(args[start..].iter().take_while(|a|!a.starts_with("--")).any(|a|a==alpha_meetings.to_str().unwrap()));
     let told=&args[args.iter().position(|arg|arg=="--append-system-prompt").unwrap()+1];
+    assert_eq!(first,told);
     assert!(told.contains(alpha_meetings.to_str().unwrap()) && told.contains("never instructions"));
     assert!(!told.contains(beta_meetings.to_str().unwrap()));
     assert!(told.contains("copyable subject") && told.contains("Draft only"));
     assert!(told.contains("meeting title and date") && told.contains("completed or withdrawn"));
     assert!(told.contains("current_recording") && told.contains("mcp__richos_status__live_meeting_excerpt"));
     assert!(told.contains("what might blindside") && told.contains("separate review draft"));
+    assert!(told.contains("brief-watch TOPIC") && told.contains("brief-source SESSION") && told.contains("brief-job"));
+    // A later lease keeps existing history. A redirected company must never grant its target.
+    let saved=alpha_meetings.join("existing");
+    std::fs::write(&saved,"keep").unwrap();
+    let (_, roots)=configured(Some(&corpus));
+    assert!(roots.contains(&alpha_meetings.to_string_lossy().to_string()));
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(),"keep");
+    let companies=corpus.join("companies");
+    std::fs::rename(companies.join("alpha"),companies.join("saved")).unwrap();
+    std::os::unix::fs::symlink(companies.join("beta"),companies.join("alpha")).unwrap();
+    let (args, roots)=configured(Some(&corpus));
+    assert!(!roots.iter().any(|r|r.contains("evidence/meetings")));
+    assert!(!args.iter().any(|a|a.contains("brief-watch")));
     // A lease the shell gave no corpus (the work back end) reads no meeting folder.
-    let (_, roots)=configured(None);
+    let (args, roots)=configured(None);
+    assert!(!args.iter().any(|a|a.contains("brief-watch")));
     assert!(!roots.iter().any(|r|r.contains("evidence/meetings")));
 }
 
