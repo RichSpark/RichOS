@@ -1701,10 +1701,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sourceTask?.cancel()
         sourceRun = nil
         reopening = nil
-        if current.workspaceID != view.workspaceID {
-            restoredSources = [:]
-            visitFrames = [:]
-        }
+        if current.workspaceID != view.workspaceID { visitFrames = [:] }
+        if current.workspaceID != view.workspaceID || freshVisit { restoredSources = [:] }
         if freshVisit { visitFrames[view] = nil }
         authorizingAccessibility = false
         openingPlaces = [:]
@@ -3484,15 +3482,23 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
             }
-            if reopening, let saved {
+            if let saved {
                 for item in saved.placements {
+                    let id = item.windowID
                     guard let source = item.source, source.kind == .richFiles || source.kind == .richOS,
-                          let window = linked[item.windowID] else { continue }
-                    let fresh = await SuiteSources.capture(window, includingShelf: true)
-                    guard !Task.isCancelled, self.generation == token else { return }
-                    // Preserve an exact live match. Any difference still goes
-                    // through the owning app's explicit restore contract.
-                    if fresh.map(source.matchesSuiteSnapshot) != true { linked[item.windowID] = nil }
+                          let window = linked[id] else { continue }
+                    if reopening {
+                        let fresh = await SuiteSources.capture(window, includingShelf: true)
+                        guard !Task.isCancelled, self.generation == token else { return }
+                        if fresh.map(source.matchesSuiteSnapshot) != true { self.restoredSources[id] = .needsWindow }
+                    }
+                    // Restoring one member refreshes the whole view. The same
+                    // window can still contain a different chat or set of tabs.
+                    // Keep the owner's decision until it confirms the exact window.
+                    guard let result = self.restoredSources[id] else { continue }
+                    if case .linked(let confirmed, _) = result, confirmed.identity == window.identity,
+                       CFEqual(confirmed.element, window.element) { continue }
+                    linked[id] = nil
                 }
             }
             self.nativeWindows = linked
