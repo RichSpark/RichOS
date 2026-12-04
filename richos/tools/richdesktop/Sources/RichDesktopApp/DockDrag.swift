@@ -318,7 +318,26 @@ final class DockDrag {
     private func update(_ p: Press) {
         guard p.last.type == .leftMouseDragged else { return }
         guard let drop = p.drop else { return }
-        if p.engaged && (!input.ready || !input.ownsCancel) { abort(); return }
+        if p.engaged && (!input.ready || !input.ownsCancel) {
+            DesktopTiming.record(.dockApproach, span: p.span, outcome: .interrupted, total: p.windows.count)
+            abort()
+            return
+        }
+        if competing(p) {
+            // Once the native owner takes over, no later sample from this
+            // press can dock or restore. Keep one truthful cue while we still
+            // owe Escape, including on an interrupted linked resize.
+            let message = "Move freely · Docking off for this drag"
+            guard p.engaged, p.message != message else { return }
+            p.target = nil
+            p.offers = []
+            p.selected = nil
+            p.resizeChange = nil
+            p.message = message
+            if !outline.show(on: p.display, scale: p.scale, source: drop.source, names: [:],
+                             offers: [], selected: nil, message: message, anchor: p.last.point) { abort() }
+            return
+        }
         let stack = WindowAccessibility.order()
         guard let source = stack.first(where: { $0.number == p.row.number }) else { abort(); return }
         let moving = follows(p, source.frame)
@@ -329,7 +348,7 @@ final class DockDrag {
         }
         guard !p.resizeOnly else { return }
         let target = moving && (!linked || p.pull.pulled) ? destination(p, stack: stack) : nil
-        guard p.engaged || target != nil || (linked && moving && !competing(p)) else { return }
+        guard p.engaged || target != nil || (linked && moving) else { return }
         guard engage(p) else { return }
         let changedTarget = target != p.target
         if changedTarget {
@@ -339,7 +358,6 @@ final class DockDrag {
         let selected = p.offers.first { $0.pad?.contains(p.last.point) == true }
         var message = "Drop on an edge picture · Esc cancels"
         if p.pull.canceled { message = p.pull.freely ? "Move freely" : "Canceled" }
-        else if competing(p) { message = "Move freely" }
         else if let selected {
             let side = selected.side.rawValue.capitalized + (selected.side.horizontal ? " of " : " ")
             let names = selected.span.compactMap { p.names[$0] }
@@ -414,7 +432,7 @@ final class DockDrag {
     }
 
     private func updateResize(_ p: Press, drop: DockDrop, frame: CGRect) {
-        guard !competing(p), let id = layout.group(of: drop.source), layout.filledFrom[id] == nil else {
+        guard let id = layout.group(of: drop.source), layout.filledFrom[id] == nil else {
             p.resizeChange = nil
             outline.clear()
             return
@@ -426,8 +444,8 @@ final class DockDrag {
         guard next != p.resizeChange || message != p.message else { return }
         p.resizeChange = next
         p.message = message
-        outline.show(on: p.display, scale: p.scale, source: drop.source, names: p.names, offers: [], selected: nil,
-                     frames: next?.result ?? [:], message: message, anchor: p.last.point)
+        if !outline.show(on: p.display, scale: p.scale, source: drop.source, names: p.names, offers: [], selected: nil,
+                         frames: next?.result ?? [:], message: message, anchor: p.last.point) { abort() }
     }
 
     private func releaseResize(_ p: Press, drop: DockDrop, frame: CGRect) {
