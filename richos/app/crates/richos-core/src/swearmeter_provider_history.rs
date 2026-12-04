@@ -26,11 +26,15 @@ pub(crate) struct Submission {
 
 impl Submission {
     pub(crate) fn new(at: u64, text: &str) -> Self {
-        let text = text.trim();
+        Self::with_count(at, text, swearmeter::count(text.trim()))
+    }
+
+    /// A structured Codex reply retains its original identity for deduplication.
+    pub(crate) fn with_count(at: u64, text: &str, count: u64) -> Self {
         Self {
             at,
-            text_digest: Sha256::digest(text.as_bytes()).into(),
-            count: swearmeter::count(text),
+            text_digest: Sha256::digest(text.trim().as_bytes()).into(),
+            count,
             session: None,
             incomplete_paste: false,
         }
@@ -431,8 +435,12 @@ fn read_codex(
             .map(|item| item.text)
             .collect::<Vec<_>>()
             .join("\n");
-        if crate::swearmeter_codex_history::is_codex_submission(&text) {
-            rows.insert(Submission::new(at, &text));
+        match crate::swearmeter_codex_history::count_codex_input(&text) {
+            Ok(Some(count)) => {
+                rows.insert(Submission::with_count(at, &text, count));
+            }
+            Ok(None) => {}
+            Err(_) => incomplete = true,
         }
     }
     Ok(!incomplete)
@@ -614,6 +622,39 @@ mod tests {
         let result = read_through(None, Some(&fixture.0), 6000);
         assert_eq!(result.count, 3);
         assert!(!result.incomplete);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codex_index_counts_form_answers_and_keeps_ordinary_json() {
+        let fixture = Fixture::new();
+        let db = rusqlite::Connection::open(fixture.0.join("thread_history_1.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE thread_items(created_at_ms INTEGER, item_type TEXT, item_json TEXT, thread_id TEXT);",
+        ).unwrap();
+        let reply = concat!(
+            "<send_user_message_question_reply>\n",
+            r#"[{"questionItemId":"one","question":"a damn question","answer":"I said \"shit\"!"},"#,
+            r#"{"questionItemId":"two","question":"a hell of a question","answer":"nothing"}]"#,
+            "\n</send_user_message_question_reply>\n"
+        );
+        let ordinary_json = r#"[{"question":"damn","answer":"shit"}]"#;
+        let malformed = concat!(
+            "<send_user_message_question_reply>\n",
+            r#"[{"questionItemId":"broken","question":"shit"}]"#,
+            "\n</send_user_message_question_reply>"
+        );
+        for (at, text) in [(1000, reply), (2000, ordinary_json), (3000, malformed)] {
+            let raw = json!({"content":[{"type":"text","text":text}]}).to_string();
+            db.execute(
+                "INSERT INTO thread_items VALUES(?1,'userMessage',?2,'fixture')",
+                rusqlite::params![at, raw],
+            ).unwrap();
+        }
+        drop(db);
+        let result = read_through(None, Some(&fixture.0), 3000);
+        assert_eq!(result.count, 3);
+        assert!(result.incomplete);
     }
 
     #[cfg(target_os = "macos")]

@@ -187,9 +187,14 @@ fn parse(mut reader: impl BufRead) -> io::Result<(Vec<Submission>, bool)> {
         } else {
             continue;
         };
-        if !is_codex_submission(&text) {
-            continue;
-        }
+        let count = match count_codex_input(&text) {
+            Ok(Some(count)) => count,
+            Ok(None) => continue,
+            Err(InvalidFormReply) => {
+                complete = false;
+                continue;
+            }
+        };
         let Some(at) = row["timestamp"]
             .as_str()
             .and_then(crate::swearmeter_provider_history::parse_timestamp)
@@ -201,7 +206,7 @@ fn parse(mut reader: impl BufRead) -> io::Result<(Vec<Submission>, bool)> {
             .as_str()
             .or_else(|| payload["turn_id"].as_str())
             .map(str::to_owned);
-        items.push((priority, turn, Submission::new(at, &text)));
+        items.push((priority, turn, Submission::with_count(at, &text, count)));
     }
     // Prefer richer renderings of the same submission. A newer format elsewhere
     // in a resumed session must never discard older independent messages.
@@ -276,14 +281,37 @@ fn image_wrapper(content: &[Value], index: usize) -> bool {
     index >= 2 && text_at(index) == Some("</image>") && image_at(index - 1) && opening_at(index - 2)
 }
 
-/// Codex records RichOS's stdin dispatch as a user item in its index and
-/// rollouts. Recognize the transport framing from engine/scripts/lib/codex_channels.py
-/// after joining text parts. A source citation or quoted sentence alone is ordinary input.
-pub(crate) fn is_codex_submission(text: &str) -> bool {
+pub(crate) struct InvalidFormReply;
+
+/// Filter generated dispatches and extract the authored part of Codex form replies.
+/// The index and rollout use the same tagged JSON representation for these replies.
+pub(crate) fn count_codex_input(text: &str) -> Result<Option<u64>, InvalidFormReply> {
+    const FORM_OPEN: &str = "<send_user_message_question_reply>";
+    const FORM_CLOSE: &str = "</send_user_message_question_reply>";
+
     let text = text.trim();
-    !text.is_empty() && !is_richos_dispatch(text)
+    if text.is_empty() || is_richos_dispatch(text) {
+        return Ok(None);
+    }
+    let Some(form) = text.strip_prefix(FORM_OPEN) else {
+        return Ok(Some(crate::swearmeter::count(text)));
+    };
+
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        answer: String,
+    }
+    let body = form.strip_suffix(FORM_CLOSE).ok_or(InvalidFormReply)?;
+    let replies: Vec<Reply> = serde_json::from_str(body).map_err(|_| InvalidFormReply)?;
+    let count = replies
+        .iter()
+        .map(|reply| crate::swearmeter::count(&reply.answer))
+        .sum();
+    Ok(Some(count))
 }
 
+/// Codex records RichOS's stdin dispatch as a user item. Recognize its framing
+/// from engine/scripts/lib/codex_channels.py after joining the text parts.
 fn is_richos_dispatch(text: &str) -> bool {
     const CONNECTION: &str = "Use this dedicated RichOS connection: ";
     const RECOVERY: &str = concat!(
@@ -361,6 +389,41 @@ mod tests {
         let raw = rows.map(|row| row.to_string()).join("\n");
         let (items, complete) = parse(raw.as_bytes()).unwrap();
         assert!(complete);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].count, 1);
+    }
+
+    #[test]
+    fn codex_archive_counts_only_answers_and_deduplicates_form_renderings() {
+        use serde_json::json;
+
+        let reply = concat!(
+            "<send_user_message_question_reply>\n",
+            r#"[{"questionItemId":"one","question":"What the hell?","answer":"damn-shit"},"#,
+            r#"{"questionItemId":"two","question":"What a damn mess.","answer":""}]"#,
+            "\n</send_user_message_question_reply>\n"
+        );
+        let malformed = "<send_user_message_question_reply>\nshit";
+        let rows = [
+            json!({"type":"session_meta","payload":{"source":"vscode"}}),
+            json!({"timestamp":"2026-12-01T15:00:00.000Z","type":"response_item","payload":{
+                "type":"message","role":"user","content":[{"type":"input_text","text":reply}],
+                "internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}),
+            json!({"timestamp":"2026-12-01T15:00:00.002Z","type":"event_msg","payload":{
+                "type":"user_message","message":reply}}),
+        ];
+        let raw = rows.map(|row| row.to_string()).join("\n");
+        let (items, complete) = parse(raw.as_bytes()).unwrap();
+        assert!(complete);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].count, 1);
+        assert_eq!(items[0].text_digest, Submission::new(0, reply).text_digest);
+
+        let malformed_row = json!({"timestamp":"2026-12-01T15:00:01.000Z","type":"event_msg","payload":{
+            "type":"user_message","message":malformed}});
+        let raw = format!("{raw}\n{malformed_row}");
+        let (items, complete) = parse(raw.as_bytes()).unwrap();
+        assert!(!complete);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].count, 1);
     }
