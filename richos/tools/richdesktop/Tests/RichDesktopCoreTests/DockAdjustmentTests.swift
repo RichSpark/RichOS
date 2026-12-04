@@ -25,6 +25,18 @@ final class DockAdjustmentTests: XCTestCase {
         XCTAssertLessThan(released.roomToResize(to: proposed, inside: guest).y + released.height, guest.maxY)
     }
 
+    func testPartialShrinkAtRightEdgeLeavesRoomForRefusalAndRepair() {
+        let display = CGRect(x: 0, y: 25, width: 1280, height: 709)
+        let released = CGRect(x: 618, y: 253, width: 750, height: 448)
+        let target = CGRect(x: 636, y: 135, width: 644, height: 250)
+        let point = released.roomToResize(to: target, inside: display)
+        for size in [released.size, CGSize(width: 720, height: 448), target.size] {
+            XCTAssertTrue(display.contains(CGRect(origin: point, size: size)))
+        }
+        let alreadyInside = released.offsetBy(dx: -200, dy: 0)
+        XCTAssertEqual(alreadyInside.roomToResize(to: target, inside: display), alreadyInside.origin)
+    }
+
     func testMoveClampsAsOneAndNeverResizes() throws {
         let moved = try XCTUnwrap(pair.translated(by: CGPoint(x: 600, y: -100), inside: safe, scale: 2))
         XCTAssertEqual(moved.frame, CGRect(x: 380, y: 25, width: 900, height: 520))
