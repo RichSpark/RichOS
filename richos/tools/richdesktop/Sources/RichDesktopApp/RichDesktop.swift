@@ -1973,6 +1973,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func makeDesk(_ stack: [NativeWindow], on coordinates: DisplayCoordinates) -> Workspace {
         let snapshot = desktopDock.desktopMembers(stack, on: coordinates)
+        let normal = snapshot.links.frames(scale: coordinates.scale)
         let byIdentity = Dictionary(uniqueKeysWithValues: snapshot.windows.map { ($0.value.identity, $0.key) })
         var workspace = Workspace(id: desktopTile, name: "Desktop", windows: [], items: [])
         for window in stack {
@@ -1980,7 +1981,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let source = WindowSource(kind: .application, bundleIdentifier: bundle, url: window.document)
             workspace.windows.append(WorkspaceWindow(id: id, label: window.title, source: source,
                                                      nativeSize: window.frame.size, attachment: window.identity.attachment))
-            workspace.items.append(.window(id: id, frame: window.frame))
+            workspace.items.append(.window(id: id, frame: normal[id] ?? window.frame))
         }
         workspace.arrangement = snapshot.links
         deskWindows = snapshot.windows

@@ -54,8 +54,11 @@ public struct RestingDesktop: Codable, Equatable, Sendable {
         for (id, group) in groups {
             let filled = active.filledFrom[id] == nil ? nil : active.groups[id]
             guard group.matches(display: display, owners: owners, frames: frames, filled: filled) else { continue }
-            result.groups[id] = filled ?? group.layout
-            result.filledFrom[id] = active.filledFrom[id]
+            // Show the current split at its normal size. Only the native
+            // identity and release checks use the full-size rectangles.
+            var normal = filled ?? group.layout
+            if let frame = active.filledFrom[id] { normal.frame = frame }
+            result.groups[id] = normal
             result.looseSizes.merge(group.looseSizes) { _, saved in saved }
         }
         return result

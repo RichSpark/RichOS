@@ -47,6 +47,23 @@ final class RestingDesktopTests: XCTestCase {
         XCTAssertTrue(canvas().looseSizes.isEmpty)
     }
 
+    func testFilledCanvasUsesTheCurrentSplitAtNormalSizeAndValidatesTheRealFrames() throws {
+        var receipt = RestingDesktop()
+        receipt.groups[pair] = group
+        let tree = DockTree.split(horizontal: true, share: 0.6, first: .window(a), second: .window(b))
+        let filled = DockArrangement(groups: [pair: .init(frame: display.frame, tree: tree)],
+                                     filledFrom: [pair: group.layout.frame])
+        let live = filled.frames(scale: display.scale)
+        let canvas = receipt.confirmed(on: display, owners: group.owners, frames: live, active: filled)
+        XCTAssertEqual(canvas.groups, filled.resting().groups)
+        XCTAssertTrue(canvas.filledFrom.isEmpty)
+        let normal = canvas.frames(scale: display.scale)
+        XCTAssertEqual(normal[a]?.width, 540)
+        XCTAssertEqual(normal[b]?.maxX, group.layout.frame.maxX)
+        XCTAssertNotEqual(normal, live)
+        XCTAssertTrue(receipt.confirmed(on: display, owners: group.owners, frames: normal, active: filled).groups.isEmpty)
+    }
+
     func testPrivateAtomicReplacementRemovalAndInvalidInput() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
