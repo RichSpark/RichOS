@@ -534,10 +534,20 @@
     code.replaceWith(card);
     const thread = window.RichBriefThread();
     const filled = v => typeof v === "string" && v.trim().length > 0 && v.length <= 2000;
+    // Earlier answers can store the three parts of a citation separately.
+    // Never silently discard qualifiers or stringify an incomplete object.
+    function citation(value, fields) {
+      if (filled(value)) return value;
+      if (!value || Object.keys(value).length !== fields.length ||
+          !fields.every(key => filled(value[key]))) throw Error();
+      return fields.map(key => value[key]).join(" · ");
+    }
     let q, money;
     try {
       q = JSON.parse(text);
-      if (![q.recipient,q.email,q.subject,q.terms,q.agreement,q.prices,q.currency].every(filled)
+      q.agreement = citation(q.agreement, ["meeting", "date", "timestamp"]);
+      q.prices = citation(q.prices, ["file", "revision", "rows"]);
+      if (![q.recipient,q.email,q.subject,q.terms,q.currency].every(filled)
           || !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(q.email)
           || /[\r\n]/.test(q.recipient + q.subject) || !/^[A-Z]{3}$/.test(q.currency)
           || !Array.isArray(q.items) || !q.items.length || q.items.length > 100) throw Error();
@@ -733,7 +743,7 @@
       part(host, "p", data.invite.title + " · " + new Date(data.invite.start).toLocaleString());
       part(host, "p", data.coverage);
       button(host, "Draft quote", () => window.RichBriefPrepare(thread,
-        "Draft a quote for my review before “" + data.invite.title + "”. Check the recipient, terms, approved prices and arithmetic. Ask about any missing details. Leave sending to me.\n\n" +
+        "Draft a quote for my review before “" + data.invite.title + "”. Check the recipient, terms, approved prices and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me.\n\n" +
         "The invitation lists " + data.invite.people.join(", ") + ". The meeting record says “" + data.evidence.words +
         "” (" + data.evidence.meeting + ", " + data.evidence.source.split(" ").pop() + ")."), true);
     }

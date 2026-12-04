@@ -352,7 +352,10 @@ async function main() {
         items:[{name:"Unit",quantity:125,unitCents:3200}],totalCents:400000};
       for (const text of ["brief-source session 3 00:01","brief-coverage session receipt",
         'brief-live session 04:10 "What about March 3?"','brief-live session 04:11 "Unmatched"',
-        "brief-quote " + JSON.stringify(q),"brief-quote " + JSON.stringify({...q,totalCents:400001})]) {
+        "brief-quote " + JSON.stringify({...q,agreement:{meeting:"Terms",date:"24 November",timestamp:"00:07"},
+          prices:{file:"Approved",revision:"v3",rows:"row 2"}}),
+        "brief-quote " + JSON.stringify({...q,prices:{file:"Approved",revision:"v3"}}),
+        "brief-quote " + JSON.stringify({...q,totalCents:400001})]) {
         const code = document.createElement("code");
         code.className = "tl-md-code";
         code.textContent = text;
@@ -385,8 +388,8 @@ async function main() {
     await page.getByRole("button",{name:"Save a copy",exact:true}).click();
     await page.locator(".rb-review [role=status]").filter({hasText:"quote.md"}).waitFor();
     const quote = await page.evaluate(() => window.testMeetingCalls.find(x => x.action === "saveQuote").data);
-    assert(quote.mail.includes("dana@example.test") && !quote.mail.includes("Approved v3"),"mail is separate from evidence");
-    assertEqual(quote.sources,["24 November 00:07","Approved v3 row 2"]);
+    assert(quote.mail.includes("dana@example.test") && !quote.mail.includes("Approved"),"mail is separate from evidence");
+    assertEqual(quote.sources,["Terms · 24 November · 00:07","Approved · v3 · row 2"]);
     await page.click("#op-close");
     await page.evaluate(() => document.getElementById("fixture-answer").remove());
     assert(!(await text(page,"#meeting-checks")).includes("April"),"no finding details before review");
