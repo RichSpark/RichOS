@@ -330,7 +330,7 @@ async function main() {
       bridge.invoke = async (cmd,args) => {
         if (cmd === "meeting_passage") return {title:"Supplier terms",date:"24 November",speaker:"Speaker not identified",
           words:"We would consider it.",available:true,recording:false};
-        if (cmd === "meeting_coverage") return {meeting:"Planning",fromMs:0,throughMs:720000,gaps:[[60000,180000]],limited:false};
+        if (cmd === "meeting_coverage") return {meeting:"Planning",matched:args.quotes.map(([stamp,words]) => stamp==="04:10" && words==="What about March 3?"),fromMs:0,throughMs:720000,gaps:[[60000,180000]],limited:false};
         if (cmd === "meeting_check") {
           window.testMeetingCalls.push(args);
           if (args.action === "list") return [{id:"selected",found:true}];
@@ -350,6 +350,7 @@ async function main() {
         subject:"Your quote",terms:"Net 30",agreement:"24 November 00:07",currency:"USD",
         items:[{name:"Unit",quantity:125,unitCents:3200}],totalCents:400000};
       for (const text of ["brief-source session 3 00:01","brief-coverage session receipt",
+        'brief-live session 04:10 "What about March 3?"','brief-live session 04:11 "Unmatched"',
         "brief-quote " + JSON.stringify(q),"brief-quote " + JSON.stringify({...q,totalCents:400001})]) {
         const code = document.createElement("code");
         code.className = "tl-md-code";
@@ -363,9 +364,15 @@ async function main() {
     const answer = await text(page,"#fixture-answer");
     assert(answer.includes("would consider") && answer.includes("Playback available after recording."),answer);
     assert(answer.includes("Missing 1:00 to 3:00") && answer.includes("Quote needs review"),answer);
-    assertEqual(await page.locator("#fixture-answer button").count(),1,"no in-call Play or inconsistent quote action");
+    const live = page.locator(".rb-live");
+    await live.first().getByText("Planning · Provisional").waitFor();
+    assert((await live.last().innerText()).includes("Source unverified"),"an unmatched quote stays unverified");
+    assert(!(await live.first().innerText()).includes("March 3"),"quote folds away");
+    await live.first().getByRole("button").click();
+    assert((await live.first().innerText()).includes("What about March 3?"),"time reveals the words");
+    assertEqual(await page.locator("#fixture-answer button").count(),3,"no in-call Play or inconsistent quote action");
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({recording:false,audioBusy:true}));
-    assertEqual(await page.locator(".rb-source button").count(),0,"no playback while the recorder drains");
+    assertEqual(await page.getByRole("button",{name:/^Play from /}).count(),0,"no playback while the recorder drains");
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({audioBusy:false}));
     await page.getByRole("button",{name:"Play from 00:01"}).waitFor();
     await page.getByRole("button",{name:"Review quote",exact:true}).click();

@@ -603,14 +603,50 @@
     },true);
   }
 
-  async function coverage(code, text) {
+  function liveSource(code, text) {
+    const match = /^(\S+)\s+((?:\d+:)?\d{1,2}:\d\d)\s+(.+)$/s.exec(text);
+    code.className = "rb-source";
+    if (!match) {
+      code.textContent = text + " · Live text can still change.";
+      return null;
+    }
+    const [,session,stamp,raw] = match;
+    const words = raw.trim().replace(/^["“](.*)["”]$/s,"$1");
+    const card = document.createElement("span");
+    card.className = "rb-source rb-live";
+    code.replaceWith(card);
+    const toggle = part(card,"button",stamp,"desk-btn");
+    toggle.type = "button";
+    const label = part(card,"span","Live excerpt · Source unverified");
+    const detail = part(card,"span","", "rb-words");
+    part(detail,"strong","Speaker not identified");
+    part(detail,"span","“" + words + "”","rb-words");
+    const origin = part(detail,"span",session,"rb-words");
+    part(detail,"span","Live text can still change.","rb-words");
+    detail.hidden = true;
+    toggle.setAttribute("aria-expanded","false");
+    toggle.setAttribute("aria-label","Show or hide the words at " + stamp);
+    toggle.onclick = () => {
+      detail.hidden = !detail.hidden;
+      toggle.setAttribute("aria-expanded",String(!detail.hidden));
+    };
+    return {session,stamp,words,confirm(meeting) {
+      label.textContent = meeting + " · Provisional";
+      origin.textContent = "Matched the saved excerpt at " + stamp + ".";
+    }};
+  }
+
+  async function coverage(code, text, sources) {
     const thread = window.RichBriefThread();
     code.className = "rb-coverage";
     const [session,id] = text.split(" ");
     code.textContent = "Checking the recorded interval…";
     try {
-      const d = await bridge.invoke("meeting_coverage",{thread,session,id});
+      const cited = sources.filter(s => s.session === session);
+      const quotes = cited.map(s => [s.stamp,s.words]);
+      const d = await bridge.invoke("meeting_coverage",{thread,session,id,quotes});
       if (thread !== window.RichBriefThread()) return;
+      cited.forEach((s,i) => { if (d.matched?.[i]) s.confirm(d.meeting); });
       const start = d.fromMs, end = d.throughMs;
       if (!(end > start)) throw Error();
       const time = ms => clock(Math.floor(ms / 1000));
@@ -756,6 +792,7 @@
 
   function decorate(body) {
     if (!window.RichBriefThread?.()) return;
+    const sources = [], intervals = [];
     for (const code of body.querySelectorAll("code.tl-md-code")) {
       const text = code.textContent;
       if (text.startsWith("brief-quote ")) quote(code,text.slice(12));
@@ -766,12 +803,13 @@
         const source = window.RichTimeline.meetingSource(text.replace("brief-source ", "meeting-source "));
         if (source) sourceCard(code, source);
       } else if (text.startsWith("brief-live ")) {
-        code.className = "rb-source";
-        code.textContent = text.slice(11) + " · Live text can still change.";
+        const source = liveSource(code,text.slice(11));
+        if (source) sources.push(source);
       } else if (text.startsWith("brief-coverage ")) {
-        coverage(code,text.slice(15));
+        intervals.push([code,text.slice(15)]);
       }
     }
+    for (const [code,text] of intervals) coverage(code,text,sources);
     if (body.querySelector(".rb-source,.rb-coverage")) body.classList.add("rb-answer");
   }
 

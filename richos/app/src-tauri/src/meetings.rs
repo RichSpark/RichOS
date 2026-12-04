@@ -182,7 +182,8 @@ fn run_bounded_line(
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let output = child.stdout.take().map(|stdout| std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        BufReader::new(stdout.take(64 * 1024)).read_until(b'\n', &mut bytes)?;
+        // A busy fifteen-minute excerpt can exceed the old single-minute limit.
+        BufReader::new(stdout.take(1024 * 1024)).read_until(b'\n', &mut bytes)?;
         on_status(&bytes);
         Ok::<_, std::io::Error>(bytes)
     }));

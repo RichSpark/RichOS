@@ -15885,6 +15885,10 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
   border-radius: 12px; background: var(--card); color: var(--ink); font: 400 1rem/1.5 var(--font);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.rb-answer .rb-live { padding: .35rem .65rem; }
+.rb-live .desk-btn { margin-right: .55rem; font-variant-numeric: tabular-nums; }
+.rb-live .rb-words[hidden] { display: none; }
+.rb-live > .rb-words { padding: .4rem; }
 .rb-answer .rb-coverage { border-left: 4px solid var(--gold); }
 .rb-words, .rb-source [role=status]:not(:empty) { display: block; margin-top: .4rem; }
 .rb-source [role=status] { color: var(--ink-soft); }

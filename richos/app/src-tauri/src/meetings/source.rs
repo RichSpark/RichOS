@@ -47,7 +47,26 @@ fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64,
     ))
 }
 
-// Save only the measured intervals, never another transcript. Rich quotes this
+// Bind quoted words to their original second without keeping a second transcript.
+fn fingerprint(second: u64, words: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{:x}", Sha256::digest(format!("{second}:{words}")))
+}
+
+fn fingerprints(excerpt: &Value) -> std::collections::BTreeSet<String> {
+    excerpt["passages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let at = p["atMs"].as_f64()?;
+            Some(fingerprint((at / 1000.) as u64, p["text"].as_str()?))
+        })
+        .collect()
+}
+
+// Save the measured intervals and fingerprints. Rich quotes this
 // short reference. Reopening a conversation draws the original gaps even when
 // the live checkpoints have since been reclaimed.
 pub(super) fn coverage(dir: &Path, excerpt: &Value) -> Option<String> {
@@ -65,6 +84,7 @@ pub(super) fn coverage(dir: &Path, excerpt: &Value) -> Option<String> {
     ] {
         facts[key] = excerpt.get(key)?.clone();
     }
+    facts["quotes"] = json!(fingerprints(excerpt));
     let bytes = serde_json::to_vec(&facts).ok()?;
     let id = format!("{:x}", Sha256::digest(&bytes))[..20].to_owned();
     let path = dir.join(format!("coverage-{id}.json"));
@@ -93,6 +113,7 @@ pub fn meeting_coverage(
     thread: String,
     session: String,
     id: String,
+    quotes: Option<Vec<(String, String)>>,
 ) -> Result<Value, String> {
     let why = "The original coverage is unavailable.";
     let m = meetings(&app)?;
@@ -109,7 +130,7 @@ pub fn meeting_coverage(
         return Err(why.into());
     }
     let path = dir.join(format!("coverage-{id}.json"));
-    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 64 * 1024) {
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 512 * 1024) {
         return Err(why.into());
     }
     let bytes = std::fs::read(path).map_err(|_| why)?;
@@ -118,6 +139,14 @@ pub fn meeting_coverage(
         return Err(why.into());
     }
     let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| why)?;
+    let known: std::collections::BTreeSet<String> =
+        serde_json::from_value(value["quotes"].take()).unwrap_or_default();
+    value["matched"] = json!(quotes
+        .unwrap_or_default()
+        .iter()
+        .map(|(stamp, words)| seconds(stamp)
+            .is_some_and(|at| known.contains(&fingerprint(at, words))))
+        .collect::<Vec<_>>());
     value["meeting"] = json!(format!(
         "{} · {}",
         facts.title.unwrap_or_else(|| "Meeting".into()),
@@ -187,6 +216,16 @@ pub fn meeting_passage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_quotes_are_bound_to_the_words_and_second_without_storing_speech() {
+        let words = "We would consider it.";
+        let known = fingerprints(&json!({"passages":[{"atMs":73009.5,"text":words}]}));
+        assert!(known.contains(&fingerprint(73, " We would   consider it. ")));
+        assert!(!known.contains(&fingerprint(74, words)));
+        assert!(!known.contains(&fingerprint(73, "We granted it.")));
+        assert!(!json!(known).to_string().contains(words));
+    }
+
     #[test]
     fn exact_words_require_both_the_line_and_the_time() {
         let text =
