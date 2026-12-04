@@ -19,6 +19,7 @@ final class DockGrips {
     var action: ((Target, NSEvent) -> Void)?
     var cancel: (() -> Void)?
     var fill: ((UUID) -> Void)?
+    var members: (Target) -> String = { _ in "" }
     var keyboard: ((Target, NSEvent?) -> Void)?
     private var panels: [Panel] = []
     private var targets: [Target] = []
@@ -136,12 +137,16 @@ final class DockGrips {
             fill.font = DesktopFonts.text(14, weight: .medium)
             fill.isHidden = true
             if target.seam == nil { addSubview(fill) }
-            toolTip = name
+            let members = owner.members(target)
+            toolTip = name + " · " + members
+            fill.setAccessibilityHelp("Fill the display with " + members + ".")
             setAccessibilityElement(true)
             setAccessibilityLabel(name)
             setAccessibilityRole(target.seam == nil ? .button : .splitter)
-            setAccessibilityHelp(target.seam == nil ? "Drag to move the group. Click to bring it forward. Double-click to fill." :
-                "Drag the shared edge to resize the windows.")
+            let action = target.seam == nil
+                ? "Drag to move the group. Click to bring it forward. Double-click to fill."
+                : "Drag the shared edge to resize the windows."
+            setAccessibilityHelp(members + ". " + action + " Use the arrow keys to preview a change, Return to apply or Escape to cancel.")
         }
 
         required init?(coder: NSCoder) { fatalError("Programmatic view") }
@@ -302,7 +307,7 @@ final class DockGrips {
                 button.font = DesktopFonts.text(14, weight: .medium)
                 button.bezelStyle = .rounded
                 button.toolTip = "Return to the local size. Keep divider proportions and retire this Fill and its adjustments from Undo."
-                button.setAccessibilityHelp(button.toolTip)
+                button.setAccessibilityHelp(members(target) + ". " + (button.toolTip ?? "") + " Press Return or Escape to restore.")
                 panel.contentView = button
             } else {
                 panel.contentView = Grip(target, owner: self)

@@ -131,6 +131,11 @@ final class DockDrag {
         }
         grips.action = { [weak self] target, event in self?.handle(target, event) }
         grips.fill = { [weak self] id in self?.fillFromHandle(id) }
+        grips.members = { [weak self] target in
+            guard let self, let group = layout.groups[target.group] else { return "" }
+            let tree = target.seam.flatMap { group.plan()?.nodes[$0.path]?.tree } ?? group.tree
+            return tree.members.compactMap { self.windows[$0]?.displayName }.joined(separator: ", ")
+        }
         grips.keyboard = { [weak self] target, event in
             guard let self, let member = self.layout.groups[target.group]?.tree.members.first else { return }
             self.showCommand(target.seam == nil ? .move : .divide, member: member, seam: target.seam?.path,
@@ -1471,8 +1476,7 @@ extension DockDrag {
                 ids[window.identity] = id
                 windows[id] = window
                 members.append(id)
-                let app = window.application.localizedName ?? "Window"
-                titles.append(window.title == app ? app : app + " · " + window.title)
+                titles.append(window.displayName)
                 frames[id] = window.frame
             }
             guard let first = members.first else {

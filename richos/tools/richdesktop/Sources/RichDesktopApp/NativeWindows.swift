@@ -32,6 +32,11 @@ struct NativeWindow {
     let document: URL?
     let frame: CGRect
 
+    var displayName: String {
+        let app = application.localizedName ?? "Window"
+        return title.isEmpty || title == app ? app : app + " · " + title
+    }
+
     func currentFrame() -> CGRect? { WindowAccessibility.frame(element) }
 
     func isCurrent(in order: [WindowOrderEntry]) -> Bool {
