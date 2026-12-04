@@ -87,3 +87,78 @@ struct RetainedMemberPanel: View {
         .modifier(DesktopPopoverChrome())
     }
 }
+
+/// The chooser stays beside the canvas, so even a covered window can be
+/// selected by name without covering the miniatures that remain clickable.
+@MainActor
+final class MemberChoice: ObservableObject {
+    @Published var rows: [MemberRow] = []
+    @Published var selected = Set<UUID>()
+    @Published var hovered: UUID?
+    var hover: (UUID?) -> Void = { _ in }
+    var change: () -> Void = {}
+    var open: () -> Void = {}
+    var cancel: () -> Void = {}
+
+    func toggle(_ id: UUID) {
+        if !selected.insert(id).inserted { selected.remove(id) }
+        change()
+    }
+
+    func sidebar() -> NSView { NSHostingView(rootView: ChooseMembers(choice: self)) }
+}
+
+private struct ChooseMembers: View {
+    @ObservedObject var choice: MemberChoice
+    @FocusState private var focused: UUID?
+
+    private func option(_ row: MemberRow) -> some View {
+        let selected = choice.selected.contains(row.id)
+        let active = choice.hovered == row.id || focused == row.id
+        let subtitle = [row.detail, row.state].filter { !$0.isEmpty }.joined(separator: " · ")
+        return Button { choice.toggle(row.id) } label: {
+            HStack(spacing: 9) {
+                Image(systemName: selected ? "checkmark.square.fill" : "square")
+                if let icon = row.icon { Image(nsImage: icon).resizable().frame(width: 28, height: 28) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.name).lineLimit(1).truncationMode(.middle)
+                    Text(subtitle).font(.callout).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8).contentShape(Rectangle())
+            .background(active ? Color.accentColor.opacity(0.19) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain).focused($focused, equals: row.id).id(row.id)
+        .accessibilityLabel(Text(row.name + ", " + subtitle))
+        .accessibilityValue(Text(selected ? "Selected" : "Not selected"))
+        .help(row.name + " · " + row.detail)
+        .onHover { choice.hover($0 ? row.id : nil) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Choosing windows").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Click to add or remove. Drag across windows to add several.")
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(choice.rows) { row in option(row) }
+                    }
+                }
+                .onChange(of: choice.hovered) { id in if let id { reader.scrollTo(id) } }
+                .onChange(of: focused) { choice.hover($0) }
+            }
+            Text("\(choice.selected.count) selected")
+            HStack {
+                Button("Cancel", action: choice.cancel).keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Open Together", action: choice.open).keyboardShortcut(.defaultAction)
+                    .disabled(choice.selected.isEmpty)
+            }
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .onAppear { focused = choice.rows.first?.id }
+    }
+}

@@ -117,6 +117,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var arrangeViewport: (bounds: CGRect, scale: CGFloat)?
     private var importLoading = false
     private var addWindowsPopup: DesktopPopup?
+    private var choice: MemberChoice?
+    private var choiceSidebar: NSView?
+    private var choiceOrigin: DesktopView?
     private var membersPopup: DesktopPopup?
     private var memberOrder: [UUID] = []
     private var groupNameEditor: DesktopPopup?
@@ -170,7 +173,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.onEscape = { [weak self] in self?.escapeCanvas() }
         surface.onUndo = { [weak self] in self?.undoArrange() }
         surface.onKeyboardSelection = { [weak self] selection in self?.openViaKeyboard(selection) }
-        surface.onPrimaryKey = { [weak self] in self?.acknowledgeWheel(at: nil) ?? false }
+        surface.onPrimaryKey = { [weak self] in
+            if let choice = self?.choice { choice.open(); return true }
+            return self?.acknowledgeWheel(at: nil) ?? false
+        }
+        surface.onToggle = { [weak self] id in
+            guard let choice = self?.choice else { return false }
+            choice.toggle(id)
+            return true
+        }
         surface.onPlaceAction = { [weak self] id, action in self?.performPlace(id, action: action) }
         surface.onEditDrag = { [weak self] tile, start, end, resize in
             self?.dragArrangement(tile, from: start, to: end, resize: resize)
@@ -420,6 +431,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(docking.undoTitle ?? "Undo Layout Change", #selector(undoLayout), to: menu,
             shortcut: shortcuts?.isRegistered(.layoutUndo) == true ? .layoutUndo : nil)
         add("Saved Views", #selector(savedCatalogue), to: menu, shortcut: .saved)
+        if current.workspaceID != nil, edit == nil { add("Choose Windows…", #selector(chooseWindows), to: menu) }
         add("Save This View…", #selector(saveView), to: menu, shortcut: .save)
         let names = library.workspaces.flatMap(\.savedViews).map { ($0.id, $0.name) }
             + (library.savedPlaces ?? []).map { ($0.id, $0.name) }
@@ -515,6 +527,72 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             performPlace(id, action: action)
         }
+    }
+
+    @objc private func chooseWindows() {
+        guard let workspaceID = current.workspaceID, edit == nil else { return }
+        if let choice { choice.cancel(); return }
+        let origin = current
+        let seed = focusedMembers(in: origin) ?? []
+        let desktop = library.desktopViews?.contains { $0.id == workspaceID } == true
+        let parent = DesktopView.canvas(desktop ? desktopTile : workspaceID)
+        if current != parent { show(parent, record: false) }
+        let choice = MemberChoice()
+        self.choice = choice
+        choiceOrigin = origin
+        choice.selected = Set(seed)
+        choice.hover = { [weak self] id in
+            self?.choice?.hovered = id
+            self?.surface.hovered = id
+        }
+        choice.change = { [weak self] in
+            guard let self, let choice = self.choice else { return }
+            surface.highlighted = choice.selected
+        }
+        choice.cancel = { [weak self] in
+            guard let self else { return }
+            dismissChoice()
+            if origin != current { show(origin, record: false) } else { render() }
+        }
+        choice.open = { [weak self] in
+            guard let self, let choice = self.choice, let id = current.workspaceID else { return }
+            let ids = sweep.map(\.id).filter(choice.selected.contains)
+            guard !ids.isEmpty else { return }
+            openFraming(id, members: ids)
+        }
+        let sidebar = choice.sidebar()
+        choiceSidebar = sidebar
+        surface.addSubview(sidebar)
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            sidebar.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -16),
+            sidebar.topAnchor.constraint(equalTo: surface.topAnchor, constant: 62),
+            sidebar.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -16),
+            sidebar.widthAnchor.constraint(equalToConstant: 332)
+        ])
+        render()
+        panel.permitsKeyboardFocus = true
+        panel.makeKey()
+    }
+
+    private func dismissChoice() {
+        choiceSidebar?.removeFromSuperview()
+        choiceSidebar = nil
+        choice = nil
+        choiceOrigin = nil
+    }
+
+    private func refreshChoice(_ workspace: Workspace) {
+        guard let choice else { return }
+        let exposed = Set(CanvasGeometry.SweepTargets(members: sweep).touched(by: canvasContent))
+        let rows = memberRows(sweep.map(\.id), in: workspace)
+        choice.rows = rows.map { row in
+            let state = placeStatuses[row.id]?.label ?? (!exposed.contains(row.id) ? "Covered" : "")
+            return MemberRow(id: row.id, name: row.name, detail: row.detail, icon: row.icon,
+                             state: state, actions: [])
+        }
+        surface.highlighted = choice.selected
+        surface.hint = "Choosing windows · Drag to add"
     }
 
     @objc private func showMembers(_ sender: NSButton) {
@@ -1269,6 +1347,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addWindowsPopup?.close()
         addWindowsPopup = nil
         clearGroupName()
+        dismissChoice()
         changeVisit(to: view)
         let previousFrames = visibleWindowTiles()
         surface.stopTransition()
@@ -1671,7 +1750,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let parent = members == nil ? "Overview" : workspace.name
             button("‹  " + parent, #selector(stepOut), tip: "Step out one level · Esc")
             if members == nil {
+                if choice != nil {
+                    label("Choosing windows", style: .title)
+                    label("Drag to add windows. Click to add or remove one.")
+                    return
+                }
                 label(workspace.name, style: .title)
+                button("Choose Windows", #selector(chooseWindows))
                 let count = workspace.items.flatMap(\.windowIDs).count
                 if workspace.id == desktopTile {
                     label(AXIsProcessTrusted() ? (count == 0 ? "No available windows on this display" : "Drag across windows to work together. Roll in to return.") : "Allow Accessibility in Settings to see windows here.")
@@ -1735,6 +1820,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let moment = linkedMediaMoment() {
                 button("Play " + moment.time, #selector(playLinkedMediaMoment), tip: "Open this moment in the owning app")
             }
+            button("Choose Windows", #selector(chooseWindows))
             button("In this view  ⌄", #selector(showMembers(_:)))
         }
     }
@@ -1913,6 +1999,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func escapeCanvas() {
+        if let choice { choice.cancel(); return }
         if namingGroup != nil {
             clearGroupName()
             render()
@@ -2038,7 +2125,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var canvasContent: CGRect {
-        CGRect(x: 22, y: 82, width: max(1, surface.bounds.width - 44), height: max(1, surface.bounds.height - 106))
+        CGRect(x: 22, y: 82, width: max(1, surface.bounds.width - 44 - (choice == nil ? 0 : 350)), height: max(1, surface.bounds.height - 106))
     }
 
     private func refreshWindowTags(in workspace: Workspace) {
@@ -2081,6 +2168,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         surface.tiles = covered + tiles
+        refreshChoice(workspace)
     }
 
     private func actualSizeLeaves(in workspace: Workspace) -> [UUID] {
@@ -2167,6 +2255,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func hover(_ point: CGPoint?) {
+        if let choice {
+            choice.hover(point.flatMap { surface.tile(at: $0)?.id })
+            return
+        }
         if current == .canvas(desktopTile) {
             surface.hovered = point.flatMap { surface.tile(at: $0)?.id }
             return
@@ -2190,6 +2282,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard let tile = surface.tile(at: point) else { return }
+        if let choice { choice.toggle(tile.id); return }
         if current == .overview { enterMapTile(tile.id) }
         else if current == .canvas(desktopTile) {
             returnToWindow = deskWindows[tile.id]
@@ -2232,6 +2325,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard pendingFocus == nil, !wheelPreview, !stagePreview else { return }
         let unavailable = Set(currentWorkspace?.windows.filter { $0.visibility == .fullscreen || $0.visibility == .offSpace }.map(\.id) ?? [])
         let ids = sweepTargets.touched(by: rectangle.intersection(canvasContent)).filter { !unavailable.contains($0) }
+        if let choice {
+            if commit { choice.selected.formUnion(ids) }
+            surface.highlighted = choice.selected.union(ids)
+            surface.sweepCount = surface.highlighted.count
+            return
+        }
         if !commit {
             if sweepSpan == nil {
                 let span = DesktopTiming.Span()

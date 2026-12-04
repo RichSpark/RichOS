@@ -79,6 +79,7 @@ final class CanvasSurface: NSView {
     var wheelHintFrame: CGRect? { didSet { if oldValue != wheelHintFrame { needsDisplay = true } } }
     var isMap = false { didSet { needsDisplay = true } }
     var mapReturns = false { didSet { needsDisplay = true } }
+    var onToggle: ((UUID) -> Bool)?
     var linkedBounds: [CGRect] = [] { didSet { needsDisplay = true } }
     var sweepCount = 0 { didSet { needsDisplay = true } }
     var onPress: (() -> Void)?
@@ -320,6 +321,7 @@ final class CanvasSurface: NSView {
             needsDisplay = true
         case kVK_Space where keyboardIndex >= 0:
             let id = candidates[keyboardIndex].id
+            if onToggle?(id) == true { return }
             if !keyboardSelected.insert(id).inserted { keyboardSelected.remove(id) }
             needsDisplay = true
         case kVK_Return where keyboardIndex >= 0:
