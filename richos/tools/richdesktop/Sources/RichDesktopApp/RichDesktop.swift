@@ -380,6 +380,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Resume View", #selector(resume), to: menu)
         if reopening != nil { add("Stop Opening", #selector(stopOpening), to: menu) }
         menu.addItem(.separator())
+        add("Dock…", #selector(dockWindow), to: menu, shortcut: shortcuts?.isRegistered(.dock) == true ? .dock : nil)
+        add("Fill or Back to Size…", #selector(fillGroup), to: menu, shortcut: shortcuts?.isRegistered(.fill) == true ? .fill : nil)
         add(docking.undoTitle ?? "Undo Layout Change", #selector(undoLayout), to: menu,
             shortcut: shortcuts?.isRegistered(.layoutUndo) == true ? .layoutUndo : nil)
         add("Saved Views", #selector(savedCatalogue), to: menu, shortcut: .saved)
@@ -552,7 +554,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let shortcut {
             let equivalents: [DesktopShortcuts.Command: String] = [
                 .overview: " ", .desktop: "d", .stepOut: String(UnicodeScalar(NSUpArrowFunctionKey)!),
-                .stepIn: String(UnicodeScalar(NSDownArrowFunctionKey)!), .back: "[", .forward: "]", .save: "s", .saved: " ", .layoutUndo: "z",
+                .stepIn: String(UnicodeScalar(NSDownArrowFunctionKey)!), .back: "[", .forward: "]", .save: "s", .saved: " ", .layoutUndo: "z", .dock: "k", .fill: "f",
             ]
             item.keyEquivalent = equivalents[shortcut] ?? ""
             item.keyEquivalentModifierMask = shortcut == .save ? [.option, .command] :
@@ -633,6 +635,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stepIn(at: surface.convert(pointer, from: nil), wheelDriven: false)
     }
 
+    @objc private func dockWindow() { docking.showCommand() }
+    @objc private func fillGroup() { docking.showCommand(.fill) }
     @objc private func undoLayout() { docking.undo() }
 
     private func perform(_ command: DesktopShortcuts.Command) {
@@ -647,6 +651,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .save: saveView()
         case .saved: savedCatalogue()
         case .layoutUndo: undoLayout()
+        case .dock: dockWindow()
+        case .fill: fillGroup()
         }
     }
 

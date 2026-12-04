@@ -72,6 +72,7 @@ final class DockDrag {
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     private let grips = DockGrips()
     private var grip: GripEdit?
+    private var command: Command?
     private let input = DockInput()
     private let outline = DockOutline()
     private let native: NativeFocus
@@ -144,6 +145,7 @@ final class DockDrag {
 
     func abort() {
         activity += 1
+        closeCommand()
         permit?.cancel()
         grip = nil
         grips.hide()
@@ -160,6 +162,10 @@ final class DockDrag {
     private func receive(_ event: DockInput.Pointer) {
         guard enabled, grip == nil else { return }
         if event.type == .leftMouseDown {
+            if let command {
+                guard let row = event.pressedWindow, row.process != getpid(), !command.revealing else { return }
+                closeCommand()
+            }
             activity += 1
             finish()
             guard let row = event.pressedWindow, row.process != getpid() else { return }
@@ -691,7 +697,7 @@ final class DockDrag {
     }
 
     var undoTitle: String? {
-        guard enabled, permit == nil, press == nil, grip == nil, let entry = history.last else { return nil }
+        guard enabled, command == nil, permit == nil, press == nil, grip == nil, let entry = history.last else { return nil }
         return "Undo " + entry.name
     }
 
@@ -778,7 +784,7 @@ final class DockDrag {
     }
 
     private func refreshGrips() {
-        guard enabled else { grips.hide(); return }
+        guard enabled, command == nil else { grips.hide(); return }
         guard grip == nil, press == nil, permit == nil else { return }
         guard !layout.groups.isEmpty else {
             grips.hide()
@@ -894,15 +900,20 @@ final class DockDrag {
                       safe: drop.safe, tolerance: 1 / drop.scale, permit: DockWritePermit())
     }
 
-    private func toggleFill(_ id: UUID, drop: DockDrop) {
-        guard var group = layout.groups[id] else { return }
+    private func fillChange(_ id: UUID, drop: DockDrop) -> DockChange? {
+        guard var group = layout.groups[id] else { return nil }
         var next = layout
         let returning = next.filledFrom[id] != nil
         let normal = next.filledFrom.removeValue(forKey: id)
         if normal == nil { next.filledFrom[id] = group.frame }
         group.frame = normal ?? drop.safe
         next.groups[id] = group
-        guard let change = drop.edit(returning ? "Back to Size" : "Fill", to: next) else { return }
+        return drop.edit(returning ? "Back to Size" : "Fill", to: next)
+    }
+
+    private func toggleFill(_ id: UUID, drop: DockDrop) {
+        let returning = layout.filledFrom[id] != nil
+        guard let change = fillChange(id, drop: drop) else { return }
         submit(placement(change, drop: drop), change: change, returningFromFill: returning ? id : nil)
     }
 
@@ -967,7 +978,7 @@ extension DockDrag {
     /// Use the existing controls heartbeat. Never issue an AX request on the
     /// input thread or apply a snapshot taken across a drag, visit or edit.
     private func checkResting() {
-        guard enabled, !checkingResting, !resting.groups.isEmpty, press == nil, grip == nil, permit == nil,
+        guard enabled, command == nil, !checkingResting, !resting.groups.isEmpty, press == nil, grip == nil, permit == nil,
               NSEvent.pressedMouseButtons == 0, ProcessInfo.processInfo.systemUptime >= nextCheck else { return }
         checkingResting = true
         nextCheck = ProcessInfo.processInfo.systemUptime + 0.8
@@ -1092,5 +1103,274 @@ extension DockDrag {
         resting.groups[id] = nil
         suspended.remove(id)
         needsExactCheck.remove(id)
+    }
+}
+
+extension DockDrag {
+    @MainActor private final class Command {
+        let panel = DockCommandPanel()
+        let screen: NSScreen
+        let display: DisplayCoordinates
+        let scale: CGFloat
+        let members: [UUID]
+        let names: [UUID: String]
+        let frames: [UUID: CGRect]
+        var source: UUID
+        var target: UUID?
+        var action: DockCommandPanel.Action
+        var side = DockSide.right
+        var span = 0
+        var delta = CGPoint.zero
+        var change: DockChange?
+        var revealing = false
+
+        init(screen: NSScreen, display: DisplayCoordinates, members: [UUID], names: [UUID: String],
+             frames: [UUID: CGRect], source: UUID, action: DockCommandPanel.Action) {
+            self.screen = screen
+            self.display = display
+            self.scale = screen.backingScaleFactor
+            self.members = members
+            self.names = names
+            self.frames = frames
+            self.source = source
+            self.action = action
+        }
+
+        var targets: [UUID] { members.filter { $0 != source } }
+        func name(_ id: UUID) -> String { names[id] ?? "Window" }
+    }
+
+    func showCommand(_ action: DockCommandPanel.Action = .dock, member: UUID? = nil) {
+        closeCommand()
+        guard enabled else {
+            if !AXIsProcessTrusted() { notice("Allow Accessibility for RichDesktop in System Settings, then try again.") }
+            else if UserDefaults.standard.object(forKey: "WindowDocking") as? Bool == false {
+                notice("Turn on window docking in RichDesktop Settings to arrange windows.")
+            } else { notice("Return to your working windows to arrange them.") }
+            return
+        }
+        guard press == nil, grip == nil, permit == nil else { notice("Finish the current window change first."); return }
+        let screen = member.flatMap { windows[$0] }.flatMap { w in
+            NSScreen.screens.first { DisplayCoordinates(screen: $0)?.nativeFrame.contains(w.frame.origin) == true }
+        } ?? NSScreen.main
+        guard let screen, let display = DisplayCoordinates(screen: screen) else { return }
+        let front = NSWorkspace.shared.frontmostApplication
+        activity += 1
+        let revision = activity
+        Task {
+            let (candidates, focused) = await Task.detached(priority: .userInitiated) {
+                let candidates = WindowAccessibility.snapshot(on: display.nativeFrame)
+                return (candidates.filter { Self.placementAccess($0) == .success },
+                        front.flatMap { WindowAccessibility.focusedStandardWindow(in: $0, on: display.nativeFrame) })
+            }.value
+            guard activity == revision, enabled, press == nil, grip == nil, permit == nil else { return }
+            var members: [UUID] = [], titles: [String] = [], frames: [UUID: CGRect] = [:]
+            for window in candidates where !suspendedMember(window.identity) {
+                let id = ids[window.identity] ?? UUID()
+                if let old = windows[id], !CFEqual(old.element, window.element) { continue }
+                ids[window.identity] = id
+                windows[id] = window
+                members.append(id)
+                let app = window.application.localizedName ?? "Window"
+                titles.append(window.title == app ? app : app + " · " + window.title)
+                frames[id] = window.frame
+            }
+            guard let first = members.first else {
+                notice("No movable windows here. Show a resizable document, close any sheet or separate overlapping copies.")
+                return
+            }
+            var names: [UUID: String] = [:]
+            for (index, id) in members.enumerated() {
+                let title = titles[index]
+                names[id] = titles.firstIndex(of: title) == titles.lastIndex(of: title) ? title :
+                    title + " · " + String(index + 1) + " from front"
+            }
+            let preferred = member ?? focused.flatMap { ids[$0] }
+            let source = preferred.flatMap { members.contains($0) ? $0 : nil } ?? first
+            let c = Command(screen: screen, display: display, members: members, names: names,
+                            frames: frames, source: source, action: action)
+            command = c
+            grips.hide()
+            c.panel.dismiss = { [weak self] in self?.closeCommand() }
+            c.panel.choose = { [weak self] in self?.choose($0) }
+            c.panel.arrow = { [weak self] in self?.step($0, amount: $1) }
+            c.panel.apply = { [weak self] in self?.acceptCommand() }
+            c.panel.reveal = { [weak self] in self?.revealCommandWindow(target: $0) }
+            updateCommand()
+        }
+    }
+
+    private func closeCommand() {
+        guard let c = command else { return }
+        command = nil
+        c.panel.orderOut(nil)
+        outline.clear()
+        refreshGrips()
+    }
+
+    private func choose(_ field: NSPopUpButton) {
+        guard let c = command, field.indexOfSelectedItem >= 0 else { return }
+        let i = field.indexOfSelectedItem
+        c.delta = .zero
+        c.span = 0
+        switch field {
+        case c.panel.action: c.action = DockCommandPanel.Action.allCases[i]
+        case c.panel.source: c.source = c.members[i]
+        case c.panel.target: c.target = c.targets[i]
+        case c.panel.side: c.side = DockSide.allCases[i]
+        case c.panel.span: c.span = i
+        default: return
+        }
+        updateCommand()
+    }
+
+    private func step(_ side: DockSide, amount: CGFloat) {
+        guard let c = command else { return }
+        switch c.action {
+        case .dock:
+            c.span = side == c.side ? (c.span + 1) % max(1, c.panel.span.numberOfItems) : 0
+            c.side = side
+        case .move, .divide:
+            switch side {
+            case .left: c.delta.x -= amount
+            case .right: c.delta.x += amount
+            case .above: c.delta.y -= amount
+            case .below: c.delta.y += amount
+            }
+        default: return
+        }
+        updateCommand()
+    }
+
+    private func revealCommandWindow(target: Bool) {
+        guard let c = command, let id = target ? c.target : c.source, let window = windows[id] else { return }
+        c.revealing = true
+        outline.clear()
+        Task {
+            let shown = await native.bringForward([window], key: window)
+            guard command === c else { return }
+            c.revealing = false
+            updateCommand()
+            if !shown { notice("Couldn’t identify that document. Separate the windows and try again.") }
+        }
+    }
+
+    private func updateCommand() {
+        guard let c = command else { return }
+        let p = c.panel
+        let groupID = layout.group(of: c.source)
+        let group = groupID.flatMap { layout.groups[$0] }
+        let filled = groupID.flatMap { layout.filledFrom[$0] } != nil
+        let safe = c.display.nativeSafeFrame
+        let drop = DockDrop(source: c.source, layout: layout, frames: c.frames, safe: safe, scale: c.scale, sizing: sizes)
+        let actions = DockCommandPanel.Action.allCases
+        p.options(p.action, actions.map { $0 == .fill && filled ? "Back to Size" : $0.rawValue },
+                  index: actions.firstIndex(of: c.action) ?? 0)
+        p.options(p.source, c.members.map(c.name), index: c.members.firstIndex(of: c.source) ?? 0)
+        if c.target == nil || c.target == c.source { c.target = c.targets.first }
+        p.options(p.target, c.action == .dock ? c.targets.map(c.name) : [], index: c.target.flatMap { c.targets.firstIndex(of: $0) } ?? 0)
+        p.options(p.side, c.action == .dock ? ["Left", "Right", "Above", "Below"] : [],
+                  index: DockSide.allCases.firstIndex(of: c.side) ?? 0)
+        var choices: [String] = []
+        var hint = "Choose a window in an arrangement."
+        var label = c.action.rawValue
+        var change: DockChange?
+        var pads: [DockOffer] = []
+        var selected: DockOffer?
+        switch c.action {
+        case .dock:
+            hint = "Show another resizable document here. Separate identical windows or close an attached sheet."
+            if let target = c.target {
+                pads = drop.offers(for: target)
+                let options = drop.offers(for: target, menu: true).filter { $0.side == c.side }
+                choices = options.map { $0.span.map(c.name).joined(separator: " + ") }
+                if !options.indices.contains(c.span) { c.span = 0 }
+                hint = "Choose Back to Size before docking into a filled group."
+                if options.indices.contains(c.span) {
+                    let offer = options[c.span]
+                    selected = pads.first { $0.side == offer.side && $0.span == offer.span }
+                    change = offer.change
+                    hint = change == nil ? "Doesn’t fit here. Choose another side or include more windows." :
+                        (offer.checksSize ? "Size needs checking. " : "") + "Arrows choose a side. Press again for a wider span. Return docks. Esc cancels."
+                }
+            }
+        case .undock:
+            if let frame = c.frames[c.source], let group {
+                let size = layout.looseSizes[c.source] ?? frame.size
+                var loose = CGRect(x: frame.minX + 32, y: frame.minY + 32,
+                                   width: min(size.width, safe.width), height: min(size.height, safe.height))
+                loose.origin.x = max(safe.minX, min(loose.minX, safe.maxX - loose.width))
+                loose.origin.y = max(safe.minY, min(loose.minY, safe.maxY - loose.height))
+                change = drop.detached(at: loose)
+                hint = "Keep this window open and separate it from the other " + String(group.tree.members.count - 1) + "."
+            }
+        case .move:
+            if var group, let id = groupID {
+                group = group.translated(by: c.delta, inside: safe, scale: c.scale) ?? group
+                var next = layout
+                next.groups[id] = group
+                change = drop.edit("Move Group", to: next)
+                hint = "Use arrows to move the group. Shift moves one point. Return places it. Esc cancels."
+            }
+        case .divide:
+            if let group, let id = groupID {
+                let seams = group.seams(avoiding: [], scale: c.scale)
+                choices = seams.enumerated().map { index, seam in
+                    (seam.horizontalMove ? "Vertical" : "Horizontal") + " divider " + String(index + 1)
+                }
+                if !seams.indices.contains(c.span) { c.span = 0 }
+                if seams.indices.contains(c.span) {
+                    let seam = seams[c.span]
+                    let point = CGPoint(x: seam.frame.midX + c.delta.x, y: seam.frame.midY + c.delta.y)
+                    if let proposed = group.dividing(seam.path, at: point, scale: c.scale) {
+                        var next = layout
+                        next.groups[id] = proposed
+                        change = drop.edit("Adjust Divider", to: next)
+                    }
+                    hint = (seam.horizontalMove ? "Left or right" : "Up or down") + " moves this divider. Shift moves one point. Return places it."
+                }
+            }
+        case .fill:
+            if let id = groupID, group != nil {
+                label = filled ? "Back to Size" : "Fill"
+                change = fillChange(id, drop: drop)
+                hint = filled ? "Keep the proportions and retire this Fill and its divider changes from Undo." :
+                    "Use the display for this group. Back to Size returns it here."
+            }
+        case .forward:
+            if group != nil { hint = "Bring these windows forward together." }
+        }
+        if filled && [.move, .undock, .dock].contains(c.action) {
+            hint = "Choose Back to Size first."
+            change = nil
+        }
+        p.options(p.span, choices, index: c.span)
+        c.change = change
+        let picture = change?.result ?? group?.plan(scale: c.scale)?.frames ?? [:]
+        outline.clear()
+        if !picture.isEmpty || !pads.isEmpty {
+            _ = outline.show(on: c.display, scale: c.scale, source: c.source, names: c.names, offers: pads,
+                             selected: selected, frames: picture, message: "", anchor: safe.origin)
+        }
+        p.present(hint, commit: label, available: change != nil || (c.action == .forward && group != nil), on: c.screen)
+    }
+
+    private func acceptCommand() {
+        guard let c = command, !c.revealing, current(c.display, scale: c.scale), permit == nil else { return }
+        let id = layout.group(of: c.source)
+        if c.action == .forward, let id, let group = layout.groups[id] {
+            closeCommand()
+            bringForward(group)
+            return
+        }
+        guard let change = c.change, change.before == layout, outline.displayed(by: NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime) else {
+            notice("Check the picture, then press Return.")
+            return
+        }
+        let returning = c.action == .fill && id.flatMap { layout.filledFrom[$0] } != nil
+        let request = DockPlacement(windows: windows, released: [:], original: change.original, desired: change.result,
+                                    safe: c.display.nativeSafeFrame, tolerance: 1 / c.scale, permit: DockWritePermit())
+        closeCommand()
+        submit(request, change: change, returningFromFill: returning ? id : nil)
     }
 }
