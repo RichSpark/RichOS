@@ -17,6 +17,7 @@ final class DockGrips {
     var cancel: (() -> Void)?
     private var panels: [Panel] = []
     private var targets: [Target] = []
+    var windowNumbers: Set<CGWindowID> { Set(panels.compactMap { CGWindowID(exactly: $0.windowNumber) }) }
 
     private final class Panel: NSPanel {
         override var canBecomeKey: Bool { true }

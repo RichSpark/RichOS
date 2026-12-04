@@ -2,6 +2,19 @@ import XCTest
 @testable import RichDesktopCore
 
 final class DockOrderTests: XCTestCase {
+    func testLowerClickRecipientCannotBecomeTargetThroughAVisibleDocument() {
+        let covering = ["moving", "handle", "browser", "note"]
+        func target(_ hit: String?) -> String? {
+            DockOrder.destination(covering: covering, hit: hit, moving: "moving", overlays: ["handle"])
+        }
+        XCTAssertEqual(target("note"), "browser")
+        XCTAssertEqual(target("browser"), "browser")
+        XCTAssertEqual(target("handle"), "browser")
+        XCTAssertNil(target("popup"))
+        XCTAssertNil(target(nil))
+        XCTAssertNil(DockOrder.destination(covering: ["moving"], hit: "handle", moving: "moving", overlays: ["handle"]))
+    }
+
     func testExplicitRaiseEndsAtDeepestMemberAndPreservesInterveningPeers() {
         let live = ["note", "a", "peer", "b", "other", "setup"]
         XCTAssertEqual(DockOrder.raiseDepth(["b", "a"], in: live), 4)

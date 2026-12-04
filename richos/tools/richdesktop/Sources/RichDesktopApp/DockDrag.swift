@@ -30,6 +30,7 @@ final class DockDrag {
         var timer: Timer?
         var message = ""
         var reportedLoss = false
+        var reportedLowerHit = false
         var paintQueued = false
         var resolving = false
         var attempts = 0
@@ -405,9 +406,16 @@ final class DockDrag {
     }
 
     private func destination(_ p: Press, stack: [WindowOrderEntry]) -> UUID? {
-        guard !competing(p), !p.pull.canceled,
-              let number = hit(p.last.point, ignoring: p.row.number),
-              let row = stack.first(where: { $0.number == number && $0.frame.contains(p.last.point) }) else { return nil }
+        guard !competing(p), !p.pull.canceled else { return nil }
+        let recipient = hit(p.last.point, ignoring: p.row.number)
+        let covering = stack.filter { $0.frame.contains(p.last.point) }
+        guard let number = DockOrder.destination(covering: covering.map(\.number), hit: recipient,
+                                                moving: p.row.number, overlays: grips.windowNumbers),
+              let row = covering.first(where: { $0.number == number }) else { return nil }
+        if recipient != number, !p.reportedLowerHit {
+            trace.notice("Dock picture used the front document above a different click recipient")
+            p.reportedLowerHit = true
+        }
         guard let match = p.windows.first(where: { $0.value.identity.number == row.number && $0.value.identity.process == row.process }),
               row.frame == match.value.frame else { return nil }
         return match.key

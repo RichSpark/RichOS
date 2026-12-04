@@ -4,6 +4,14 @@ import Foundation
 /// panel owns focus. Keep the longest already ordered suffix. Only the missing
 /// prefix has to move, in reverse order. Reject independent bystander changes.
 public enum DockOrder {
+    /// During native tracking a click-through query can name a lower app.
+    /// Use it to veto a menu or other non-document surface. Only the first
+    /// visible document may be offered, even when it is ineligible.
+    public static func destination<ID: Hashable>(covering: [ID], hit: ID?, moving: ID, overlays: Set<ID>) -> ID? {
+        guard let hit, covering.contains(hit) || overlays.contains(hit) else { return nil }
+        return covering.first { $0 != moving && !overlays.contains($0) }
+    }
+
     /// Only the prefix through the deepest member can be affected by a
     /// deliberate group raise. Keep intervening peers in order. A dialog
     /// behind the entire group should never become part of the operation.
