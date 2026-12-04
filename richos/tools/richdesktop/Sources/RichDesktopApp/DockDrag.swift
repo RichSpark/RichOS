@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import RichDesktopCore
 
 /// Native drags stay with their owner. Only the release of a verified move can
@@ -28,6 +29,7 @@ final class DockDrag {
         var resizeChange: DockChange?
         var timer: Timer?
         var message = ""
+        var reportedLoss = false
 
         init(_ event: DockInput.Pointer, _ row: WindowOrderEntry, _ display: DisplayCoordinates,
              _ scale: CGFloat, linked: Bool, capable: Bool) {
@@ -56,6 +58,7 @@ final class DockDrag {
         var canceled = false
     }
 
+    private let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     private let grips = DockGrips()
     private var grip: GripEdit?
     private let input = DockInput()
@@ -265,7 +268,6 @@ final class DockDrag {
             p.windows[id] = w
         }
         guard let source = p.windows.first(where: { $0.value.identity.number == p.row.number })?.key else {
-            if p.last.type == .leftMouseDragged { DesktopTiming.record(.dockSource, span: p.span, outcome: .unavailable) }
             return
         }
         var frames = p.windows.mapValues(\.frame)
@@ -362,7 +364,23 @@ final class DockDrag {
             return
         }
         guard !p.resizeOnly else { return }
-        let target = moving && (!linked || p.pull.pulled) ? destination(p, stack: stack) : nil
+        // WindowServer and the queued pointer can be a frame apart. Keep
+        // an already verified destination while the same title is under
+        // the pointer. Still hit-test every sample, including pad exits.
+        // A new destination and the final release require verified motion.
+        let onTitle = source.frame.size == p.row.frame.size && source.frame.contains(p.last.point) &&
+            p.last.point.y - source.frame.minY <= 42
+        let continuing = p.target != nil && onTitle
+        let hit = (moving || continuing) && (!linked || p.pull.pulled) ? destination(p, stack: stack) : nil
+        let target = moving || hit == p.target ? hit : nil
+        if target == nil, !p.pull.canceled, p.selected?.pad?.contains(p.last.point) == true, !p.reportedLoss {
+            p.reportedLoss = true
+            if moving || continuing {
+                trace.notice("Dock picture withdrew because the exposed destination changed")
+            } else {
+                trace.notice("Dock picture withdrew because native title movement could no longer be verified")
+            }
+        }
         guard p.engaged || target != nil || (linked && moving) else { return }
         guard engage(p) else { return }
         let changedTarget = target != p.target
@@ -394,6 +412,10 @@ final class DockDrag {
 
     private func release(_ p: Press) {
         defer { finish() }
+        if p.drop == nil, let row = WindowAccessibility.row(p.row.number),
+           row.process == p.row.process, row.frame != p.row.frame {
+            DesktopTiming.record(.dockSource, span: p.span, outcome: .unavailable)
+        }
         guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p),
               current(p.display, scale: p.scale) else {
             if let drop = p.drop {
