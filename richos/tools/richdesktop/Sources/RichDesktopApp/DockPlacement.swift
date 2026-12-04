@@ -77,26 +77,25 @@ struct DockPlacement {
 
     private var replyBudget: TimeInterval { allowsRedraw ? 1.6 : 0.6 }
 
-    private func live(_ id: UUID) -> CGRect? {
+    // One check for both forms of delayed presentation. The app and
+    // WindowServer can disagree during animation, or both can still show
+    // the old frame after an acknowledged move. Wait only while necessary
+    // on the placement worker. Never resend the write or accept a guess.
+    private func live(_ id: UUID, movingFrom prior: CGRect? = nil) -> CGRect? {
         guard let w = windows[id], permit.canRead, AXIsProcessTrusted() else { return nil }
-        // AX can describe an earlier position even while the native window
-        // is already elsewhere. A lagging read must never authorize a write,
-        // repair or successful commit. Allow convergence on the worker only.
-        // Start the convergence budget at the first disagreement. An app
-        // may spend longer than that answering the first successful query
-        // while WindowServer still reports the preceding frame.
         var deadline: TimeInterval?
         while true {
             guard permit.canRead, !w.application.isHidden,
                   let frame = WindowAccessibility.eligibleFrame(w.element, childReadBudget: replyBudget),
                   let row = WindowAccessibility.row(w.identity.number),
                   w.isCurrent(in: [row]), AXIsProcessTrusted(), permit.canRead else { return nil }
-            if frame == row.frame { return frame }
+            let agrees = frame == row.frame
+            if agrees && frame != prior { return frame }
             let now = ProcessInfo.processInfo.systemUptime
             if let deadline {
-                guard now < deadline else { return nil }
+                guard now < deadline else { return agrees ? frame : nil }
             } else {
-                deadline = now + 0.12
+                deadline = now + replyBudget
             }
             Thread.sleep(forTimeInterval: 0.006)
         }
@@ -170,23 +169,16 @@ struct DockPlacement {
         func write(_ field: DockFrameWrite, to id: UUID, window: NativeWindow) -> Bool {
             guard let prior = last[id], unchanged(id), permit.mayPlace else { return false }
             let answered: Bool
+            let movingFrom: CGRect?
             switch field {
-            case .move(let point): answered = WindowAccessibility.move(window.element, to: point)
+            case .move(let point):
+                answered = WindowAccessibility.move(window.element, to: point)
+                movingFrom = answered ? prior : nil
             case .resize(let size):
                 answered = WindowAccessibility.resize(window.element, to: size)
+                movingFrom = nil
             }
-            var first = live(id)
-            // An app can acknowledge a move before either AX or the
-            // compositor has advanced from the verified starting frame.
-            // Do not undo its preceding resize while the move is in flight.
-            // Wait only at that exact old frame. Never send the move twice.
-            if answered, case .move = field, first == prior {
-                let deadline = ProcessInfo.processInfo.systemUptime + 0.12
-                while first == prior, allowed(), ProcessInfo.processInfo.systemUptime < deadline {
-                    Thread.sleep(forTimeInterval: 0.006)
-                    first = live(id)
-                }
-            }
+            let first = live(id, movingFrom: movingFrom)
             let immediate = first != nil
             if !answered { failure = "native write did not answer successfully" }
             else if !immediate { failure = "native readback unavailable" }
