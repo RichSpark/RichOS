@@ -25,6 +25,7 @@
 //! [`Meetings::recording_closed`]'s job.
 
 mod beside;
+pub mod source;
 
 use crate::dictation::appkit::{self, Win};
 use richos_core::ledger::AttentionTier;
@@ -932,6 +933,10 @@ impl Meetings {
             return;
         }
         self.show(PanelView::Starting);
+        if let Some(files) = self.app.try_state::<crate::output_files::OutputFiles>() {
+            files.close_meeting_clip();
+        }
+        logged("stopping meeting playback", self.app.emit("meeting-capture-starting", ()));
         let mut command = Command::new(&self.companion);
         command
             .args(["capture", "--json", "--zone"])

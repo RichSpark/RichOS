@@ -1114,7 +1114,9 @@
     const point = media.points.find(p => p.startMs === snapshot.active);
     const subtitle = media.outOfScope ? "" : point ? clock(point.startMs) + " · " + point.label : clock(snapshot.time ?? 0);
     const sub = el("op-sub");
-    if (sub.textContent !== subtitle) sub.textContent = subtitle;
+    const label = media.meetingClip && !media.outOfScope ?
+      (snapshot.playing ? "Playing" : "Paused") + " · " + clock(snapshot.time ?? 0) : subtitle;
+    if (sub.textContent !== label) sub.textContent = label;
     sub.hidden = !subtitle;
     window.dispatchEvent(new CustomEvent("rich:media-playback", { detail: snapshot }));
   }
@@ -1178,6 +1180,9 @@
       report("couldNotPlay");
       publishMedia(media);
     }, { once: true });
+    if (media.meetingClip && media.endMs) player.addEventListener("timeupdate", () => {
+      if (player.currentTime * 1000 >= media.endMs && !player.paused) player.pause();
+    });
     player.addEventListener("play", () => {
       media.wantsPlay = !player.paused;
       publishMedia(media);
@@ -2610,6 +2615,9 @@
         open({ file: id });
       }
       return true;
+    },
+    stopMeetingClip() {
+      if (state.media?.meetingClip) { clearMedia(); close(); }
     },
     openMoment(threadId, file, from) {
       if (!state.thread || state.thread !== threadId) return false;

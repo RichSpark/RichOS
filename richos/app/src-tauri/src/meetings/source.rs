@@ -1,0 +1,121 @@
+use super::*;
+use richos_core::media_moments::FileVersion;
+use serde_json::{json, Value};
+
+pub(super) fn bound(m: &Meetings, thread: &str) -> Result<(String, PathBuf), String> {
+    let (entity, current) = m.active_scope();
+    let entity = entity
+        .filter(|_| current.as_deref() == Some(thread))
+        .ok_or("Open the original company conversation to review this.")?;
+    let zone = meeting_zone(&m.corpus_root(), Some(&entity));
+    Ok((entity, zone))
+}
+
+fn seconds(stamp: &str) -> Option<u64> {
+    let parts = stamp
+        .split(':')
+        .map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    match parts.as_slice() {
+        [m, s] if *s < 60 && *m < 100 => Some(m * 60 + s),
+        [h, m, s] if *h < 100 && *m < 60 && *s < 60 => Some(h * 3600 + m * 60 + s),
+        _ => None,
+    }
+}
+
+fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64, Option<u64>)> {
+    let mut lines = text.lines().skip(line.checked_sub(1)?);
+    let (speaker, words) = lines
+        .next()?
+        .strip_prefix(&format!("**[{stamp}] "))?
+        .split_once(":**")?;
+    let start = seconds(stamp)?;
+    let end = lines
+        .filter_map(|s| seconds(s.strip_prefix("**[")?.split_once(']')?.0))
+        .find(|t| *t > start);
+    let speaker = match speaker {
+        "Me" => "Microphone · speaker not identified",
+        "Them" | "Unknown" | "" => "Speaker not identified",
+        other => other,
+    };
+    Some((
+        speaker.to_owned(),
+        words.trim().to_owned(),
+        start * 1000,
+        end.map(|s| s * 1000),
+    ))
+}
+
+// Resolve the transcript again on Play. Only the app chooses the recording and
+// only the currently active company may supply it, including for a rejoin.
+#[richos_command::command]
+pub fn meeting_passage(
+    app: AppHandle,
+    thread: String,
+    session: String,
+    line: usize,
+    stamp: String,
+    play: bool,
+) -> Result<Value, String> {
+    let missing = "The source is unavailable. Check the original meeting record.";
+    let m = meetings(&app)?;
+    let (entity, zone) = bound(&m, &thread)?;
+    if session.is_empty()
+        || session.starts_with('.')
+        || session.len() > 160
+        || !session
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+    {
+        return Err(missing.into());
+    }
+    let dir = zone.join(&session);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return Err(missing.into());
+    }
+    let facts = meeting_notes::read_facts(&dir)
+        .filter(|f| f.entity.as_ref() == Some(&entity))
+        .ok_or(missing)?;
+    let transcript = dir.join(meeting_notes::TRANSCRIPT_FILE);
+    if !std::fs::symlink_metadata(&transcript).is_ok_and(|m| m.is_file() && m.len() <= 16_000_000) {
+        return Err(missing.into());
+    }
+    let text = std::fs::read_to_string(transcript).map_err(|_| missing)?;
+    let (speaker, words, start, end) = passage(&text, line, &stamp).ok_or(missing)?;
+    let audio = FileVersion::capture_recording(&dir.join("audio-part-00.wav")).ok();
+    let mut value = json!({"title":facts.title.unwrap_or_else(|| "Meeting".into()), "date":facts.date_line,
+        "speaker":speaker,"words":words,"startMs":start,"endMs":end,"partial":!facts.warnings.is_empty(),
+        "available":audio.is_some(),"recording":capturing(&app)});
+    if play {
+        let (path, version) = audio.ok_or("Recording unavailable. The quote is still here.")?;
+        bound(&m, &thread)?;
+        let inner = m.inner.lock().unwrap();
+        if inner.capture.is_some()
+            || !inner.draining.is_empty()
+            || inner.view == PanelView::Starting
+        {
+            return Err("Playback available after recording.".into());
+        }
+        value["id"] = json!(app
+            .state::<crate::output_files::OutputFiles>()
+            .meeting_clip(thread, path, version)?);
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_words_require_both_the_line_and_the_time() {
+        let text =
+            "# Transcript\n**[21:18] Them:** We would consider it.\n\n**[21:24] Me:** Thanks.";
+        let (who, words, start, end) = passage(text, 2, "21:18").unwrap();
+        assert_eq!(who, "Speaker not identified");
+        assert_eq!(words, "We would consider it.");
+        assert_eq!((start, end), (1278000, Some(1284000)));
+        assert!(passage(text, 0, "21:18").is_none());
+        assert!(passage(text, 2, "21:24").is_none());
+    }
+}

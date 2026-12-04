@@ -10008,6 +10008,7 @@ async function openMessageAnchor(anchor) {
   }
 }
 
+window.RichBriefThread = () => mainView === "conversation" ? activeThreadId : null;
 var meetingConversation, lastMeetingAsk;
 function paintMeetingScope() {
   const line = el("meeting-scope");

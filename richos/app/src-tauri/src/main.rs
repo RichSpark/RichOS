@@ -4884,6 +4884,7 @@ fn main() {
             meetings::meeting_panel_laid_out,
             meetings::meeting_panel_drag,
             meetings::meeting_answer,
+            meetings::source::meeting_passage,
             meetings::meeting_start_or_stop,
             meetings::meeting_set_paused,
             meetings::meeting_state,

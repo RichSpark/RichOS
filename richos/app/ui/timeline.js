@@ -2273,6 +2273,7 @@
     const body = elem("div", "tl-prose");
     body.id = "prose:" + item.id;
     renderMarkdownInto(body, said(item.text), opts.output);
+    if (item.closed) window.RichMeetingNotes?.decorate?.(body, item);
     if (!item.closed && item.text) body.classList.add("is-streaming");
     art.appendChild(body);
 
@@ -3415,6 +3416,7 @@
     const node = container.querySelector('[id="prose:' + cssEscape(messageId) + '"]');
     if (!node) return false;
     renderMarkdownInto(node, said(text), outputLinks);
+    if (closed) window.RichMeetingNotes?.decorate?.(node, {id: messageId, text});
     node.classList.toggle("is-streaming", !closed && !!text);
     return true;
   }

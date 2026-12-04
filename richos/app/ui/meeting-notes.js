@@ -79,7 +79,10 @@
 
   function apply(v) {
     if (!v) return;
+    const changed = !!st?.recording !== !!v.recording;
     st = v;
+    if (v.recording) window.RichOutput?.stopMeetingClip?.();
+    if (changed) for (const card of document.querySelectorAll(".rb-source")) card.refresh?.();
     window.RichMeetingScope?.(v).catch(() => pageStatus("The meeting chat could not open. Try Ask Rich again."));
     if (st.available && !registered && window.RichSettings && window.RichSettings.registerMeetingNotes) {
       registered = true;
@@ -325,6 +328,79 @@
   if (bridge.listen) bridge.listen("meeting-state", event => apply(event && event.payload !== undefined ? event.payload : event));
   read();
 
+  if (bridge.listen) bridge.listen("meeting-capture-starting", () => window.RichOutput?.stopMeetingClip?.());
+
+  function part(parent, tag, text, cls) {
+    const child = document.createElement(tag);
+    child.textContent = text;
+    if (cls) child.className = cls;
+    parent.appendChild(child);
+    return child;
+  }
+
+  function sourceCard(code, source) {
+    const card = document.createElement("span");
+    card.className = "rb-source";
+    code.replaceWith(card);
+    const thread = window.RichBriefThread();
+    let revision = 0;
+    card.refresh = async () => {
+      const ticket = ++revision;
+      const args = { ...source, thread };
+      card.textContent = source.stamp + " · Checking the source…";
+      try {
+        const data = await bridge.invoke("meeting_passage", { ...args, play: false });
+        if (ticket !== revision || thread !== window.RichBriefThread()) return;
+        card.replaceChildren();
+        const status = document.createElement("span");
+        status.setAttribute("role", "status");
+        const recording = st?.recording || data.recording;
+        if (recording || !data.available) {
+          part(card, "strong", source.stamp);
+          status.textContent = !data.available ? "Recording unavailable." : "Playback available after recording.";
+        } else {
+          const play = part(card, "button", "Play from " + source.stamp, "desk-btn");
+          play.type = "button";
+          play.onclick = async () => {
+            play.disabled = true;
+            try {
+              const file = await bridge.invoke("meeting_passage", { ...args, play: true });
+              if (ticket !== revision || st?.recording || !card.isConnected || thread !== window.RichBriefThread()) return;
+              if (!window.RichOutput.openMoment(thread, { ...file, name: data.title, kind: "audio",
+                points: [], meetingClip: true }, play)) status.textContent = "Reopen this conversation to play the source.";
+            } catch (error) { status.textContent = String(error); }
+            finally { play.disabled = false; }
+          };
+        }
+        part(card, "strong", "  " + data.title + " · " + data.date);
+        part(card, "span", data.speaker + " · “" + data.words + "”", "rb-words");
+        if (data.partial) part(card, "span", "The meeting record is incomplete.", "rb-words");
+        card.appendChild(status);
+      } catch (error) {
+        if (ticket === revision) card.textContent = source.stamp + " · " + String(error);
+      }
+    };
+    card.refresh();
+  }
+
+  function decorate(body, item) {
+    if (!window.RichBriefThread?.()) return;
+    for (const code of body.querySelectorAll("code.tl-md-code")) {
+      const text = code.textContent;
+      if (text.startsWith("brief-source ")) {
+        const source = window.RichTimeline.meetingSource(text.replace("brief-source ", "meeting-source "));
+        if (source) sourceCard(code, source);
+      } else if (text.startsWith("brief-live ")) {
+        code.className = "rb-source";
+        code.textContent = text.slice(11) + " · Live text can still change.";
+      } else if (text.startsWith("brief-coverage ")) {
+        code.className = "rb-coverage";
+        code.textContent = text.slice(15);
+      }
+    }
+    if (body.querySelector(".rb-source,.rb-coverage")) body.classList.add("rb-answer");
+  }
+
   // For the page's own suite: the clock's spelling.
-  window.RichMeetingNotes = { clock, retrySlot, recording: () => !!st?.recording };
+  window.RichMeetingNotes = { clock, retrySlot, decorate, recording: () => !!st?.recording };
 })();

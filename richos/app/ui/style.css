@@ -15877,3 +15877,15 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
   .gp-about { display: contents; }
   .gp-facts { order: 2; }
 }
+
+/* Meeting evidence and review in the company conversation. */
+.rb-answer > p:first-child { font: 600 1.3rem/1.35 var(--serif, Georgia, serif); }
+.rb-answer .rb-source, .rb-answer .rb-coverage {
+  display: block; margin: .7rem 0; padding: .8rem 1rem; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--card); color: var(--ink); font: 400 1rem/1.5 var(--font);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.rb-answer .rb-coverage { border-left: 4px solid var(--gold); }
+.rb-words, .rb-source [role=status]:not(:empty) { display: block; margin-top: .4rem; }
+.rb-source [role=status] { color: var(--ink-soft); }
+#meeting-scope { white-space: normal; overflow-wrap: anywhere; }
