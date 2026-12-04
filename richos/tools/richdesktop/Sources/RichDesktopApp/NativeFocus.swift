@@ -342,7 +342,14 @@ final class NativeFocus {
                 }
             }
         }
-        guard await observe({ NSApp.isActive && panel.isKeyWindow }), placements.currentGeneration == generation, !Task.isCancelled else {
+        // AppKit can report a key panel while the previous document is
+        // still in front. A raise then lands behind that document. Wait for
+        // the actual ordering boundary before moving any passive window.
+        guard await observe({
+            guard NSApp.isActive, panel.isKeyWindow else { return false }
+            let front = WindowAccessibility.order().first { $0.frame.intersects(original.display) }
+            return front?.number == CGWindowID(panel.windowNumber)
+        }), placements.currentGeneration == generation, !Task.isCancelled else {
             trace.notice("Order return could not establish temporary keyboard ownership")
             return .issues
         }
