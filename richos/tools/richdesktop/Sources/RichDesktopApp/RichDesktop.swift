@@ -273,6 +273,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         owner.edited = { [weak self, weak owner] change, undoing in
             guard let self, let owner, owner === self.docking, !self.visits.isEmpty else { return nil }
             self.liveFrames.merge(change.result) { _, next in next }
+            self.syncLiveCanvas()
             guard case .canvas(let id) = current, let coordinates,
                   let index = library.workspaces.firstIndex(where: { $0.id == id }) else {
                 self.recordDraft(links: change.after, edited: true)
@@ -1726,6 +1727,31 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func syncLiveCanvas() {
+        guard let coordinates, !liveFrames.isEmpty, paused == nil, edit == nil, !stagePreview else { return }
+        let safe = coordinates.nativeSafeFrame
+        let positions = liveFrames.mapValues { $0.offsetBy(dx: -safe.minX, dy: -safe.minY) }
+        surface.liveIDs = Set(positions.keys)
+        // A native split has its own divider and handle. The miniature's
+        // old bounding box must disappear with the picture it described.
+        surface.linkedBounds = []
+        surface.tiles = surface.tiles.map { tile in
+            guard tile.kind == .window, let frame = positions[tile.id] else { return tile }
+            var updated = tile
+            updated.frame = frame
+            return updated
+        }
+        let members = Dictionary(uniqueKeysWithValues: sweep.map { ($0.id, $0) })
+        let ordered = orderedMembers(Array(positions.keys)).map(\.id)
+        let remaining = Set(positions.keys).subtracting(ordered)
+        let front = (ordered + remaining).compactMap { id -> CanvasGeometry.Member? in
+            guard let member = members[id], let frame = positions[id] else { return nil }
+            return CanvasGeometry.Member(id: id, frame: frame, groups: member.groups)
+        }
+        sweep = front + sweep.filter { positions[$0.id] == nil }
+        sweepTargets = CanvasGeometry.SweepTargets(members: sweep)
+    }
+
     private func visibleWindowTiles() -> [UUID: CGRect] {
         Dictionary(surface.tiles.filter { $0.kind == .window }.map { ($0.id, $0.frame) }, uniquingKeysWith: { frame, _ in frame })
     }
@@ -1912,6 +1938,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.hovered = nil
         if let namingGroup, editSelection != [namingGroup] { clearGroupName() }
         surface.editing = edit != nil
+        surface.liveIDs = []
         surface.linkedBounds = []
         surface.isMap = current == .overview
         surface.sweepCount = 0
@@ -2395,7 +2422,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return CanvasTile(id: window.id, title: window.title, frame: label.frame, kind: .coveredLabel,
                               icon: window.icon, coveringApp: label.coveringWindow.flatMap { canvasOwners[$0] })
         }
-        if let links = workspace.arrangement {
+        if surface.liveIDs.isEmpty, let links = workspace.arrangement {
             let frames = Dictionary(uniqueKeysWithValues: sweep.map { ($0.id, $0.frame) })
             surface.linkedBounds = links.groups.values.compactMap { group in
                 let selected = group.tree.members.compactMap { frames[$0] }
@@ -2403,6 +2430,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         surface.tiles = covered + tiles
+        if !loadingFocus { syncLiveCanvas() }
         refreshChoice(workspace)
     }
 
@@ -3228,6 +3256,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.renderCanvasActions()
             if !live.isEmpty {
+                self.syncLiveCanvas()
                 self.docking.attach(self.nativeWindows, frames: self.liveFrames, links: applied.links,
                                     scale: self.displayScale)
                 self.recordDraft(links: self.docking.arrangement, edited: false)
@@ -3260,6 +3289,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let updatedOrder = orderedMembers(ids).map(\.id)
         if updatedOrder != memberOrder {
             memberOrder = updatedOrder
+            syncLiveCanvas()
             renderCanvasActions()
             rebuildMenu()
         }
@@ -3267,6 +3297,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let observed = liveFrames.keys.reduce(into: [UUID: CGRect]()) { result, id in
             if let number = nativeWindows[id]?.identity.number { result[id] = visible[number] }
         }
+        let previous = liveFrames
         for (id, frame) in observed {
             guard let old = liveFrames[id], frame != old, observedNativeFrames[id] == frame else { continue }
             if case .canvas(let workspaceID) = self.current {
@@ -3288,6 +3319,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 rebuildMenu()
             }
         }
+        if previous != liveFrames { syncLiveCanvas() }
         observedNativeFrames = observed
     }
 

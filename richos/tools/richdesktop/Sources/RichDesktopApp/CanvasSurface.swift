@@ -80,6 +80,9 @@ final class CanvasSurface: NSView {
     var isMap = false { didSet { needsDisplay = true } }
     var mapReturns = false { didSet { needsDisplay = true } }
     var onToggle: ((UUID) -> Bool)?
+    // Keep native member geometry for navigation, without painting a second
+    // window behind a document that can move, resize or become translucent.
+    var liveIDs = Set<UUID>() { didSet { if oldValue != liveIDs { needsDisplay = true } } }
     var linkedBounds: [CGRect] = [] { didSet { needsDisplay = true } }
     var sweepCount = 0 { didSet { needsDisplay = true } }
     var onPress: (() -> Void)?
@@ -444,7 +447,7 @@ final class CanvasSurface: NSView {
             path.lineWidth = 2
             path.stroke()
         }
-        for original in tiles.reversed() {
+        for original in tiles.reversed() where !liveIDs.contains(original.id) {
             var tile = drawnTile(original)
             if tile.kind == .window, let start = transitionFrom[tile.id], let end = transitionTo[tile.id] {
                 let elapsed = ProcessInfo.processInfo.systemUptime - transitionStart
