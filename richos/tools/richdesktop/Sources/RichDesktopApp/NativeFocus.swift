@@ -10,6 +10,7 @@ final class NativeFocus {
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     private(set) var members: [NativeWindow] = []
     private var parentOrder: NativeOrder?
+    var trackingCommand: () -> Bool = { false }
     var orderIssue: (() -> Void)?
     var frameIssue: (() -> Void)?
 
@@ -216,6 +217,15 @@ final class NativeFocus {
         return await restoreOrder(target, generation: generation, explicit: true) == .complete
     }
 
+    /// Activating an app dismisses a status menu, dropping the user's next
+    /// command. Wait for normal event delivery, then recheck the visit.
+    private func finishMenuTracking() async {
+        guard trackingCommand() else { return }
+        await withCheckedContinuation { continuation in
+            RunLoop.main.perform(inModes: [.default]) { continuation.resume() }
+        }
+    }
+
     private func restoreOrder(_ original: NativeOrder, generation: Int, explicit: Bool = false) async -> DesktopTiming.Outcome {
         let active = foreground
         if await placements.run({ original.verified() }) { return .complete }
@@ -240,6 +250,8 @@ final class NativeFocus {
         if let screen = NSScreen.screens.first(where: { DisplayCoordinates(screen: $0)?.nativeSafeFrame == original.display }) {
             panel.setFrameTopLeftPoint(CGPoint(x: screen.visibleFrame.midX - 109, y: screen.visibleFrame.maxY - 12))
         }
+        await finishMenuTracking()
+        guard placements.currentGeneration == generation, !Task.isCancelled, foreground == active else { return .interrupted }
         panel.makeKeyAndOrderFront(nil)
         defer { if panel.isVisible { panel.orderOut(nil) } }
         if !NSApp.isActive {
@@ -259,6 +271,7 @@ final class NativeFocus {
         }
         let queue = placements
         let ordered = await queue.run { original.reorder(from: start, raising: windows) { queue.currentGeneration == generation } }
+        await finishMenuTracking()
         guard NSApp.isActive, placements.currentGeneration == generation, !Task.isCancelled else { return .issues }
         // Retire our key surface before the handoff. Ordering out a key
         // panel after activating the document can disturb its first responder.

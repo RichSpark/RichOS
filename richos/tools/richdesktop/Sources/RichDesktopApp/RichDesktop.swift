@@ -222,6 +222,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         status.button?.setAccessibilityLabel("RichDesktop")
         status.button?.toolTip = "RichDesktop"
+        focus.trackingCommand = { [weak self] in self?.menuOpen == true }
         focus.frameIssue = { [weak self] in
             self?.showFocusNotice("Some windows couldn’t return to their earlier positions. Choose them on Desktop.")
         }
