@@ -173,6 +173,12 @@ public struct DockChange: Equatable, Sendable {
         }
     }
 
+    /// An original window may extend beyond the display. Undo still has to
+    /// put its title within reach, just like temporary return and repair.
+    public func canRestore(on safe: CGRect) -> Bool {
+        original.values.allSatisfy { FocusLayout.hasReachableTitle(in: $0, area: safe, occupied: []) }
+    }
+
     public func reversed(in current: DockArrangement, frames: [UUID: CGRect], tolerance: CGFloat) -> DockArrangement? {
         guard result.keys == original.keys,
               groups.allSatisfy({ current.groups[$0] == after.groups[$0] && current.filledFrom[$0] == after.filledFrom[$0] }),
@@ -244,9 +250,7 @@ extension CGRect {
     public func repairing(from applied: CGRect, to original: CGRect, inside safe: CGRect) -> CGRect? {
         let repaired = CGRect(origin: origin == applied.origin ? original.origin : origin,
                               size: size == applied.size ? original.size : size)
-        let title = CGRect(origin: repaired.origin, size: CGSize(width: repaired.width, height: 22))
-        let visible = safe.intersection(title)
-        guard repaired != self, visible.width >= min(80, title.width), visible.height == title.height else { return nil }
+        guard repaired != self, FocusLayout.hasReachableTitle(in: repaired, area: safe, occupied: []) else { return nil }
         return repaired
     }
 

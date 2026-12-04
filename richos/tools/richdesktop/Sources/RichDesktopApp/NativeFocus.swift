@@ -605,11 +605,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
             let before = CGRect(origin: live.origin == move.applied.origin ? move.original.origin : live.origin,
                                 size: live.size == move.applied.size ? move.original.size : live.size)
             if live != move.applied { trace.info("Return preserved independently changed native geometry") }
-            let strip = CGRect(x: before.minX, y: before.minY, width: before.width, height: min(22, before.height))
-            let safe = safeAreas.first { area in
-                let visible = area.intersection(strip)
-                return visible.width >= min(80, strip.width) && visible.height == strip.height
-            }
+            let safe = safeAreas.first { FocusLayout.hasReachableTitle(in: before, area: $0, occupied: []) }
             guard let safe, let actual = position(move.window, from: live, to: before, safe: safe, generation: generation, returning: true) else {
                 trace.notice("Return could not place a retained window")
                 if currentGeneration == generation { moves[identity] = nil }

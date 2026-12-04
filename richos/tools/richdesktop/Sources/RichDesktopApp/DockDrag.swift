@@ -887,10 +887,9 @@ final class DockDrag {
         }
         guard let screen = NSScreen.screens.first(where: { screen in
             guard let display = DisplayCoordinates(screen: screen) else { return false }
-            return current.values.contains { display.nativeFrame.intersects($0) }
+            return current.values.contains { display.nativeFrame.intersects($0) } && entry.canRestore(on: display.nativeSafeFrame)
         }), let display = DisplayCoordinates(screen: screen),
-              let previous = entry.reversed(in: layout, frames: current, tolerance: 1 / screen.backingScaleFactor),
-              entry.original.values.allSatisfy({ display.nativeSafeFrame.contains($0) }) else { return nil }
+              let previous = entry.reversed(in: layout, frames: current, tolerance: 1 / screen.backingScaleFactor) else { return nil }
         return (display, screen.backingScaleFactor, current, previous)
     }
 
