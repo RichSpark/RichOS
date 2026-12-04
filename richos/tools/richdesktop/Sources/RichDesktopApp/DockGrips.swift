@@ -33,6 +33,7 @@ final class DockGrips {
         weak var owner: DockGrips?
         private var tracking: NSTrackingArea?
         private let fill = NSButton(title: "Fill", target: nil, action: nil)
+        var indicated = false { didSet { if oldValue != indicated { needsDisplay = true } } }
         private var hot = false { didSet { updateAppearance() } }
         private var expanded = false
         private var moveName: String { target.count == 2 ? "Move both" : "Move all \(target.count)" }
@@ -123,7 +124,7 @@ final class DockGrips {
 
         override func draw(_ dirtyRect: NSRect) {
             let theme = DesktopDesign(effectiveAppearance)
-            let accent = hot || window?.isKeyWindow == true ? theme.goldText : theme.ink
+            let accent = hot || indicated || window?.isKeyWindow == true ? theme.goldText : theme.ink
             if let seam = target.seam {
                 let line = seam.horizontalMove
                     ? CGRect(x: bounds.midX - 1, y: 0, width: 2, height: bounds.height)
@@ -138,6 +139,7 @@ final class DockGrips {
             theme.card.setFill()
             shape.fill()
             accent.setStroke()
+            shape.lineWidth = indicated ? 2 : 1
             shape.stroke()
             accent.setFill()
             if expanded {
@@ -156,6 +158,30 @@ final class DockGrips {
     @objc private func restore(_ sender: NSButton) {
         guard let index = panels.firstIndex(where: { $0 === sender.window }), targets.indices.contains(index) else { return }
         fill?(targets[index].group)
+    }
+
+    private var pointed: UUID?
+    private var hint: UUID?
+    private var expiry: Task<Void, Never>?
+
+    func point(at group: UUID?) {
+        pointed = group
+        for panel in panels {
+            guard let grip = panel.contentView as? Grip else { continue }
+            grip.indicated = grip.target.group == (hint ?? pointed)
+        }
+    }
+
+    func indicate(_ group: UUID) {
+        hint = group
+        point(at: pointed)
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self else { return }
+            hint = nil
+            point(at: pointed)
+        }
     }
 
     func hide() {

@@ -650,10 +650,20 @@ final class DockDrag {
         } else if linked { message = p.pull.pulled ? "Release to undock · Esc cancels" : "Pull farther to undock" }
         else if target == nil { message = "Move · Esc cancels" }
         guard changedTarget || message != p.message || selected != p.selected else { return }
+        var gap: [UUID: CGRect] = [:]
+        if linked, p.pull.pulled, !p.pull.canceled, selected == nil,
+           let group = layout.group(of: drop.source) {
+            if layout.filledFrom[group] != nil {
+                message = "Back to Size before changing the group"
+            } else if var frames = drop.detached(at: source.frame)?.result {
+                frames[drop.source] = nil
+                gap = frames
+            }
+        }
         p.message = message
         p.selected = selected
         guard outline.show(on: p.display, scale: p.scale, source: drop.source, names: p.names,
-                           offers: p.offers, selected: selected, message: message, anchor: p.last.point,
+                           offers: p.offers, selected: selected, frames: gap, message: message, anchor: p.last.point,
                            icons: p.icons) else { abort(); return }
     }
 
@@ -927,7 +937,10 @@ final class DockDrag {
                 notice(result.refusal == nil ? "Couldn’t place the windows. Check them and try again." :
                     "That size didn’t fit. Drag again to see the updated choices.")
             } else if nudge {
-                notice("Use the handle to move the group.")
+                if let member = request.original.keys.first, let group = layout.group(of: member) {
+                    grips.indicate(group)
+                }
+                notice("Drag the highlighted handle to move the group.")
             }
             if previous != layout { remember(previous, observed: result.accepted ?? [:]) }
             guard result.accepted != nil, request.permit.active else { return }
@@ -982,6 +995,11 @@ final class DockDrag {
             }
         }
         grips.show(next)
+        let pointer = CGEvent(source: nil)?.location
+        let title = pointer.flatMap { point in stack.first { $0.frame.contains(point) } }
+        let member = title.flatMap { row in windows.first { $0.value.identity.number == row.number }?.key }
+        let nearTitle = pointer.map { $0.y - (title?.frame.minY ?? -.infinity) < 42 } ?? false
+        grips.point(at: nearTitle ? member.flatMap { layout.group(of: $0) } : nil)
     }
 
     private func handle(_ target: DockGrips.Target, _ event: NSEvent) {
