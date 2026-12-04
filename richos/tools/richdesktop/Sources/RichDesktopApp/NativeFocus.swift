@@ -69,7 +69,8 @@ final class NativeFocus {
     func placeDock(_ request: DockPlacement, borrowed: Bool = false) async -> DockPlacement.Result {
         let generation = placements.currentGeneration
         var result = await placements.dock(request, generation: generation)
-        if let frames = result.accepted, generation != placements.currentGeneration || !request.permit.active {
+        if let frames = result.accepted, generation != placements.currentGeneration || !request.permit.active
+            || !request.matchesNativeFrames(frames) {
             result.accepted = nil
             if safeAreas().contains(request.safe) {
                 result.unrestored = await placements.run { request.repairAfterCancellation(frames) }
@@ -365,8 +366,10 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 let ids = Set(group?.tree.members ?? [item.windowID])
                 handled.formUnion(ids)
                 let participants = windows.filter { ids.contains($0.key) }
-                let original = participants.compactMapValues { $0.currentFrame() }
-                guard original.count == ids.count, ids.allSatisfy({ original[$0] == participants[$0]?.frame }),
+                // DockPlacement revalidates these exact starting frames against
+                // both Accessibility and WindowServer before its first write.
+                let original = participants.mapValues(\.frame)
+                guard original.count == ids.count,
                       let safe = safeAreas.first(where: { $0.contains(group?.frame ?? item.frame) }) else { continue }
                 var request = DockPlacement(windows: participants, released: [:], original: original,
                                             desired: targets.filter { ids.contains($0.key) }, safe: safe,

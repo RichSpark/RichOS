@@ -11,12 +11,19 @@ final class DockWritePermit: @unchecked Sendable {
     private var contextLost = false
     private var claimed = Set<WindowIdentity>()
 
-    func cancel(claiming window: WindowIdentity? = nil) {
+    func cancel() { lock.withLock { stopped = true } }
+
+    // A click in a finished layout can arrive while the worker is still
+    // reading it back. Allow verification, but never write to that window
+    // again, even to repair a subsequent failure.
+    func claim(_ window: WindowIdentity, atDestination: Bool) {
         lock.withLock {
-            stopped = true
-            if let window { claimed.insert(window) }
+            claimed.insert(window)
+            if !atDestination { stopped = true }
         }
     }
+
+    var canRead: Bool { lock.withLock { !contextLost } }
 
     func leaveContext() {
         lock.withLock {
@@ -57,10 +64,18 @@ struct DockPlacement {
     var allowsRedraw = false
     var correction: ((Refusal) -> DockChange?)? = nil
 
+    func matchesNativeFrames(_ frames: [UUID: CGRect]) -> Bool {
+        let stack = WindowAccessibility.order()
+        return frames.keys == original.keys && frames.allSatisfy { id, frame in
+            guard let w = windows[id], w.isCurrent(in: stack) else { return false }
+            return stack.first { $0.number == w.identity.number }?.frame == frame
+        }
+    }
+
     private var replyBudget: TimeInterval { allowsRedraw ? 1.6 : 0.6 }
 
     private func live(_ id: UUID) -> CGRect? {
-        guard let w = windows[id], permit.owns(w.identity), AXIsProcessTrusted() else { return nil }
+        guard let w = windows[id], permit.canRead, AXIsProcessTrusted() else { return nil }
         // AX can describe an earlier position even while the native window
         // is already elsewhere. A lagging read must never authorize a write,
         // repair or successful commit. Allow convergence on the worker only.
@@ -69,10 +84,10 @@ struct DockPlacement {
         // while WindowServer still reports the preceding frame.
         var deadline: TimeInterval?
         while true {
-            guard permit.owns(w.identity), !w.application.isHidden,
+            guard permit.canRead, !w.application.isHidden,
                   let frame = WindowAccessibility.eligibleFrame(w.element, childReadBudget: replyBudget),
                   let row = WindowAccessibility.row(w.identity.number),
-                  w.isCurrent(in: [row]), AXIsProcessTrusted(), permit.owns(w.identity) else { return nil }
+                  w.isCurrent(in: [row]), AXIsProcessTrusted(), permit.canRead else { return nil }
             if frame == row.frame { return frame }
             let now = ProcessInfo.processInfo.systemUptime
             if let deadline {
@@ -150,7 +165,7 @@ struct DockPlacement {
             return allowed()
         }
         func write(_ field: DockFrameWrite, to id: UUID, window: NativeWindow) -> Bool {
-            guard let prior = last[id], unchanged(id) else { return false }
+            guard let prior = last[id], unchanged(id), permit.owns(window.identity) else { return false }
             let answered: Bool
             switch field {
             case .move(let point): answered = WindowAccessibility.move(window.element, to: point)
@@ -266,7 +281,7 @@ struct DockPlacement {
         }
         var unrestored = Set<UUID>()
         for id in order {
-            guard identified.contains(id), let before = original[id], let applied = last[id], let w = windows[id],
+            guard identified.contains(id), let before = original[id], let applied = last[id], let w = windows[id], permit.owns(w.identity),
                   let now = read(id) else { unrestored.insert(id); continue }
             if let repair = now.repairing(from: applied, to: before, inside: safe) {
                 let restoreOrigin = repair.origin != now.origin
