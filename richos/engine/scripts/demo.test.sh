@@ -77,7 +77,7 @@ else
     bad "demo.sh: expected exit 0, got $DEMO_RC"
 fi
 
-if printf '%s' "$DEMO_OUT" | grep -qE '7/7 beats passed'; then
+if grep -qE '7/7 beats passed' <<< "$DEMO_OUT"; then
     ok "demo.sh: reports 7/7 beats passed"
 else
     bad "demo.sh: did not report 7/7 beats passed"
@@ -94,7 +94,7 @@ fi
 # Honest-labeling check: both label classes must appear (Frank's truth-in-
 # labeling lesson applies to the demo itself — never silently drop the
 # real-vs-simulated distinction).
-if printf '%s' "$DEMO_OUT" | grep -qF '[REAL ENFORCEMENT]' && printf '%s' "$DEMO_OUT" | grep -qF '[NARRATED SIMULATION]'; then
+if grep -qF '[REAL ENFORCEMENT]' <<< "$DEMO_OUT" && grep -qF '[NARRATED SIMULATION]' <<< "$DEMO_OUT"; then
     ok "demo.sh: labels both REAL ENFORCEMENT and NARRATED SIMULATION beats"
 else
     bad "demo.sh: missing one of the REAL/SIMULATED labels"
