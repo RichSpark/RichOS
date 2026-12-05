@@ -257,7 +257,6 @@ pub fn preview_problem(tag: Option<&str>) -> Option<Problem> {
 enum Control {
     WritingReply { client:u64,id:String,action:String,payload:serde_json::Value },
     LivePreview { seq: u64, update: super::live_preview::Update },
-    ToolActivated,
     Vocabulary { seq: u64, client: u64, publication: super::vocabulary::Publication },
     Tap(TapEvent),
     CleanerLookup {id:String,result:Result<serde_json::Value,String>},
@@ -576,10 +575,7 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
         .setup(move |app| {
             // No Dock icon, never the front: before the event loop runs (activation.rs's lever).
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            let activate_tx = tx.clone();
-            if let Err(why) = appkit::watch_activation(move || {
-                activate_tx.send(Control::ToolActivated).ok();
-            }) {
+            if let Err(why) = appkit::watch_activation() {
                 log::line(&why);
             }
             let handle = app.handle().clone();
@@ -1007,20 +1003,6 @@ impl Tool {
                     }
                     bar::preview(&self.app, self.bar.sequence(), true,
                         self.live_words.as_ref().map(|(text, _)| text.as_str()), self.live_preview_paused);
-                }
-                Control::ToolActivated => {
-                    // The floating panel can take activation during capture. Give it back
-                    // before background cleanup checks whether the target is still in front.
-                    if self.capture.is_some() && !self.instruction_recording() {
-                        if let Some(destination) = &self.destination {
-                            let stop = Arc::new(AtomicBool::new(false));
-                            if let Some(restored) = return_dictation_focus(&self.app, destination, &self.navigated, &stop) {
-                                if let Some(t) = &self.timings {
-                                    t.event("tool_focus_return", serde_json::json!({"verified": restored}));
-                                }
-                            }
-                        }
-                    }
                 }
                 Control::DraftExpiry => {} // next loop expires and clears any open panel
                 Control::Vocabulary { seq, client, publication } => {
@@ -1730,6 +1712,9 @@ impl Tool {
             return;
         }
         self.navigated = self.tap.as_ref().map(|t| t.track_destination(true)).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        if !self.instruction_recording() {
+            appkit::keep_editor(self.destination.as_ref().and_then(insert::Destination::activation_target), self.navigated.clone());
+        }
         if let Some(destination) = &self.destination {
             self.pointer_observer = keytap::PointerObserver::start(&self.app, destination.pid, self.navigated.clone());
             if self.pointer_observer.is_none() { log::line("destination pointer observer unavailable; unreadable-field navigation protection is unverified"); }
@@ -1959,13 +1944,6 @@ impl Tool {
         let flag = stop.clone();
         match std::thread::Builder::new().name("dictation-write".into()).spawn(move || {
             let mut timings = timings;
-            if let Some(destination) = destination.as_ref().filter(|_| !instruction) {
-                if let Some(restored) = return_dictation_focus(&app, destination, &navigated, &flag) {
-                    if let Some(t) = &timings {
-                        t.event("tool_focus_return", serde_json::json!({"verified": restored}));
-                    }
-                }
-            }
             let automatic = automatic_consent.as_ref().map(|consent| automatic::Cleanup {
                 hub: &hub, client: automatic_client, replies: &automatic_replies, consent,
                 capture_seq, during_capture: false,
@@ -1991,6 +1969,7 @@ impl Tool {
     }
 
     fn end_navigation(&mut self) {
+        appkit::clear_editor();
         if let Some(tap) = &self.tap { tap.track_destination(false); }
         self.pointer_observer = None;
     }
@@ -2000,6 +1979,7 @@ impl Tool {
     }
 
     fn cancel_recording(&mut self) {
+        appkit::clear_editor();
         self.timings.take();
         self.capture_seq += 1;
         self.capture = None;
@@ -2030,40 +2010,6 @@ fn model_for_choice_or_id(value: &str) -> Option<&'static str> {
     model_for_choice(value).or_else(|| {
         [richos_voice::dictation::MORE_ACCURATE, richos_voice::dictation::FASTER].into_iter().find(|id| *id == value)
     })
-}
-
-/// Recover only from the helper taking activation itself. The destination
-/// must still pass the ordinary app, window and field checks before use.
-fn return_dictation_focus(
-    app: &tauri::AppHandle,
-    destination: &insert::Destination,
-    navigated: &Arc<AtomicBool>,
-    stop: &Arc<AtomicBool>,
-) -> Option<bool> {
-    let pid = destination.app_to_resume(navigated.load(Ordering::Acquire))?;
-    let navigation = navigated.clone();
-    let canceled = stop.clone();
-    let deadline = Instant::now() + Duration::from_millis(250);
-    let (sent, result) = channel();
-    app.run_on_main_thread(move || {
-        let own_pid = std::process::id() as i32;
-        let activated = Instant::now() < deadline
-            && !canceled.load(Ordering::Acquire) && !navigation.load(Ordering::Acquire)
-            && appkit::frontmost_pid() == Some(own_pid)
-            && appkit::activate(pid);
-        sent.send(activated).ok();
-    }).ok()?;
-    if !result.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap_or(false) {
-        return Some(false);
-    }
-    while appkit::frontmost_pid() == Some(std::process::id() as i32)
-        && !stop.load(Ordering::Acquire) && !navigated.load(Ordering::Acquire)
-        && Instant::now() < deadline
-    {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    Some(!navigated.load(Ordering::Acquire)
-        && destination.permission(false) == richos_voice::dictation::DeliveryPermission::Paste)
 }
 
 /// V's key code, read on the main thread (Text Input Sources require it).

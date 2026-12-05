@@ -351,17 +351,17 @@ impl Destination {
             && self.field.as_ref().is_some_and(mail_body_has_caret)
     }
 
-    /// The helper may return focus only to the original, identified editor.
-    /// A different foreground app or user navigation leaves recovery to the
-    /// usual draft flow.
-    pub(super) fn app_to_resume(&self, navigated: bool) -> Option<i32> {
-        let own_pid = std::process::id() as i32;
-        self.pid.filter(|pid| *pid != own_pid && !navigated && !self.secure
-            && self.window.is_some() && self.field.is_some() && frontmost_pid() == Some(own_pid))
+    /// An identified editor may receive activation back from our own helper.
+    pub(super) fn activation_target(&self) -> Option<i32> {
+        self.pid.filter(|pid| *pid != std::process::id() as i32 && !self.secure
+            && self.window.is_some() && self.field.is_some())
     }
 
     pub fn permission(&self, navigated: bool) -> DeliveryPermission {
-        let now = Self::capture();
+        let mut now = Self::capture();
+        if now.pid == Some(std::process::id() as i32) && super::appkit::settle_editor(self.pid) {
+            now = Self::capture();
+        }
         let same_app = self.pid.is_some() && self.pid == now.pid;
         let same_window = self.window.as_ref().zip(now.window.as_ref())
             .is_some_and(|(a, b)| unsafe { CFEqual(a.0, b.0) });
