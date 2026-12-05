@@ -305,11 +305,13 @@ struct CachedRanking {
     rows: Vec<Ranked>,
     query_vector: Option<Vec<f32>>,
     selected_passages: HashMap<usize, usize>,
+    revision_path: Option<Vec<usize>>,
 }
 
 struct SearchableCorpus {
     corpus: Arc<Corpus>,
     lexical: Arc<rank::LexicalIndex>,
+    revisions: Arc<crate::revisions::Revisions>,
     media: Vec<Arc<Document>>,
     skipped_media: Vec<corpus::Skipped>,
 }
@@ -326,6 +328,7 @@ impl SearchableCorpus {
 struct CorpusState {
     corpus: Arc<Corpus>,
     lexical: Arc<rank::LexicalIndex>,
+    revisions: Arc<crate::revisions::Revisions>,
     media: BTreeMap<String, Result<Arc<Document>, corpus::Skipped>>,
     media_files: usize,
     passages: usize,
@@ -338,6 +341,7 @@ impl CorpusState {
             passages: corpus.passage_count(),
             corpus,
             lexical: Arc::new(lexical),
+            revisions: Arc::default(),
             media: BTreeMap::new(),
             media_files: 0,
             snapshot: OnceLock::new(),
@@ -354,7 +358,7 @@ impl CorpusState {
                     Err(skipped) => skipped_media.push(skipped.clone()),
                 }
             }
-            Arc::new(SearchableCorpus { corpus: self.corpus.clone(), lexical: self.lexical.clone(), media, skipped_media })
+            Arc::new(SearchableCorpus { corpus: self.corpus.clone(), lexical: self.lexical.clone(), revisions: self.revisions.clone(), media, skipped_media })
         }).clone()
     }
 
@@ -652,7 +656,10 @@ impl SearchService {
         };
         let base = Arc::new(pending.corpus);
         let Some(lexical) = rank::LexicalIndex::build(&base, || self.background_stopping()) else { return };
-        self.publish_corpus(CorpusState::new(base.clone(), lexical));
+        let Some(revisions) = crate::revisions::Revisions::build(&base, &stopped) else { return };
+        let mut state = CorpusState::new(base.clone(), lexical);
+        state.revisions = Arc::new(revisions);
+        self.publish_corpus(state);
         if self.0.folders.is_some() && base.roots.is_empty() {
             self.set_meaning(MeaningStatus::Unavailable { reason: "None of the selected search folders can be read.".into() });
             return;
@@ -1321,9 +1328,15 @@ impl SearchService {
             generation: response.status.generation,
             scope: scope.cloned(),
         };
+        let revision_current = |index: usize| {
+            let doc = &docs[index];
+            !obsolete() && scope.is_none_or(|scope| corpus.in_scope(&doc.rel_path, scope))
+                && current(corpus, doc)
+        };
         let cached = self.0.last.lock().unwrap().as_ref()
             .filter(|(k, ranking)| *k == key && Arc::ptr_eq(&ranking.snapshot, &snapshot))
             .map(|(_, ranking)| ranking.clone());
+        let cached = cached.filter(|ranking| ranking.revision_path.as_ref().is_none_or(|path| path.iter().copied().all(revision_current)));
         let ranked = match cached {
             Some(r) => r,
             None => {
@@ -1354,8 +1367,20 @@ impl SearchService {
                 } else {
                     HashMap::new()
                 };
+                let revision_path = request.super_finder.then(|| parsed.latest_topic()).flatten().and_then(|topic| {
+                    let phase = Instant::now();
+                    let checked = std::cell::RefCell::new(HashMap::new());
+                    let fresh = |doc| {
+                        if obsolete() { return false; }
+                        *checked.borrow_mut().entry(doc).or_insert_with(|| revision_current(doc))
+                    };
+                    snapshot.revisions.add_linked_results(&mut rows, docs, topic, &fresh);
+                    let path = snapshot.revisions.promote(&mut rows, docs, topic, fresh);
+                    trace_query_stage(if path.is_some() { "revision_promoted" } else { "revision_no_match" }, phase);
+                    path
+                });
                 if obsolete() { return None; }
-                let ranked = Arc::new(CachedRanking { snapshot: snapshot.clone(), rows, query_vector, selected_passages });
+                let ranked = Arc::new(CachedRanking { snapshot: snapshot.clone(), rows, query_vector, selected_passages, revision_path });
                 let mut last = self.0.last.lock().unwrap();
                 if response.effective.super_finder == effective.super_finder
                     && self.0.generation.load(Ordering::SeqCst) == generation

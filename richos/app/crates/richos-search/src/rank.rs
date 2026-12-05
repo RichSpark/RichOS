@@ -258,6 +258,8 @@ pub enum Why {
     Both,
     Meaning,
     Words,
+    #[serde(rename = "newer revision")]
+    Revision,
 }
 
 #[derive(Clone, Debug, PartialEq)]

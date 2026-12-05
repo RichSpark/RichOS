@@ -3,8 +3,8 @@
 //! truthful fallback, current-source checks, restart reconciliation and Open original.
 use richos_search::corpus::{FolderScope, MetadataSource};
 use richos_search::embed::{ConceptEmbedder, Embedder};
-use richos_search::manifest::{point_id, Manifest, SourceEntry, SourceState};
 use richos_search::rank::Why;
+use richos_search::manifest::{point_id, Manifest, SourceEntry, SourceState};
 use richos_search::service::{index_dir, Config, Empty, FolderSetConfig, MeaningStatus, SearchRequest, SearchService, Tuning};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -69,6 +69,135 @@ fn ask(service: &SearchService, query: &str, super_finder: bool, strict: bool) -
 
 fn files(r: &richos_search::SearchResponse) -> Vec<String> {
     r.hits.iter().map(|h| h.rel_path.clone()).collect()
+}
+
+#[test]
+fn latest_topic_follows_current_revision_links_within_the_search_scope() {
+    let (folder, cache) = fixture_copy("revision-chain");
+    let folder = folder.canonicalize().unwrap();
+    for (path, content) in [
+        ("original.md", "# Polaris expense approval guide\n\nHow to approve employee travel."),
+        ("changes/second.md", "# New form fields\n\nUpdated version of [the prior guide](../original.md)."),
+        ("changes/final.md", "# New reimbursement limits\n\nCopied forward from `second.md` with the limits changed."),
+        ("changes/unrelated.md", "# Payroll\n\nSee `final.md` for expense approval."),
+    ] {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let service = start(&folder, &cache, Arc::new(AtomicUsize::new(0)));
+    let query = "last polaris expense approval guide";
+    let (result, stages) = richos_search::service::capture_query_stages(|| ask(&service, query, true, false));
+    assert_eq!(result.hits[0].rel_path, "changes/final.md");
+    assert_eq!(serde_json::to_value(result.hits[0].why).unwrap(), "newer revision");
+    assert!(stages.iter().any(|(stage, _)| *stage == "revision_promoted"));
+    assert_eq!(ask(&service, query, false, false).hits[0].rel_path, "original.md");
+    assert_eq!(ask(&service, "Show me the latest Polaris expense approval guide", true, false).hits[0].rel_path, "changes/final.md");
+    assert!(ask(&service, "polaris expense approval guide", true, false).hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
+    assert!(ask(&service, "last \"expense approval\"", true, true).hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
+
+    let scope = FolderScope::normalized(vec![folder.join("changes")]);
+    let request = SearchRequest { query: query.into(), super_finder: true, strict: false, offset: 0, limit: 5 };
+    let scoped = service.search_in_folders_while_current(&request, Some(&scope), &|| false).unwrap();
+    assert!(scoped.hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
+    assert_eq!(serde_json::to_value(ask(&service, query, true, false).hits[0].why).unwrap(), "newer revision");
+    std::fs::remove_file(folder.join("changes/second.md")).unwrap();
+    assert!(ask(&service, query, true, false).hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
+    service.shutdown();
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn latest_revision_still_ranks_when_query_embedding_times_out() {
+    let (folder, cache) = fixture_copy("latest-model-timeout");
+    let folder = folder.canonicalize().unwrap();
+    for (path, content) in [
+        ("round-70/README.md", "# Round 70: onboarding on first install\n\nRichOS onboarding."),
+        ("round-117/README.md", "# Round 117: tools come with Rich\n\nRichOS onboarding now includes eight tools."),
+        ("round-117.1/README.md", "# Round 117.1: the pointer\n\nCopied forward from `../round-117/README.md`."),
+        ("round-117.2/README.md", "# Round 117.2: new words for the tools\n\nCopied forward from `../round-117.1/README.md`."),
+    ] {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    struct QueryTimeout(ConceptEmbedder);
+    impl Embedder for QueryTimeout {
+        fn identity(&self) -> String { self.0.identity() }
+        fn dimension(&self) -> usize { self.0.dimension() }
+        fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> { self.0.embed(texts) }
+        fn embed_query(&self, _: &[&str]) -> Result<Vec<Vec<f32>>, String> { Err("temporary query timeout".into()) }
+    }
+    let service = SearchService::start(Config {
+        root: Some(folder.clone()),
+        cache: Ok(cache),
+        make_embedder: Box::new(|| Ok(Box::new(QueryTimeout(ConceptEmbedder::stand_in())))),
+        busy: None,
+        tuning: Tuning::default(),
+    });
+    service.wait_idle();
+    assert!(matches!(service.status().meaning, MeaningStatus::Ready { .. }));
+    for query in ["last richos onboarding round", "last onboarding round"] {
+        let result = ask(&service, query, true, false);
+        assert!(!result.effective.super_finder);
+        assert_eq!(result.hits[0].rel_path, "round-117.2/README.md", "{query}");
+        assert_eq!(result.hits[0].why, Why::Revision, "{query}");
+        assert_eq!(ask(&service, query, false, false).hits[0].rel_path, "round-70/README.md");
+    }
+    service.shutdown();
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn numbered_editions_and_document_links_respect_the_requested_topic() {
+    let (folder, cache) = fixture_copy("edition-topic");
+    let folder = folder.canonicalize().unwrap();
+    for number in 7..12 {
+        let path = folder.join(format!("safety-drill-aurora-round-{number}.md"));
+        std::fs::write(path, format!("# Aurora safety drill round {number}\n\nSafety drill debrief and action items.")).unwrap();
+    }
+    for (name, text) in [
+        ("round-12.2-aurora-drill.md", "# Round 12.2: Aurora drill\n\nSafety drill debrief and action items."),
+        ("safety-drill-borealis-round-73.md", "# Borealis safety drill round 73\n\nShares a checklist with the Aurora safety drill."),
+        ("safety-drill-borealis-round-74.md", "# Borealis safety drill round 74\n\nShares a checklist with the Aurora safety drill."),
+        ("alder-expenses-9.md", "# Alder expense rules 9\n\nHow to claim expenses."),
+        ("alder-expenses-10.md", "# Alder expense rules 10\n\nHow to claim expenses."),
+        ("round-100/README.md", "# Round 100: setup for the whole suite\n\nThe setup lists Aurora and the safety drill in the menu."),
+        ("round-101/README.md", "# Round 101: setup refinements\n\nCopied forward from `../round-100/README.md`."),
+        ("round-102/README.md", "# Round 102: Cedar expense rules\n\nHow to claim expenses."),
+        ("round-103/README.md", "# Round 103: Cedar expense rules\n\nHow to claim expenses."),
+        ("round-104/README.md", "# Round 104: an unrelated project and Cedar\n\nCross-project handoff."),
+        ("expense guide.md", "# Polaris expense approval guide\n\nHow to approve employee travel."),
+        ("travel.md", "# New travel handbook\n\nSupersedes the old rule. For approvals see [expense guide](expense%20guide.md)."),
+        ("draft.md", "# Draft forms\n\nRevision of [expense guide](expense%20guide.md)."),
+        ("approved.md", "# Approved forms\n\nRevision of [expense guide](expense%20guide.md)."),
+        ("current.md", "# Approved reimbursement changes\n\nSupersedes the [approved forms](approved.md)."),
+    ] {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    for (name, seconds) in [("draft.md", 4), ("approved.md", 2), ("current.md", 5), ("travel.md", 6)] {
+        std::fs::File::open(folder.join(name)).unwrap().set_times(std::fs::FileTimes::new()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + seconds))).unwrap();
+    }
+    let service = start(&folder, &cache, Arc::new(AtomicUsize::new(0)));
+    let newest = ask(&service, "last aurora safety drill round", true, false);
+    assert_eq!(newest.hits[0].rel_path, "round-12.2-aurora-drill.md");
+    assert_eq!(newest.hits[0].why, Why::Revision);
+    let bare = ask(&service, "newest Alder expense rules", true, false);
+    assert_eq!(bare.hits[0].rel_path, "alder-expenses-10.md");
+    assert_eq!(bare.hits[0].why, Why::Revision);
+    let directory_round = ask(&service, "latest Cedar round", true, false);
+    assert_eq!(directory_round.hits[0].rel_path, "round-103/README.md");
+    assert_eq!(directory_round.hits[0].why, Why::Revision);
+    for query in ["Show me the latest Polaris expense approval guide", "What’s the latest Polaris expense approval guide?", "Latest version of the Polaris expense approval guide"] {
+        let linked = ask(&service, query, true, false);
+        assert_eq!(linked.hits[0].rel_path, "current.md");
+        assert_eq!(linked.hits[0].why, Why::Revision);
+    }
+    service.shutdown();
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
 
 #[test]

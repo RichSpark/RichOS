@@ -19,6 +19,7 @@ pub mod excerpt;
 pub mod manifest;
 pub mod query;
 pub mod rank;
+mod revisions;
 #[cfg(target_os = "macos")]
 mod resident_vectors;
 pub mod service;
