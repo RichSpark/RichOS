@@ -207,7 +207,7 @@ pub(super) fn usable(destination: &insert::Destination, text: &str) -> bool {
         && !text
             .chars()
             .any(|ch| (ch.is_control() && ch != '\n') || matches!(ch, '\u{2028}' | '\u{2029}'))
-        && (!text.contains('\n') || destination.accepts_prose() || destination.is_richos())
+        && (!text.contains('\n') || destination.accepts_multiline_dictation())
 }
 
 #[cfg(test)]

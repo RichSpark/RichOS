@@ -334,6 +334,19 @@ impl Destination {
         false
     }
 
+    pub fn accepts_multiline_dictation(&self) -> bool {
+        if self.is_richos() || self.accepts_prose() {
+            return true;
+        }
+        // Mail's message body can be exposed as a WebKit area. Only consider
+        // it when it exposes a caret or selection, never a subject field or
+        // an arbitrary web view. Normal paste identity checks still apply.
+        self.pid.and_then(bundle_of).as_deref() == Some("com.apple.mail")
+            && self.field.as_ref().is_some_and(|field|
+                string_attribute(field.0, "AXRole").as_deref() == Some("AXWebArea")
+                    && selected_range(field).is_some())
+    }
+
     pub fn permission(&self, navigated: bool) -> DeliveryPermission {
         let now = Self::capture();
         let same_app = self.pid.is_some() && self.pid == now.pid;
