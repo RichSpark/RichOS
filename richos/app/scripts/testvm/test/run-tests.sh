@@ -2107,6 +2107,10 @@ t "tcc-grant: a signed app's identifier and services read, each refusal, and not
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tcc-grant.test.py" >"$TMP/tcc-grant.log" 2>&1; ok $? "$(cat "$TMP/tcc-grant.log")"
 t_done
 
+t "mail-loopback and mail-account: the empty mailbox answers IMAP over TLS, SMTP refuses every message, each refusal, and nothing trusted outside a virtual machine"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/mail-loopback.test.py" >"$TMP/mail-loopback.log" 2>&1; ok $? "$(cat "$TMP/mail-loopback.log")"
+t_done
+
 t "hid-move: a move as a hardware mouse reports it (reports at a rate, deltas adding up to the distance), each refusal, and nothing posted outside a virtual machine"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/hid-move.test.py" >"$TMP/hid-move.log" 2>&1; ok $? "$(cat "$TMP/hid-move.log")"
 t_done
