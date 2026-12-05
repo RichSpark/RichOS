@@ -18,6 +18,7 @@ struct Edition {
     kind: &'static str,
     number: Vec<u32>,
     directory: String,
+    name: Vec<String>,
     folder_edition: bool,
 }
 
@@ -25,12 +26,18 @@ struct Edition {
 struct SeriesKey<'a> {
     directory: &'a str,
     kind: &'a str,
+    label: &'a [String],
     folder_edition: bool,
 }
 
 impl Edition {
-    fn series(&self) -> SeriesKey<'_> {
-        SeriesKey { directory: &self.directory, kind: self.kind, folder_edition: self.folder_edition }
+    fn series(&self, subject: &[&str]) -> SeriesKey<'_> {
+        // Include the leading name through its first query term. For example,
+        // "Aurora drill" and "Aurora safety drill" share the Aurora label, but
+        // "Borealis safety drill" cannot inherit their higher title relevance.
+        let label_end = self.name.iter().position(|word| subject.iter().any(|term| has_word(word, term)))
+            .map_or(self.name.len(), |index| index + 1);
+        SeriesKey { directory: &self.directory, kind: self.kind, label: &self.name[..label_end], folder_edition: self.folder_edition }
     }
 }
 
@@ -90,11 +97,11 @@ impl Revisions {
             let subject_in_lead = subject.len() > 1 && subject.iter().any(|word| has_word(lead, word));
             let full = subject.iter().all(|word| has_word(&doc.folded_title, word) || has_word(&doc.folded_text, word));
             if !full || (titled == 0 && !subject_in_lead) { continue; }
-            if linked && (requested_kind.is_none() || numbered.is_some()) {
+            if linked && (matches!(requested_kind, None | Some("version")) || numbered.is_some()) {
                 links.push((titled, index, row.doc));
             }
             if let Some(edition) = numbered.filter(|_| titled > 0 && (titled == subject.len() || subject_in_lead)) {
-                series.entry(edition.series()).or_default().push((titled, index, row.doc));
+                series.entry(edition.series(&subject)).or_default().push((titled, index, row.doc));
             }
         }
 
@@ -121,7 +128,7 @@ impl Revisions {
         links.sort_unstable_by_key(|&(title, index, _)| (std::cmp::Reverse(title), index));
         let mut best = best_series;
         for (title_matches, rank, seed) in links.into_iter().take(MAX_WALK) {
-            let series = self.editions.get(&seed).map(Edition::series);
+            let series = self.editions.get(&seed).map(|edition| edition.series(&subject));
             let mut candidate = Candidate { title_matches, rank, series, path: Vec::new() };
             let related = best.as_ref().filter(|best| series.is_some() && series == best.series);
             if related.is_none() && best.as_ref().is_some_and(|best| candidate.relevance() <= best.relevance()) {
@@ -129,9 +136,9 @@ impl Revisions {
             }
             let Some(path) = self.latest_branch(seed, docs, &allowed) else { continue };
             if let Some(related) = related {
-                let next = self.editions.get(path.last().unwrap());
-                let previous = self.editions.get(related.path.last().unwrap());
-                if next.zip(previous).is_some_and(|(next, previous)| next.number < previous.number) {
+                let next = *path.last()?;
+                let previous = *related.path.last()?;
+                if !path.contains(&previous) && self.compare_current(next, previous, docs, &subject).is_lt() {
                     continue;
                 }
                 candidate.title_matches = related.title_matches;
@@ -152,6 +159,14 @@ impl Revisions {
         result.why = Why::Revision;
         rows.insert(0, result);
         Some(path)
+    }
+
+    fn compare_current(&self, next: usize, previous: usize, docs: Documents<'_>, subject: &[&str]) -> std::cmp::Ordering {
+        let date = |doc: usize| (docs[doc].modified_ms, std::cmp::Reverse(doc));
+        match self.editions.get(&next).zip(self.editions.get(&previous)) {
+            Some((a, b)) if a.series(subject) == b.series(subject) => a.number.cmp(&b.number).then_with(|| date(next).cmp(&date(previous))),
+            _ => date(next).cmp(&date(previous)),
+        }
     }
 
     fn latest_branch(&self, seed: usize, docs: Documents<'_>, allowed: &impl Fn(usize) -> bool) -> Option<Vec<usize>> {
@@ -206,30 +221,35 @@ fn edition(doc: &Document) -> Option<Edition> {
     let stem = Path::new(file).file_stem()?.to_str()?;
     let enclosing = directory.rsplit_once('/').or_else(|| (!directory.is_empty()).then_some(("", directory)));
     if stem.eq_ignore_ascii_case("readme") || stem.eq_ignore_ascii_case("index") {
-        if let Some((parent, (kind, number))) = enclosing.and_then(|(parent, name)| edition_number(name).map(|ordinal| (parent, ordinal))) {
-            return Some(Edition { kind, number, directory: parent.into(), folder_edition: true });
+        if let Some((parent, (kind, number, name))) = enclosing.and_then(|(parent, name)| edition_parts(name, false).map(|ordinal| (parent, ordinal))) {
+            return Some(Edition { kind, number, directory: parent.into(), name, folder_edition: true });
         }
     }
-    let (kind, number) = edition_number(stem).or_else(|| edition_number(&doc.folded_title))?;
-    Some(Edition { kind, number, directory: directory.into(), folder_edition: false })
+    let (kind, number, name) = edition_parts(stem, true).or_else(|| edition_parts(&doc.folded_title, false))?;
+    Some(Edition { kind, number, directory: directory.into(), name, folder_edition: false })
 }
 
-fn edition_number(text: &str) -> Option<(&'static str, Vec<u32>)> {
+fn edition_parts(text: &str, bare_suffix: bool) -> Option<(&'static str, Vec<u32>, Vec<String>)> {
     let text = fold(text);
-    let mut tokens = text.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|token| !token.is_empty());
-    while let Some(token) = tokens.next() {
-        let (kind, version) = if let Some(kind) = series_kind(token) {
-            (kind, tokens.next().unwrap_or_default())
-        } else if let Some(version) = token.strip_prefix('v').filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) {
-            ("version", version)
-        } else { continue };
-        let version = version.trim_end_matches('.');
-        if let Ok(mut number) = version.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>() {
-            while number.len() > 1 && number.last() == Some(&0) { number.pop(); }
-            return Some((kind, number));
+    let tokens: Vec<_> = text.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|token| !token.is_empty()).collect();
+    let name = |words: &[&str]| words.iter().copied().filter(|word| !matches!(*word, "a" | "an" | "the")).map(str::to_owned).collect();
+    for (index, &token) in tokens.iter().enumerate() {
+        let explicit = series_kind(token).zip(tokens.get(index + 1).copied()).or_else(|| {
+            token.strip_prefix('v').map(|version| ("version", version))
+        });
+        if let Some((kind, number)) = explicit.and_then(|(kind, version)| ordinal(version).map(|number| (kind, number))) {
+            return Some((kind, number, name(&tokens[..index])));
         }
     }
-    None
+    let (suffix, stem) = tokens.split_last()?;
+    if !bare_suffix || stem.is_empty() || !stem.last()?.starts_with(char::is_alphabetic) { return None; }
+    Some(("version", ordinal(suffix)?, name(stem)))
+}
+
+fn ordinal(text: &str) -> Option<Vec<u32>> {
+    let mut number = text.trim_end_matches('.').split('.').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>().ok()?;
+    while number.len() > 1 && number.last() == Some(&0) { number.pop(); }
+    Some(number)
 }
 
 fn revision_targets(paragraph: &str) -> Vec<&str> {
@@ -238,13 +258,19 @@ fn revision_targets(paragraph: &str) -> Vec<&str> {
     let mut targets = Vec::new();
     for cue in ["copied forward", "supersedes", "updated version of", "revision of", "revised version of", "replaces"] {
         for (at, _) in lower.match_indices(cue) {
-            if lower[..at].chars().next_back().is_some_and(char::is_alphanumeric) { continue; }
+            if lower[..at].chars().next_back().is_some_and(char::is_alphanumeric)
+                || lower[at + cue.len()..].starts_with(char::is_alphanumeric) { continue; }
             let mut tail = paragraph[at + cue.len()..].trim_start();
             if cue == "copied forward" {
                 let Some(at) = tail.find(['[', '`', '<']) else { continue };
                 let lead = &tail[..at];
                 if lead.contains(['.', ';', '!', '?']) || lead.split_whitespace().count() > 8 { continue; }
                 tail = &tail[at..];
+            } else {
+                let article = tail.split_whitespace().next().unwrap_or_default();
+                if ["a", "an", "the"].iter().any(|word| article.eq_ignore_ascii_case(word)) {
+                    tail = tail[article.len()..].trim_start();
+                }
             }
             while let Some((target, after)) = direct_target(tail) {
                 targets.push(target);
@@ -259,7 +285,8 @@ fn revision_targets(paragraph: &str) -> Vec<&str> {
 
 fn direct_target(text: &str) -> Option<(&str, &str)> {
     if let Some(link) = text.strip_prefix('[') {
-        let (_, rest) = link.split_once("](")?;
+        let (_, rest) = link.split_once(']')?;
+        let rest = rest.strip_prefix('(')?;
         let (target, after) = rest.split_once(')')?;
         return Some((target.trim(), after));
     }
@@ -327,11 +354,13 @@ mod tests {
         assert_eq!(revision_targets("This supersedes [the checklist](checklist.md). For approvals, see [guide](guide.md)."), ["checklist.md"]);
         assert_eq!(revision_targets("Supersedes approval #43. See [roadmap](roadmap.md)."), [] as [&str; 0]);
         assert_eq!(revision_targets("Copied forward unchanged (its README: `../v4/README.md`)."), ["../v4/README.md"]);
+        assert_eq!(revision_targets("Supersedes the [prior guide](guide.md)."), ["guide.md"]);
+        assert_eq!(revision_targets("Supersedes [the checklist][checks]. See [guide](guide.md)."), [] as [&str; 0]);
     }
 
     #[test]
     fn versions_compare_as_numbers() {
-        assert!(edition_number("alpha-round-12.10").unwrap().1 > edition_number("Round 12.2: Alpha").unwrap().1);
-        assert_eq!(edition_number("v12.0"), edition_number("Version 12"));
+        assert!(edition_parts("alpha-round-12.10", false).unwrap().1 > edition_parts("Round 12.2: Alpha", false).unwrap().1);
+        assert_eq!(edition_parts("v12.0", false), edition_parts("Version 12", false));
     }
 }

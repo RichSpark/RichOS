@@ -117,13 +117,17 @@ fn numbered_editions_and_document_links_respect_the_requested_topic() {
     }
     for (name, text) in [
         ("aurora-drill-round-12.2.md", "# Aurora drill round 12.2\n\nSafety drill debrief and action items."),
+        ("borealis-safety-drill-round-73.md", "# Borealis safety drill round 73\n\nShares a checklist with the Aurora safety drill."),
+        ("borealis-safety-drill-round-74.md", "# Borealis safety drill round 74\n\nShares a checklist with the Aurora safety drill."),
+        ("cedar-expenses-9.md", "# Cedar expense rules 9\n\nHow to claim expenses."),
+        ("cedar-expenses-10.md", "# Cedar expense rules 10\n\nHow to claim expenses."),
         ("round-100/README.md", "# Round 100: setup for the whole suite\n\nThe setup lists Aurora and the safety drill in the menu."),
         ("round-101/README.md", "# Round 101: setup refinements\n\nCopied forward from `../round-100/README.md`."),
         ("expense guide.md", "# Polaris expense approval guide\n\nHow to approve employee travel."),
         ("travel.md", "# New travel handbook\n\nSupersedes the old rule. For approvals see [expense guide](expense%20guide.md)."),
         ("draft.md", "# Draft forms\n\nRevision of [expense guide](expense%20guide.md)."),
         ("approved.md", "# Approved forms\n\nRevision of [expense guide](expense%20guide.md)."),
-        ("current.md", "# Approved reimbursement changes\n\nSupersedes [approved forms](approved.md)."),
+        ("current.md", "# Approved reimbursement changes\n\nSupersedes the [approved forms](approved.md)."),
     ] {
         let path = folder.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -137,9 +141,14 @@ fn numbered_editions_and_document_links_respect_the_requested_topic() {
     let newest = ask(&service, "last aurora safety drill round", true, false);
     assert_eq!(newest.hits[0].rel_path, "aurora-drill-round-12.2.md");
     assert_eq!(newest.hits[0].why, Why::Revision);
-    let linked = ask(&service, "Show me the latest Polaris expense approval guide", true, false);
-    assert_eq!(linked.hits[0].rel_path, "current.md");
-    assert_eq!(linked.hits[0].why, Why::Revision);
+    let bare = ask(&service, "newest Cedar expense rules", true, false);
+    assert_eq!(bare.hits[0].rel_path, "cedar-expenses-10.md");
+    assert_eq!(bare.hits[0].why, Why::Revision);
+    for query in ["Show me the latest Polaris expense approval guide", "What’s the latest Polaris expense approval guide?", "Latest version of the Polaris expense approval guide"] {
+        let linked = ask(&service, query, true, false);
+        assert_eq!(linked.hits[0].rel_path, "current.md");
+        assert_eq!(linked.hits[0].why, Why::Revision);
+    }
     service.shutdown();
     std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }

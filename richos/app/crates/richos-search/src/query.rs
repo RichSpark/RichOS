@@ -31,7 +31,7 @@ impl ParsedQuery {
         if self.unmatched_quote || !self.spans.is_empty() {
             return None;
         }
-        let introduction = |word: &String| matches!(word.as_str(), "show" | "find" | "give" | "tell" | "please" | "pull" | "locate" | "open" | "get" | "looking" | "look" | "see" | "want" | "need");
+        let introduction = |word: &String| matches!(word.as_str(), "show" | "find" | "give" | "tell" | "please" | "pull" | "locate" | "open" | "get" | "looking" | "look" | "see" | "want" | "need" | "what's" | "what’s");
         let start = self.words.iter().position(|word| !introduction(word))?;
         let words = &self.words[start..];
         let (first, rest) = words.split_first()?;
