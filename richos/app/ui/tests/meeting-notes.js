@@ -521,7 +521,18 @@ async function main() {
     await page.evaluate(() => window.__RICHOS_MOCK__.meetingSet({audioBusy:false}));
     await page.getByRole("button",{name:"Play from 00:01"}).waitFor();
     await page.getByText(/Approximate playback/).waitFor();
-    await page.getByRole("button",{name:"Review quote",exact:true}).click();
+    const reviewQuote = page.getByRole("button",{name:"Review quote",exact:true});
+    const gap = await reviewQuote.evaluate(button => {
+      const label = button.parentElement.querySelector("strong");
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const control = button.getBoundingClientRect();
+      return Math.min(...Array.from(range.getClientRects(), line =>
+        Math.max(control.left - line.right, control.top - line.bottom,
+          line.left - control.right, line.top - control.bottom)));
+    });
+    assert(gap >= 5, `The quote summary and Review quote need visible spacing (gap ${gap}px)`);
+    await reviewQuote.click();
     const copy = page.getByRole("button",{name:"Copy quote",exact:true});
     assert(await copy.isDisabled(),"review required");
     await page.locator(".rb-review input").check();

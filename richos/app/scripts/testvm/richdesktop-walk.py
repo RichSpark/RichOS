@@ -50,6 +50,9 @@ is full again; the Dock row is read from the accessibility tree and the menu bar
 (the Arrange walk). Each tile is taken hold of beside its name as OCR reads it.
 The pictures are judged beside round 112's captures (beside.py) and their text measured (contrast.py).
 
+--save-view-copy checks the short, one-window Save This View sheet in light and dark. It leaves
+guest cleanup to its owning run-walk.py process.
+
 Every check goes to DIR/checks.json and every look to DIR/*.png; a failed check is recorded and the
 walk goes on. RichDesktop is quit from its own menu at the end and its process confirmed gone.
 Nothing plays sound and nothing runs on this Mac's screen. canvas_rects and sweep_rect are tested
@@ -728,6 +731,43 @@ class Walk:
         restored = all(now.get(k) == before.get(k) for k in before if k[1] in titles)
         self.record("1280 x 800: RichDesktop -> Step Out returns every window to where it was", restored)
 
+    def save_view_copy(self):
+        """Check the drawn sheet copy in both appearances. AX also exposes clipped text."""
+        code, detail = run([HERE / "guest.sh", self.vm, "--push", HERE / "tcc-grant.py",
+                            "/Users/admin/tcc-grant.py"], 60)
+        if code:
+            self.record("Install guest permission helper", False, detail)
+            return
+        self.grant_ahead()
+        self.fixture(False)
+        self.open_desktop()
+        if not self.status_menu("New Workspace…") or not self.press(RD, "Create Workspace"):
+            self.record("Create a workspace for the Save This View sheet", False)
+            return
+        time.sleep(4)
+        _, rects, titles = self.layout(0.72)
+        point = exposed_point(rects, titles.index("Notes.txt")) if titles and "Notes.txt" in titles else None
+        if point is None or self.click(*point)[0]:
+            self.record("Focus the Notes.txt tile for a one-window saved view", False)
+            return
+        time.sleep(3)
+        for dark in (False, True):
+            theme = "dark" if dark else "light"
+            self.appearance(dark)
+            if not self.status_menu("Save This View…"):
+                self.record(f"{theme}: open the Save This View sheet", False)
+                continue
+            name = f"{theme}-save-view-copy"
+            self.shot(name)
+            self.tree(name)
+            self.record(f"{theme}: the front-to-back row stays readable",
+                        self.ocr(name, r"1[.]\s*Notes[.]txt"))
+            self.record(f"{theme}: the Save This View note starts on screen",
+                        self.ocr(name, "Unchecked windows stay open"))
+            self.record(f"{theme}: the Save This View note is readable to the end",
+                        self.ocr(name, "for that visit"))
+            self.press(RD, "Cancel")
+
     # ------------------------------------------------------------ --fixes (the five fixed looks)
     def appearance(self, dark):
         self.osa('tell application "System Events" to tell appearance preferences to set dark mode to ' + ("true" if dark else "false"))
@@ -1034,12 +1074,15 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--laptop", action="store_true", help="the 1280 x 800 primary fixture (TESTVM_DISPLAY=1280x800)")
     parser.add_argument("--fixes", action="store_true", help="only the five fixed looks, light then dark (with --laptop at 1280 x 800)")
+    parser.add_argument("--save-view-copy", action="store_true", help="check the Save This View note in light and dark")
     parser.add_argument("--arrange", action="store_true", help="Arrange moves with the pointer, Undo through them, and a Dock with no room beside it")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     walk = Walk(args.vm, args.out)
     try:
-        if args.arrange:
+        if args.save_view_copy:
+            walk.save_view_copy()
+        elif args.arrange:
             walk.arrange_moves()
         elif args.fixes:
             walk.fixes(args.laptop)
@@ -1048,9 +1091,10 @@ def main():
     except Exception as error:  # recorded; the quit below still runs
         walk.record("walk step raised", False, repr(error)[:400])
     finally:
-        gone = walk.quit()
-        walk.record("RichDesktop is quit from its own menu and its process is gone", gone)
-        walk.shot("40-quit")
+        if not args.save_view_copy:
+            gone = walk.quit()
+            walk.record("RichDesktop is quit from its own menu and its process is gone", gone)
+            walk.shot("40-quit")
     failed = [c for c in walk.checks if not c["ok"]]
     print(f"{len(walk.checks) - len(failed)} of {len(walk.checks)} checks passed")
     return 1 if failed else 0
