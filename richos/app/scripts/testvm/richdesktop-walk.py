@@ -452,6 +452,43 @@ class Walk:
                     json.dumps(moved))
         return {"titles": [titles[i] for i in chosen[:2]], "before": before, "after": after}
 
+    def check_member_list(self, swept):
+        """Opening the list must leave the same live documents above the canvas."""
+        def documents():
+            script = """ObjC.import('CoreGraphics')
+                JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17,0)))
+                    .filter(w => w.kCGWindowLayer === 0)
+                    .map(w => [w.kCGWindowOwnerName,w.kCGWindowNumber,w.kCGWindowBounds]))"""
+            code, text = self.guest("osascript -l JavaScript -e " + shlex.quote(script))
+            if code:
+                return []
+            rows = json.loads(text)
+            # The canvas is the largest normal-level RichDesktop window.
+            canvas = max((r for r in rows if r[0] == RD),
+                         key=lambda r: r[2]["Width"] * r[2]["Height"], default=None)
+            if not canvas:
+                return []
+            return [(number, tuple(box[k] for k in ("X", "Y", "Width", "Height")))
+                    for app, number, box in rows[:rows.index(canvas)] if app != RD]
+
+        expected = sorted(r for k, r in swept["after"].items() if k[1] in swept["titles"])
+        before = documents()
+        if not self.press(RD, "In this view  ⌄"):
+            self.record("Open the member list over the live pair", False)
+            return
+        self.shot("14-members-open")
+        opened = "title='In This View'" in self.tree("14-members-open")
+        during = documents()
+        self.key(53)
+        tree = self.tree("14-members-closed")
+        closed = "In this view  ⌄" in tree and "title='In This View'" not in tree
+        after = documents()
+        self.record("The same live pair stays above the canvas while the member list opens and closes",
+                    opened and closed and len(expected) == 2 and sorted(r for _, r in before) == expected
+                    and before == during == after,
+                    json.dumps(dict(before=before, during=during, after=after, opened=opened, closed=closed)))
+
+
     def back_on_canvas(self, label, swept, waits=(1, 5)):
         for n, wait in enumerate(waits):
             time.sleep(wait if n == 0 else wait - waits[n - 1])
@@ -522,6 +559,7 @@ class Walk:
         # Back
         swept = self.sweep(pair_a, "14-sweep-a-again")
         if swept:
+            self.check_member_list(swept)
             self.press(RD, "Back")
             self.back_on_canvas("15-back", swept)
         # the menu's Step Out, with a different pair

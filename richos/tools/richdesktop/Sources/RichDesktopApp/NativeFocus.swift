@@ -161,7 +161,6 @@ final class NativeFocus {
                   since presses: UInt32? = nil) async -> Bool {
         let generation = placements.currentGeneration
         let ids = Set(members.map { $0.identity.number })
-        let allowed = Set(ungroupedFrontWindows.map(\.number))
         guard !ids.isEmpty else { return true }
         // Finish keyboard transfer and any required raises behind the same
         // canvas the user is already watching. Once a document is exposed
@@ -183,16 +182,8 @@ final class NativeFocus {
             await placements.raise(ordered, generation: generation, since: presses)
         }
         guard !Task.isCancelled, placements.currentGeneration == generation else { return false }
-        let stack = WindowAccessibility.order().filter { $0.process != owner && $0.frame.intersects(display) }
         panel.level = .normal
-        // Cover the first unrelated window. Ordering below the active
-        // app's last document can send the canvas behind every other app
-        // too. When there is nothing to cover the canvas belongs at back.
-        if let first = stack.first(where: { !ids.contains($0.number) && !allowed.contains($0.number) }) {
-            panel.order(.above, relativeTo: Int(first.number))
-        } else {
-            panel.orderBack(nil)
-        }
+        placeBackdrop(panel, display: display)
         let stable = await observe(timeout: .milliseconds(180)) { self.isOrdered(on: panel, display: display) }
         if !stable {
             let stack = WindowAccessibility.order().filter { $0.frame.intersects(display) }
@@ -205,6 +196,20 @@ final class NativeFocus {
             trace.info("stack did not settle: \(labels.joined(separator: ","), privacy: .public)")
         }
         return stable
+    }
+
+    func placeBackdrop(_ panel: NSPanel, display: CGRect) {
+        let visible = Set(members.map { $0.identity.number }).union(ungroupedFrontWindows.map(\.number))
+        // Cover the first unrelated window. Ordering below the last document
+        // can send the canvas behind unrelated apps on the same display.
+        let first = WindowAccessibility.order().first {
+            $0.process != owner && $0.frame.intersects(display) && !visible.contains($0.number)
+        }
+        if let first {
+            panel.order(.above, relativeTo: Int(first.number))
+        } else {
+            panel.orderBack(nil)
+        }
     }
 
     func isOrdered(on panel: NSPanel, display: CGRect) -> Bool {
