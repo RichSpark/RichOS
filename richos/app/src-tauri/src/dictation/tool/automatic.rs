@@ -201,18 +201,23 @@ pub(super) fn only_fillers(text: &str) -> bool {
         })
 }
 
-pub(super) fn usable(destination: &insert::Destination, text: &str) -> bool {
+pub(super) fn usable(text: &str) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= writing::MAX_CHARACTERS
         && !text
             .chars()
             .any(|ch| (ch.is_control() && ch != '\n') || matches!(ch, '\u{2028}' | '\u{2029}'))
-        && (!text.contains('\n') || destination.accepts_prose() || destination.is_richos())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_multiline_revision_is_valid_independently_of_its_destination() {
+        assert!(usable("Hello,\n\nThanks for writing.\n1. First item."));
+        assert!(!usable("word\u{000d}"));
+    }
 
     #[test]
     fn only_unambiguous_filler_only_transcripts_skip_the_provider() {

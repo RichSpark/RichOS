@@ -18,7 +18,8 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::sel;
 use richos_voice::dictation_bar::{from_cocoa, to_cocoa, Rect};
 use std::ffi::{c_void, CStr};
-use std::sync::OnceLock;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -310,12 +311,85 @@ pub fn app_active() -> bool {
 /// a press on its menu bar item then opened nothing, where the same press with TextEdit active
 /// opened the menu in every other run. The tool is never the front (plan section 6): the front
 /// belongs to the app the words go to.
+#[derive(Clone)]
+struct EditorActivation {
+    pid: i32,
+    navigated: Arc<AtomicBool>,
+}
+
+// Keep the destination through the write worker. Navigation and cancellation
+// revoke it before a later activation can pull the editor to the front.
+static EDITOR: Mutex<Option<EditorActivation>> = Mutex::new(None);
+
+pub(super) fn keep_editor(pid: Option<i32>, navigated: Arc<AtomicBool>) {
+    *EDITOR.lock().unwrap_or_else(|p| p.into_inner()) = pid.map(|pid| EditorActivation { pid, navigated });
+}
+
+pub(super) fn clear_editor() {
+    EDITOR.lock().unwrap_or_else(|p| p.into_inner()).take();
+}
+
+fn editor_to_restore() -> Option<EditorActivation> {
+    EDITOR.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+        .filter(|editor| !editor.navigated.load(Ordering::Acquire)).cloned()
+}
+
+/// If the writer reaches a permission check during the handoff, wait only
+/// while the helper is still in front. The caller must re-read the AX target.
+pub(super) fn settle_editor(pid: Option<i32>) -> bool {
+    let Some(editor) = editor_to_restore().filter(|editor| Some(editor.pid) == pid) else {
+        return false;
+    };
+    // AppKit delivers the notification on its main thread.
+    if objc2::MainThreadMarker::new().is_some() { return false; }
+    let own = std::process::id() as i32;
+    let deadline = Instant::now() + Duration::from_millis(250);
+    while frontmost_pid() == Some(own) && !editor.navigated.load(Ordering::Acquire)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 extern "C-unwind" fn became_active(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
     let front = frontmost_pid();
+    let own = std::process::id() as i32;
+    if let Some(editor) = editor_to_restore() {
+        if front == Some(own) && yield_to_editor(editor.pid) {
+            super::log::line("the tool yielded its activation to the captured editor");
+            return;
+        }
+    }
     deactivate();
     super::log::line(&format!(
         "the tool became the active app (front pid {front:?}); activation handed back, the front belongs to the app the words go to"
     ));
+}
+
+/// Request the original app while this helper still owns activation. Calling
+/// deactivate first lets AppKit choose an unrelated fallback app.
+fn yield_to_editor(pid: i32) -> bool {
+    objc2::rc::autoreleasepool(|_| {
+        let Some(app_class) = AnyClass::get(c"NSApplication") else { return false; };
+        let Some(running_class) = AnyClass::get(c"NSRunningApplication") else { return false; };
+        // SAFETY: this is the AppKit activation notification on the main
+        // thread. Both Objective-C objects are live for this call.
+        unsafe {
+            let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+            let editor: *mut AnyObject = msg_send![running_class, runningApplicationWithProcessIdentifier: pid];
+            if editor.is_null() || frontmost_pid() != Some(std::process::id() as i32)
+                || editor_to_restore().is_none_or(|target| target.pid != pid)
+            {
+                return false;
+            }
+            let supports_yield: bool = msg_send![app, respondsToSelector: sel!(yieldActivationToApplication:)];
+            if supports_yield {
+                let _: () = msg_send![app, yieldActivationToApplication: editor];
+            }
+            msg_send![editor, activateWithOptions: 0usize]
+        }
+    })
 }
 
 /// Give activation back to whatever app had it: `[NSApp deactivate]`.

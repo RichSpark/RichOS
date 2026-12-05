@@ -148,7 +148,7 @@ private func transcribeSession(models: AsrModels, whole: AsrManager, updates: Bo
             let draft = [confirmed, live].filter { !$0.isEmpty }.joined(separator: " ")
             if !draft.isEmpty && draft != lastDraft && draft.utf8.count <= 48_000 {
                 lastDraft = draft
-                try sendPacket(["text": draft])
+                try sendPacket(["text": draft, "partial_samples": received])
             }
         }
     }

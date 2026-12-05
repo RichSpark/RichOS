@@ -975,8 +975,20 @@ impl Tool {
                             if let Some(t) = &self.timings {
                                 t.event("preview_update_missed", serde_json::json!({"reason":reason,"input_ms":input_ms}));
                             }
-                            if !caption_expired { continue; }
-                            self.live_words = None;
+                            let stream_preview = self.streaming.as_ref()
+                                .and_then(|stream| stream.take_preview(received_at, super::live_preview::DISPLAY_MAX_AGE))
+                                .filter(|(_, at)| self.live_words.as_ref().is_none_or(|(_, current)| at > current))
+                                .and_then(|(draft, at)| judge_transcript(&draft).ok().map(|text| (text, at)));
+                            if let Some((words, at)) = stream_preview {
+                                if let Some(t) = &mut self.timings {
+                                    t.preview_stream(received_at.saturating_duration_since(at).as_millis() as u64);
+                                }
+                                self.live_words = Some((words, at));
+                            } else if caption_expired {
+                                self.live_words = None;
+                            } else {
+                                continue;
+                            }
                         }
                         super::live_preview::Update::Unavailable => {
                             if let Some(t) = &self.timings { t.event("preview_unavailable", serde_json::json!({"reason":"model_unavailable"})); }
@@ -1700,6 +1712,9 @@ impl Tool {
             return;
         }
         self.navigated = self.tap.as_ref().map(|t| t.track_destination(true)).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        if !self.instruction_recording() {
+            appkit::keep_editor(self.destination.as_ref().and_then(insert::Destination::activation_target), self.navigated.clone());
+        }
         if let Some(destination) = &self.destination {
             self.pointer_observer = keytap::PointerObserver::start(&self.app, destination.pid, self.navigated.clone());
             if self.pointer_observer.is_none() { log::line("destination pointer observer unavailable; unreadable-field navigation protection is unverified"); }
@@ -1827,6 +1842,9 @@ impl Tool {
             && !self.instruction_recording() && self.recording_model == richos_voice::dictation::MORE_ACCURATE
         {
             if let Some((stream, sender)) = self.stream_models.take() {
+                if self.live_preview_enabled {
+                    stream.enable_preview();
+                }
                 if let Some((early, drafts)) = self.prepare_early_cleanup() {
                     stream.attach(drafts);
                     self.early = Some(early);
@@ -1951,6 +1969,7 @@ impl Tool {
     }
 
     fn end_navigation(&mut self) {
+        appkit::clear_editor();
         if let Some(tap) = &self.tap { tap.track_destination(false); }
         self.pointer_observer = None;
     }
@@ -1960,6 +1979,7 @@ impl Tool {
     }
 
     fn cancel_recording(&mut self) {
+        appkit::clear_editor();
         self.timings.take();
         self.capture_seq += 1;
         self.capture = None;
@@ -2200,12 +2220,14 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                         if learning.as_ref() != Some(&memory.generation) { return None; }
                         memory.respecting_vocabulary(&words, &revision.text, &s.vocabulary)
                     });
-                    if let Some(value) = learned.filter(|value| automatic::usable(destination, value) && destination.accepts_prose()) {
+                    if let Some(value) = learned.filter(|value| automatic::usable(value) && destination.accepts_prose()) {
                         revision.text = value;
                         learned_spelling = true;
                     }
                 }
-                automatic::usable(destination, &revision.text)
+                // Accessibility roles do not establish how a field handles
+                // newlines. The destination handles the ordinary text paste.
+                automatic::usable(&revision.text)
                     .then_some(revision).ok_or(richos_core::writing::Failure::Invalid)
             });
             if let Some(t) = timings {

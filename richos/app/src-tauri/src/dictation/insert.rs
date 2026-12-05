@@ -259,6 +259,12 @@ fn prose_browser_url(value:&str)->bool {
         matches!(url.host_str(),Some("mail.google.com"|"docs.google.com"|"app.slack.com")))
 }
 
+fn web_editor(field: &Owned) -> bool {
+    let role = string_attribute(field.0, "AXRole");
+    (role.as_deref() == Some("AXWebArea") || attribute(field.0, "AXEditableAncestor").is_some())
+        && attribute(field.0, "AXSelectedTextMarkerRange").is_some()
+}
+
 fn selected_range(field:&Owned)->Option<AxRange> {
     let value=attribute(field.0,"AXSelectedTextRange")?;
     let mut range=AxRange {location:0,length:0};
@@ -287,7 +293,8 @@ impl Destination {
                 string_attribute(e.0, attribute_name).as_deref() == Some("AXSecureTextField"))
         });
         let field = focused.filter(|e| string_attribute(e.0, "AXRole").is_some_and(|role|
-            richos_voice::dictation::typing_role(&role)) || attribute(e.0, "AXSelectedTextRange").is_some());
+            richos_voice::dictation::typing_role(&role)) || attribute(e.0, "AXSelectedTextRange").is_some()
+            || web_editor(e));
         let name = pid.and_then(app_name).unwrap_or_else(|| "the destination app".into());
         Self { pid, name, window, field, secure }
     }
@@ -334,8 +341,17 @@ impl Destination {
         false
     }
 
+    /// An identified editor may receive activation back from our own helper.
+    pub(super) fn activation_target(&self) -> Option<i32> {
+        self.pid.filter(|pid| *pid != std::process::id() as i32 && !self.secure
+            && self.window.is_some() && self.field.is_some())
+    }
+
     pub fn permission(&self, navigated: bool) -> DeliveryPermission {
-        let now = Self::capture();
+        let mut now = Self::capture();
+        if now.pid == Some(std::process::id() as i32) && super::appkit::settle_editor(self.pid) {
+            now = Self::capture();
+        }
         let same_app = self.pid.is_some() && self.pid == now.pid;
         let same_window = self.window.as_ref().zip(now.window.as_ref())
             .is_some_and(|(a, b)| unsafe { CFEqual(a.0, b.0) });
