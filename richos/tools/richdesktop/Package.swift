@@ -12,5 +12,6 @@ let package = Package(
         .target(name: "RichDesktopCore"),
         .executableTarget(name: "RichDesktopApp", dependencies: ["RichDesktopCore"]),
         .testTarget(name: "RichDesktopCoreTests", dependencies: ["RichDesktopCore"]),
+        .testTarget(name: "RichDesktopAppTests", dependencies: ["RichDesktopApp"]),
     ]
 )
