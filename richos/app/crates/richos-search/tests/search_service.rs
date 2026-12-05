@@ -108,6 +108,47 @@ fn latest_topic_follows_current_revision_links_within_the_search_scope() {
 }
 
 #[test]
+fn latest_revision_still_ranks_when_query_embedding_times_out() {
+    let (folder, cache) = fixture_copy("latest-model-timeout");
+    let folder = folder.canonicalize().unwrap();
+    for (path, content) in [
+        ("round-70/README.md", "# Round 70: onboarding on first install\n\nRichOS onboarding."),
+        ("round-117/README.md", "# Round 117: tools come with Rich\n\nRichOS onboarding now includes eight tools."),
+        ("round-117.1/README.md", "# Round 117.1: the pointer\n\nCopied forward from `../round-117/README.md`."),
+        ("round-117.2/README.md", "# Round 117.2: new words for the tools\n\nCopied forward from `../round-117.1/README.md`."),
+    ] {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    struct QueryTimeout(ConceptEmbedder);
+    impl Embedder for QueryTimeout {
+        fn identity(&self) -> String { self.0.identity() }
+        fn dimension(&self) -> usize { self.0.dimension() }
+        fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> { self.0.embed(texts) }
+        fn embed_query(&self, _: &[&str]) -> Result<Vec<Vec<f32>>, String> { Err("temporary query timeout".into()) }
+    }
+    let service = SearchService::start(Config {
+        root: Some(folder.clone()),
+        cache: Ok(cache),
+        make_embedder: Box::new(|| Ok(Box::new(QueryTimeout(ConceptEmbedder::stand_in())))),
+        busy: None,
+        tuning: Tuning::default(),
+    });
+    service.wait_idle();
+    assert!(matches!(service.status().meaning, MeaningStatus::Ready { .. }));
+    for query in ["last richos onboarding round", "last onboarding round"] {
+        let result = ask(&service, query, true, false);
+        assert!(!result.effective.super_finder);
+        assert_eq!(result.hits[0].rel_path, "round-117.2/README.md", "{query}");
+        assert_eq!(result.hits[0].why, Why::Revision, "{query}");
+        assert_eq!(ask(&service, query, false, false).hits[0].rel_path, "round-70/README.md");
+    }
+    service.shutdown();
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn numbered_editions_and_document_links_respect_the_requested_topic() {
     let (folder, cache) = fixture_copy("edition-topic");
     let folder = folder.canonicalize().unwrap();

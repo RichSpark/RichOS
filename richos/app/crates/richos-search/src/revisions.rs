@@ -15,43 +15,35 @@ pub(crate) struct Revisions {
 }
 
 struct Edition {
-    kind: &'static str,
     number: Vec<u32>,
-    directory: String,
-    name: Vec<String>,
-    folder_edition: bool,
+    series: Series,
+    stem: Vec<String>,
+    title: Vec<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct SeriesKey<'a> {
-    directory: &'a str,
-    kind: &'a str,
-    label: &'a [String],
-    folder_edition: bool,
+#[derive(PartialEq, Eq, Hash)]
+struct Series {
+    directory: String,
+    kind: &'static str,
+    folder_name: Option<Vec<String>>,
 }
 
 impl Edition {
-    fn series(&self, subject: &[&str]) -> SeriesKey<'_> {
-        // Include the title's leading name through its first query term.
-        // Paths can share a prefix that is unrelated to the title's subject.
-        let label_end = self.name.iter().position(|word| subject.iter().any(|term| has_word(word, term)))
-            .map_or(self.name.len(), |index| index + 1);
-        let label = if self.folder_edition { &[][..] } else { &self.name[..label_end] };
-        SeriesKey { directory: &self.directory, kind: self.kind, label, folder_edition: self.folder_edition }
+    fn same_series(&self, other: &Self) -> bool {
+        if self.series != other.series { return false; }
+        // A recurring filename or named enclosing folder establishes identity.
+        // Otherwise require the headings to agree, allowing a shortened title.
+        (!self.stem.is_empty() && self.stem == other.stem)
+            || self.series.folder_name.as_ref().is_some_and(|name| !name.is_empty())
+            || self.title.iter().filter(|word| other.title.binary_search(word).is_ok()).take(2).count() == 2
+            || (self.title.len() == 1 && title_subset(&self.title, &other.title))
+            || (other.title.len() == 1 && title_subset(&other.title, &self.title))
+            || (self.number[0] == other.number[0] && self.title.iter().any(|word| other.title.binary_search(word).is_ok()))
     }
 }
 
-struct Candidate<'a> {
-    title_matches: usize,
-    rank: usize,
-    series: Option<SeriesKey<'a>>,
-    path: Vec<usize>,
-}
-
-impl Candidate<'_> {
-    fn relevance(&self) -> (usize, std::cmp::Reverse<usize>) {
-        (self.title_matches, std::cmp::Reverse(self.rank))
-    }
+fn title_subset(a: &[String], b: &[String]) -> bool {
+    !a.is_empty() && a.iter().all(|word| b.binary_search(word).is_ok())
 }
 
 impl Revisions {
@@ -75,105 +67,101 @@ impl Revisions {
         Some(revisions)
     }
 
-    /// Link evidence inherits the topic of its predecessor. Inferred editions
-    /// must each identify the topic themselves and belong to the same series.
-    pub(crate) fn promote(&self, rows: &mut Vec<Ranked>, docs: Documents<'_>, topic: &[String],
-        allowed: impl Fn(usize) -> bool,
-    ) -> Option<Vec<usize>> {
-        let requested_kind = topic.iter().find_map(|word| series_kind(word));
-        let subject: Vec<_> = topic.iter().filter(|word| series_kind(word).is_none()).map(String::as_str).collect();
-        if subject.is_empty() { return None; }
-        let mut links = Vec::new();
-        let mut series: HashMap<SeriesKey<'_>, Vec<_>> = HashMap::new();
-        for (index, row) in rows.iter().enumerate() {
-            let numbered = self.editions.get(&row.doc).filter(|edition| requested_kind.is_none_or(|kind| kind == edition.kind));
-            let linked = self.successors.contains_key(&row.doc);
-            if !linked && numbered.is_none() { continue; }
-            let doc = &docs[row.doc];
-            let titled = subject.iter().filter(|word| has_word(&doc.folded_title, word)).count();
-            let lead = prefix(&doc.folded_text, 220);
-            // An incidental body mention cannot seed a revision walk. A lead
-            // can corroborate a multiword topic even if the heading is short.
-            let subject_in_lead = subject.len() > 1 && subject.iter().any(|word| has_word(lead, word));
-            let full = subject.iter().all(|word| has_word(&doc.folded_title, word) || has_word(&doc.folded_text, word));
-            if !full || (titled == 0 && !subject_in_lead) { continue; }
-            if linked && (matches!(requested_kind, None | Some("version")) || numbered.is_some()) {
-                links.push((titled, index, row.doc));
-            }
-            if let Some(edition) = numbered.filter(|_| titled > 0 && (titled == subject.len() || subject_in_lead)) {
-                let named_topic = edition.name.first().is_some_and(|first| subject.iter().any(|word| has_word(first, word)));
-                series.entry(edition.series(&subject)).or_default().push((titled, index, row.doc, named_topic));
+    /// An explicit replacement can omit the original topic from its own text.
+    /// A latest-topic query follows the link from its ordinary search result.
+    pub(crate) fn add_linked_results(&self, rows: &mut Vec<Ranked>, docs: Documents<'_>, topic: &[String],
+        current: &impl Fn(usize) -> bool,
+    ) {
+        let (kind, subject) = topic_words(topic);
+        if subject.is_empty() { return; }
+        let mut seen: HashSet<_> = rows.iter().map(|row| row.doc).collect();
+        let mut queue: VecDeque<_> = rows.iter().filter(|row| {
+            self.link_anchor(row.doc, kind) && on_topic(&docs[row.doc], &subject).0 && current(row.doc)
+        }).map(|row| row.doc).take(MAX_WALK).collect();
+        let mut visited: HashSet<_> = queue.iter().copied().collect();
+        for _ in 0..MAX_WALK {
+            let Some(doc) = queue.pop_front() else { break; };
+            for &next in self.successors.get(&doc).into_iter().flatten() {
+                if !current(next) { continue; }
+                if seen.insert(next) {
+                    rows.push(Ranked { doc: next, why: Why::Meaning, spans: 0, lexical_rank: None,
+                        semantic_rank: None, fused: 0.0, semantic_passage: None });
+                }
+                if self.successors.contains_key(&next) && visited.insert(next) {
+                    queue.push_back(next);
+                }
             }
         }
-
-        let best_series = series.into_iter().filter_map(|(key, members)| {
-            let mut current: Vec<_> = members.into_iter().filter(|&(_, _, doc, _)| allowed(doc)).collect();
-            if key.folder_edition && subject.len() == 1 && current.iter().any(|entry| entry.3) {
-                // Generic round folders mix subjects. A round naming this
-                // topic first is stronger than a later round mentioning it.
-                current.retain(|entry| entry.3);
-            }
-            let mut current = current.into_iter();
-            let (mut quality, mut order, first, _) = current.next()?;
-            let mut newest = first;
-            let mut newest_index = order;
-            let mut distinct = false;
-            for (title, index, doc, _) in current {
-                let number = &self.editions[&doc].number;
-                distinct |= number != &self.editions[&first].number;
-                if (title, std::cmp::Reverse(index)) > (quality, std::cmp::Reverse(order)) {
-                    (quality, order) = (title, index);
-                }
-                if (number, std::cmp::Reverse(index)) > (&self.editions[&newest].number, std::cmp::Reverse(newest_index)) {
-                    newest = doc;
-                    newest_index = index;
-                }
-            }
-            distinct.then_some(Candidate { title_matches: quality, rank: order, series: Some(key), path: vec![first, newest] })
-        }).max_by_key(|candidate| (candidate.relevance(), candidate.series));
-
-        links.sort_unstable_by_key(|&(title, index, _)| (std::cmp::Reverse(title), index));
-        let mut best = best_series;
-        for (title_matches, rank, seed) in links.into_iter().take(MAX_WALK) {
-            let series = self.editions.get(&seed).map(|edition| edition.series(&subject));
-            let mut candidate = Candidate { title_matches, rank, series, path: Vec::new() };
-            let related = best.as_ref().filter(|best| series.is_some() && series == best.series);
-            if related.is_none() && best.as_ref().is_some_and(|best| candidate.relevance() <= best.relevance()) {
-                continue;
-            }
-            let Some(path) = self.latest_branch(seed, docs, &allowed) else { continue };
-            if let Some(related) = related {
-                let next = *path.last()?;
-                let previous = *related.path.last()?;
-                if !path.contains(&previous) && self.compare_current(next, previous, docs, &subject).is_lt() {
-                    continue;
-                }
-                candidate.title_matches = related.title_matches;
-                candidate.rank = related.rank;
-            }
-            candidate.path = path;
-            best = Some(candidate);
-        }
-        let path = best?.path;
-        let current = *path.last()?;
-        let mut result = match rows.iter().position(|row| row.doc == current) {
-            Some(position) => rows.remove(position),
-            None => Ranked {
-                doc: current, why: Why::Revision, spans: 0, lexical_rank: None,
-                semantic_rank: None, fused: 0.0, semantic_passage: None,
-            },
-        };
-        result.why = Why::Revision;
-        rows.insert(0, result);
-        Some(path)
     }
 
-    fn compare_current(&self, next: usize, previous: usize, docs: Documents<'_>, subject: &[&str]) -> std::cmp::Ordering {
-        let date = |doc: usize| (docs[doc].modified_ms, std::cmp::Reverse(doc));
-        match self.editions.get(&next).zip(self.editions.get(&previous)) {
-            Some((a, b)) if a.series(subject) == b.series(subject) => a.number.cmp(&b.number).then_with(|| date(next).cmp(&date(previous))),
-            _ => date(next).cmp(&date(previous)),
+    fn link_anchor(&self, doc: usize, kind: Option<&str>) -> bool {
+        self.successors.contains_key(&doc) && (matches!(kind, None | Some("version"))
+            || self.editions.get(&doc).is_some_and(|edition| Some(edition.series.kind) == kind))
+    }
+
+    /// Reorder the ordinary result list. Each candidate has already passed
+    /// retrieval, scope and quote checks. A title or explicit revision link
+    /// connects successive documents, and only the newest related row moves.
+    pub(crate) fn promote(&self, rows: &mut [Ranked], docs: Documents<'_>, topic: &[String],
+        current: impl Fn(usize) -> bool,
+    ) -> Option<Vec<usize>> {
+        let (kind, subject) = topic_words(topic);
+        if subject.is_empty() { return None; }
+
+        let positions: HashMap<_, _> = rows.iter().enumerate().map(|(position, row)| (row.doc, position)).collect();
+        let allowed = |doc| positions.contains_key(&doc) && current(doc);
+        let mut numbered = HashMap::<&Series, Vec<_>>::new();
+        let mut anchors = Vec::new();
+        for row in rows.iter() {
+            let edition = self.editions.get(&row.doc).filter(|edition| kind.is_none_or(|kind| kind == edition.series.kind));
+            let linked = self.link_anchor(row.doc, kind);
+            if edition.is_none() && !linked { continue; }
+
+            let (topical, in_title) = on_topic(&docs[row.doc], &subject);
+            if !topical { continue; }
+
+            if let Some(edition) = edition.filter(|_| in_title) {
+                numbered.entry(&edition.series).or_default().push((row.doc, edition));
+            }
+            anchors.push((row.doc, edition, linked));
         }
+
+        for (seed, edition, linked) in anchors {
+            if !allowed(seed) { continue; }
+            let by_number = edition.and_then(|seed_edition| {
+                let mut distinct = false;
+                let mut newest = (seed, seed_edition);
+                for &(doc, edition) in numbered.get(&seed_edition.series)? {
+                    if seed_edition.same_series(edition) && edition.number != seed_edition.number && allowed(doc) {
+                        distinct = true;
+                        if edition.number > newest.1.number {
+                            newest = (doc, edition);
+                        }
+                    }
+                }
+                distinct.then_some(vec![seed, newest.0])
+            });
+            let by_link = if linked { self.latest_branch(seed, docs, &allowed) } else { None };
+            let path = match (by_number, by_link) {
+                (Some(numbered), Some(linked)) => {
+                    let a = *numbered.last()?;
+                    let b = *linked.last()?;
+                    let linked_is_newer = match self.editions.get(&a).zip(self.editions.get(&b)) {
+                        Some((a, b)) if a.same_series(b) => b.number > a.number,
+                        _ => docs[b].modified_ms >= docs[a].modified_ms,
+                    };
+                    if linked_is_newer { linked } else { numbered }
+                }
+                (Some(path), None) | (None, Some(path)) => path,
+                (None, None) => continue,
+            };
+            let doc = *path.last()?;
+            let at = positions[&doc];
+            rows[..=at].rotate_right(1);
+            rows[0].why = Why::Revision;
+            return Some(path);
+        }
+        None
     }
 
     fn latest_branch(&self, seed: usize, docs: Documents<'_>, allowed: &impl Fn(usize) -> bool) -> Option<Vec<usize>> {
@@ -204,6 +192,21 @@ impl Revisions {
     }
 }
 
+fn topic_words(topic: &[String]) -> (Option<&'static str>, Vec<&str>) {
+    let kind = topic.iter().find_map(|word| series_kind(word));
+    let subject = topic.iter().filter(|word| series_kind(word).is_none()).map(String::as_str).collect();
+    (kind, subject)
+}
+
+fn on_topic(doc: &Document, subject: &[&str]) -> (bool, bool) {
+    let title = subject.iter().any(|word| has_word(&doc.folded_title, word));
+    let lead = subject.iter().any(|word| has_word(prefix(&doc.folded_text, 220), word));
+    let topical = (title || lead) && subject.iter().all(|word| {
+        has_word(&doc.folded_title, word) || has_word(&doc.folded_text, word)
+    });
+    (topical, title)
+}
+
 fn prefix(text: &str, bytes: usize) -> &str {
     let mut end = text.len().min(bytes);
     while !text.is_char_boundary(end) { end -= 1; }
@@ -224,37 +227,60 @@ fn series_kind(word: &str) -> Option<&'static str> {
 }
 
 fn edition(doc: &Document) -> Option<Edition> {
-    let (directory, file) = doc.rel_path.rsplit_once('/').unwrap_or(("", &doc.rel_path));
-    let stem = Path::new(file).file_stem()?.to_str()?;
-    let title = edition_parts(&doc.folded_title, false);
-    let enclosing = directory.rsplit_once('/').or_else(|| (!directory.is_empty()).then_some(("", directory)));
-    if stem.eq_ignore_ascii_case("readme") || stem.eq_ignore_ascii_case("index") {
-        if let Some((parent, (kind, number, name))) = enclosing.and_then(|(parent, name)| edition_parts(name, false).map(|ordinal| (parent, ordinal))) {
-            return Some(Edition { kind, number, directory: parent.into(), name: title.map_or(name, |(_, _, title)| title), folder_edition: true });
+    let path = Path::new(&doc.rel_path);
+    let parent = path.parent()?;
+    let stem = path.file_stem()?.to_str()?;
+    let heading = edition_parts(&doc.folded_title, true);
+    let title = heading.as_ref().map_or_else(|| title_words(&doc.folded_title), |(_, _, words)| words.clone());
+
+    if matches!(stem.to_ascii_lowercase().as_str(), "readme" | "index") {
+        if let Some((kind, number, name)) = parent.file_name().and_then(|name| name.to_str()).and_then(|name| edition_parts(name, false)) {
+            let directory = parent.parent()?.to_str()?.to_owned();
+            let series = Series { directory, kind, folder_name: Some(name) };
+            return Some(Edition { series, number, stem: Vec::new(), title });
         }
     }
-    let (kind, number, name) = title.or_else(|| edition_parts(stem, true))?;
-    Some(Edition { kind, number, directory: directory.into(), name, folder_edition: false })
+
+    let named = edition_parts(stem, false);
+    let bare = edition_parts(stem, true);
+    let (kind, number, name) = match (named, bare, heading) {
+        (Some(named), _, _) => named,
+        (None, Some((kind, number, stem)), Some((heading_kind, heading_number, _))) => {
+            (if number == heading_number { heading_kind } else { kind }, number, stem)
+        }
+        (None, Some(bare), None) => bare,
+        (None, None, Some((kind, number, _))) => (kind, number, Vec::new()),
+        (None, None, None) => return None,
+    };
+    let series = Series { directory: parent.to_str()?.to_owned(), kind, folder_name: None };
+    Some(Edition { series, number, stem: name, title })
+}
+
+fn title_words(text: &str) -> Vec<String> {
+    let mut words: Vec<_> = fold(text).split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.starts_with(char::is_alphabetic) && !crate::text::STOP_WORDS.contains(word) && series_kind(word).is_none())
+        .map(str::to_owned).collect();
+    words.sort_unstable();
+    words.dedup();
+    words
 }
 
 fn edition_parts(text: &str, bare_suffix: bool) -> Option<(&'static str, Vec<u32>, Vec<String>)> {
     let text = fold(text);
     let tokens: Vec<_> = text.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|token| !token.is_empty()).collect();
-    let name = |words: &[&str]| words.iter().copied().filter(|word| !matches!(*word, "a" | "an" | "the")).map(str::to_owned).collect();
     for (index, &token) in tokens.iter().enumerate() {
         let explicit = series_kind(token).zip(tokens.get(index + 1).copied()).or_else(|| {
             token.strip_prefix('v').map(|version| ("version", version))
         });
         if let Some((kind, number)) = explicit.and_then(|(kind, version)| ordinal(version).map(|number| (kind, number))) {
             let following = index + if series_kind(token).is_some() { 2 } else { 1 };
-            let mut label: Vec<_> = name(&tokens[..index]);
-            label.extend(name(&tokens[following..]));
-            return Some((kind, number, label));
+            let name = format!("{} {}", tokens[..index].join(" "), tokens[following..].join(" "));
+            return Some((kind, number, title_words(&name)));
         }
     }
     let (suffix, stem) = tokens.split_last()?;
-    if !bare_suffix || stem.is_empty() || !stem.last()?.starts_with(char::is_alphabetic) { return None; }
-    Some(("version", ordinal(suffix)?, name(stem)))
+    if !bare_suffix || !stem.last()?.starts_with(char::is_alphabetic) { return None; }
+    Some(("version", ordinal(suffix)?, title_words(&stem.join(" "))))
 }
 
 fn ordinal(text: &str) -> Option<Vec<u32>> {
