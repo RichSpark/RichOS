@@ -56,6 +56,7 @@ impl Models {
 #[derive(Deserialize)]
 struct Packet {
     samples: Option<usize>,
+    partial_samples: Option<u64>,
     #[serde(default)]
     text: String,
     #[serde(default)]
@@ -91,7 +92,25 @@ struct Session {
     canceled: AtomicBool,
     progress: AtomicBool,
     drafts: OnceLock<SyncSender<String>>,
-    preview: OnceLock<Mutex<Option<(String, Instant)>>>,
+    preview: OnceLock<Preview>,
+}
+
+struct Preview {
+    started: Instant,
+    latest: Mutex<Option<(String, Instant)>>,
+}
+
+impl Preview {
+    fn publish(&self, frame: &Packet) {
+        let Some(samples) = frame.partial_samples else { return; };
+        let sampled = Duration::from_secs_f64(samples as f64 / f64::from(richos_voice::vad::SAMPLE_RATE));
+        let Some(sampled_at) = self.started.checked_add(sampled).filter(|at| *at <= Instant::now()) else {
+            return;
+        };
+        if let Ok(mut latest) = self.latest.try_lock() {
+            *latest = Some((super::live_preview::recent_text(&frame.text), sampled_at));
+        }
+    }
 }
 
 struct Server {
@@ -183,9 +202,7 @@ impl Server {
                             job.state.progress.store(true, Ordering::Release);
                             if !job.state.canceled.load(Ordering::Acquire) {
                                 if let Some(preview) = job.state.preview.get() {
-                                    if let Ok(mut latest) = preview.try_lock() {
-                                        *latest = Some((super::live_preview::recent_text(&frame.text), Instant::now()));
-                                    }
+                                    preview.publish(&frame);
                                 }
                                 if let Some(feed) = job.state.drafts.get() {
                                     feed.try_send(frame.text).ok();
@@ -297,12 +314,12 @@ impl Stream {
     }
 
     pub fn enable_preview(&self) {
-        self.state.preview.get_or_init(Default::default);
+        self.state.preview.get_or_init(|| Preview { started: Instant::now(), latest: Mutex::new(None) });
     }
 
     pub fn take_preview(&self, now: Instant, max_age: Duration) -> Option<(String, Instant)> {
-        let (text, received) = self.state.preview.get()?.try_lock().ok()?.take()?;
-        (now.saturating_duration_since(received) <= max_age).then_some((text, received))
+        let (text, sampled_at) = self.state.preview.get()?.latest.try_lock().ok()?.take()?;
+        (now.saturating_duration_since(sampled_at) <= max_age).then_some((text, sampled_at))
     }
 
     pub fn finish(self, samples: usize, cancel: &AtomicBool) -> Option<Recognition> {
@@ -383,17 +400,24 @@ while True:
         assert!(server.alive());
     }
     #[test]
-    fn preview_only_uses_a_fresh_unconsumed_stream_update() {
+    fn preview_only_uses_a_fresh_unconsumed_audio_position() {
         let server = server(HELPER);
         let (stream, _feed) = server.begin().unwrap();
-        stream.enable_preview();
-        let slot = stream.state.preview.get().unwrap();
         let now = Instant::now();
-        *slot.lock().unwrap() = Some(("expired draft".into(), now));
-        assert!(stream.take_preview(now + Duration::from_secs(4), Duration::from_secs(3)).is_none());
-        *slot.lock().unwrap() = Some(("fresh draft".into(), now));
-        assert_eq!(stream.take_preview(now, Duration::from_secs(3)), Some(("fresh draft".into(), now)));
-        assert!(stream.take_preview(now, Duration::from_secs(3)).is_none());
+        let started = now - Duration::from_secs(10);
+        assert!(stream.state.preview.set(Preview { started, latest: Mutex::new(None) }).is_ok());
+        let preview = stream.state.preview.get().unwrap();
+        let frame = |position| Packet {
+            samples: None, partial_samples: position, text: "draft".into(), ready: false, whole_utterance: false,
+        };
+        let max_age = Duration::from_secs(3);
+        preview.publish(&frame(Some(16_000)));
+        assert!(stream.take_preview(now, max_age).is_none(), "a newly received old audio prefix is stale");
+        preview.publish(&frame(None));
+        assert!(stream.take_preview(now, max_age).is_none(), "a packet without an audio position cannot replace a caption");
+        preview.publish(&frame(Some(9 * 16_000)));
+        assert_eq!(stream.take_preview(now, max_age), Some(("draft".into(), now - Duration::from_secs(1))));
+        assert!(stream.take_preview(now, max_age).is_none());
     }
 
     #[test]

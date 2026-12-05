@@ -80,10 +80,10 @@ impl Timings {
             self.event("first_preview_result", json!({"decode_ms":decode_ms,"sampled_window_ms":window_ms}));
         }
     }
-    pub fn preview_stream(&mut self, receipt_age_ms: u64) {
+    pub fn preview_stream(&mut self, audio_age_ms: u64) {
         self.updates += 1;
         self.first_ms.get_or_insert_with(|| self.began.elapsed().as_millis() as u64);
-        self.event("preview_stream_result", json!({"receipt_age_ms": receipt_age_ms}));
+        self.event("preview_stream_result", json!({"audio_age_ms": audio_age_ms}));
     }
     pub fn stop(&mut self) {
         self.stopped = Some(Instant::now());
