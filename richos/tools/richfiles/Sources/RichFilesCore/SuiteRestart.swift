@@ -165,17 +165,27 @@ public final class SuiteRestart: NSObject {
                 try? FileManager.default.removeItem(at: snapshotURL(token))
                 return true
             }
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = arguments[4] == "active"
-            configuration.hides = arguments[4] == "hidden"
-            configuration.addsToRecentItems = false
-            configuration.arguments = ["--suite-restore", token.uuidString, "-ApplePersistenceIgnoreState", "YES"]
-                + Array(arguments.dropFirst(5))
+            let configuration = reopenConfiguration(presentation: arguments[4], token: token,
+                                                    relaunchArguments: Array(arguments.dropFirst(5)))
             reopen(Bundle.main.bundleURL, version: arguments[2], oldPID: pid, configuration: configuration)
         default:
             return false
         }
         return true
+    }
+
+    static func reopenConfiguration(presentation: String, token: UUID,
+                                    relaunchArguments: [String]) -> NSWorkspace.OpenConfiguration {
+        let configuration = NSWorkspace.OpenConfiguration()
+        // After a bundle exchange, a stale LaunchServices record can reject the first open.
+        // Deliver that error to the retry loop without displaying a Finder alert.
+        configuration.promptsUserIfNeeded = false
+        configuration.activates = presentation == "active"
+        configuration.hides = presentation == "hidden"
+        configuration.addsToRecentItems = false
+        configuration.arguments = ["--suite-restore", token.uuidString, "-ApplePersistenceIgnoreState", "YES"]
+            + relaunchArguments
+        return configuration
     }
 
     private static func reopen(_ bundle: URL, version: String, oldPID: pid_t,
