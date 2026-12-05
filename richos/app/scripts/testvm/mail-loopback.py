@@ -99,6 +99,10 @@ def handler_for(tls, imap_ports, tls_ports):
                         continue
                     tag, verb = parts[0], parts[1].upper()
                     print(port, verb, flush=True)
+                    if verb == 'APPEND':
+                        # Nothing is stored, so a saved draft is refused, never acknowledged.
+                        send(tag + ' NO [CANNOT] this mailbox stores nothing')
+                        continue
                     if verb == 'CAPABILITY':
                         send('* CAPABILITY IMAP4rev1 AUTH=PLAIN STARTTLS')
                     if verb == 'AUTHENTICATE' and len(parts) == 3:

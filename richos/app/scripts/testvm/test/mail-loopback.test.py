@@ -67,8 +67,12 @@ with tempfile.TemporaryDirectory() as folder:
             f.write(b'a1 SELECT INBOX\r\n')
             f.flush()
             lines = [f.readline().decode() for _ in range(6)]
+            f.write(b'a2 APPEND INBOX {10}\r\n')
+            f.flush()
+            append = f.readline().decode()
         check('IMAP over TLS: the empty mailbox greets and holds 0 messages',
               'local empty mailbox' in greeting and '* 0 EXISTS\r\n' in lines and lines[-1].startswith('a1 OK'), (greeting, lines))
+        check('IMAP APPEND is refused before any draft body: nothing is pretended stored', append.startswith('a2 NO'), append)
         with tls.wrap_socket(socket.create_connection(('127.0.0.1', smtps), timeout=120)) as s:  # load-bound: a hang guard; the verdict is the reply
             f = s.makefile('rwb')
             f.readline()
