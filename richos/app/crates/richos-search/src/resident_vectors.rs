@@ -23,9 +23,11 @@ struct State {
 }
 
 impl State {
-    fn on_memory_pressure(&self) {
-        self.pressured.store(true, Ordering::Release);
-        if self.maps.lock().unwrap().take().is_some() {
+    fn on_memory_pressure(&self, data: usize) {
+        let mut maps = self.maps.lock().unwrap();
+        let warned = data & (Pressure::DISPATCH_MEMORYPRESSURE_WARN.0 | Pressure::DISPATCH_MEMORYPRESSURE_CRITICAL.0) as usize != 0;
+        self.pressured.store(warned, Ordering::Release);
+        if warned && maps.take().is_some() {
             eprintln!("[richos] document search: released resident vector pages under memory pressure");
         }
     }
@@ -49,15 +51,20 @@ impl ResidentVectors {
     pub(crate) fn new() -> Self {
         let state = Arc::new(State::default());
         let observed = Arc::downgrade(&state);
-        let flags = Pressure::DISPATCH_MEMORYPRESSURE_WARN.0 | Pressure::DISPATCH_MEMORYPRESSURE_CRITICAL.0;
+        let flags = Pressure::DISPATCH_MEMORYPRESSURE_NORMAL.0
+            | Pressure::DISPATCH_MEMORYPRESSURE_WARN.0 | Pressure::DISPATCH_MEMORYPRESSURE_CRITICAL.0;
         // SAFETY: The documented memory-pressure source takes handle zero and
         // these event flags. Dispatch copies the handler on registration.
         let pressure = unsafe {
             let kind = (&raw const dispatch2::_dispatch_source_type_memorypressure).cast_mut();
             let source = DispatchSource::new(kind, 0, flags as usize, None);
+            // The handler is invoked by this source while it is live. Store
+            // its address without retaining the source from its own callback.
+            let address = DispatchRetained::as_ptr(&source).as_ptr() as usize;
             let handler = RcBlock::new(move || {
                 if let Some(state) = observed.upgrade() {
-                    state.on_memory_pressure();
+                    let source = &*(address as *const DispatchSource);
+                    state.on_memory_pressure(source.data());
                 }
             });
             source.set_event_handler_with_block(RcBlock::as_ptr(&handler));
@@ -67,11 +74,12 @@ impl ResidentVectors {
         Self { state, pressure }
     }
 
-    pub(crate) fn load(&self, index: &Path, stopped: &dyn Fn() -> bool) -> io::Result<usize> {
+    // None means conditions changed while loading. Zero means there are no
+    // eligible vectors within the memory budget.
+    pub(crate) fn load(&self, index: &Path, stopped: &dyn Fn() -> bool) -> io::Result<Option<usize>> {
         let budget = MAX_BYTES.min(physical_memory() / 6);
-        if budget == 0 || self.state.pressured.load(Ordering::Acquire) || stopped() {
-            return Ok(0);
-        }
+        if self.pressured() || stopped() { return Ok(None); }
+        if budget == 0 { return Ok(Some(0)); }
         self.release();
         let mut maps = Vec::new();
         let mut bytes = 0usize;
@@ -89,26 +97,29 @@ impl ResidentVectors {
             };
             let size = usize::try_from(meta.len()).unwrap_or(usize::MAX);
             bytes = bytes.saturating_add(size);
-            if bytes > budget { return Ok(0); }
+            if bytes > budget { return Ok(Some(0)); }
             let file = File::open(path)?;
             maps.push(MmapOptions::new().len(size).map_raw_read_only(&file)?);
         }
-        if bytes == 0 || RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+        if bytes == 0 { return Ok(Some(0)); }
+        if RESERVED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
             held.checked_add(bytes).filter(|&total| total <= budget)
         }).is_err() {
-            return Ok(0);
+            return Ok(None);
         }
         let resident = ResidentSet { maps, bytes };
         for map in &resident.maps {
-            if stopped() || self.state.pressured.load(Ordering::Acquire) { return Ok(0); }
+            if stopped() || self.pressured() { return Ok(None); }
             map.lock()?;
         }
         let mut owned = self.state.maps.lock().unwrap();
-        if self.state.pressured.load(Ordering::Acquire) || stopped() {
-            return Ok(0);
-        }
+        if self.pressured() || stopped() { return Ok(None); }
         *owned = Some(resident);
-        Ok(bytes)
+        Ok(Some(bytes))
+    }
+
+    pub(crate) fn pressured(&self) -> bool {
+        self.state.pressured.load(Ordering::Acquire)
     }
 
     pub(crate) fn release(&self) {
@@ -153,14 +164,18 @@ mod tests {
         std::fs::create_dir_all(&storage).unwrap();
         std::fs::write(storage.join("matrix.dat"), [1u8; 8192]).unwrap();
         let resident = ResidentVectors::new();
-        assert_eq!(resident.load(&root, &|| true).unwrap(), 0);
+        assert_eq!(resident.load(&root, &|| true).unwrap(), None);
         // Test the release callback without depending on the host's memory
         // limits or inducing system-wide memory pressure in a unit test.
         RESERVED.fetch_add(8192, Ordering::AcqRel);
         *resident.state.maps.lock().unwrap() = Some(ResidentSet { maps: Vec::new(), bytes: 8192 });
-        resident.state.on_memory_pressure();
+        resident.state.on_memory_pressure(Pressure::DISPATCH_MEMORYPRESSURE_WARN.0 as usize);
         assert!(resident.state.maps.lock().unwrap().is_none());
-        assert_eq!(resident.load(&root, &|| false).unwrap(), 0);
+        assert_eq!(resident.load(&root, &|| false).unwrap(), None);
+        resident.state.on_memory_pressure(Pressure::DISPATCH_MEMORYPRESSURE_NORMAL.0 as usize);
+        assert!(!resident.pressured());
+        assert_eq!(resident.load(&root, &|| false).unwrap(), Some(8192));
+        assert!(resident.enabled());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

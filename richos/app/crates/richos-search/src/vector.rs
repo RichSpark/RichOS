@@ -73,13 +73,18 @@ impl VectorIndex {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn keep_vector_pages_resident(&self, stopped: &dyn Fn() -> bool) -> std::io::Result<usize> {
+    pub(crate) fn keep_vector_pages_resident(&self, stopped: &dyn Fn() -> bool) -> std::io::Result<Option<usize>> {
         self.resident.load(&self.dir, stopped)
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn has_resident_vector_pages(&self) -> bool {
         self.resident.enabled()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn vector_memory_pressure(&self) -> bool {
+        self.resident.pressured()
     }
 
     pub fn upsert(&self, points: Vec<(u64, Vec<f32>)>) -> Result<(), String> {

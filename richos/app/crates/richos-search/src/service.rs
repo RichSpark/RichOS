@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::Instant;
+use std::time::Duration;
 
 /// Retrieval settings the harness may vary; the app uses [`Tuning::default`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -255,6 +256,8 @@ struct IndexWriter {
     meaning: Arc<Meaning>,
     manifest: Manifest,
     dir: PathBuf,
+    #[cfg(target_os = "macos")]
+    next_residency_attempt: Option<Instant>,
 }
 
 /// Coalesce small Edge writes without changing the durable publication unit.
@@ -687,6 +690,10 @@ impl SearchService {
         self.0.initial_ready();
         let mut changes = changes;
         while !self.stopping() {
+            #[cfg(target_os = "macos")]
+            let check_residency = writer.as_mut().is_some_and(|writer| self.maintain_resident_vectors(writer));
+            #[cfg(not(target_os = "macos"))]
+            let check_residency = false;
             if retry_after.is_some_and(|due| Instant::now() >= due)
                 && self.0.retry_model_requested.swap(false, Ordering::AcqRel)
             {
@@ -703,8 +710,8 @@ impl SearchService {
                 }
             }
             let (Some(source), Some(receiver)) = (metadata, &changes) else {
-                if retry_after.is_some() && self.0.retry_model_requested.load(Ordering::Acquire) {
-                    std::thread::sleep(BUSY_YIELD);
+                if check_residency || retry_after.is_some() && self.0.retry_model_requested.load(Ordering::Acquire) {
+                    std::thread::sleep(if check_residency { Duration::from_secs(1) } else { BUSY_YIELD });
                     continue;
                 }
                 break;
@@ -871,8 +878,6 @@ impl SearchService {
         meaning.index.delete(&stale)?;
         meaning.index.flush()?;
         manifest.save(&dir)?;
-        #[cfg(target_os = "macos")]
-        self.prepare_resident_vectors(&meaning.index, keep.len());
         if self.background_stopping() { return Ok(None); }
         let mut passages_done = keep.len();
         *meaning.points.write().unwrap() = keep;
@@ -956,23 +961,35 @@ impl SearchService {
         drop(bulk_indexer);
         if !todo.is_empty() && !self.background_stopping() {
             meaning.index.optimize()?;
-            #[cfg(target_os = "macos")]
-            self.prepare_resident_vectors(&meaning.index, passages_done);
         }
         self.set_meaning(report(files_done, passages_done));
-        Ok(Some(IndexWriter { meaning, manifest, dir }))
+        Ok(Some(IndexWriter {
+            meaning, manifest, dir,
+            #[cfg(target_os = "macos")]
+            next_residency_attempt: (self.0.projection.is_none() && passages_done >= 50_000).then(Instant::now),
+        }))
     }
 
     #[cfg(target_os = "macos")]
-    fn prepare_resident_vectors(&self, index: &VectorIndex, passages: usize) {
-        if passages < 50_000 || self.0.projection.is_some() { return; }
+    fn maintain_resident_vectors(&self, writer: &mut IndexWriter) -> bool {
+        let Some(due) = writer.next_residency_attempt else { return false; };
+        let index = &writer.meaning.index;
         let stopped = || self.background_stopping() || self.0.config.busy.as_ref().is_some_and(|busy| busy());
-        let began = Instant::now();
-        match index.keep_vector_pages_resident(&stopped) {
-            Ok(bytes) if bytes > 0 => eprintln!("[richos] document search: kept {bytes} vector bytes resident in {} ms", began.elapsed().as_millis()),
-            Ok(_) => (),
-            Err(_) => eprintln!("[richos] document search: resident vectors unavailable, continuing with mapped storage"),
+        if due > Instant::now() || index.has_resident_vector_pages() || index.vector_memory_pressure() || stopped() {
+            return true;
         }
+        let began = Instant::now();
+        writer.next_residency_attempt = Some(began + Duration::from_secs(5));
+        match index.keep_vector_pages_resident(&stopped) {
+            Ok(Some(0)) => writer.next_residency_attempt = None,
+            Ok(Some(bytes)) => eprintln!("[richos] document search: kept {bytes} vector bytes resident in {} ms", began.elapsed().as_millis()),
+            Ok(None) => (),
+            Err(_) => {
+                eprintln!("[richos] document search: resident vectors unavailable, continuing with mapped storage");
+                writer.next_residency_attempt = None;
+            }
+        }
+        writer.next_residency_attempt.is_some()
     }
 
     fn read_media(&self, corpus: &Corpus, paths: &[String], source: &MetadataSource) -> Vec<MediaUpdate> {
@@ -1018,7 +1035,7 @@ impl SearchService {
     }
 
     fn write_media(&self, writer: &mut IndexWriter, updates: &[MediaUpdate]) -> Result<(), IndexFailure> {
-        let IndexWriter { meaning, manifest, dir } = writer;
+        let IndexWriter { meaning, manifest, dir, .. } = writer;
         let stopping = || self.background_stopping();
         let mut bulk_indexer = meaning.embedder.bulk_indexer();
         for update in updates {
@@ -1783,6 +1800,44 @@ fn hit(doc: &corpus::Document, row: &Ranked, parsed: &ParsedQuery, p: usize) -> 
 mod tests {
     use super::*;
     use crate::embed::ConceptEmbedder;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn resident_vectors_resume_after_a_rich_turn() {
+        let root = std::env::temp_dir().join(format!("richos-residency-turn-{}", std::process::id()));
+        let busy = Arc::new(AtomicBool::new(true));
+        let turn = busy.clone();
+        let service = SearchService::start(Config {
+            root: None,
+            cache: Err("fixture opens its own index".into()),
+            make_embedder: Box::new(|| Ok(Box::new(ConceptEmbedder::stand_in()))),
+            busy: Some(Arc::new(move || turn.load(Ordering::Acquire))),
+            tuning: Tuning::default(),
+        });
+        service.wait_idle();
+
+        let index = VectorIndex::open(&root, 4).unwrap();
+        let storage = root.join("shard/segments/immutable-fixture/vector_storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.join("matrix.dat"), [0u8; 8192]).unwrap();
+        let meaning = Arc::new(Meaning {
+            embedder: Box::new(ConceptEmbedder::stand_in()),
+            index,
+            points: RwLock::new(HashMap::new()),
+        });
+        let mut writer = IndexWriter {
+            meaning, manifest: Manifest::new("fixture"), dir: root.clone(),
+            next_residency_attempt: Some(Instant::now()),
+        };
+        assert!(service.maintain_resident_vectors(&mut writer));
+        assert!(!writer.meaning.index.has_resident_vector_pages());
+        busy.store(false, Ordering::Release);
+        assert!(service.maintain_resident_vectors(&mut writer));
+        assert!(writer.meaning.index.has_resident_vector_pages());
+        service.shutdown();
+        drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn media_batches_publish_only_changed_entries_and_keep_base_postings() {
