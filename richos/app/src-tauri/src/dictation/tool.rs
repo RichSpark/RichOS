@@ -2220,13 +2220,13 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                         if learning.as_ref() != Some(&memory.generation) { return None; }
                         memory.respecting_vocabulary(&words, &revision.text, &s.vocabulary)
                     });
-                    if let Some(value) = learned.filter(|value| automatic::usable(destination, value) && destination.accepts_prose()) {
+                    if let Some(value) = learned.filter(|value| automatic::usable(value) && destination.accepts_multiline_dictation()) {
                         revision.text = value;
                         learned_spelling = true;
                     }
                 }
-                automatic::usable(destination, &revision.text)
-                    .then_some(revision).ok_or(richos_core::writing::Failure::Invalid)
+                revision.text = automatic::for_delivery(revision.text, || destination.accepts_multiline_dictation())?;
+                Ok(revision)
             });
             if let Some(t) = timings {
                 t.event("automatic_cleanup_completed", serde_json::json!({

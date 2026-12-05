@@ -32,6 +32,7 @@ extern "C" {
     fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: *mut CFTypeRef) -> i32;
     fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, seconds: f32) -> i32;
     fn AXUIElementSetAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: CFTypeRef) -> i32;
+    fn AXUIElementIsAttributeSettable(element: AXUIElementRef, attribute: CFTypeRef, settable: *mut u8) -> i32;
     fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
     fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
@@ -259,9 +260,17 @@ fn prose_browser_url(value:&str)->bool {
         matches!(url.host_str(),Some("mail.google.com"|"docs.google.com"|"app.slack.com")))
 }
 
-fn mail_body_has_caret(field: &Owned) -> bool {
-    string_attribute(field.0, "AXRole").as_deref() == Some("AXWebArea")
-        && (selected_range(field).is_some() || attribute(field.0, "AXSelectedTextMarkerRange").is_some())
+fn settable(field: &Owned, name: &'static str) -> bool {
+    let name = CFString::from_static_string(name);
+    let mut result = 0u8;
+    // SAFETY: the API takes the retained element and writes one Boolean byte.
+    (unsafe { AXUIElementIsAttributeSettable(field.0, name.as_concrete_TypeRef() as CFTypeRef, &mut result) == 0 })
+        && result != 0
+}
+
+fn web_editor(field: &Owned) -> bool {
+    attribute(field.0, "AXEditableAncestor").is_some()
+        && attribute(field.0, "AXSelectedTextMarkerRange").is_some()
 }
 
 fn selected_range(field:&Owned)->Option<AxRange> {
@@ -293,7 +302,7 @@ impl Destination {
         });
         let field = focused.filter(|e| string_attribute(e.0, "AXRole").is_some_and(|role|
             richos_voice::dictation::typing_role(&role)) || attribute(e.0, "AXSelectedTextRange").is_some()
-            || (pid.and_then(bundle_of).as_deref() == Some("com.apple.mail") && mail_body_has_caret(e)));
+            || web_editor(e));
         let name = pid.and_then(app_name).unwrap_or_else(|| "the destination app".into());
         Self { pid, name, window, field, secure }
     }
@@ -340,15 +349,19 @@ impl Destination {
         false
     }
 
+    /// Detect writable multiline fields through Accessibility. Selection
+    /// alone is insufficient because read-only views can expose a text range.
     pub fn accepts_multiline_dictation(&self) -> bool {
-        if self.is_richos() || self.accepts_prose() {
-            return true;
+        let Some(field) = self.field.as_ref().filter(|_| !self.secure) else {
+            return false;
+        };
+        match string_attribute(field.0, "AXRole").as_deref() {
+            Some("AXTextArea") => settable(field, "AXValue")
+                || (selected_range(field).is_some() && settable(field, "AXSelectedText"))
+                || web_editor(field),
+            Some("AXWebArea" | "AXGroup") => web_editor(field),
+            _ => false,
         }
-        // Mail's message body can be exposed as a WebKit area. Only consider
-        // it when it exposes a caret or selection, never a subject field or
-        // an arbitrary web view. Normal paste identity checks still apply.
-        self.pid.and_then(bundle_of).as_deref() == Some("com.apple.mail")
-            && self.field.as_ref().is_some_and(mail_body_has_caret)
     }
 
     /// An identified editor may receive activation back from our own helper.
