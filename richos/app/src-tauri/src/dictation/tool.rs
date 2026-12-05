@@ -975,8 +975,20 @@ impl Tool {
                             if let Some(t) = &self.timings {
                                 t.event("preview_update_missed", serde_json::json!({"reason":reason,"input_ms":input_ms}));
                             }
-                            if !caption_expired { continue; }
-                            self.live_words = None;
+                            let stream_preview = self.streaming.as_ref()
+                                .and_then(|stream| stream.take_preview(received_at, super::live_preview::DISPLAY_MAX_AGE))
+                                .filter(|(_, at)| self.live_words.as_ref().is_none_or(|(_, current)| at > current))
+                                .and_then(|(draft, at)| judge_transcript(&draft).ok().map(|text| (text, at)));
+                            if let Some((words, at)) = stream_preview {
+                                if let Some(t) = &mut self.timings {
+                                    t.preview_stream(received_at.saturating_duration_since(at).as_millis() as u64);
+                                }
+                                self.live_words = Some((words, at));
+                            } else if caption_expired {
+                                self.live_words = None;
+                            } else {
+                                continue;
+                            }
                         }
                         super::live_preview::Update::Unavailable => {
                             if let Some(t) = &self.timings { t.event("preview_unavailable", serde_json::json!({"reason":"model_unavailable"})); }
@@ -1827,6 +1839,9 @@ impl Tool {
             && !self.instruction_recording() && self.recording_model == richos_voice::dictation::MORE_ACCURATE
         {
             if let Some((stream, sender)) = self.stream_models.take() {
+                if self.live_preview_enabled {
+                    stream.enable_preview();
+                }
                 if let Some((early, drafts)) = self.prepare_early_cleanup() {
                     stream.attach(drafts);
                     self.early = Some(early);

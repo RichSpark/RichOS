@@ -26,7 +26,7 @@ impl Update {
 
 // One fixed recent-text allowance; no accumulating provisional transcript.
 const PREVIEW_CHARACTER_LIMIT: usize = 200;
-const DISPLAY_MAX_AGE: Duration = Duration::from_secs(3);
+pub(super) const DISPLAY_MAX_AGE: Duration = Duration::from_secs(3);
 const CAPTION_HOLD: Duration = Duration::from_secs(16);
 const FIRST_RESULT_MAX_AGE: Duration = Duration::from_secs(2);
 const FIRST_DECODER_LIMIT: Duration = Duration::from_millis(1800);

@@ -91,6 +91,7 @@ struct Session {
     canceled: AtomicBool,
     progress: AtomicBool,
     drafts: OnceLock<SyncSender<String>>,
+    preview: OnceLock<Mutex<Option<(String, Instant)>>>,
 }
 
 struct Server {
@@ -181,6 +182,11 @@ impl Server {
                             }
                             job.state.progress.store(true, Ordering::Release);
                             if !job.state.canceled.load(Ordering::Acquire) {
+                                if let Some(preview) = job.state.preview.get() {
+                                    if let Ok(mut latest) = preview.try_lock() {
+                                        *latest = Some((super::live_preview::recent_text(&frame.text), Instant::now()));
+                                    }
+                                }
                                 if let Some(feed) = job.state.drafts.get() {
                                     feed.try_send(frame.text).ok();
                                 }
@@ -290,6 +296,15 @@ impl Stream {
         self.state.drafts.set(sender).ok();
     }
 
+    pub fn enable_preview(&self) {
+        self.state.preview.get_or_init(Default::default);
+    }
+
+    pub fn take_preview(&self, now: Instant, max_age: Duration) -> Option<(String, Instant)> {
+        let (text, received) = self.state.preview.get()?.try_lock().ok()?.take()?;
+        (now.saturating_duration_since(received) <= max_age).then_some((text, received))
+    }
+
     pub fn finish(self, samples: usize, cancel: &AtomicBool) -> Option<Recognition> {
         let warm = self.process.ready.load(Ordering::Acquire);
         let deadline = if self.state.progress.load(Ordering::Acquire) {
@@ -367,6 +382,20 @@ while True:
         assert_eq!(record(&server, 5, 5).as_deref(), Some("5"));
         assert!(server.alive());
     }
+    #[test]
+    fn preview_only_uses_a_fresh_unconsumed_stream_update() {
+        let server = server(HELPER);
+        let (stream, _feed) = server.begin().unwrap();
+        stream.enable_preview();
+        let slot = stream.state.preview.get().unwrap();
+        let now = Instant::now();
+        *slot.lock().unwrap() = Some(("expired draft".into(), now));
+        assert!(stream.take_preview(now + Duration::from_secs(4), Duration::from_secs(3)).is_none());
+        *slot.lock().unwrap() = Some(("fresh draft".into(), now));
+        assert_eq!(stream.take_preview(now, Duration::from_secs(3)), Some(("fresh draft".into(), now)));
+        assert!(stream.take_preview(now, Duration::from_secs(3)).is_none());
+    }
+
     #[test]
     fn never_accepts_missing_audio_or_lends_an_active_session() {
         let server = server(HELPER);
