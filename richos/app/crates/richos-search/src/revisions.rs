@@ -165,15 +165,19 @@ impl Revisions {
                 let first = *linked.last()?;
                 let second = *numbered.last()?;
                 let dated_editions = self.editions.get(&first).zip(self.editions.get(&second));
-                let newer_numbered = dated_editions.is_some_and(|(a, b)| a.series == b.series && a.number < b.number);
+                let newer_in_same_series = dated_editions.is_some_and(|(a, b)| a.same_series(b) && a.number < b.number);
+                let numbered_title = &docs[numbered[0]].folded_title;
+                let competing_series = dated_editions.is_some_and(|(a, b)| a.series != b.series)
+                    || (dated_editions.is_some_and(|(a, b)| a.series.folder_name.is_none() && !a.same_series(b)));
+                let better_topic = competing_series && subject.iter().all(|word| has_word(numbered_title, word))
+                    && !subject.iter().all(|word| has_word(&linked_seed.folded_title, word));
                 let established_topic = subject.len() == 1 && first_titled == Some(numbered[0])
                     && self.editions.get(&numbered[0]).is_some_and(|a| {
                         self.editions.get(&second).is_some_and(|b| a.number != b.number)
                         || numbered.iter().any(|&doc| positions[&doc] == 0)
                     });
-                let unrelated_series = dated_editions.is_some_and(|(a, b)| a.series != b.series)
-                    && subject.iter().all(|word| has_word(&docs[numbered[0]].folded_title, word));
-                if !linked_title && (newer_numbered || established_topic || unrelated_series) {
+                let incidental_link = !linked_title && dated_editions.is_some_and(|(a, b)| a.series == b.series && a.number < b.number);
+                if newer_in_same_series || better_topic || incidental_link || (!linked_title && established_topic) {
                     numbered
                 } else {
                     linked
