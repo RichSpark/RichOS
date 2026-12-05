@@ -24,6 +24,29 @@ impl ParsedQuery {
     pub fn is_empty(&self) -> bool {
         self.words.is_empty() && self.spans.is_empty()
     }
+
+    /// A revision lookup needs a topic and an explicit recency cue. Leave quoted
+    /// queries, date ranges and phrases such as "last name" to the normal ranker.
+    pub(crate) fn latest_topic(&self) -> Option<&[String]> {
+        if self.unmatched_quote || !self.spans.is_empty() {
+            return None;
+        }
+        let (cue, topic) = self.words.split_first()?;
+        let first = topic.first()?;
+        if !matches!(cue.as_str(), "latest" | "newest" | "most" | "last") {
+            return None;
+        }
+        if cue == "most" {
+            return (first == "recent" && topic.len() > 1).then_some(&topic[1..]);
+        }
+        if cue == "last" && (first.starts_with(|c: char| c.is_ascii_digit()) || matches!(first.as_str(),
+            "name" | "names" | "time" | "day" | "week" | "month" | "year" | "night" | "paragraph" |
+            "line" | "page" | "step" | "sentence" | "word" | "minute" | "four" | "three" | "two" |
+            "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday")) {
+            return None;
+        }
+        Some(topic)
+    }
 }
 
 fn is_quote(c: char) -> bool {

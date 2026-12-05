@@ -19,6 +19,7 @@ pub mod excerpt;
 pub mod manifest;
 pub mod query;
 pub mod rank;
+mod revisions;
 pub mod service;
 pub mod text;
 pub mod vector;

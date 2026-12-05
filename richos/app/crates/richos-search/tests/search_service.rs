@@ -3,8 +3,8 @@
 //! truthful fallback, current-source checks, restart reconciliation and Open original.
 use richos_search::corpus::{FolderScope, MetadataSource};
 use richos_search::embed::{ConceptEmbedder, Embedder};
-use richos_search::manifest::{point_id, Manifest, SourceEntry, SourceState};
 use richos_search::rank::Why;
+use richos_search::manifest::{point_id, Manifest, SourceEntry, SourceState};
 use richos_search::service::{index_dir, Config, Empty, FolderSetConfig, MeaningStatus, SearchRequest, SearchService, Tuning};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -69,6 +69,41 @@ fn ask(service: &SearchService, query: &str, super_finder: bool, strict: bool) -
 
 fn files(r: &richos_search::SearchResponse) -> Vec<String> {
     r.hits.iter().map(|h| h.rel_path.clone()).collect()
+}
+
+#[test]
+fn latest_topic_follows_current_revision_links_within_the_search_scope() {
+    let (folder, cache) = fixture_copy("revision-chain");
+    let folder = folder.canonicalize().unwrap();
+    for (path, content) in [
+        ("original.md", "# Polaris expense approval guide\n\nHow to approve employee travel."),
+        ("changes/second.md", "# New form fields\n\nUpdated version of [the prior guide](../original.md)."),
+        ("changes/final.md", "# New reimbursement limits\n\nCopied forward from `second.md` with the limits changed."),
+        ("changes/unrelated.md", "# Payroll\n\nSee `final.md` for expense approval."),
+    ] {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let service = start(&folder, &cache, Arc::new(AtomicUsize::new(0)));
+    let query = "last polaris expense approval guide";
+    let (result, stages) = richos_search::service::capture_query_stages(|| ask(&service, query, true, false));
+    assert_eq!(result.hits[0].rel_path, "changes/final.md");
+    assert_eq!(serde_json::to_value(result.hits[0].why).unwrap(), "newer revision");
+    assert!(stages.iter().any(|(stage, _)| *stage == "revision_promoted"));
+    assert_eq!(ask(&service, query, false, false).hits[0].rel_path, "original.md");
+    assert!(ask(&service, "polaris expense approval guide", true, false).hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
+    assert!(ask(&service, "last \"expense approval\"", true, true).hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
+
+    let scope = FolderScope::normalized(vec![folder.join("changes")]);
+    let request = SearchRequest { query: query.into(), super_finder: true, strict: false, offset: 0, limit: 5 };
+    let scoped = service.search_in_folders_while_current(&request, Some(&scope), &|| false).unwrap();
+    assert!(scoped.hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
+    assert_eq!(serde_json::to_value(ask(&service, query, true, false).hits[0].why).unwrap(), "newer revision");
+    std::fs::remove_file(folder.join("changes/second.md")).unwrap();
+    assert!(ask(&service, query, true, false).hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
+    service.shutdown();
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
 
 #[test]
