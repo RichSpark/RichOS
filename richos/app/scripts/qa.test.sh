@@ -111,11 +111,13 @@
 #   PS1-PS4 pointer-stops: two rests of a drawn pointer with their lengths and nearest place on
 #           the capture's clock; frames where it never appears exit 1; no meta.tsv without
 #           --clock mtime is refused, exit 2; --clock mtime reads the file times instead
+#   PR1-PR4 palette-rows: the palette's document rows in order from an ax.sh tree, a title holding
+#           an apostrophe read whole; --json; a tree with no palette row exits 1; a missing file 2
 #   X1      the committed fixtures still match their generator
 #
 # run-tests: no-host-screen: its only capture/keystroke references are the strings it asserts those two tools REFUSE to act on, and its frames are committed PNG fixtures
 # run-tests: inputs richos/app/scripts/qa.test.sh richos/app/scripts/qa richos/mobile/conformance/vectors/fingerprint.json richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
-# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
+# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/app/scripts/qa/palette-rows.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -166,7 +168,7 @@ python3 -c 'import PIL' >/dev/null 2>&1 && HAVE_PIL=1
 echo ""
 echo "=== H. every tool answers for itself ==="
 for t in contrast.py beside.py frame.py redact.py timeline.py ocr-gate.sh ocr-find.sh \
-         ocr-watch.sh wait-for.sh phone-client.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py mockup-shot.js fixtures/make-fixtures.py; do
+         ocr-watch.sh wait-for.sh phone-client.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py palette-rows.py mockup-shot.js fixtures/make-fixtures.py; do
   if [ ! -x "$QA/$t" ]; then
     bad "H $t is executable" "not present or not executable at $QA/$t"
     continue
@@ -2060,6 +2062,33 @@ if [ "$CODE" = 0 ] && grep -Fq "rest 1: +0..+1000 ms  length 1000 ms" <<< "$OUT"
 else
   bad "PS5 one missing frame splits rests" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-400)"
 fi
+
+echo ""
+echo "=== PR. palette-rows: the RichFinder palette's document rows, in order ==="
+# An ax.sh tree as steps-walk.py saves it: the readout, a title quoted with double quotes because it
+# holds an apostrophe, one with single quotes and an escaped quote, and a line that is not a row.
+cat > "$TMP/palette.tree" <<'TREE'
+              AXStaticText title='' desc='' value='119 results · 106 ms' enabled=yes pos=1127 207 size=146 21
+              AXStaticText title='' desc='' value='DOCUMENTS' enabled=yes pos=753 296 size=105 18
+              AXStaticText title="Round 65.1: the RichPass page, the CEO's copy, Nov 9, 2026, newer revision, 1. **The paragraph** is his" desc="" value='' enabled=yes
+              AXStaticText title='Round 65: the RichPass page, \'top\' and copy, Nov 9, 2026, meaning · words, The SVG in place' desc='' value='' enabled=yes
+              AXStaticText title='' desc='' value='Loading more…' enabled=yes pos=773 1924 size=117 21
+TREE
+run python3 "$QA/palette-rows.py" "$TMP/palette.tree"
+if [ "$CODE" = 0 ] && grep -Fq "readout: 119 results · 106 ms   rows: 2" <<< "$OUT" \
+   && grep -Fq "1. Round 65.1: the RichPass page, the CEO's copy   [newer revision]" <<< "$OUT" \
+   && grep -Fq "2. Round 65: the RichPass page, 'top' and copy   [meaning · words]" <<< "$OUT"; then
+  ok "PR1 the rows in order, a title holding an apostrophe read whole"
+else
+  bad "PR1 the rows in order" "exit $CODE: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-400)"
+fi
+run python3 "$QA/palette-rows.py" "$TMP/palette.tree" --top 1 --json
+expect "PR2 --top 1 --json gives the first row only" 0 '"rows": 2, "top": [{"rank": 1, "title": "Round 65.1: the RichPass page, the CEO'"'"'s copy"'
+printf "  AXStaticText title='' desc='text' value='Version 1.3.13 (20261205.140)' enabled=yes\n" > "$TMP/about.tree"
+run python3 "$QA/palette-rows.py" "$TMP/about.tree"
+expect "PR3 a tree with no palette row exits 1 with a sentence" 1 "holds no palette document row"
+run python3 "$QA/palette-rows.py" "$TMP/missing.tree"
+expect "PR4 a missing tree file exits 2 with a sentence" 2 "cannot read"
 
 echo ""
 echo "=== X. the fixtures are still the fixtures ==="
