@@ -99,10 +99,12 @@ private struct FramingContent: View {
             WorkingLayout.capture(picked, primary: $0.primary, links: $0.arrangement, area: $0.area, scale: $0.scale)
         }
         let pictured = preview?.placements ?? picked
+        let noteAllowance: CGFloat = bookmark ? 0 : 48
+        let contentHeight = max(408, 277 + 57 * CGFloat(placements.count + references.count))
         DesktopSheetColumns(title: existing == nil ? "Save This View" : "Update Saved View",
                             primary: bookmark ? "Save Place" : existing == nil ? "Save View" : "Update", verb: "saves",
                             enabled: !trimmed.isEmpty && (bookmark || (!picked.isEmpty && (geometry == nil || preview != nil))),
-                            height: min(maxHeight, max(408, min(660, 277 + 57 * CGFloat(placements.count + references.count)))),
+                            height: min(maxHeight, min(660, contentHeight + noteAllowance)),
                             cancel: cancel, submit: {
             let kept = references.filter { !omittedReferences.contains($0.id) }
             let shelf = Dictionary(grouping: kept, by: \.window).mapValues { Set($0.map(\.index)) }
@@ -206,6 +208,7 @@ private struct FramingContent: View {
                     }
                 }
                 Text("Unchecked windows stay open. On a smaller screen RichDesktop fits this view for that visit.")
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(Color(nsColor: palette.soft)).lineSpacing(3)
             }
             }
