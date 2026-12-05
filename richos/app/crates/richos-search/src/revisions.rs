@@ -35,9 +35,8 @@ impl Edition {
         // Otherwise require the headings to agree, allowing a shortened title.
         (!self.stem.is_empty() && self.stem == other.stem)
             || self.series.folder_name.as_ref().is_some_and(|name| !name.is_empty())
-            || self.title.iter().filter(|word| other.title.binary_search(word).is_ok()).take(2).count() == 2
-            || (self.title.len() == 1 && title_subset(&self.title, &other.title))
-            || (other.title.len() == 1 && title_subset(&other.title, &self.title))
+            || title_subset(&self.title, &other.title)
+            || title_subset(&other.title, &self.title)
             || (self.number[0] == other.number[0] && self.title.iter().any(|word| other.title.binary_search(word).is_ok()))
     }
 }
@@ -111,6 +110,8 @@ impl Revisions {
         let positions: HashMap<_, _> = rows.iter().enumerate().map(|(position, row)| (row.doc, position)).collect();
         let allowed = |doc| positions.contains_key(&doc) && current(doc);
         let mut numbered = HashMap::<&Series, Vec<_>>::new();
+        let mut linked_path = None;
+        let mut first_titled = None;
         let mut anchors = Vec::new();
         for row in rows.iter() {
             let edition = self.editions.get(&row.doc).filter(|edition| kind.is_none_or(|kind| kind == edition.series.kind));
@@ -120,48 +121,65 @@ impl Revisions {
             let (topical, in_title) = on_topic(&docs[row.doc], &subject);
             if !topical { continue; }
 
+            let title_matches = subject.iter().filter(|word| has_word(&docs[row.doc].folded_title, word)).count();
             if let Some(edition) = edition.filter(|_| in_title) {
+                first_titled.get_or_insert(row.doc);
                 numbered.entry(&edition.series).or_default().push((row.doc, edition));
             }
-            anchors.push((row.doc, edition, linked));
+            anchors.push((row.doc, edition, linked, title_matches));
         }
 
-        for (seed, edition, linked) in anchors {
-            if !allowed(seed) { continue; }
-            let by_number = edition.and_then(|seed_edition| {
-                let mut distinct = false;
-                let mut newest = (seed, seed_edition);
-                for &(doc, edition) in numbered.get(&seed_edition.series)? {
-                    if seed_edition.same_series(edition) && edition.number != seed_edition.number && allowed(doc) {
-                        distinct = true;
-                        if edition.number > newest.1.number {
-                            newest = (doc, edition);
-                        }
-                    }
-                }
-                distinct.then_some(vec![seed, newest.0])
-            });
-            let by_link = if linked { self.latest_branch(seed, docs, &allowed) } else { None };
-            let path = match (by_number, by_link) {
-                (Some(numbered), Some(linked)) => {
-                    let a = *numbered.last()?;
-                    let b = *linked.last()?;
-                    let linked_is_newer = match self.editions.get(&a).zip(self.editions.get(&b)) {
-                        Some((a, b)) if a.same_series(b) => b.number > a.number,
-                        _ => docs[b].modified_ms >= docs[a].modified_ms,
-                    };
-                    if linked_is_newer { linked } else { numbered }
-                }
-                (Some(path), None) | (None, Some(path)) => path,
-                (None, None) => continue,
-            };
-            let doc = *path.last()?;
-            let at = positions[&doc];
-            rows[..=at].rotate_right(1);
-            rows[0].why = Why::Revision;
-            return Some(path);
+        // A documented replacement may have a completely different title.
+        // Prefer that evidence to matching filenames or heading words.
+        for &(seed, _, linked, _) in &anchors {
+            if !linked { continue; }
+            if let Some(path) = self.latest_branch(seed, docs, &allowed) {
+                linked_path = Some(path);
+                break;
+            }
         }
-        None
+
+        let strongest_title = anchors.iter().map(|entry| entry.3).max().unwrap_or(0);
+        anchors.sort_by_key(|(_, _, _, title_matches)| std::cmp::Reverse(*title_matches));
+        let mut numbered_path = None;
+        for (seed, edition, _, title_matches) in anchors {
+            if title_matches < strongest_title { break; }
+            if !allowed(seed) { continue; }
+            let Some(seed_edition) = edition else { continue; };
+            let Some(series) = numbered.get(&seed_edition.series) else { continue; };
+            let mut distinct = false;
+            let Some(&(newest, _)) = series.iter().filter(|&&(doc, edition)| {
+                let related = seed_edition.same_series(edition) && allowed(doc);
+                distinct |= related && edition.number != seed_edition.number;
+                related
+            }).max_by(|a, b| a.1.number.cmp(&b.1.number).then_with(|| positions[&b.0].cmp(&positions[&a.0]))) else { continue; };
+            if distinct {
+                numbered_path = Some(vec![seed, newest]);
+                break;
+            }
+        }
+        let path = match (linked_path, numbered_path) {
+            (Some(linked), Some(numbered)) => {
+                let linked_seed = &docs[linked[0]];
+                let linked_title = subject.iter().any(|word| has_word(&linked_seed.folded_title, word));
+                let first = *linked.last()?;
+                let second = *numbered.last()?;
+                let dated_editions = self.editions.get(&first).zip(self.editions.get(&second));
+                let newer_numbered = dated_editions.is_some_and(|(a, b)| a.series == b.series && a.number < b.number);
+                let established_topic = subject.len() == 1 && first_titled == Some(numbered[0])
+                    && self.editions.get(&numbered[0]).is_some_and(|a| {
+                        self.editions.get(&second).is_some_and(|b| a.number != b.number)
+                        || numbered.iter().any(|&doc| positions[&doc] == 0)
+                    });
+                if !linked_title && (newer_numbered || established_topic) { numbered } else { linked }
+            }
+            (Some(path), None) | (None, Some(path)) => path,
+            (None, None) => return None,
+        };
+        let at = positions[path.last()?];
+        rows[..=at].rotate_right(1);
+        rows[0].why = Why::Revision;
+        Some(path)
     }
 
     fn latest_branch(&self, seed: usize, docs: Documents<'_>, allowed: &impl Fn(usize) -> bool) -> Option<Vec<usize>> {
@@ -200,7 +218,7 @@ fn topic_words(topic: &[String]) -> (Option<&'static str>, Vec<&str>) {
 
 fn on_topic(doc: &Document, subject: &[&str]) -> (bool, bool) {
     let title = subject.iter().any(|word| has_word(&doc.folded_title, word));
-    let lead = subject.iter().any(|word| has_word(prefix(&doc.folded_text, 220), word));
+    let lead = subject.iter().any(|word| has_word(prefix(&doc.folded_text, 360), word));
     let topical = (title || lead) && subject.iter().all(|word| {
         has_word(&doc.folded_title, word) || has_word(&doc.folded_text, word)
     });
