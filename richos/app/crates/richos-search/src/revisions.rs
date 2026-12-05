@@ -32,12 +32,12 @@ struct SeriesKey<'a> {
 
 impl Edition {
     fn series(&self, subject: &[&str]) -> SeriesKey<'_> {
-        // Include the leading name through its first query term. For example,
-        // "Aurora drill" and "Aurora safety drill" share the Aurora label, but
-        // "Borealis safety drill" cannot inherit their higher title relevance.
+        // Include the title's leading name through its first query term.
+        // Paths can share a prefix that is unrelated to the title's subject.
         let label_end = self.name.iter().position(|word| subject.iter().any(|term| has_word(word, term)))
             .map_or(self.name.len(), |index| index + 1);
-        SeriesKey { directory: &self.directory, kind: self.kind, label: &self.name[..label_end], folder_edition: self.folder_edition }
+        let label = if self.folder_edition { &[][..] } else { &self.name[..label_end] };
+        SeriesKey { directory: &self.directory, kind: self.kind, label, folder_edition: self.folder_edition }
     }
 }
 
@@ -101,17 +101,24 @@ impl Revisions {
                 links.push((titled, index, row.doc));
             }
             if let Some(edition) = numbered.filter(|_| titled > 0 && (titled == subject.len() || subject_in_lead)) {
-                series.entry(edition.series(&subject)).or_default().push((titled, index, row.doc));
+                let named_topic = edition.name.first().is_some_and(|first| subject.iter().any(|word| has_word(first, word)));
+                series.entry(edition.series(&subject)).or_default().push((titled, index, row.doc, named_topic));
             }
         }
 
         let best_series = series.into_iter().filter_map(|(key, members)| {
-            let mut current = members.into_iter().filter(|&(_, _, doc)| allowed(doc));
-            let (mut quality, mut order, first) = current.next()?;
+            let mut current: Vec<_> = members.into_iter().filter(|&(_, _, doc, _)| allowed(doc)).collect();
+            if key.folder_edition && subject.len() == 1 && current.iter().any(|entry| entry.3) {
+                // Generic round folders mix subjects. A round naming this
+                // topic first is stronger than a later round mentioning it.
+                current.retain(|entry| entry.3);
+            }
+            let mut current = current.into_iter();
+            let (mut quality, mut order, first, _) = current.next()?;
             let mut newest = first;
             let mut newest_index = order;
             let mut distinct = false;
-            for (title, index, doc) in current {
+            for (title, index, doc, _) in current {
                 let number = &self.editions[&doc].number;
                 distinct |= number != &self.editions[&first].number;
                 if (title, std::cmp::Reverse(index)) > (quality, std::cmp::Reverse(order)) {
@@ -219,13 +226,14 @@ fn series_kind(word: &str) -> Option<&'static str> {
 fn edition(doc: &Document) -> Option<Edition> {
     let (directory, file) = doc.rel_path.rsplit_once('/').unwrap_or(("", &doc.rel_path));
     let stem = Path::new(file).file_stem()?.to_str()?;
+    let title = edition_parts(&doc.folded_title, false);
     let enclosing = directory.rsplit_once('/').or_else(|| (!directory.is_empty()).then_some(("", directory)));
     if stem.eq_ignore_ascii_case("readme") || stem.eq_ignore_ascii_case("index") {
         if let Some((parent, (kind, number, name))) = enclosing.and_then(|(parent, name)| edition_parts(name, false).map(|ordinal| (parent, ordinal))) {
-            return Some(Edition { kind, number, directory: parent.into(), name, folder_edition: true });
+            return Some(Edition { kind, number, directory: parent.into(), name: title.map_or(name, |(_, _, title)| title), folder_edition: true });
         }
     }
-    let (kind, number, name) = edition_parts(stem, true).or_else(|| edition_parts(&doc.folded_title, false))?;
+    let (kind, number, name) = title.or_else(|| edition_parts(stem, true))?;
     Some(Edition { kind, number, directory: directory.into(), name, folder_edition: false })
 }
 
@@ -238,7 +246,10 @@ fn edition_parts(text: &str, bare_suffix: bool) -> Option<(&'static str, Vec<u32
             token.strip_prefix('v').map(|version| ("version", version))
         });
         if let Some((kind, number)) = explicit.and_then(|(kind, version)| ordinal(version).map(|number| (kind, number))) {
-            return Some((kind, number, name(&tokens[..index])));
+            let following = index + if series_kind(token).is_some() { 2 } else { 1 };
+            let mut label: Vec<_> = name(&tokens[..index]);
+            label.extend(name(&tokens[following..]));
+            return Some((kind, number, label));
         }
     }
     let (suffix, stem) = tokens.split_last()?;
