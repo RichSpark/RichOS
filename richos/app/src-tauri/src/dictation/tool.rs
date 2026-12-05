@@ -2225,8 +2225,10 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                         learned_spelling = true;
                     }
                 }
-                revision.text = automatic::for_delivery(revision.text, || destination.is_single_line())?;
-                Ok(revision)
+                // Accessibility roles do not establish how a field handles
+                // newlines. The destination handles the ordinary text paste.
+                automatic::usable(&revision.text)
+                    .then_some(revision).ok_or(richos_core::writing::Failure::Invalid)
             });
             if let Some(t) = timings {
                 t.event("automatic_cleanup_completed", serde_json::json!({

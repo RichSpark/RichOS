@@ -209,28 +209,14 @@ pub(super) fn usable(text: &str) -> bool {
             .any(|ch| (ch.is_control() && ch != '\n') || matches!(ch, '\u{2028}' | '\u{2029}'))
 }
 
-pub(super) fn for_delivery(text: String, single_line: impl FnOnce() -> bool) -> Result<String, Failure> {
-    if !usable(&text) {
-        return Err(Failure::Invalid);
-    }
-    if text.contains('\n') && single_line() {
-        return Ok(text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" "));
-    }
-    Ok(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_single_line_field_keeps_the_cleaned_words_without_paragraph_breaks() {
-        let revised = "Hello,\n\nThanks for writing.\n1. First item.\n2. Second item.";
-        assert_eq!(for_delivery(revised.into(), || false).unwrap(), revised);
-        assert_eq!(for_delivery(revised.into(), || true).unwrap(),
-            "Hello, Thanks for writing. 1. First item. 2. Second item.");
-        assert_eq!(for_delivery("word\u{000d}".into(), || true), Err(Failure::Invalid));
-        assert_eq!(for_delivery("Hello.".into(), || panic!("single-line revision needs no AX query")).unwrap(), "Hello.");
+    fn a_multiline_revision_is_valid_independently_of_its_destination() {
+        assert!(usable("Hello,\n\nThanks for writing.\n1. First item."));
+        assert!(!usable("word\u{000d}"));
     }
 
     #[test]

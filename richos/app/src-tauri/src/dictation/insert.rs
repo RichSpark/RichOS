@@ -341,13 +341,6 @@ impl Destination {
         false
     }
 
-    /// Only controls explicitly exposed as single-line need a flattened
-    /// version. Other fields get the original formatting in an ordinary paste.
-    pub fn is_single_line(&self) -> bool {
-        self.field.as_ref().and_then(|field| string_attribute(field.0, "AXRole"))
-            .is_some_and(|role| matches!(role.as_str(), "AXTextField" | "AXComboBox"))
-    }
-
     /// An identified editor may receive activation back from our own helper.
     pub(super) fn activation_target(&self) -> Option<i32> {
         self.pid.filter(|pid| *pid != std::process::id() as i32 && !self.secure
