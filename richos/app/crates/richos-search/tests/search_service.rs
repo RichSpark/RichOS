@@ -92,6 +92,7 @@ fn latest_topic_follows_current_revision_links_within_the_search_scope() {
     assert_eq!(serde_json::to_value(result.hits[0].why).unwrap(), "newer revision");
     assert!(stages.iter().any(|(stage, _)| *stage == "revision_promoted"));
     assert_eq!(ask(&service, query, false, false).hits[0].rel_path, "original.md");
+    assert_eq!(ask(&service, "Show me the latest Polaris expense approval guide", true, false).hits[0].rel_path, "changes/final.md");
     assert!(ask(&service, "polaris expense approval guide", true, false).hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
     assert!(ask(&service, "last \"expense approval\"", true, true).hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
 
@@ -102,6 +103,43 @@ fn latest_topic_follows_current_revision_links_within_the_search_scope() {
     assert_eq!(serde_json::to_value(ask(&service, query, true, false).hits[0].why).unwrap(), "newer revision");
     std::fs::remove_file(folder.join("changes/second.md")).unwrap();
     assert!(ask(&service, query, true, false).hits.iter().all(|row| serde_json::to_value(row.why).unwrap() != "newer revision"));
+    service.shutdown();
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn numbered_editions_and_document_links_respect_the_requested_topic() {
+    let (folder, cache) = fixture_copy("edition-topic");
+    let folder = folder.canonicalize().unwrap();
+    for number in 7..12 {
+        let path = folder.join(format!("aurora-safety-drill-round-{number}.md"));
+        std::fs::write(path, format!("# Aurora safety drill round {number}\n\nSafety drill debrief and action items.")).unwrap();
+    }
+    for (name, text) in [
+        ("aurora-drill-round-12.2.md", "# Aurora drill round 12.2\n\nSafety drill debrief and action items."),
+        ("round-100/README.md", "# Round 100: setup for the whole suite\n\nThe setup lists Aurora and the safety drill in the menu."),
+        ("round-101/README.md", "# Round 101: setup refinements\n\nCopied forward from `../round-100/README.md`."),
+        ("expense guide.md", "# Polaris expense approval guide\n\nHow to approve employee travel."),
+        ("travel.md", "# New travel handbook\n\nSupersedes the old rule. For approvals see [expense guide](expense%20guide.md)."),
+        ("draft.md", "# Draft forms\n\nRevision of [expense guide](expense%20guide.md)."),
+        ("approved.md", "# Approved forms\n\nRevision of [expense guide](expense%20guide.md)."),
+        ("current.md", "# Approved reimbursement changes\n\nSupersedes [approved forms](approved.md)."),
+    ] {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    for (name, seconds) in [("draft.md", 4), ("approved.md", 2), ("current.md", 5), ("travel.md", 6)] {
+        std::fs::File::open(folder.join(name)).unwrap().set_times(std::fs::FileTimes::new()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + seconds))).unwrap();
+    }
+    let service = start(&folder, &cache, Arc::new(AtomicUsize::new(0)));
+    let newest = ask(&service, "last aurora safety drill round", true, false);
+    assert_eq!(newest.hits[0].rel_path, "aurora-drill-round-12.2.md");
+    assert_eq!(newest.hits[0].why, Why::Revision);
+    let linked = ask(&service, "Show me the latest Polaris expense approval guide", true, false);
+    assert_eq!(linked.hits[0].rel_path, "current.md");
+    assert_eq!(linked.hits[0].why, Why::Revision);
     service.shutdown();
     std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }

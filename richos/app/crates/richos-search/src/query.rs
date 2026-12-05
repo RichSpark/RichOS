@@ -31,15 +31,18 @@ impl ParsedQuery {
         if self.unmatched_quote || !self.spans.is_empty() {
             return None;
         }
-        let (cue, topic) = self.words.split_first()?;
-        let first = topic.first()?;
-        if !matches!(cue.as_str(), "latest" | "newest" | "most" | "last") {
-            return None;
-        }
-        if cue == "most" {
-            return (first == "recent" && topic.len() > 1).then_some(&topic[1..]);
-        }
-        if cue == "last" && (first.starts_with(|c: char| c.is_ascii_digit()) || matches!(first.as_str(),
+        let introduction = |word: &String| matches!(word.as_str(), "show" | "find" | "give" | "tell" | "please" | "pull" | "locate" | "open" | "get" | "looking" | "look" | "see" | "want" | "need");
+        let start = self.words.iter().position(|word| !introduction(word))?;
+        let words = &self.words[start..];
+        let (first, rest) = words.split_first()?;
+        let topic = match first.as_str() {
+            "most" if rest.first().is_some_and(|word| word == "recent") => &rest[1..],
+            "last" | "latest" | "newest" => rest,
+            _ if words.last().is_some_and(|word| matches!(word.as_str(), "latest" | "newest")) => &words[..words.len()-1],
+            _ => return None,
+        };
+        let head = topic.first()?;
+        if first == "last" && (head.starts_with(|c: char| c.is_ascii_digit()) || matches!(head.as_str(),
             "name" | "names" | "time" | "day" | "week" | "month" | "year" | "night" | "paragraph" |
             "line" | "page" | "step" | "sentence" | "word" | "minute" | "four" | "three" | "two" |
             "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday")) {
