@@ -93,6 +93,7 @@ pub enum WatchLine {
     Hello { pid: i32 },
     Started { pid: i32, family: String, app: Option<String>, at: u64 },
     Stopped { pid: i32, family: String, exited: bool, at: u64 },
+    PromptSkipped { pid: i32, app: Option<String>, reason: &'static str },
     Error { message: String },
     /// `--trace` lines and anything this build does not know; ignored.
     Other,
@@ -116,6 +117,16 @@ pub fn parse_watch_line(line: &str) -> Option<WatchLine> {
                 let exited = v.get("exited").and_then(|x| x.as_bool()).unwrap_or(false);
                 WatchLine::Stopped { pid, family, exited, at }
             }
+        }
+        (Some("promptSkipped"), _) => {
+            let reason = match v["reason"].as_str()? {
+                "screen_recording" => "screen_recording",
+                "richos_audio" => "richos_audio",
+                "input_without_playback" => "input_without_playback",
+                _ => return None,
+            };
+            let pid = i32::try_from(n("pid")?).ok().filter(|pid| *pid > 0)?;
+            WatchLine::PromptSkipped { pid, app: s("app"), reason }
         }
         (Some("error"), _) => WatchLine::Error { message: s("message").unwrap_or_default() },
         _ => WatchLine::Other,
@@ -264,6 +275,7 @@ impl Start {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Call {
+    origin_pid: i32,
     family: String,
     app: Option<String>,
     /// Processes of this family running input right now.
@@ -285,8 +297,8 @@ struct Call {
 }
 
 impl Call {
-    fn new(family: &str, app: Option<String>, now: u64) -> Call {
-        Call { family: family.to_string(), app, live: BTreeSet::new(), quiet_since: None, since: now, meetings: BTreeMap::new(), event: None }
+    fn new(pid: i32, family: &str, app: Option<String>, now: u64) -> Call {
+        Call { origin_pid: pid, family: family.to_string(), app, live: BTreeSet::new(), quiet_since: None, since: now, meetings: BTreeMap::new(), event: None }
     }
     fn ended(&self, now: u64) -> bool {
         self.live.is_empty() && self.quiet_since.is_some_and(|q| now.saturating_sub(q) >= END_GRACE_MS)
@@ -451,6 +463,33 @@ impl MeetingMonitor {
         }
     }
 
+    /// Process that opened the audio for the currently followed call, even if a
+    /// different process of that app now holds the microphone.
+    pub fn prompt_source(&self) -> Option<(i32, &str)> {
+        let call = self.phase.call()?;
+        Some((call.origin_pid, call.app.as_deref().unwrap_or(&call.family)))
+    }
+
+    /// Why a started input event did not raise a new prompt during this transition.
+    pub fn input_without_prompt(&self, pid: i32, family: &str) -> &'static str {
+        if self.excluded.contains(&pid) {
+            return "excluded_process";
+        }
+        if self.paused {
+            return "prompts_paused";
+        }
+        if self.others.get(family).is_some_and(|call| call.live.contains(&pid)) {
+            return "waiting_for_another_meeting";
+        }
+        match self.phase {
+            Phase::Done { .. } => "meeting_already_answered",
+            Phase::Prompting { .. } => "meeting_already_prompted",
+            Phase::Recording { .. } => "meeting_already_recording",
+            Phase::Failed { .. } => "recording_problem_active",
+            Phase::Idle => "no_active_call",
+        }
+    }
+
     fn mic_started(&mut self, pid: i32, family: &str, app: Option<String>, now: u64) -> Vec<Action> {
         // Another process of the followed call's app joining while the call holds the microphone:
         // the same call.
@@ -469,9 +508,9 @@ impl MeetingMonitor {
         }
         // Any other app is kept; `settle` gives it to the state when the state can take a call.
         // An app waiting there that left the microphone and is back is a new call too.
-        let c = self.others.entry(family.to_string()).or_insert_with(|| Call::new(family, app.clone(), now));
+        let c = self.others.entry(family.to_string()).or_insert_with(|| Call::new(pid, family, app.clone(), now));
         if c.live.is_empty() {
-            *c = Call::new(family, app, now);
+            *c = Call::new(pid, family, app, now);
         }
         c.live.insert(pid);
         out.extend(self.settle());
@@ -918,6 +957,11 @@ mod tests {
             parse_watch_line(r#"{"type":"input","state":"stopped","exited":true,"at":2000,"pid":10,"bundleId":null,"family":null,"app":null}"#),
             Some(WatchLine::Stopped { pid: 10, family: "pid:10".into(), exited: true, at: 2000 })
         );
+        assert_eq!(
+            parse_watch_line(r#"{"type":"promptSkipped","pid":45,"app":"Screen Recording","reason":"screen_recording"}"#),
+            Some(WatchLine::PromptSkipped { pid: 45, app: Some("Screen Recording".into()), reason: "screen_recording" })
+        );
+        assert_eq!(parse_watch_line(r#"{"type":"promptSkipped","pid":45,"reason":"untrusted detail"}"#), None);
         assert_eq!(parse_watch_line(r#"{"type":"trace","at":1,"processes":[]}"#), Some(WatchLine::Other));
         assert_eq!(parse_watch_line("not json"), None);
     }
@@ -926,8 +970,10 @@ mod tests {
     fn an_unscheduled_call_prompts_once_and_one_click_records_until_it_ends() {
         let mut m = MeetingMonitor::new();
         assert_eq!(m.watch(&started(10, ZOOM, "zoom.us"), 0), zoom_prompt());
+        assert_eq!(m.prompt_source(), Some((10, "zoom.us")));
         // A second Zoom process joining the input is the same call: no second prompt.
         assert_eq!(m.watch(&started(11, ZOOM, "zoom.us"), 500), vec![]);
+        assert_eq!(m.input_without_prompt(11, ZOOM), "meeting_already_prompted");
         assert_eq!(m.input(Input::TakeNotes), vec![Action::HidePrompt, Action::StartCapture { title: None, event_id: None, manual: false }]);
         m.watch(&stopped(11, ZOOM), 60_000);
         m.watch(&stopped(10, ZOOM), 61_000);

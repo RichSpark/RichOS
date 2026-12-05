@@ -223,6 +223,7 @@ pub fn collect(category: Category, scope: &Scope, ctx: &Context, used: u64) -> V
         Category::ConversationFailure => vec![conversation_failure(scope, ctx, &mut budget)],
         Category::Configuration => vec![
             configuration(scope, ctx, &mut budget),
+            richbrief_prompt_log(scope, ctx, &mut budget),
             richpass(scope, ctx, &mut budget),
             companion_timing(scope, ctx, &mut budget, CompanionTiming::Files),
             update_timing(scope, ctx, &mut budget),
@@ -452,6 +453,58 @@ fn launch_timing(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
     if missing != Status::Absent {
         item.note = missing_note(missing, "Some launch log files");
     }
+    truncated |= selected.len() > 80;
+    let text: Vec<_> = selected.into_iter().rev().take(80).rev().map(|(_, line)| line).collect();
+    finish(item, &text.join("\n"), ctx, truncated || missing != Status::Absent)
+}
+
+fn richbrief_prompt_log(scope: &Scope, ctx: &Context, budget: &mut u64) -> Item {
+    let source = "RichBrief prompt decisions";
+    let root = scope.logs_root();
+    let mut records = Vec::new();
+    let mut input_bytes = 0;
+    let mut truncated = false;
+    let mut missing = Status::Absent;
+    for name in ["launch.log.1", "launch.log"] {
+        match read_source(&root, &root.join(name), scope, budget, true) {
+            Ok(read) => {
+                input_bytes += read.bytes;
+                truncated |= read.truncated;
+                records.extend(read.text.lines().filter_map(|line| {
+                    let (stamp, rest) = line.split_once(" RichOS ")?;
+                    let at = crate::util::parse_utc_stamp(stamp)?;
+                    let (_, event) = rest.split_once(" [richos] RichBrief prompt: ")?;
+                    let fields: serde_json::Value = serde_json::from_str(event).ok()?;
+                    let app: String = fields["app"].as_str().unwrap_or("unknown").chars().take(120).collect();
+                    let pid = fields["pid"].as_i64();
+                    let outcome = fields["outcome"].as_str()?;
+                    let reason = fields["reason"].as_str()?;
+                    if !matches!(outcome, "shown" | "skipped") || reason.len() > 48
+                        || !reason.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_') {
+                        return None;
+                    }
+                    let event = serde_json::json!({ "outcome": outcome, "reason": reason, "app": app, "pid": pid });
+                    Some((at, format!("{stamp} {event}")))
+                }));
+            }
+            Err(Status::Absent) => {}
+            Err(status) => missing = status,
+        }
+    }
+    if input_bytes == 0 {
+        return unread(Category::Configuration, source, missing);
+    }
+    let window = Window { start: scope.window.start / 1000 * 1000, ..scope.window };
+    let (selected, coverage) = pick(&records, |(at, _)| Some(*at), &window, 12);
+    let mut item = Item::new(Category::Configuration, source).expect("random source");
+    item.input_bytes = input_bytes;
+    item.coverage = coverage;
+    item.observed_at = selected.iter().map(|(at, _)| *at).max();
+    item.summary = match coverage {
+        Coverage::InWindow => "RichBrief prompt decisions in the incident window.",
+        Coverage::MostRecent => "The most recent RichBrief prompt decisions.",
+        _ => "The launch log contains no RichBrief prompt decisions.",
+    }.into();
     truncated |= selected.len() > 80;
     let text: Vec<_> = selected.into_iter().rev().take(80).rev().map(|(_, line)| line).collect();
     finish(item, &text.join("\n"), ctx, truncated || missing != Status::Absent)
@@ -1255,6 +1308,27 @@ mod tests {
     }
 
     #[test]
+    fn richbrief_prompt_collection_retains_only_decision_fields() {
+        let h = home();
+        let root = h.0.join("Library/Logs/RichOS");
+        let old = crate::util::utc_stamp(T - 86_400_000);
+        let when = crate::util::utc_stamp(T);
+        write(&root.join("launch.log.1"), &format!(
+            "{old} RichOS 1.3.13 pid 11 [richos] RichBrief prompt: {{\"outcome\":\"shown\",\"reason\":\"calendar_due\",\"app\":\"Old app\",\"pid\":12}}\n"
+        ));
+        write(&root.join("launch.log"), &format!(
+            "{when} RichOS 1.3.13 pid 11 [richos] RichBrief prompt: {{\"outcome\":\"skipped\",\"reason\":\"screen_recording\",\"app\":\"Screen Recording\",\"pid\":45,\"title\":\"Private title\"}}\n\
+             {when} RichOS 1.3.13 pid 11 [richos] RichBrief prompt: {{\"outcome\":\"shown\",\"reason\":\"app_input_with_playback\",\"app\":\"Zoom\",\"pid\":63}}\n"
+        ));
+        let items = collect(Category::Configuration, &scope(&h.0, Window::around(T)), &Context::default(), 0);
+        let prompts = items.iter().find(|item| item.source == "RichBrief prompt decisions").expect("prompt evidence");
+        assert_eq!(prompts.coverage, Coverage::InWindow);
+        assert!(prompts.text.contains("screen_recording") && prompts.text.contains("\"pid\":45"));
+        assert!(prompts.text.contains("Zoom") && prompts.text.contains("app_input_with_playback"));
+        assert!(!prompts.text.contains("Old app") && !prompts.text.contains("Private title"));
+    }
+
+    #[test]
     fn launch_timing_collects_splash_and_setup_tour_outcomes() {
         let h = home();
         let root = h.0.join("Library/Logs/RichOS");
@@ -1650,18 +1724,26 @@ mod tests {
     fn richpass_real_producer_is_bounded_and_collects_no_html_or_enrollment_path() {
         let h=home();let root=h.0.join("Library/Application Support/com.richos.app");std::fs::create_dir_all(&root).unwrap();
         crate::richpass_log::record(&root,T/1000,crate::richpass_log::Outcome::Blocked,Some(richos_core::richpass::Issue::Permission),42,false,"fixture-1.3.0");
-        let item=&collect(Category::Configuration,&scope(&h.0,Window::around(T)),&Context::default(),0)[1];
+        let richpass = |fixture: &std::path::Path, used| {
+            collect(Category::Configuration, &scope(fixture, Window::around(T)), &Context::default(), used)
+                .into_iter()
+                .find(|item| item.source == "RichPass protection log")
+                .expect("RichPass protection log")
+        };
+        let item = richpass(&h.0, 0);
         assert_eq!(item.status,Status::Collected);assert!(item.text.contains("phase=blocked elapsed_ms=42 event_watch=false"));
         assert!(item.text.contains("Permission") && item.text.contains("build=fixture-1.3.0"));
         assert!(!item.text.contains("/"));assert!(!item.text.contains("RichPass.html"));
         crate::richpass_log::failure(&root,T/1000,crate::richpass_log::FailurePoint::FileAction,Some(richos_core::richpass::Issue::Permission),"fixture-1.3.0");
-        let action=&collect(Category::Configuration,&scope(&h.0,Window::around(T)),&Context::default(),0)[1];assert!(action.text.contains("file_action outcome=unavailable problem=Some(Permission) elapsed_ms=unmeasured"));
+        let action = richpass(&h.0, 0);
+        assert!(action.text.contains("file_action outcome=unavailable problem=Some(Permission) elapsed_ms=unmeasured"));
 
         for _ in 0..700 {crate::richpass_log::record(&root,T/1000,crate::richpass_log::Outcome::Verified,None,7,true,"fixture-1.3.0");}
         assert!(root.join("richpass.log.1").exists());
         for file in ["richpass.log","richpass.log.1"]{assert!(std::fs::metadata(root.join(file)).unwrap().len()<66*1024);}
-        let items=collect(Category::Configuration,&scope(&h.0,Window::around(T)),&Context::default(),REPORT_INPUT_CAP);assert_eq!(items[1].status,Status::Truncated);
-        let empty=home();let items=collect(Category::Configuration,&scope(&empty.0,Window::around(T)),&Context::default(),0);assert_eq!(items[1].status,Status::Absent);
+        assert_eq!(richpass(&h.0, REPORT_INPUT_CAP).status, Status::Truncated);
+        let empty = home();
+        assert_eq!(richpass(&empty.0, 0).status, Status::Absent);
     }
 
     #[test]

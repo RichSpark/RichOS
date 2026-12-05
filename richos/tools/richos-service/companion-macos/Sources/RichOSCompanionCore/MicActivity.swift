@@ -60,13 +60,17 @@ public struct MicActivityFilter: Equatable {
         self.bundleIds = bundleIds
     }
 
-    public func excludes(_ p: AudioProcess) -> Bool {
-        if pids.contains(p.pid) { return true }
-        if let owner = p.responsiblePid, pids.contains(owner) { return true }
-        if let id = p.bundleId, bundleIds.contains(id) { return true }
-        if let fam = p.family, bundleIds.contains(fam) { return true }
-        return false
+    public func exclusionReason(_ p: AudioProcess) -> String? {
+        // The system screen recorder can open audio input without anyone joining a call.
+        if p.bundleId == "com.apple.screencapture" || p.bundleId == "com.apple.screencaptureui" { return "screen_recording" }
+        if pids.contains(p.pid) { return "richos_audio" }
+        if let owner = p.responsiblePid, pids.contains(owner) { return "richos_audio" }
+        if let id = p.bundleId, bundleIds.contains(id) { return "richos_audio" }
+        if let fam = p.family, bundleIds.contains(fam) { return "richos_audio" }
+        return nil
     }
+
+    public func excludes(_ p: AudioProcess) -> Bool { exclusionReason(p) != nil }
 }
 
 public enum MicActivityChange: Equatable {
@@ -93,13 +97,47 @@ public struct MicActivityTracker {
 
     public init(filter: MicActivityFilter) { self.filter = filter }
 
-    public mutating func update(_ reading: [AudioProcess], at ms: Int64) -> [MicActivityChange] {
+    /// WebKit reuses the same service bundle IDs across unrelated host apps. Its
+    /// responsible process is the only safe way to associate its input and output.
+    private func isWebKit(_ process: AudioProcess) -> Bool {
+        process.family?.hasPrefix("com.apple.WebKit.") == true
+    }
+
+    private func audioFamily(_ process: AudioProcess) -> String? {
+        isWebKit(process) ? nil : process.family
+    }
+
+    public mutating func update(_ reading: [AudioProcess], at ms: Int64,
+                                skipped: (AudioProcess, String) -> Void = { _, _ in }) -> [MicActivityChange] {
         var now: [Int32: AudioProcess] = [:]
         var present = Set<Int32>()
-        for p in reading where !filter.excludes(p) {
+        let external = reading.filter { process in
+            guard let reason = filter.exclusionReason(process) else { return true }
+            if process.runningInput { skipped(process, reason) }
+            return false
+        }
+        let output = external.filter(\.runningOutput)
+        let outputPids = Set(output.map(\.pid))
+        let webKitOutputOwners = Set(output.filter(isWebKit).compactMap(\.responsiblePid))
+        let outputFamilies = Set(output.compactMap(audioFamily))
+        for p in external {
             present.insert(p.pid)
             let isChrome = p.family == "com.google.Chrome"
             if p.runningInput {
+                // Input alone is also used by dictation and recording apps. Require
+                // associated playback at admission, then follow input for call end.
+                // A launcher can be responsible for several unrelated processes.
+                // Only use responsibility to join WebKit with its host or its siblings.
+                let webKitHostPlayback = isWebKit(p) && p.responsiblePid.map {
+                    outputPids.contains($0) || webKitOutputOwners.contains($0)
+                } == true
+                guard active[p.pid] != nil || p.runningOutput
+                    || webKitOutputOwners.contains(p.pid) || webKitHostPlayback
+                    || audioFamily(p).map(outputFamilies.contains) == true
+                else {
+                    skipped(p, "input_without_playback")
+                    continue
+                }
                 now[p.pid] = p
                 if isChrome, active[p.pid] == nil {
                     chromeJoinStarted[p.pid] = ms
