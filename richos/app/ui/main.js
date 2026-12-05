@@ -10134,7 +10134,7 @@ searchInputEl.addEventListener("keydown", (e) => {
     if (n) setSearchActive((searchState.active - 1 + n) % n, true);
   } else if (e.key === "Enter") {
     e.preventDefault();
-    if (current) activateSearchHit(searchState.active);
+    if (current) activateSearchHit(Math.max(0, searchState.active));
     else if (query) searchState.openWhenReady = true;
   }
 });

@@ -359,6 +359,33 @@ async function main() {
       }
     });
 
+    await run.check("Return opens the first result when an edit restores the displayed query", async () => {
+      const p = await openApp(browser);
+      try {
+        await p.fill("#search-input", "subscription pricing");
+        await p.waitForSelector("#search-results .srch-doc.is-active");
+        const first = await p.locator("#search-results .srch-doc").first().getAttribute("data-key");
+        const opened = await p.evaluate(async () => {
+          const invoke = window.RichBridge.invoke.bind(window.RichBridge);
+          const opened = [];
+          window.RichBridge.invoke = (cmd, args) => {
+            if (cmd === "open_search_document") opened.push("doc:" + args.sourceId);
+            return invoke(cmd, args);
+          };
+          const input = document.getElementById("search-input");
+          for (const value of ["subscription pricingx", "subscription pricing"]) {
+            input.value = value;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+          return opened;
+        });
+        assertEqual(opened.join(","), first, "the restored query opens its first displayed result");
+      } finally {
+        await p.close();
+      }
+    });
+
     await run.check("a newer index generation restarts the list instead of mixing rankings", async () => {
       // While the index is built the service's generation moves after every batch, and a newer
       // generation can rank a newly searchable document first. Here generation N puts N - 1
