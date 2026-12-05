@@ -1724,18 +1724,26 @@ mod tests {
     fn richpass_real_producer_is_bounded_and_collects_no_html_or_enrollment_path() {
         let h=home();let root=h.0.join("Library/Application Support/com.richos.app");std::fs::create_dir_all(&root).unwrap();
         crate::richpass_log::record(&root,T/1000,crate::richpass_log::Outcome::Blocked,Some(richos_core::richpass::Issue::Permission),42,false,"fixture-1.3.0");
-        let item=&collect(Category::Configuration,&scope(&h.0,Window::around(T)),&Context::default(),0)[1];
+        let richpass = |fixture: &std::path::Path, used| {
+            collect(Category::Configuration, &scope(fixture, Window::around(T)), &Context::default(), used)
+                .into_iter()
+                .find(|item| item.source == "RichPass protection log")
+                .expect("RichPass protection log")
+        };
+        let item = richpass(&h.0, 0);
         assert_eq!(item.status,Status::Collected);assert!(item.text.contains("phase=blocked elapsed_ms=42 event_watch=false"));
         assert!(item.text.contains("Permission") && item.text.contains("build=fixture-1.3.0"));
         assert!(!item.text.contains("/"));assert!(!item.text.contains("RichPass.html"));
         crate::richpass_log::failure(&root,T/1000,crate::richpass_log::FailurePoint::FileAction,Some(richos_core::richpass::Issue::Permission),"fixture-1.3.0");
-        let action=&collect(Category::Configuration,&scope(&h.0,Window::around(T)),&Context::default(),0)[1];assert!(action.text.contains("file_action outcome=unavailable problem=Some(Permission) elapsed_ms=unmeasured"));
+        let action = richpass(&h.0, 0);
+        assert!(action.text.contains("file_action outcome=unavailable problem=Some(Permission) elapsed_ms=unmeasured"));
 
         for _ in 0..700 {crate::richpass_log::record(&root,T/1000,crate::richpass_log::Outcome::Verified,None,7,true,"fixture-1.3.0");}
         assert!(root.join("richpass.log.1").exists());
         for file in ["richpass.log","richpass.log.1"]{assert!(std::fs::metadata(root.join(file)).unwrap().len()<66*1024);}
-        let items=collect(Category::Configuration,&scope(&h.0,Window::around(T)),&Context::default(),REPORT_INPUT_CAP);assert_eq!(items[1].status,Status::Truncated);
-        let empty=home();let items=collect(Category::Configuration,&scope(&empty.0,Window::around(T)),&Context::default(),0);assert_eq!(items[1].status,Status::Absent);
+        assert_eq!(richpass(&h.0, REPORT_INPUT_CAP).status, Status::Truncated);
+        let empty = home();
+        assert_eq!(richpass(&empty.0, 0).status, Status::Absent);
     }
 
     #[test]
