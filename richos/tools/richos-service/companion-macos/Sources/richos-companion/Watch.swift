@@ -30,11 +30,13 @@ final class MicWatcher {
     private var listened = Set<AudioObjectID>()
     private var rescanPending = false
 
+    private let excludedExecutables: Set<String>
     private let trace: Bool
     private var lastTrace: [AudioProcess] = []
 
     init(filter: MicActivityFilter, trace: Bool) {
         tracker = MicActivityTracker(filter: filter)
+        excludedExecutables = Set(filter.pids.compactMap(MicWatcher.executablePath))
         self.trace = trace
     }
 
@@ -100,7 +102,17 @@ final class MicWatcher {
             }
         }
         let uptimeMs = Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000)
-        for change in tracker.update(reading, at: uptimeMs) {
+        // RichScribe runs the same executable in a separate process. Core Audio may
+        // omit its bundle ID and macOS may attribute it to itself. Compare the full
+        // executable path with the paths of the explicitly excluded processes.
+        let external = reading.filter { process in
+            guard process.runningInput || process.runningOutput,
+                  !tracker.filter.excludes(process),
+                  let executable = MicWatcher.executablePath(process.pid)
+            else { return true }
+            return executable != "/usr/sbin/screencapture" && !excludedExecutables.contains(executable)
+        }
+        for change in tracker.update(external, at: uptimeMs) {
             let process: AudioProcess
             switch change {
             case .started(let p): process = p
@@ -154,6 +166,12 @@ final class MicWatcher {
         defer { value.deallocate() }
         guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, value) == noErr else { return nil }
         return value.pointee
+    }
+
+    static func executablePath(_ pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(cString: buffer)
     }
 
     static func bundleId(_ id: AudioObjectID) -> String? {

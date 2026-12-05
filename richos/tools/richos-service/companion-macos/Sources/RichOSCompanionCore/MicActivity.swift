@@ -61,6 +61,8 @@ public struct MicActivityFilter: Equatable {
     }
 
     public func excludes(_ p: AudioProcess) -> Bool {
+        // The system screen recorder can open audio input without anyone joining a call.
+        if p.bundleId == "com.apple.screencapture" || p.bundleId == "com.apple.screencaptureui" { return true }
         if pids.contains(p.pid) { return true }
         if let owner = p.responsiblePid, pids.contains(owner) { return true }
         if let id = p.bundleId, bundleIds.contains(id) { return true }
@@ -93,13 +95,30 @@ public struct MicActivityTracker {
 
     public init(filter: MicActivityFilter) { self.filter = filter }
 
+    /// WebKit reuses the same service bundle IDs across unrelated host apps. Its
+    /// responsible process is the only safe way to associate its input and output.
+    private func audioFamily(_ process: AudioProcess) -> String? {
+        guard let family = process.family, !family.hasPrefix("com.apple.WebKit.") else { return nil }
+        return family
+    }
+
     public mutating func update(_ reading: [AudioProcess], at ms: Int64) -> [MicActivityChange] {
         var now: [Int32: AudioProcess] = [:]
         var present = Set<Int32>()
-        for p in reading where !filter.excludes(p) {
+        let external = reading.filter { !filter.excludes($0) }
+        let output = external.filter(\.runningOutput)
+        let outputOwners = Set(output.map { $0.responsiblePid ?? $0.pid })
+        let outputFamilies = Set(output.compactMap(audioFamily))
+        for p in external {
             present.insert(p.pid)
             let isChrome = p.family == "com.google.Chrome"
             if p.runningInput {
+                // Input alone is also used by dictation and recording apps. Require
+                // associated playback at admission, then follow input for call end.
+                guard active[p.pid] != nil || p.runningOutput
+                    || outputOwners.contains(p.responsiblePid ?? p.pid)
+                    || audioFamily(p).map(outputFamilies.contains) == true
+                else { continue }
                 now[p.pid] = p
                 if isChrome, active[p.pid] == nil {
                     chromeJoinStarted[p.pid] = ms
