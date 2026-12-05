@@ -310,9 +310,12 @@ pub fn app_active() -> bool {
 /// a press on its menu bar item then opened nothing, where the same press with TextEdit active
 /// opened the menu in every other run. The tool is never the front (plan section 6): the front
 /// belongs to the app the words go to.
+static ON_ACTIVATION: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
 extern "C-unwind" fn became_active(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
     let front = frontmost_pid();
     deactivate();
+    if let Some(notify) = ON_ACTIVATION.get() { notify(); }
     super::log::line(&format!(
         "the tool became the active app (front pid {front:?}); activation handed back, the front belongs to the app the words go to"
     ));
@@ -334,7 +337,8 @@ fn deactivate() {
 
 /// **Hand back every activation of this process.** Registered once, in the tool's `setup`
 /// (main thread); the observer lives for the process.
-pub fn watch_activation() -> Result<(), String> {
+pub fn watch_activation(notify: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
+    ON_ACTIVATION.get_or_init(|| Box::new(notify));
     static WATCH: OnceLock<Result<(), String>> = OnceLock::new();
     WATCH
         .get_or_init(|| {
@@ -489,8 +493,8 @@ mod tests {
     /// harmless: `deactivate` on an inactive app does nothing).
     #[test]
     fn the_activation_watch_registers_once() {
-        assert_eq!(watch_activation(), Ok(()));
-        assert_eq!(watch_activation(), Ok(()));
+        assert_eq!(watch_activation(|| {}), Ok(()));
+        assert_eq!(watch_activation(|| {}), Ok(()));
         assert!(!app_active());
         deactivate();
         assert!(!app_active());

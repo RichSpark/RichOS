@@ -257,6 +257,7 @@ pub fn preview_problem(tag: Option<&str>) -> Option<Problem> {
 enum Control {
     WritingReply { client:u64,id:String,action:String,payload:serde_json::Value },
     LivePreview { seq: u64, update: super::live_preview::Update },
+    ToolActivated,
     Vocabulary { seq: u64, client: u64, publication: super::vocabulary::Publication },
     Tap(TapEvent),
     CleanerLookup {id:String,result:Result<serde_json::Value,String>},
@@ -575,7 +576,10 @@ pub fn main(context: tauri::Context<tauri::Wry>, args: &[String]) -> i32 {
         .setup(move |app| {
             // No Dock icon, never the front: before the event loop runs (activation.rs's lever).
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            if let Err(why) = appkit::watch_activation() {
+            let activate_tx = tx.clone();
+            if let Err(why) = appkit::watch_activation(move || {
+                activate_tx.send(Control::ToolActivated).ok();
+            }) {
                 log::line(&why);
             }
             let handle = app.handle().clone();
@@ -1003,6 +1007,20 @@ impl Tool {
                     }
                     bar::preview(&self.app, self.bar.sequence(), true,
                         self.live_words.as_ref().map(|(text, _)| text.as_str()), self.live_preview_paused);
+                }
+                Control::ToolActivated => {
+                    // The floating panel can take activation during capture. Give it back
+                    // before background cleanup checks whether the target is still in front.
+                    if self.capture.is_some() && !self.instruction_recording() {
+                        if let Some(destination) = &self.destination {
+                            let stop = Arc::new(AtomicBool::new(false));
+                            if let Some(restored) = return_dictation_focus(&self.app, destination, &self.navigated, &stop) {
+                                if let Some(t) = &self.timings {
+                                    t.event("tool_focus_return", serde_json::json!({"verified": restored}));
+                                }
+                            }
+                        }
+                    }
                 }
                 Control::DraftExpiry => {} // next loop expires and clears any open panel
                 Control::Vocabulary { seq, client, publication } => {
