@@ -306,6 +306,86 @@ async function main() {
     await run.check("no browser errors", () => assertEqual(page.__errors.length, 0, page.__errors.join("\n")));
     await page.close();
 
+    await run.check("a new query selects its first result and Enter never opens the old selection", async () => {
+      const p = await openApp(browser);
+      try {
+        await p.evaluate(() => {
+          const invoke = window.RichBridge.invoke.bind(window.RichBridge);
+          window.__opened = [];
+          window.RichBridge.invoke = async (cmd, args) => {
+            if (cmd === "open_search_document") {
+              window.__opened.push(args.sourceId);
+              return invoke(cmd, args);
+            }
+            if (cmd !== "search_documents") return invoke(cmd, args);
+            const { query, offset } = args.request;
+            const reply = await invoke(cmd, { ...args, request: { ...args.request, query: "subscription pricing" } });
+            if (query === "subscription pricing guide") {
+              await new Promise((resolve) => { window.__releaseNewQuery = resolve; });
+            }
+            const [pricing, draft] = reply.hits;
+            const hits = query === "subscription" ? [pricing, draft] : [draft, pricing];
+            window.__pricing = pricing.source_id;
+            window.__draft = draft.source_id;
+            return { ...reply, offset, total: hits.length, hits };
+          };
+        });
+        const activeKey = () => p.locator("#search-results .srch-doc.is-active").getAttribute("data-key");
+        await p.fill("#search-input", "subscription");
+        await p.waitForSelector("#search-results .srch-doc.is-active");
+        const oldKey = await activeKey();
+        await p.fill("#search-input", "subscription pricing");
+        await p.waitForFunction((key) => document.querySelector("#search-results .srch-doc")?.dataset.key !== key
+          && document.querySelectorAll("#search-results .srch-doc").length === 2, oldKey);
+        assertEqual(await activeKey(), await p.locator("#search-results .srch-doc").first().getAttribute("data-key"),
+          "a changed query selects the newly ranked first row");
+
+        await p.keyboard.press("ArrowDown");
+        assertEqual(await activeKey(), oldKey, "the keyboard selects the other row");
+        await p.locator("#srch-strict").click();
+        await p.waitForFunction(() => document.querySelector(".srch-group-mode")?.textContent.includes("quoted"));
+        assertEqual(await activeKey(), oldKey, "a refresh of the same query preserves the chosen row");
+
+        await p.fill("#search-input", "subscription pricing guide");
+        await p.waitForFunction(() => typeof window.__releaseNewQuery === "function");
+        await p.keyboard.press("Enter");
+        assertEqual((await p.evaluate(() => window.__opened)).length, 0, "pending results cannot open the older selection");
+        await p.evaluate(() => window.__releaseNewQuery());
+        await p.waitForFunction(() => document.getElementById("search-overlay").hidden);
+        assertEqual(await p.evaluate(() => window.__opened.join(",")), await p.evaluate(() => window.__draft),
+          "Return pressed during search opens the first result for the submitted query");
+      } finally {
+        await p.close();
+      }
+    });
+
+    await run.check("Return opens the first result when an edit restores the displayed query", async () => {
+      const p = await openApp(browser);
+      try {
+        await p.fill("#search-input", "subscription pricing");
+        await p.waitForSelector("#search-results .srch-doc.is-active");
+        const first = await p.locator("#search-results .srch-doc").first().getAttribute("data-key");
+        const opened = await p.evaluate(async () => {
+          const invoke = window.RichBridge.invoke.bind(window.RichBridge);
+          const opened = [];
+          window.RichBridge.invoke = (cmd, args) => {
+            if (cmd === "open_search_document") opened.push("doc:" + args.sourceId);
+            return invoke(cmd, args);
+          };
+          const input = document.getElementById("search-input");
+          for (const value of ["subscription pricingx", "subscription pricing"]) {
+            input.value = value;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+          return opened;
+        });
+        assertEqual(opened.join(","), first, "the restored query opens its first displayed result");
+      } finally {
+        await p.close();
+      }
+    });
+
     await run.check("a newer index generation restarts the list instead of mixing rankings", async () => {
       // While the index is built the service's generation moves after every batch, and a newer
       // generation can rank a newly searchable document first. Here generation N puts N - 1
