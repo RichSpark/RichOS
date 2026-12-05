@@ -2,6 +2,36 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.13-nightly.20261205.137
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261205.137)
+
+- Added docking windows in RichDesktop: drag a window by its title bar onto one of the edge pictures that appear on another window to put them side by side or one above the other, drag the line between them to share the space and pull a window away to undock it; it also works inside a workspace, is on unless you turn off Window docking in RichDesktop's Settings and Dock… in RichDesktop's menu does the same with the keyboard
+- Added a handle above each docked group in RichDesktop: drag it to move the whole group, click it to bring the group forward or double-click it to fill the screen with the group until you choose Back to Size
+- Added Undo Layout Change to RichDesktop's controls beside the Dock: pointing at it outlines where the windows will go back to and each press steps back one layout change, without touching Undo in your apps
+- Added docked windows on your Desktop staying linked when RichOS or RichDesktop restarts or updates, as long as the same windows are still where you left them
+- Added saving the windows on your Desktop in RichDesktop as a named layout, docked groups included, to reopen from Saved Views or RichFinder; the first such save asks before upgrading your saved RichDesktop data and keeps a copy of the old one
+- Added Show RichDesktop Menu to RichDesktop's Settings to reach every command even when its menu bar icon is hidden
+- Added Ask Rich to RichBrief's recording panel: it opens the meeting's conversation in a window beside your call so you can type questions while you talk, with a reminder to keep it off shared screens
+- Added catching up during a RichBrief recording: ask Rich to catch you up and he covers the last minute or up to the last 15 minutes when you say how long you were away, leading with the decision waiting for you and showing which part of the call he read and what is missing
+- Added asking Rich whether you agreed to something in an earlier meeting: he answers with the exact words, the meeting's date and the time in the recording; when you are not recording, a Play from button plays that passage
+- Added watching a draft during a RichBrief recording: ask Rich to watch a plain text or Markdown file for a date; when the call settles on a different one RichBrief says it has a finding and Review finding shows each change, so you can copy the corrected text or save a separate copy while your original stays as it was
+- Added checking before an upcoming meeting: ask Rich, choose the event from your calendar and about ten minutes before it starts RichBrief points out the most important open promise or changed decision from earlier meetings with that company, with Draft quote to have Rich prepare a quote
+- Added quotes Rich prepares from your meetings for review in the Output panel, with each line and the total checked; after you tick that you checked the recipient, prices, tax and terms you can copy the quote or save a copy; nothing is sent
+- Changed stepping out from the Desktop in RichDesktop to show your open windows small first, where you can drag across a few to open them together or use Choose Windows to pick them, even ones hidden behind others; one more step out goes to Overview
+- Changed Stop on RichBrief's recording panel to ask Stop recording? first, so a stray click keeps the recording going
+- Changed Rich not to speak his replies aloud while RichBrief is recording, even with voice on
+- Improved returning from your working windows in RichDesktop to put every window back in the same order and give typing back to the window you were using
+- Improved work you ask Rich to start during a recording, such as comparing options from the call with an approved plan: he can read up to 15 minutes of the call, its status shows under your request and the finished document appears in the Output panel
+- Fixed Allow writing assistance with Claude in Settings, RichScribe, More options not turning on when clicked; it now shows the privacy notice and turns on when you choose Continue
+- Fixed SwearMeter counting swear words in the questions Codex asks you and in the choices you pick; only what you type in your answers counts and your count is worked out again
+- Fixed SwearMeter's card running past the edge of the window with a long history; it now stays inside with whole months in a scrolling list and the button for earlier months stays under your pointer, scrolling to the months it adds
+- Fixed Rich missing a company's meeting notes in a conversation that was already open before that company's first recording
+- Fixed the Output panel, while open, not showing a file your team saved as its work finished until you opened the panel again
+- Fixed Markdown files in the Output panel and in conversations failing to open on a Mac with no app set for Markdown; they now open in your text editor
+- Fixed a file shown in a conversation cutting off its name or Show in Finder when the window is narrow
+- [technical] Added to RichDoctor's reports timings for docking windows in RichDesktop
+
 ## 1.3.12-nightly.20261203.135
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.12-nightly.20261203.135)
