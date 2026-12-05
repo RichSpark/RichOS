@@ -45,6 +45,15 @@ final class MicActivityTests: XCTestCase {
         XCTAssertEqual(tracker.update([dictation], at: 3_000), [.stopped(call, exited: true)])
     }
 
+    func testUnrelatedAudioProcessesCanShareAResponsibleLauncher() {
+        var tracker = MicActivityTracker(filter: MicActivityFilter())
+        let dictation = AudioProcess(pid: 11, bundleId: nil, runningInput: true,
+                                     runningOutput: false, responsiblePid: 100)
+        let call = AudioProcess(pid: 12, bundleId: nil, runningInput: true,
+                                 runningOutput: true, responsiblePid: 100)
+        XCTAssertEqual(tracker.update([dictation, call], at: 0), [.started(call)])
+    }
+
     func testWebKitPlaybackOnlyQualifiesInputForTheSameOwner() {
         var tracker = MicActivityTracker(filter: MicActivityFilter())
         let capture = AudioProcess(pid: 11, bundleId: "com.apple.WebKit.GPU", runningInput: true,

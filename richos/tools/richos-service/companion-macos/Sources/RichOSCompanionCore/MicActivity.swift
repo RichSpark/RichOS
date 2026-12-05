@@ -69,8 +69,8 @@ public struct MicActivityFilter: Equatable {
         if let fam = p.family, bundleIds.contains(fam) { return "richos_audio" }
         return nil
     }
-    public func excludes(_ p: AudioProcess) -> Bool { exclusionReason(p) != nil }
 
+    public func excludes(_ p: AudioProcess) -> Bool { exclusionReason(p) != nil }
 }
 
 public enum MicActivityChange: Equatable {
@@ -99,9 +99,12 @@ public struct MicActivityTracker {
 
     /// WebKit reuses the same service bundle IDs across unrelated host apps. Its
     /// responsible process is the only safe way to associate its input and output.
+    private func isWebKit(_ process: AudioProcess) -> Bool {
+        process.family?.hasPrefix("com.apple.WebKit.") == true
+    }
+
     private func audioFamily(_ process: AudioProcess) -> String? {
-        guard let family = process.family, !family.hasPrefix("com.apple.WebKit.") else { return nil }
-        return family
+        isWebKit(process) ? nil : process.family
     }
 
     public mutating func update(_ reading: [AudioProcess], at ms: Int64,
@@ -114,7 +117,8 @@ public struct MicActivityTracker {
             return false
         }
         let output = external.filter(\.runningOutput)
-        let outputOwners = Set(output.map { $0.responsiblePid ?? $0.pid })
+        let outputPids = Set(output.map(\.pid))
+        let webKitOutputOwners = Set(output.filter(isWebKit).compactMap(\.responsiblePid))
         let outputFamilies = Set(output.compactMap(audioFamily))
         for p in external {
             present.insert(p.pid)
@@ -122,8 +126,13 @@ public struct MicActivityTracker {
             if p.runningInput {
                 // Input alone is also used by dictation and recording apps. Require
                 // associated playback at admission, then follow input for call end.
+                // A launcher can be responsible for several unrelated processes.
+                // Only use responsibility to join WebKit with its host or its siblings.
+                let webKitHostPlayback = isWebKit(p) && p.responsiblePid.map {
+                    outputPids.contains($0) || webKitOutputOwners.contains($0)
+                } == true
                 guard active[p.pid] != nil || p.runningOutput
-                    || outputOwners.contains(p.responsiblePid ?? p.pid)
+                    || webKitOutputOwners.contains(p.pid) || webKitHostPlayback
                     || audioFamily(p).map(outputFamilies.contains) == true
                 else {
                     skipped(p, "input_without_playback")

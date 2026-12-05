@@ -233,7 +233,12 @@ final class MicWatcher {
            let name = app.localizedName {
             return name
         }
-        return NSRunningApplication(processIdentifier: p.pid)?.localizedName
+        if let name = NSRunningApplication(processIdentifier: p.pid)?.localizedName {
+            return name
+        }
+        // Command-line audio may lack a bundle ID and a running application.
+        // Keep only the process name, never its installation path.
+        return executablePath(p.pid).map { URL(fileURLWithPath: $0).lastPathComponent }
     }
 }
 
