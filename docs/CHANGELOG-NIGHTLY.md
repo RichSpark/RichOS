@@ -2,6 +2,18 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.13-nightly.20261205.138
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261205.138)
+
+- Improved Live preview in RichScribe to keep up with your latest words when More accurate and Clean up automatically are on, instead of stalling on older words or going blank
+- Fixed RichBrief offering to record a call when screen recording, RichScribe or another app was only listening to the microphone; for a call that is not on your calendar it now asks only when the app is also playing sound
+- Fixed Clean up automatically in RichScribe typing your words untidied whenever the tidied text ran over more than one line in most apps, including the body of a new Mail message; it now works in any app or field and keeps the line breaks
+- Fixed RichScribe sometimes pulling the focus away from the window you were dictating into, so your words were held back instead of typed; the focus now goes back to that window and the words land where your cursor was
+- Fixed Save This View in RichDesktop cutting off its note at the bottom and, with only a window or two, its Front to back list
+- Fixed the quote card in Rich's replies about your meetings pressing the recipient and total right up against its Review quote button
+- [technical] Added to RichDoctor's reports each time RichBrief offered to record a call or held back, with the app and the reason
+
 ## 1.3.13-nightly.20261205.137
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261205.137)
