@@ -15959,6 +15959,8 @@ body.home-open :is(#nr-tip, .res-card, .res-menu, .swear-card) {
 #meeting-checks .rb-selection { padding: .3rem .75rem; }
 #meeting-checks summary { cursor: pointer; padding: .4rem .75rem; color: var(--ink-soft); }
 .rb-card button, #meeting-checks button, .rb-review button { margin: .35rem .4rem .1rem 0; white-space: normal; }
+.rb-card.rb-quote { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; }
+.rb-card.rb-quote button { margin: 0; }
 .rb-review { margin: 1rem; user-select: text; -webkit-user-select: text; }
 .rb-document { white-space: pre-wrap; line-height: 2.1; }
 .rb-change { font-size: 1rem; }

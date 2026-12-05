@@ -560,7 +560,7 @@
 
   function quote(code, text) {
     const card = document.createElement("span");
-    card.className = "rb-card";
+    card.className = "rb-card rb-quote";
     code.replaceWith(card);
     const thread = window.RichBriefThread();
     const filled = v => typeof v === "string" && v.trim().length > 0 && v.length <= 2000;
