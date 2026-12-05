@@ -118,6 +118,7 @@ struct BrowserTransferRequest: Sendable {
     /// A retry should still apply to the same destination folder.
     let destination: BrowserTransferDestination?
     var revealIn: UUID? = nil
+    var confirmCutReplacement = false
 }
 
 struct BrowserTransferArrival {
@@ -156,7 +157,8 @@ extension BrowserTransferRequest {
             return BrowserTransferSource.captured(selected)
         }
         return Self(sources: captured, folder: target.url, move: move, conflict: conflict,
-                    clipboardGeneration: clipboardGeneration, destination: target, revealIn: revealIn)
+                    clipboardGeneration: clipboardGeneration, destination: target, revealIn: revealIn,
+                    confirmCutReplacement: confirmCutReplacement)
     }
 }
 

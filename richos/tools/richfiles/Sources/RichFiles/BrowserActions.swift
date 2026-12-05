@@ -43,6 +43,7 @@ final class BrowserActions: ObservableObject {
     @Published private(set) var mutationRevision = UUID()
     // Deliver each completion to its pane, including back-to-back queued transfers.
     let mutations = PassthroughSubject<BrowserTransferArrival?, Never>()
+    let cutReplacement = PassthroughSubject<(visit: UUID, transfer: UUID), Never>()
     /// What the last Undo or Redo moved on disk, from where to where, in the order it moved
     /// them, so a view that keeps state by path (the sidebar's open folders) can follow, as
     /// the forward rename already does. Empty after any other change.
@@ -205,16 +206,17 @@ final class BrowserActions: ObservableObject {
 
     var canScheduleTransfer: Bool { !replacingFile && (!busy || transfer?.running == true) }
 
-    func paste(into folder: URL, conflict: BrowserConflictPolicy = .skip,
+    func paste(into folder: URL, conflict: BrowserConflictPolicy? = nil,
                destination: BrowserTransferDestination? = nil, revealIn: UUID? = nil) {
         guard canScheduleTransfer else { return }
         refreshClipboard()
         if let clipboard {
             submitTransfer(BrowserTransferRequest(
                 sources: clipboard.sources.map(BrowserTransferSource.captured),
-                folder: folder, move: clipboard.cut, conflict: conflict,
+                folder: folder, move: clipboard.cut, conflict: conflict ?? .skip,
                 clipboardGeneration: clipboard.cut ? clipboard.generation : nil,
-                destination: destination, revealIn: revealIn
+                destination: destination, revealIn: revealIn,
+                confirmCutReplacement: clipboard.cut && conflict == nil
             ))
             return
         }
@@ -232,7 +234,7 @@ final class BrowserActions: ObservableObject {
         }
         submitTransfer(BrowserTransferRequest(
             sources: urls.map(BrowserTransferSource.clipboard), folder: folder,
-            move: false, conflict: conflict, clipboardGeneration: nil, destination: destination, revealIn: revealIn
+            move: false, conflict: conflict ?? .skip, clipboardGeneration: nil, destination: destination, revealIn: revealIn
         ))
     }
 
@@ -370,9 +372,16 @@ final class BrowserActions: ObservableObject {
         canRetryTransfer = false
     }
 
+    func cutReplacementIssues(for transferID: UUID) -> [BrowserTransferIssue] {
+        guard let transfer, transfer.id == transferID, !transfer.running else { return [] }
+        return transfer.issues.filter { $0.conflict?.reviewed != nil }
+    }
+
     func replaceConflict(_ issue: BrowserTransferIssue) {
         guard let current = transfer, !current.running, current.issues.contains(where: { $0.id == issue.id }),
               let reviewed = issue.conflict?.reviewed, let destination = retryRequest?.destination else { return }
+        let recordsCutReplacement = retryRequest?.clipboardGeneration != nil && current.move
+        let started = ProcessInfo.processInfo.systemUptime
         let knownTrash = trashItems
         let source = reviewed.incoming.reference
         let task = runMutation(title: "Replace", onSuccess: { [weak self] mutation in
@@ -384,8 +393,14 @@ final class BrowserActions: ObservableObject {
                                       partialFailure: mutation.issues.first ?? mutation.message)
             }
         }, onFinish: { [weak self] in
-            self?.replacingFile = false
-            self?.transferTask = nil
+            guard let self else { return }
+            self.replacingFile = false
+            self.transferTask = nil
+            if recordsCutReplacement {
+                let replaced = self.transfer.map { $0.id == current.id && $0.succeeded > current.succeeded } == true
+                RichFilesDiagnostics.record(.cutReplacement, id: current.id, outcome: replaced ? .complete : .issues,
+                                            started: started, total: 1, confirmed: replaced ? 1 : 0)
+            }
         }) {
             try Task.checkCancellation()
             try destination.verify()
@@ -558,6 +573,10 @@ final class BrowserActions: ObservableObject {
             trashChanges: history.trash
         ), title: duplicates.isEmpty ? "Move" : "Duplicate", arrival: arrival)
         if saved, let journal = result.journal { clearSettledTransfer { try journal.discard() } }
+        if request.confirmCutReplacement, !result.progress.cancelled, let visit = request.revealIn,
+           !cutReplacementIssues(for: result.progress.id).isEmpty {
+            cutReplacement.send((visit, result.progress.id))
+        }
         queuePaused = !queuedTransfers.isEmpty && (result.progress.cancelled || !result.progress.issues.isEmpty)
         startNextQueuedTransfer()
     }

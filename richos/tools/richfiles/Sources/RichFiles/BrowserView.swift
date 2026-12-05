@@ -166,6 +166,10 @@ struct BrowserView: View {
         .onChange(of: model.showHidden) { _ in configureQuickInfo() }
         .onChange(of: model.tabs.map(\.folder)) { _ in sessionChanged() }
         .onChange(of: model.currentTabID) { _ in sessionChanged() }
+        .onReceive(actions.cutReplacement) { request in
+            guard model.transferVisit == request.visit, sheet == nil else { return }
+            sheet = .cutReplacement(request.transfer)
+        }
         .onReceive(actions.mutations) { arrival in
             // Undo Rename (and Redo) keep the sidebar's open branches open, as the rename did.
             for move in actions.mutationMoves { folderTree.move(from: move.from, to: move.to) }
@@ -2041,6 +2045,9 @@ struct BrowserView: View {
         case .duplicates(let folder): DuplicateSheet(folder: folder, openFolder: model.openFolder)
         case .compare(let folder): CompareFoldersSheet(first: folder, actions: actions, openFolder: model.openFolder)
         case .checksum(let reference): ChecksumSheet(file: reference)
+        case .cutReplacement(let transferID):
+            CutReplacementSheet(actions: actions, transferID: transferID)
+                .modifier(BrowserAppearance())
         case .trash: TrashSheet(actions: actions)
         case .trashFailures(let sources): TrashFailuresSheet(sources: sources, actions: actions)
         case .operationIssues(let issues): OperationIssuesSheet(issues: issues)

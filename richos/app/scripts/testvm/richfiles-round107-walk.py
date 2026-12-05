@@ -847,6 +847,93 @@ class Walk:
         pixels = list(picture.crop(tuple(round(v) for v in box)).getdata())
         return tuple(round(median(channel)) for channel in zip(*pixels))
 
+    def folder_drop_and_cut_replace(self, theme):
+        root = f"{REMOTE}/move-{theme}"
+        destination = f"{root}/Destination"
+        drag_name, cut_name = "Drag me.txt", "Replace me.txt"
+        drag_file, cut_file = (f"{root}/{name}" for name in (drag_name, cut_name))
+        installed_drag, installed_cut = (f"{destination}/{name}" for name in (drag_name, cut_name))
+
+        def guest(command):
+            code, detail = self.guest(command)
+            if code:
+                raise RuntimeError(detail)
+            return detail.strip()
+
+        q = shlex.quote
+        guest(f"mkdir -p {q(destination)} && printf drag > {q(drag_file)} && "
+              f"printf incoming > {q(cut_file)} && printf previous > {q(installed_cut)}")
+        guest("osascript -e 'set volume with output muted'")
+        self.record(f"{theme}: guest output is muted",
+                    guest("osascript -e 'output muted of (get volume settings)'") == "true")
+        guest(f"defaults write {BUNDLE} richfiles.theme -string {theme}")
+        guest(f"defaults write {BUNDLE} richfiles.windowsKeys -bool false")
+        guest(f"open -a /Applications/RichFiles.app {q(root)}")
+
+        def wait(read, seconds=12):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                value = read()
+                if value:
+                    return value
+                time.sleep(0.25)
+            return None
+
+        def row(name):
+            return self.node(name, "--role", "AXButton")
+
+        source = wait(lambda: row(drag_name))
+        target = wait(lambda: row("Destination"))
+        if not source or not target:
+            raise RuntimeError("The source and folder rows did not appear")
+        x1, y1 = self.center(source)
+        x2, y2 = self.center(target)
+        code, detail = self.pointer(f"{x1},{y1}", f"{x2},{y2}")
+        if code:
+            raise RuntimeError(detail)
+        moved = lambda: guest(
+            f"if [[ ! -e {q(drag_file)} && -f {q(installed_drag)} ]]; then cat {q(installed_drag)}; fi"
+        ) == "drag"
+        self.record(f"{theme}: dragging a file onto a folder moves it there", wait(moved))
+
+        source = row(cut_name)
+        target = row("Destination")
+        if not source or not target:
+            raise RuntimeError("The cut source or destination did not appear")
+        self.click(*self.center(source))
+        self.keystroke("x", COMMAND)
+        self.double(*self.center(target))
+        if not wait(lambda: row(cut_name) and not row("Destination")):
+            raise RuntimeError("The existing destination file did not appear")
+
+        def unchanged():
+            return guest(f"cat {q(cut_file)} {q(installed_cut)}") == "incomingprevious"
+
+        self.keystroke("v", COMMAND)
+        replace = wait(lambda: self.node("Replace File", "--role", "AXButton"))
+        self.record(f"{theme}: cut and paste prompts before touching either file", replace and unchanged())
+        if not replace:
+            self.shot(f"{theme}-missing-replace")
+            return
+        self.shot(f"{theme}-replace-popup")
+        cancel = self.node("Cancel", "--role", "AXButton")
+        if not cancel:
+            raise RuntimeError("The replacement popup has no Cancel button")
+        self.click(*self.center(cancel))
+        dismissed = wait(lambda: not self.node("Replace File", "--role", "AXButton"))
+        self.record(f"{theme}: Cancel keeps both files", dismissed and unchanged())
+
+        self.keystroke("v", COMMAND)
+        replace = wait(lambda: self.node("Replace File", "--role", "AXButton"))
+        if not replace:
+            raise RuntimeError("The replacement popup did not return after Cancel")
+        self.click(*self.center(replace))
+        replaced = lambda: guest(
+            f"if [[ ! -e {q(cut_file)} ]]; then cat {q(installed_cut)}; fi"
+        ) == "incoming"
+        self.record(f"{theme}: Replace moves the cut file over the existing file", wait(replaced))
+        self.shot(f"{theme}-replaced")
+
     def transfers(self, theme):
         root = f"{REMOTE}/transfers"
         source, destination = f"{root}/Source", f"{root}/Destination"
@@ -1714,6 +1801,8 @@ def main():
     parser.add_argument("--themes", default="daybreak,sovereign", help="RichFiles themes to walk, in order")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fixes", action="store_true", help="walk only the handover review's fixes")
+    mode.add_argument("--folder-drop-and-cut-replace", action="store_true",
+                      help="verify file-on-folder drop and the cut-paste replacement popup")
     mode.add_argument("--transfers", action="store_true", help="walk real paste and drag selection between two panes")
     mode.add_argument("--disk-usage", action="store_true", help="verify wheel exploration and zoom containment")
     mode.add_argument("--sheets", action="store_true", help="open every sheet with a default button and measure it")
@@ -1732,6 +1821,9 @@ def main():
             try:
                 if args.disk_usage:
                     walk.disk_usage(theme)
+                    walk.quit()
+                elif args.folder_drop_and_cut_replace:
+                    walk.folder_drop_and_cut_replace(theme)
                     walk.quit()
                 elif args.transfers:
                     walk.transfers(theme)
