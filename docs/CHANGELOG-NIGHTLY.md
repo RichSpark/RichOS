@@ -2,6 +2,15 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.13-nightly.20261205.141
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261205.141)
+
+- Added putting the newest version first when you search RichFinder for the last, latest or newest of something, such as "latest onboarding round": with the RichFinder box checked, a later numbered edition of the same file or a file that says it replaces an earlier one moves to the top, marked newer revision
+- Improved searching by meaning in RichFinder and in Rich's searches of your documents to answer faster when your search folders are large
+- Fixed Return in RichFinder opening a result still highlighted from an earlier, shorter search instead of the top result for what you typed; pressed before the new results appear, it now waits and opens their top result
+- [technical] Added to RichDoctor's reports RichFinder timings for putting the newest version first and for searching by meaning from memory
+
 ## 1.3.13-nightly.20261205.138
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261205.138)

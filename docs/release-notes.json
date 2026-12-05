@@ -724,5 +724,16 @@
     "previous_tag": "v1.3.13-nightly.20261205.137",
     "previous_source": "5b26ebcc822d7088da196e17b61a68349e43b3ea",
     "entry": "- Improved Live preview in RichScribe to keep up with your latest words when More accurate and Clean up automatically are on, instead of stalling on older words or going blank\n- Fixed RichBrief offering to record a call when screen recording, RichScribe or another app was only listening to the microphone; for a call that is not on your calendar it now asks only when the app is also playing sound\n- Fixed Clean up automatically in RichScribe typing your words untidied whenever the tidied text ran over more than one line in most apps, including the body of a new Mail message; it now works in any app or field and keeps the line breaks\n- Fixed RichScribe sometimes pulling the focus away from the window you were dictating into, so your words were held back instead of typed; the focus now goes back to that window and the words land where your cursor was\n- Fixed Save This View in RichDesktop cutting off its note at the bottom and, with only a window or two, its Front to back list\n- Fixed the quote card in Rich's replies about your meetings pressing the recipient and total right up against its Review quote button\n- [technical] Added to RichDoctor's reports each time RichBrief offered to record a call or held back, with the app and the reason"
+  },
+  "v1.3.13-nightly.20261205.141": {
+    "schema": 1,
+    "tag": "v1.3.13-nightly.20261205.141",
+    "version": "1.3.13-nightly.20261205.141",
+    "channel": "nightly",
+    "source_commit": "056da2f6b879704a909814d493eb923e070fb87e",
+    "build_commit": "3ce2bfd892c2ec8e34c9ca3b76835481b30b4110",
+    "previous_tag": "v1.3.13-nightly.20261205.138",
+    "previous_source": "8de0314a857b69b3464f3a9063ef36bdfa85237c",
+    "entry": "- Added putting the newest version first when you search RichFinder for the last, latest or newest of something, such as \"latest onboarding round\": with the RichFinder box checked, a later numbered edition of the same file or a file that says it replaces an earlier one moves to the top, marked newer revision\n- Improved searching by meaning in RichFinder and in Rich's searches of your documents to answer faster when your search folders are large\n- Fixed Return in RichFinder opening a result still highlighted from an earlier, shorter search instead of the top result for what you typed; pressed before the new results appear, it now waits and opens their top result\n- [technical] Added to RichDoctor's reports RichFinder timings for putting the newest version first and for searching by meaning from memory"
   }
 }
