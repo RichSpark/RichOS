@@ -347,6 +347,15 @@ impl Destination {
                     && selected_range(field).is_some())
     }
 
+    /// The helper may return focus only to the original, identified editor.
+    /// A different foreground app or user navigation leaves recovery to the
+    /// usual draft flow.
+    pub(super) fn app_to_resume(&self, navigated: bool) -> Option<i32> {
+        let own_pid = std::process::id() as i32;
+        self.pid.filter(|pid| *pid != own_pid && !navigated && !self.secure
+            && self.window.is_some() && self.field.is_some() && frontmost_pid() == Some(own_pid))
+    }
+
     pub fn permission(&self, navigated: bool) -> DeliveryPermission {
         let now = Self::capture();
         let same_app = self.pid.is_some() && self.pid == now.pid;

@@ -1926,6 +1926,13 @@ impl Tool {
         let flag = stop.clone();
         match std::thread::Builder::new().name("dictation-write".into()).spawn(move || {
             let mut timings = timings;
+            if let Some(destination) = destination.as_ref().filter(|_| !instruction) {
+                if let Some(restored) = return_dictation_focus(&app, destination, &navigated, &flag) {
+                    if let Some(t) = &timings {
+                        t.event("tool_focus_return", serde_json::json!({"verified": restored}));
+                    }
+                }
+            }
             let automatic = automatic_consent.as_ref().map(|consent| automatic::Cleanup {
                 hub: &hub, client: automatic_client, replies: &automatic_replies, consent,
                 capture_seq, during_capture: false,
@@ -1990,6 +1997,40 @@ fn model_for_choice_or_id(value: &str) -> Option<&'static str> {
     model_for_choice(value).or_else(|| {
         [richos_voice::dictation::MORE_ACCURATE, richos_voice::dictation::FASTER].into_iter().find(|id| *id == value)
     })
+}
+
+/// Recover only from the helper taking activation itself. The destination
+/// must still pass the ordinary app, window and field checks before use.
+fn return_dictation_focus(
+    app: &tauri::AppHandle,
+    destination: &insert::Destination,
+    navigated: &Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
+) -> Option<bool> {
+    let pid = destination.app_to_resume(navigated.load(Ordering::Acquire))?;
+    let navigation = navigated.clone();
+    let canceled = stop.clone();
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let (sent, result) = channel();
+    app.run_on_main_thread(move || {
+        let own_pid = std::process::id() as i32;
+        let activated = Instant::now() < deadline
+            && !canceled.load(Ordering::Acquire) && !navigation.load(Ordering::Acquire)
+            && appkit::frontmost_pid() == Some(own_pid)
+            && appkit::activate(pid);
+        sent.send(activated).ok();
+    }).ok()?;
+    if !result.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap_or(false) {
+        return Some(false);
+    }
+    while appkit::frontmost_pid() == Some(std::process::id() as i32)
+        && !stop.load(Ordering::Acquire) && !navigated.load(Ordering::Acquire)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Some(!navigated.load(Ordering::Acquire)
+        && destination.permission(false) == richos_voice::dictation::DeliveryPermission::Paste)
 }
 
 /// V's key code, read on the main thread (Text Input Sources require it).
