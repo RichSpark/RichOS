@@ -917,7 +917,7 @@ pub fn search_timing_lines(text: &str) -> Vec<(u64, String)> {
         let stages = record["stages"].as_array()?.iter().take(24).filter_map(|stage| {
             let name = stage[0].as_str()?;
             let ms = stage[1].as_f64()?;
-            matches!(name, "lock" | "lexical" | "embedding" | "nearest" | "passage_selection" | "reranker" | "total" | "conversations" | "company_memory" | "memory_projection" | "revision_promoted" | "revision_no_match")
+            matches!(name, "lock" | "lexical" | "embedding" | "nearest" | "nearest_resident_vectors" | "passage_selection" | "reranker" | "total" | "conversations" | "company_memory" | "memory_projection" | "revision_promoted" | "revision_no_match")
                 .then(|| format!("{name}={ms:.1}ms"))
         }).collect::<Vec<_>>().join(" ");
         Some((at, format!("{} build={build} query={operation} mode={mode} response={total:.1}ms {stages}", crate::util::utc_stamp(at))))
@@ -1372,7 +1372,7 @@ mod tests {
             "mode": "meaning",
             "total_ms": 152.1,
             "query": "private-search-terms",
-            "stages": [["embedding", 10.2], ["revision_promoted", 0.3], ["private-stage-label", 8.1]]
+            "stages": [["embedding", 10.2], ["revision_promoted", 0.3], ["nearest_resident_vectors", 1.2], ["private-stage-label", 8.1]]
         });
         let resized = serde_json::json!({
             "at_ms": T,
@@ -1391,6 +1391,7 @@ mod tests {
         assert_eq!(timing.status, Status::Collected);
         assert_eq!(timing.coverage, Coverage::InWindow);
         assert!(timing.text.contains("response=152.1ms embedding=10.2ms revision_promoted=0.3ms"), "{}", timing.text);
+        assert!(timing.text.contains("nearest_resident_vectors=1.2ms"), "{}", timing.text);
         assert!(timing.text.contains("resize=4 outcome=restored size=1250x800px elapsed=203.1ms"), "{}", timing.text);
         assert!(!timing.text.contains("private-"));
     }
