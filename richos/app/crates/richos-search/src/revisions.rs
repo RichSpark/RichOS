@@ -171,7 +171,13 @@ impl Revisions {
                         self.editions.get(&second).is_some_and(|b| a.number != b.number)
                         || numbered.iter().any(|&doc| positions[&doc] == 0)
                     });
-                if !linked_title && (newer_numbered || established_topic) { numbered } else { linked }
+                let unrelated_series = dated_editions.is_some_and(|(a, b)| a.series != b.series)
+                    && subject.iter().all(|word| has_word(&docs[numbered[0]].folded_title, word));
+                if !linked_title && (newer_numbered || established_topic || unrelated_series) {
+                    numbered
+                } else {
+                    linked
+                }
             }
             (Some(path), None) | (None, Some(path)) => path,
             (None, None) => return None,
