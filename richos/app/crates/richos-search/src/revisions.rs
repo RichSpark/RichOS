@@ -137,32 +137,35 @@ impl Revisions {
             }
         }
 
-        let strongest_title = anchors.iter().map(|entry| entry.3).max().unwrap_or(0);
+        // Keep the ordinary order for equally strong titles. Pick one
+        // anchor and look for other editions relative to that series.
         anchors.sort_by_key(|(_, _, _, title_matches)| std::cmp::Reverse(*title_matches));
-        let mut numbered_path = None;
-        for (seed, edition, _, title_matches) in anchors {
-            if title_matches < strongest_title { break; }
-            if !allowed(seed) { continue; }
-            let Some(seed_edition) = edition else { continue; };
-            let Some(series) = numbered.get(&seed_edition.series) else { continue; };
+        let named_subject = subject.first().filter(|_| subject.len() == 1).copied();
+        let numbered_path = anchors.into_iter().find_map(|(seed, edition, _, title_matches)| {
+            let edition = edition.filter(|_| title_matches > 0)?;
+            let members = numbered.get(&edition.series)?;
+            if members.len() < 2 || !allowed(seed) { return None; }
+
+            let generic_folder_topic = named_subject.filter(|word| {
+                edition.series.folder_name.as_ref().is_some_and(Vec::is_empty)
+                    && starts_with_subject(&docs[seed], word)
+            });
             let mut distinct = false;
-            let Some(&(newest, _)) = series.iter().filter(|&&(doc, edition)| {
-                let related = seed_edition.same_series(edition) && allowed(doc);
-                distinct |= related && edition.number != seed_edition.number;
-                related
-            }).max_by(|a, b| a.1.number.cmp(&b.1.number).then_with(|| positions[&b.0].cmp(&positions[&a.0]))) else { continue; };
-            if distinct {
-                let path = vec![seed, newest];
-                if subject.len() != 1 || numbered_path.as_ref().is_none_or(|other: &Vec<usize>| {
-                    let a = &self.editions[&newest];
-                    let b = &self.editions[other.last().unwrap()];
-                    a.series == b.series && a.number > b.number
-                }) {
-                    numbered_path = Some(path);
+            let mut newest = (seed, edition);
+            for &(doc, member) in members {
+                let same_series = edition.same_series(member) || generic_folder_topic
+                    .is_some_and(|word| starts_with_subject(&docs[doc], word));
+                if !same_series || member.number == edition.number || !allowed(doc) { continue; }
+                distinct = true;
+                if (member.number.as_slice(), std::cmp::Reverse(positions[&doc]))
+                    > (newest.1.number.as_slice(), std::cmp::Reverse(positions[&newest.0]))
+                {
+                    newest = (doc, member);
                 }
-                if subject.len() != 1 { break; }
             }
-        }
+            distinct.then_some(vec![seed, newest.0])
+        });
+
         let path = match (linked_path, numbered_path) {
             (Some(linked), Some(numbered)) => {
                 let linked_seed = &docs[linked[0]];
@@ -179,8 +182,9 @@ impl Revisions {
                 let incidental_link = !linked_title && dated_editions.is_some_and(|(a, b)| a.series == b.series && a.number < b.number);
                 // A primary numbered topic can beat a chain that merely mentions it.
                 // When the chain actually names the topic, keep its documented link.
-                let incidental_product = subject.len() == 1 && !linked_title
-                    && starts_with_subject(&docs[numbered[0]], subject[0]);
+                let incidental_product = named_subject.is_some_and(|word| !linked_title
+                    && (starts_with_subject(&docs[numbered[0]], word)
+                        || self.editions[&numbered[0]].stem.iter().any(|term| has_word(term, word))));
                 if newer_in_same_series || better_topic || incidental_link || incidental_product {
                     numbered
                 } else {

@@ -1335,8 +1335,13 @@ impl SearchService {
                 };
                 let revision_path = request.super_finder.then(|| parsed.latest_topic()).flatten().and_then(|topic| {
                     let phase = Instant::now();
-                    snapshot.revisions.add_linked_results(&mut rows, docs, topic, &revision_current);
-                    let path = snapshot.revisions.promote(&mut rows, docs, topic, revision_current);
+                    let checked = std::cell::RefCell::new(HashMap::new());
+                    let fresh = |doc| {
+                        if obsolete() { return false; }
+                        *checked.borrow_mut().entry(doc).or_insert_with(|| revision_current(doc))
+                    };
+                    snapshot.revisions.add_linked_results(&mut rows, docs, topic, &fresh);
+                    let path = snapshot.revisions.promote(&mut rows, docs, topic, fresh);
                     trace_query_stage(if path.is_some() { "revision_promoted" } else { "revision_no_match" }, phase);
                     path
                 });
