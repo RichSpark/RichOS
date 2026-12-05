@@ -32,7 +32,6 @@ extern "C" {
     fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: *mut CFTypeRef) -> i32;
     fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, seconds: f32) -> i32;
     fn AXUIElementSetAttributeValue(element: AXUIElementRef, attribute: CFTypeRef, value: CFTypeRef) -> i32;
-    fn AXUIElementIsAttributeSettable(element: AXUIElementRef, attribute: CFTypeRef, settable: *mut u8) -> i32;
     fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
     fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
@@ -260,16 +259,9 @@ fn prose_browser_url(value:&str)->bool {
         matches!(url.host_str(),Some("mail.google.com"|"docs.google.com"|"app.slack.com")))
 }
 
-fn settable(field: &Owned, name: &'static str) -> bool {
-    let name = CFString::from_static_string(name);
-    let mut result = 0u8;
-    // SAFETY: the API takes the retained element and writes one Boolean byte.
-    (unsafe { AXUIElementIsAttributeSettable(field.0, name.as_concrete_TypeRef() as CFTypeRef, &mut result) == 0 })
-        && result != 0
-}
-
 fn web_editor(field: &Owned) -> bool {
-    attribute(field.0, "AXEditableAncestor").is_some()
+    let role = string_attribute(field.0, "AXRole");
+    (role.as_deref() == Some("AXWebArea") || attribute(field.0, "AXEditableAncestor").is_some())
         && attribute(field.0, "AXSelectedTextMarkerRange").is_some()
 }
 
@@ -349,19 +341,11 @@ impl Destination {
         false
     }
 
-    /// Detect writable multiline fields through Accessibility. Selection
-    /// alone is insufficient because read-only views can expose a text range.
-    pub fn accepts_multiline_dictation(&self) -> bool {
-        let Some(field) = self.field.as_ref().filter(|_| !self.secure) else {
-            return false;
-        };
-        match string_attribute(field.0, "AXRole").as_deref() {
-            Some("AXTextArea") => settable(field, "AXValue")
-                || (selected_range(field).is_some() && settable(field, "AXSelectedText"))
-                || web_editor(field),
-            Some("AXWebArea" | "AXGroup") => web_editor(field),
-            _ => false,
-        }
+    /// Only controls explicitly exposed as single-line need a flattened
+    /// version. Other fields get the original formatting in an ordinary paste.
+    pub fn is_single_line(&self) -> bool {
+        self.field.as_ref().and_then(|field| string_attribute(field.0, "AXRole"))
+            .is_some_and(|role| matches!(role.as_str(), "AXTextField" | "AXComboBox"))
     }
 
     /// An identified editor may receive activation back from our own helper.

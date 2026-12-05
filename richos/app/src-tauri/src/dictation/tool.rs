@@ -2220,12 +2220,12 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
                         if learning.as_ref() != Some(&memory.generation) { return None; }
                         memory.respecting_vocabulary(&words, &revision.text, &s.vocabulary)
                     });
-                    if let Some(value) = learned.filter(|value| automatic::usable(value) && destination.accepts_multiline_dictation()) {
+                    if let Some(value) = learned.filter(|value| automatic::usable(value) && destination.accepts_prose()) {
                         revision.text = value;
                         learned_spelling = true;
                     }
                 }
-                revision.text = automatic::for_delivery(revision.text, || destination.accepts_multiline_dictation())?;
+                revision.text = automatic::for_delivery(revision.text, || destination.is_single_line())?;
                 Ok(revision)
             });
             if let Some(t) = timings {
