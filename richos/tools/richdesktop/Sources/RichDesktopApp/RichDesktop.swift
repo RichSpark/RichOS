@@ -821,6 +821,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let anchor = sender.window?.convertToScreen(sender.convert(sender.bounds, to: nil))
         popup.place(in: coordinates.appKitSafeFrame, above: nil, below: anchor)
         popup.makeKeyAndOrderFront(nil)
+        // AppKit can raise the canvas when it finishes handling the toolbar click.
+        // Put only the canvas back so the list keeps the keyboard.
+        DispatchQueue.main.async { [weak self, weak popup] in
+            guard let self, let popup, self.membersPopup === popup, popup.isVisible,
+                  self.panel.isVisible, !self.focus.members.isEmpty, let display = self.coordinates?.nativeFrame else { return }
+            self.focus.placeBackdrop(self.panel, display: display)
+        }
     }
 
     @objc private func openNamedView(_ item: NSMenuItem) {
