@@ -333,8 +333,11 @@
 [richos] document search: could not issue this lease's endpoint ({})
 [richos] document search: could not set relevance worker priority
 [richos] document search: grant={}; previous access revoked
+[richos] document search: kept {} vector bytes resident in {} ms
 [richos] document search: preliminary relevance scoring is unavailable
 [richos] document search: relevance scoring failed
+[richos] document search: released resident vector pages under memory pressure
+[richos] document search: resident vectors unavailable, continuing with mapped storage
 [richos] document search: settings unreadable, no folder searched
 [richos] document search: system opener refused the file
 [richos] document search: the relevance model is unavailable

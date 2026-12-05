@@ -871,6 +871,9 @@ impl SearchService {
         meaning.index.delete(&stale)?;
         meaning.index.flush()?;
         manifest.save(&dir)?;
+        #[cfg(target_os = "macos")]
+        self.prepare_resident_vectors(&meaning.index, keep.len());
+        if self.background_stopping() { return Ok(None); }
         let mut passages_done = keep.len();
         *meaning.points.write().unwrap() = keep;
         *self.0.meaning.write().unwrap() = Some(meaning.clone());
@@ -953,9 +956,23 @@ impl SearchService {
         drop(bulk_indexer);
         if !todo.is_empty() && !self.background_stopping() {
             meaning.index.optimize()?;
+            #[cfg(target_os = "macos")]
+            self.prepare_resident_vectors(&meaning.index, passages_done);
         }
         self.set_meaning(report(files_done, passages_done));
         Ok(Some(IndexWriter { meaning, manifest, dir }))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prepare_resident_vectors(&self, index: &VectorIndex, passages: usize) {
+        if passages < 50_000 || self.0.projection.is_some() { return; }
+        let stopped = || self.background_stopping() || self.0.config.busy.as_ref().is_some_and(|busy| busy());
+        let began = Instant::now();
+        match index.keep_vector_pages_resident(&stopped) {
+            Ok(bytes) if bytes > 0 => eprintln!("[richos] document search: kept {bytes} vector bytes resident in {} ms", began.elapsed().as_millis()),
+            Ok(_) => (),
+            Err(_) => eprintln!("[richos] document search: resident vectors unavailable, continuing with mapped storage"),
+        }
     }
 
     fn read_media(&self, corpus: &Corpus, paths: &[String], source: &MetadataSource) -> Vec<MediaUpdate> {
@@ -1547,6 +1564,10 @@ fn semantic_hits(meaning: &Meaning, docs: Documents<'_>, query: &str, tuning: &T
     let phase = Instant::now();
     let nearest = meaning.index.nearest_in(vector.clone(), tuning.semantic_passages, allowed)?;
     trace_query_stage("nearest", phase);
+    #[cfg(target_os = "macos")]
+    if meaning.index.has_resident_vector_pages() {
+        trace_query_stage("nearest_resident_vectors", phase);
+    }
     crate::embed::normalize(&mut vector);
     let points = meaning.points.read().unwrap();
     let mut out: Vec<SemanticHit> = Vec::new();

@@ -86,8 +86,7 @@ struct WordHit {
     body: bool,
 }
 
-/// Inverted postings for the word rules. A quoted span can match inside a
-/// token or across whitespace, so those queries still use the literal scan.
+/// Inverted postings for words and conservative candidates for literal spans.
 pub(crate) struct LexicalIndex {
     words: HashMap<String, Vec<WordHit>>,
 }
@@ -139,9 +138,6 @@ impl LexicalIndex {
     }
 
     pub(crate) fn search(&self, docs: Documents<'_>, query: &ParsedQuery, strict: bool) -> Vec<LexicalHit> {
-        if !query.spans.is_empty() {
-            return lexical_documents(docs, query, strict);
-        }
         #[derive(Clone, Default)]
         struct Counts {
             title_words: usize,
@@ -172,24 +168,84 @@ impl LexicalIndex {
                     }
                 }
             } else {
-                // For an identifier such as inv-2049, only files with the
-                // opening token can match. Verify the punctuation in those.
-                let anchor = word.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
-                if let Some(hits) = self.words.get(anchor) {
-                    for h in hits {
-                        let d = &docs[h.doc];
-                        add(h.doc, h.title && has_word(&d.folded_title, word), h.body && has_word(&d.folded_text, word));
-                    }
+                // A punctuated word must contain both complete edge tokens.
+                // The last token can also carry the permitted plural suffix.
+                let mut tokens = word.split(|c: char| !c.is_alphanumeric());
+                let first = tokens.next().unwrap_or_default();
+                let last = tokens.next_back().unwrap_or_default();
+                let starts = self.words.get(first).map_or(&[][..], Vec::as_slice);
+                let endings = [last.to_owned(), format!("{last}s"), format!("{last}es")];
+                let ends = endings.iter().filter_map(|key| self.words.get(key));
+                let mut verify = |h: &WordHit| {
+                    let d = &docs[h.doc];
+                    add(h.doc, h.title && has_word(&d.folded_title, word), h.body && has_word(&d.folded_text, word));
+                };
+                if starts.len() <= ends.clone().map(Vec::len).sum() {
+                    starts.iter().for_each(&mut verify);
+                } else {
+                    ends.flatten().for_each(&mut verify);
                 }
             }
         }
+        let spans = self.literal_matches(docs, &query.spans);
         let mut hits: Vec<_> = counts.into_iter().enumerate().filter_map(|(doc, c)| {
-            (c.file_words > 0).then_some(LexicalHit { doc, title_words: c.title_words, spans: 0, file_words: c.file_words })
+            let spans = spans.get(doc).copied().unwrap_or(0);
+            let eligible = !strict || spans == query.spans.len();
+            (eligible && (c.file_words > 0 || spans > 0)).then_some(LexicalHit {
+                doc, title_words: c.title_words, spans, file_words: c.file_words,
+            })
         }).collect();
         hits.extend(docs.media.iter().enumerate()
             .filter_map(|(i, doc)| lexical_hit(docs.base.len() + i, doc, query, strict)));
         sort_lexical(docs, &mut hits);
         hits
+    }
+
+    fn literal_matches(&self, docs: Documents<'_>, spans: &[String]) -> Vec<usize> {
+        if spans.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = vec![0; docs.base.len()];
+        let mut checked = vec![0; docs.base.len()];
+        for (index, span) in spans.iter().enumerate() {
+            let mark = index + 1;
+            let mut verify = |doc: usize| {
+                if checked[doc] == mark {
+                    return;
+                }
+                checked[doc] = mark;
+                let document = &docs[doc];
+                if has_span(&document.folded_title, span) || has_span(&document.folded_text, span) {
+                    matches[doc] += 1;
+                }
+            };
+            let Some(anchor) = span.split(|c: char| !c.is_alphanumeric()).max_by_key(|part| part.len()).filter(|part| !part.is_empty()) else {
+                (0..docs.base.len()).for_each(verify);
+                continue;
+            };
+            // A token within a span has fixed boundaries. Tokens at the edges
+            // can be part of longer words, since a literal quote matches substrings.
+            let start = anchor.as_ptr() as usize - span.as_ptr() as usize;
+            let end = start + anchor.len();
+            if start > 0 && end < span.len() {
+                if let Some(hits) = self.words.get(anchor) {
+                    for hit in hits { verify(hit.doc); }
+                }
+                continue;
+            }
+            for (word, hits) in &self.words {
+                let possible = match (start == 0, end == span.len()) {
+                    (true, true) => word.contains(anchor),
+                    (true, false) => word.ends_with(anchor),
+                    (false, true) => word.starts_with(anchor),
+                    (false, false) => unreachable!("interior tokens use exact postings"),
+                };
+                if possible {
+                    for hit in hits { verify(hit.doc); }
+                }
+            }
+        }
+        matches
     }
 }
 
@@ -516,13 +572,17 @@ mod tests {
     #[test]
     fn indexed_word_retrieval_matches_the_original_literal_rules() {
         let c = corpus(vec![
-            doc("a.md", "# Names, INV-2049 and prices\nDmitri’s estimate. Caches and API.v2.", 3),
+            doc("a.md", "# Names, INV-2049 and prices\nDmitri’s estimate. Caches, API.v2 and CMD--Key.", 3),
             doc("b.md", "# Price list\nInv-2049s. Cached result and APIs. Dmitri's proposal.", 4),
             doc("c.md", "# Cache API\nINV 2049 and DMITRI. Price changes inside the building.", 4),
             doc("d.md", "# ÄRGER\nLots of lowercase ärgers. Prefixterminal is one word.", 6),
         ]);
         let index = LexicalIndex::build(&c, || false).unwrap();
-        for text in ["names inv price", "dmitri's", "dmitri’s", "cache api.v2", "inv-2049", "ärger", "price cache", "\"terminal\"", "\"inv 2049\"", "is in"] {
+        for text in [
+            "names inv price", "dmitri's", "dmitri’s", "cache api.v2", "inv-2049", "cmd--key", "ärger", "price cache", "is in",
+            "\"terminal\"", "\"inv 2049\"", "\"g terminal\"", "\"fixtermin\"", "\"inv-2049\" \"rges\"",
+            "\"’\"", "\".\"", "\"ist inv-204\"", "\"rä\"", "\"api.v\"", "\" price \"", "cache \"no literal\"",
+        ] {
             let q = parse(text);
             for strict in [false, true] {
                 assert_eq!(index.search(Documents { base: &c.docs, media: &[] }, &q, strict), lexical(&c, &q, strict), "{text}, strict={strict}");
