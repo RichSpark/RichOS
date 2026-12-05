@@ -146,10 +146,13 @@ impl Revisions {
             let members = numbered.get(&edition.series)?;
             if members.len() < 2 || !allowed(seed) { return None; }
 
-            let generic_folder_topic = named_subject.filter(|word| {
-                edition.series.folder_name.as_ref().is_some_and(Vec::is_empty)
-                    && starts_with_subject(&docs[seed], word)
-            });
+            let generic_folder_topic = named_subject.filter(|_| edition.series.folder_name.as_ref().is_some_and(Vec::is_empty));
+            // Prefer a title that leads with the named subject over a title that mentions it.
+            if generic_folder_topic.is_some_and(|word| !starts_with_subject(&docs[seed], word)
+                && members.iter().any(|(doc, _)| starts_with_subject(&docs[*doc], word) && allowed(*doc)))
+            {
+                return None;
+            }
             let mut distinct = false;
             let mut newest = (seed, edition);
             for &(doc, member) in members {
@@ -174,6 +177,12 @@ impl Revisions {
                 let second = *numbered.last()?;
                 let dated_editions = self.editions.get(&first).zip(self.editions.get(&second));
                 let newer_in_same_series = dated_editions.is_some_and(|(a, b)| a.same_series(b) && a.number < b.number);
+                let newer_in_numbered_topic = dated_editions.is_some_and(|(older, newer)| {
+                    older.series == newer.series && older.series.folder_name.as_ref().is_some_and(Vec::is_empty)
+                        && older.number < newer.number && named_subject.is_some_and(|word| {
+                            has_word(&docs[first].folded_title, word) && starts_with_subject(&docs[second], word)
+                        })
+                });
                 let numbered_title = &docs[numbered[0]].folded_title;
                 let competing_series = dated_editions.is_some_and(|(a, b)| a.series != b.series)
                     || (dated_editions.is_some_and(|(a, b)| a.series.folder_name.is_none() && !a.same_series(b)));
@@ -184,8 +193,10 @@ impl Revisions {
                 // When the chain actually names the topic, keep its documented link.
                 let incidental_product = named_subject.is_some_and(|word| !linked_title
                     && (starts_with_subject(&docs[numbered[0]], word)
+                        || dated_editions.is_some_and(|(older, newer)| older.series == newer.series
+                            && older.number < newer.number && starts_with_subject(&docs[second], word))
                         || self.editions[&numbered[0]].stem.iter().any(|term| has_word(term, word))));
-                if newer_in_same_series || better_topic || incidental_link || incidental_product {
+                if newer_in_same_series || newer_in_numbered_topic || better_topic || incidental_link || incidental_product {
                     numbered
                 } else {
                     linked
@@ -246,7 +257,8 @@ fn on_topic(doc: &Document, subject: &[&str]) -> (bool, bool) {
 fn starts_with_subject(doc: &Document, subject: &str) -> bool {
     let mut words = doc.folded_title.split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| word.starts_with(char::is_alphabetic) && series_kind(word).is_none());
-    words.next().is_some_and(|word| has_word(word, subject))
+    words.find(|word| !matches!(*word, "a" | "an" | "the"))
+        .is_some_and(|word| has_word(word, subject))
 }
 
 fn prefix(text: &str, bytes: usize) -> &str {

@@ -108,6 +108,53 @@ fn latest_topic_follows_current_revision_links_within_the_search_scope() {
 }
 
 #[test]
+fn latest_product_round_matches_titles_starting_with_an_article() {
+    let (folder, cache) = fixture_copy("revision-product-title");
+    let folder = folder.canonicalize().unwrap();
+    for (path, content) in [
+        ("round-64/README.md", "# Round 64: AcmePass master page\n\nMaster page."),
+        ("round-64.1/README.md", "# Round 64.1: AcmePass master page back buttons\n\nBack buttons."),
+        ("round-65/README.md", "# Round 65: the AcmePass page in the suite\n\nThe AcmePass page. AcmePass top for the AcmePass page."),
+        ("round-65.1/README.md", "# Round 65.1: the AcmePass page in the suite, the copy changes\n\nThe AcmePass page. AcmePass copy for the AcmePass page, round 65.1."),
+        ("round-70/README.md", "# Round 70: onboarding on a first install\n\nSuite onboarding."),
+        ("round-117/README.md", "# Round 117: eight tools come with the suite\n\nAcmePass and AcmeDesk come with the suite at onboarding."),
+        ("round-117.1/README.md", "# Round 117.1: a pointer shows what pointing does\n\nCopied forward from `../round-117/README.md`."),
+        ("round-117.2/README.md", "# Round 117.2: AcmeDesk switches places\n\nCopied forward from `../round-117.1/README.md`."),
+    ] {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let service = start(&folder, &cache, Arc::new(AtomicUsize::new(0)));
+    let result = ask(&service, "latest acmepass round", true, false);
+    assert_eq!(result.hits[0].rel_path, "round-65.1/README.md");
+    assert_eq!(ask(&service, "last suite onboarding round", true, false).hits[0].rel_path, "round-117.2/README.md");
+    service.shutdown();
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn latest_product_round_can_be_newer_than_an_explicitly_linked_pair() {
+    let (folder, cache) = fixture_copy("revision-numbered-and-linked");
+    let folder = folder.canonicalize().unwrap();
+    for (path, content) in [
+        ("round-24/README.md", "# Round 24: AcmeBrief navigation and icon\n\nAcmeBrief prompt popups."),
+        ("round-25/README.md", "# Round 25: AcmeBrief, five animations\n\nAcmeBrief animations for five moments."),
+        ("round-25.1/README.md", "# Round 25.1: the five AcmeBrief animations, improved\n\nSupersedes [the prior animations](../round-25/README.md)."),
+        ("round-26/README.md", "# Round 26: AcmeBrief's five meeting workflows\n\nFive meeting workflows in AcmeBrief."),
+    ] {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let service = start(&folder, &cache, Arc::new(AtomicUsize::new(0)));
+    assert_eq!(ask(&service, "latest acmebrief round", true, false).hits[0].rel_path, "round-26/README.md");
+    assert_eq!(ask(&service, "latest acmebrief animations round", true, false).hits[0].rel_path, "round-25.1/README.md");
+    service.shutdown();
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn latest_revision_still_ranks_when_query_embedding_times_out() {
     let (folder, cache) = fixture_copy("latest-model-timeout");
     let folder = folder.canonicalize().unwrap();
