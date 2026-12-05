@@ -111,7 +111,6 @@ impl Revisions {
         let allowed = |doc| positions.contains_key(&doc) && current(doc);
         let mut numbered = HashMap::<&Series, Vec<_>>::new();
         let mut linked_path = None;
-        let mut first_titled = None;
         let mut anchors = Vec::new();
         for row in rows.iter() {
             let edition = self.editions.get(&row.doc).filter(|edition| kind.is_none_or(|kind| kind == edition.series.kind));
@@ -123,7 +122,6 @@ impl Revisions {
 
             let title_matches = subject.iter().filter(|word| has_word(&docs[row.doc].folded_title, word)).count();
             if let Some(edition) = edition.filter(|_| in_title) {
-                first_titled.get_or_insert(row.doc);
                 numbered.entry(&edition.series).or_default().push((row.doc, edition));
             }
             anchors.push((row.doc, edition, linked, title_matches));
@@ -154,8 +152,15 @@ impl Revisions {
                 related
             }).max_by(|a, b| a.1.number.cmp(&b.1.number).then_with(|| positions[&b.0].cmp(&positions[&a.0]))) else { continue; };
             if distinct {
-                numbered_path = Some(vec![seed, newest]);
-                break;
+                let path = vec![seed, newest];
+                if subject.len() != 1 || numbered_path.as_ref().is_none_or(|other: &Vec<usize>| {
+                    let a = &self.editions[&newest];
+                    let b = &self.editions[other.last().unwrap()];
+                    a.series == b.series && a.number > b.number
+                }) {
+                    numbered_path = Some(path);
+                }
+                if subject.len() != 1 { break; }
             }
         }
         let path = match (linked_path, numbered_path) {
@@ -171,13 +176,12 @@ impl Revisions {
                     || (dated_editions.is_some_and(|(a, b)| a.series.folder_name.is_none() && !a.same_series(b)));
                 let better_topic = competing_series && subject.iter().all(|word| has_word(numbered_title, word))
                     && !subject.iter().all(|word| has_word(&linked_seed.folded_title, word));
-                let established_topic = subject.len() == 1 && first_titled == Some(numbered[0])
-                    && self.editions.get(&numbered[0]).is_some_and(|a| {
-                        self.editions.get(&second).is_some_and(|b| a.number != b.number)
-                        || numbered.iter().any(|&doc| positions[&doc] == 0)
-                    });
                 let incidental_link = !linked_title && dated_editions.is_some_and(|(a, b)| a.series == b.series && a.number < b.number);
-                if newer_in_same_series || better_topic || incidental_link || (!linked_title && established_topic) {
+                // A primary numbered topic can beat a chain that merely mentions it.
+                // When the chain actually names the topic, keep its documented link.
+                let incidental_product = subject.len() == 1 && !linked_title
+                    && starts_with_subject(&docs[numbered[0]], subject[0]);
+                if newer_in_same_series || better_topic || incidental_link || incidental_product {
                     numbered
                 } else {
                     linked
@@ -233,6 +237,12 @@ fn on_topic(doc: &Document, subject: &[&str]) -> (bool, bool) {
         has_word(&doc.folded_title, word) || has_word(&doc.folded_text, word)
     });
     (topical, title)
+}
+
+fn starts_with_subject(doc: &Document, subject: &str) -> bool {
+    let mut words = doc.folded_title.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| word.starts_with(char::is_alphabetic) && series_kind(word).is_none());
+    words.next().is_some_and(|word| has_word(word, subject))
 }
 
 fn prefix(text: &str, bytes: usize) -> &str {
