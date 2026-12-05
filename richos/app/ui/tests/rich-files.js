@@ -266,6 +266,34 @@ async function main() {
     return got.map((c) => c.name + " · " + c.open).join(" | ");
   });
 
+  await run.check("in a narrow conversation the file and both actions stay inside the card", async () => {
+    const failures = await page.evaluate(() => {
+      const list = document.querySelector(".tl-rfiles");
+      const previous = list.style.width;
+      const failures = [];
+      for (const width of [260, 320, 400]) {
+        list.style.width = width + "px";
+        for (const card of list.querySelectorAll(".tl-rfile")) {
+          const box = card.getBoundingClientRect();
+          const line = card.querySelector(".tl-rfile-name").getBoundingClientRect();
+          const actions = card.querySelector(".tl-rfile-acts").getBoundingClientRect();
+          if (box.width > width + 1 || line.width < 60 || (actions.top < line.bottom && actions.left < line.right)) {
+            failures.push([width, "card or filename", box.width, line.width]);
+          }
+          for (const el of card.querySelectorAll(".tl-rfile-meta, .tl-rfile-open, .tl-rfile-finder")) {
+            const r = el.getBoundingClientRect();
+            if (!r.width || r.left < box.left || r.right > box.right || r.bottom > box.bottom || el.scrollWidth > el.clientWidth + 1) {
+              failures.push([width, el.className]);
+            }
+          }
+        }
+      }
+      list.style.width = previous;
+      return failures;
+    });
+    assertEqual(failures, [], "clipped file controls");
+  });
+
   await run.check("a click anywhere on the card opens it through the opener; Show in Finder shows it", async () => {
     await page.click('.tl-rfile[data-file-id="rf_0a1b2c3d4e5f6071"] .tl-rfile-name');
     await page.click('.tl-rfile[data-file-id="rf_8192a3b4c5d6e7f8"] .tl-rfile-open');

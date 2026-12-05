@@ -184,7 +184,7 @@ pub struct EngineProfile {
     /// **The corpus whose company meeting folders this lease may read** (Granola PRD V4, "Notes
     /// and history through Rich"). Set by the shell on the conversation lease; with a company
     /// scope, [`Self::configure`] adds that company's `companies/<id>/evidence/meetings` (only
-    /// when it exists) to the read roots and describes its layout. Never another company's
+    /// when it exists) to the read roots. The instructions also apply before the first call. Never another company's
     /// folder. `None` everywhere else.
     pub meetings_corpus: Option<PathBuf>,
     pub(crate) live_meeting_reader: Option<LiveMeetingReader>,
@@ -825,11 +825,23 @@ impl EngineProfile {
         Some(crate::attachments::conversation_folder(self.state.parent()?, thread))
     }
 
-    /// This company's meeting folder, when the lease was given a corpus and the folder exists.
-    pub fn meetings_folder(&self) -> Option<PathBuf> {
+    /// A conversation can outlive the first recording. Give Rich the instructions and
+    /// exact company path from the start. Only existing directories can be CLI read roots.
+    /// Creating an absent corpus here would block first-run memory provisioning.
+    fn meeting_path(&self) -> Option<PathBuf> {
         let (entity, _) = self.work_scope.as_ref()?;
-        let zone = crate::meeting_notes::meeting_zone(self.meetings_corpus.as_ref()?, Some(entity));
-        zone.is_dir().then_some(zone)
+        let corpus = self.meetings_corpus.as_ref()?;
+        let zone = crate::meeting_notes::meeting_zone(corpus, Some(entity));
+        if zone.ancestors().take_while(|p| *p != corpus).any(Path::is_symlink) {
+            eprintln!("[richos] meeting notes: skipped redirected company folder");
+            return None;
+        }
+        if corpus.is_dir() {
+            if let Err(e) = std::fs::create_dir_all(&zone) {
+                eprintln!("[richos] meeting notes: company folder unavailable ({:?})", e.kind());
+            }
+        }
+        Some(zone)
     }
 
     pub fn scope_to(&mut self, binding: &crate::entity::ThreadBinding) -> Result<(), RuntimeError> {
@@ -1054,12 +1066,12 @@ impl EngineProfile {
         // This native option is variadic. One occurrence preserves every root;
         // repeated occurrences can replace the earlier list in the CLI parser.
         let attachments = self.attachments_folder();
-        let meetings = self.meetings_folder();
+        let meetings = self.meeting_path();
         let mut read_roots = repos.clone();
         if self.work_scope.is_some() {
             read_roots.push(self.target_state());
             read_roots.extend(attachments.iter().cloned());
-            read_roots.extend(meetings.iter().cloned());
+            read_roots.extend(meetings.iter().filter(|p| p.is_dir()).cloned());
             // Dedicated channels belong to this permanent conversation only.
             // Scoped tools use the shared writer; no session sees another chat's
             // reply journals through a broad legacy-folder grant.
@@ -1073,7 +1085,10 @@ impl EngineProfile {
         command.env("RICHOS_APP_READ_ROOTS", serde_json::to_string(&read_roots).unwrap());
         if let Some(zone) = &meetings {
             match crate::meeting_notes::folder_description(&self.engine, zone) {
-                Ok(instructions) => { command.arg("--append-system-prompt").arg(instructions); }
+                Ok(instructions) => {
+                    command.arg("--append-system-prompt").arg(instructions);
+                    eprintln!("[richos] meeting notes: supplied instructions, history root granted={}", read_roots.contains(zone));
+                }
                 Err(err) => eprintln!("[richos] could not load meeting history instructions: {err}"),
             }
         }
