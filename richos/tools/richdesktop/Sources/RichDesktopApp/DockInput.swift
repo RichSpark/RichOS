@@ -1,0 +1,218 @@
+import AppKit
+import Carbon
+import RichDesktopCore
+
+/// All taps share one worker so a busy app, a menu or a slow paint cannot
+/// hold up keyboard delivery. Only the mouse-down needs dispatch ordering
+/// ahead of the native move. Motion and release are passive. Escape is
+/// observed only during an identified gesture and its owed key release.
+final class DockInput: @unchecked Sendable {
+    struct Pointer {
+        let type: CGEventType
+        let point: CGPoint
+        let press: UInt64
+        let secureAtPress: Bool
+        let time: CFTimeInterval
+        let modified: Bool
+        let clicks: Int64
+        let pressedWindow: WindowOrderEntry?
+    }
+
+    @MainActor var windowAtPress: ((CGPoint) -> CGWindowID?)?
+    @MainActor var pointer: ((Pointer) -> Void)?
+    @MainActor var cancel: ((CGPoint) -> Void)?
+    @MainActor var lost: (() -> Void)?
+
+    // The lock protects tap lifetime and the small cancellation state only.
+    // No AppKit, Accessibility, drawing or main queue waits under this lock.
+    private let lock = NSLock()
+    private var loop: CFRunLoop?
+    private var starting = false
+    private var down: CFMachPort?
+    private var mouse: CFMachPort?
+    private var escape: CFMachPort?
+    private var keys = DockCancel()
+    private var lastPoint = CGPoint.zero
+    private var generation = 0
+
+    private func enabled(_ port: CFMachPort?) -> Bool {
+        port.map { CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) } == true
+    }
+
+    var observing: Bool { lock.withLock { enabled(down) && enabled(mouse) } }
+    var unavailableReason: String? {
+        if !observing { return "Pointer observation stopped" }
+        if !AXIsProcessTrusted() { return "Accessibility access is off" }
+        if IsSecureEventInputEnabled() { return "Secure input is active" }
+        return nil
+    }
+    var ready: Bool { unavailableReason == nil }
+    var ownsCancel: Bool { lock.withLock { keys.owner != nil && enabled(escape) } }
+    func stillDown(_ press: UInt64) -> Bool { lock.withLock { keys.press == press } }
+
+    private func install(_ types: [CGEventType], passive: Bool, on loop: CFRunLoop) -> CFMachPort? {
+        let mask = types.reduce(CGEventMask(0)) { $0 | 1 << $1.rawValue }
+        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+                options: passive ? .listenOnly : .defaultTap, eventsOfInterest: mask,
+                callback: { _, type, event, context in
+                    guard let context else { return Unmanaged.passUnretained(event) }
+                    let input = Unmanaged<DockInput>.fromOpaque(context).takeUnretainedValue()
+                    return input.receive(type, event) ? nil : Unmanaged.passUnretained(event)
+                }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
+              let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return nil }
+        CFRunLoopAddSource(loop, source, .defaultMode)
+        CFRunLoopWakeUp(loop)
+        return port
+    }
+
+    func start() {
+        guard AXIsProcessTrusted() else { return }
+        lock.withLock {
+            guard !starting, !enabled(down) || !enabled(mouse) else { return }
+            stopLocked()
+            if let loop { installMouse(on: loop); return }
+            starting = true
+            let worker = Thread { [weak self] in
+                let loop = CFRunLoopGetCurrent()!
+                guard let started = self?.begin(on: loop), started else { return }
+                // Retain the callback owner throughout each run loop turn.
+                while self?.runOneTurn() == true {}
+            }
+            worker.name = "RichDesktop window gestures"
+            worker.qualityOfService = .userInteractive
+            worker.start()
+        }
+    }
+
+    private func begin(on loop: CFRunLoop) -> Bool {
+        lock.withLock {
+            guard starting, self.loop == nil else { return false }
+            starting = false
+            self.loop = loop
+            installMouse(on: loop)
+            return true
+        }
+    }
+
+    private func installMouse(on loop: CFRunLoop) {
+        mouse = install([.leftMouseDragged, .leftMouseUp], passive: true, on: loop)
+        down = install([.leftMouseDown], passive: false, on: loop)
+        if mouse == nil || down == nil { stopLocked() }
+        let installed = down != nil
+        DispatchQueue.main.async {
+            DesktopTiming.record(.dockInput, span: DesktopTiming.Span(), outcome: installed ? .complete : .unavailable)
+        }
+    }
+
+    private func runOneTurn() -> Bool {
+        let active = lock.withLock {
+            if down == nil && escape == nil { loop = nil; return false }
+            return true
+        }
+        if active {
+            withExtendedLifetime(self) {
+                autoreleasepool { _ = CFRunLoopRunInMode(.defaultMode, 1, true) }
+            }
+        }
+        return active
+    }
+
+    func stop() { lock.withLock { stopLocked() } }
+
+    private func stopLocked() {
+        generation &+= 1
+        starting = false
+        if let down { CFMachPortInvalidate(down) }
+        down = nil
+        if let mouse { CFMachPortInvalidate(mouse) }
+        mouse = nil
+        keys.pointer(nil)
+        finishLocked()
+        if let loop { CFRunLoopWakeUp(loop) }
+    }
+
+    func engage(_ press: UInt64) -> Bool {
+        guard ready else { return false }
+        return lock.withLock {
+            guard let loop, !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape)),
+                  keys.engage(press) else { return false }
+            escape = install([.keyDown, .keyUp], passive: false, on: loop)
+            guard enabled(escape) else { finishLocked(); return false }
+            return true
+        }
+    }
+
+    func finish() { lock.withLock { finishLocked() } }
+
+    private func finishLocked() {
+        keys.finish()
+        if !keys.held, let escape {
+            CFMachPortInvalidate(escape)
+            self.escape = nil
+        }
+    }
+
+    private func receive(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            lock.withLock {
+                if !enabled(escape) { keys = DockCancel() }
+                stopLocked()
+            }
+            DispatchQueue.main.async { [weak self] in self?.lost?() }
+            return false
+        }
+        if type == .keyDown || type == .keyUp {
+            guard event.getIntegerValueField(.keyboardEventKeycode) == kVK_Escape else { return false }
+            return lock.withLock {
+                let action = keys.escape(down: type == .keyDown,
+                                         repeating: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
+                if keys.owner == nil && !keys.held { finishLocked() }
+                if action == .cancel {
+                    let point = lastPoint
+                    let owner = keys.owner
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.lock.withLock({ self.keys.owner == owner }) else { return }
+                        self.cancel?(point)
+                    }
+                }
+                return action != .pass
+            }
+        }
+        let point = event.location
+        let state: (UInt64, Int)? = lock.withLock {
+            guard down != nil else { return nil }
+            if type == .leftMouseDown { keys.pointer(event.timestamp) }
+            guard let press = keys.press else { return nil }
+            if type == .leftMouseUp { keys.pointer(nil) }
+            lastPoint = point
+            return (press, generation)
+        }
+        guard let (press, generation) = state else { return false }
+        let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
+        let modified = !event.flags.intersection(modifiers).isEmpty
+        let clicks = event.getIntegerValueField(.mouseEventClickState)
+        let time = Double(event.timestamp) / 1_000_000_000
+        let secure = type == .leftMouseDown && IsSecureEventInputEnabled()
+        let number = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
+        // Capture native bounds before forwarding the press. Only the fallback
+        // click-through test needs AppKit. Match it to this frozen list.
+        let rows: [WindowOrderEntry]
+        if type != .leftMouseDown { rows = [] }
+        else if number == 0 { rows = WindowAccessibility.order().filter { $0.frame.contains(point) } }
+        else { rows = [WindowAccessibility.row(number)].compactMap { $0 } }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.lock.withLock({ self.generation == generation }) else { return }
+            let hit = type == .leftMouseDown && number == 0 ? self.windowAtPress?(point) : number
+            self.pointer?(Pointer(type: type, point: point, press: press, secureAtPress: secure,
+                                  time: time, modified: modified, clicks: clicks,
+                                  pressedWindow: rows.first { $0.number == hit }))
+        }
+        return false
+    }
+
+    deinit {
+        if let down { CFMachPortInvalidate(down) }
+        if let mouse { CFMachPortInvalidate(mouse) }
+        if let escape { CFMachPortInvalidate(escape) }
+    }
+}

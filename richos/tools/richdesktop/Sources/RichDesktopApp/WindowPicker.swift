@@ -27,7 +27,7 @@ final class DesktopModal<Result> {
     private weak var panel: DesktopPopup?
     private var result: Result?
 
-    func run(title: String, safe: CGRect, content: () -> some View) -> Result? {
+    func run(title: String, safe: CGRect, revealingX: CGFloat? = nil, content: () -> some View) -> Result? {
         if NSApp.modalWindow != nil { return nil }
         let shade = NSPanel(contentRect: safe, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         let palette = DesktopDesign(NSApp.effectiveAppearance)
@@ -42,7 +42,14 @@ final class DesktopModal<Result> {
         window.level = .modalPanel
         window.onCancel = { [weak self] in self?.cancel() }
         window.place(in: safe, above: nil)
-        shade.orderFrontRegardless()
+        if let x = revealingX {
+            // Leave the revealed document readable and keep its chooser
+            // on the opposite side, including on a secondary display.
+            let left = x >= safe.midX ? safe.minX + 8 : safe.maxX - window.frame.width - 8
+            window.setFrameOrigin(CGPoint(x: left, y: window.frame.minY))
+        } else {
+            shade.orderFrontRegardless()
+        }
         defer {
             window.orderOut(nil)
             shade.orderOut(nil)
@@ -369,10 +376,17 @@ extension WorkspaceWindow {
 
 @MainActor
 enum ReconnectWindow {
-    static func choose(_ choices: [NativeWindow], application: String, safe: CGRect) -> NativeWindow? {
-        let modal = DesktopModal<NativeWindow>()
-        return modal.run(title: "Reconnect Window", safe: safe) {
-            ReconnectContent(choices: choices, application: application, cancel: modal.cancel, use: modal.submit)
+    enum Action {
+        case reveal(NativeWindow)
+        case use(NativeWindow)
+    }
+
+    static func choose(_ choices: [NativeWindow], application: String, safe: CGRect,
+                       revealed: NativeWindow?) -> Action? {
+        let modal = DesktopModal<Action>()
+        return modal.run(title: "Reconnect Window", safe: safe, revealingX: revealed?.frame.midX) {
+            ReconnectContent(choices: choices, application: application, revealed: revealed?.identity,
+                             cancel: modal.cancel, choose: modal.submit)
         }
     }
 }
@@ -381,25 +395,29 @@ private struct ReconnectContent: View {
     @Environment(\.colorScheme) private var scheme
     let choices: [NativeWindow]
     let application: String
+    let revealed: WindowIdentity?
     let cancel: () -> Void
-    let use: (NativeWindow) -> Void
+    let choose: (ReconnectWindow.Action) -> Void
 
     var body: some View {
         let palette = DesktopDesign(scheme)
         VStack(alignment: .leading, spacing: 10) {
             Text("Reconnect Window").font(DesktopFonts.swiftTitle(26)).accessibilityAddTraits(.isHeader)
-            Text(choices.isEmpty ? "No matching windows are open on this display." : "Choose the window for this place.")
+            Text(choices.isEmpty ? "No separate matching window is available. Show it on this display and separate any overlapping copies." : "Reveal a window to check it, then choose which one belongs here.")
                 .foregroundStyle(Color(nsColor: palette.soft))
             if !choices.isEmpty {
                 ScrollView {
                     VStack(spacing: 2) {
-                        ForEach(choices, id: \.identity) { window in
+                        ForEach(Array(choices.enumerated()), id: \.element.identity) { index, window in
+                            let label = "\(index + 1). " + window.title
                             HStack(spacing: 8) {
-                                DesktopSheetRow(name: window.title,
+                                DesktopSheetRow(name: label,
                                     detail: "\(application) · \(Int(window.frame.width)) × \(Int(window.frame.height))",
-                                    icon: window.application.icon, outcome: "", includesCheck: false)
-                                Button("Use This Window") { use(window) }.buttonStyle(DesktopSheetButtonStyle())
-                                    .accessibilityLabel("Use This Window · " + window.title)
+                                    icon: window.application.icon, outcome: revealed == window.identity ? "Shown" : "", includesCheck: false)
+                                Button("Reveal") { choose(.reveal(window)) }.buttonStyle(DesktopSheetButtonStyle())
+                                    .accessibilityLabel("Reveal · " + label)
+                                Button("Use This Window") { choose(.use(window)) }.buttonStyle(DesktopSheetButtonStyle())
+                                    .accessibilityLabel("Use This Window · " + label)
                             }
                         }
                     }

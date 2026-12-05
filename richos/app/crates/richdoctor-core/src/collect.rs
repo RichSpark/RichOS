@@ -924,6 +924,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
                 | "windowGestureTile" | "windowGestureTileRestore" | "windowSwitcherList" | "windowSwitcherActivate"),
             CompanionTiming::Desktop => matches!(operation, "canvasLink" | "windowImport" | "windowImportRetry" | "desktopPreview" | "sweepFeedback" | "sweepTransition"
                 | "desktopHandoff" | "wheelSettle" | "desktopReopen"
+                | "dockInput" | "dockSource" | "dockApproach" | "dockPreview" | "dockRelease" | "dockPlacement" | "dockReturn"
                 | "settingsRead" | "settingsWrite" | "settingsApply" | "menuReveal" | "commandReveal"),
             CompanionTiming::Files => matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
                 | "suiteRestartRunning" | "richFilesSuiteRestart" | "richGlanceSuiteRestart" | "captureHelperSuiteRestart" | "gesturesSuiteRestart"
@@ -1438,7 +1439,14 @@ mod tests {
         reveal["operation"] = serde_json::json!("commandReveal");
         reveal["total"] = serde_json::json!(1);
         reveal["confirmed"] = serde_json::json!(1);
-        write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{inventory}\n{retry}\n{settings}\n{reveal}\n{record}"));
+        let docking = ["dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn"]
+            .map(|operation| {
+                let mut sample = reveal.clone();
+                sample["operation"] = serde_json::json!(operation);
+                sample["title"] = serde_json::json!("Private workspace window title");
+                sample.to_string()
+            }).join("\n");
+        write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{inventory}\n{retry}\n{settings}\n{reveal}\n{docking}\n{record}"));
         let items = collect(Category::Configuration, &scope, &Context::default(), 0);
         let desktop = items.iter().find(|item| item.source == "RichDesktop timing log").unwrap();
         assert_eq!(desktop.status, Status::Collected);
@@ -1447,6 +1455,9 @@ mod tests {
         assert!(desktop.text.contains("operation=windowImportRetry outcome=complete worker=145ms first_rows=32ms confirmed=2/2"));
         assert!(desktop.text.contains("operation=settingsWrite outcome=complete"));
         assert!(desktop.text.contains("operation=commandReveal outcome=complete worker=145ms first_rows=32ms confirmed=1/1"));
+        for operation in ["dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn"] {
+            assert!(desktop.text.contains(&format!("operation={operation} outcome=complete")));
+        }
         assert!(!desktop.text.contains("Private workspace window title"));
         assert!(!desktop.text.contains("operation=copy"));
         let timing = items.iter().find(|item| item.source == "RichFiles timing log").unwrap();

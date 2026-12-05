@@ -1,6 +1,22 @@
 import AppKit
+import Darwin
 import ApplicationServices
 import RichDesktopCore
+
+extension NSRunningApplication {
+    /// Finder can be registered without an AppKit launch date. Preserve
+    /// existing attachment dates when available. Otherwise require the
+    /// actual start time of this user's still-running process.
+    var windowLaunchDate: Date? {
+        if let launchDate { return launchDate }
+        guard !isTerminated, processIdentifier > 1 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(processIdentifier, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              info.pbi_uid == getuid(), info.pbi_start_tvsec > 0, !isTerminated else { return nil }
+        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000)
+    }
+}
 
 struct WindowIdentity: Hashable {
     let process: pid_t
@@ -16,10 +32,15 @@ struct NativeWindow {
     let document: URL?
     let frame: CGRect
 
+    var displayName: String {
+        let app = application.localizedName ?? "Window"
+        return title.isEmpty || title == app ? app : app + " · " + title
+    }
+
     func currentFrame() -> CGRect? { WindowAccessibility.frame(element) }
 
     func isCurrent(in order: [WindowOrderEntry]) -> Bool {
-        !application.isTerminated && application.launchDate == identity.launched && order.contains {
+        !application.isTerminated && application.windowLaunchDate == identity.launched && order.contains {
             $0.number == identity.number && $0.process == identity.process
         }
     }
@@ -29,7 +50,7 @@ struct NativeWindow {
     }
 }
 
-struct WindowOrderEntry {
+struct WindowOrderEntry: Equatable {
     let number: CGWindowID
     let process: pid_t
     let frame: CGRect
@@ -41,6 +62,12 @@ struct WindowImport {
 }
 
 enum WindowAccessibility {
+    // The visible window list alone does not establish common stage
+    // membership. Keep explicit single-document access in preview mode.
+    static var stageManagerEnabled: Bool {
+        CFPreferencesCopyAppValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString) as? Bool == true
+    }
+
     static func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
@@ -48,8 +75,12 @@ enum WindowAccessibility {
     }
 
     static func frame(_ window: AXUIElement) -> CGRect? {
-        guard let position = value(window, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
-              let size = value(window, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        guard let position = value(window, kAXPositionAttribute), let size = value(window, kAXSizeAttribute) else { return nil }
+        return frame(position: position, size: size)
+    }
+
+    private static func frame(position: CFTypeRef, size: CFTypeRef) -> CGRect? {
+        guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero
         var extent = CGSize.zero
         guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
@@ -66,51 +97,110 @@ enum WindowAccessibility {
 
     static func move(_ window: AXUIElement, to origin: CGPoint) -> Bool {
         var point = origin
-        guard point.x.isFinite, point.y.isFinite,
+        guard !stageManagerEnabled, point.x.isFinite, point.y.isFinite,
               let position = AXValueCreate(.cgPoint, &point) else { return false }
         return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position) == .success
     }
 
     static func resize(_ window: AXUIElement, to size: CGSize) -> Bool {
         var value = size
-        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+        guard !stageManagerEnabled, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               let extent = AXValueCreate(.cgSize, &value) else { return false }
         return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, extent) == .success
     }
 
     static func eligible(_ window: AXUIElement) -> Bool {
-        guard value(window, kAXRoleAttribute) as? String == kAXWindowRole,
-              value(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-              value(window, kAXMinimizedAttribute) as? Bool != true,
-              value(window, "AXFullScreen") as? Bool != true,
-              value(window, kAXModalAttribute) as? Bool != true,
-              let children = value(window, kAXChildrenAttribute) as? [AXUIElement] else { return false }
-        return !children.contains { value($0, kAXRoleAttribute) as? String == kAXSheetRole }
+        eligibleFrame(window) != nil
+    }
+
+    /// One app round trip for the window itself. A failed read must never
+    /// look like a negative flag. Some apps omit optional window attributes.
+    static func eligibleFrame(_ window: AXUIElement, childReadBudget: TimeInterval? = nil,
+                              ownerDeadline: TimeInterval? = nil) -> CGRect? {
+        let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
+                     kAXChildrenAttribute, kAXMinimizedAttribute, "AXFullScreen", kAXModalAttribute]
+        var result: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(window, names as CFArray, [], &result) == .success,
+              let fields = result as? [AnyObject], fields.count == names.count,
+              fields[0] as? String == kAXWindowRole, fields[1] as? String == kAXStandardWindowSubrole,
+              let rect = frame(position: fields[2], size: fields[3]),
+              let children = fields[4] as? [AXUIElement] else { return nil }
+        for flag in fields.dropFirst(5) {
+            if let enabled = flag as? Bool {
+                if enabled { return nil }
+            } else if CFGetTypeID(flag) != CFNullGetTypeID() {
+                var error = AXError.failure
+                guard CFGetTypeID(flag) == AXValueGetTypeID(),
+                      AXValueGetValue(flag as! AXValue, .axError, &error),
+                      error == .attributeUnsupported || error == .noValue else { return nil }
+            }
+        }
+        // The system-wide hit test uses a short timeout. AX returns fresh
+        // child elements here, so the window's placement timeout does not
+        // cover their role queries. Share one redraw allowance across the
+        // whole sheet check on placement and background window reads.
+        let deadline = ownerDeadline ?? childReadBudget.map { ProcessInfo.processInfo.systemUptime + $0 }
+        for child in children {
+            if let deadline {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                guard remaining > 0 else { return nil }
+                AXUIElementSetMessagingTimeout(child, Float(remaining))
+            }
+            guard let role = value(child, kAXRoleAttribute) as? String, role != kAXSheetRole else { return nil }
+        }
+        return rect
+    }
+
+    private static func entry(_ row: [String: Any]) -> WindowOrderEntry? {
+        guard let number = row[kCGWindowNumber as String] as? CGWindowID,
+              let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+              row[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.normalWindow)),
+              let bounds = row[kCGWindowBounds as String] as? [String: Any],
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+              frame.width > 0, frame.height > 0 else { return nil }
+        return WindowOrderEntry(number: number, process: pid, frame: frame)
+    }
+
+    static func row(_ number: CGWindowID) -> WindowOrderEntry? {
+        let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, number) as? [[String: Any]]
+        guard let row = rows?.first, row[kCGWindowIsOnscreen as String] as? Bool == true else { return nil }
+        return entry(row)
     }
 
     static func order() -> [WindowOrderEntry] {
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return rows.compactMap { row in
-            guard let number = row[kCGWindowNumber as String] as? CGWindowID,
-                  let pid = row[kCGWindowOwnerPID as String] as? pid_t,
-                  row[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.normalWindow)),
-                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
-                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                  frame.width > 0, frame.height > 0 else { return nil }
-            return WindowOrderEntry(number: number, process: pid, frame: frame)
-        }
+        return rows.compactMap(entry)
     }
 
     static func focusedStandardWindow(in app: NSRunningApplication, on display: CGRect) -> WindowIdentity? {
-        guard let launched = app.launchDate else { return nil }
+        guard let launched = app.windowLaunchDate else { return nil }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.12)
         guard let raw = value(root, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
         let window = raw as! AXUIElement
-        guard eligible(window), let frame = frame(window), frame.intersects(display) else { return nil }
+        guard let frame = eligibleFrame(window), frame.intersects(display) else { return nil }
         let windows = order().filter { $0.process == app.processIdentifier && sameGeometry($0.frame, frame) }
         guard windows.count == 1, let match = windows.first else { return nil }
         return WindowIdentity(process: app.processIdentifier, launched: launched, number: match.number)
+    }
+
+    // Text input can add WindowServer surfaces over the focused editor.
+    // They may stay above the backdrop, but are never document candidates.
+    // Check the owner's complete AX window list before excluding any row.
+    static func inputSurfaces(over focused: WindowIdentity) -> Set<WindowIdentity> {
+        let stack = order().filter { $0.process == focused.process }
+        guard let index = stack.firstIndex(where: { $0.number == focused.number }), index > 0 else { return [] }
+        let document = stack[index].frame
+        let app = AXUIElementCreateApplication(focused.process)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        guard let windows = value(app, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
+        let frames = windows.compactMap(frame)
+        guard frames.count == windows.count, frames.contains(where: { sameGeometry($0, document) }) else { return [] }
+        return Set(stack[..<index].compactMap { row in
+            guard document.contains(CGPoint(x: row.frame.midX, y: row.frame.midY)),
+                  !frames.contains(where: { sameGeometry($0, row.frame) }) else { return nil }
+            return WindowIdentity(process: focused.process, launched: focused.launched, number: row.number)
+        })
     }
 
     static func hasAttachedTransient(_ members: [NativeWindow], in application: NSRunningApplication) -> Bool {
@@ -141,7 +231,7 @@ enum WindowAccessibility {
             if let original = item.source.url {
                 return (value(window, kAXDocumentAttribute) as? String).flatMap(URL.init(string:)) == original
             }
-            guard let attach = item.attachment, attach.process == owner.processIdentifier, attach.launched == owner.launchDate,
+            guard let attach = item.attachment, attach.process == owner.processIdentifier, attach.launched == owner.windowLaunchDate,
                   let bounds = frame(window) else { return false }
             let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
             let sameGeometry = rows.filter { row in
@@ -156,7 +246,7 @@ enum WindowAccessibility {
     }
 
     static func visibility(of window: NativeWindow) -> WorkspaceWindow.Visibility? {
-        if window.application.isTerminated || window.application.launchDate != window.identity.launched { return .closed }
+        if window.application.isTerminated || window.application.windowLaunchDate != window.identity.launched { return .closed }
         if window.application.isHidden { return .hidden }
         if value(window.element, kAXMinimizedAttribute) as? Bool == true { return .minimized }
         if value(window.element, "AXFullScreen") as? Bool == true { return .fullscreen }
@@ -171,37 +261,32 @@ enum WindowAccessibility {
         return AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
     }
 
-    static func revalidate(_ known: [NativeWindow], on display: CGRect) -> [NativeWindow] {
-        let eligible = known.filter { window in
-            !window.application.isHidden && Self.eligible(window.element)
-        }
-        let onDisplay = order().filter { $0.frame.intersects(display) }
-        return eligible.compactMap { window in
-            guard window.isCurrent(in: onDisplay),
-                  let row = onDisplay.first(where: {
-                      $0.number == window.identity.number && $0.process == window.identity.process
-                  }) else { return nil }
-            // This AX element and window number were already matched in this app instance.
-            return NativeWindow(identity: window.identity, application: window.application, element: window.element,
-                                title: window.title, document: window.document, frame: row.frame)
-        }
-    }
-
-    private static func visibleStack(on display: CGRect) -> [WindowOrderEntry] {
+    static func visibleStack(on display: CGRect) -> [WindowOrderEntry] {
         let owner = ProcessInfo.processInfo.processIdentifier
         return order().filter { $0.frame.intersects(display) && $0.process != owner }
     }
 
-    private static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
-                                       timeout: Float) -> [CGWindowID: NativeWindow] {
+    static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
+                                       timeout: Float, excluding pressed: NativeWindow? = nil,
+                                       includeSources: Bool = true, boundOwnerReads: Bool = false) -> [CGWindowID: NativeWindow] {
         let rowsByProcess = Dictionary(grouping: stack, by: \.process)
         var matches: [CGWindowID: NativeWindow] = [:]
         for app in applications {
-            guard let windowRows = rowsByProcess[app.processIdentifier], let launched = app.launchDate else { continue }
+            guard let windowRows = rowsByProcess[app.processIdentifier], let launched = app.windowLaunchDate else { continue }
             let root = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(root, timeout)
+            // A timeout on the application alone leaves newly returned
+            // windows and children on the short hit-test timeout. Share
+            // one allowance across that owner on background reads.
+            let deadline = boundOwnerReads ? ProcessInfo.processInfo.systemUptime + Double(timeout) : nil
             let elements = (value(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { element -> (AXUIElement, CGRect)? in
-                guard eligible(element), let frame = frame(element) else { return nil }
+                if let pressed, CFEqual(pressed.element, element) { return nil }
+                if let deadline {
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    guard remaining > 0 else { return nil }
+                    AXUIElementSetMessagingTimeout(element, Float(remaining))
+                }
+                guard let frame = eligibleFrame(element, ownerDeadline: deadline) else { return nil }
                 return (element, frame)
             }
 
@@ -210,8 +295,10 @@ enum WindowAccessibility {
                 let candidates = elements.filter { sameGeometry($0.1, row.frame) }
                 guard candidates.count == 1, let (element, frame) = candidates.first,
                       windowRows.filter({ sameGeometry($0.frame, frame) }).count == 1 else { continue }
-                let label = value(element, kAXTitleAttribute) as? String ?? ""
-                let document = (value(element, kAXDocumentAttribute) as? String).flatMap(URL.init(string:))
+                // A drag needs identity and geometry only. Keep document
+                // lookups out of ordinary title-bar clicks and movements.
+                let label = includeSources && pressed == nil ? (value(element, kAXTitleAttribute) as? String ?? "") : ""
+                let document = (includeSources && pressed == nil ? value(element, kAXDocumentAttribute) as? String : nil).flatMap(URL.init(string:))
                     .flatMap { $0.isFileURL || ["https", "http"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
                 let identity = WindowIdentity(process: app.processIdentifier, launched: launched, number: row.number)
                 matches[row.number] = NativeWindow(identity: identity, application: app, element: element,
@@ -228,10 +315,39 @@ enum WindowAccessibility {
         }
     }
 
-    static func snapshot(on display: CGRect) -> [NativeWindow] {
+    /// Reuse exact retained elements only while the complete native stack
+    /// still matches the picture. Placement checks each participating element
+    /// for eligibility and its current frame again before any write. Order
+    /// repair independently verifies retained bystanders before touching them.
+    static func snapshot(on display: CGRect, reusing recent: [NativeWindow]) -> [NativeWindow] {
+        guard !recent.isEmpty, AXIsProcessTrusted() else { return snapshot(on: display) }
+        let rows = visibleStack(on: display)
+        guard rows.count == recent.count, zip(recent, rows).allSatisfy({ window, row in
+            !window.application.isHidden && window.frame == row.frame && window.isCurrent(in: [row])
+        }) else { return snapshot(on: display, retaining: recent) }
+        return recent
+    }
+
+    static func snapshot(on display: CGRect, excluding pressed: NativeWindow? = nil,
+                         retaining known: [NativeWindow] = []) -> [NativeWindow] {
         guard AXIsProcessTrusted() else { return [] }
-        let stack = visibleStack(on: display)
-        let matches = visibleMatches(in: stack, applications: visibleApplications(), timeout: 0.12)
+        // A native drag has already identified its own row and AX element
+        // by hit testing. Remove both before matching the stationary windows.
+        // Any remaining tie still fails closed.
+        let stack = visibleStack(on: display).filter { $0.number != pressed?.identity.number }
+        var matches = visibleMatches(in: stack, applications: visibleApplications(), timeout: 0.12, excluding: pressed)
+        // Exactly overlapping folders can defeat discovery by geometry.
+        // Fill a missing row only from its previously verified live element.
+        // Emit every match in the same WindowServer order, including ties.
+        for window in known {
+            let number = window.identity.number
+            guard matches[number] == nil, !window.application.isHidden,
+                  let row = stack.first(where: { $0.number == number }), window.isCurrent(in: [row]),
+                  let frame = eligibleFrame(window.element), sameGeometry(frame, row.frame),
+                  !matches.values.contains(where: { CFEqual($0.element, window.element) }) else { continue }
+            matches[number] = NativeWindow(identity: window.identity, application: window.application, element: window.element,
+                                          title: window.title, document: window.document, frame: row.frame)
+        }
         return stack.compactMap { matches[$0.number] }
     }
 
@@ -252,7 +368,7 @@ enum WindowAccessibility {
         let currentRows = Dictionary(grouping: current, by: \.process)
         func currentMatch(for row: WindowOrderEntry) -> NativeWindow? {
             guard let match = matches[row.number], match.identity.process == row.process,
-                  !match.application.isTerminated, match.application.launchDate == match.identity.launched,
+                  !match.application.isTerminated, match.application.windowLaunchDate == match.identity.launched,
                   sameGeometry(match.frame, row.frame),
                   currentRows[row.process]?.filter({ sameGeometry(match.frame, $0.frame) }).count == 1 else { return nil }
             return match
@@ -263,7 +379,7 @@ enum WindowAccessibility {
             let owners = Set(unresolved.map(\.process))
             let retryRows = current.filter { owners.contains($0.process) }
             let retried = visibleMatches(in: retryRows, applications: currentApps.filter { owners.contains($0.processIdentifier) },
-                                         timeout: 0.75)
+                                         timeout: 0.75, boundOwnerReads: true)
             matches.merge(retried) { _, latest in latest }
             let recovered = unresolved.filter { retried[$0.number] != nil }.count
             DesktopTiming.record(.windowImportRetry, span: retry, outcome: recovered == unresolved.count ? .complete : .issues,
@@ -309,20 +425,20 @@ enum WindowAccessibility {
         return candidates
     }
 
-    private static func source(for bundle: String, document: URL?) -> WindowSource {
-        if let document, document.isFileURL {
-            let bookmark = try? document.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: [.fileResourceIdentifierKey])
-            return WindowSource(kind: .document, bundleIdentifier: bundle, url: document, bookmark: bookmark)
+    static func source(for bundle: String, document: URL?) -> WindowSource {
+        var source = WindowSource.reference(for: bundle, document: document)
+        if source.kind == .document {
+            source.bookmark = try? source.url?.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: [.fileResourceIdentifierKey])
         }
-        if let document, ["https", "http"].contains(document.scheme?.lowercased() ?? "") {
-            return WindowSource(kind: .web, bundleIdentifier: bundle, url: document)
-        }
-        return WindowSource(kind: .application, bundleIdentifier: bundle)
+        return source
     }
 }
 
 struct DisplayCoordinates: Equatable {
     let id: CGDirectDisplayID
+    // A change in backing scale invalidates pixel rounding even when
+    // the logical display and usable rectangles stay exactly the same.
+    let scale: CGFloat
     let appKitFrame: CGRect
     let appKitSafeFrame: CGRect
     let nativeFrame: CGRect
@@ -330,6 +446,7 @@ struct DisplayCoordinates: Equatable {
     @MainActor init?(screen: NSScreen) {
         guard let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
         id = display.uint32Value
+        scale = screen.backingScaleFactor
         appKitFrame = screen.frame
         appKitSafeFrame = screen.visibleFrame
         nativeFrame = CGDisplayBounds(id)

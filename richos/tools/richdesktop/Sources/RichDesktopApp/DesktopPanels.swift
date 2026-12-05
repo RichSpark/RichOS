@@ -6,7 +6,7 @@ import OSLog
 @MainActor
 final class DesktopPanels: NSObject {
     enum Action: Hashable {
-        case overview, desktop, save, back, forward, saved, settings
+        case overview, desktop, save, back, forward, undo, saved, settings
 
         var title: String {
             switch self {
@@ -15,6 +15,7 @@ final class DesktopPanels: NSObject {
             case .save: return "Save This View"
             case .back: return "Back"
             case .forward: return "Forward"
+            case .undo: return "Undo Layout Change"
             case .saved: return "Saved Views"
             case .settings: return "Settings"
             }
@@ -22,15 +23,15 @@ final class DesktopPanels: NSObject {
 
         var hasName: Bool { self == .overview || self == .desktop || self == .saved }
 
-        var shortcut: String? {
+        var shortcut: DesktopShortcuts.Command? {
             switch self {
-            case .overview: return "⌃⌥Space"
-            case .desktop: return "⌃⌥D"
-            case .save: return "⌥⌘S"
-            case .back: return "⌃⌥["
-            case .forward: return "⌃⌥]"
-            case .saved: return "⌥Space"
-            case .settings: return nil
+            case .overview: return .overview
+            case .desktop: return .desktop
+            case .save: return .save
+            case .back: return .back
+            case .forward: return .forward
+            case .saved: return .saved
+            case .undo, .settings: return nil
             }
         }
 
@@ -60,6 +61,12 @@ final class DesktopPanels: NSObject {
                 line([CGPoint(x: 11, y: 3.8), CGPoint(x: 5.8, y: 9), CGPoint(x: 11, y: 14.2)])
             case .forward:
                 line([CGPoint(x: 7, y: 3.8), CGPoint(x: 12.2, y: 9), CGPoint(x: 7, y: 14.2)])
+            case .undo:
+                line([CGPoint(x: 7, y: 2.5), CGPoint(x: 2.5, y: 7), CGPoint(x: 7, y: 11.5)])
+                path.move(to: CGPoint(x: 3, y: 7))
+                path.line(to: CGPoint(x: 10, y: 7))
+                path.curve(to: CGPoint(x: 11, y: 15.5), controlPoint1: CGPoint(x: 17, y: 7),
+                           controlPoint2: CGPoint(x: 18, y: 15.5))
             case .saved:
                 path.move(to: CGPoint(x: 5, y: 2.6))
                 path.line(to: CGPoint(x: 13, y: 2.6))
@@ -91,7 +98,11 @@ final class DesktopPanels: NSObject {
     private let right = DockPanel()
     private let ledge = DockPanel()
     private let primary: [Action] = [.overview, .desktop, .save, .back, .forward]
-    private let secondary: [Action] = [.saved, .settings]
+    private let secondary: [Action] = [.undo, .saved, .settings]
+    weak var shortcuts: DesktopShortcuts?
+    var undoName: String?
+    var previewUndo: ((Bool) -> Void)?
+    var approach: (() -> Void)?
     private var menuControls: [Action: NSStatusItem] = [:]
     private var dockFrame: CGRect?
     private var autoHides = false
@@ -328,14 +339,21 @@ final class DesktopPanels: NSObject {
             if item.isVisible != visible { item.isVisible = visible }
             guard visible, let button = item.button else { continue }
             button.isEnabled = !disabled.contains(action)
-            let hint: String
-            switch action {
-            case .back: hint = previousName.map { "Back to " + $0 } ?? action.title
-            case .forward: hint = nextName.map { "Forward to " + $0 } ?? action.title
-            default: hint = action.title
-            }
-            button.toolTip = hint + (action.shortcut.map { "  " + $0 } ?? "")
+            button.toolTip = hint(action)
         }
+    }
+
+    private func hint(_ action: Action) -> String {
+        let text: String
+        switch action {
+        case .undo: text = undoName ?? action.title
+        case .back: text = previousName.map { "Back to " + $0 } ?? "Back: nothing earlier"
+        case .forward: text = nextName.map { "Forward to " + $0 } ?? "Forward: nothing later"
+        default: text = action.title
+        }
+        guard !disabled.contains(action), let command = action.shortcut,
+              shortcuts?.isRegistered(command) == true else { return text }
+        return text + "  " + command.chord.label
     }
 
     @objc private func chooseMenuControl(_ sender: NSStatusBarButton) {
@@ -493,15 +511,33 @@ final class DesktopPanels: NSObject {
 
     private func show(_ panel: DockPanel, at frame: CGRect, actions: [Action], labels: Bool, depth: Int?) {
         panel.update(actions: actions, labels: labels, depth: depth, height: frame.height, seeThrough: seeThrough,
-                     selected: selected, disabled: disabled, previous: previousName, next: nextName,
+                     selected: selected, disabled: disabled, hint: hint,
                      onAction: onAction, onScroll: onScroll)
+        panel.approach = actions.contains(.overview) ? approach : nil
+        panel.configureUndo(name: undoName, preview: previewUndo)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 }
 
-private final class DockPanel: NSPanel {
+// AppKit may otherwise hand a closing dialog's keyboard to a visible
+// handle or Dock button, even while the document still looks active.
+class DesktopControlPanel: NSPanel {
+    private var requestingKey = false
+    override var canBecomeKey: Bool { requestingKey || isKeyWindow }
+    override var canBecomeMain: Bool { false }
+
+    func takeKey(raise: Bool = false) {
+        requestingKey = true
+        defer { requestingKey = false }
+        if raise { makeKeyAndOrderFront(nil) }
+        else { makeKey() }
+    }
+}
+
+private final class DockPanel: DesktopControlPanel {
     private let glass = DockGlass()
+    var approach: (() -> Void)? { didSet { glass.approach = approach } }
     private var keyboardHint: NSPanel?
     private var boundaryTimer: Timer?
     private(set) var usingKeyboard = false {
@@ -521,24 +557,34 @@ private final class DockPanel: NSPanel {
         contentView = glass
     }
 
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
     override func sendEvent(_ event: NSEvent) {
         // A nonactivating panel can keep key status after another app has the pointer.
         // Only actual keyboard navigation holds an auto-hidden panel open.
         switch event.type {
         case .keyDown: usingKeyboard = true
-        case .leftMouseDown, .rightMouseDown: usingKeyboard = false
+        case .leftMouseDown, .rightMouseDown:
+            if !isKeyWindow { takeKey() }
+            usingKeyboard = false
+            keyboardHint?.orderOut(nil)
         default: break
         }
         super.sendEvent(event)
     }
 
     override func resignKey() {
+        if let button = firstResponder as? DockButton { button.preview?(false) }
         usingKeyboard = false
         keyboardHint?.orderOut(nil)
         super.resignKey()
+    }
+
+    func configureUndo(name: String?, preview: ((Bool) -> Void)?) {
+        guard let button = glass.button(for: .undo) as? DockButton else { return }
+        let title = name ?? DesktopPanels.Action.undo.title
+        button.preview = preview
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        button.setAccessibilityHelp(name == nil ? "No layout change to undo" : "Show the previous window positions")
     }
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -546,7 +592,7 @@ private final class DockPanel: NSPanel {
         keyboardHint?.orderOut(nil)
         guard let button = responder as? DockButton else { return true }
         DispatchQueue.main.async { [weak self, weak button] in
-            guard let self, let button, self.isKeyWindow, self.firstResponder === button else { return }
+            guard let self, let button, self.usingKeyboard, self.isKeyWindow, self.firstResponder === button else { return }
             self.showKeyboardHint(for: button)
         }
         return true
@@ -599,6 +645,7 @@ private final class DockPanel: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
+        if isVisible { (glass.button(for: .undo) as? DockButton)?.preview?(false) }
         usingKeyboard = false
         boundaryTimer?.invalidate()
         boundaryTimer = nil
@@ -612,10 +659,10 @@ private final class DockPanel: NSPanel {
     }
 
     func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, height: CGFloat, seeThrough: Bool,
-                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, previous: String?, next: String?,
+                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, hint: (DesktopPanels.Action) -> String,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         glass.update(actions: actions, labels: labels, depth: depth, height: height, seeThrough: seeThrough, selected: selected,
-                     disabled: disabled, previous: previous, next: next, onAction: onAction, onScroll: onScroll)
+                     disabled: disabled, hint: hint, onAction: onAction, onScroll: onScroll)
     }
 }
 
@@ -630,6 +677,7 @@ private final class DockGlass: NSVisualEffectView {
     private var seeThrough = false
     private var hovering = false
     private var hoverTracking: NSTrackingArea?
+    var approach: (() -> Void)?
     private var handleScroll: ((NSEvent) -> Void)?
     var keyboardFocus = false { didSet { applyMaterial() } }
 
@@ -679,15 +727,15 @@ private final class DockGlass: NSVisualEffectView {
         addTrackingArea(area)
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true; applyMaterial() }
+    override func mouseEntered(with event: NSEvent) { hovering = true; applyMaterial(); approach?() }
     override func mouseExited(with event: NSEvent) { hovering = false; applyMaterial() }
     override func updateLayer() { super.updateLayer(); applyMaterial() }
 
     func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, height: CGFloat, seeThrough: Bool,
-                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, previous: String?, next: String?,
+                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, hint: (DesktopPanels.Action) -> String,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         let ledge = actions.isEmpty
-        let compact = actions.count == 7
+        let compact = actions.contains(.overview) && actions.contains(.undo)
         let controlHeight = min(38, max(1, height - 6))
         if seenActions != actions || showDepth != (depth != nil) {
             for arranged in controls.arrangedSubviews { controls.removeArrangedSubview(arranged); arranged.removeFromSuperview() }
@@ -695,7 +743,7 @@ private final class DockGlass: NSVisualEffectView {
             depthMarks.horizontal = ledge
             if depth != nil { controls.addArrangedSubview(depthMarks) }
             for action in actions {
-                if action == .save || (compact && action == .saved) { controls.addArrangedSubview(DockDivider()) }
+                if action == .save || (compact && action == .undo) { controls.addArrangedSubview(DockDivider()) }
                 let button = DockButton(action: action, perform: onAction)
                 controls.addArrangedSubview(button)
                 buttons[action] = button
@@ -711,14 +759,8 @@ private final class DockGlass: NSVisualEffectView {
             divider.heightLimit = controlHeight
         }
         for (action, button) in buttons {
-            let hint: String
-            switch action {
-            case .back: hint = previous.map { "Back to " + $0 } ?? "Back: nothing earlier"
-            case .forward: hint = next.map { "Forward to " + $0 } ?? "Forward: nothing later"
-            default: hint = action.title
-            }
             button.update(labels: labels, height: controlHeight, selected: action == selected,
-                          available: !disabled.contains(action), hint: hint)
+                          available: !disabled.contains(action), hint: hint(action))
         }
         let radius: CGFloat = min(height / 2, ledge ? 6 : compact ? 14 : 16)
         if glassRadius != radius {
@@ -848,9 +890,8 @@ private final class DockButton: NSButton {
         }
         isSelected = selected
         isEnabled = available
-        let key = available ? command.shortcut.map { "  " + $0 } ?? "" : ""
-        if toolTip != hint + key { toolTip = hint + key }
-        setAccessibilityHelp(hint + key)
+        if toolTip != hint { toolTip = hint }
+        setAccessibilityHelp(hint)
         needsDisplay = true
     }
 
@@ -862,8 +903,31 @@ private final class DockButton: NSButton {
         addTrackingArea(area)
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    var preview: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        if isEnabled { preview?(true) }
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        preview?(false)
+        return true
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        needsDisplay = true
+        if isEnabled { preview?(true) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        needsDisplay = true
+        preview?(false)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let palette = DesktopDesign(effectiveAppearance)

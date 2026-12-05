@@ -150,15 +150,18 @@ struct DesktopPopoverChrome: ViewModifier {
 struct DesktopSettings: View {
     @Environment(\.colorScheme) private var scheme
     @ObservedObject var wheel: DesktopWheelStatus
+    @State private var docking = DesktopPreferences.enabled(.windowDocking)
+    @State private var access = AXIsProcessTrusted()
     @State private var wheelUpIn = DesktopPreferences.enabled(.reverseWheel)
     @State private var sensitivity = DesktopPreferences.Sensitivity(threshold: DesktopPreferences.threshold)
     @State private var names = DesktopPreferences.enabled(.showButtonNames)
     @State private var through = DesktopPreferences.enabled(.seeThroughPanels)
     let width: CGFloat
     let maxHeight: CGFloat
-    let unavailableShortcuts: [String]
+    @ObservedObject var bindings: DesktopShortcuts
     let apply: () -> Void
     let hint: () -> Void
+    let commands: () -> Void
 
     private var palette: DesktopDesign { DesktopDesign(scheme) }
 
@@ -166,7 +169,36 @@ struct DesktopSettings: View {
         ScrollView {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 0) {
-                    heading("RichDesktop settings · Moving between views")
+                    heading("Window docking")
+                    row("Link neighboring windows") {
+                        Toggle("Window docking", isOn: Binding(get: { docking }, set: { value in
+                            docking = value
+                            change(.windowDocking, NSNumber(value: value))
+                        })).labelsHidden().toggleStyle(.switch)
+                    }
+                    note("Drag a title bar onto an edge picture, or choose Dock… in the menu. Turning this off pauses links. When you turn it back on, only unchanged groups reconnect. Saved Views stay available.")
+                    if docking {
+                        note("Accessibility lets RichDesktop identify, move and resize windows and handle Esc during a drag. Screen Recording is optional for thumbnails.")
+                        if access {
+                            Label("Accessibility allowed", systemImage: "checkmark.circle")
+                                .font(.system(size: 14)).padding(.bottom, 8)
+                        } else {
+                            HStack {
+                                Button("Open System Settings") {
+                                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                }
+                                Button("Check Again") {
+                                    access = AXIsProcessTrusted()
+                                    apply()
+                                }
+                            }.font(.system(size: 16)).padding(.vertical, 6)
+                            note("Turn on RichDesktop under Accessibility. Check again here, then retry your action.")
+                        }
+                    }
+                    separator
+                    heading("Moving between views")
                     row("Rolling the wheel up") {
                         segments("Rolling the wheel up", choices: [(false, "Steps out"), (true, "Steps in")], value: wheelUpIn) {
                             wheelUpIn = $0
@@ -197,10 +229,13 @@ struct DesktopSettings: View {
                 Rectangle().fill(Color(nsColor: palette.line)).frame(width: 1)
 
                 VStack(alignment: .leading, spacing: 0) {
+                    Button("Show RichDesktop Menu", action: commands)
+                        .help("Open all commands here, even when the menu bar icon is hidden.")
+                        .padding(.bottom, 10)
                     heading("From the keyboard")
                     shortcuts
-                    if !unavailableShortcuts.isEmpty {
-                        note("Shortcuts unavailable: " + unavailableShortcuts.joined(separator: ", ") + ". The RichDesktop menu still works.")
+                    if !bindings.unavailable.isEmpty {
+                        note("VoiceOver keeps Control-Option while it is on. For unavailable shortcuts, choose Show RichDesktop Menu above.")
                     }
                     separator
                     heading("The panels beside the Dock")
@@ -231,6 +266,7 @@ struct DesktopSettings: View {
         let keys: [(String, [String])] = [
             ("Overview", ["⌃⌥Space"]), ("Desktop", ["⌃⌥D"]), ("Step out one level", ["⌃⌥↑", "Esc"]),
             ("Step back in", ["⌃⌥↓"]), ("Back, Forward", ["⌃⌥[", "⌃⌥]"]), ("Save This View", ["⌥⌘S"]),
+            ("Dock…", ["⌃⌥K"]), ("Fill or Back to Size", ["⌃⌥F"]), ("Undo layout change", ["⌃⌥Z"]),
             ("Saved Views, then type a name", ["⌥Space"]), ("Find a project in RichOS", ["⌘K"]),
         ]
         return VStack(spacing: 6) {
@@ -238,7 +274,13 @@ struct DesktopSettings: View {
                 HStack(spacing: 6) {
                     Text(label)
                     Spacer(minLength: 8)
-                    ForEach(badges, id: \.self) { DesktopKeycap($0) }
+                    ForEach(badges, id: \.self) { badge in
+                        if bindings.unavailable.contains(badge) {
+                            Text(badge + " unavailable").font(.system(size: 14))
+                        } else {
+                            DesktopKeycap(badge)
+                        }
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -314,6 +356,7 @@ struct DesktopSettings: View {
 struct DesktopWheelHint: View {
     @Environment(\.colorScheme) private var scheme
     let reverse: Bool
+    let overview: Bool
     let close: () -> Void
 
     var body: some View {
@@ -321,8 +364,8 @@ struct DesktopWheelHint: View {
             Image(systemName: "computermouse").font(.system(size: 20))
                 .foregroundStyle(Color(nsColor: DesktopDesign(scheme).goldText))
                 .accessibilityHidden(true)
-            (Text("Roll the mouse wheel here or anywhere on empty space above. ").fontWeight(.semibold)
-             + Text(reverse ? "Down steps out, up steps back in." : "Up steps out, down steps back in."))
+            (Text(overview ? "Roll the mouse wheel over Desktop or a workspace to enter it. " : "Roll here to zoom out. ").fontWeight(.semibold)
+             + Text(reverse ? "Down steps out and up steps in." : "Up steps out and down steps in."))
             Button(action: close) {
                 Image(systemName: "xmark").frame(width: 28, height: 28).contentShape(Rectangle())
             }

@@ -5,6 +5,7 @@ enum DesktopTiming {
     enum Operation: String, Codable {
         case canvasLink, windowImport, windowImportRetry
         case desktopPreview, sweepFeedback, sweepTransition, desktopHandoff, wheelSettle, desktopReopen
+        case dockInput, dockSource, dockApproach, dockPreview, dockRelease, dockPlacement, dockReturn
         case settingsRead, settingsWrite, settingsApply, commandReveal
     }
     enum Outcome: String, Codable { case complete, issues, unavailable, interrupted, canceled }

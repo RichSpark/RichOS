@@ -12,6 +12,33 @@ public struct WindowSource: Codable, Equatable, Sendable {
     public var bookmark: Data?
     public var suiteState: Data?
 
+    /// Classify a live reference without touching the file system. Durable
+    /// capture can add a bookmark off the interaction path.
+    public static func reference(for bundle: String, document: URL?) -> Self {
+        if let document, document.isFileURL {
+            return Self(kind: .document, bundleIdentifier: bundle, url: document)
+        }
+        if let document, ["https", "http"].contains(document.scheme?.lowercased() ?? "") {
+            return Self(kind: .web, bundleIdentifier: bundle, url: document)
+        }
+        return Self(kind: .application, bundleIdentifier: bundle)
+    }
+
+    /// Only compare an already identified window with its owner's fresh
+    /// snapshot. Key order is immaterial. Array order, reference identity,
+    /// tabs, Shelf contents and conversation state must all agree.
+    public func matchesSuiteSnapshot(_ live: WindowSource) -> Bool {
+        guard kind == .richFiles || kind == .richOS, kind == live.kind,
+              bundleIdentifier == live.bundleIdentifier else { return false }
+        func canonical(_ bytes: Data?) -> Data? {
+            guard let bytes, let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  !object.isEmpty else { return nil }
+            return try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        }
+        guard let saved = canonical(suiteState) else { return false }
+        return saved == canonical(live.suiteState)
+    }
+
     public init(kind: Kind, bundleIdentifier: String, url: URL? = nil, bookmark: Data? = nil, suiteState: Data? = nil) {
         self.kind = kind
         self.bundleIdentifier = bundleIdentifier
@@ -114,10 +141,12 @@ public struct SavedView: Codable, Identifiable, Equatable, Sendable {
     public var name: String
     public var placements: [WindowPlacement]
     public var savedAt: Date?
+    public var layout: SavedLayout?
 
-    public init(id: UUID = UUID(), name: String, placements: [WindowPlacement], savedAt: Date? = nil) {
+    public init(id: UUID = UUID(), name: String, placements: [WindowPlacement], savedAt: Date? = nil, layout: SavedLayout? = nil) {
         self.id = id
         self.name = name
+        self.layout = layout
         self.placements = placements
         self.savedAt = savedAt
     }
@@ -131,6 +160,7 @@ public struct Workspace: Codable, Identifiable, Equatable, Sendable {
     public var items: [CanvasItem]
     public var savedViews: [SavedView]
     public var arranged: Bool?
+    public var arrangement: DockArrangement?
 
     public init(id: UUID = UUID(), name: String, windows: [WorkspaceWindow], items: [CanvasItem], savedViews: [SavedView] = [],
                 arranged: Bool? = nil) {
@@ -140,6 +170,41 @@ public struct Workspace: Codable, Identifiable, Equatable, Sendable {
         self.items = items
         self.savedViews = savedViews
         self.arranged = arranged
+    }
+
+    /// Roll back geometry only. References and attachments can have been
+    /// repaired since the edit, and a later saved view may still use an
+    /// added window. A restored native size controls whether it opens live.
+    public func restoringCanvas(_ before: Workspace) -> Workspace {
+        guard before.id == id else { return self }
+        var next = self
+        next.items = before.items
+        next.arrangement = before.arrangement
+        next.arranged = before.arranged
+        let sizes = Dictionary(uniqueKeysWithValues: before.windows.map { ($0.id, $0.nativeSize) })
+        let saved = Set(savedViews.flatMap { $0.placements.map(\.windowID) })
+        next.windows = windows.compactMap { current in
+            guard let size = sizes[current.id] else { return saved.contains(current.id) ? current : nil }
+            var member = current
+            member.nativeSize = size
+            return member
+        }
+        return next
+    }
+
+    /// A linked arrangement stays editable after Arrange scales it or
+    /// puts it inside a free group. Ordinary miniatures keep their existing
+    /// behavior. Test the canvas geometry before fitting it to the display.
+    public var liveCanvasMembers: [UUID] {
+        let linked = Set(arrangement?.groups.values.flatMap { $0.tree.members } ?? [])
+        let sizes = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0.nativeSize) })
+        return CanvasGeometry.members(in: items).compactMap { member in
+            if linked.contains(member.id) { return member.id }
+            guard member.groups.isEmpty, let size = sizes[member.id],
+                  abs(member.frame.width - size.width) <= 1,
+                  abs(member.frame.height - size.height) <= 1 else { return nil }
+            return member.id
+        }
     }
 
     public func savedMatches(selection: Set<UUID>) -> [SavedView] {
@@ -168,10 +233,11 @@ public struct SavedPlace: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct WorkspaceLibrary: Codable, Equatable, Sendable {
-    public static let currentVersion = 1
-    public var version = currentVersion
+    public static let currentVersion = 2
+    public var version = 1
     public var workspaces: [Workspace]
     public var savedPlaces: [SavedPlace]?
+    public var desktopViews: [DesktopFraming]?
 
     public init(workspaces: [Workspace] = [], savedPlaces: [SavedPlace]? = nil) {
         self.workspaces = workspaces
@@ -183,31 +249,10 @@ public struct WorkspaceLibrary: Codable, Equatable, Sendable {
 public struct WorkspaceStore: Sendable {
     public enum StoreError: Error, Equatable {
         case unsupportedVersion(Int)
+        case invalidLibrary, changedOnDisk, backupMismatch
     }
 
     public let file: URL
 
     public init(file: URL) { self.file = file }
-
-    public func load() throws -> WorkspaceLibrary {
-        let data: Data
-        do {
-            data = try Data(contentsOf: file)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return WorkspaceLibrary()
-        }
-        let library = try JSONDecoder().decode(WorkspaceLibrary.self, from: data)
-        guard library.version == WorkspaceLibrary.currentVersion else { throw StoreError.unsupportedVersion(library.version) }
-        return library
-    }
-
-    public func save(_ library: WorkspaceLibrary) throws {
-        guard library.version == WorkspaceLibrary.currentVersion else { throw StoreError.unsupportedVersion(library.version) }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(library)
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        try data.write(to: file, options: .atomic)
-    }
 }

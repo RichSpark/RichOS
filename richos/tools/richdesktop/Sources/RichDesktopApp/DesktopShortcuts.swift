@@ -1,9 +1,11 @@
+import AppKit
 import Carbon
+import Combine
 
 @MainActor
-final class DesktopShortcuts {
+final class DesktopShortcuts: ObservableObject {
     enum Command: UInt32, CaseIterable {
-        case overview = 1, desktop, stepOut, stepIn, back, forward, save, saved
+        case overview = 1, desktop, stepOut, stepIn, back, forward, save, saved, layoutUndo, dock, fill
 
         var title: String {
             switch self {
@@ -15,6 +17,9 @@ final class DesktopShortcuts {
             case .forward: return "Forward"
             case .save: return "Save This View"
             case .saved: return "Saved Views"
+            case .layoutUndo: return "Undo Layout Change"
+            case .dock: return "Dock…"
+            case .fill: return "Fill or Back to Size"
             }
         }
 
@@ -29,6 +34,9 @@ final class DesktopShortcuts {
             case .forward: return (UInt32(kVK_ANSI_RightBracket), navigation, "⌃⌥]")
             case .save: return (UInt32(kVK_ANSI_S), UInt32(optionKey | cmdKey), "⌥⌘S")
             case .saved: return (UInt32(kVK_Space), UInt32(optionKey), "⌥Space")
+            case .layoutUndo: return (UInt32(kVK_ANSI_Z), navigation, "⌃⌥Z")
+            case .dock: return (UInt32(kVK_ANSI_K), navigation, "⌃⌥K")
+            case .fill: return (UInt32(kVK_ANSI_F), navigation, "⌃⌥F")
             }
         }
     }
@@ -58,8 +66,23 @@ final class DesktopShortcuts {
                 return noErr
             }
         }, 1, &eventType, context, &handler) == noErr else { return }
+        refresh()
+    }
+
+    // VoiceOver uses Control-Option, including Space to press a control.
+    // Leave those chords to the system even if Carbon would grant them.
+    func refresh() {
+        guard handler != nil else { return }
+        objectWillChange.send()
+        let target = GetApplicationEventTarget()
+        let voice = NSWorkspace.shared.isVoiceOverEnabled
         for command in Command.allCases {
             let chord = command.chord
+            if voice && chord.modifiers == UInt32(controlKey | optionKey) {
+                if let old = registrations.removeValue(forKey: command) { UnregisterEventHotKey(old) }
+                continue
+            }
+            guard !isRegistered(command) else { continue }
             var registration: EventHotKeyRef?
             let id = EventHotKeyID(signature: Self.signature, id: command.rawValue)
             if RegisterEventHotKey(chord.code, chord.modifiers, id, target, UInt32(kEventHotKeyExclusive), &registration) == noErr,
@@ -72,6 +95,10 @@ final class DesktopShortcuts {
     }
 
     func isRegistered(_ command: Command) -> Bool { registrations[command] != nil }
+
+    var unavailable: [String] {
+        Command.allCases.filter { !isRegistered($0) }.map { $0.chord.label }
+    }
 
     deinit {
         for registration in registrations.values { UnregisterEventHotKey(registration) }
