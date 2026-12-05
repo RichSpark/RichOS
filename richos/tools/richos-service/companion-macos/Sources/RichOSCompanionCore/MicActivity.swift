@@ -60,15 +60,17 @@ public struct MicActivityFilter: Equatable {
         self.bundleIds = bundleIds
     }
 
-    public func excludes(_ p: AudioProcess) -> Bool {
+    public func exclusionReason(_ p: AudioProcess) -> String? {
         // The system screen recorder can open audio input without anyone joining a call.
-        if p.bundleId == "com.apple.screencapture" || p.bundleId == "com.apple.screencaptureui" { return true }
-        if pids.contains(p.pid) { return true }
-        if let owner = p.responsiblePid, pids.contains(owner) { return true }
-        if let id = p.bundleId, bundleIds.contains(id) { return true }
-        if let fam = p.family, bundleIds.contains(fam) { return true }
-        return false
+        if p.bundleId == "com.apple.screencapture" || p.bundleId == "com.apple.screencaptureui" { return "screen_recording" }
+        if pids.contains(p.pid) { return "richos_audio" }
+        if let owner = p.responsiblePid, pids.contains(owner) { return "richos_audio" }
+        if let id = p.bundleId, bundleIds.contains(id) { return "richos_audio" }
+        if let fam = p.family, bundleIds.contains(fam) { return "richos_audio" }
+        return nil
     }
+    public func excludes(_ p: AudioProcess) -> Bool { exclusionReason(p) != nil }
+
 }
 
 public enum MicActivityChange: Equatable {
@@ -102,10 +104,15 @@ public struct MicActivityTracker {
         return family
     }
 
-    public mutating func update(_ reading: [AudioProcess], at ms: Int64) -> [MicActivityChange] {
+    public mutating func update(_ reading: [AudioProcess], at ms: Int64,
+                                skipped: (AudioProcess, String) -> Void = { _, _ in }) -> [MicActivityChange] {
         var now: [Int32: AudioProcess] = [:]
         var present = Set<Int32>()
-        let external = reading.filter { !filter.excludes($0) }
+        let external = reading.filter { process in
+            guard let reason = filter.exclusionReason(process) else { return true }
+            if process.runningInput { skipped(process, reason) }
+            return false
+        }
         let output = external.filter(\.runningOutput)
         let outputOwners = Set(output.map { $0.responsiblePid ?? $0.pid })
         let outputFamilies = Set(output.compactMap(audioFamily))
@@ -118,7 +125,10 @@ public struct MicActivityTracker {
                 guard active[p.pid] != nil || p.runningOutput
                     || outputOwners.contains(p.responsiblePid ?? p.pid)
                     || audioFamily(p).map(outputFamilies.contains) == true
-                else { continue }
+                else {
+                    skipped(p, "input_without_playback")
+                    continue
+                }
                 now[p.pid] = p
                 if isChrome, active[p.pid] == nil {
                     chromeJoinStarted[p.pid] = ms

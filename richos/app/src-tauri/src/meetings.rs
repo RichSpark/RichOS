@@ -489,7 +489,9 @@ pub fn start(app: &AppHandle) {
                 let actions = {
                     let mut guard = clock.inner.lock().unwrap();
                     let inner = &mut *guard;
-                    inner.monitor.clock(now, &inner.calendar)
+                    let actions = inner.monitor.clock(now, &inner.calendar);
+                    log_prompt_actions(&inner.monitor, &actions);
+                    actions
                 };
                 clock.apply(actions);
                 clock.due(now);
@@ -586,6 +588,7 @@ impl Meetings {
             }
             inner.calendar_recovery = recovery;
             let actions = gone.iter().flat_map(|id| inner.monitor.withdraw(id)).collect::<Vec<_>>();
+            log_prompt_actions(&inner.monitor, &actions);
             (actions, recovery_changed)
         };
         self.apply(actions);
@@ -685,12 +688,27 @@ impl Meetings {
                 eprintln!("[richos] meeting notes: watcher: {message}");
                 continue;
             }
+            if let WatchLine::PromptSkipped { pid, app, reason } = &parsed {
+                log_prompt("skipped", reason, app.as_deref(), Some(*pid));
+                continue;
+            }
             match &parsed {
                 WatchLine::Started { pid, family, .. } => eprintln!("[richos] meeting notes: microphone in use: {family} (pid {pid})"),
                 WatchLine::Stopped { pid, family, .. } => eprintln!("[richos] meeting notes: microphone released: {family} (pid {pid})"),
                 _ => {}
             }
-            let actions = self.inner.lock().unwrap().monitor.watch(&parsed, now_millis());
+            let actions = {
+                let mut inner = self.inner.lock().unwrap();
+                let actions = inner.monitor.watch(&parsed, now_millis());
+                if let WatchLine::Started { pid, family, app, .. } = &parsed {
+                    if !actions.iter().any(|action| matches!(action, Action::ShowPrompt(_))) {
+                        let reason = inner.monitor.input_without_prompt(*pid, family);
+                        log_prompt("skipped", reason, Some(app.as_deref().unwrap_or(family)), Some(*pid));
+                    }
+                }
+                log_prompt_actions(&inner.monitor, &actions);
+                actions
+            };
             self.apply(actions);
         }
         // EOF: the watcher ended (a positive signal). Reap it, forget its pipe.
@@ -1885,6 +1903,27 @@ pub fn date_line(at_ms: u64) -> String {
     format!("{} {} {}", tm.tm_mday, MONTHS[(tm.tm_mon.clamp(0, 11)) as usize], tm.tm_year + 1900)
 }
 
+fn log_prompt_actions(monitor: &MeetingMonitor, actions: &[Action]) {
+    for action in actions {
+        let Action::ShowPrompt(kind) = action else { continue };
+        let (pid, app) = monitor.prompt_source().map_or((None, None), |(pid, app)| (Some(pid), Some(app)));
+        let reason = match kind {
+            PromptKind::Unscheduled { .. } => "app_input_with_playback",
+            PromptKind::Scheduled { .. } => "calendar_due",
+        };
+        log_prompt("shown", reason, app, pid);
+    }
+}
+
+fn log_prompt(outcome: &str, reason: &str, app: Option<&str>, pid: Option<i32>) {
+    // No event title, window title, account, executable path or microphone content.
+    let app = app.map(|name| friendly_app(name).chars().filter(|ch| !ch.is_control()).take(120).collect::<String>());
+    let record = serde_json::json!({ "outcome": outcome, "reason": reason, "app": app, "pid": pid });
+    let line = format!("[richos] RichBrief prompt: {record}");
+    eprintln!("{line}");
+    crate::launch_timing::keep(&line);
+}
+
 /// The name a person calls the app. macOS names Zoom's process "zoom.us"; the design says "Call
 /// detected in Zoom." Anything else is its own localized name.
 pub fn friendly_app(name: &str) -> String {
@@ -1987,7 +2026,9 @@ pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -
             PanelView::Starting => started_at.is_none(),
             _ => false,
         } { return Err("That recording has changed.".into()); }
-        (inner.monitor.input(input), inner.view.clone())
+        let actions = inner.monitor.input(input);
+        log_prompt_actions(&inner.monitor, &actions);
+        (actions, inner.view.clone())
     };
     // The panel is closed by `show`, the one place that emits the page's transition, and never
     // by writing the view behind its back (second review rv-20261013T100322Z-8bfcf4fe-37ac #2).
@@ -2023,7 +2064,9 @@ pub fn meeting_start_or_stop(app: AppHandle) -> Result<MeetingState, String> {
     let m = meetings(&app)?;
     let actions = {
         let mut inner = m.inner.lock().unwrap();
-        if inner.capture.is_some() { inner.monitor.input(Input::Stop) } else { inner.monitor.input(Input::ManualStart) }
+        let actions = if inner.capture.is_some() { inner.monitor.input(Input::Stop) } else { inner.monitor.input(Input::ManualStart) };
+        log_prompt_actions(&inner.monitor, &actions);
+        actions
     };
     m.apply(actions);
     Ok(m.state())

@@ -11,6 +11,7 @@ import CoreAudio
 /// Lines, one JSON object each:
 ///   {"type":"hello","version":..,"at":ms,"pid":<watcher pid>}
 ///   {"type":"input","state":"started"|"stopped",["exited":bool,]"at":ms,"pid":..,"bundleId":..,"family":..,"app":..}
+///   {"type":"promptSkipped","pid":..,"app":..,"reason":..}
 ///   {"type":"error","at":ms,"message":..}
 ///   {"type":"trace","at":ms,"processes":[{"pid":..,"bundleId":..,"responsible":..,"in":bool,"out":bool}]}  (--trace only:
 ///     every process Core Audio lists, for measurement; the app never passes it)
@@ -33,6 +34,7 @@ final class MicWatcher {
     private let excludedExecutables: Set<String>
     private let trace: Bool
     private var lastTrace: [AudioProcess] = []
+    private var lastSkips: [Int32: String] = [:]
 
     init(filter: MicActivityFilter, trace: Bool) {
         tracker = MicActivityTracker(filter: filter)
@@ -105,14 +107,37 @@ final class MicWatcher {
         // RichScribe runs the same executable in a separate process. Core Audio may
         // omit its bundle ID and macOS may attribute it to itself. Compare the full
         // executable path with the paths of the explicitly excluded processes.
+        var skips: [Int32: String] = [:]
+        func skip(_ process: AudioProcess, _ reason: String) {
+            skips[process.pid] = reason
+            guard lastSkips[process.pid] != reason else { return }
+            let name: String?
+            switch reason {
+            case "screen_recording": name = "Screen Recording"
+            case "richos_audio": name = "RichOS"
+            default: name = MicWatcher.appName(process) ?? process.family
+            }
+            emit(.object([
+                ("type", .string("promptSkipped")), ("pid", .int(Int(process.pid))),
+                ("app", name.map(JSON.string) ?? .null), ("reason", .string(reason)),
+            ]))
+        }
         let external = reading.filter { process in
             guard process.runningInput || process.runningOutput,
                   !tracker.filter.excludes(process),
                   let executable = MicWatcher.executablePath(process.pid)
             else { return true }
-            return executable != "/usr/sbin/screencapture" && !excludedExecutables.contains(executable)
+            let isRecorder = executable == "/usr/sbin/screencapture"
+            guard isRecorder || excludedExecutables.contains(executable) else { return true }
+            if process.runningInput { skip(process, isRecorder ? "screen_recording" : "richos_audio") }
+            return false
         }
-        for change in tracker.update(external, at: uptimeMs) {
+        // Keep the callback separate from self while Swift mutates the tracker.
+        var trackerSkips: [(AudioProcess, String)] = []
+        let changes = tracker.update(external, at: uptimeMs) { trackerSkips.append(($0, $1)) }
+        for (process, reason) in trackerSkips { skip(process, reason) }
+        lastSkips = skips
+        for change in changes {
             let process: AudioProcess
             switch change {
             case .started(let p): process = p
