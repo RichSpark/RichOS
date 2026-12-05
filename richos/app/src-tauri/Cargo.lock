@@ -5509,6 +5509,10 @@ dependencies = [
 name = "richos-search"
 version = "0.1.0"
 dependencies = [
+ "block2",
+ "dispatch2",
+ "libc",
+ "memmap2",
  "objc2",
  "qdrant-edge",
  "serde",

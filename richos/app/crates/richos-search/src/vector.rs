@@ -29,6 +29,8 @@ pub const WAL_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 pub const SEARCH_THREADS: usize = 2;
 
 pub struct VectorIndex {
+    #[cfg(target_os = "macos")]
+    resident: crate::resident_vectors::ResidentVectors,
     shard: EdgeShard,
     dimension: usize,
     dir: PathBuf,
@@ -59,11 +61,30 @@ impl VectorIndex {
         let shard_dir = dir.join("shard");
         std::fs::create_dir_all(&shard_dir).map_err(|e| format!("cannot create the search index folder: {e}"))?;
         let shard = EdgeShard::load(&shard_dir, Some(config(dimension))).map_err(|e| format!("the search index could not be opened: {e}"))?;
-        Ok(VectorIndex { shard, dimension, dir: dir.to_path_buf(), _owner: owner })
+        Ok(VectorIndex {
+            shard, dimension, dir: dir.to_path_buf(), _owner: owner,
+            #[cfg(target_os = "macos")]
+            resident: crate::resident_vectors::ResidentVectors::new(),
+        })
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn keep_vector_pages_resident(&self, stopped: &dyn Fn() -> bool) -> std::io::Result<Option<usize>> {
+        self.resident.load(&self.dir, stopped)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn has_resident_vector_pages(&self) -> bool {
+        self.resident.enabled()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn vector_memory_pressure(&self) -> bool {
+        self.resident.pressured()
     }
 
     pub fn upsert(&self, points: Vec<(u64, Vec<f32>)>) -> Result<(), String> {
@@ -100,6 +121,8 @@ impl VectorIndex {
     /// Edge's explicit optimization (it has no background optimizer), run once at the end of a
     /// backfill or Reindex.
     pub fn optimize(&self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        self.resident.release();
         self.shard.optimize().map(|_| ()).map_err(|e| format!("the search index could not be optimized: {e}"))
     }
 
