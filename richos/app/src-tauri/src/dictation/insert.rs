@@ -259,6 +259,11 @@ fn prose_browser_url(value:&str)->bool {
         matches!(url.host_str(),Some("mail.google.com"|"docs.google.com"|"app.slack.com")))
 }
 
+fn mail_body_has_caret(field: &Owned) -> bool {
+    string_attribute(field.0, "AXRole").as_deref() == Some("AXWebArea")
+        && (selected_range(field).is_some() || attribute(field.0, "AXSelectedTextMarkerRange").is_some())
+}
+
 fn selected_range(field:&Owned)->Option<AxRange> {
     let value=attribute(field.0,"AXSelectedTextRange")?;
     let mut range=AxRange {location:0,length:0};
@@ -287,7 +292,8 @@ impl Destination {
                 string_attribute(e.0, attribute_name).as_deref() == Some("AXSecureTextField"))
         });
         let field = focused.filter(|e| string_attribute(e.0, "AXRole").is_some_and(|role|
-            richos_voice::dictation::typing_role(&role)) || attribute(e.0, "AXSelectedTextRange").is_some());
+            richos_voice::dictation::typing_role(&role)) || attribute(e.0, "AXSelectedTextRange").is_some()
+            || (pid.and_then(bundle_of).as_deref() == Some("com.apple.mail") && mail_body_has_caret(e)));
         let name = pid.and_then(app_name).unwrap_or_else(|| "the destination app".into());
         Self { pid, name, window, field, secure }
     }
@@ -342,9 +348,7 @@ impl Destination {
         // it when it exposes a caret or selection, never a subject field or
         // an arbitrary web view. Normal paste identity checks still apply.
         self.pid.and_then(bundle_of).as_deref() == Some("com.apple.mail")
-            && self.field.as_ref().is_some_and(|field|
-                string_attribute(field.0, "AXRole").as_deref() == Some("AXWebArea")
-                    && selected_range(field).is_some())
+            && self.field.as_ref().is_some_and(mail_body_has_caret)
     }
 
     /// The helper may return focus only to the original, identified editor.
