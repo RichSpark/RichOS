@@ -182,7 +182,11 @@ struct BrowserDragSelection: Sendable {
     }
 
     func moves(to destination: BrowserTransferDestination, option: Bool) -> Bool {
-        sources.allSatisfy { $0.identity.device == destination.device } != option
+        moves(toDevice: destination.device, option: option)
+    }
+
+    func moves(toDevice device: Int32, option: Bool) -> Bool {
+        sources.allSatisfy { $0.identity.device == device } != option
     }
 }
 

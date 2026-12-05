@@ -562,7 +562,7 @@ struct BrowserView: View {
                 barButton("Copy", "doc.on.doc", showTitle: labeled, toolbarHelp: true) { _ = perform(.copy) }
                     .disabled(model.selected.isEmpty)
                 Menu {
-                    Button("Paste, Skip Conflicts") { paste() }
+                    Button("Paste, Skip Conflicts") { paste(.skip) }
                     Button("Paste, Keep Both") { paste(.keepBoth) }
                 } label: { barLabel("Paste", "clipboard", labeled) }
                     .accessibilityLabel("Paste")
@@ -1892,7 +1892,7 @@ struct BrowserView: View {
         !model.isDisconnected && model.currentVolume?.isReadOnly != true
     }
 
-    private func paste(_ conflict: BrowserConflictPolicy = .skip) {
+    private func paste(_ conflict: BrowserConflictPolicy? = nil) {
         guard writableFolder, actions.canScheduleTransfer else { return }
         guard let destination = currentDropDestination else {
             feedback = "The destination folder is unavailable. Refresh this folder and try again."
@@ -1908,6 +1908,11 @@ struct BrowserView: View {
         return destination
     }
 
+    private func dropFolder(at point: CGPoint) -> FileEntry? {
+        guard let url = rowAt(point) else { return nil }
+        return model.entries.first { $0.url == url && $0.kind == .directory }
+    }
+
     private func proposeDrop(_ info: DropInfo) -> DropProposal {
         guard let destination = currentDropDestination else {
             dropOperation = nil
@@ -1915,7 +1920,8 @@ struct BrowserView: View {
         }
         let operation: DropOperation
         if let drag = actions.currentDrag, BrowserDragSurface.pasteboardToken == drag.token {
-            operation = drag.moves(to: destination, option: NSEvent.modifierFlags.contains(.option)) ? .move : .copy
+            let device = dropFolder(at: info.location)?.identity.device ?? destination.device
+            operation = drag.moves(toDevice: device, option: NSEvent.modifierFlags.contains(.option)) ? .move : .copy
         } else {
             operation = .copy
         }
@@ -1923,17 +1929,30 @@ struct BrowserView: View {
         return DropProposal(operation: operation)
     }
 
-    private func receiveDrop(_ providers: [NSItemProvider]) -> Bool {
-        let proposedOperation = dropOperation
+    private func receiveDrop(_ providers: [NSItemProvider], at point: CGPoint) -> Bool {
         dropOperation = nil
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard let destination = currentDropDestination, !fileProviders.isEmpty else { return false }
+        guard let current = currentDropDestination, !fileProviders.isEmpty else { return false }
+        let folder = dropFolder(at: point)
         workspace.select(side)
         let option = NSEvent.modifierFlags.contains(.option)
         let local = BrowserDragSurface.pasteboardToken
-        let visit = model.transferVisit
+        let visit = folder == nil ? model.transferVisit : nil
         Task {
             do {
+                let destination: BrowserTransferDestination
+                if let folder {
+                    destination = try await Task.detached {
+                        try current.verify()
+                        let target = try BrowserTransferDestination(folder: folder.url)
+                        guard target.identity == folder.identity else {
+                            throw FileOperationError.folderChanged(folder.url)
+                        }
+                        return target
+                    }.value
+                } else {
+                    destination = current
+                }
                 var urls: [URL] = []
                 for provider in fileProviders {
                     guard let url = await Self.fileURL(from: provider) else {
@@ -1954,7 +1973,7 @@ struct BrowserView: View {
                         feedback = "The drag selection expired. Select the items again."
                         return
                     }
-                    let move = proposedOperation == .move && drag.moves(to: destination, option: option)
+                    let move = drag.moves(toDevice: destination.device, option: option)
                     actions.transfer(drag.sources, into: destination.url, move: move, destination: destination,
                                      revealIn: visit)
                 } else {
@@ -2288,13 +2307,13 @@ private struct SelectionContent<Content: View>: View {
 private struct BrowserDropTarget: DropDelegate {
     let proposal: (DropInfo) -> DropProposal
     let exited: () -> Void
-    let receive: ([NSItemProvider]) -> Bool
+    let receive: ([NSItemProvider], CGPoint) -> Bool
 
     func dropEntered(info: DropInfo) { _ = proposal(info) }
     func dropUpdated(info: DropInfo) -> DropProposal? { proposal(info) }
     func dropExited(info: DropInfo) { exited() }
     func performDrop(info: DropInfo) -> Bool {
-        receive(info.itemProviders(for: [UTType.fileURL.identifier, BrowserDragSelection.type]))
+        receive(info.itemProviders(for: [UTType.fileURL.identifier, BrowserDragSelection.type]), info.location)
     }
 }
 
