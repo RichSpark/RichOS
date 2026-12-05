@@ -4,8 +4,8 @@ import XCTest
 /// `richos-companion watch`: which other processes use the microphone (Granola PRD V4).
 final class MicActivityTests: XCTestCase {
 
-    private func p(_ pid: Int32, _ id: String?, input: Bool, output: Bool = false) -> AudioProcess {
-        AudioProcess(pid: pid, bundleId: id, runningInput: input, runningOutput: output)
+    private func p(_ pid: Int32, _ id: String?, input: Bool, output: Bool? = nil) -> AudioProcess {
+        AudioProcess(pid: pid, bundleId: id, runningInput: input, runningOutput: output ?? input)
     }
 
     func testFamilyStripsHelperSuffixes() {
@@ -21,6 +21,49 @@ final class MicActivityTests: XCTestCase {
         var t = MicActivityTracker(filter: MicActivityFilter())
         let changes = t.update([p(10, "us.zoom.xos", input: true), p(11, "com.apple.Music", input: false, output: true)], at: 0)
         XCTAssertEqual(changes, [.started(p(10, "us.zoom.xos", input: true))])
+    }
+
+    func testScreenRecordingMicrophonesDoNotMaskACall() {
+        var tracker = MicActivityTracker(filter: MicActivityFilter())
+        let recording = p(11, "com.apple.screencapture", input: true)
+        let recordingUI = p(12, "com.apple.screencaptureui", input: true)
+        let zoom = p(13, "us.zoom.xos", input: true)
+        XCTAssertEqual(tracker.update([recording, recordingUI], at: 0), [])
+        XCTAssertEqual(tracker.update([recording, recordingUI, zoom], at: 2_000), [.started(zoom)])
+        XCTAssertEqual(tracker.update([recording], at: 4_000), [.stopped(zoom, exited: true)])
+    }
+
+    func testOnlyAssociatedPlaybackQualifiesAnInputProcess() {
+        var tracker = MicActivityTracker(filter: MicActivityFilter())
+        let dictation = p(11, nil, input: true, output: false)
+        let otherOutput = p(12, "com.example.music", input: false, output: true)
+        let call = p(13, "com.example.call.helper", input: true, output: false)
+        let callOutput = p(14, "com.example.call", input: false, output: true)
+        XCTAssertEqual(tracker.update([dictation, otherOutput, call], at: 0), [])
+        XCTAssertEqual(tracker.update([dictation, call, callOutput], at: 1_000), [.started(call)])
+        XCTAssertEqual(tracker.update([dictation, call], at: 2_000), [])
+        XCTAssertEqual(tracker.update([dictation], at: 3_000), [.stopped(call, exited: true)])
+    }
+
+    func testUnrelatedAudioProcessesCanShareAResponsibleLauncher() {
+        var tracker = MicActivityTracker(filter: MicActivityFilter())
+        let dictation = AudioProcess(pid: 11, bundleId: nil, runningInput: true,
+                                     runningOutput: false, responsiblePid: 100)
+        let call = AudioProcess(pid: 12, bundleId: nil, runningInput: true,
+                                 runningOutput: true, responsiblePid: 100)
+        XCTAssertEqual(tracker.update([dictation, call], at: 0), [.started(call)])
+    }
+
+    func testWebKitPlaybackOnlyQualifiesInputForTheSameOwner() {
+        var tracker = MicActivityTracker(filter: MicActivityFilter())
+        let capture = AudioProcess(pid: 11, bundleId: "com.apple.WebKit.GPU", runningInput: true,
+                                   runningOutput: false, responsiblePid: 100)
+        let otherPlayback = AudioProcess(pid: 12, bundleId: "com.apple.WebKit.GPU", runningInput: false,
+                                         runningOutput: true, responsiblePid: 200)
+        let playback = AudioProcess(pid: 13, bundleId: "com.apple.WebKit.GPU", runningInput: false,
+                                    runningOutput: true, responsiblePid: 100)
+        XCTAssertEqual(tracker.update([capture, otherPlayback], at: 0), [])
+        XCTAssertEqual(tracker.update([capture, otherPlayback, playback], at: 1_000), [.started(capture)])
     }
 
     func testStopIsReportedWhenInputCloses() {
@@ -95,8 +138,8 @@ final class MicActivityTests: XCTestCase {
         let app: Int32 = 500, safari: Int32 = 600
         var t = MicActivityTracker(filter: MicActivityFilter(pids: [app], bundleIds: ["com.richos.app"]))
         let richosVideo = AudioProcess(pid: 701, bundleId: "com.apple.WebKit.GPU", runningInput: true, runningOutput: false, responsiblePid: app)
-        let safariCall = AudioProcess(pid: 702, bundleId: "com.apple.WebKit.GPU", runningInput: true, runningOutput: false, responsiblePid: safari)
-        let zoom = AudioProcess(pid: 703, bundleId: "us.zoom.xos", runningInput: true, runningOutput: false, responsiblePid: 703)
+        let safariCall = AudioProcess(pid: 702, bundleId: "com.apple.WebKit.GPU", runningInput: true, runningOutput: true, responsiblePid: safari)
+        let zoom = AudioProcess(pid: 703, bundleId: "us.zoom.xos", runningInput: true, runningOutput: true, responsiblePid: 703)
         XCTAssertEqual(t.update([richosVideo], at: 0), [], "the video's microphone prompts nothing")
         XCTAssertEqual(t.update([richosVideo, safariCall, zoom], at: 1_000), [.started(safariCall), .started(zoom)])
     }
