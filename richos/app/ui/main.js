@@ -8982,6 +8982,8 @@ const searchState = {
   primaryCount: 0,
   recordNodes: [],
   active: -1,
+  renderedQuery: "",
+  openWhenReady: false,
   timer: null,
   more: null,
   status: null,
@@ -9133,6 +9135,8 @@ function openSearch() {
   searchState.primaryCount = 0;
   searchState.recordNodes = [];
   searchState.active = -1;
+  searchState.renderedQuery = "";
+  searchState.openWhenReady = false;
   searchState.navHits = [];
   searchState.savedViews = [];
   searchState.conversations = null;
@@ -9777,6 +9781,8 @@ async function runSearch(animate) {
     searchState.primaryCount = 0;
     searchState.recordNodes = [];
     searchState.active = -1;
+    searchState.renderedQuery = "";
+    searchState.openWhenReady = false;
     searchCountEl.textContent = "";
     searchCountEl.classList.add("is-empty");
     searchInputEl.setAttribute("aria-expanded", "false");
@@ -9823,6 +9829,11 @@ async function runSearch(animate) {
   searchState.docs = docs ? docs.hits.slice() : [];
   searchState.total = docs ? docs.total : 0;
   searchState.nextOffset = docs ? docs.offset + docs.hits.length + docs.dropped : 0;
+  if (query !== searchState.renderedQuery) {
+    setSearchActive(-1, false);
+    searchResultsEl.scrollTop = 0;
+  }
+  searchState.renderedQuery = query;
   renderSearchResults(before);
   const n = searchState.navHits.length + searchState.total;
   const ms = Math.round(performance.now() - started);
@@ -9831,6 +9842,10 @@ async function runSearch(animate) {
   if (compact) animateSearchSize(compact, searchResultsSize);
   void loadSearchRecords("conversations", request, gen, ms);
   void loadSearchRecords("companyMemory", request, gen, ms);
+  if (searchState.openWhenReady) {
+    searchState.openWhenReady = false;
+    void activateSearchHit(searchState.active);
+  }
 }
 
 async function loadSearchRecords(section, request, generation, firstResultsMs) {
@@ -9946,7 +9961,7 @@ async function openSearchDocument(index) {
 
 async function activateSearchHit(index) {
   const it = searchState.items[index];
-  if (!it) return;
+  if (!it || searchState.renderedQuery !== searchInputEl.value.trim()) return;
   if (it.kind === "saved-view") {
     const generation = searchState.gen;
     if (it.generation !== generation) return;
@@ -10089,6 +10104,8 @@ function invalidateSearch() {
 
 searchInputEl.addEventListener("input", () => {
   clearTimeout(searchState.timer);
+  searchState.openWhenReady = false;
+  if (searchInputEl.value.trim() !== searchState.renderedQuery) setSearchActive(-1, false);
   searchState.scopeNotice = "";
   paintSearchCoverage();
   invalidateSearch();
@@ -10106,7 +10123,9 @@ for (const box of [searchSuperEl, searchStrictEl]) {
 }
 
 searchInputEl.addEventListener("keydown", (e) => {
-  const n = searchState.items.length;
+  const query = searchInputEl.value.trim();
+  const current = query === searchState.renderedQuery;
+  const n = current ? searchState.items.length : 0;
   if (e.key === "ArrowDown") {
     e.preventDefault();
     if (n) setSearchActive((searchState.active + 1) % n, true);
@@ -10115,7 +10134,8 @@ searchInputEl.addEventListener("keydown", (e) => {
     if (n) setSearchActive((searchState.active - 1 + n) % n, true);
   } else if (e.key === "Enter") {
     e.preventDefault();
-    if (searchState.active >= 0) activateSearchHit(searchState.active);
+    if (current) activateSearchHit(searchState.active);
+    else if (query) searchState.openWhenReady = true;
   }
 });
 
