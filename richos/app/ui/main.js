@@ -9162,7 +9162,47 @@ function openSearch() {
 }
 
 /// The navigation rail's RichFinder item opens the palette ⌘K opens (round 58).
-window.RichSearch = { open: () => openSearch() };
+let projectShortcut = null;
+let projectShortcutRead = 0;
+
+function matchesProjectShortcut(event) {
+  if (projectShortcut === null) {
+    return (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k";
+  }
+  const chord = projectShortcut;
+  if (!chord.enabled || event.isComposing || event.repeat) return false;
+  return event.ctrlKey === chord.control && event.altKey === chord.option &&
+    event.shiftKey === chord.shift && event.metaKey === chord.command &&
+    (chord.code && event.code ? event.code === chord.code : event.key.toLowerCase() === chord.key);
+}
+
+async function refreshProjectShortcut() {
+  if (!IS_MAC || Bridge.isMock) return;
+  const ticket = ++projectShortcutRead;
+  const state = await invokeQuiet("richdesktop_settings", { change: null });
+  if (ticket !== projectShortcutRead || !state?.projectShortcut) return;
+  projectShortcut = state.projectShortcut;
+  const chord = projectShortcut;
+  const label = chord.enabled ? chord.label : "";
+  const finder = document.getElementById("nr-finder");
+  const legacyButton = document.getElementById("nav-search");
+  if (finder) finder.dataset.kbd = label;
+  const badge = document.getElementById("nav-search-kbd");
+  if (badge) {
+    badge.textContent = label;
+    badge.hidden = !label;
+  }
+  const spoken = [chord.control && "Control", chord.option && "Alt", chord.shift && "Shift",
+    chord.command && "Meta", chord.key === " " ? "Space" : chord.key?.toUpperCase()].filter(Boolean).join("+");
+  for (const button of [finder, legacyButton]) {
+    if (label) button?.setAttribute("aria-keyshortcuts", spoken);
+    else button?.removeAttribute("aria-keyshortcuts");
+  }
+}
+
+window.RichSearch = { open: () => openSearch(), matchesShortcut: matchesProjectShortcut };
+window.addEventListener("focus", refreshProjectShortcut);
+void refreshProjectShortcut();
 
 function closeSearch() {
   stopSearchResize();
@@ -11811,7 +11851,7 @@ railNavEl.addEventListener("keydown", (e) =>
 
 document.addEventListener("keydown", (e) => {
   const mod = e.metaKey || e.ctrlKey;
-  if (mod && (e.key === "k" || e.key === "K")) {
+  if (matchesProjectShortcut(e)) {
     e.preventDefault();
     openSearch();
     return;
