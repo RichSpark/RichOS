@@ -4,7 +4,13 @@ import RichDesktopCore
 
 struct DesktopResizeDrag {
     private static let edgeBand: CGFloat = 12
-    static let outsideMargin: CGFloat = 6
+    private static let outsideMargin: CGFloat = 6
+
+    static func window(at point: CGPoint, in stack: [WindowOrderEntry]) -> WindowOrderEntry? {
+        // A front window's resize border takes precedence over a
+        // background window whose content extends under that border.
+        stack.first { $0.frame.insetBy(dx: -outsideMargin, dy: -outsideMargin).contains(point) }
+    }
 
     private let leading: Bool
     private let top: Bool
@@ -205,10 +211,7 @@ final class DesktopGestures: NSObject {
             guard let kind = event.gesture, input.ready,
                   let display = displays.first(where: { $0.nativeSafeFrame.contains(event.point) }) else { return }
             let stack = stack(on: display)
-            let margin = DesktopResizeDrag.outsideMargin
-            // A front window's resize border takes precedence over a
-            // background window whose content extends under that border.
-            let hit = stack.first { $0.frame.insetBy(dx: -margin, dy: -margin).contains(event.point) }
+            let hit = kind == .resize ? DesktopResizeDrag.window(at: event.point, in: stack) : nil
             if kind == .resize && hit == nil { cancel(); return }
             let members = stack.map { CanvasGeometry.Member(id: UUID(), frame: $0.frame, groups: []) }
             gesture = Gesture(start: event.point, display: display, press: event.press, kind: kind, stack: stack,
