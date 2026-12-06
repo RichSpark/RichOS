@@ -100,6 +100,8 @@ final class CanvasSurface: NSView {
     var onClick: ((CGPoint) -> Void)?
     var onFrame: ((CGRect, Bool) -> Void)?
     var onEscape: (() -> Void)?
+    var isStepOutKey: ((NSEvent) -> Bool)?
+    var isChoosingWindows: (() -> Bool)?
     var onUndo: (() -> Void)?
     var onKeyboardSelection: (([UUID]) -> Void)?
     var onPrimaryKey: (() -> Bool)?
@@ -352,7 +354,8 @@ final class CanvasSurface: NSView {
             resetDrag()
             if editing { onEscape?() }
             else { onFrame?(.zero, true) }
-        } else {
+        } else if editing || isChoosingWindows?() == true ||
+                    NSApp.currentEvent.map({ $0.type != .keyDown || isStepOutKey?($0) == true }) != false {
             onEscape?()
         }
     }
@@ -367,8 +370,14 @@ final class CanvasSurface: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if Int(event.keyCode) == kVK_Escape { cancelOperation(nil); return }
-        if Int(event.keyCode) == kVK_Return, onPrimaryKey?() == true { return }
+        let key = Int(event.keyCode)
+        let choosingWindows = isChoosingWindows?() == true
+        if choosingWindows && key == kVK_Return, onPrimaryKey?() == true { return }
+        if (key == kVK_Escape && (anchor != nil || editing || choosingWindows)) || isStepOutKey?(event) == true {
+            cancelOperation(nil)
+            return
+        }
+        if key == kVK_Return, onPrimaryKey?() == true { return }
         var seen: Set<UUID> = []
         let candidates = tiles.filter { $0.kind != .coveredLabel && seen.insert($0.id).inserted }
         guard !candidates.isEmpty, !editing else { super.keyDown(with: event); return }

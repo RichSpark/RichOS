@@ -194,6 +194,21 @@ enum LoginStatus {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ProjectShortcut {
+    enabled: bool,
+    key: Option<String>,
+    code: Option<String>,
+    label: String,
+    control: bool,
+    option: bool,
+    shift: bool,
+    command: bool,
+    #[serde(default)]
+    control_alias: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Preferences {
     always_on: bool,
     login_status: LoginStatus,
@@ -202,6 +217,8 @@ pub struct Preferences {
     reverse_wheel: bool,
     show_button_names: bool,
     see_through_panels: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_shortcut: Option<ProjectShortcut>,
 }
 
 #[richos_command::command]

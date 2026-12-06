@@ -449,7 +449,8 @@
     if (!item || item.hidden || !item.getClientRects().length) return;
     item.classList.add("suite-here");
     const r = item.getBoundingClientRect();
-    const w = el("div", "suite-where", t.railKey ? t.where + " · " + t.railKey : t.where);
+    const key = t.rail === "nr-finder" ? item.dataset.kbd : t.railKey;
+    const w = el("div", "suite-where", key ? t.where + " · " + key : t.where);
     w.setAttribute("aria-hidden", "true");
     w.style.top = r.top + r.height / 2 + "px";
     w.style.left = r.right + 8 + "px";

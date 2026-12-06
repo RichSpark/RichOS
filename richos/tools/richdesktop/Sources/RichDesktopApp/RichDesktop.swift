@@ -186,6 +186,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktopGestures.onDisarm = { [weak self] in self?.dismissFocusNotice() }
         surface.onScroll = { [weak self] in self?.scroll($0, at: $1) }
         surface.onEscape = { [weak self] in self?.escapeCanvas() }
+        surface.isStepOutKey = { [weak self] event in
+            guard let key = self?.shortcuts.binding(.canvasStepOut) else { return false }
+            return key.code == UInt32(event.keyCode) && DesktopShortcut.modifiers(event.modifierFlags) == 0
+        }
+        surface.isChoosingWindows = { [weak self] in self?.choice != nil }
         surface.onUndo = { [weak self] in self?.undoArrange() }
         surface.onKeyboardSelection = { [weak self] selection in self?.openViaKeyboard(selection) }
         surface.onPrimaryKey = { [weak self] in
@@ -324,6 +329,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func continueLaunch() {
         refreshDocking()
         controls.shortcuts = shortcuts
+        shortcuts.changed = { [weak self] in
+            self?.rebuildMenu()
+            self?.updateControls()
+        }
         voiceChanges = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { [weak self] _, _ in
             Task { @MainActor in
                 self?.shortcuts.refresh()
@@ -898,15 +907,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
         }
-        if let shortcut, shortcuts.isRegistered(shortcut) {
-            let equivalents: [DesktopShortcuts.Command: String] = [
-                .overview: " ", .desktop: "d", .stepOut: String(UnicodeScalar(NSUpArrowFunctionKey)!),
-                .stepIn: String(UnicodeScalar(NSDownArrowFunctionKey)!), .back: "[", .forward: "]", .save: "s", .saved: " ", .layoutUndo: "z", .dock: "k", .fill: "f",
-                .desktopSweep: "s", .desktopResize: "r",
-            ]
-            item.keyEquivalent = equivalents[shortcut] ?? ""
-            item.keyEquivalentModifierMask = shortcut == .save ? [.option, .command] :
-                shortcut == .saved ? [.option] : [.control, .option]
+        if let shortcut, shortcuts.isRegistered(shortcut), let key = shortcuts.binding(shortcut) {
+            item.keyEquivalent = key.key
+            item.keyEquivalentModifierMask = key.flags
         }
         item.target = self
         menu.addItem(item)
@@ -1061,6 +1064,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .fill: fillGroup()
         case .desktopSweep: armDesktopSweep()
         case .desktopResize: armDesktopResize()
+        case .canvasStepOut, .findProject: break
         }
     }
 
@@ -1178,8 +1182,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func settings() {
         dismissWheelHint()
         if let settingsWindow, settingsWindow.isVisible {
-            settingsWindow.makeKey()
-            settingsWindow.orderFrontRegardless()
+            focusSettings(settingsWindow)
             trace.info("raised existing Settings popup")
             return
         }
@@ -1194,17 +1197,27 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.closeSettings()
             self?.showWheelHint()
         }, commands: { [weak self] in self?.showCommands() })
-        let popup = DesktopPopup(title: "RichDesktop Settings", content: content)
+        let popup = DesktopPopup(title: "RichDesktop Settings", content: content, takesKeyboard: true)
+        popup.onCancel = { [weak self] in self?.closeSettings() }
+        popup.onResignKey = { [weak self] in self?.shortcuts.cancelRecording() }
         settingsWindow = popup
         popup.level = .normal
         if current == .overview { panel.addChildWindow(popup, ordered: .above) }
         placeSettings()
-        popup.makeKey()
-        popup.orderFrontRegardless()
+        focusSettings(popup)
+    }
+
+    private func focusSettings(_ popup: DesktopPopup) {
+        popup.makeKeyAndOrderFront(nil)
+        if !NSApp.isActive {
+            if #available(macOS 14, *) { NSApp.activate() }
+            else { NSApp.activate(ignoringOtherApps: true) }
+        }
     }
 
     private func closeSettings() {
         guard let settingsWindow else { return }
+        shortcuts.cancelRecording()
         settingsWindow.parent?.removeChildWindow(settingsWindow)
         settingsWindow.close()
         self.settingsWindow = nil
@@ -1259,8 +1272,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       NSApp.modalWindow == nil, let app = NSWorkspace.shared.frontmostApplication,
                       self.focus.members.contains(where: { $0.identity.process == app.processIdentifier }) else { return }
                 let name = app.localizedName ?? "the focused app"
-                let command = self.shortcuts.isRegistered(.stepOut) ? "Step Out with ⌃⌥↑ or in the RichDesktop menu."
-                    : "Choose Step Out in the RichDesktop menu."
+                let menu = "Choose Step Out in the RichDesktop menu."
+                let command = self.shortcuts.isRegistered(.stepOut)
+                    ? self.shortcuts.binding(.stepOut).map { "Step Out with " + $0.label + " or in the RichDesktop menu." } ?? menu
+                    : menu
                 self.showFocusNotice("Esc went to \(name), which has the keyboard. " + command)
                 self.trace.info("showed native Escape guidance")
             }
@@ -2389,7 +2404,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if let workspace = currentWorkspace {
             let members = focusedMembers(in: current)
             let parent = members == nil ? "Overview" : workspace.name
-            button("‹  " + parent, #selector(stepOut), tip: "Step out one level · Esc")
+            button("‹  " + parent, #selector(stepOut),
+                   tip: "Step out one level" + (shortcuts.binding(.canvasStepOut).map { " · " + $0.label } ?? ""))
             if members == nil {
                 if choice != nil {
                     label("Choosing windows", style: .title)

@@ -709,7 +709,7 @@
     }, true);
     // Command-K opens RichFinder from anywhere: the details step aside for it too.
     document.addEventListener("keydown", (e) => {
-      if (sheetOpen() && (e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) closeSheet();
+      if (sheetOpen() && window.RichSearch?.matchesShortcut(e)) closeSheet();
     }, true);
 
     scrim.addEventListener("click", closeSheet);
