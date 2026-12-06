@@ -66,11 +66,13 @@ function run() {
   // P.cmd: Command held on the button's down, dragged and up events (kCGEventFlagMaskCommand),
   // the way a hand Command-clicks to add an item to a Finder selection. Set on those events only,
   // so no key is left down. Added with the Desktop Forward Delete walk (several Desktop items selected together).
+  // P.opt: Option (kCGEventFlagMaskAlternate) held the same way, for an Option-click or Option-drag.
   function mouse(type, x, y, clicks, which) {
     var ev = $.CGEventCreateMouseEvent($(), type, { x: x, y: y }, type === 5 ? 0 : (which === undefined ? button : which));
     // Quartz can copy flags from a preceding synthetic keyboard event.
     // Post the exact modifiers requested for this pointer action.
-    var flags = (P.fn ? 0x800000 : 0) | (P.cmd && type !== 5 ? 0x100000 : 0);
+    var flags = (P.fn ? 0x800000 : 0) | (P.cmd && type !== 5 ? 0x100000 : 0)
+      | (P.opt && type !== 5 ? 0x80000 : 0);
     $.CGEventSetFlags(ev, flags);
     if (clicks) $.CGEventSetIntegerValueField(ev, 1, clicks);
     $.CGEventPost(0, ev);
@@ -182,5 +184,5 @@ function run() {
   }
   delay(0.3);
   return out({ dragged: true, button: P.right ? "right" : "left", points: pts, moves: sent, pid: pid,
-               thenKey: P.thenKey === undefined ? null : P.thenKey, cmd: !!P.cmd, rightDuring: !!P.rightDuring });
+               thenKey: P.thenKey === undefined ? null : P.thenKey, cmd: !!P.cmd, opt: !!P.opt, rightDuring: !!P.rightDuring });
 }

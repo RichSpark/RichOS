@@ -75,6 +75,20 @@ function drive(params, frontmost, named, sweep = () => 0) {
   assert.strictEqual(behind.posted.length, 0);
 }
 
+// --opt: an Option-click or Option-drag inside an app (RichDesktop's gestures must leave it alone). Option rides on the
+// down, dragged and up events only, never on the move, and a plain drag carries no Option.
+{
+  const { answer, posted } = drive({ pid: 42, points: [[10, 5], [26, 5]], step: 8, pause: 0, rest: 0, opt: true }, true);
+  assert.strictEqual(answer.opt, true);
+  assert.deepStrictEqual(posted.map((e) => [e.type, e.flags]), [[5, 0], [1, 0x80000], [6, 0x80000], [6, 0x80000], [2, 0x80000]]);
+  const plain = drive({ pid: 42, points: [[10, 5], [26, 5]], step: 8, pause: 0, rest: 0 }, true);
+  assert.strictEqual(plain.answer.opt, false);
+  assert.ok(plain.posted.every((e) => e.flags === 0), "a plain drag carries no Option");
+  const behind = drive({ pid: 42, points: [[10, 5], [10, 5]], step: 8, pause: 0, rest: 0, opt: true }, false);
+  assert.strictEqual(behind.answer.error, "notfront");
+  assert.strictEqual(behind.posted.length, 0);
+}
+
 // --right-during: a right-click in the middle of a left drag-select (RichFiles' drag box). The left
 // button stays down through the drag; RIGHT down and RIGHT up (button 1) come at the last point,
 // then the left comes up there.
