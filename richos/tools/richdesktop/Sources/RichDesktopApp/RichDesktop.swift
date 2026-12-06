@@ -193,7 +193,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.onHover = { [weak self] in self?.hover($0) }
         surface.onClick = { [weak self] in self?.click($0) }
         surface.onFrame = { [weak self] in self?.frame($0, commit: $1) }
-        desktopGestures.onSweep = { [weak self] in self?.sweepDesktop($0, stack: $1, display: $2) }
+        desktopGestures.onSweep = { [weak self] in self?.sweepDesktop($0, display: $1) }
         desktopGestures.onResize = { [weak self] in self?.resizeDesktop($0, to: $1, on: $2) }
         desktopGestures.onOpen = { [weak self] in self?.openDesktopTile($0) }
         desktopGestures.onDisarm = { [weak self] in self?.dismissFocusNotice() }
@@ -1071,7 +1071,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             self.showFocusNotice(kind == .sweep ? "Drag a rectangle around the windows you want · Esc cancels"
-                                : "Drag a window edge or anywhere inside the window · Esc cancels", for: .seconds(8))
+                                : "Drag a window edge or anywhere inside the window · Esc cancels", for: nil)
         }
     }
 
@@ -1263,7 +1263,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private static let localEditHint = "Only in this view · Save to keep"
 
-    private func showFocusNotice(_ message: String, for duration: Duration = .seconds(5), above anchor: CGRect? = nil) {
+    private func showFocusNotice(_ message: String, for duration: Duration? = .seconds(5), above anchor: CGRect? = nil) {
         guard let safe = coordinates?.appKitSafeFrame else { return }
         dismissFocusNotice()
         let text = message as NSString
@@ -1285,9 +1285,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                              userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         focusNotice = notice
         notice.orderFrontRegardless()
-        focusNoticeExpiry = Task { [weak self] in
-            try? await Task.sleep(for: duration)
-            if !Task.isCancelled { self?.dismissFocusNotice() }
+        if let duration {
+            focusNoticeExpiry = Task { [weak self] in
+                try? await Task.sleep(for: duration)
+                if !Task.isCancelled { self?.dismissFocusNotice() }
+            }
         }
     }
 
@@ -2103,13 +2105,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return workspace
     }
 
-    private func sweepDesktop(_ numbers: [CGWindowID], stack: [WindowOrderEntry], display: DisplayCoordinates) {
+    private func sweepDesktop(_ chosen: [WindowOrderEntry], display: DisplayCoordinates) {
         guard current == .desktop, !desktopGestureBusy, !returning, !desktopDock.busy else { return }
+        trace.info("direct desktop sweep released with \(chosen.count, privacy: .public) targets")
+        guard !chosen.isEmpty else {
+            showFocusNotice("No windows in that rectangle.")
+            return
+        }
         desktopGestureBusy = true
         refreshDocking()
         let token = generation
-        let selected = Set(numbers)
-        let tiles = numbers.compactMap { desktopGestures.tile(number: $0) }
+        let selected = Set(chosen.map(\.number))
+        let tiles = chosen.compactMap { desktopGestures.tile(number: $0.number) }
         Task { [weak self] in
             guard let self else { return }
             defer {
@@ -2119,13 +2126,22 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let live = await Task.detached {
                 WindowAccessibility.snapshot(on: display.nativeFrame)
             }.value
-            guard self.generation == token, self.current == .desktop,
-                  self.desktopGestures.stack(on: display) == stack else { return }
+            guard self.generation == token, self.current == .desktop else { return }
+            // The rectangle identifies the windows. Other windows can
+            // move or close without changing what the user selected.
+            guard self.desktopGestures.stack(on: display).filter({ selected.contains($0.number) }) == chosen else {
+                self.trace.notice("direct desktop sweep targets changed during selection")
+                self.showFocusNotice("The selected windows changed. Try the sweep again.")
+                return
+            }
             let byNumber = Dictionary(uniqueKeysWithValues: live.map { ($0.identity.number, $0) })
             let byTile = Dictionary(uniqueKeysWithValues: tiles.map { (CGWindowID($0.panel.windowNumber), $0) })
-            let chosen = stack.filter { selected.contains($0.number) }
             let windows = chosen.compactMap { byNumber[$0.number] ?? byTile[$0.number]?.window }
-            guard !windows.isEmpty else { return }
+            guard !windows.isEmpty else {
+                self.trace.notice("direct desktop sweep found no usable native windows")
+                self.showFocusNotice("RichDesktop couldn’t open the selected windows.")
+                return
+            }
             var workspace = self.makeDesk(windows, on: display)
             let ids = Dictionary(uniqueKeysWithValues: self.deskWindows.map { ($0.value.identity, $0.key) })
             let source = Dictionary(uniqueKeysWithValues: chosen.compactMap { row -> (UUID, CGRect)? in

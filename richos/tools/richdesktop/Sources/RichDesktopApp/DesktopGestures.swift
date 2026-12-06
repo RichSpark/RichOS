@@ -75,10 +75,10 @@ final class DesktopGestures: NSObject {
     private var gesture: Gesture?
     private var overlay: NSPanel?
     private let picture = DesktopGesturePicture()
-    private var armedUntil: Task<Void, Never>?
+    private var armed = false
     private(set) var tiles: [WindowIdentity: Tile] = [:]
     private var visible = false
-    var onSweep: (([CGWindowID], [WindowOrderEntry], DisplayCoordinates) -> Void)?
+    var onSweep: (([WindowOrderEntry], DisplayCoordinates) -> Void)?
     var onResize: ((WindowOrderEntry, CGRect, DisplayCoordinates) -> Void)?
     var onOpen: ((WindowIdentity) -> Void)?
     var onDisarm: (() -> Void)?
@@ -176,9 +176,8 @@ final class DesktopGestures: NSObject {
     }
 
     func cancel() {
-        if armedUntil != nil {
-            armedUntil?.cancel()
-            armedUntil = nil
+        if armed {
+            armed = false
             onDisarm?()
         }
         gesture = nil
@@ -190,17 +189,13 @@ final class DesktopGestures: NSObject {
     func arm(_ kind: DockInput.DirectGesture) -> Bool {
         cancel()
         guard input.arm(kind) else { return false }
-        armedUntil = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            if !Task.isCancelled { self?.cancel() }
-        }
+        armed = true
         return true
     }
 
     private func receive(_ event: DockInput.Pointer) {
         if event.type == .leftMouseDown {
-            armedUntil?.cancel()
-            armedUntil = nil
+            armed = false
             onDisarm?()
             guard let kind = event.gesture, input.ready,
                   let display = displays.first(where: { $0.nativeSafeFrame.contains(event.point) }) else { return }
@@ -233,14 +228,12 @@ final class DesktopGestures: NSObject {
         } else {
             let rectangle = CGRect(origin: gesture.start, size: CGSize(width: delta.x, height: delta.y))
                 .standardized.intersection(gesture.display.nativeSafeFrame)
-            let numbers = gesture.targets.touched(by: rectangle).compactMap { gesture.numbers[$0] }
+            let selected = Set(gesture.targets.touched(by: rectangle).compactMap { gesture.numbers[$0] })
+            let rows = gesture.stack.filter { selected.contains($0.number) }
             if released {
-                guard !numbers.isEmpty, stack(on: gesture.display) == gesture.stack else { return }
-                onSweep?(numbers, gesture.stack, gesture.display)
+                onSweep?(rows, gesture.display)
             } else {
-                let selected = Set(numbers)
-                draw(rectangle: rectangle, frames: gesture.stack.filter { selected.contains($0.number) }.map(\.frame),
-                     display: gesture.display)
+                draw(rectangle: rectangle, frames: rows.map(\.frame), display: gesture.display)
             }
         }
     }
