@@ -2,6 +2,20 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.13-nightly.20261206.142
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261206.142)
+
+- Added changing RichDesktop's keyboard shortcuts in its Settings: click one and press new keys, turn it off or put it back, with Put All Back to Defaults and Undo; it refuses keys macOS, VoiceOver or your apps already use, asks before taking another shortcut's keys and Find a project in RichOS changes the key that opens RichFinder in the RichOS window
+- Added two Desktop gestures to RichDesktop, also in its menu while you are on the Desktop: press Control-Option-S, then drag a rectangle around windows to open them together across the screen in the same arrangement; press Control-Option-R, then drag a window's corner to resize it; dragged smaller than its app allows, the window becomes an icon you click to bring it back
+- Changed updates to bring RichDesktop, RichGlance with its Capture, RichFiles and RichDoctor onto the new version even while you are using them, keeping your pinned screenshots, a RichDesktop arrangement you had not finished and the RichDoctor report you were writing; before, they could stay on the old version, also after an update put in place as you quit RichOS (from your next update on)
+- Changed Rich and Stu to move onto RichOS's new engine after an update as soon as they have nothing running, carrying on the same conversation, instead of staying on the old engine until that session ended by itself
+- Changed pasting a file you cut in RichFiles onto a file with the same name to ask right away whether to replace it instead of skipping it; the old file goes to the Trash, you can undo it and the toolbar's Paste menu now starts with plain Paste
+- Fixed dragging files within RichFiles onto a folder putting them in the folder you were looking at; they now go into the folder you drop them on and dropping a folder onto itself or something inside it does nothing
+- Fixed a Finder alert saying RichDesktop, RichGlance Capture or another RichOS app "is not open anymore" after an update; they now reopen quietly by themselves
+- Fixed Clean up automatically in RichScribe typing a mix of the old and new number or choice when you correct yourself out loud, such as "twenty to twenty-five, no, make that thirty"; it now types only what you settled on
+- [technical] Added to RichDoctor's reports how long RichDesktop took to restart after an update and whether a file you cut in RichFiles replaced another or you canceled
+
 ## 1.3.13-nightly.20261205.141
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261205.141)
