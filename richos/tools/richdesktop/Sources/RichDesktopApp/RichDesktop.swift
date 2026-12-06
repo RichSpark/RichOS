@@ -1802,7 +1802,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false,
                       freshVisit: Bool = false, deferFocus: Bool = false, choosing: Bool = false,
                       resize: Set<UUID> = [], resuming: [UUID: CGRect] = [:],
-                      directSweep: [UUID: CGRect]? = nil) {
+                      directSweep: (frames: [UUID: CGRect], omittedCount: Int)? = nil) {
         let mapSpan = view == .overview ? DesktopTiming.Span() : nil
         if edit != nil, view != current {
             doneArrange()
@@ -1819,7 +1819,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if view != .desktop { returnToWindow = nil }
         changeVisit(to: view, fresh: freshVisit)
         if directSweep != nil, !visits.isEmpty { visits[visits.count - 1].directDesktopSweep = true }
-        let previousFrames = directSweep ?? visibleWindowTiles()
+        let previousFrames = directSweep?.frames ?? visibleWindowTiles()
         surface.stopTransition()
         surface.clearNotice()
         dismissFocusNotice()
@@ -1914,7 +1914,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     surface.transition(from: from, to: next, duration: 0.15)
                     restoreDesktopPlacements()
                 } else {
-                    beginFocus(view, reopening: reopenSources, resize: resize, resuming: resuming, from: from)
+                    beginFocus(view, reopening: reopenSources, resize: resize, resuming: resuming,
+                               from: from, omittedSweepWindows: directSweep?.omittedCount ?? 0)
                 }
             }
             else if !choosing, let workspace = currentWorkspace, workspace.arranged == true, edit == nil {
@@ -2166,7 +2167,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             workspace.arrangement = nil
             let members = workspace.items.map(\.id)
-            guard !members.isEmpty else { return }
+            guard !members.isEmpty else {
+                self.showFocusNotice("RichDesktop couldn’t open the selected windows.")
+                return
+            }
             self.coordinates = display
             self.panel.setFrame(display.appKitSafeFrame, display: false)
             self.desk = workspace
@@ -2175,7 +2179,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.trace.info("direct desktop sweep selected \(members.count, privacy: .public) windows and \(tiles.count, privacy: .public) tiles")
             let safe = display.nativeSafeFrame
             let animation = source.mapValues { $0.offsetBy(dx: -safe.minX, dy: -safe.minY) }
-            self.show(.focus(self.desktopTile, members, single: members.count == 1), directSweep: animation)
+            let omitted = chosen.count - members.count
+            if omitted > 0 {
+                self.trace.notice("direct desktop sweep omitted \(omitted, privacy: .public) unavailable windows")
+            }
+            self.show(.focus(self.desktopTile, members, single: members.count == 1),
+                      directSweep: (animation, omitted))
         }
     }
 
@@ -3745,7 +3754,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func beginFocus(_ view: DesktopView, reopening: Bool = false, resize: Set<UUID> = [],
                             canvasLeaves: [UUID]? = nil, resuming: [UUID: CGRect] = [:],
-                            from: [UUID: CGRect] = [:]) {
+                            from: [UUID: CGRect] = [:], omittedSweepWindows: Int = 0) {
         guard let id = view.workspaceID, let selected = canvasLeaves ?? focusedMembers(in: view), let coordinates,
               let workspace = currentWorkspace, workspace.id == id else { return }
         let ids: [UUID]
@@ -3788,6 +3797,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loadingFocus = true
         placement = Task { [weak self] in
             guard let self else { return }
+            defer {
+                // The placement may show other notices while bringing the
+                // selected windows forward. Report omissions once it settles.
+                if omittedSweepWindows > 0, !Task.isCancelled, self.generation == token {
+                    let message = omittedSweepWindows == 1
+                        ? "One selected window couldn’t open in this view."
+                        : "\(omittedSweepWindows) selected windows couldn’t open in this view."
+                    self.showFocusNotice(message)
+                }
+            }
             await self.departing?.value
             await self.focus.finishPendingPlacement()
             guard !Task.isCancelled, self.generation == token else { return }
