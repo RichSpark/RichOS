@@ -459,6 +459,7 @@ pub const EVENT_WORK_NOTICE: &str = "rich://work-notice";
 /// again (a no-op while it runs) whenever a work lease opens, which covers an engine first-run
 /// setup installs after launch. Ended by the quit path. Quiet when already running.
 fn ensure_app_review_watch(engine: &Path, data_dir: &Path, claude: &Path, at_launch: bool) {
+    if setup_view::engine_updating() { return; }
     let runtime = match richos_core::runtime::verify_engine(engine) {
         Ok(runtime) => runtime,
         Err(e) => {
@@ -604,7 +605,7 @@ fn codex_sink(app: AppHandle, state_root: &Path, gate: Arc<richos_core::turn_gat
 /// opens, which covers an engine set up after launch and a changed `CODEX_CHANNELS` setting.
 /// Ended by the quit path.
 fn ensure_app_codex_watch(engine: &Path, data_dir: &Path, at_launch: bool) {
-    if CODEX_SINK.get().is_none() { return; }
+    if CODEX_SINK.get().is_none() || setup_view::engine_updating() { return; }
     let runtime = match richos_core::runtime::verify_engine(engine) {
         Ok(runtime) => runtime,
         Err(e) => {
@@ -732,6 +733,8 @@ fn check_boot_engine(
                 return;
             }
         };
+        // Long-lived watchers start on the new engine after an automatic swap.
+        if engine_update_now { return; }
         // Start owned children through the app event loop so quit also owns their cleanup.
         if let Err(error) = app.run_on_main_thread(move || {
             start_app_review_watch(&engine, &data_dir, &claude, true, &runtime);
@@ -1016,11 +1019,14 @@ impl LeaseFactory for EngineLeaseFactory {
         Some(if work { (models.stu, efforts.stu) } else { (models.rich, efforts.rich) })
     }
 
-    /// **The user's own settings files as the next lease would read them** (build plan item 0):
-    /// the central folder `EngineProfile::prepare` reads, digested the same way. The spine and
-    /// the work host compare it with the lease in the chair at each boundary.
-    /// With the login environment the next lease would get (`login_environment::peek`, never a
-    /// wait), so a Terminal setup read again that found something different renews the lease.
+    /// Identify the installed engine selected for the next lease.
+    fn engine_archive_digest(&self) -> Option<String> {
+        let engine = self.engine_dir.lock().ok()?;
+        richos_core::setup::installed_from(&engine)?.sha256
+    }
+
+    /// Compare the login environment a new lease would inherit with the one the current
+    /// lease read. Reading a Terminal setup again can change its settings digest.
     fn user_settings_digest(&self) -> Option<String> {
         let login = richos_core::login_environment::peek()?;
         richos_core::company::install_central_root()
@@ -1835,39 +1841,34 @@ fn spawn_idle_session_retirement(app: AppHandle) {
 }
 
 fn retire_idle_sessions(state: &AppState) {
-    // Read on every tick, so a changed setting applies without a relaunch. Released before the
-    // spine is taken (lock order: config, then entity, then spine).
+    // Read the setting before the spine, keeping the lock order.
     let minutes = state.config.lock().unwrap().idle_session_minutes();
-    if minutes == 0 { return; }
-    // Never wait for the spine: a lock somebody holds is somebody using it, and nothing here is
-    // worth his message waiting behind. The next tick asks again.
+    let retired_work = state.work.retire_previous_engine_leases();
     let Ok(mut spine) = state.spine.try_lock() else { return };
     let questions = question_host::store(state);
     let engine_state = state.data_dir.join("engine-state");
-    // The two facts the spine does not own. Each one that cannot be read keeps the session: a
-    // question store that cannot be read is not a store with nothing open in it, and worker
-    // observations that cannot be read are `work_gate`'s `Unknown`, which waits.
-    let held = |binding: &richos_core::entity::ThreadBinding| {
+    let work_is_open = |binding: &richos_core::entity::ThreadBinding| {
         questions.pending_for_thread(binding.entity_id().as_str(), binding.thread_id()).unwrap_or(true)
-            // "Keep chat alive": a kept chat's session stays, so its keep-alive reaches a
-            // session that is already open instead of resuming one.
-            || chat_cache_host::holds_session(state, binding.thread_id())
             || state.control.for_thread(binding.thread_id()).lease_session().is_some_and(|session| {
                 let view = richos_core::app_workers::status(&engine_state, Some(&session));
                 !richos_core::work_gate::workers(&view).0.permits_action()
             })
     };
+    let old_engine = spine.retire_previous_engine_desks(&work_is_open);
     let idle_after = std::time::Duration::from_secs(u64::from(minutes) * 60);
-    let retired = spine.retire_idle_front_desks(richos_core::util::now_millis(), idle_after, &held);
+    let retired = spine.retire_idle_front_desks(richos_core::util::now_millis(), idle_after, &|binding| {
+        work_is_open(binding) || chat_cache_host::holds_session(state, binding.thread_id())
+    });
     drop(spine);
-    if retired.is_empty() { return; }
-    // Opening a retired conversation readies it again (`ready_the_front_desk`), so most of the
-    // resume happens while he reads rather than after he sends.
+    if retired_work > 0 || !old_engine.is_empty() {
+        eprintln!("[richos] engine update: retired {} idle conversation and {retired_work} idle work lease(s) on the previous engine", old_engine.len());
+    }
+    if !retired.is_empty() {
+        eprintln!("[richos] idle sessions: ended {} conversation session(s) idle for {minutes} minute(s): {}; each resumes on its next message",
+            retired.len(), retired.join(", "));
+    }
     let mut asked = state.front_desk_primed_for.lock().unwrap();
-    for thread in &retired { asked.remove(thread); }
-    drop(asked);
-    eprintln!("[richos] idle sessions: ended {} conversation session(s) idle for {minutes} minute(s): {}; each resumes on its next message",
-        retired.len(), retired.join(", "));
+    for thread in retired.iter().chain(&old_engine) { asked.remove(thread); }
 }
 
 fn spine_wait_notice(site: &str, waited: std::time::Duration) -> Option<String> {
@@ -7383,15 +7384,15 @@ fn dictation_feature_thread(state: State<AppState>, create: bool) -> Result<Opti
 /// missing only because an earlier build set it up; `setup_view::begin_engine_update` was set
 /// before the window could ask, so the sheet does not ask for the engine.
 ///
-/// **Nothing waits on it, and nothing running is ended by it.** Until the swap, the engine the
+/// **An active turn keeps its session.** Until the swap, the engine the
 /// earlier build installed is in place and serves (`setup_view::previous_engine_serves`), with
 /// the skills it ships even where this build names one differently
 /// (`richos_core::skills::earlier_engine_serves`), and voice uses its decoder. The download, the
 /// checks and the swap run with no lock held (`setup_view::stage_pinned_engine`,
 /// `setup_view::swap_in_engine`: two renames; the earlier engine is moved aside, never deleted).
 /// After the swap the lease factory's cell names the new engine, so every session that starts
-/// from then on starts in it; a session already running, and any command it is running, carries
-/// on in the earlier engine until it ends by itself. No session is retired to make the switch.
+/// from then on starts in it. Existing sessions retire at a safe idle boundary and resume their
+/// own transcripts on the new engine.
 /// The window is told to ask voice again. A failed download or check leaves the previous engine
 /// where it was and clears the flag, and the sheet offers the engine as on a first install.
 fn update_engine_by_itself(app: AppHandle) {
@@ -7410,9 +7411,16 @@ fn update_engine_by_itself(app: AppHandle) {
         setup_view::end_engine_update();
         match outcome {
             Ok(_) => {
+                retire_idle_sessions(&state);
+                let engine = state.engine_dir.lock().unwrap().clone();
+                let claude = state.claude_bin.lock().unwrap().clone();
+                if let Ok(runtime) = richos_core::runtime::verify_engine(&engine) {
+                    start_app_review_watch(&engine, &state.data_dir, &claude, true, &runtime);
+                    start_app_codex_watch(&engine, &state.data_dir, true, &runtime);
+                }
                 setup_view::tell_the_window_the_engine_changed(&app);
                 eprintln!(
-                    "[richos] engine update: this build's engine is installed and in use, in {} ms, with no setup sheet",
+                    "[richos] engine update: this build's engine is installed, in {} ms, with no setup sheet",
                     started.elapsed().as_millis()
                 )
             }

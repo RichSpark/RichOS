@@ -157,6 +157,7 @@ pub struct EngineProfile {
     pub plugin: PathBuf,
     pub state: PathBuf,
     pub runtime: EngineRuntime,
+    pub engine_archive_digest: Option<String>,
     pub work_scope: Option<(String, String)>,
     pub(crate) search_binding: Option<crate::entity::ThreadBinding>,
     /// Host-selected shared coordination root, also passed to scoped tools.
@@ -616,6 +617,7 @@ impl EngineProfile {
         let data = std::fs::canonicalize(data).map_err(|e| RuntimeError(e.to_string()))?;
         let engine = std::fs::canonicalize(engine).map_err(|e| RuntimeError(e.to_string()))?;
         if data.starts_with(&engine) { return Err(RuntimeError("private app state cannot live inside engine code".into())); }
+        let engine_archive_digest = crate::setup::installed_from(&engine).and_then(|stamp| stamp.sha256);
         let coordination = data.join("coordination");
         if coordination.is_symlink() || coordination.join(".git").is_symlink()
             || (coordination.join(".git").exists() && !coordination.join(".git").is_dir()) {
@@ -761,7 +763,7 @@ impl EngineProfile {
             .collect();
         write(&plugin.join("spawn-preflight.json"),
               &json!({"hooks":{"PreToolUse":[{"matcher":"Agent","hooks":preflight}]}}).to_string())?;
-        let profile = Self { engine, coordination, plugin, state, runtime, work_scope: None, search_binding: None, codex_root:crate::codex_bridge::root(),
+        let profile = Self { engine, coordination, plugin, state, runtime, engine_archive_digest, work_scope: None, search_binding: None, codex_root:crate::codex_bridge::root(),
                   claude_account: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None,
                   lease_models: crate::config::lease_models_from_config(&data),
                   lease_efforts: crate::config::lease_efforts_from_config(&data), machine_settings, user };

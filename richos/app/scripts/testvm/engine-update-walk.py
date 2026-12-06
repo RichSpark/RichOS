@@ -70,7 +70,7 @@ SHEET_TITLE = "There's a bit of setting up to do first."
 # OCR splits lines differently from the sheet; this fragment sits on one line of the title.
 SHEET_OCR = 'setting up to do first'
 STARTED = '[richos] engine update: the installed engine is an earlier build'
-DONE = "[richos] engine update: this build's engine is installed and in use"
+DONE = "[richos] engine update: this build's engine is installed"
 FAILED = '[richos] engine update FAILED'
 REPLY_WORDS = 'Reply with one word: received.'
 TO_MODEL = 'reply timing: visible input sent to the model'  # native.rs, once per turn sent
