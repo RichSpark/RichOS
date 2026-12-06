@@ -4,7 +4,8 @@
 Use run-walk.py with a fresh guest and no app or host login supplied. This walk
 installs --bundle (a published zip), serves --update plus its --signature on
 guest HTTPS and presses Download update in RichOS. --always-on sets Desktop
-Always On before installing. Capture is enabled in session mode by default.
+Always On before installing. Capture is enabled in session mode by default. --with-richdoctor requires a newer RichDoctor payload and includes
+the idle menu-bar app installed beside RichOS in the same process assertions.
 """
 import argparse
 import importlib.util
@@ -35,15 +36,17 @@ import sys
 lib = ctypes.CDLL(None, use_errno=True)
 lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint]
 lib.csops.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t]
-tracked_pids = set(sys.argv[1:])
+tracked_pids = set(sys.argv[2:])
+paths = ('/RichOS.app/', '/.richos-updater/', 'app.richos.', 'com.richos.app/', '/RichOS/engine/')
+if sys.argv[1] == 'doctor':
+    paths += ('/RichDoctor.app/',)
 rows = []
 for line in subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid=,uid=,comm='], text=True).splitlines():
     pid, parent, uid, command = line.split(None, 3)
     path = ctypes.create_string_buffer(4096)
     lib.proc_pidpath(int(pid), path, len(path))
     executable = path.value.decode(errors='replace') or command
-    if pid not in tracked_pids and not any(s in executable or s in command for s in
-               ('/RichOS.app/', '/.richos-updater/', 'app.richos.', 'com.richos.app/', '/RichOS/engine/')):
+    if pid not in tracked_pids and not any(s in executable or s in command for s in paths):
         continue
     digest = (ctypes.c_ubyte * 20)()
     status = lib.csops(int(pid), 5, digest, len(digest))
@@ -75,7 +78,9 @@ class ProcessWalk(up.Walk):
             super().clear_sheets()
 
     def census(self, tracked_pids=()):
-        inventory = json.loads(self.g(shlex.join(['/usr/bin/python3', '-c', CENSUS, *map(str, tracked_pids)])))
+        mode = 'doctor' if self.a.with_richdoctor else 'suite'
+        command = ['/usr/bin/python3', '-c', CENSUS, mode, *map(str, tracked_pids)]
+        inventory = json.loads(self.g(shlex.join(command)))
         for process in inventory:
             process['versions'] = self.a.identities.get(process['cdhash'], [])
             if '/RichOS/engine/' in process['path']:
@@ -120,14 +125,18 @@ class ProcessWalk(up.Walk):
                                          'option': False, 'command': False},
         }))
         capture = self.capture_status('background', 'true' if a.background_capture else 'false')
+        if not capture['registered'] or not capture['running'] or capture['background'] != a.background_capture:
+            raise up.StepFailed('Capture did not load in the requested mode')
         self.save('capture-before', capture)
         self.save('gestures-before', self.gestures())
         self.g('open -a ' + up.q(up.SYSTEM))
 
+        required = REQUIRED | ({'RichDoctor'} if a.with_richdoctor else set())
+
         def before():
             rows = self.census()
             names = {row['name'] for row in rows if self.facts['version_before'] in row['versions']}
-            if REQUIRED <= names:
+            if required <= names:
                 return rows
 
         try:
@@ -137,7 +146,7 @@ class ProcessWalk(up.Walk):
             raise
         self.save('processes-before', old)
         predecessors = {row['pid'] for row in old}
-        required = REQUIRED | {row['name'] for row in old if row['name'] == 'richos-companion'}
+        required |= {row['name'] for row in old if row['name'] == 'richos-companion'}
         self.save('download', self.download())
         started = time.monotonic()
 
@@ -155,8 +164,8 @@ class ProcessWalk(up.Walk):
 
         self.save('processes-after', self.wait(after, 'the new version of every running suite app and helper', 90))
         capture = self.capture_status('status')
-        if not capture['registered'] or not capture['running']:
-            raise up.StepFailed('the replacement capture helper did not own its shortcut')
+        if not capture['registered'] or not capture['running'] or capture['background'] != a.background_capture:
+            raise up.StepFailed('the replacement Capture did not own its shortcut in the requested mode')
         self.save('capture-after', capture)
         self.shot('settled-update.png')
         self.check_alert()
@@ -170,6 +179,7 @@ def main():
     parser.add_argument('--update-version', required=True)
     parser.add_argument('--always-on', action='store_true')
     parser.add_argument('--background-capture', action='store_true')
+    parser.add_argument('--with-richdoctor', action='store_true')
     parser.set_defaults(suite='restore', scenario='restart', within=180)
     args = parser.parse_args()
     args.identities = json.loads(args.identities.read_text())
@@ -183,6 +193,8 @@ def main():
                           'OR (eventMessage CONTAINS[c] "suite restart") '
                           'OR (eventMessage CONTAINS[c] "update reopen")'))
         (walk.out / 'launch-services.log').write_text(walk.g(command, 50) + '\n')
+        for name in ('richdesktop-timing.jsonl', 'richdoctor-install.log'):
+            walk.pull(walk.home + '/Library/Logs/RichOS/' + name, walk.out / name)
         walk.save('cleanup', walk.cleanup())
 
 
