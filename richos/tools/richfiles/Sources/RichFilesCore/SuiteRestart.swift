@@ -8,7 +8,11 @@ import os
 public final class SuiteRestart: NSObject {
     private static let notice = Notification.Name("com.richos.app.suite-update.v1")
     private static let versionKey = "RichOSSuiteVersion"
-    private static let maximumSnapshotBytes = 16 * 1024 * 1024
+    private static var maximumSnapshotBytes: Int? {
+        // Glance can have more than one full-resolution pinned image. Its
+        // private receipt includes the original pixels even with history off.
+        Bundle.main.bundleIdentifier == "app.richos.richglance" ? nil : 16 * 1024 * 1024
+    }
     private static let retryInterval: TimeInterval = 60
     private let bundle = Bundle.main.bundleURL.standardizedFileURL
     private let runningVersion = Bundle.main.object(forInfoDictionaryKey: SuiteRestart.versionKey) as? String
@@ -218,7 +222,7 @@ public final class SuiteRestart: NSObject {
     }
 
     private static func write(_ data: Data, token: UUID) throws {
-        guard data.count <= maximumSnapshotBytes else { throw CocoaError(.fileWriteOutOfSpace) }
+        if let limit = maximumSnapshotBytes, data.count > limit { throw CocoaError(.fileWriteOutOfSpace) }
         let fd = open(snapshotURL(token).path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -239,10 +243,12 @@ public final class SuiteRestart: NSObject {
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var status = stat()
         guard fstat(fd, &status) == 0, status.st_uid == getuid(), status.st_mode & S_IFMT == S_IFREG,
-              status.st_mode & 0o077 == 0, status.st_size <= maximumSnapshotBytes
+              status.st_mode & 0o077 == 0, let size = Int(exactly: status.st_size), size >= 0,
+              maximumSnapshotBytes.map({ size <= $0 }) ?? true
         else { return nil }
-        defer { try? FileManager.default.removeItem(at: url) }
-        guard let data = try? file.read(upToCount: maximumSnapshotBytes + 1) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+        guard let data = try? file.read(upToCount: size), data.count == size,
+              let state = try? JSONDecoder().decode(type, from: data) else { return nil }
+        try? FileManager.default.removeItem(at: url)
+        return state
     }
 }
