@@ -1934,6 +1934,7 @@ struct BrowserView: View {
     }
 
     private func receiveDrop(_ providers: [NSItemProvider], at point: CGPoint) -> Bool {
+        let proposedOperation = dropOperation
         dropOperation = nil
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard let current = currentDropDestination, !fileProviders.isEmpty else { return false }
@@ -1941,22 +1942,9 @@ struct BrowserView: View {
         workspace.select(side)
         let option = NSEvent.modifierFlags.contains(.option)
         let local = BrowserDragSurface.pasteboardToken
-        let visit = folder == nil ? model.transferVisit : nil
+        let visit = model.transferVisit
         Task {
             do {
-                let destination: BrowserTransferDestination
-                if let folder {
-                    destination = try await Task.detached {
-                        try current.verify()
-                        let target = try BrowserTransferDestination(folder: folder.url)
-                        guard target.identity == folder.identity else {
-                            throw FileOperationError.folderChanged(folder.url)
-                        }
-                        return target
-                    }.value
-                } else {
-                    destination = current
-                }
                 var urls: [URL] = []
                 for provider in fileProviders {
                     guard let url = await Self.fileURL(from: provider) else {
@@ -1977,13 +1965,24 @@ struct BrowserView: View {
                         feedback = "The drag selection expired. Select the items again."
                         return
                     }
-                    let move = drag.moves(toDevice: destination.device, option: option)
-                    actions.transfer(drag.sources, into: destination.url, move: move, destination: destination,
-                                     revealIn: visit)
+                    if let folder {
+                        let destination = try await Task.detached {
+                            try current.verify()
+                            let target = try BrowserTransferDestination(folder: folder.url)
+                            guard target.identity == folder.identity else {
+                                throw FileOperationError.folderChanged(folder.url)
+                            }
+                            return target
+                        }.value
+                        actions.transfer(drag.sources, into: destination.url,
+                                         move: drag.moves(to: destination, option: option), destination: destination)
+                    } else {
+                        let move = proposedOperation == .move && drag.moves(to: current, option: option)
+                        actions.transfer(drag.sources, into: current.url, move: move, destination: current, revealIn: visit)
+                    }
                 } else {
                     let sources = try await Task.detached { try urls.map { try FileReference(url: $0) } }.value
-                    actions.transfer(sources, into: destination.url, move: false, destination: destination,
-                                     revealIn: visit)
+                    actions.transfer(sources, into: current.url, move: false, destination: current, revealIn: visit)
                 }
             } catch { feedback = error.localizedDescription }
         }
