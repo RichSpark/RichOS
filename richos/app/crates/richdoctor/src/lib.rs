@@ -70,9 +70,6 @@ fn prepare_window_update(app: &AppHandle, engine: &Engine) -> Result<(), String>
                             "minimized": window.is_minimized().unwrap_or(false),
                             "hidden": !window.is_visible().unwrap_or(true)});
         let data = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
-        if data.len() > 1024 * 1024 {
-            return Err("RichDoctor's update window is too large to save.".into());
-        }
         richdoctor_core::util::write_private(&engine.env().store.root().join(UPDATE_WINDOW), &data)
             .map_err(|e| e.to_string())?;
         engine.close();
@@ -181,19 +178,6 @@ fn run(store: Store, quiet: bool) {
                         eprintln!("[richdoctor] deferred update window handoff: {error}");
                         "busy"
                     } else {
-                        let h = ask_handle.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_millis(200));
-                            h.exit(0);
-                        });
-                        "ok"
-                    }
-                }
-                instance::Ask::QuitIfIdle => {
-                    if ask_engine.busy() || ask_handle.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false)) {
-                        "busy"
-                    } else {
-                        ask_engine.close();
                         let h = ask_handle.clone();
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_millis(200));

@@ -5,10 +5,8 @@
 //! would be a second process, so the first one listens on an owner-only socket in RichDoctor's
 //! data folder; a later one connects, asks it to open its window, and exits.
 //!
-//! The same socket answers RichOS's bundled installer (PRD §3), which may refresh an older copy
-//! only when no help session is open: `quit-if-idle` is answered `ok` (the running copy saves and
-//! quits) or `busy` (a help session is open, or work is not saved: the refresh waits for a later
-//! launch). Nothing else is accepted.
+//! The installer asks the running copy to save its window state before quitting with
+//! `prepare-update`. It answers `busy` while there is work it cannot yet save.
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -21,7 +19,6 @@ pub const SOCKET: &str = "instance.sock";
 pub enum Ask {
     Open,
     Saved,
-    QuitIfIdle,
     PrepareUpdate,
 }
 
@@ -65,7 +62,6 @@ pub fn listen(root: &Path, on: impl Fn(Ask) -> &'static str + Send + 'static) ->
             let ask = match line.trim() {
                 "open" => Ask::Open,
                 "saved" => Ask::Saved,
-                "quit-if-idle" => Ask::QuitIfIdle,
                 "prepare-update" => Ask::PrepareUpdate,
                 _ => continue,
             };
@@ -87,12 +83,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         assert_eq!(ask(&root, "open"), None, "nothing runs yet");
         listen(&root, |a| match a {
-            Ask::QuitIfIdle => "busy",
+            Ask::PrepareUpdate => "busy",
             _ => "ok",
         })
         .unwrap();
         assert_eq!(ask(&root, "open").as_deref(), Some("ok"));
-        assert_eq!(ask(&root, "quit-if-idle").as_deref(), Some("busy"));
+        assert_eq!(ask(&root, "prepare-update").as_deref(), Some("busy"));
         assert!(listen(&root, |_| "ok").is_err(), "a second listener is refused while the first runs");
         std::fs::remove_dir_all(&root).ok();
     }

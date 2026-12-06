@@ -1912,7 +1912,7 @@ mod tests {
         }
     }
 
-    /// The refresh asks `quit-if-idle`: a report started or prepared and then closed (saved by
+    /// The refresh asks RichDoctor to save before quitting: a report started or prepared and then closed (saved by
     /// `close`) is idle; an open window, an unsaved report or a running operation is busy.
     #[test]
     fn a_closed_window_with_a_saved_report_is_idle_and_anything_else_is_busy() {
