@@ -14,14 +14,26 @@ enum DesktopUpdate {
         return fields["RichOSSuiteVersion"] as? String
     }
 
-    static func target(for event: Notification, app: URL, running: String?) -> String? {
+    static func target(for event: Notification, app: URL, running: String?) -> (bundle: URL, version: String)? {
         let owner = app.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         guard let running, let updated = event.userInfo?["version"] as? String, updated != running,
-              event.object as? String == owner.path, version(in: app) == updated,
+              let path = event.object as? String,
               let pid = event.userInfo?["pid"] as? NSNumber,
               let sender = NSRunningApplication(processIdentifier: pid.int32Value),
-              sender.bundleIdentifier == "com.richos.app", sender.bundleURL?.standardizedFileURL.path == owner.path else { return nil }
-        return updated
+              sender.bundleIdentifier == "com.richos.app",
+              sender.bundleURL?.standardizedFileURL.path == path,
+              let replacement = replacementBundle(app: app, owner: owner, publication: URL(fileURLWithPath: path)),
+              version(in: replacement) == updated else { return nil }
+        return (replacement, updated)
+    }
+
+    static func replacementBundle(app: URL, owner: URL, publication: URL,
+                                  home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
+        if owner == publication { return app }
+        let system = URL(fileURLWithPath: "/Applications/RichOS.app")
+        let user = home.appendingPathComponent("Applications/RichOS.app")
+        guard Set([owner.path, publication.path]) == Set([system.path, user.path]) else { return nil }
+        return publication.appendingPathComponent("Contents/Applications/RichDesktop.app")
     }
 
     static func launchHelper(bundle: URL, version: String) -> Bool {

@@ -42,6 +42,9 @@ public enum WindowGestureService {
                 }
             case "unregister":
                 if item.status == .enabled || item.status == .requiresApproval { try item.unregister() }
+            case "rebind-after-update":
+                if item.status == .enabled || item.status == .requiresApproval { try item.unregister() }
+                try item.register()
             case "status":
                 break
             default:

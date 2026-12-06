@@ -76,6 +76,23 @@ public enum WindowGesturePreferences {
         }
     }
 
+    static func rebindHelper(in richFiles: URL) -> Bool {
+        let process = Process()
+        process.executableURL = richFiles.appendingPathComponent("Contents/MacOS/RichFiles")
+        process.arguments = [command, "rebind-after-update"]
+        let output = Pipe()
+        process.standardOutput = output
+        do {
+            try process.run()
+            let result = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return process.terminationStatus == 0 && String(decoding: result, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines) == "enabled"
+        } catch {
+            return false
+        }
+    }
+
     public static func markRestartContract() {
         defaults.set(["pid": Int(ProcessInfo.processInfo.processIdentifier), "ready": Date(), "freshProcess": true],
                      forKey: restartContractKey)

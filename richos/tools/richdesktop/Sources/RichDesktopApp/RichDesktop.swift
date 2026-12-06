@@ -494,11 +494,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let bundle = Bundle.main.bundleURL.standardizedFileURL
         let running = Bundle.main.object(forInfoDictionaryKey: "RichOSSuiteVersion") as? String
         guard !preparingToQuit,
-              let version = DesktopUpdate.target(for: event, app: bundle, running: running) else { return }
+              let target = DesktopUpdate.target(for: event, app: bundle, running: running) else { return }
         pendingUpdate?.cancel()
         pendingUpdate = Task { [weak self] in
             while let self, !Task.isCancelled {
-                guard DesktopUpdate.version(in: bundle) == version else { return }
+                guard DesktopUpdate.version(in: target.bundle) == target.version else { return }
                 if self.settingsWindow?.isVisible != true, NSApp.modalWindow == nil, self.reopening == nil {
                     guard !self.preparingToQuit else { return }
                     if !self.saveArrangementDraft() {
@@ -509,7 +509,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     // AppKit's terminate-later loop can block the task that
                     // would reply when terminate is called from this actor.
                     await self.prepareToQuit()
-                    if !DesktopUpdate.launchHelper(bundle: bundle, version: version) {
+                    if !DesktopUpdate.launchHelper(bundle: target.bundle, version: target.version) {
                         NSLog("RichDesktop update reopen: could not start replacement helper")
                     }
                     NSApp.terminate(nil)

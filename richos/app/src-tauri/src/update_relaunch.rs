@@ -242,8 +242,9 @@ fn publish_after_quit(
                 done.entered.version
             );
             if relaunch.is_none() {
-                crate::richfiles_integration::refresh_gestures_after_publication(home);
-                if !done.rollback && done.left.is_some() {
+                if done.rollback {
+                    crate::richfiles_integration::refresh_gestures_after_publication(home);
+                } else {
                     start_companion_handoff(home, &done.entered.archive_sha256, &done.entered.executable_name);
                 }
             }
@@ -293,7 +294,7 @@ pub fn suite_after_quit(compiled_version: &str) -> i32 {
         let exe = std::env::current_exe().ok()?;
         let source = crate::activation::bundle_root(&exe)?.canonicalize().ok()?;
         let activation = richos_user_update::last_activation(&home).ok()??;
-        if activation.rollback || activation.left.is_none() || activation.entered.version != compiled_version {
+        if activation.rollback || activation.entered.version != compiled_version {
             return None;
         }
         richos_user_update::with_preferred_at(&home, |publication, installed| {

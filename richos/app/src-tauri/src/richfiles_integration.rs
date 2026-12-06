@@ -260,7 +260,7 @@ fn open_bundle(file: Option<PathBuf>, image_viewer_settings: bool) -> Result<(),
 
 #[cfg(target_os = "macos")]
 pub fn notify_suite_of_update(version: String) {
-    if crate::update_startup::launch_report().update_arrival.is_none() {
+    if !crate::update_startup::launch_report().suite_update {
         return;
     }
     std::thread::spawn(move || post_suite_update(&version));
@@ -280,7 +280,7 @@ pub fn post_suite_update(version: &str) {
 #[cfg(target_os = "macos")]
 pub fn start_window_gestures() {
     let launch = crate::update_startup::launch_report();
-    let action = if launch.update_arrival.is_some() || launch.handover.is_some() {
+    let action = if launch.suite_update || launch.handover.is_some() {
         "refresh-after-update"
     } else {
         "register-if-desktop-enabled"

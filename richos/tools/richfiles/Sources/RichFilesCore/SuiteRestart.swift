@@ -69,39 +69,59 @@ public final class SuiteRestart: NSObject {
         guard !releasing, let runningVersion, let path = notification.object as? String,
               let version = notification.userInfo?["version"] as? String, version != runningVersion,
               let owner = notification.userInfo?["pid"] as? NSNumber,
-              let richOS = Self.richOSBundle(containing: bundle), richOS.path == path,
+              let richOS = Self.richOSBundle(containing: bundle),
               let sender = NSRunningApplication(processIdentifier: owner.int32Value),
               sender.bundleIdentifier == "com.richos.app",
-              sender.bundleURL?.standardizedFileURL == richOS
+              sender.bundleURL?.standardizedFileURL.path == path,
+              let target = Self.replacementBundle(bundle, enclosing: richOS,
+                                                  publication: URL(fileURLWithPath: path))
         else { return }
         retry?.invalidate()
-        attempt(version: version, owner: owner.int32Value, id: UUID(), since: ProcessInfo.processInfo.systemUptime)
+        attempt(target: target, version: version, owner: owner.int32Value, id: UUID(),
+                since: ProcessInfo.processInfo.systemUptime)
     }
 
-    private func attempt(version: String, owner: pid_t, id: UUID, since: TimeInterval) {
-        guard let installed = Self.info(at: bundle), installed[Self.versionKey] as? String == version,
+    static func replacementBundle(_ bundle: URL, enclosing owner: URL, publication: URL,
+                                  home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
+        if owner == publication { return bundle }
+        let system = URL(fileURLWithPath: "/Applications/RichOS.app")
+        let user = home.appendingPathComponent("Applications/RichOS.app")
+        guard Set([owner.path, publication.path]) == Set([system.path, user.path]),
+              bundle.pathComponents.starts(with: owner.pathComponents)
+        else { return nil }
+        return bundle.pathComponents.dropFirst(owner.pathComponents.count).reduce(publication) {
+            $0.appendingPathComponent($1)
+        }
+    }
+
+    private func attempt(target: URL, version: String, owner: pid_t, id: UUID, since: TimeInterval) {
+        guard let installed = Self.info(at: target), installed[Self.versionKey] as? String == version,
               let executable = installed["CFBundleExecutable"] as? String else { return }
         guard !Self.hasBlockingWindow, let snapshot = prepare() else {
             record(operation, .interrupted, id: id, since: since)
-            schedule(version: version, owner: owner, id: id, since: since)
+            schedule(target: target, version: version, owner: owner, id: id, since: since)
             return
         }
         if restartLoginItem {
             // macOS can keep its old Accessibility identity after exec in the
             // same PID. Have launchd start the approved login item in a new process.
             releasing = true
+            let moved = target != bundle
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard !WindowGesturePreferences.restartHelper() else { return }
+                if moved {
+                    let richFiles = (0..<4).reduce(target) { url, _ in url.deletingLastPathComponent() }
+                    if WindowGesturePreferences.rebindHelper(in: richFiles) { return }
+                } else if WindowGesturePreferences.restartHelper() { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.releasing = false
                     self.record(self.operation, .issues, id: id, since: since)
-                    self.schedule(version: version, owner: owner, id: id, since: since)
+                    self.schedule(target: target, version: version, owner: owner, id: id, since: since)
                 }
             }
             return
         }
-        let nextExecutable = bundle.appendingPathComponent("Contents/MacOS/\(executable)")
+        let nextExecutable = target.appendingPathComponent("Contents/MacOS/\(executable)")
         do {
             let token = UUID()
             try Self.write(snapshot, token: token)
@@ -126,12 +146,12 @@ public final class SuiteRestart: NSObject {
         } catch {
             record(operation, .issues, id: id, since: since)
         }
-        schedule(version: version, owner: owner, id: id, since: since)
+        schedule(target: target, version: version, owner: owner, id: id, since: since)
     }
 
-    private func schedule(version: String, owner: pid_t, id: UUID, since: TimeInterval) {
+    private func schedule(target: URL, version: String, owner: pid_t, id: UUID, since: TimeInterval) {
         let timer = Timer(timeInterval: Self.retryInterval, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.attempt(version: version, owner: owner, id: id, since: since) }
+            MainActor.assumeIsolated { self?.attempt(target: target, version: version, owner: owner, id: id, since: since) }
         }
         RunLoop.main.add(timer, forMode: .common)
         retry = timer

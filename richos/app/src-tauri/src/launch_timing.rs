@@ -293,6 +293,7 @@ mod tests {
                 bundle_check: Some("none (trusted as written at its update), 1 ms".into()),
                 handover: None,
                 activated: false,
+                suite_update: false,
             },
             engine: Some("none (trusted as verified when it was written), 3 ms".into()),
             splash_id: None,
