@@ -405,6 +405,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // A second LaunchServices open can arrive after the update restored Arrange.
+        // Let AppKit show the existing windows without committing the restored draft.
+        if edit != nil { return true }
         revealForCommand()
         overview()
         return false
