@@ -39,6 +39,11 @@ RICHOS_VOICE_INPUT_WAV. Never on the host's screen (CEO §65).
                      Continue turns it on, and pressing it again turns it off (CEO, 2026-12-04)
   cleanup-dictation  with cleanup on, --cleanup-wav (a filler, a false start, "no, make that 25") lands
                      tidied with only the corrected value
+  cleaned-lines      with cleanup on, --lines-wav (an ordinary spoken list, no correction) lands in
+                     TextEdit and then in an Apple Mail draft (mail-account.sh: an account that reaches
+                     nothing and sends nothing) cleaned, with its line breaks: TextEdit's text holds a
+                     newline, the draft's body shows two or more lines (read from Mail's accessibility
+                     tree and pictured), no filler word in either
   original      RichScribe's menu, Original before edits…, shows the unedited words; Option-F1 at the
                 unchanged insertion puts them back
   learning      Learn spelling corrections on; --name-wav dictated three times into one document, the
@@ -77,6 +82,7 @@ def main():
     p.add_argument('--cleanup-wav', type=Path, help='for cleanup-dictation: a spoken sample with a filler, a false start and a spoken correction')
     p.add_argument('--name-wav', type=Path, help='for learning: a spoken sample naming a person after a cue word ("Please email Catherine ...")')
     p.add_argument('--personal-wav', type=Path, help='for personal: a spoken sample with a name the model mishears, ending "to NAME today"')
+    p.add_argument('--lines-wav', type=Path, help='for cleaned-lines: an ordinary spoken list (no spoken correction) that cleanup lays out on separate lines')
     a = p.parse_args()
     a.model_id, a.idle = 'small.en', 0
     a.long_wav = a.silent_wav = a.wav
@@ -476,9 +482,9 @@ def main():
 
         # ---- automatic cleanup, the original, spelling learning, personal spellings ----------------
         def stage_samples(self):
-            """The extra samples (--cleanup-wav, --name-wav, --personal-wav) copied into the guest home."""
+            """The extra samples (--cleanup-wav, --name-wav, --personal-wav, --lines-wav) copied into the guest home."""
             pushed = {}
-            for name in ('cleanup_wav', 'name_wav', 'personal_wav'):
+            for name in ('cleanup_wav', 'name_wav', 'personal_wav', 'lines_wav'):
                 local = getattr(a, name)
                 if local:
                     remote = self.home + '/dictation-' + name.split('_')[0] + '.wav'
@@ -660,6 +666,58 @@ def main():
             self.facts['cleanup_text'] = text
             self.save()
             out = dict(spoken_decode=raw, landed=text, log=line, log_tail=tail)
+            if problems:
+                raise StepFailed('; '.join(problems) + ': ' + json.dumps(out))
+            return out
+
+        def cleaned_lines(self):
+            """With cleanup on, an ordinary spoken list lands cleaned with its line breaks in TextEdit and in
+            an Apple Mail draft (Nightly 142's brief: the range fix must leave ordinary dictation as it was)."""
+            sample = self.samples['lines_wav']
+            fillers = re.compile(r'\b(um|uh|ah)\b')
+            self.open_textedit(self.home + '/ui-lines.txt')
+            since, line = self.dictate_here(sample, 'lines-1-textedit')
+            text = self.textedit_text()
+            out = dict(textedit=dict(log=line, landed=text))
+            problems = []
+            if 'pasted' not in line:
+                problems.append('TextEdit: the dictation was not pasted')
+            if '\n' not in text.strip():
+                problems.append('TextEdit: the text has no line break')
+            if fillers.search(text.lower()):
+                problems.append('TextEdit: a filler word is still there')
+            # Mail opens no compose window without an account: mail-account.sh gives it one that
+            # reaches nothing and sends nothing, then opens an empty draft.
+            ready = command([here / 'mail-account.sh', self.vm, '--compose', 'RichScribe walk'], 300)
+            if 'compose: open' not in ready:
+                raise StepFailed('mail-account.sh did not open a draft: ' + ready[-400:] + ' ' + json.dumps(out))
+            time.sleep(3)
+            areas = [n for n in self.ax('find', '--role', 'AXWebArea', app='Mail') if not n.get('meta') and n.get('w')]
+            if not areas:
+                self.shot('lines-2-no-body.png')
+                raise StepFailed('the draft shows no message body: ' + json.dumps(out))
+            body = max(areas, key=lambda n: n['w'] * n['h'])
+            self.osa('tell application "Mail" to activate')
+            time.sleep(1)
+            # The real pointer into the body, as a hand puts the caret there (the draft opens in To).
+            self.click(body['x'] + body['w'] / 2, body['y'] + 20)
+            time.sleep(1)
+            since, mail_line = self.dictate_here(sample, 'lines-3-mail')
+            texts = [n for n in self.ax('find', '--role', 'AXStaticText', app='Mail') if not n.get('meta') and n.get('w')]
+            inside = sorted((n for n in texts if body['x'] <= n['x'] < body['x'] + body['w']
+                             and body['y'] <= n['y'] < body['y'] + body['h']), key=lambda n: (n['y'], n['x']))
+            rows = {}
+            for n in inside:
+                rows.setdefault(round(n['y']), []).append(n.get('value') or n.get('title') or '')
+            lines = [' '.join(v).strip() for _, v in sorted(rows.items()) if ' '.join(v).strip()]
+            (self.out / 'lines-mail-tree.txt').write_text(command([here / 'ax.sh', self.vm, 'tree', '--app', 'Mail'], 120))
+            out['mail'] = dict(log=mail_line, body_lines=lines, body=body)
+            if 'pasted' not in mail_line:
+                problems.append('Mail: the dictation was not pasted')
+            if len(lines) < 2:
+                problems.append('Mail: the draft body does not show two or more lines')
+            if fillers.search(' '.join(lines).lower()):
+                problems.append('Mail: a filler word is still there')
             if problems:
                 raise StepFailed('; '.join(problems) + ': ' + json.dumps(out))
             return out
