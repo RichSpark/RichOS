@@ -346,7 +346,8 @@
 [richos] engine update: could not start ({}); the setup sheet offers the engine instead
 [richos] engine update: the installed engine is an earlier build's, so this build installs its own by itself, with no setup sheet.
 [richos] engine update: the window could not be told to ask voice again ({})
-[richos] engine update: this build's engine is installed and in use, in {} ms, with no setup sheet
+[richos] engine update: retired {} idle conversation and {} idle work lease(s) on the previous engine
+[richos] engine update: this build's engine is installed, in {} ms, with no setup sheet
 [richos] event-timing at={} event={} thread={} turn={}
 [richos] file lookup: ready via {} in {}; used when saved memory cannot answer a question.
 [richos] file lookup: unavailable ({}); continuing without searching files.
@@ -578,6 +579,7 @@
 [richos] quit: the update helper did not start ({}); the next launch puts the update in place
 [richos] update at quit: RichOS did not end; the next launch puts the update in place
 [richos] update at quit: a RichOS session is still open; the next launch puts the update in place
+[richos] update at quit: companion handoff could not start ({})
 [richos] update at quit: could not read the update lease ({}); the next launch puts the update in place
 [richos] update at quit: deferred to the next launch: {}
 [richos] update at quit: nothing to put in place now; the next launch checks again
