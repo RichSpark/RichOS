@@ -2718,6 +2718,10 @@ fn main() {
     // Use the same merged build version for the probe, startup and final app.
     let context = tauri::generate_context!();
     let compiled_version = context.package_info().version.to_string();
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--richos-internal-suite-after-quit") {
+        std::process::exit(update_relaunch::suite_after_quit(&compiled_version));
+    }
     // An automatic update restart publishes and then reopens as one operation.
     if let Some(code) = update_relaunch::helper_main(&compiled_version) {
         std::process::exit(code);

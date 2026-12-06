@@ -243,6 +243,9 @@ fn publish_after_quit(
             );
             if relaunch.is_none() {
                 crate::richfiles_integration::refresh_gestures_after_publication(home);
+                if !done.rollback && done.left.is_some() {
+                    start_companion_handoff(home, &done.entered.archive_sha256, &done.entered.executable_name);
+                }
             }
             executable
         }
@@ -260,6 +263,70 @@ fn publish_after_quit(
             eprintln!("[richos] update at quit: deferred to the next launch: {error}");
             None
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn start_companion_handoff(home: &std::path::Path, digest: &str, executable: &str) {
+    let target = richos_user_update::with_preferred_at(home, |publication, bundle| {
+        Ok((publication.archive_sha256 == digest).then(|| bundle.join("Contents/MacOS").join(executable)))
+    }).ok().flatten().flatten();
+    let Some(binary) = target else { return };
+    if let Err(error) = std::process::Command::new(binary)
+        .arg("--richos-internal-suite-after-quit")
+        .stdin(std::process::Stdio::null())
+        .spawn()
+    {
+        eprintln!("[richos] update at quit: companion handoff could not start ({error})");
+    }
+}
+
+/// Register a verified update notice sender without reopening the RichOS window.
+#[cfg(target_os = "macos")]
+pub fn suite_after_quit(compiled_version: &str) -> i32 {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::msg_send;
+    use std::path::PathBuf;
+
+    let verified = || -> Option<()> {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let exe = std::env::current_exe().ok()?;
+        let source = crate::activation::bundle_root(&exe)?.canonicalize().ok()?;
+        let activation = richos_user_update::last_activation(&home).ok()??;
+        if activation.rollback || activation.left.is_none() || activation.entered.version != compiled_version {
+            return None;
+        }
+        richos_user_update::with_preferred_at(&home, |publication, installed| {
+            Ok((installed == source && publication.archive_sha256 == activation.entered.archive_sha256).then_some(()))
+        }).ok().flatten().flatten()
+    };
+    if verified().is_none() { return 1; }
+    let Some(app_class) = AnyClass::get(c"NSApplication") else { return 1 };
+    let Some(loop_class) = AnyClass::get(c"NSRunLoop") else { return 1 };
+    let Some(date_class) = AnyClass::get(c"NSDate") else { return 1 };
+    // SAFETY: called from main before Tauri exists. These are documented
+    // AppKit/Foundation class and instance methods. The shared objects live
+    // for the lifetime of this short-lived process.
+    unsafe {
+        let application: *mut AnyObject = msg_send![app_class, sharedApplication];
+        if application.is_null() { return 1; }
+        let _: objc2::runtime::Bool = msg_send![application, setActivationPolicy: 2isize];
+        let _: () = msg_send![application, finishLaunching];
+        let main_loop: *mut AnyObject = msg_send![loop_class, currentRunLoop];
+        let version = compiled_version.to_owned();
+        let worker = std::thread::spawn(move || {
+            crate::richfiles_integration::post_suite_update(&version);
+            // Keep the sender registered while existing companions receive the notice.
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            crate::richdoctor_install::refresh_after_publication();
+        });
+        while !worker.is_finished() {
+            objc2::rc::autoreleasepool(|_| {
+                let until: *mut AnyObject = msg_send![date_class, dateWithTimeIntervalSinceNow: 0.1f64];
+                let _: () = msg_send![main_loop, runUntilDate: until];
+            });
+        }
+        if worker.join().is_ok() { 0 } else { 1 }
     }
 }
 

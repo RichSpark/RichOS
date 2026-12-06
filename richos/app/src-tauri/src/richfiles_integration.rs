@@ -263,15 +263,18 @@ pub fn notify_suite_of_update(version: String) {
     if crate::update_startup::launch_report().update_arrival.is_none() {
         return;
     }
-    std::thread::spawn(move || {
-        let Some(bundle) = richfiles_bundle() else { return };
-        let result = std::process::Command::new(bundle.join("Contents/MacOS/RichFiles"))
-            .args(["--suite-update-arrived", &std::process::id().to_string(), &version])
-            .status();
-        if !result.is_ok_and(|status| status.success()) {
-            eprintln!("[richos] suite restart: could not notify the running applications");
-        }
-    });
+    std::thread::spawn(move || post_suite_update(&version));
+}
+
+#[cfg(target_os = "macos")]
+pub fn post_suite_update(version: &str) {
+    let Some(bundle) = richfiles_bundle() else { return };
+    let result = std::process::Command::new(bundle.join("Contents/MacOS/RichFiles"))
+        .args(["--suite-update-arrived", &std::process::id().to_string(), version])
+        .status();
+    if !result.is_ok_and(|status| status.success()) {
+        eprintln!("[richos] suite restart: could not notify the running applications");
+    }
 }
 
 #[cfg(target_os = "macos")]
