@@ -915,6 +915,17 @@ class Walk:
             raise RuntimeError("The destination fixture did not open")
         self.click(*self.center(marker))
 
+        def quick_info_windows():
+            script = """ObjC.import('CoreGraphics')
+                JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)))
+                    .filter(w => w.kCGWindowOwnerName === 'RichFiles' &&
+                        w.kCGWindowLayer === $.CGWindowLevelForKey(11))
+                    .map(w => w.kCGWindowNumber))"""
+            return json.loads(guest("osascript -l JavaScript -e " + q(script)))
+
+        self.hover(*self.center(marker))
+        self.record(f"{theme}: Quick Info appears over the fixture row before paste", wait(quick_info_windows))
+
         def unchanged():
             return guest(f"cat {q(cut_file)} {q(installed_cut)}") == "incomingprevious"
 
@@ -928,6 +939,11 @@ class Walk:
         if not replace:
             self.shot(f"{theme}-missing-replace")
             return
+        # Real pointer motion over the underlying row used to rearm Quick Info even
+        # while the sheet was modal. Give the 650 ms hover delay time to elapse.
+        self.hover(*self.center(marker))
+        panel = wait(quick_info_windows, seconds=1.5)
+        self.record(f"{theme}: Quick Info stays hidden while the replacement popup is open", not panel)
         self.shot(f"{theme}-replace-popup")
         cancel = self.node("Cancel", "--role", "AXButton")
         if not cancel:
@@ -936,10 +952,25 @@ class Walk:
         dismissed = wait(lambda: not self.node("Replace File", "--role", "AXButton"))
         self.record(f"{theme}: Cancel keeps both files", dismissed and unchanged())
 
-        self.keystroke("v", COMMAND)
+        paste_menu = self.node("Paste")
+        if not paste_menu:
+            raise RuntimeError("The Paste toolbar control did not appear")
+        code, detail = self.click(*self.center(paste_menu))
+        if code:
+            raise RuntimeError(detail)
+        paste_item = wait(lambda: self.node("Paste", "--role", "AXMenuItem"))
+        if not paste_item:
+            self.record(f"{theme}: toolbar Paste opens the replacement popup", False, "Paste menu item missing")
+            self.shot(f"{theme}-missing-toolbar-paste")
+            return
+        code, detail = self.click(*self.center(paste_item))
+        if code:
+            raise RuntimeError(detail)
         replace = wait(lambda: self.node("Replace File", "--role", "AXButton"))
+        self.record(f"{theme}: toolbar Paste opens the replacement popup", replace and unchanged())
         if not replace:
-            raise RuntimeError("The replacement popup did not return after Cancel")
+            self.shot(f"{theme}-missing-toolbar-replace")
+            return
         self.click(*self.center(replace))
         replaced = lambda: guest(
             f"if [[ ! -e {q(cut_file)} ]]; then cat {q(installed_cut)}; fi"
