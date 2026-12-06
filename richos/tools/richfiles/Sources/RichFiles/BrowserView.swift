@@ -566,6 +566,7 @@ struct BrowserView: View {
                 barButton("Copy", "doc.on.doc", showTitle: labeled, toolbarHelp: true) { _ = perform(.copy) }
                     .disabled(model.selected.isEmpty)
                 Menu {
+                    Button("Paste") { paste() }
                     Button("Paste, Skip Conflicts") { paste(.skip) }
                     Button("Paste, Keep Both") { paste(.keepBoth) }
                 } label: { barLabel("Paste", "clipboard", labeled) }
