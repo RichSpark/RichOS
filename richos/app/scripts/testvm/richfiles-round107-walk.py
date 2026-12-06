@@ -962,6 +962,7 @@ class Walk:
         if not paste_item:
             self.record(f"{theme}: toolbar Paste opens the replacement popup", False, "Paste menu item missing")
             self.shot(f"{theme}-missing-toolbar-paste")
+            self.key(53)
             return
         code, detail = self.click(*self.center(paste_item))
         if code:
