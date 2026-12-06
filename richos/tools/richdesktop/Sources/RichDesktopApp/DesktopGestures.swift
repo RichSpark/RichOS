@@ -1,0 +1,216 @@
+import AppKit
+import ApplicationServices
+import RichDesktopCore
+
+/// The native Desktop stays visible while a deliberate modifier drag draws
+/// a selection over it. Compact tiles retain the original AX element.
+@MainActor
+final class DesktopGestures: NSObject {
+    struct Tile {
+        let window: NativeWindow
+        let minimum: CGSize
+        var frame: CGRect
+        let display: DisplayCoordinates
+        let panel: NSPanel
+    }
+
+    struct Gesture {
+        let start: CGPoint
+        let display: DisplayCoordinates
+        let press: UInt64
+        let kind: DockInput.DirectGesture
+        let stack: [WindowOrderEntry]
+        let numbers: [UUID: CGWindowID]
+        let targets: CanvasGeometry.SweepTargets
+        let resize: WindowOrderEntry?
+    }
+
+    let input = DockInput(direct: true)
+    private var displays: [DisplayCoordinates] = []
+    private var gesture: Gesture?
+    private var overlay: NSPanel?
+    private let picture = DesktopGesturePicture()
+    private(set) var tiles: [WindowIdentity: Tile] = [:]
+    private var visible = false
+    var onSweep: (([CGWindowID], [WindowOrderEntry], DisplayCoordinates) -> Void)?
+    var onResize: ((WindowOrderEntry, CGRect, DisplayCoordinates) -> Void)?
+    var onOpen: ((WindowIdentity) -> Void)?
+
+    override init() {
+        super.init()
+        input.pointer = { [weak self] in self?.receive($0) }
+        input.cancel = { [weak self] _ in self?.cancel() }
+        input.lost = { [weak self] in self?.cancel() }
+    }
+
+    func enable(_ enabled: Bool, showTiles: Bool) {
+        let next = enabled ? NSScreen.screens.compactMap(DisplayCoordinates.init(screen:)) : []
+        if displays != next {
+            displays = next
+            input.setDirectAreas(next.map(\.nativeSafeFrame))
+            cancel()
+        }
+        if enabled { input.start() }
+        if visible != showTiles {
+            visible = showTiles
+            for tile in tiles.values {
+                if visible { tile.panel.orderFrontRegardless() }
+                else { tile.panel.orderOut(nil) }
+            }
+        }
+    }
+
+    func forgetReopenedTiles() {
+        guard visible, !tiles.isEmpty else { return }
+        let stack = WindowAccessibility.order()
+        let gone = tiles.values.filter {
+            $0.window.application.isTerminated || $0.window.isCurrent(in: stack)
+        }
+        for tile in gone { remove(tile.window.identity) }
+    }
+
+    func add(_ window: NativeWindow, at frame: CGRect, on display: DisplayCoordinates, minimum: CGSize) {
+        let panel = NSPanel(contentRect: display.appKitRect(fromNative: frame),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.hasShadow = true
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.managed, .ignoresCycle, .fullScreenNone]
+        let button = NSButton(image: window.application.icon ?? NSImage(),
+                              target: self, action: #selector(openTile(_:)))
+        button.imageScaling = .scaleProportionallyDown
+        button.isBordered = false
+        button.setAccessibilityLabel("Restore " + window.displayName)
+        button.toolTip = window.displayName + " · Click to restore · Option–Shift drag to resize"
+        panel.title = window.displayName
+        panel.contentView = button
+        panel.backgroundColor = .windowBackgroundColor
+        tiles[window.identity] = Tile(window: window, minimum: minimum, frame: frame, display: display, panel: panel)
+        if visible { panel.orderFrontRegardless() }
+    }
+
+    func update(_ tile: Tile, to frame: CGRect) {
+        var tile = tile
+        tile.frame = frame
+        tile.panel.setFrame(tile.display.appKitRect(fromNative: frame), display: true)
+        tiles[tile.window.identity] = tile
+    }
+
+    func remove(_ identity: WindowIdentity) {
+        tiles.removeValue(forKey: identity)?.panel.close()
+    }
+
+    func tile(number: CGWindowID) -> Tile? {
+        tiles.values.first { $0.panel.windowNumber == Int(number) }
+    }
+
+    @objc private func openTile(_ sender: NSButton) {
+        guard let tile = tiles.values.first(where: { $0.panel.contentView === sender }) else { return }
+        onOpen?(tile.window.identity)
+    }
+
+    func stack(on display: DisplayCoordinates) -> [WindowOrderEntry] {
+        WindowAccessibility.order().filter { row in
+            row.frame.intersects(display.nativeSafeFrame) &&
+                (row.process != ProcessInfo.processInfo.processIdentifier || tile(number: row.number) != nil)
+        }
+    }
+
+    func cancel() {
+        gesture = nil
+        input.finish()
+        overlay?.orderOut(nil)
+        overlay = nil
+    }
+
+    private func receive(_ event: DockInput.Pointer) {
+        if event.type == .leftMouseDown {
+            cancel()
+            guard let kind = event.gesture, input.ready,
+                  let display = displays.first(where: { $0.nativeSafeFrame.contains(event.point) }) else { return }
+            let stack = stack(on: display)
+            let hit = stack.first { $0.frame.contains(event.point) }
+            if kind == .resize && hit == nil { return }
+            let members = stack.map { CanvasGeometry.Member(id: UUID(), frame: $0.frame, groups: []) }
+            gesture = Gesture(start: event.point, display: display, press: event.press, kind: kind, stack: stack,
+                              numbers: Dictionary(uniqueKeysWithValues: zip(members.map(\.id), stack.map(\.number))),
+                              targets: CanvasGeometry.SweepTargets(members: members), resize: hit)
+            _ = input.engage(event.press)
+            return
+        }
+        guard let gesture, gesture.press == event.press else { return }
+        let delta = CGPoint(x: event.point.x - gesture.start.x, y: event.point.y - gesture.start.y)
+        let released = event.type == .leftMouseUp
+        if released { cancel() }
+        guard hypot(delta.x, delta.y) >= 4, input.ready else { return }
+        if gesture.kind == .resize, let hit = gesture.resize {
+            let safe = gesture.display.nativeSafeFrame
+            let origin = CGPoint(x: max(hit.frame.minX, safe.minX), y: max(hit.frame.minY, safe.minY))
+            let frame = CGRect(origin: origin, size: CGSize(
+                width: max(1, min(safe.maxX - origin.x, (hit.frame.width + delta.x).rounded())),
+                height: max(1, min(safe.maxY - origin.y, (hit.frame.height + delta.y).rounded()))))
+            if released {
+                guard stack(on: gesture.display).first(where: { $0.number == hit.number }) == hit else { return }
+                onResize?(hit, frame, gesture.display)
+            } else {
+                draw(rectangle: frame, frames: [], display: gesture.display)
+            }
+        } else {
+            let rectangle = CGRect(origin: gesture.start, size: CGSize(width: delta.x, height: delta.y))
+                .standardized.intersection(gesture.display.nativeSafeFrame)
+            let numbers = gesture.targets.touched(by: rectangle).compactMap { gesture.numbers[$0] }
+            if released {
+                guard !numbers.isEmpty, stack(on: gesture.display) == gesture.stack else { return }
+                onSweep?(numbers, gesture.stack, gesture.display)
+            } else {
+                let selected = Set(numbers)
+                draw(rectangle: rectangle, frames: gesture.stack.filter { selected.contains($0.number) }.map(\.frame),
+                     display: gesture.display)
+            }
+        }
+    }
+
+    private func draw(rectangle: CGRect, frames: [CGRect], display: DisplayCoordinates) {
+        let safe = display.nativeSafeFrame
+        picture.rectangle = rectangle.offsetBy(dx: -safe.minX, dy: -safe.minY)
+        picture.frames = frames.map { $0.offsetBy(dx: -safe.minX, dy: -safe.minY) }
+        picture.needsDisplay = true
+        if overlay == nil {
+            let panel = NSPanel(contentRect: display.appKitSafeFrame, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            panel.level = .floating
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.ignoresMouseEvents = true
+            panel.animationBehavior = .none
+            panel.contentView = picture
+            overlay = panel
+            panel.orderFrontRegardless()
+        }
+    }
+}
+
+private final class DesktopGesturePicture: NSView {
+    var rectangle = CGRect.zero
+    var frames: [CGRect] = []
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.clear.setFill()
+        dirtyRect.fill(using: .copy)
+        let color = NSColor.controlAccentColor
+        for frame in frames {
+            color.setStroke()
+            let line = NSBezierPath(roundedRect: frame.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
+            line.lineWidth = 2
+            line.stroke()
+        }
+        color.withAlphaComponent(0.16).setFill()
+        rectangle.fill()
+        color.setStroke()
+        NSBezierPath(rect: rectangle.insetBy(dx: 0.5, dy: 0.5)).stroke()
+    }
+}

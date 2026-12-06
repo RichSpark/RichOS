@@ -7,6 +7,20 @@ import RichDesktopCore
 /// ahead of the native move. Motion and release are passive. Escape is
 /// observed only during an identified gesture and its owed key release.
 final class DockInput: @unchecked Sendable {
+    enum DirectGesture {
+        case sweep, resize
+    }
+
+    private let direct: Bool
+    private var directAreas: [CGRect] = []
+    private var claimedGesture: DirectGesture?
+
+    init(direct: Bool = false) { self.direct = direct }
+
+    func setDirectAreas(_ areas: [CGRect]) {
+        lock.withLock { directAreas = areas }
+    }
+
     struct Pointer {
         let type: CGEventType
         let point: CGPoint
@@ -16,6 +30,7 @@ final class DockInput: @unchecked Sendable {
         let modified: Bool
         let clicks: Int64
         let pressedWindow: WindowOrderEntry?
+        let gesture: DirectGesture?
     }
 
     @MainActor var windowAtPress: ((CGPoint) -> CGWindowID?)?
@@ -39,7 +54,7 @@ final class DockInput: @unchecked Sendable {
         port.map { CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) } == true
     }
 
-    var observing: Bool { lock.withLock { enabled(down) && enabled(mouse) } }
+    var observing: Bool { lock.withLock { enabled(down) && (direct || enabled(mouse)) } }
     var unavailableReason: String? {
         if !observing { return "Pointer observation stopped" }
         if !AXIsProcessTrusted() { return "Accessibility access is off" }
@@ -68,7 +83,7 @@ final class DockInput: @unchecked Sendable {
     func start() {
         guard AXIsProcessTrusted() else { return }
         lock.withLock {
-            guard !starting, !enabled(down) || !enabled(mouse) else { return }
+            guard !starting, !enabled(down) || (!direct && !enabled(mouse)) else { return }
             stopLocked()
             if let loop { installMouse(on: loop); return }
             starting = true
@@ -95,9 +110,15 @@ final class DockInput: @unchecked Sendable {
     }
 
     private func installMouse(on loop: CFRunLoop) {
-        mouse = install([.leftMouseDragged, .leftMouseUp], passive: true, on: loop)
-        down = install([.leftMouseDown], passive: false, on: loop)
-        if mouse == nil || down == nil { stopLocked() }
+        if direct {
+            // Claim the whole mouse sequence on one tap. Leaving a drag
+            // or release in the app after swallowing its press is unsafe.
+            down = install([.leftMouseDown, .leftMouseDragged, .leftMouseUp], passive: false, on: loop)
+        } else {
+            mouse = install([.leftMouseDragged, .leftMouseUp], passive: true, on: loop)
+            down = install([.leftMouseDown], passive: false, on: loop)
+        }
+        if down == nil || (!direct && mouse == nil) { stopLocked() }
         let installed = down != nil
         DispatchQueue.main.async {
             DesktopTiming.record(.dockInput, span: DesktopTiming.Span(), outcome: installed ? .complete : .unavailable)
@@ -126,6 +147,7 @@ final class DockInput: @unchecked Sendable {
         down = nil
         if let mouse { CFMachPortInvalidate(mouse) }
         mouse = nil
+        claimedGesture = nil
         keys.pointer(nil)
         finishLocked()
         if let loop { CFRunLoopWakeUp(loop) }
@@ -179,25 +201,40 @@ final class DockInput: @unchecked Sendable {
             }
         }
         let point = event.location
-        let state: (UInt64, Int)? = lock.withLock {
-            guard down != nil else { return nil }
-            if type == .leftMouseDown { keys.pointer(event.timestamp) }
-            guard let press = keys.press else { return nil }
-            if type == .leftMouseUp { keys.pointer(nil) }
-            lastPoint = point
-            return (press, generation)
-        }
-        guard let (press, generation) = state else { return false }
         let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
-        let modified = !event.flags.intersection(modifiers).isEmpty
+        let flags = event.flags.intersection(modifiers)
+        let secure = type == .leftMouseDown && IsSecureEventInputEnabled()
+        let state: (UInt64, Int, DirectGesture?)? = lock.withLock {
+            guard down != nil else { return nil }
+            if type == .leftMouseDown {
+                if direct {
+                    claimedGesture = nil
+                    guard !secure, directAreas.contains(where: { $0.contains(point) }) else { return nil }
+                    if flags == .maskAlternate { claimedGesture = .sweep }
+                    else if flags == [.maskAlternate, .maskShift] { claimedGesture = .resize }
+                    else { return nil }
+                }
+                keys.pointer(event.timestamp)
+            }
+            let gesture = claimedGesture
+            if direct && gesture == nil { return nil }
+            guard let press = keys.press else { return nil }
+            if type == .leftMouseUp {
+                keys.pointer(nil)
+                claimedGesture = nil
+            }
+            lastPoint = point
+            return (press, generation, gesture)
+        }
+        guard let (press, generation, gesture) = state else { return false }
+        let modified = !flags.isEmpty
         let clicks = event.getIntegerValueField(.mouseEventClickState)
         let time = Double(event.timestamp) / 1_000_000_000
-        let secure = type == .leftMouseDown && IsSecureEventInputEnabled()
         let number = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
         // Capture native bounds before forwarding the press. Only the fallback
         // click-through test needs AppKit. Match it to this frozen list.
         let rows: [WindowOrderEntry]
-        if type != .leftMouseDown { rows = [] }
+        if direct || type != .leftMouseDown { rows = [] }
         else if number == 0 { rows = WindowAccessibility.order().filter { $0.frame.contains(point) } }
         else { rows = [WindowAccessibility.row(number)].compactMap { $0 } }
         DispatchQueue.main.async { [weak self] in
@@ -205,9 +242,9 @@ final class DockInput: @unchecked Sendable {
             let hit = type == .leftMouseDown && number == 0 ? self.windowAtPress?(point) : number
             self.pointer?(Pointer(type: type, point: point, press: press, secureAtPress: secure,
                                   time: time, modified: modified, clicks: clicks,
-                                  pressedWindow: rows.first { $0.number == hit }))
+                                  pressedWindow: rows.first { $0.number == hit }, gesture: gesture))
         }
-        return false
+        return direct
     }
 
     deinit {
