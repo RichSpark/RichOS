@@ -1,0 +1,35 @@
+import XCTest
+@testable import RichDesktopApp
+
+final class DesktopResizeDragTests: XCTestCase {
+    private let window = CGRect(x: 290, y: 145, width: 930, height: 580)
+    private let display = CGRect(x: 0, y: 25, width: 1680, height: 960)
+
+    func testSideDragsPreserveHeightAndOppositeEdge() {
+        var right = DesktopResizeDrag(frame: window, at: CGPoint(x: window.maxX + 2, y: window.midY))
+        XCTAssertEqual(right.frame(from: window, by: CGPoint(x: -120, y: 36), inside: display),
+                       CGRect(x: 290, y: 145, width: 810, height: 580))
+        var left = DesktopResizeDrag(frame: window, at: CGPoint(x: window.minX + 2, y: window.midY))
+        XCTAssertEqual(left.frame(from: window, by: CGPoint(x: 120, y: -36), inside: display),
+                       CGRect(x: 410, y: 145, width: 810, height: 580))
+    }
+
+    func testTopEdgePreservesWidthAndBottomEdge() {
+        var top = DesktopResizeDrag(frame: window, at: CGPoint(x: window.midX, y: window.minY))
+        XCTAssertEqual(top.frame(from: window, by: CGPoint(x: 40, y: 100), inside: display),
+                       CGRect(x: 290, y: 245, width: 930, height: 480))
+    }
+
+    func testInteriorLocksToInitialDragDirection() {
+        var drag = DesktopResizeDrag(frame: window, at: CGPoint(x: window.maxX - 100, y: window.midY))
+        _ = drag.frame(from: window, by: CGPoint(x: -10, y: 2), inside: display)
+        XCTAssertEqual(drag.frame(from: window, by: CGPoint(x: -65, y: 110), inside: display),
+                       CGRect(x: 290, y: 145, width: 865, height: 580))
+    }
+
+    func testCornerStillChangesBothAxes() {
+        var drag = DesktopResizeDrag(frame: window, at: CGPoint(x: window.maxX - 2, y: window.maxY - 2))
+        XCTAssertEqual(drag.frame(from: window, by: CGPoint(x: -800, y: -78), inside: display),
+                       CGRect(x: 290, y: 145, width: 130, height: 502))
+    }
+}

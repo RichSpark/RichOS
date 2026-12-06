@@ -1071,7 +1071,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             self.showFocusNotice(kind == .sweep ? "Drag a rectangle around the windows you want · Esc cancels"
-                                : "Drag a window’s corner to resize it · Esc cancels", for: .seconds(8))
+                                : "Drag a window edge or anywhere inside the window · Esc cancels", for: .seconds(8))
         }
     }
 
@@ -2179,7 +2179,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         $0.isCurrent(in: [row]) && $0.frame == row.frame
                     }
                 }.value
-                guard let match else { return }
+                guard let match else {
+                    self.showFocusNotice("That window could not be resized.")
+                    return
+                }
                 window = match
             }
             guard self.generation == token, self.current == .desktop, self.dockingSuspensions.isEmpty,
