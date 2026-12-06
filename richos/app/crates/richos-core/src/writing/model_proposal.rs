@@ -13,6 +13,53 @@ fn hesitation(word: &str) -> bool {
         && word.chars().any(char::is_lowercase)
 }
 
+fn quantity(word: &str) -> bool {
+    word.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || matches!(
+            word,
+            "zero" | "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight"
+                | "nine" | "ten" | "eleven" | "twelve" | "thirteen" | "fourteen" | "fifteen"
+                | "sixteen" | "seventeen" | "eighteen" | "nineteen" | "twenty" | "thirty"
+                | "forty" | "fifty" | "sixty" | "seventy" | "eighty" | "ninety" | "hundred"
+                | "thousand" | "million" | "billion" | "dozen" | "half" | "quarter" | "noon"
+                | "midnight"
+        )
+}
+
+fn range_correction(lower: &str) -> bool {
+    let words = words(lower);
+    let cue = |word| matches!(word, "actually" | "sorry" | "no" | "wait" | "instead" | "correction");
+    let has_phrase = words.windows(2).any(|pair| {
+        matches!(
+            pair,
+            ["i", "mean"] | ["make", "that" | "it"] | ["scratch", "that"] | ["or", "rather"]
+        )
+    });
+    if !has_phrase && !words.iter().copied().any(cue) {
+        return false;
+    }
+
+    // Spelled and written quantities follow the same rules. A separator may
+    // be next to qualifiers and units, as in "20 guests to about 25 guests".
+    if words.iter().enumerate().any(|(i, word)| {
+        let before = &words[i.saturating_sub(4)..i];
+        let after = &words[i + 1..words.len().min(i + 5)];
+        (matches!(*word, "to" | "through" | "until" | "dash" | "or")
+            || (*word == "and" && words[..i].contains(&"between")))
+            && before.iter().rev().copied().take_while(|word| !cue(word)).any(quantity)
+            && after.iter().copied().take_while(|word| !cue(word)).any(quantity)
+    }) {
+        return true;
+    }
+
+    // Preserve compact ranges without classifying a hyphenated number
+    // like "twenty-five" as two endpoints.
+    lower.match_indices(['-', '–', '—']).any(|(i, separator)| {
+        lower[..i].trim_end().ends_with(|c: char| c.is_ascii_digit())
+            && lower[i + separator.len()..].trim_start().starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
 /// A fluent-looking sentence can still contain instructions or an accidental
 /// repeat. A word-preserving edit cannot decide what the speaker meant here.
 pub fn needs_full_edit(raw: &str) -> bool {
@@ -67,7 +114,7 @@ pub fn needs_full_edit(raw: &str) -> bool {
             previous_word = word;
         }
     }
-    false
+    range_correction(&lower)
 }
 
 // Word matching alone cannot distinguish "re-sign" from "re sign", or
@@ -314,6 +361,34 @@ mod tests {
     fn a_dot_in_a_separate_sentence_does_not_form_a_spoken_address() {
         assert!(!needs_full_edit("Meet at the gate. Look for the red dot on the map."));
         assert!(needs_full_edit("Mail Jo at north bank dot org today."));
+    }
+
+    #[test]
+    fn corrections_to_ranges_require_the_complete_editor() {
+        for raw in [
+            "We expect anywhere from twenty to about 25 guests. No, make that 30.",
+            "Order between 20 and 25. No, wait, 30.",
+            "Order between twenty and twenty-five boxes. Make it thirty.",
+            "We should order anywhere from 20 to about 25 for the meeting. Ah, no, make that 30.",
+            "Set it from 10 through 20. Sorry, change the upper limit to 30.",
+            "Book for 20 guests to about 25 guests. No, make that 30.",
+            "Set aside either 20 or 25. Actually, make that 30.",
+            "Order 20–25 boxes. Wait, no, 30.",
+            "Order 20 - 25 boxes. I mean 30.",
+            "Order 20 boxes. No, make it 30 to 35.",
+        ] {
+            assert!(needs_full_edit(raw), "{raw}");
+            assert!(super::super::local_automatic(raw).is_none(), "{raw}");
+            assert!(!eligible(raw), "{raw}");
+        }
+        for raw in [
+            "Order between 20 and 25, depending on availability.",
+            "Order 5 boxes, no, make that 6.",
+            "Order twenty-five boxes. No, make that 30.",
+            "Transfer 200 to savings. No, 300.",
+        ] {
+            assert!(!needs_full_edit(raw), "{raw}");
+        }
     }
     #[test]
     fn structured_values_can_finish_locally_only_when_preserved() {
