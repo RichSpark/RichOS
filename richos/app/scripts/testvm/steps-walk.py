@@ -46,6 +46,8 @@ its exit status, its output and the clock, so a walk's evidence is one file and 
                                        with "hover");
                                        "cmd": true holds Command on a left click or drag: a Command-click
                                        adds an item to a Finder selection (the Desktop Forward Delete walk);
+                                       "opt": true holds Option the same way: an Option-click or Option-drag
+                                       inside an app, such as TextEdit's column selection;
                                        "rightduring": true right-clicks at a left drag's last point with the
                                        left button still down, and "thenkey": KEYCODE ("thenafter": S) presses
                                        a key after the button comes up: a drag-select interrupted by a
@@ -167,6 +169,7 @@ def step_run(vm, step, out):
                    + (['--ctrl'] if step.get('ctrl') else [])
                    + (['--double'] if step.get('double') else [])
                    + (['--cmd'] if step.get('cmd') else [])
+                   + (['--opt'] if step.get('opt') else [])
                    # "rightduring": a right-click at the drag's last point while the left button is
                    # still down; "thenkey" (with "thenafter" seconds) a key from the same guest
                    # process after the button comes up, such as Esc closing the menu that opened.
@@ -224,7 +227,7 @@ REQUIRED = {
 }
 OPTIONAL = {'tree': {'app': str}, 'shot': {'ocr': bool}, 'handfile': {'to': str},
             'pointer': {'right': bool, 'hover': bool, 'find': list, 'scroll': int, 'ctrl': bool, 'double': bool, 'app': str,
-                        'asis': bool, 'from': bool, 'within': bool, 'cmd': bool, 'rightduring': bool,
+                        'asis': bool, 'from': bool, 'within': bool, 'cmd': bool, 'opt': bool, 'rightduring': bool,
                         'thenkey': int, 'thenafter': (int, float)},
             'relaunch': {'env': list}, 'openlink': {'app': str, 'seconds': (int, float)},
             'until': {'seconds': (int, float)}, '*': {'allow_fail': bool}}
@@ -306,6 +309,10 @@ def problems(steps):
         elif op == 'pointer' and step.get('cmd') is True and (
                 step.get('scroll') or step.get('hover') or step.get('right') or step.get('double')):
             found.append(f'step {i} (pointer): "cmd" holds Command on a left click or drag, '
+                         f'so it takes no "scroll", "hover", "right" or "double"')
+        elif op == 'pointer' and step.get('opt') is True and (
+                step.get('scroll') or step.get('hover') or step.get('right') or step.get('double')):
+            found.append(f'step {i} (pointer): "opt" holds Option on a left click or drag, '
                          f'so it takes no "scroll", "hover", "right" or "double"')
         elif op == 'pointer' and step.get('rightduring') is True and (
                 step.get('scroll') or step.get('hover') or step.get('right') or step.get('double') or step.get('cmd')):

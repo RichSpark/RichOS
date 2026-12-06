@@ -251,6 +251,15 @@ with tempfile.TemporaryDirectory(prefix='steps-walk-test-') as tmp:
                 {'points': ['1,2'], 'cmd': True, 'hover': True}, {'points': ['1,2', '1,2'], 'cmd': 'yes'}):
         got = mod.problems([dict({'op': 'pointer'}, **bad)])
         check('a pointer step %r is refused with a sentence' % (bad,), bool(got), got)
+    seen.clear()
+    mod.step_run('no-such-vm', {'op': 'pointer', 'points': ['300,400', '520,560'], 'opt': True}, Path(tmp))
+    check('pointer with opt passes --opt on a drag', seen and seen[0][1:] == ['no-such-vm', '300,400', '520,560', '--opt'], seen)
+    check('an Option-drag step is valid', mod.problems([{'op': 'pointer', 'points': ['1,2', '3,4'], 'opt': True}]) == [],
+          mod.problems([{'op': 'pointer', 'points': ['1,2', '3,4'], 'opt': True}]))
+    for bad in ({'points': ['1,2'], 'opt': True, 'double': True}, {'points': ['1,2', '1,2'], 'opt': True, 'right': True},
+                {'points': ['1,2'], 'opt': True, 'hover': True}, {'points': ['1,2', '1,2'], 'opt': 'yes'}):
+        got = mod.problems([dict({'op': 'pointer'}, **bad)])
+        check('a pointer step %r is refused with a sentence' % (bad,), bool(got), got)
     check('a one-point double step is valid', mod.problems([{'op': 'pointer', 'points': ['1,2'], 'double': True}]) == [],
           mod.problems([{'op': 'pointer', 'points': ['1,2'], 'double': True}]))
     for bad in ({'points': ['1,2', '1,2'], 'double': True}, {'points': ['1,2'], 'double': True, 'right': True}):
