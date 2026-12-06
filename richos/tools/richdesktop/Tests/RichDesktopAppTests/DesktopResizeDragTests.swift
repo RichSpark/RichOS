@@ -1,3 +1,5 @@
+import AppKit
+import ApplicationServices
 import XCTest
 @testable import RichDesktopApp
 
@@ -98,5 +100,36 @@ final class DesktopResizeDragTests: XCTestCase {
         let proposed = drag.frame(from: window, by: CGPoint(x: 70, y: -29), inside: display)
         XCTAssertEqual(drag.aligned(proposed, of: source, beside: [source, above], inside: display, isCurrent: { _ in true }),
                        CGRect(x: 290, y: 110, width: 930, height: 615))
+    }
+}
+
+final class RestoredDesktopWindowsTests: XCTestCase {
+    func testSweepRecoversOnlyTheExactWindowFromTheOtherDisplay() throws {
+        let app = NSRunningApplication.current
+        let owner = app.processIdentifier
+        let launched = try XCTUnwrap(app.windowLaunchDate)
+        let element = AXUIElementCreateApplication(owner)
+        let original = CGRect(x: 290, y: 145, width: 930, height: 580)
+        let otherDisplay = CGRect(x: 1920, y: 0, width: 1280, height: 800)
+        let neighborFrame = CGRect(x: 2200, y: 90, width: 490, height: 380)
+        let mail = NativeWindow(identity: WindowIdentity(process: owner, launched: launched, number: 4),
+                                application: app, element: element, title: "Mail", document: nil, frame: original)
+        let neighbor = NativeWindow(identity: WindowIdentity(process: owner, launched: launched, number: 8),
+                                    application: app, element: element, title: "Dictionary", document: nil,
+                                    frame: neighborFrame)
+        XCTAssertFalse(original.intersects(otherDisplay))
+        XCTAssertTrue(neighborFrame.intersects(otherDisplay))
+
+        let restored = WindowOrderEntry(number: 4, process: owner, frame: original)
+        let recovered = WindowAccessibility.restoredWindows([mail], addingTo: [neighbor],
+                                                            lookup: { $0 == 4 ? restored : nil },
+                                                            readFrame: { _ in original })
+        XCTAssertEqual(recovered.map(\.identity), [neighbor.identity, mail.identity])
+        XCTAssertEqual(recovered.last?.frame, original)
+
+        let mismatched = WindowAccessibility.restoredWindows([mail], addingTo: [neighbor],
+                                                             lookup: { _ in restored },
+                                                             readFrame: { _ in neighborFrame })
+        XCTAssertEqual(mismatched.map(\.identity), [neighbor.identity])
     }
 }
