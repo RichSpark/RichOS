@@ -187,6 +187,10 @@ final class DesktopGestures: NSObject {
         overlay = nil
     }
 
+    func cancelIfArmed() {
+        if armed { cancel() }
+    }
+
     func arm(_ kind: DockInput.DirectGesture) -> Bool {
         cancel()
         guard input.arm(kind) else { return false }
@@ -202,8 +206,9 @@ final class DesktopGestures: NSObject {
                   let display = displays.first(where: { $0.nativeSafeFrame.contains(event.point) }) else { return }
             let stack = stack(on: display)
             let margin = DesktopResizeDrag.outsideMargin
-            let hit = stack.first { $0.frame.contains(event.point) }
-                ?? stack.first { $0.frame.insetBy(dx: -margin, dy: -margin).contains(event.point) }
+            // A front window's resize border takes precedence over a
+            // background window whose content extends under that border.
+            let hit = stack.first { $0.frame.insetBy(dx: -margin, dy: -margin).contains(event.point) }
             if kind == .resize && hit == nil { cancel(); return }
             let members = stack.map { CanvasGeometry.Member(id: UUID(), frame: $0.frame, groups: []) }
             gesture = Gesture(start: event.point, display: display, press: event.press, kind: kind, stack: stack,
