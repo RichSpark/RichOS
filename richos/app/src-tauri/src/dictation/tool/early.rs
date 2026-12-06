@@ -344,22 +344,23 @@ mod tests {
     }
 
     #[test]
-    fn every_boundary_around_a_late_correction_keeps_only_the_settled_value() {
-        for (whole, old, new) in [
-            ("We need 3 laptops for the new hires in the office, make it 4.", "3", "4"),
-            ("Please order twelve chairs for the conference room next week. Make it fourteen.", "twelve", "fourteen"),
-            ("Meet me on Thursday at the office for the review, I mean Friday.", "Thursday", "Friday"),
-            ("Meet me on Thursday at the office for the review, sorry, Friday.", "Thursday", "Friday"),
-            ("Set the timer for 20 minutes for the pasta, no, 25 minutes.", "20", "25"),
-            ("We meet on Tuesday in the office beside the park, or rather Wednesday.", "Tuesday", "Wednesday"),
+    fn a_partial_edit_cannot_cover_a_finished_correction() {
+        for whole in [
+            "We need 3 laptops for the new hires in the office, make it 4.",
+            "Please order twelve chairs for the conference room next week. Make it fourteen.",
+            "Meet me on Thursday at the office for the review, I mean Friday.",
+            "Meet me on Thursday at the office for the review, sorry, Friday.",
+            "Set the timer for 20 minutes for the pasta, no, 25 minutes.",
+            "We meet on Tuesday in the office beside the park, or rather Wednesday.",
+            "We expect anywhere from twenty to just a little over 25 guests. No, make that 30.",
+            "We can have 20 or maybe a little over 25. No, wait, 30.",
+            "Please bring 20 bags to room four. No, make that 25.",
         ] {
             for (end, _) in whole.match_indices(' ') {
                 let partial = &whole[..end];
                 for edit in [partial.to_owned(), format!("{}.", partial.trim_end_matches([',', '.']))] {
-                    if let Some(joined) = complete(partial, &edit, whole) {
-                        assert!(!joined.contains(old) && joined.contains(new),
-                            "unsafe join at {partial:?} with {edit:?} produced {joined:?}");
-                    }
+                    assert!(complete(partial, &edit, whole).is_none(),
+                        "incomplete edit {edit:?} was reusable for {whole:?}");
                 }
             }
         }
@@ -416,7 +417,7 @@ mod tests {
         let tail = " bring the reports.";
         assert_eq!(
             complete(draft, edited, &format!("{draft}{tail}")),
-            Some(format!("{edited}{tail}"))
+            None
         );
     }
 
@@ -516,7 +517,8 @@ mod tests {
     fn uses_the_completed_request_only_for_the_matching_recording() {
         let partial = "Please let the team know that the prototype will be ready for the next review on day 18.";
         for (rest, expected) in [
-            (" Make that 20.", Some("Ready on day 20.")),
+            ("", Some("Ready on day 18.")),
+            (" Make that 20.", None),
             (" Send it to Lee.", None),
         ] {
             let (mut early, feed) = Early::start(|_, _| {

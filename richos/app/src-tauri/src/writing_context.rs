@@ -68,6 +68,9 @@ impl Context {
     }
 
     pub fn spelling_finishes_sentence(&self, state: &AppState, original: &str) -> bool {
+        if richos_core::writing::model_proposal::needs_full_edit(original) {
+            return false;
+        }
         let Some(rules) = self.current_rules(state) else { return false };
         let corrected = rules.apply(original);
         words(&corrected).any(|word| rules.has_spelling(word))

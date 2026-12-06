@@ -13,10 +13,71 @@ fn hesitation(word: &str) -> bool {
         && word.chars().any(char::is_lowercase)
 }
 
+fn spoken_value(word: &str) -> bool {
+    word.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || matches!(
+            word,
+            "zero" | "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight"
+                | "nine" | "ten" | "eleven" | "twelve" | "thirteen" | "fourteen" | "fifteen"
+                | "sixteen" | "seventeen" | "eighteen" | "nineteen" | "twenty" | "thirty"
+                | "forty" | "fifty" | "sixty" | "seventy" | "eighty" | "ninety" | "hundred"
+                | "thousand" | "million" | "billion" | "dozen" | "half" | "quarter"
+                | "first" | "second" | "third" | "fourth" | "fifth" | "sixth" | "seventh"
+                | "eighth" | "ninth" | "tenth" | "monday" | "tuesday" | "wednesday"
+                | "thursday" | "friday" | "saturday" | "sunday" | "noon" | "midnight"
+        )
+}
+
+// A detached interruption can be a correction without an explicit phrase
+// like "make that". Require preceding speech so an opening answer is intact.
+fn interrupted_statement(lower: &str) -> bool {
+    let mut preceding_speech = false;
+    let mut preceding_value_or_choice = false;
+    let mut previous = "";
+    for clause in lower.split([',', '.', '?', '!', ';', '\n']) {
+        let terms = words(clause);
+        let Some(&first) = terms.first() else { continue };
+        let next = terms.get(1).copied();
+        if preceding_speech && matches!(
+            (first, next),
+            ("no" | "sorry" | "actually", None)
+                | ("no", Some("wait" | "sorry" | "actually"))
+                | ("wait", None)
+                | ("actually" | "sorry", Some("no"))
+                | ("make", Some("it" | "that"))
+                | ("i", Some("mean"))
+        ) {
+            return true;
+        }
+        // Once a value or option has been offered, a later cue can revise it
+        // even when the transcript has no pause or several intervening words.
+        for word in terms {
+            if preceding_value_or_choice
+                && (matches!(word, "no" | "wait" | "actually" | "sorry")
+                    || matches!((previous, word), ("make", "that" | "it") | ("i", "mean")))
+            {
+                return true;
+            }
+            preceding_value_or_choice |= spoken_value(word) || word == "or";
+            previous = word;
+        }
+        preceding_speech |= !matches!(first, "no" | "yes" | "um" | "uh" | "erm")
+            || next.is_some();
+    }
+    false
+}
+
 /// A fluent-looking sentence can still contain instructions or an accidental
 /// repeat. A word-preserving edit cannot decide what the speaker meant here.
 pub fn needs_full_edit(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
+    // Send explicit spoken corrections to the editor regardless of which
+    // value, choice or span of speech the speaker intends to replace.
+    if super::umless::contains_retraction(&lower)
+        || interrupted_statement(&lower)
+    {
+        return true;
+    }
     // These ordinary opening clauses have no earlier instruction to revise.
     // Keep checking every subsequent cue, including repeats of the same words.
     let opening: Vec<_> = lower.split_whitespace().take(6)
@@ -314,6 +375,60 @@ mod tests {
     fn a_dot_in_a_separate_sentence_does_not_form_a_spoken_address() {
         assert!(!needs_full_edit("Meet at the gate. Look for the red dot on the map."));
         assert!(needs_full_edit("Mail Jo at north bank dot org today."));
+    }
+
+    #[test]
+    fn spoken_corrections_require_the_complete_editor() {
+        for raw in [
+            "We expect anywhere from twenty to about 25 guests. No, make that 30.",
+            "Order between 20 and 25. No, wait, 30.",
+            "Order between twenty and twenty-five boxes. Make it thirty.",
+            "We should order anywhere from 20 to about 25 for the meeting. Ah, no, make that 30.",
+            "Set it from 10 through 20. Sorry, change the upper limit to 30.",
+            "Book for 20 guests to about 25 guests. No, make that 30.",
+            "Set aside either 20 or 25. Actually, make that 30.",
+            "Book it for Monday or Tuesday, no wait, Wednesday.",
+            "Order 20–25 boxes. Wait, no, 30.",
+            "Order 20 - 25 boxes. I mean 30.",
+            "Order 20 boxes. No, make it 30 to 35.",
+            "Order 5 boxes, no, make that 6.",
+            "Order twenty-five boxes. No, make that 30.",
+            "Transfer 200 to savings. No, 300.",
+            "Please bring 20 bags to room four. No, make that 25.",
+            "We expect anywhere from twenty to about 25 guests. Uh, no, make that 30.",
+            "We expect anywhere from twenty to just a little over 25 guests. No, make that 30.",
+            "We can have 20 or maybe a little over 25. No, wait, 30.",
+            "Book it for the fifth or maybe the sixth. No, wait, the seventh.",
+            "We need the packages by Thursday for the meeting, actually, Friday.",
+            "Please hold the smaller room for the group, sorry, the larger room.",
+            "We need twenty to thirty chairs. No forty.",
+            "We need twenty to thirty chairs no forty.",
+            "We need twenty to thirty chairs. No around forty.",
+            "We need twenty to thirty chairs. No at least forty.",
+            "We need twenty to thirty chairs no at least forty.",
+            "I could bring the gray or black case no probably the green case.",
+            "Please reserve twenty chairs wait 40.",
+            "Please reserve twenty chairs actually forty.",
+            "Please reserve twenty chairs make that forty.",
+            "Book for Thursday actually Friday.",
+        ] {
+            assert!(needs_full_edit(raw), "{raw}");
+            assert!(super::super::local_automatic(raw).is_none(), "{raw}");
+            assert!(!eligible(raw), "{raw}");
+        }
+        for raw in [
+            "Order between 20 and 25, depending on availability.",
+            "Can we book it for Monday or Tuesday?",
+            "No. No. The case is still open.",
+            "No, I want the other one.",
+            "Please wait for the rest of the group.",
+            "Please wait five minutes.",
+            "We can wait ten minutes.",
+            "Make it blue.",
+            "Please make it blue.",
+        ] {
+            assert!(!needs_full_edit(raw), "{raw}");
+        }
     }
     #[test]
     fn structured_values_can_finish_locally_only_when_preserved() {
