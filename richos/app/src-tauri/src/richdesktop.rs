@@ -107,29 +107,9 @@ pub(super) fn start_for_suite() {
     let Some(bundle) = bundle() else { return };
     let mut command = std::process::Command::new(bundle.join("Contents/MacOS/RichDesktop"));
     command.arg("--start-for-suite");
-    #[cfg(target_os = "macos")]
-    if let Some(previous) = suite_predecessor() {
-        command.arg(previous);
-    }
     let launched = command.status()
         .is_ok_and(|status| status.success());
     if !launched { eprintln!("[richos] RichDesktop background launch unavailable"); }
-}
-
-#[cfg(target_os = "macos")]
-fn suite_predecessor() -> Option<PathBuf> {
-    // The publisher retains the displaced bundle until a later quit. Use the
-    // verified launch receipt to identify that exact image, even if LaunchServices
-    // still reports its original Applications URL.
-    let arrival = crate::update_startup::launch_report().update_arrival?;
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let (activation, identity) = richos_user_update::last_activation_with_id(&home).ok()??;
-    if identity != arrival {
-        return None;
-    }
-    Some(home.join("Applications/.richos-updater")
-        .join(activation.entered.archive_sha256)
-        .join("incoming.app/Contents/Applications/RichDesktop.app/Contents/MacOS/RichDesktop"))
 }
 
 pub fn open() -> Result<(), String> {

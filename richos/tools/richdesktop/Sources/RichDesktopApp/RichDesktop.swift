@@ -4016,19 +4016,14 @@ enum Main {
         let bundle = Bundle.main.bundleURL.standardizedFileURL
         if arguments.count == 4, arguments[1] == "--reopen-updated", let previous = pid_t(arguments[2]),
            previous > 1, getppid() == previous || getppid() == 1 {
-            exit(DesktopUpdate.reopenFromHandoff(bundle: bundle, previous: previous, version: arguments[3]) ? 0 : 1)
+            let span = DesktopTiming.Span()
+            let opened = DesktopUpdate.reopen(bundle: bundle, waitingFor: previous, version: arguments[3], background: true)
+            DesktopTiming.record(.updateRestart, span: span, outcome: opened ? .complete : .issues,
+                                 total: 1, confirmed: opened ? 1 : 0, flush: true)
+            exit(opened ? 0 : 1)
         }
-        if arguments.count == 3, arguments[1] == "--finish-suite-after-quit",
-           let version = DesktopUpdate.version(in: bundle) {
-            exit(DesktopUpdate.finish(bundle: bundle, displaced: URL(fileURLWithPath: arguments[2]),
-                                      version: version, reopenIfAbsent: false) ? 0 : 1)
-        }
-        if (2...3).contains(arguments.count), arguments[1] == "--start-for-suite" {
+        if arguments.count == 2, arguments[1] == "--start-for-suite" {
             guard DesktopPreferences.synchronize() else { exit(1) }
-            if arguments.count == 3, let version = DesktopUpdate.version(in: bundle) {
-                let displaced = URL(fileURLWithPath: arguments[2])
-                exit(DesktopUpdate.finish(bundle: bundle, displaced: displaced, version: version) ? 0 : 1)
-            }
             exit(DesktopLogin.launchQuietly(bundle) ? 0 : 1)
         }
         if arguments.dropFirst().first == "--settings" {
