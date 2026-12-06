@@ -4,20 +4,25 @@ import RichDesktopCore
 
 struct DesktopResizeDrag {
     private static let edgeBand: CGFloat = 12
-    private static let outsideMargin: CGFloat = 6
 
     static func isAtEdge(_ point: CGPoint, of frame: CGRect) -> Bool {
         !frame.insetBy(dx: edgeBand, dy: edgeBand).contains(point)
     }
 
     static func window(at point: CGPoint, in stack: [WindowOrderEntry]) -> WindowOrderEntry? {
-        if let visible = stack.first(where: { $0.frame.contains(point) }),
-           isAtEdge(point, of: visible.frame) {
-            return visible
+        let underPointer = stack.first { $0.frame.contains(point) }
+        for row in stack {
+            if row == underPointer { return row }
+            guard row.frame.insetBy(dx: -edgeBand, dy: -edgeBand).contains(point) else { continue }
+            if let underPointer {
+                // At a shared seam each side belongs to its own window.
+                // Over an overlapping window, the front border takes priority.
+                let overlap = row.frame.intersection(underPointer.frame)
+                guard overlap.width > 0, overlap.height > 0 else { continue }
+            }
+            return row
         }
-        // Only borrow pixels over another window's interior for the
-        // front window's outside border.
-        return stack.first { $0.frame.insetBy(dx: -outsideMargin, dy: -outsideMargin).contains(point) }
+        return nil
     }
 
     private let leading: Bool
