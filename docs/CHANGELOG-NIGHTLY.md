@@ -2,6 +2,15 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.13-nightly.20261206.143
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261206.143)
+
+- Changed Control-Option-R in RichDesktop to resize a window from any side or corner: drag a side to change only its width or height, a corner to change both or drag inside the window and your first movement picks width or height
+- Changed Control-Option-R and Control-Option-S in RichDesktop to stay ready until you drag, click or press Escape, instead of giving up after 8 seconds
+- Improved the icon a window turns into when you resize it below its app's minimum in RichDesktop to fill its tile instead of sitting small in the middle
+- Fixed Control-Option-S in RichDesktop doing nothing when another window opened, moved or closed while you dragged; it now opens the windows you picked and tells you when the rectangle caught none
+
 ## 1.3.13-nightly.20261206.142
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261206.142)
