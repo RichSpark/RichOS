@@ -166,6 +166,7 @@ struct DesktopSettings: View {
     private var palette: DesktopDesign { DesktopDesign(scheme) }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -223,20 +224,6 @@ struct DesktopSettings: View {
                     }
                     .buttonStyle(.borderless)
                     .tint(Color(nsColor: palette.ink))
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-
-                Rectangle().fill(Color(nsColor: palette.line)).frame(width: 1)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    Button("Show RichDesktop Menu", action: commands)
-                        .help("Open all commands here, even when the menu bar icon is hidden.")
-                        .padding(.bottom, 10)
-                    heading("From the keyboard")
-                    shortcuts
-                    if !bindings.unavailable.isEmpty {
-                        note("VoiceOver keeps Control-Option while it is on. For unavailable shortcuts, choose Show RichDesktop Menu above.")
-                    }
                     separator
                     heading("The panels beside the Dock")
                     row("Names on the buttons") {
@@ -255,63 +242,188 @@ struct DesktopSettings: View {
                     note("See-through lets the desktop show through, for when you know the controls by heart. They turn solid under the pointer. On a bright or busy desktop they are harder to read.")
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                Rectangle().fill(Color(nsColor: palette.line)).frame(width: 1)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Button("Show RichDesktop Menu", action: commands)
+                        .help("Open all commands here, even when the menu bar icon is hidden.")
+                        .padding(.bottom, 10)
+                    heading("Shortcuts")
+                    shortcuts
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .padding(8)
         }
-        .frame(width: width, height: min(565, maxHeight))
+        .onChange(of: bindings.recording) { command in
+            if let command {
+                proxy.scrollTo(command == .canvasStepOut ? .stepOut : command)
+            }
+        }
+        }
+        .frame(width: width, height: min(760, maxHeight))
         .modifier(DesktopPopoverChrome())
     }
 
     private var shortcuts: some View {
-        let keys: [(String, [String])] = [
-            ("Overview", ["⌃⌥Space"]), ("Desktop", ["⌃⌥D"]), ("Step out one level", ["⌃⌥↑", "Esc"]),
-            ("Step back in", ["⌃⌥↓"]), ("Back, Forward", ["⌃⌥[", "⌃⌥]"]), ("Save This View", ["⌥⌘S"]),
-            ("Dock…", ["⌃⌥K"]), ("Fill or Back to Size", ["⌃⌥F"]), ("Undo layout change", ["⌃⌥Z"]),
-            ("Saved Views, then type a name", ["⌥Space"]), ("Find a project in RichOS", ["⌘K"]),
-        ]
-        return VStack(spacing: 6) {
-            ForEach(keys, id: \.0) { label, badges in
-                HStack(spacing: 6) {
-                    Text(label)
-                    Spacer(minLength: 8)
-                    ForEach(badges, id: \.self) { badge in
-                        if bindings.unavailable.contains(badge) {
-                            Text(badge + " unavailable").font(.system(size: 14))
-                        } else {
-                            DesktopKeycap(badge)
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            note("Click a shortcut to change it. It works at once.")
+            if bindings.voiceOverActive {
+                note("VoiceOver keeps Control-Option while it is on. Change an unavailable one to keys it leaves free, or choose Show RichDesktop Menu above.")
+            }
+            shortcutGroup("Getting around", rows: [[.overview], [.desktop], [.stepOut, .canvasStepOut], [.stepIn], [.back], [.forward]])
+            shortcutGroup("Finding and saving", rows: [[.saved], [.save], [.findProject]])
+            shortcutGroup("Arranging windows", rows: [[.dock], [.fill], [.layoutUndo]])
+            shortcutGroup("On the Desktop: press, then drag", rows: [[.desktopSweep], [.desktopResize]])
+            if bindings.defaultsUndo != nil {
+                HStack {
+                    Text("All shortcuts are back to their defaults.")
+                    Spacer(minLength: 0)
+                    Button("Undo") { bindings.undoReset() }
                 }
-                .accessibilityElement(children: .combine)
+                .padding(.vertical, 6)
+            } else if bindings.changedCount > 0 {
+                HStack {
+                    Text(bindings.changedCount == 1 ? "1 shortcut changed" : "\(bindings.changedCount) shortcuts changed")
+                    Spacer(minLength: 0)
+                    Button("Put All Back to Defaults") { bindings.resetAll() }
+                }
+                .padding(.vertical, 6)
             }
-            editableShortcut(.desktopSweep)
-            editableShortcut(.desktopResize)
-            if bindings.recording != nil {
-                note("Press the new shortcut. Esc to cancel.")
+            if let refusal = bindings.refusal, bindings.recording == nil {
+                (Text(refusal.lead).bold() + Text(" " + refusal.detail))
+                    .foregroundStyle(Color(nsColor: palette.attention))
             }
-            if let feedback = bindings.feedback { note(feedback) }
         }
-        .padding(.vertical, 6)
         .padding(.horizontal, 10)
+        .onChange(of: bindings.refusal?.lead) { lead in
+            guard let lead else { return }
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+                .announcement: lead + " " + (bindings.refusal?.detail ?? ""),
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ])
+        }
     }
 
-    private func editableShortcut(_ command: DesktopShortcuts.Command) -> some View {
-        HStack(spacing: 6) {
-            Text(command.title).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            let label = bindings.chord(for: command).label
-            if bindings.isRegistered(command) { DesktopKeycap(label) }
-            else { Text(label + " unavailable").font(.system(size: 14)) }
-            Button(bindings.recording == command ? "Cancel" : "Change") {
-                if bindings.recording == command { bindings.cancelRecording() }
-                else { bindings.record(command) }
+    private func shortcutGroup(_ title: String, rows: [[DesktopShortcuts.Command]]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color(nsColor: palette.soft))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 8).padding(.bottom, 4).padding(.horizontal, 9)
+            ForEach(rows, id: \.self) { shortcutRow($0) }
+        }
+    }
+
+    private func shortcutRow(_ commands: [DesktopShortcuts.Command]) -> some View {
+        let primary = commands[0]
+        let editing = bindings.recording.map(commands.contains) == true
+        let afterDrag = primary == .desktopSweep || primary == .desktopResize
+        let backTo = commands.map { $0.standard.label }.joined(separator: " and ")
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(primary.title).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if !editing && commands.contains(where: bindings.isCustom) {
+                    Button { bindings.resetRow(commands) } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Back to " + backTo)
+                    .accessibilityLabel("Back to " + backTo)
+                }
+                ForEach(commands, id: \.self) { shortcutKeycap($0) }
+                if afterDrag {
+                    Text("then drag").font(.system(size: 14)).foregroundStyle(Color(nsColor: palette.soft))
+                }
             }
-            .accessibilityLabel((bindings.recording == command ? "Cancel changing " : "Change ") + command.title + " shortcut")
-            if bindings.isCustom(command) {
-                Button("Reset") { bindings.reset(command) }
-                    .accessibilityLabel("Reset " + command.title + " shortcut")
+            if afterDrag {
+                Text(primary == .desktopSweep ? "Open what you drag around as a live view."
+                     : "Drag a corner inward. Below the app’s minimum, the window becomes an icon.")
+                    .foregroundStyle(Color(nsColor: palette.soft))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if editing { shortcutEditor(commands) }
+        }
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .background(Color(nsColor: palette.selection).opacity(editing || commands.contains(where: bindings.flash.contains) ? 1 : 0),
+                    in: RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .leading) {
+            if editing {
+                Capsule().fill(Color(nsColor: palette.goldText)).frame(width: 3)
             }
         }
+        .background {
+            if editing { DesktopShortcutRegion(bindings: bindings) }
+        }
+        .animation(.easeOut(duration: 0.15), value: bindings.flash)
+        .id(primary)
+    }
+
+    private func shortcutKeycap(_ command: DesktopShortcuts.Command) -> some View {
+        let active = bindings.recording == command
+        let current = bindings.binding(command)
+        let warned = bindings.conflict?.owner == command || bindings.unavailable(command)
+        let printed = active ? (bindings.typed.isEmpty ? "Type shortcut" : bindings.typed)
+                             : (current?.label ?? "Off")
+        let spokenTitle = command == .canvasStepOut ? "Step out on the canvas" : command.title
+        return HStack(spacing: 4) {
+            Button { bindings.record(command) } label: {
+                Text(printed)
+                    .font(.system(size: 14, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color(nsColor: palette.ink))
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .frame(minWidth: active ? 120 : 30)
+                    .background(Color(nsColor: active ? palette.card : palette.ground), in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(
+                        Color(nsColor: active ? palette.goldText : warned ? palette.attention : palette.control),
+                        style: StrokeStyle(lineWidth: active || bindings.conflict?.owner == command ? 2 : 1,
+                                           dash: !active && (current == nil || bindings.unavailable(command)) ? [4, 3] : [])))
+                    .contentShape(Rectangle())
+                    .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(active ? spokenTitle + ": Type shortcut" :
+                spokenTitle + " shortcut: " + (current?.spoken ?? "Off") + ". Press to change.")
+            if bindings.unavailable(command) && !active {
+                Text("Unavailable").font(.system(size: 13)).foregroundStyle(Color(nsColor: palette.attention))
+            }
+        }
+    }
+
+    private func shortcutEditor(_ row: [DesktopShortcuts.Command]) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let conflict = bindings.conflict {
+                (Text(conflict.shortcut.label + " is " + conflict.owner.title + "’s shortcut.").bold()
+                    .foregroundColor(Color(nsColor: palette.attention)) +
+                 Text(" Use it here and " + conflict.owner.title + " has none."))
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Use Here") { bindings.takeConflict() }.buttonStyle(.borderedProminent)
+                        .tint(Color(nsColor: palette.goldText))
+                    Button("Try Another") { bindings.tryAnother() }
+                }
+            } else {
+                if let refusal = bindings.refusal {
+                    (Text(refusal.lead).bold().foregroundColor(Color(nsColor: palette.attention)) + Text(" " + refusal.detail))
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if bindings.recording == .canvasStepOut {
+                    Text("Press one key. This shortcut works only while the RichDesktop canvas has the keyboard. Esc cancels.")
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Press the keys you want. Esc cancels.")
+                }
+                HStack {
+                    Button("Turn Off") { bindings.turnOff() }
+                    if row.contains(where: bindings.isCustom) {
+                        Button("Back to " + row.map { $0.standard.label }.joined(separator: " and ")) { bindings.resetRow(row) }
+                    }
+                    Button("Cancel") { bindings.cancelRecording() }
+                }
+            }
+        }
+        .padding(.top, 3)
     }
 
     private func heading(_ title: String) -> some View {
@@ -400,5 +512,15 @@ struct DesktopWheelHint: View {
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 7)
         .fixedSize(horizontal: true, vertical: true)
         .modifier(DesktopPopoverChrome())
+    }
+}
+
+private struct DesktopShortcutRegion: NSViewRepresentable {
+    let bindings: DesktopShortcuts
+    func makeNSView(context: Context) -> NSView { Region(frame: .zero) }
+    func updateNSView(_ view: NSView, context: Context) { bindings.recordingRegion = view }
+
+    private final class Region: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }

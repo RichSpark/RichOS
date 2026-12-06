@@ -352,8 +352,8 @@ final class DesktopPanels: NSObject {
         default: text = action.title
         }
         guard !disabled.contains(action), let command = action.shortcut,
-              shortcuts?.isRegistered(command) == true else { return text }
-        return text + "  " + command.chord.label
+              shortcuts?.isRegistered(command) == true, let label = shortcuts?.binding(command)?.label else { return text }
+        return text + "  " + label
     }
 
     @objc private func chooseMenuControl(_ sender: NSStatusBarButton) {

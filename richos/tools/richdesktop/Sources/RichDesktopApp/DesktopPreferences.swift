@@ -1,3 +1,4 @@
+import AppKit
 import CoreFoundation
 import Foundation
 import ServiceManagement
@@ -34,7 +35,33 @@ enum DesktopPreferences {
         }
     }
 
-    struct Snapshot: Encodable {
+    struct ProjectShortcut: Encodable {
+        let enabled: Bool
+        let key: String?
+        let code: String?
+        let label: String
+        let control: Bool
+        let option: Bool
+        let shift: Bool
+        let command: Bool
+
+        @MainActor init() {
+            let shortcut = DesktopShortcuts.binding(.findProject, in: DesktopShortcuts.loadChoices())
+            let flags = shortcut?.flags
+            let voiceOverReserved = NSWorkspace.shared.isVoiceOverEnabled &&
+                flags?.contains([.control, .option]) == true
+            enabled = shortcut != nil && !voiceOverReserved
+            key = shortcut?.key
+            code = shortcut?.webCode
+            label = shortcut?.label ?? ""
+            control = flags?.contains(.control) == true
+            option = flags?.contains(.option) == true
+            shift = flags?.contains(.shift) == true
+            command = flags?.contains(.command) == true
+        }
+    }
+
+    @MainActor struct Snapshot: Encodable {
         let alwaysOn = enabled(.alwaysOn)
         let windowDocking = enabled(.windowDocking)
         let loginStatus = DesktopLogin.status
@@ -43,6 +70,7 @@ enum DesktopPreferences {
         let reverseWheel = enabled(.reverseWheel)
         let showButtonNames = enabled(.showButtonNames)
         let seeThroughPanels = enabled(.seeThroughPanels)
+        let projectShortcut = ProjectShortcut()
     }
 
     private static func value(_ key: Key) -> NSNumber? {
@@ -132,7 +160,7 @@ enum DesktopPreferences {
     }
 
     /// The suite calls the bundled binary without starting a second menu bar app.
-    static func answer(_ arguments: ArraySlice<String>, bundle: URL) -> Bool {
+    @MainActor static func answer(_ arguments: ArraySlice<String>, bundle: URL) -> Bool {
         let span = DesktopTiming.Span()
         let operation: DesktopTiming.Operation = arguments.isEmpty ? .settingsRead : .settingsWrite
         var outcome = DesktopTiming.Outcome.issues
