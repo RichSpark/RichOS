@@ -65,6 +65,31 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertGreaterThan(larger.placements[0].frame.width, stack[0].frame.width)
     }
 
+    func testDesktopSweepExpandsTallThreeWindowColumnToWideWorkingArea() throws {
+        let desktop = CGRect(x: 0, y: 25, width: 1920, height: 1000)
+        let work = CGRect(x: 0, y: 69, width: 1920, height: 956)
+        let outsider = UUID()
+        let stack = [
+            WindowPlacement(windowID: outsider, frame: CGRect(x: 0, y: 25, width: 1208, height: 1000)),
+            WindowPlacement(windowID: a, frame: CGRect(x: 1208, y: 25, width: 712, height: 430)),
+            WindowPlacement(windowID: b, frame: CGRect(x: 1208, y: 455, width: 80, height: 75)),
+            WindowPlacement(windowID: c, frame: CGRect(x: 1518, y: 455, width: 402, height: 570)),
+        ]
+        let desk = try XCTUnwrap(WorkingLayout.capture(stack, primary: outsider, links: .init(), area: desktop, scale: 2))
+        let focus = try XCTUnwrap(desk.expandingDesktopSelection([a, b, c], in: work, scale: 2))
+        let frames = Dictionary(uniqueKeysWithValues: focus.placements.map { ($0.windowID, $0.frame) })
+        XCTAssertEqual(focus.placements.map(\.windowID), [a, b, c])
+        XCTAssertEqual(frames[a]?.width, work.width)
+        XCTAssertEqual(frames[a]?.minY, work.minY)
+        XCTAssertEqual(frames[b]?.minY, frames[a]?.maxY)
+        XCTAssertEqual(frames[c]?.minY, frames[a]?.maxY)
+        XCTAssertEqual(frames[b]?.maxX, frames[c]?.minX)
+        XCTAssertEqual(frames[c]?.maxX, work.maxX)
+        XCTAssertEqual(frames[b]?.maxY, work.maxY)
+        XCTAssertEqual(desk.placements, stack)
+        XCTAssertTrue(desk.layout.arrangement.groups.isEmpty)
+    }
+
     func testRecallYieldsToolbarInsteadOfShrinkingThePicturedWindow() throws {
         let safe = CGRect(x: 0, y: 25, width: 1440, height: 850)
         let reserved = CGRect(x: 0, y: 69, width: 1440, height: 806)

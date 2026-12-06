@@ -117,6 +117,67 @@ public struct WorkingLayout: Equatable, Sendable {
         func fits(_ area: CGRect) -> Bool { minimum.width <= area.width && minimum.height <= area.height }
     }
 
+    /// Expand a direct desktop sweep to the working area. Infer the divides
+    /// from the pictured windows, including icon tiles. Keep the real desk
+    /// and its docking links intact for the return.
+    public func expandingDesktopSelection(_ members: Set<UUID>, in area: CGRect,
+                                          scale: CGFloat) -> Self? {
+        let selected = placements.filter { members.contains($0.windowID) }
+        guard let first = selected.first, CanvasGeometry.usable(area) else { return nil }
+        let pieces = selected.map {
+            Piece(id: $0.windowID, tree: .window($0.windowID), frame: $0.frame,
+                  minimum: CGSize(width: 1, height: 1))
+        }
+        var links = DockArrangement()
+        let frames: [UUID: CGRect]
+        if let tree = Self.desktopSplit(pieces), let plan = DockLayout(frame: area, tree: tree).plan(scale: scale) {
+            frames = plan.frames
+            if selected.count > 1 {
+                links.groups[first.windowID] = DockLayout(frame: area, tree: tree)
+                links.looseSizes = Dictionary(uniqueKeysWithValues: selected.map { ($0.windowID, $0.frame.size) })
+            }
+        } else if let packed = Self.arrange(pieces, area: area, scale: scale) {
+            frames = packed
+        } else {
+            return nil
+        }
+        let result = selected.map { item in
+            var item = item
+            item.frame = frames[item.windowID] ?? item.frame
+            return item
+        }
+        let primary = selected.first { $0.windowID == layout.primary }?.windowID ?? first.windowID
+        return Self(placements: result, layout: SavedLayout(area: area, scale: scale,
+                                                            primary: primary, arrangement: links))
+    }
+
+    private static func desktopSplit(_ pieces: [Piece]) -> DockTree? {
+        guard let first = pieces.first else { return nil }
+        if pieces.count == 1 { return first.tree }
+        let bounds = pieces.reduce(CGRect.null) { $0.union($1.frame) }
+        var best: (score: CGFloat, axis: Bool, share: CGFloat, first: [Piece], second: [Piece])?
+        for axis in [true, false] {
+            func low(_ frame: CGRect) -> CGFloat { axis ? frame.minX : frame.minY }
+            func high(_ frame: CGRect) -> CGFloat { axis ? frame.maxX : frame.maxY }
+            let ordered = pieces.sorted { low($0.frame) < low($1.frame) }
+            let length = axis ? bounds.width : bounds.height
+            var edge = high(ordered[0].frame)
+            for i in 1..<ordered.count {
+                let gap = low(ordered[i].frame) - edge
+                if gap >= 0 {
+                    let share = (edge + gap / 2 - low(bounds)) / length
+                    let score = gap / length - abs(share - 0.5)
+                    if best == nil || score > best!.score {
+                        best = (score, axis, share, Array(ordered[..<i]), Array(ordered[i...]))
+                    }
+                }
+                edge = max(edge, high(ordered[i].frame))
+            }
+        }
+        guard let best, let a = desktopSplit(best.first), let b = desktopSplit(best.second) else { return nil }
+        return .split(horizontal: best.axis, share: best.share, first: a, second: b)
+    }
+
     /// Recall uses the saved display as the reference. A fresh sweep zooms
     /// the selected bounds. Drop missing leaves only from the working copy.
     public func fit(_ members: Set<UUID>, in area: CGRect, scale: CGFloat,
