@@ -703,7 +703,10 @@ def main():
             self.click(body['x'] + body['w'] / 2, body['y'] + 20)
             time.sleep(1)
             since, mail_line = self.dictate_here(sample, 'lines-3-mail')
-            texts = [n for n in self.ax('find', '--role', 'AXStaticText', app='Mail') if not n.get('meta') and n.get('w')]
+            # Only the draft's own window: Mail's main window sits behind it and holds static texts too
+            # (its sidebar and "No Message Selected"); the draft's title is its subject.
+            texts = [n for n in self.ax('find', '--role', 'AXStaticText', '--in', 'window', 'RichScribe walk', app='Mail')
+                     if not n.get('meta') and n.get('w')]
             inside = sorted((n for n in texts if body['x'] <= n['x'] < body['x'] + body['w']
                              and body['y'] <= n['y'] < body['y'] + body['h']), key=lambda n: (n['y'], n['x']))
             rows = {}
