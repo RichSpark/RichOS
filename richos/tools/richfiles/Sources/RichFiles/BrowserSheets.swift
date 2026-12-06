@@ -32,6 +32,7 @@ enum BrowserSheet: Identifiable {
     case trashFailures([FileReference])
     case operationIssues([String])
     case interruptedTransfer
+    case cutReplacement(UUID)
     case trash, searchOptions, batch([FileReference]), connect, workspaces, actionPalette, settings, imageViewerSettings
 
     var id: String {
@@ -50,6 +51,7 @@ enum BrowserSheet: Identifiable {
         case .operationIssues: return "operationIssues"
         case .trash: return "trash"
         case .interruptedTransfer: return "interrupted-transfer"
+        case .cutReplacement: return "cut-replacement"
         case .searchOptions: return "searchOptions"
         case .batch: return "batch"
         case .connect: return "connect"
@@ -1321,6 +1323,54 @@ struct InterruptedTransferSheet: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption.weight(.medium))
             Text(url.path).font(.caption).lineLimit(2).truncationMode(.middle).textSelection(.enabled).help(url.path)
+        }
+    }
+}
+
+@MainActor
+struct CutReplacementSheet: View {
+    @ObservedObject var actions: BrowserActions
+    let transferID: UUID
+    @Environment(\.dismiss) private var dismiss
+    @State private var started = ProcessInfo.processInfo.systemUptime
+
+    private var conflicts: [BrowserTransferIssue] { actions.cutReplacementIssues(for: transferID) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Replace the existing file?").font(.headline)
+            Text("The cut file moves here and the previous file goes to Trash. You can undo the replacement.")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(conflicts) { issue in
+                        HStack {
+                            Text(issue.name)
+                            Spacer()
+                            Button("Replace File", role: .destructive) { actions.replaceConflict(issue) }
+                                .disabled(actions.busy)
+                        }
+                    }
+                }
+            }
+            .frame(height: CGFloat(min(conflicts.count, 5)) * 34)
+            if actions.busy || !actions.operationIssues.isEmpty {
+                Text(actions.status).font(.callout)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    RichFilesDiagnostics.record(.move, id: transferID, outcome: .cancelled,
+                                                started: started, total: conflicts.count, confirmed: 0)
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(actions.busy)
+            }
+        }
+        .padding(16)
+        .frame(width: 460)
+        .onChange(of: conflicts.count) { count in
+            if count == 0 && actions.operationIssues.isEmpty { dismiss() }
         }
     }
 }

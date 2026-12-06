@@ -847,6 +847,152 @@ class Walk:
         pixels = list(picture.crop(tuple(round(v) for v in box)).getdata())
         return tuple(round(median(channel)) for channel in zip(*pixels))
 
+    def folder_drop_and_cut_replace(self, theme):
+        root = f"{REMOTE}/move-{theme}"
+        destination = f"{root}/Destination"
+        drag_name, cut_name = "Drag me.txt", "Replace me.txt"
+        drag_file, cut_file = (f"{root}/{name}" for name in (drag_name, cut_name))
+        installed_drag, installed_cut = (f"{destination}/{name}" for name in (drag_name, cut_name))
+
+        def guest(command):
+            code, detail = self.guest(command)
+            if code:
+                raise RuntimeError(detail)
+            return detail.strip()
+
+        q = shlex.quote
+        guest(f"mkdir -p {q(destination)} && printf drag > {q(drag_file)} && "
+              f"printf incoming > {q(cut_file)} && printf previous > {q(installed_cut)} && "
+              f"touch {q(destination + '/Destination marker.txt')}")
+        guest("osascript -e 'set volume with output muted'")
+        self.record(f"{theme}: guest output is muted",
+                    guest("osascript -e 'output muted of (get volume settings)'") == "true")
+        guest(f"defaults write {BUNDLE} richfiles.theme -string {theme}")
+        guest(f"defaults write {BUNDLE} richfiles.windowsKeys -bool false")
+        guest(f"open -a /Applications/RichFiles.app {q(root)}")
+
+        def wait(read, seconds=12):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                value = read()
+                if value:
+                    return value
+                time.sleep(0.25)
+            return None
+
+        def row(name):
+            return self.node(name, "--role", "AXButton")
+
+        source = wait(lambda: row(drag_name))
+        target = wait(lambda: row("Destination"))
+        if not source or not target:
+            raise RuntimeError("The source and folder rows did not appear")
+        x1, y1 = self.center(source)
+        x2, y2 = self.center(target)
+
+        def transfer_ids():
+            log = "/Users/admin/Library/Logs/RichOS/richfiles-timing.jsonl"
+            rows = guest(f"if [[ -f {log} ]]; then cat {log}; fi")
+            return {row["id"] for row in map(json.loads, rows.splitlines()) if row["operation"] in ("move", "copy")}
+
+        before_drop = transfer_ids()
+        code, detail = self.pointer(f"{x2},{y2}", f"{x2},{y2 + 72}", f"{x2},{y2}")
+        if code:
+            raise RuntimeError(detail)
+        transfer = wait(lambda: transfer_ids() - before_drop, seconds=1.5)
+        folder_intact = guest(f"test -f {q(destination + '/Destination marker.txt')} && printf intact") == "intact"
+        self.record(f"{theme}: dropping a folder on its own row does nothing", not transfer and folder_intact)
+
+        code, detail = self.pointer(f"{x1},{y1}", f"{x2},{y2}")
+        if code:
+            raise RuntimeError(detail)
+        moved = lambda: guest(
+            f"if [[ ! -e {q(drag_file)} && -f {q(installed_drag)} ]]; then cat {q(installed_drag)}; fi"
+        ) == "drag"
+        self.record(f"{theme}: dragging a file onto a folder moves it there", wait(moved))
+
+        source = row(cut_name)
+        if not source:
+            raise RuntimeError("The cut source did not appear")
+        code, detail = self.click(*self.center(source))
+        if code:
+            raise RuntimeError(detail)
+        code, detail = self.keystroke("x", COMMAND)
+        if code:
+            raise RuntimeError(detail)
+        if not wait(lambda: self.nodes("--value", "Cut 1 item.") or self.node("Cut 1 item.")):
+            self.shot(f"{theme}-cut-status")
+            raise RuntimeError("The cut shortcut did not mark the source")
+        guest(f"open -a /Applications/RichFiles.app {q(destination)}")
+        marker = wait(lambda: row("Destination marker.txt"))
+        if not marker:
+            raise RuntimeError("The destination fixture did not open")
+        self.click(*self.center(marker))
+
+        def quick_info_windows():
+            script = """ObjC.import('CoreGraphics')
+                JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)))
+                    .filter(w => w.kCGWindowOwnerName === 'RichFiles' &&
+                        w.kCGWindowLayer === $.CGWindowLevelForKey(11))
+                    .map(w => w.kCGWindowNumber))"""
+            return json.loads(guest("osascript -l JavaScript -e " + q(script)))
+
+        self.hover(*self.center(marker))
+        self.record(f"{theme}: Quick Info appears over the fixture row before paste", wait(quick_info_windows))
+
+        def unchanged():
+            return guest(f"cat {q(cut_file)} {q(installed_cut)}") == "incomingprevious"
+
+        code, detail = self.keystroke("v", COMMAND)
+        if code:
+            raise RuntimeError(detail)
+        replace = wait(lambda: self.node("Replace File", "--role", "AXButton"))
+        before = unchanged()
+        self.record(f"{theme}: cut and paste prompts before touching either file", replace and before,
+                    f"both original contents preserved: {before}")
+        if not replace:
+            self.shot(f"{theme}-missing-replace")
+            return
+        # Real pointer motion over the underlying row used to rearm Quick Info even
+        # while the sheet was modal. Give the 650 ms hover delay time to elapse.
+        self.hover(*self.center(marker))
+        panel = wait(quick_info_windows, seconds=1.5)
+        self.record(f"{theme}: Quick Info stays hidden while the replacement popup is open", not panel)
+        self.shot(f"{theme}-replace-popup")
+        cancel = self.node("Cancel", "--role", "AXButton")
+        if not cancel:
+            raise RuntimeError("The replacement popup has no Cancel button")
+        self.click(*self.center(cancel))
+        dismissed = wait(lambda: not self.node("Replace File", "--role", "AXButton"))
+        self.record(f"{theme}: Cancel keeps both files", dismissed and unchanged())
+
+        paste_menu = self.node("Paste")
+        if not paste_menu:
+            raise RuntimeError("The Paste toolbar control did not appear")
+        code, detail = self.click(*self.center(paste_menu))
+        if code:
+            raise RuntimeError(detail)
+        paste_item = wait(lambda: self.node("Paste", "--role", "AXMenuItem"))
+        if not paste_item:
+            self.record(f"{theme}: toolbar Paste opens the replacement popup", False, "Paste menu item missing")
+            self.shot(f"{theme}-missing-toolbar-paste")
+            self.key(53)
+            return
+        code, detail = self.click(*self.center(paste_item))
+        if code:
+            raise RuntimeError(detail)
+        replace = wait(lambda: self.node("Replace File", "--role", "AXButton"))
+        self.record(f"{theme}: toolbar Paste opens the replacement popup", replace and unchanged())
+        if not replace:
+            self.shot(f"{theme}-missing-toolbar-replace")
+            return
+        self.click(*self.center(replace))
+        replaced = lambda: guest(
+            f"if [[ ! -e {q(cut_file)} ]]; then cat {q(installed_cut)}; fi"
+        ) == "incoming"
+        self.record(f"{theme}: Replace moves the cut file over the existing file", wait(replaced))
+        self.shot(f"{theme}-replaced")
+
     def transfers(self, theme):
         root = f"{REMOTE}/transfers"
         source, destination = f"{root}/Source", f"{root}/Destination"
@@ -1714,6 +1860,8 @@ def main():
     parser.add_argument("--themes", default="daybreak,sovereign", help="RichFiles themes to walk, in order")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fixes", action="store_true", help="walk only the handover review's fixes")
+    mode.add_argument("--folder-drop-and-cut-replace", action="store_true",
+                      help="verify file-on-folder drop and the cut-paste replacement popup")
     mode.add_argument("--transfers", action="store_true", help="walk real paste and drag selection between two panes")
     mode.add_argument("--disk-usage", action="store_true", help="verify wheel exploration and zoom containment")
     mode.add_argument("--sheets", action="store_true", help="open every sheet with a default button and measure it")
@@ -1733,6 +1881,9 @@ def main():
                 if args.disk_usage:
                     walk.disk_usage(theme)
                     walk.quit()
+                elif args.folder_drop_and_cut_replace:
+                    walk.folder_drop_and_cut_replace(theme)
+                    walk.quit()
                 elif args.transfers:
                     walk.transfers(theme)
                     walk.quit()
@@ -1749,6 +1900,9 @@ def main():
                 walk.record(f"{theme}: walk step raised", False, repr(error)[:300])
                 walk.quit()
     finally:
+        if args.folder_drop_and_cut_replace:
+            run([HERE / "guest.sh", args.vm, "--pull",
+                 "/Users/admin/Library/Logs/RichOS/richfiles-timing.jsonl", args.out / "timing.jsonl"])
         gone = walk.quit()
         walk.record("RichFiles is quit and its process is gone", gone)
     failed = [c for c in walk.checks if not c["ok"]]

@@ -542,6 +542,20 @@ final class BrowserActionsTests: XCTestCase {
     }
 
     @MainActor
+    func testFolderDragRefusesItselfAndDescendantsButAllowsSiblingWithSharedPrefix() async throws {
+        try await withFixture { root, _, _ in
+            let folder = try FileOperations.createFolder(in: root, named: "Folder")
+            let child = try FileOperations.createFolder(in: folder.url, named: "Child")
+            let sibling = try FileOperations.createFolder(in: root, named: "Folder Extended")
+            let drag = BrowserDragSelection(primary: folder, sources: [folder])
+
+            XCTAssertTrue(drag.containsDropFolder(folder.url, identity: folder.identity))
+            XCTAssertTrue(drag.containsDropFolder(child.url, identity: child.identity))
+            XCTAssertFalse(drag.containsDropFolder(sibling.url, identity: sibling.identity))
+        }
+    }
+
+    @MainActor
     func testTransferQueuePausesForAConflictThenContinuesOnRequest() async throws {
         try await withFixture { root, destination, board in
             let first = try write("incoming", named: "Conflict.txt", in: root)

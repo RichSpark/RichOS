@@ -283,7 +283,8 @@ final class ItemQuickInfo {
         var size: CGFloat = 16
     }
 
-    func moved(over url: URL, at screenPoint: NSPoint) {
+    func moved(over url: URL, at screenPoint: NSPoint, in window: NSWindow?) {
+        guard let window, window.attachedSheet == nil else { return }
         if shownFor == url { return }
         if pendingFor == url, abs(screenPoint.x - point.x) < 3, abs(screenPoint.y - point.y) < 3 { return }
         hide()
@@ -292,7 +293,7 @@ final class ItemQuickInfo {
         point = screenPoint
         installMonitor()
         let showHidden = showHidden
-        pending = Task { [weak self] in
+        pending = Task { [weak self, weak window] in
             try? await Task.sleep(for: Self.delay)
             guard !Task.isCancelled else { return }
             var lines = info.lines
@@ -303,6 +304,10 @@ final class ItemQuickInfo {
                 }.value
                 guard !Task.isCancelled else { return }
                 if let count { lines.insert(.init(label: "Contains", value: count == 1 ? "1 item" : "\(count) items"), at: 1) }
+            }
+            guard let window, window.attachedSheet == nil else {
+                self?.hide()
+                return
             }
             self?.show(lines, for: url)
         }

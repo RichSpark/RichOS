@@ -118,6 +118,7 @@ struct BrowserTransferRequest: Sendable {
     /// A retry should still apply to the same destination folder.
     let destination: BrowserTransferDestination?
     var revealIn: UUID? = nil
+    var confirmCutReplacement = false
 }
 
 struct BrowserTransferArrival {
@@ -156,7 +157,8 @@ extension BrowserTransferRequest {
             return BrowserTransferSource.captured(selected)
         }
         return Self(sources: captured, folder: target.url, move: move, conflict: conflict,
-                    clipboardGeneration: clipboardGeneration, destination: target, revealIn: revealIn)
+                    clipboardGeneration: clipboardGeneration, destination: target, revealIn: revealIn,
+                    confirmCutReplacement: confirmCutReplacement)
     }
 }
 
@@ -181,8 +183,18 @@ struct BrowserDragSelection: Sendable {
         return UUID(uuidString: String(value.dropFirst(pasteboardPrefix.count)))
     }
 
+    func containsDropFolder(_ url: URL, identity: FileIdentity?) -> Bool {
+        sources.contains { source in
+            source.identity == identity || url.path == source.url.path || url.path.hasPrefix(source.url.path + "/")
+        }
+    }
+
     func moves(to destination: BrowserTransferDestination, option: Bool) -> Bool {
-        sources.allSatisfy { $0.identity.device == destination.device } != option
+        moves(toDevice: destination.device, option: option)
+    }
+
+    func moves(toDevice device: Int32, option: Bool) -> Bool {
+        sources.allSatisfy { $0.identity.device == device } != option
     }
 }
 
