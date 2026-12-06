@@ -32,6 +32,8 @@ fn spoken_value(word: &str) -> bool {
 // like "make that". Require preceding speech so an opening answer is intact.
 fn interrupted_statement(lower: &str) -> bool {
     let mut preceding_speech = false;
+    let mut preceding_value_or_choice = false;
+    let mut previous = "";
     for clause in lower.split([',', '.', '?', '!', ';', '\n']) {
         let terms = words(clause);
         let Some(&first) = terms.first() else { continue };
@@ -47,22 +49,17 @@ fn interrupted_statement(lower: &str) -> bool {
         ) {
             return true;
         }
-        // The recognizer can omit both the pause before the correction and
-        // the comma after it. Look at the cue and replacement themselves.
-        for (index, pair) in terms.windows(2).enumerate() {
-            let before = index.checked_sub(1).map(|i| terms[i]);
-            let ordinary_wait = pair[0] == "wait" && matches!(
-                before,
-                Some("please" | "to" | "can" | "could" | "will" | "would" | "should"
-                    | "must" | "we" | "you" | "they" | "and")
-            );
-            if (preceding_speech || before.is_some())
-                && !ordinary_wait
-                && matches!(pair[0], "no" | "wait" | "actually" | "sorry")
-                && spoken_value(pair[1])
+        // Once a value or option has been offered, a later cue can revise it
+        // even when the transcript has no pause or several intervening words.
+        for word in terms {
+            if preceding_value_or_choice
+                && (matches!(word, "no" | "wait" | "actually" | "sorry")
+                    || matches!((previous, word), ("make", "that" | "it") | ("i", "mean")))
             {
                 return true;
             }
+            preceding_value_or_choice |= spoken_value(word) || word == "or";
+            previous = word;
         }
         preceding_speech |= !matches!(first, "no" | "yes" | "um" | "uh" | "erm")
             || next.is_some();
@@ -406,6 +403,10 @@ mod tests {
             "Please hold the smaller room for the group, sorry, the larger room.",
             "We need twenty to thirty chairs. No forty.",
             "We need twenty to thirty chairs no forty.",
+            "We need twenty to thirty chairs. No around forty.",
+            "We need twenty to thirty chairs. No at least forty.",
+            "We need twenty to thirty chairs no at least forty.",
+            "I could bring the gray or black case no probably the green case.",
             "Please reserve twenty chairs wait 40.",
             "Please reserve twenty chairs actually forty.",
             "Please reserve twenty chairs make that forty.",
