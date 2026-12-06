@@ -33,7 +33,7 @@ enum DesktopUpdate {
         catch { return false }
     }
 
-    static func finish(bundle: URL, displaced: URL, version expected: String) -> Bool {
+    static func finish(bundle: URL, displaced: URL, version expected: String, reopenIfAbsent: Bool = true) -> Bool {
         let span = DesktopTiming.Span()
         let installed = canonical(bundle.appendingPathComponent(executable))
         let displacedPath = canonical(displaced)
@@ -45,26 +45,15 @@ enum DesktopUpdate {
         }
         let predecessors = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
             .filter(isPredecessor)
+        if predecessors.isEmpty && !reopenIfAbsent { return true }
         var finished = false
         defer {
             DesktopTiming.record(.updateRestart, span: span, outcome: finished ? .complete : .issues,
                                  total: 1, confirmed: finished ? 1 : 0, flush: true)
         }
-        // Give the retiring app its normal window and docking cleanup first.
-        // The update notice alone cannot retire a predecessor stuck in AppKit's
-        // asynchronous quit. Only an image displaced by this installation's updater is eligible.
-        if !waitForExit(predecessors, seconds: 2) {
-            for app in predecessors where isPredecessor(app) {
-                _ = app.terminate()
-            }
-            if !waitForExit(predecessors, seconds: 8) {
-                for app in predecessors where isPredecessor(app) {
-                    NSLog("RichDesktop update reopen: retiring unresponsive predecessor pid %d", app.processIdentifier)
-                    _ = app.forceTerminate()
-                }
-                guard waitForExit(predecessors, seconds: 4) else { return false }
-            }
-        }
+        // The predecessor owns its UI state. The update notification asks it
+        // to save and quit. This observer must never force it to do so.
+        guard waitForExit(predecessors, seconds: 20) else { return false }
         finished = reopen(bundle: bundle, waitingFor: 0, version: expected, background: true)
         return finished
     }
@@ -115,6 +104,21 @@ enum DesktopUpdate {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
         return applications.allSatisfy(\.isTerminated)
+    }
+
+    static func reopenFromHandoff(bundle: URL, previous: pid_t, version expected: String) -> Bool {
+        // Nightly 141 starts this exact child only after its edit has closed.
+        // A handoff from a still-running parent is the authority to recover
+        // its AppKit quit deadlock. A startup helper has no such authority.
+        if getppid() == previous, let app = NSRunningApplication(processIdentifier: previous),
+           app.bundleIdentifier == Bundle.main.bundleIdentifier,
+           let path = imagePath(of: previous), let journal = journalContaining(path),
+           earlierImage(path, in: journal), version(in: bundle) == expected,
+           !waitForExit([app], seconds: 8), getppid() == previous, imagePath(of: previous) == path {
+            NSLog("RichDesktop update reopen: retiring a predecessor that began its handoff pid %d", previous)
+            _ = app.forceTerminate()
+        }
+        return reopen(bundle: bundle, waitingFor: previous, version: expected, background: true)
     }
 
     static func reopen(bundle: URL, waitingFor previous: pid_t, version expected: String,

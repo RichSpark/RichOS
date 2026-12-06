@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// An edit owns a value copy. Discarding it leaves the original library and every real window alone.
-public struct CanvasArrangement {
+public struct CanvasArrangement: Codable {
     public private(set) var workspace: Workspace
     private var history: [Workspace] = []
 

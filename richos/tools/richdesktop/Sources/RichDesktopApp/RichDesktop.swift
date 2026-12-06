@@ -119,6 +119,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var groupMembers: [UUID: [UUID]] = [:]
     private var edit: CanvasArrangement?
     private var editSelection: Set<UUID> = []
+    private struct ArrangementDraft: Codable {
+        let edit: CanvasArrangement
+        let selection: Set<UUID>
+        let before: [UUID: CGRect]
+        let namingGroup: UUID?
+        let groupName: String?
+    }
+    private var arrangementDraft: URL {
+        store.file.deletingLastPathComponent().appendingPathComponent("ArrangementDraft.json")
+    }
     private var canvasScale: CGFloat = 1
     private var arrangeViewport: (bounds: CGRect, scale: CGFloat)?
     private var beforeArrange: [UUID: CGRect] = [:]
@@ -130,6 +140,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var membersPopup: DesktopPopup?
     private var memberOrder: [UUID] = []
     private var groupNameEditor: DesktopPopup?
+    private var groupNameDraft = ""
     private var namingGroup: UUID?
     private var askedForAccessibility = false
     private var authorizingAccessibility = false
@@ -359,6 +370,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(preferencesChanged(_:)),
             name: DesktopPreferences.changed, object: Bundle.main.bundleURL.standardizedFileURL.path,
             suspensionBehavior: .deliverImmediately)
+        restoreArrangementDraft()
         if !backgroundOnly { requestPreviewPermission(ifNeeded: DesktopPreferences.takePreviewPermissionRequest()) }
         if let url = pendingURL {
             pendingURL = nil
@@ -418,7 +430,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if readyToQuit { return .terminateNow }
-        if preparingToQuit { return .terminateCancel }
+        if preparingToQuit || !saveArrangementDraft() { return .terminateCancel }
         preparingToQuit = true
         Task {
             await prepareToQuit()
@@ -469,8 +481,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pendingUpdate = Task { [weak self] in
             while let self, !Task.isCancelled {
                 guard DesktopUpdate.version(in: bundle) == version else { return }
-                if self.edit == nil, self.settingsWindow?.isVisible != true, NSApp.modalWindow == nil, self.reopening == nil {
+                if self.settingsWindow?.isVisible != true, NSApp.modalWindow == nil, self.reopening == nil {
                     guard !self.preparingToQuit else { return }
+                    if !self.saveArrangementDraft() {
+                        try? await Task.sleep(for: .seconds(1))
+                        continue
+                    }
                     self.preparingToQuit = true
                     // AppKit's terminate-later loop can block the task that
                     // would reply when terminate is called from this actor.
@@ -2328,6 +2344,39 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         focusArrangement()
     }
 
+    private func saveArrangementDraft() -> Bool {
+        guard let edit else { return true }
+        do {
+            let draft = ArrangementDraft(edit: edit, selection: editSelection, before: beforeArrange,
+                                         namingGroup: namingGroup, groupName: namingGroup == nil ? nil : groupNameDraft)
+            try FileManager.default.createDirectory(at: arrangementDraft.deletingLastPathComponent(),
+                                                   withIntermediateDirectories: true,
+                                                   attributes: [.posixPermissions: 0o700])
+            try JSONEncoder().encode(draft).write(to: arrangementDraft, options: .atomic)
+            return true
+        } catch {
+            surface.showNotice("RichDesktop will wait to restart until it can save this arrangement.")
+            return false
+        }
+    }
+
+    private func restoreArrangementDraft() {
+        guard !storageProblem, let data = try? Data(contentsOf: arrangementDraft),
+              let draft = try? JSONDecoder().decode(ArrangementDraft.self, from: data),
+              let workspace = workspace(for: draft.edit.workspace.id) else { return }
+        backgroundOnly = false
+        let view = DesktopView.canvas(workspace.id)
+        show(view, record: false)
+        edit = draft.edit
+        editSelection = draft.selection
+        beforeArrange = draft.before
+        let bounds = CanvasGeometry.enclosingFrame(workspace.items.map(\.frame))
+        if !bounds.isNull { arrangeViewport = (bounds, canvasScale) }
+        render()
+        focusArrangement()
+        if let group = draft.namingGroup { editGroupName(group, draft: draft.groupName ?? "") }
+    }
+
     private func focusArrangement() {
         panel.permitsKeyboardFocus = true
         panel.makeKey()
@@ -2341,6 +2390,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func endArrange() {
+        do {
+            if FileManager.default.fileExists(atPath: arrangementDraft.path) {
+                try FileManager.default.removeItem(at: arrangementDraft)
+            }
+        } catch {
+            surface.showNotice("RichDesktop could not remove the saved arrangement draft. Try again.")
+            return
+        }
         arrangeViewport = nil
         beforeArrange = [:]
         edit = nil
@@ -2398,12 +2455,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : "\(count) windows are out of this workspace. They stay open, and Add Windows brings them back."
     }
 
-    private func editGroupName(_ id: UUID) {
+    private func editGroupName(_ id: UUID, draft: String = "") {
         clearGroupName()
         guard let tile = surface.tiles.first(where: { $0.id == id && $0.kind == .group }) else { return }
-        let editor = DesktopPopup(title: "Group Name", content: DesktopGroupNameEditor(original: tile.title) { [weak self] name in
-            self?.commitGroupName(name)
-        })
+        groupNameDraft = draft
+        let content = DesktopGroupNameEditor(draft: draft, original: tile.title,
+                                             changed: { [weak self] in self?.groupNameDraft = $0 },
+                                             commit: { [weak self] in self?.commitGroupName($0) })
+        let editor = DesktopPopup(title: "Group Name", content: content)
         editor.onCancel = { [weak self] in self?.escapeCanvas() }
         groupNameEditor = editor
         namingGroup = id
@@ -2438,6 +2497,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         groupNameEditor = nil
         namingGroup = nil
+        groupNameDraft = ""
     }
 
     private func dragArrangement(_ tile: CanvasTile, from start: CGPoint, to end: CGPoint, resize: Bool) {
@@ -3956,7 +4016,12 @@ enum Main {
         let bundle = Bundle.main.bundleURL.standardizedFileURL
         if arguments.count == 4, arguments[1] == "--reopen-updated", let previous = pid_t(arguments[2]),
            previous > 1, getppid() == previous || getppid() == 1 {
-            exit(DesktopUpdate.reopen(bundle: bundle, waitingFor: previous, version: arguments[3]) ? 0 : 1)
+            exit(DesktopUpdate.reopenFromHandoff(bundle: bundle, previous: previous, version: arguments[3]) ? 0 : 1)
+        }
+        if arguments.count == 3, arguments[1] == "--finish-suite-after-quit",
+           let version = DesktopUpdate.version(in: bundle) {
+            exit(DesktopUpdate.finish(bundle: bundle, displaced: URL(fileURLWithPath: arguments[2]),
+                                      version: version, reopenIfAbsent: false) ? 0 : 1)
         }
         if (2...3).contains(arguments.count), arguments[1] == "--start-for-suite" {
             guard DesktopPreferences.synchronize() else { exit(1) }
