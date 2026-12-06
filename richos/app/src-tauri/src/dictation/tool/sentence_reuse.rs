@@ -116,14 +116,16 @@ mod tests {
         let previous = "We reviewed the work first. Um, the remaining boxes are in the room beside the stairs.";
         let edited =
             "We reviewed the work first. The remaining boxes are in the room beside the stairs.";
-        let draft = format!("{previous} Move the delivery to Saturday. morning. Sorry.");
-        let result = format!(
-            "{previous} Move the delivery to Saturday morning. Sorry, I mean Sunday morning, if that works."
-        );
+        let draft = format!("{previous} Bring two");
+        let result = format!("{previous} Bring the bags.");
         assert_eq!(
             complete(&draft, edited, &result).as_deref(),
-            Some(format!("{edited} Move the delivery to Sunday morning, if that works.").as_str())
+            Some(format!("{edited} Bring the bags.").as_str())
         );
+        let correction = format!(
+            "{previous} Move the delivery to Saturday morning. Sorry, I mean Sunday morning, if that works."
+        );
+        assert!(complete(&draft, edited, &correction).is_none());
         assert!(
             complete(
                 &draft,
