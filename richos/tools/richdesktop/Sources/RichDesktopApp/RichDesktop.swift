@@ -1065,8 +1065,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             guard self.current == .desktop else {
                 if kind == .sweep {
+                    let span = DesktopTiming.Span()
                     self.trace.info("direct desktop sweep requested outside Desktop")
                     self.showFocusNotice("Go to Desktop to sweep windows.")
+                    DesktopTiming.record(.sweepFeedback, span: span, outcome: .unavailable)
                 }
                 return
             }
@@ -2128,6 +2130,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktopGestureBusy = true
         refreshDocking()
         let token = generation
+        let feedback = DesktopTiming.Span()
         let selected = Set(chosen.map(\.number))
         let tiles = chosen.compactMap { desktopGestures.tile(number: $0.number) }
         Task { [weak self] in
@@ -2182,6 +2185,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let omitted = chosen.count - members.count
             if omitted > 0 {
                 self.trace.notice("direct desktop sweep omitted \(omitted, privacy: .public) unavailable targets")
+                DesktopTiming.record(.sweepFeedback, span: feedback, outcome: .issues,
+                                     total: chosen.count, confirmed: members.count)
             }
             self.show(.focus(self.desktopTile, members, single: members.count == 1),
                       directSweep: (animation, omitted > 0))
