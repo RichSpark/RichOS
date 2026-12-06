@@ -264,6 +264,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return nil
         }
         configure(desktopDock)
+        desktopDock.allowsPointerPress = { [weak self] in self?.desktopGestures.ownsPointer != true }
         continueLaunch()
     }
 

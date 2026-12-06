@@ -121,6 +121,7 @@ final class DockDrag {
     var notice: (String) -> Void = { _ in }
     var clearNotice: () -> Void = {}
     var changed: () -> Void = {}
+    var allowsPointerPress: () -> Bool = { true }
 
     init(native: NativeFocus, borrowed: Bool = false) {
         self.native = native
@@ -255,6 +256,7 @@ final class DockDrag {
     private func receive(_ event: DockInput.Pointer) {
         guard enabled, grip == nil else { return }
         if event.type == .leftMouseDown {
+            guard allowsPointerPress() else { return }
             undoOutline.clear()
             if let command {
                 guard let row = event.pressedWindow, row.process != getpid(), !command.revealing else { return }

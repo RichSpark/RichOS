@@ -76,6 +76,7 @@ final class DesktopGestures: NSObject {
     private var overlay: NSPanel?
     private let picture = DesktopGesturePicture()
     private var armed = false
+    var ownsPointer: Bool { armed || gesture != nil }
     private(set) var tiles: [WindowIdentity: Tile] = [:]
     private var visible = false
     var onSweep: (([WindowOrderEntry], DisplayCoordinates) -> Void)?
