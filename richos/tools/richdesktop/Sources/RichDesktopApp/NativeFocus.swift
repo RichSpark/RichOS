@@ -530,8 +530,8 @@ private final class NativePlacementQueue: @unchecked Sendable {
                           let limits = WorkingLayout.measuredLimits(answers.map { ($0.id, $0.requested, $0.observed) })
                     else { return nil }
                     return together ? working.refitting(original, limits: limits)
-                             : working.accommodating(refusal.id, observed: refusal.observed,
-                                                     original: original, limits: limits)
+                             : working.correctingSizeRefusal(refusal.id, observed: refusal.observed,
+                                                            original: original, limits: limits)
                 }
                 let answer = self.placeVerified(request, generation: generation)
                 result.sizes = answer.sizes

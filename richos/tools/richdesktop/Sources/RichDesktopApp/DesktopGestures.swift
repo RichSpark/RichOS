@@ -70,6 +70,7 @@ final class DesktopGestures: NSObject {
     }
 
     func add(_ window: NativeWindow, at frame: CGRect, on display: DisplayCoordinates, minimum: CGSize) {
+        let frame = tileFrame(frame, in: display.nativeSafeFrame)
         let panel = NSPanel(contentRect: display.appKitRect(fromNative: frame),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -93,9 +94,18 @@ final class DesktopGestures: NSObject {
 
     func update(_ tile: Tile, to frame: CGRect) {
         var tile = tile
+        let frame = tileFrame(frame, in: tile.display.nativeSafeFrame)
         tile.frame = frame
         tile.panel.setFrame(tile.display.appKitRect(fromNative: frame), display: true)
         tiles[tile.window.identity] = tile
+    }
+
+    private func tileFrame(_ frame: CGRect, in safe: CGRect) -> CGRect {
+        // Keep a small target for both a pointer and a recognizable icon.
+        let width = min(safe.width, max(32, frame.width))
+        let height = min(safe.height, max(32, frame.height))
+        return CGRect(x: max(safe.minX, min(frame.minX, safe.maxX - width)),
+                      y: max(safe.minY, min(frame.minY, safe.maxY - height)), width: width, height: height)
     }
 
     func remove(_ identity: WindowIdentity) {

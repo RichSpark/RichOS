@@ -8,6 +8,7 @@ public struct WorkingLayout: Equatable, Sendable {
     public private(set) var previewOnly: Set<UUID> = []
     public private(set) var overlaps = false
     public private(set) var scaledDown = false
+    private var reflowsAfterSizeRefusal = false
 
     public init(placements: [WindowPlacement], layout: SavedLayout) {
         self.placements = placements
@@ -147,8 +148,10 @@ public struct WorkingLayout: Equatable, Sendable {
             return item
         }
         let primary = selected.first { $0.windowID == layout.primary }?.windowID ?? first.windowID
-        return Self(placements: result, layout: SavedLayout(area: area, scale: scale,
-                                                            primary: primary, arrangement: links))
+        var expanded = Self(placements: result, layout: SavedLayout(area: area, scale: scale,
+                                                                    primary: primary, arrangement: links))
+        expanded.reflowsAfterSizeRefusal = true
+        return expanded
     }
 
     private static func desktopSplit(_ pieces: [Piece]) -> DockTree? {
@@ -307,6 +310,12 @@ public struct WorkingLayout: Equatable, Sendable {
         guard frames.keys == original.keys else { return nil }
         return DockChange(name: "Fit View", before: layout.arrangement, after: fitted.layout.arrangement,
                           original: original, result: frames)
+    }
+
+    public func correctingSizeRefusal(_ id: UUID, observed: CGSize, original: [UUID: CGRect],
+                                      limits: [UUID: CGSize]) -> DockChange? {
+        accommodating(id, observed: observed, original: original, limits: limits)
+            ?? (reflowsAfterSizeRefusal ? refitting(original, limits: limits) : nil)
     }
 
     /// A real app may reveal a minimum or cell size only during placement.
