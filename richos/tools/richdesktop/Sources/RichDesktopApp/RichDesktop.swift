@@ -194,7 +194,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.onClick = { [weak self] in self?.click($0) }
         surface.onFrame = { [weak self] in self?.frame($0, commit: $1) }
         desktopGestures.onSweep = { [weak self] in self?.sweepDesktop($0, display: $1) }
-        desktopGestures.onResize = { [weak self] in self?.resizeDesktop($0, to: $1, on: $2) }
+        desktopGestures.onResize = { [weak self] in self?.resizeDesktop($0, to: $1, on: $2, snapped: $3) }
         desktopGestures.onOpen = { [weak self] in self?.openDesktopTile($0) }
         desktopGestures.onDisarm = { [weak self] in self?.dismissFocusNotice() }
         surface.onScroll = { [weak self] in self?.scroll($0, at: $1) }
@@ -2171,19 +2171,32 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func resizeDesktop(_ row: WindowOrderEntry, to frame: CGRect, on display: DisplayCoordinates) {
-        guard current == .desktop, !desktopGestureBusy, !returning, !desktopDock.busy else { return }
+    private func resizeDesktop(_ row: WindowOrderEntry, to frame: CGRect, on display: DisplayCoordinates, snapped: Bool) {
+        let snap = snapped ? DesktopTiming.Span() : nil
+        guard current == .desktop, !desktopGestureBusy, !returning, !desktopDock.busy else {
+            if let snap { DesktopTiming.record(.desktopResizeSnap, span: snap, outcome: .unavailable, total: 1) }
+            return
+        }
         desktopGestureBusy = true
         refreshDocking()
         let token = generation
         let tile = desktopGestures.tile(number: row.number)
         Task { [weak self] in
             guard let self else { return }
-            defer { self.desktopGestureBusy = false; self.refreshDocking() }
+            var confirmed = false
+            defer {
+                if let snap {
+                    DesktopTiming.record(.desktopResizeSnap, span: snap, outcome: confirmed ? .complete : .issues,
+                                         total: 1, confirmed: confirmed ? 1 : 0)
+                }
+                self.desktopGestureBusy = false
+                self.refreshDocking()
+            }
             let window: NativeWindow
             if let tile {
                 guard frame.width >= tile.minimum.width, frame.height >= tile.minimum.height else {
                     self.desktopGestures.update(tile, to: frame)
+                    confirmed = self.desktopGestures.tiles[tile.window.identity]?.frame == frame
                     return
                 }
                 guard await self.focus.setDesktopMinimized(false, window: tile.window) else { return }
@@ -2212,6 +2225,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if fixed {
                 if frame.width < window.frame.width || frame.height < window.frame.height {
                     await self.compactDesktopWindow(window, to: frame, on: display, minimum: window.frame.size)
+                    confirmed = self.desktopGestures.tiles[window.identity]?.frame == frame
                 }
                 return
             }
@@ -2222,12 +2236,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let result = await self.focus.placeDock(request)
             guard self.generation == token, self.dockingSuspensions.isEmpty else { return }
             if result.accepted != nil {
+                confirmed = true
                 self.trace.info("desktop resize accepted")
             } else if let refusal = result.refusal, result.unrestored.isEmpty,
                       refusal.observed.width > frame.width || refusal.observed.height > frame.height {
                 let minimum = CGSize(width: refusal.observed.width > frame.width ? refusal.observed.width : 1,
                                      height: refusal.observed.height > frame.height ? refusal.observed.height : 1)
                 await self.compactDesktopWindow(window, to: frame, on: display, minimum: minimum)
+                confirmed = self.desktopGestures.tiles[window.identity]?.frame == frame
             } else {
                 self.trace.notice("desktop resize could not verify the requested frame")
                 self.showFocusNotice("That window could not be resized.")

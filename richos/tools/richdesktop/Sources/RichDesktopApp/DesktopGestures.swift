@@ -54,6 +54,50 @@ struct DesktopResizeDrag {
         }
         return result
     }
+
+    func aligned(_ frame: CGRect, of source: WindowOrderEntry, beside stack: [WindowOrderEntry],
+                 inside safe: CGRect, isCurrent: (WindowOrderEntry) -> Bool) -> CGRect {
+        var result = frame
+        if horizontal {
+            let allowed = leading ? min(safe.minX, source.frame.minX)...(frame.maxX - 1)
+                                  : (frame.minX + 1)...max(safe.maxX, source.frame.maxX)
+            let edge = neighborEdge(leading ? frame.minX : frame.maxX, in: allowed, beside: stack,
+                                    excluding: source.number, isCurrent: isCurrent) { neighbor in
+                guard neighbor.minY < frame.maxY, neighbor.maxY > frame.minY else { return nil }
+                return leading ? neighbor.maxX : neighbor.minX
+            }
+            if leading { result.origin.x = edge }
+            result.size.width = leading ? frame.maxX - edge : edge - frame.minX
+        }
+        if vertical {
+            let allowed = top ? min(safe.minY, source.frame.minY)...(frame.maxY - 1)
+                              : (frame.minY + 1)...max(safe.maxY, source.frame.maxY)
+            let edge = neighborEdge(top ? frame.minY : frame.maxY, in: allowed, beside: stack,
+                                    excluding: source.number, isCurrent: isCurrent) { neighbor in
+                guard neighbor.minX < frame.maxX, neighbor.maxX > frame.minX else { return nil }
+                return top ? neighbor.maxY : neighbor.minY
+            }
+            if top { result.origin.y = edge }
+            result.size.height = top ? frame.maxY - edge : edge - frame.minY
+        }
+        return result
+    }
+
+    private func neighborEdge(_ edge: CGFloat, in allowed: ClosedRange<CGFloat>,
+                              beside stack: [WindowOrderEntry], excluding source: CGWindowID,
+                              isCurrent: (WindowOrderEntry) -> Bool, candidate: (CGRect) -> CGFloat?) -> CGFloat {
+        var nearest: (row: WindowOrderEntry, edge: CGFloat)?
+        var distance = Self.edgeBand
+        for row in stack where row.number != source {
+            guard let target = candidate(row.frame), allowed.contains(target), abs(target - edge) < distance else { continue }
+            nearest = (row, target)
+            distance = abs(target - edge)
+        }
+        // If the previewed edge moved or disappeared, release at the user's
+        // own position instead of jumping to another candidate.
+        guard let nearest, isCurrent(nearest.row) else { return edge }
+        return nearest.edge
+    }
 }
 
 /// The native Desktop stays visible while a deliberate modifier drag draws
@@ -90,7 +134,7 @@ final class DesktopGestures: NSObject {
     private(set) var tiles: [WindowIdentity: Tile] = [:]
     private var visible = false
     var onSweep: (([WindowOrderEntry], DisplayCoordinates) -> Void)?
-    var onResize: ((WindowOrderEntry, CGRect, DisplayCoordinates) -> Void)?
+    var onResize: ((WindowOrderEntry, CGRect, DisplayCoordinates, Bool) -> Void)?
     var onOpen: ((WindowIdentity) -> Void)?
     var onDisarm: (() -> Void)?
 
@@ -230,10 +274,15 @@ final class DesktopGestures: NSObject {
         if released { cancel() }
         guard hypot(delta.x, delta.y) >= 4, input.ready else { return }
         if gesture.kind == .resize, let hit = gesture.resize, var drag = gesture.resizeDrag {
-            let frame = drag.frame(from: hit.frame, by: delta, inside: gesture.display.nativeSafeFrame)
+            if released, WindowAccessibility.row(hit.number) != hit { return }
+            let safe = gesture.display.nativeSafeFrame
+            let proposed = drag.frame(from: hit.frame, by: delta, inside: safe)
+            let frame = drag.aligned(proposed, of: hit, beside: gesture.stack, inside: safe) { neighbor in
+                !released || WindowAccessibility.row(neighbor.number) == neighbor
+            }
             if released {
-                guard frame != hit.frame, WindowAccessibility.row(hit.number) == hit else { return }
-                onResize?(hit, frame, gesture.display)
+                guard frame != hit.frame else { return }
+                onResize?(hit, frame, gesture.display, frame != proposed)
             } else {
                 self.gesture?.resizeDrag = drag
                 draw(rectangle: frame, frames: [], display: gesture.display)

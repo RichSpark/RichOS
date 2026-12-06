@@ -49,4 +49,32 @@ final class DesktopResizeDragTests: XCTestCase {
         XCTAssertEqual(drag.frame(from: window, by: CGPoint(x: -800, y: -78), inside: display),
                        CGRect(x: 290, y: 145, width: 130, height: 502))
     }
+
+    func testRightEdgeSnapsOnlyToAnOverlappingCurrentNeighbor() {
+        let source = WindowOrderEntry(number: 1, process: 10, frame: window)
+        let neighbor = WindowOrderEntry(number: 2, process: 20,
+                                        frame: CGRect(x: 1280, y: 280, width: 300, height: 420))
+        let lower = WindowOrderEntry(number: 3, process: 30,
+                                     frame: CGRect(x: 1275, y: 730, width: 300, height: 200))
+        var drag = DesktopResizeDrag(frame: window, at: CGPoint(x: window.maxX - 2, y: window.midY))
+        let proposed = drag.frame(from: window, by: CGPoint(x: 54, y: 40), inside: display)
+        let stack = [source, lower, neighbor]
+        XCTAssertEqual(drag.aligned(proposed, of: source, beside: stack, inside: display, isCurrent: { _ in true }),
+                       CGRect(x: 290, y: 145, width: 990, height: 580))
+        XCTAssertEqual(drag.aligned(proposed, of: source, beside: stack, inside: display, isCurrent: { $0 != neighbor }),
+                       proposed)
+        let pastEdge = drag.frame(from: window, by: CGPoint(x: 80, y: 0), inside: display)
+        XCTAssertEqual(drag.aligned(pastEdge, of: source, beside: stack, inside: display, isCurrent: { _ in true }),
+                       pastEdge)
+    }
+
+    func testTopEdgeSnapsToWindowAboveWithBottomAnchored() {
+        let source = WindowOrderEntry(number: 1, process: 10, frame: window)
+        let above = WindowOrderEntry(number: 2, process: 20,
+                                     frame: CGRect(x: 400, y: 40, width: 360, height: 70))
+        var drag = DesktopResizeDrag(frame: window, at: CGPoint(x: window.midX, y: window.minY + 2))
+        let proposed = drag.frame(from: window, by: CGPoint(x: 70, y: -29), inside: display)
+        XCTAssertEqual(drag.aligned(proposed, of: source, beside: [source, above], inside: display, isCurrent: { _ in true }),
+                       CGRect(x: 290, y: 110, width: 930, height: 615))
+    }
 }
