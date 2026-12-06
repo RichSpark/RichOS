@@ -30,11 +30,13 @@ final class DesktopGestures: NSObject {
     private var gesture: Gesture?
     private var overlay: NSPanel?
     private let picture = DesktopGesturePicture()
+    private var armedUntil: Task<Void, Never>?
     private(set) var tiles: [WindowIdentity: Tile] = [:]
     private var visible = false
     var onSweep: (([CGWindowID], [WindowOrderEntry], DisplayCoordinates) -> Void)?
     var onResize: ((WindowOrderEntry, CGRect, DisplayCoordinates) -> Void)?
     var onOpen: ((WindowIdentity) -> Void)?
+    var onDisarm: (() -> Void)?
 
     override init() {
         super.init()
@@ -84,7 +86,7 @@ final class DesktopGestures: NSObject {
         button.imageScaling = .scaleProportionallyDown
         button.isBordered = false
         button.setAccessibilityLabel("Restore " + window.displayName)
-        button.toolTip = window.displayName + " · Click to restore · Option–Shift drag to resize"
+        button.toolTip = window.displayName + " · Click to restore"
         panel.title = window.displayName
         panel.contentView = button
         panel.backgroundColor = .windowBackgroundColor
@@ -102,8 +104,8 @@ final class DesktopGestures: NSObject {
 
     private func tileFrame(_ frame: CGRect, in safe: CGRect) -> CGRect {
         // Keep a small target for both a pointer and a recognizable icon.
-        let width = min(safe.width, max(32, frame.width))
-        let height = min(safe.height, max(32, frame.height))
+        let width = min(safe.width, max(96, frame.width))
+        let height = min(safe.height, max(96, frame.height))
         return CGRect(x: max(safe.minX, min(frame.minX, safe.maxX - width)),
                       y: max(safe.minY, min(frame.minY, safe.maxY - height)), width: width, height: height)
     }
@@ -129,25 +131,41 @@ final class DesktopGestures: NSObject {
     }
 
     func cancel() {
+        if armedUntil != nil {
+            armedUntil?.cancel()
+            armedUntil = nil
+            onDisarm?()
+        }
         gesture = nil
         input.finish()
         overlay?.orderOut(nil)
         overlay = nil
     }
 
+    func arm(_ kind: DockInput.DirectGesture) -> Bool {
+        cancel()
+        guard input.arm(kind) else { return false }
+        armedUntil = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { self?.cancel() }
+        }
+        return true
+    }
+
     private func receive(_ event: DockInput.Pointer) {
         if event.type == .leftMouseDown {
-            cancel()
+            armedUntil?.cancel()
+            armedUntil = nil
+            onDisarm?()
             guard let kind = event.gesture, input.ready,
                   let display = displays.first(where: { $0.nativeSafeFrame.contains(event.point) }) else { return }
             let stack = stack(on: display)
             let hit = stack.first { $0.frame.contains(event.point) }
-            if kind == .resize && hit == nil { return }
+            if kind == .resize && hit == nil { cancel(); return }
             let members = stack.map { CanvasGeometry.Member(id: UUID(), frame: $0.frame, groups: []) }
             gesture = Gesture(start: event.point, display: display, press: event.press, kind: kind, stack: stack,
                               numbers: Dictionary(uniqueKeysWithValues: zip(members.map(\.id), stack.map(\.number))),
                               targets: CanvasGeometry.SweepTargets(members: members), resize: hit)
-            _ = input.engage(event.press)
             return
         }
         guard let gesture, gesture.press == event.press else { return }

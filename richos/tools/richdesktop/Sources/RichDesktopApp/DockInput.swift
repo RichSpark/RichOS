@@ -15,11 +15,26 @@ final class DockInput: @unchecked Sendable {
     private var directAreas: [CGRect] = []
     private var claimedGesture: DirectGesture?
     private var pendingDirectPress: CGEvent?
+    private var armedGesture: DirectGesture?
+    private static let armedPress = UInt64.max
 
     init(direct: Bool = false) { self.direct = direct }
 
     func setDirectAreas(_ areas: [CGRect]) {
         lock.withLock { directAreas = areas }
+    }
+
+    func arm(_ gesture: DirectGesture) -> Bool {
+        guard direct, ready else { return false }
+        return lock.withLock {
+            guard let loop, !directAreas.isEmpty, claimedGesture == nil, keys.owner == nil, !keys.held else { return false }
+            if !enabled(escape) { escape = install([.keyDown, .keyUp], passive: false, on: loop) }
+            guard enabled(escape) else { return false }
+            keys.pointer(Self.armedPress)
+            guard keys.engage(Self.armedPress) else { return false }
+            armedGesture = gesture
+            return true
+        }
     }
 
     struct Pointer {
@@ -150,6 +165,7 @@ final class DockInput: @unchecked Sendable {
         mouse = nil
         claimedGesture = nil
         pendingDirectPress = nil
+        armedGesture = nil
         keys.pointer(nil)
         finishLocked()
         if let loop { CFRunLoopWakeUp(loop) }
@@ -169,6 +185,8 @@ final class DockInput: @unchecked Sendable {
     func finish() { lock.withLock { finishLocked() } }
 
     private func finishLocked() {
+        armedGesture = nil
+        if keys.press == Self.armedPress { keys.pointer(nil) }
         keys.finish()
         if !keys.held, let escape {
             CFMachPortInvalidate(escape)
@@ -192,6 +210,8 @@ final class DockInput: @unchecked Sendable {
                                          repeating: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
                 if keys.owner == nil && !keys.held { finishLocked() }
                 if action == .cancel {
+                    armedGesture = nil
+                    pendingDirectPress = nil
                     let point = lastPoint
                     let owner = keys.owner
                     DispatchQueue.main.async { [weak self] in
@@ -214,13 +234,15 @@ final class DockInput: @unchecked Sendable {
             if type == .leftMouseDown {
                 if direct {
                     claimedGesture = nil
-                    guard !secure, directAreas.contains(where: { $0.contains(point) }) else { return nil }
-                    if flags == .maskAlternate { claimedGesture = .sweep }
-                    else if flags == [.maskAlternate, .maskShift] { claimedGesture = .resize }
-                    else { return nil }
+                    guard let armedGesture, !secure,
+                          directAreas.contains(where: { $0.contains(point) }) else { return nil }
                     guard let copy = event.copy() else { claimedGesture = nil; return nil }
+                    self.armedGesture = nil
+                    claimedGesture = armedGesture
                     pendingDirectPress = copy
+                    keys.finish()
                     keys.pointer(event.timestamp)
+                    _ = keys.engage(event.timestamp)
                     consume = true
                     return nil
                 }
@@ -253,7 +275,10 @@ final class DockInput: @unchecked Sendable {
             return (press, generation, gesture)
         }
         guard let (press, generation, gesture) = state else {
-            if let click { click.tapPostEvent(proxy) }
+            if let click {
+                click.tapPostEvent(proxy)
+                DispatchQueue.main.async { [weak self] in self?.lost?() }
+            }
             return consume
         }
         let modified = !flags.isEmpty

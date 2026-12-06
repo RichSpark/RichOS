@@ -183,6 +183,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktopGestures.onSweep = { [weak self] in self?.sweepDesktop($0, stack: $1, display: $2) }
         desktopGestures.onResize = { [weak self] in self?.resizeDesktop($0, to: $1, on: $2) }
         desktopGestures.onOpen = { [weak self] in self?.openDesktopTile($0) }
+        desktopGestures.onDisarm = { [weak self] in self?.dismissFocusNotice() }
         surface.onScroll = { [weak self] in self?.scroll($0, at: $1) }
         surface.onEscape = { [weak self] in self?.escapeCanvas() }
         surface.onUndo = { [weak self] in self?.undoArrange() }
@@ -584,8 +585,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         add("Overview", #selector(overview), to: menu, shortcut: .overview)
         add("Desktop", #selector(desktop), to: menu, shortcut: .desktop)
-        let gestures = NSMenuItem(title: "Option–drag to focus · Option–Shift–drag to resize", action: nil, keyEquivalent: "")
-        menu.addItem(gestures)
+        if current == .desktop {
+            add("Sweep Desktop Windows", #selector(armDesktopSweep), to: menu, shortcut: .desktopSweep)
+            add("Resize Desktop Window", #selector(armDesktopResize), to: menu, shortcut: .desktopResize)
+        }
         add("New Workspace…", #selector(newWorkspace), to: menu)
         add("Step Out", #selector(stepOut), to: menu, shortcut: .stepOut)
         add("Step In", #selector(stepInFromPointer), to: menu, shortcut: .stepIn)
@@ -899,6 +902,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let equivalents: [DesktopShortcuts.Command: String] = [
                 .overview: " ", .desktop: "d", .stepOut: String(UnicodeScalar(NSUpArrowFunctionKey)!),
                 .stepIn: String(UnicodeScalar(NSDownArrowFunctionKey)!), .back: "[", .forward: "]", .save: "s", .saved: " ", .layoutUndo: "z", .dock: "k", .fill: "f",
+                .desktopSweep: "s", .desktopResize: "r",
             ]
             item.keyEquivalent = equivalents[shortcut] ?? ""
             item.keyEquivalentModifierMask = shortcut == .save ? [.option, .command] :
@@ -1011,6 +1015,25 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func fillGroup() { requestLayoutCommand(.fill) }
 
+    @objc private func armDesktopSweep() { armDesktopGesture(.sweep) }
+    @objc private func armDesktopResize() { armDesktopGesture(.resize) }
+
+    private func armDesktopGesture(_ kind: DockInput.DirectGesture) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.current == .desktop, !self.desktopGestureBusy else { return }
+            self.closeSettings()
+            self.catalogue.close()
+            self.updateScreen()
+            self.refreshDocking()
+            guard self.desktopGestures.arm(kind) else {
+                self.showFocusNotice("Desktop gestures are unavailable here.")
+                return
+            }
+            self.showFocusNotice(kind == .sweep ? "Drag a rectangle around the windows you want · Esc cancels"
+                                : "Drag a window’s corner to resize it · Esc cancels", for: .seconds(8))
+        }
+    }
+
     private func requestLayoutCommand(_ action: DockCommandPanel.Action) {
         if DesktopPreferences.enabled(.windowDocking), !AXIsProcessTrusted() {
             settings()
@@ -1036,6 +1059,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .layoutUndo: undoLayout()
         case .dock: dockWindow()
         case .fill: fillGroup()
+        case .desktopSweep: armDesktopSweep()
+        case .desktopResize: armDesktopResize()
         }
     }
 
