@@ -838,6 +838,19 @@ impl Engine {
         }
     }
 
+    /// Save the current report without ending a live investigation or send.
+    pub fn save_for_update(&self) -> Result<Option<String>, String> {
+        let mut inner = self.inner.lock().unwrap();
+        if self.busy.load(Ordering::SeqCst) {
+            return Err("RichDoctor is working.".into());
+        }
+        self.save(&mut inner);
+        if inner.unsaved.is_some() {
+            return Err("RichDoctor could not save the current report.".into());
+        }
+        Ok(inner.draft.as_ref().map(|draft| draft.id.clone()))
+    }
+
     /// The window closed or RichDoctor quits: end the Claude Code process, keep everything.
     ///
     /// An operation it ends is interrupted, never "canceled": nothing is written to the

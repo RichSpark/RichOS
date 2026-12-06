@@ -353,16 +353,14 @@ fn quit_running_with(places: &Places, me: i32, owns_window: &dyn Fn(i32) -> bool
     let sock = places.doctor_data.join("instance.sock");
     let Ok(mut s) = std::os::unix::net::UnixStream::connect(&sock) else { return Ok(false) };
     s.set_read_timeout(Some(Duration::from_secs(5))).ok();
-    // Decide BEFORE asking anything: an installed copy at activation policy Regular (a help window
-    // open, minimized or hidden) is never asked to quit. Its own idle test cannot see text still
-    // being typed before Continue, and its quit handler reads `is_visible()`, false for a
-    // minimized window, so asking could end it with the typed text lost. Only one at Accessory
-    // (no window) is asked. A pid the kernel will not name is left alone the same way.
+    // A help window may be open, hidden or minimized. Require it to save its
+    // webview state explicitly. Older builds only know quit-if-idle, which
+    // cannot see text still being typed and must not be used for a window.
     let answered_by = peer_pid_of(&s);
-    if answered_by.is_none_or(|p| p != me && owns_window(p)) {
-        return Err("a RichDoctor help session is open".into());
-    }
-    writeln!(s, "quit-if-idle").map_err(|e| e.to_string())?;
+    let Some(pid) = answered_by else { return Err("RichDoctor's process could not be identified".into()) };
+    let has_open_window = pid != me && owns_window(pid);
+    let request = if has_open_window { "prepare-update" } else { "quit-if-idle" };
+    writeln!(s, "{request}").map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).map_err(|_| "RichDoctor did not answer within five seconds".to_string())?;
     if line.trim() != "ok" {
@@ -370,7 +368,7 @@ fn quit_running_with(places: &Places, me: i32, owns_window: &dyn Fn(i32) -> bool
         // as they run (their `Engine::busy` kept the report's stage after `close`). With no
         // window (activation policy Accessory; minimized and hidden ones stay Regular) that answer can only be this: closing saved the report, so the copy
         // is stopped by its process id, read from the socket it answered on, never by name.
-        if let Some(pid) = answered_by.filter(|&p| p != me && !owns_window(p)) {
+        if let Some(pid) = answered_by.filter(|&p| !has_open_window && p != me && !owns_window(p)) {
             // A closing operation may still be ending: look once more before stopping it.
             std::thread::sleep(Duration::from_secs(2));
             if peer_pid(&sock) == Some(pid) && !owns_window(pid) {
@@ -894,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_with_a_window_is_never_asked_to_quit_and_one_without_is() {
+    fn a_copy_with_a_window_requires_an_explicit_saved_handoff() {
         // Regular (window open, minimized or hidden): not asked, whatever it would answer.
         let (r, asked) = old_copy_that_would_quit("regular", true);
         assert!(!asked && r.is_err(), "asked={asked} {r:?}");

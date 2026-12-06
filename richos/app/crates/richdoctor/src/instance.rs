@@ -22,6 +22,7 @@ pub enum Ask {
     Open,
     Saved,
     QuitIfIdle,
+    PrepareUpdate,
 }
 
 pub fn path(root: &Path) -> PathBuf {
@@ -65,6 +66,7 @@ pub fn listen(root: &Path, on: impl Fn(Ask) -> &'static str + Send + 'static) ->
                 "open" => Ask::Open,
                 "saved" => Ask::Saved,
                 "quit-if-idle" => Ask::QuitIfIdle,
+                "prepare-update" => Ask::PrepareUpdate,
                 _ => continue,
             };
             let reply = on(ask);
