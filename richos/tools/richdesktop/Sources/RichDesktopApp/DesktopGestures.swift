@@ -128,7 +128,7 @@ final class DesktopGestures: NSObject {
         panel.collectionBehavior = [.managed, .ignoresCycle, .fullScreenNone]
         let button = NSButton(image: window.application.icon ?? NSImage(),
                               target: self, action: #selector(openTile(_:)))
-        button.imageScaling = .scaleProportionallyDown
+        button.imageScaling = .scaleProportionallyUpOrDown
         button.isBordered = false
         button.setAccessibilityLabel("Restore " + window.displayName)
         button.toolTip = window.displayName + " · Click to restore"
