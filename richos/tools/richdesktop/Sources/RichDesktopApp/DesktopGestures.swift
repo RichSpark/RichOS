@@ -4,7 +4,17 @@ import RichDesktopCore
 
 struct DesktopResizeDrag {
     private static let edgeBand: CGFloat = 12
-    static let outsideMargin: CGFloat = 6
+    private static let outsideMargin: CGFloat = 6
+
+    static func window(at point: CGPoint, in stack: [WindowOrderEntry]) -> WindowOrderEntry? {
+        if let visible = stack.first(where: { $0.frame.contains(point) }),
+           !visible.frame.insetBy(dx: edgeBand, dy: edgeBand).contains(point) {
+            return visible
+        }
+        // Only borrow pixels over another window's interior for the
+        // front window's outside border.
+        return stack.first { $0.frame.insetBy(dx: -outsideMargin, dy: -outsideMargin).contains(point) }
+    }
 
     private let leading: Bool
     private let top: Bool
@@ -187,6 +197,10 @@ final class DesktopGestures: NSObject {
         overlay = nil
     }
 
+    func cancelIfArmed() {
+        if armed { cancel() }
+    }
+
     func arm(_ kind: DockInput.DirectGesture) -> Bool {
         cancel()
         guard input.arm(kind) else { return false }
@@ -201,9 +215,7 @@ final class DesktopGestures: NSObject {
             guard let kind = event.gesture, input.ready,
                   let display = displays.first(where: { $0.nativeSafeFrame.contains(event.point) }) else { return }
             let stack = stack(on: display)
-            let margin = DesktopResizeDrag.outsideMargin
-            let hit = stack.first { $0.frame.contains(event.point) }
-                ?? stack.first { $0.frame.insetBy(dx: -margin, dy: -margin).contains(event.point) }
+            let hit = kind == .resize ? DesktopResizeDrag.window(at: event.point, in: stack) : nil
             if kind == .resize && hit == nil { cancel(); return }
             let members = stack.map { CanvasGeometry.Member(id: UUID(), frame: $0.frame, groups: []) }
             gesture = Gesture(start: event.point, display: display, press: event.press, kind: kind, stack: stack,

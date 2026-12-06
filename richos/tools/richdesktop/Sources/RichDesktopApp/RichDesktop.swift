@@ -1065,6 +1065,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, self.current == .desktop, !self.desktopGestureBusy else { return }
             self.closeSettings()
             self.catalogue.close()
+            self.dismissFocusNotice()
             self.updateScreen()
             self.refreshDocking()
             guard self.desktopGestures.arm(kind) else {
@@ -1295,10 +1296,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func dismissFocusNotice() {
+        let hadNotice = focusNotice != nil
         focusNoticeExpiry?.cancel()
         focusNoticeExpiry = nil
         focusNotice?.close()
         focusNotice = nil
+        if hadNotice { desktopGestures.cancelIfArmed() }
     }
 
     private func observeFocusedEscape() {
