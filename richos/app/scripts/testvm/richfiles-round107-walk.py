@@ -862,7 +862,8 @@ class Walk:
 
         q = shlex.quote
         guest(f"mkdir -p {q(destination)} && printf drag > {q(drag_file)} && "
-              f"printf incoming > {q(cut_file)} && printf previous > {q(installed_cut)}")
+              f"printf incoming > {q(cut_file)} && printf previous > {q(installed_cut)} && "
+              f"touch {q(destination + '/Destination marker.txt')}")
         guest("osascript -e 'set volume with output muted'")
         self.record(f"{theme}: guest output is muted",
                     guest("osascript -e 'output muted of (get volume settings)'") == "true")
@@ -897,21 +898,33 @@ class Walk:
         self.record(f"{theme}: dragging a file onto a folder moves it there", wait(moved))
 
         source = row(cut_name)
-        target = row("Destination")
-        if not source or not target:
-            raise RuntimeError("The cut source or destination did not appear")
-        self.click(*self.center(source))
-        self.keystroke("x", COMMAND)
-        self.double(*self.center(target))
-        if not wait(lambda: row(cut_name) and not row("Destination")):
-            raise RuntimeError("The existing destination file did not appear")
+        if not source:
+            raise RuntimeError("The cut source did not appear")
+        code, detail = self.click(*self.center(source))
+        if code:
+            raise RuntimeError(detail)
+        code, detail = self.keystroke("x", COMMAND)
+        if code:
+            raise RuntimeError(detail)
+        if not wait(lambda: self.nodes("--value", "Cut 1 item.") or self.node("Cut 1 item.")):
+            self.shot(f"{theme}-cut-status")
+            raise RuntimeError("The cut shortcut did not mark the source")
+        guest(f"open -a /Applications/RichFiles.app {q(destination)}")
+        marker = wait(lambda: row("Destination marker.txt"))
+        if not marker:
+            raise RuntimeError("The destination fixture did not open")
+        self.click(*self.center(marker))
 
         def unchanged():
             return guest(f"cat {q(cut_file)} {q(installed_cut)}") == "incomingprevious"
 
-        self.keystroke("v", COMMAND)
+        code, detail = self.keystroke("v", COMMAND)
+        if code:
+            raise RuntimeError(detail)
         replace = wait(lambda: self.node("Replace File", "--role", "AXButton"))
-        self.record(f"{theme}: cut and paste prompts before touching either file", replace and unchanged())
+        before = unchanged()
+        self.record(f"{theme}: cut and paste prompts before touching either file", replace and before,
+                    f"both original contents preserved: {before}")
         if not replace:
             self.shot(f"{theme}-missing-replace")
             return
@@ -1841,6 +1854,9 @@ def main():
                 walk.record(f"{theme}: walk step raised", False, repr(error)[:300])
                 walk.quit()
     finally:
+        if args.folder_drop_and_cut_replace:
+            run([HERE / "guest.sh", args.vm, "--pull",
+                 "/Users/admin/Library/Logs/RichOS/richfiles-timing.jsonl", args.out / "timing.jsonl"])
         gone = walk.quit()
         walk.record("RichFiles is quit and its process is gone", gone)
     failed = [c for c in walk.checks if not c["ok"]]
