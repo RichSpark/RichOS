@@ -41,6 +41,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let desktopGestures = DesktopGestures()
     private var desktopGestureBusy = false
     private var expandedTiles = Set<WindowIdentity>()
+    private var openingDesktopTiles = false
     private var returnToWindow: NativeWindow?
     private var displayScale: CGFloat { coordinates?.scale ?? 1 }
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
@@ -396,6 +397,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func dockingEnvironmentChanged(_ event: Notification) {
+        trace.info("window context changed: \(event.name.rawValue, privacy: .public)")
         docking.leaveContext()
         if !visits.isEmpty, paused == nil { pauseFocus(leavingContext: true) }
         else { focus.selectionChanged(leavingContext: true) }
@@ -3601,10 +3603,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let canvas = sweep
         let saved = selectedSavedView(in: view)
         let span = sweepSpan ?? DesktopTiming.Span()
+        func reservedArea(_ safe: CGRect) -> CGRect {
+            CGRect(x: safe.minX, y: safe.minY + 44, width: safe.width,
+                   height: max(0, safe.height - 44 - controls.reservedHeight))
+        }
         let safe = coordinates.nativeSafeFrame
-        let reserved = CGRect(x: safe.minX, y: safe.minY + 44, width: safe.width,
-                              height: max(0, safe.height - 44 - controls.reservedHeight))
-        func onCanvas(_ items: [WindowPlacement]) -> [UUID: CGRect] {
+        let reserved = reservedArea(safe)
+        func onCanvas(_ items: [WindowPlacement], in safe: CGRect) -> [UUID: CGRect] {
             Dictionary(uniqueKeysWithValues: items.map {
                 ($0.windowID, $0.frame.offsetBy(dx: -safe.minX, dy: -safe.minY))
             })
@@ -3618,7 +3623,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if directSweep,
            let picture = workingLayout(for: view, workspace: workspace, members: Set(ids),
                                        windows: deskWindows, safe: safe, reserved: reserved) {
-            motionEnd = surface.project(from: from, to: onCanvas(picture.placements))
+            motionEnd = surface.project(from: from, to: onCanvas(picture.placements, in: safe))
             surface.linkedBounds = []
         } else if !from.isEmpty {
             surface.transition(from: from, to: visibleWindowTiles(), duration: 0.15)
@@ -3635,6 +3640,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !Task.isCancelled, self.generation == token else { return }
             self.returning = false
             if id == self.desktopTile {
+                self.openingDesktopTiles = true
+                defer { self.openingDesktopTiles = false }
                 for member in ids {
                     guard let identity = self.deskWindows[member]?.identity,
                           let tile = self.desktopGestures.tiles[identity],
@@ -3645,6 +3652,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard !Task.isCancelled, self.generation == token else { return }
                 }
             }
+            // Restoring a minimized window can change the Dock's height
+            // before placement. Use the resulting usable area for the fit.
+            guard let coordinates = self.coordinates else { return }
+            let safe = coordinates.nativeSafeFrame
+            let reserved = reservedArea(safe)
             var available = await Task.detached {
                 WindowAccessibility.snapshot(on: coordinates.nativeFrame, reusing: pictured)
             }.value
@@ -3751,7 +3763,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             })
             // Let the real placement run during the animation. If native
             // constraints change the result, animate only that correction.
-            motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(desired)))
+            motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(desired, in: safe)))
             let presses = NativeFocus.presses
             let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize,
                                                 working: plan, keeping: parents, recent: available)
@@ -3759,7 +3771,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !Task.isCancelled, self.generation == token else { return }
             self.liveFrames = Dictionary(uniqueKeysWithValues: live.map { ($0.windowID, $0.frame) })
             self.trace.info("placed \(live.count, privacy: .public) of \(ids.count, privacy: .public) selected windows (\(candidates.count, privacy: .public) linked, \(desired.count, privacy: .public) planned)")
-            motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(live)))
+            motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(live, in: safe)))
             let remaining = motionEnd - ProcessInfo.processInfo.systemUptime
             if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
             guard !Task.isCancelled, self.generation == token else { return }
@@ -4108,7 +4120,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard surviving != previous else { return }
-        if !visits.isEmpty, paused == nil { pauseFocus(leavingContext: true) }
+        let onlyInsetsChanged = surviving.scale == previous.scale
+        if !visits.isEmpty, paused == nil, !(openingDesktopTiles && onlyInsetsChanged) {
+            trace.info("active display insets or scale changed during a visit")
+            pauseFocus(leavingContext: true)
+        }
         coordinates = surviving
         panel.setFrame(surviving.appKitSafeFrame, display: true)
         if current != .desktop { render() }
