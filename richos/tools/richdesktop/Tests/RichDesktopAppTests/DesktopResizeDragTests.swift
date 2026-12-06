@@ -5,6 +5,23 @@ final class DesktopResizeDragTests: XCTestCase {
     private let window = CGRect(x: 290, y: 145, width: 930, height: 580)
     private let display = CGRect(x: 0, y: 25, width: 1680, height: 960)
 
+    func testFrontResizeBorderWinsOverBackgroundContent() {
+        let front = WindowOrderEntry(number: 1, process: 10, frame: window)
+        let back = WindowOrderEntry(number: 2, process: 20, frame: CGRect(x: 600, y: 100, width: 900, height: 700))
+        let stack = [front, back]
+        XCTAssertEqual(DesktopResizeDrag.window(at: CGPoint(x: window.maxX + 3, y: window.midY), in: stack), front)
+        XCTAssertEqual(DesktopResizeDrag.window(at: CGPoint(x: window.maxX + 9, y: window.midY), in: stack), back)
+    }
+
+    func testAdjacentWindowsKeepTheirOwnResizeEdges() {
+        let left = WindowOrderEntry(number: 1, process: 10, frame: window)
+        let right = WindowOrderEntry(number: 2, process: 20,
+                                     frame: CGRect(x: window.maxX, y: window.minY, width: 420, height: window.height))
+        let stack = [left, right]
+        XCTAssertEqual(DesktopResizeDrag.window(at: CGPoint(x: window.maxX - 2, y: window.midY), in: stack), left)
+        XCTAssertEqual(DesktopResizeDrag.window(at: CGPoint(x: window.maxX + 2, y: window.midY), in: stack), right)
+    }
+
     func testSideDragsPreserveHeightAndOppositeEdge() {
         var right = DesktopResizeDrag(frame: window, at: CGPoint(x: window.maxX + 2, y: window.midY))
         XCTAssertEqual(right.frame(from: window, by: CGPoint(x: -120, y: 36), inside: display),
