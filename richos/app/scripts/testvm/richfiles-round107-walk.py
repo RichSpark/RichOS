@@ -889,6 +889,20 @@ class Walk:
             raise RuntimeError("The source and folder rows did not appear")
         x1, y1 = self.center(source)
         x2, y2 = self.center(target)
+
+        def transfer_ids():
+            log = "/Users/admin/Library/Logs/RichOS/richfiles-timing.jsonl"
+            rows = guest(f"if [[ -f {log} ]]; then cat {log}; fi")
+            return {row["id"] for row in map(json.loads, rows.splitlines()) if row["operation"] in ("move", "copy")}
+
+        before_drop = transfer_ids()
+        code, detail = self.pointer(f"{x2},{y2}", f"{x2},{y2 + 72}", f"{x2},{y2}")
+        if code:
+            raise RuntimeError(detail)
+        transfer = wait(lambda: transfer_ids() - before_drop, seconds=1.5)
+        folder_intact = guest(f"test -f {q(destination + '/Destination marker.txt')} && printf intact") == "intact"
+        self.record(f"{theme}: dropping a folder on its own row does nothing", not transfer and folder_intact)
+
         code, detail = self.pointer(f"{x1},{y1}", f"{x2},{y2}")
         if code:
             raise RuntimeError(detail)
