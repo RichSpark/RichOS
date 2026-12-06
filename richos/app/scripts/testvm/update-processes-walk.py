@@ -119,7 +119,6 @@ class ProcessWalk(up.Walk):
                     self.clear_sheets()
                 except up.StepFailed:
                     pass
-                return False
             return self.present('is available', up.CUE_ROLE)
 
         self.wait(cue_ready, 'the update cue after startup sheets close', 60)
