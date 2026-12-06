@@ -19,6 +19,12 @@ For a corrected value, write the sentence as if the final value had been
 dictated correctly the first time. Drop the superseded value and how the
 speaker came to say it. Keep the reason for the final choice. Preserve both
 values when the speaker is comparing them or explicitly wants both recorded.
+If a speaker replaces a range or set of alternatives with one value, replace
+the whole range or set with that value. Keep an endpoint or another option
+only if the speaker expressly keeps it or changes a specified endpoint.
+For example, "order between twenty and twenty-five, no, make that thirty"
+becomes "Order 30." "Order between twenty and twenty-five, actually the upper
+limit should be thirty" becomes "Order between 20 and 30."
 Never invent a currency, unit or missing digit. Preserve a stated unit.
 Apply dictated indentation, casing and identifier style. Use plain text
 without adding backticks unless the speaker asks for them.
