@@ -68,6 +68,9 @@ pub trait LeaseFactory: Send + Sync {
         None
     }
 
+    /// The installed engine archive selected for the next lease.
+    fn engine_archive_digest(&self) -> Option<String> { None }
+
     /// **The models the next leases would start on** (the CEO's §119): Rich's for a
     /// conversation lease and Stu's for a work lease, as the stored setting says now. Read at
     /// each boundary and compared with the lease in the chair's own
@@ -248,12 +251,20 @@ enum RetainedItem { Text(u64, String), Machinery(Box<MachineryRecord>), AnswerCo
 // Resuming native history cannot restore a killed OS command. Both role owners
 // use this same boundary before ending their current provider.
 pub(crate) fn account_resume_blocked(lease:&dyn Cognition)->bool {
-    lease.has_pending_input() || matches!(lease.running_commands(),Some(
-        crate::lease_commands::CommandReading::Running(_)|crate::lease_commands::CommandReading::Unreadable))
+    lease.has_pending_input()
+        || matches!(lease.running_commands(), Some(
+            crate::lease_commands::CommandReading::Running(_) | crate::lease_commands::CommandReading::Unreadable))
+        || lease.background_commands().is_some_and(|commands| commands.iter().any(|command| command.ended.is_none()))
 }
 
-/// **Did the user's own settings files change since `lease` read them?** Both digests must be
-/// known and differ; an unknown on either side renews nothing.
+/// Did the installed engine archive change since this lease opened?
+pub(crate) fn engine_changed(factory: Option<&dyn LeaseFactory>, lease: &dyn Cognition) -> bool {
+    factory.and_then(LeaseFactory::engine_archive_digest)
+        .zip(lease.engine_archive_digest())
+        .is_some_and(|(next, running)| next != running)
+}
+
+/// Did the user's own settings files change since this lease read them?
 pub(crate) fn user_settings_changed(factory:Option<&dyn LeaseFactory>,lease:&dyn Cognition)->bool {
     factory.and_then(|factory|factory.user_settings_digest()).zip(lease.user_settings_digest())
         .is_some_and(|(now,then)|now!=then)
@@ -299,6 +310,8 @@ pub trait Cognition: Send {
     /// (`user_settings::digest`). `None` for a lease that cannot say, which is never renewed
     /// for a settings change.
     fn user_settings_digest(&self) -> Option<String> { None }
+    /// The verified engine archive this lease opened with.
+    fn engine_archive_digest(&self) -> Option<&str> { None }
     /// The latest usage reading this lease's own child streamed (`rate_limit_event`), and when.
     /// Read before every turn so the switch decision uses the freshest figure there is.
     fn streamed_usage(&self) -> Option<crate::quota::StreamedReading> { None }

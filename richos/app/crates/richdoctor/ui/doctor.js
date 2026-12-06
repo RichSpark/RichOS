@@ -181,6 +181,8 @@
       case "delivery": renderResult(e.view); break;
       case "login": renderLogin(e.on, e.denied); break;
       case "go": if (e.screen === "saved") renderSaved(); break;
+      case "update-handoff": saveUpdateWindow(e.id); break;
+      case "update-handoff-canceled": document.body.inert = false; break;
       case "send-refused": toast(e.why); break;
     }
   }
@@ -617,7 +619,7 @@
   }
   document.addEventListener("focusout", function (e) {
     const t = e.target;
-    if (!S.review || $("s-review").hidden) return;
+    if (document.body.inert || !S.review || $("s-review").hidden) return;
     if (t.id === "rv-title" && t.textContent.trim() !== S.review.title) editSection("title", t.textContent);
     else if (t.classList && t.classList.contains("txt") && t.dataset.key) {
       const was = (S.review.sections.concat(S.review.after).find(function (s) { return s.key === t.dataset.key; }) || {}).text;
@@ -674,7 +676,7 @@
 
   // ---- saved reports -------------------------------------------------------------------------
   function renderSaved() {
-    invoke("saved").then(function (data) {
+    return invoke("saved").then(function (data) {
       const list = $("saved-list"); list.innerHTML = "";
       const glyph = { submitted: G.checkc, unconfirmed: G.quest, created: G.quest, notsent: G.dash, saved: G.doc };
       const cls = { submitted: "ok", unconfirmed: "unsure", created: "unsure", notsent: "notsent", saved: "saved" };
@@ -711,7 +713,7 @@
     return invoke("open_saved", { id: id }).then(function (d) {
       return refreshShots().then(function () {
         if (d.delivery) { renderResult(d.delivery); if (then) then(d); return d; }
-        if (d.stage === "review" && d.has_report) { invoke("review").then(renderReview); return d; }
+        if (d.stage === "review" && d.has_report) { return invoke("review").then(renderReview).then(function () { return d; }); }
         startConversation(d.without_ai ? "Preparing without AI" : "Investigating with your Claude Code account");
         replay(d.conversation);
         invoke("resume_pending");
@@ -898,9 +900,68 @@
     closeSheets();
   });
 
+  function saveUpdateWindow(id) {
+    const screen = document.querySelector(".screen:not([hidden])");
+    if (!screen || S.busy || S.unsaved || document.querySelector(".sheet-scrim:not([hidden])")) {
+      invoke("save_update_window", { id: id, view: null }).catch(fail);
+      return;
+    }
+    document.body.inert = true;
+    const view = {
+      screen: screen.id, description: $("desc").value, noDiagnostics: $("no-diag").checked,
+      answer: $("answer-field").value, title: $("rv-title").textContent,
+      sections: Array.from($("rv-sections").querySelectorAll(".txt[data-key]")).map(function (node) {
+        return { key: node.dataset.key, text: node.innerText };
+      }),
+    };
+    invoke("save_update_window", { id: id, view: view }).catch(function (error) {
+      document.body.inert = false;
+      fail(error);
+    });
+  }
+
+  async function restoreUpdateWindow(saved) {
+    const view = saved.view;
+    if (view.screen === "s-saved") {
+      await renderSaved();
+    } else if (saved.draft && view.screen !== "s-first") {
+      if (!await openSaved(saved.draft)) return;
+      if (view.screen === "s-review" && S.review) {
+        // Apply edits to the saved report so the exact preview and Send use
+        // the same text the restored window shows.
+        document.body.inert = true;
+        try {
+          let review = S.review;
+          const fields = new Map(review.sections.concat(review.after).map(function (section) {
+            return [section.key, section.text];
+          }));
+          fields.set("title", review.title);
+          for (const change of [{ key: "title", text: view.title }, ...view.sections]) {
+            if (fields.has(change.key) && fields.get(change.key) !== change.text) {
+              review = await invoke("edit", { section: change.key, text: change.text });
+            }
+          }
+          await renderReview(review);
+        } finally {
+          document.body.inert = false;
+        }
+      }
+      // openSaved replays the last question before restoring the pending answer.
+      $("answer-field").value = view.answer;
+    } else {
+      renderFirst();
+      $("desc").value = view.description;
+      $("no-diag").checked = view.noDiagnostics;
+    }
+    await invoke("finished_update_window");
+  }
+
   // ---- boot ----------------------------------------------------------------------------------
   invoke("boot").then(function (v) {
     S.boot = v;
-    if (new URLSearchParams(location.search).get("screen") === "saved") renderSaved(); else renderFirst();
+    const screen = new URLSearchParams(location.search).get("screen");
+    if (screen === "update" && v.update_window) restoreUpdateWindow(v.update_window).catch(fail);
+    else if (screen === "saved") renderSaved();
+    else renderFirst();
   });
 })();

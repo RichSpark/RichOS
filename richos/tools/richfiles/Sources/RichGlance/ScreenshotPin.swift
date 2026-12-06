@@ -1,9 +1,21 @@
 import AppKit
+import ImageIO
 
 @MainActor
 final class ScreenshotPin: NSPanel {
-    let id = UUID()
+    struct Snapshot: Codable {
+        let id: UUID
+        let captureID: UUID?
+        let png: Data
+        let frame: CGRect
+        let pictureWidth: CGFloat
+        let opacity: Double
+        let clickThrough: Bool
+    }
+
+    let id: UUID
     let captureID: UUID?
+    private let sourceImage: CGImage
     private let picture = NSImageView()
     private let opacity = NSSlider(value: 1, minValue: 0.1, maxValue: 1, target: nil, action: nil)
     private let levelLabel = screenshotLabel("100%", weight: .semibold)
@@ -14,7 +26,9 @@ final class ScreenshotPin: NSPanel {
     private let pixelSize: CGSize
     private var origin: CGPoint?
 
-    init(image: CGImage, anchoredAt frame: CGRect?, captureID: UUID?) {
+    init(image: CGImage, anchoredAt frame: CGRect?, captureID: UUID?, id: UUID = UUID()) {
+        self.id = id
+        sourceImage = image
         pixelSize = CGSize(width: image.width, height: image.height)
         self.captureID = captureID
         let point = frame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation
@@ -71,6 +85,24 @@ final class ScreenshotPin: NSPanel {
         actualSize.nextKeyView = through
         through.nextKeyView = closeButton
         closeButton.nextKeyView = layout
+    }
+
+    func snapshot() -> Snapshot? {
+        guard let png = ScreenshotRenderer.png(sourceImage) else { return nil }
+        return Snapshot(id: id, captureID: captureID, png: png, frame: frame,
+                        pictureWidth: layout.pictureWidth, opacity: opacity.doubleValue,
+                        clickThrough: ignoresMouseEvents)
+    }
+
+    convenience init?(snapshot: Snapshot) {
+        guard let source = CGImageSourceCreateWithData(snapshot.png as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        self.init(image: image, anchoredAt: snapshot.frame, captureID: snapshot.captureID, id: snapshot.id)
+        setFrame(snapshot.frame, display: false)
+        layout.pictureWidth = snapshot.pictureWidth
+        opacity.doubleValue = snapshot.opacity
+        opacityChanged()
+        if snapshot.clickThrough { toggleThrough() }
     }
 
     override var canBecomeKey: Bool { true }

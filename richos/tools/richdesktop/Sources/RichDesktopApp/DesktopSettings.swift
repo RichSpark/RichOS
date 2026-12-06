@@ -107,9 +107,17 @@ struct DesktopKeycap: View {
 struct DesktopGroupNameEditor: View {
     @Environment(\.colorScheme) private var scheme
     @FocusState private var focused: Bool
-    @State private var name = ""
+    @State private var name: String
     let original: String
+    let changed: (String) -> Void
     let commit: (String) -> Void
+
+    init(draft: String, original: String, changed: @escaping (String) -> Void, commit: @escaping (String) -> Void) {
+        _name = State(initialValue: draft)
+        self.original = original
+        self.changed = changed
+        self.commit = commit
+    }
 
     var body: some View {
         let palette = DesktopDesign(scheme)
@@ -125,6 +133,7 @@ struct DesktopGroupNameEditor: View {
                 .overlay(fieldShape.strokeBorder(Color(nsColor: focused ? palette.goldText : palette.control),
                                                  lineWidth: focused ? 2 : 1).allowsHitTesting(false))
                 .focused($focused)
+                .onChange(of: name) { value in changed(value) }
                 .onSubmit { commit(name) }
             DesktopKeycap("Return")
             Text("names it").foregroundStyle(Color(nsColor: palette.soft))

@@ -3,8 +3,20 @@ import XCTest
 @testable import RichDesktopApp
 
 final class DesktopUpdateTests: XCTestCase {
+    func testHandoffFollowsAnUpdateToTheCurrentUsersApplicationsFolder() {
+        let home = URL(fileURLWithPath: "/Users/guest")
+        let system = URL(fileURLWithPath: "/Applications/RichOS.app")
+        let user = home.appendingPathComponent("Applications/RichOS.app")
+        let desktop = system.appendingPathComponent("Contents/Applications/RichDesktop.app")
+        XCTAssertEqual(DesktopUpdate.replacementBundle(app: desktop, owner: system, publication: user, home: home),
+                       user.appendingPathComponent("Contents/Applications/RichDesktop.app"))
+        XCTAssertNil(DesktopUpdate.replacementBundle(app: desktop, owner: system,
+                                                       publication: URL(fileURLWithPath: "/Users/other/Applications/RichOS.app"),
+                                                       home: home))
+    }
+
     func testFailedBackgroundOpenRetriesQuietly() throws {
-        let version = "1.3.13-nightly.20261205.141"
+        let version = "2.0.0"
         let bundle = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: bundle) }
         let contents = bundle.appendingPathComponent("Contents")

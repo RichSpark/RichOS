@@ -105,9 +105,9 @@ pub fn available() -> bool {
 
 pub(super) fn start_for_suite() {
     let Some(bundle) = bundle() else { return };
-    let launched = std::process::Command::new(bundle.join("Contents/MacOS/RichDesktop"))
-        .arg("--start-for-suite")
-        .status()
+    let mut command = std::process::Command::new(bundle.join("Contents/MacOS/RichDesktop"));
+    command.arg("--start-for-suite");
+    let launched = command.status()
         .is_ok_and(|status| status.success());
     if !launched { eprintln!("[richos] RichDesktop background launch unavailable"); }
 }

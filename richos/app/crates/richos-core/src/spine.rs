@@ -366,7 +366,12 @@ fn prepare_connection(state:&mut impl PreparationState,plan:&ConnectionPlan,slot
             .zip(lease.account()).is_some_and(|(quota,account)|quota.before_turn(account,lease.streamed_usage())!=account);
         // The user's own settings files changed since this lease read them (item 0).
         let settings_changed=crate::cognition::user_settings_changed(plan.factory.as_deref(),lease.as_ref());
-        if (account_changed || settings_changed) && !crate::cognition::account_resume_blocked(lease.as_ref()) {
+        let engine_changed = crate::cognition::engine_changed(plan.factory.as_deref(), lease.as_ref());
+        let engine_can_move = engine_changed
+            && lease.worker_status().is_none_or(|view| crate::work_gate::workers(&view).0.permits_action());
+        if (account_changed || settings_changed || engine_can_move)
+            && !crate::cognition::account_resume_blocked(lease.as_ref())
+        {
             // The normal opener below resumes the same transcript under the chosen account
             // and the user's current settings.
             drop(slot.take());
@@ -1459,6 +1464,29 @@ impl Spine {
         due
     }
 
+    /// Retire only desks whose pinned engine has changed and whose work is
+    /// settled. The chair and kept chats are eligible when idle. A checked-out
+    /// lease keeps its place until its turn or delivery gives it back.
+    pub fn retire_previous_engine_desks(&mut self, held: &dyn Fn(&ThreadBinding) -> bool) -> Vec<String> {
+        if self.spare.as_ref().is_some_and(|spare| {
+            crate::cognition::engine_changed(self.lease_factory.as_deref(), spare.lease.as_ref())
+        }) {
+            self.discard_spare();
+        }
+        let pending = self.control.pending_intake();
+        let due: Vec<_> = self.resident.iter()
+            .filter(|(_, desk)| desk.lease.try_lock().ok().is_some_and(|slot| {
+                slot.as_ref().is_some_and(|lease| crate::cognition::engine_changed(
+                    self.lease_factory.as_deref(), lease.as_ref(),
+                ))
+            }))
+            .filter(|(thread, desk)| self.front_desk_is_retirable(thread, desk, &pending, held))
+            .map(|(thread, _)| thread.clone())
+            .collect();
+        for thread in &due { self.retire_front_desk(thread); }
+        due
+    }
+
     /// Every hold [`Spine::retire_idle_front_desks`] names, for one parked desk.
     fn front_desk_is_retirable(&self, thread: &str, desk: &Resident, pending: &[IntakeRecord],
         held: &dyn Fn(&ThreadBinding) -> bool) -> bool {
@@ -1482,7 +1510,6 @@ impl Spine {
         let Ok(slot) = desk.lease.try_lock() else { return true };
         let Some(lease) = slot.as_ref() else { return false };
         crate::cognition::account_resume_blocked(lease.as_ref())
-            || lease.background_commands().is_some_and(|commands| commands.iter().any(|c| c.ended.is_none()))
             || lease.worker_status().is_some_and(|view| !crate::work_gate::workers(&view).0.permits_action())
     }
 
@@ -4026,19 +4053,52 @@ mod g5_app_message_tests {
 use crate::{
     cognition::{BackgroundCommand, Cognition, CognitionError, TurnItem},
     entity::{Entity, EntityId, EntityRegistry}, ledger::Ledger, spine::Spine,
-    lease_commands::CommandReading,
 };
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
-struct Desk { drops: Arc<AtomicUsize>, busy: bool }
+struct Desk { drops: Arc<AtomicUsize>, busy: bool, engine: &'static str }
 impl Drop for Desk { fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); } }
 impl Cognition for Desk {
+    fn engine_archive_digest(&self) -> Option<&str> { Some(self.engine) }
     fn session_id(&self) -> &str { "g5-background-session" }
     fn prompt(&mut self, _: &str, _: &mut dyn FnMut(TurnItem)) -> Result<String, CognitionError> { Ok("end_turn".into()) }
-    fn running_commands(&self) -> Option<CommandReading> { Some(if self.busy { CommandReading::Running(1) } else { CommandReading::Clear }) }
     fn background_commands(&self) -> Option<Vec<BackgroundCommand>> {
         Some(if self.busy { vec![BackgroundCommand { task_id: "command-1".into(), description: "Still running".into(), ended: None }] } else { vec![] })
     }
 }
+struct NewEngine;
+impl crate::cognition::LeaseFactory for NewEngine {
+    fn spawn(&self) -> Result<Box<dyn Cognition>, CognitionError> { unreachable!() }
+    fn engine_archive_digest(&self) -> Option<String> { Some("new".to_owned()) }
+}
+
+#[test]
+fn engine_change_retires_the_chair_only_when_the_old_lease_is_idle() {
+    let root = std::env::temp_dir().join(format!("engine-change-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut spine = Spine::new(Ledger::open(root.join("ledger.jsonl")).unwrap());
+    spine.set_entity_registry(EntityRegistry::new(vec![Entity::new("company", "Company", &[]).unwrap()]).unwrap());
+    spine.set_lease_factory(Box::new(NewEngine));
+    let thread = spine.create_thread("Conversation", &EntityId::parse("company").unwrap()).unwrap();
+    let drops = Arc::new(AtomicUsize::new(0));
+
+    spine.attach_lease(Box::new(Desk { drops: drops.clone(), busy: false, engine: "new" }));
+    assert!(spine.retire_previous_engine_desks(&|_| false).is_empty());
+
+    spine.attach_lease(Box::new(Desk { drops: drops.clone(), busy: true, engine: "old" }));
+    assert!(spine.retire_previous_engine_desks(&|_| false).is_empty());
+
+    spine.attach_lease(Box::new(Desk { drops: drops.clone(), busy: false, engine: "old" }));
+    let held = spine.resident[&thread].lease.clone();
+    assert!(spine.retire_previous_engine_desks(&|_| false).is_empty());
+    drop(held);
+    assert!(spine.retire_previous_engine_desks(&|_| true).is_empty());
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
+    assert_eq!(spine.retire_previous_engine_desks(&|_| false), [thread]);
+    assert_eq!(drops.load(Ordering::SeqCst), 3);
+    drop(spine);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn g5_shortcut_change_keeps_another_conversations_busy_session_and_controls() {
     for busy in [true, false] {
@@ -4049,7 +4109,7 @@ fn g5_shortcut_change_keeps_another_conversations_busy_session_and_controls() {
         let company = EntityId::parse("company").unwrap();
         let thread = spine.create_thread("Background work", &company).unwrap();
         let drops = Arc::new(AtomicUsize::new(0));
-        spine.attach_lease(Box::new(Desk { drops: drops.clone(), busy }));
+        spine.attach_lease(Box::new(Desk { drops: drops.clone(), busy, engine: "old" }));
         let control = spine.turn_control().for_thread(&thread);
         let before = control.lease_session();
         let feature = spine.create_thread("Dictation shortcut", &company).unwrap();

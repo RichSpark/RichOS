@@ -5112,6 +5112,10 @@ impl Cognition for NativeCognition {
     fn streamed_usage(&self) -> Option<crate::quota::StreamedReading> {
         self.client.reader_state.lock().unwrap().streamed_usage.clone()
     }
+    fn engine_archive_digest(&self) -> Option<&str> {
+        self.engine_profile.as_ref()?.engine_archive_digest.as_deref()
+    }
+
     fn user_settings_digest(&self) -> Option<String> {
         self.engine_profile.as_ref()?.user.digest.clone()
     }
@@ -6588,6 +6592,7 @@ while True:
                 git: root.join("runtime/bin/git"),
                 versions: Default::default(),
             },
+            engine_archive_digest: None,
             work_scope: None,
             search_binding: None,
             codex_root: root.join("codex-coordination"),
@@ -10098,6 +10103,7 @@ read -r keep_alive
             cognition.engine_profile = Some(crate::engine_profile::EngineProfile {
                 engine: root.clone(), coordination: root.clone(), plugin: root.clone(), state: root.clone(), user: Default::default(),
                 runtime: crate::runtime::EngineRuntime {root: root.clone(), python:"/usr/bin/python3".into(), node:"/usr/bin/false".into(), git:"/usr/bin/git".into(),versions:BTreeMap::new()},
+                engine_archive_digest: None,
                 codex_root:root.join("codex-coordination"), work_scope:None, search_binding: None, claude_account: None, token_sink: None, chat_readings: None, speech_model: None, meetings_corpus: None, live_meeting_reader: None, lease_models: Default::default(), lease_efforts: Default::default(), machine_settings: Default::default()
             });
             let result = cognition.prompt("Synthetic audit turn", &mut |_| {});

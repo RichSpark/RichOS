@@ -23,6 +23,8 @@ pub struct LaunchReport {
     pub activated: bool,
     /// Identity of the completed forward update this window is running, if any.
     pub update_arrival: Option<String>,
+    /// A verified forward publication can move the suite to a new install path.
+    pub suite_update: bool,
 }
 static REPORT: std::sync::Mutex<Option<LaunchReport>> = std::sync::Mutex::new(None);
 
@@ -151,15 +153,17 @@ pub fn prepare(compiled_version: &str) -> Result<Option<StartupLease>, String> {
     // its shared side, which excludes every other activation) until it exits.
     let last_activation = richos_user_update::last_activation_with_id(&home).ok().flatten();
     let mut update_arrival = None;
+    let mut suite_update = false;
     let result = wait_for_lock(|| richos_user_update::with_preferred_at(&home, |publication, installed| {
         if let Some((activation, id)) = &last_activation {
-            if !activation.rollback && activation.left.is_some()
+            if !activation.rollback
                 && activation.entered.archive_sha256 == publication.archive_sha256
                 && activation.entered.version == compiled_version
                 && publication.version == compiled_version
                 && bundle.canonicalize()? == installed
             {
-                update_arrival = Some(id.clone());
+                suite_update = true;
+                update_arrival = activation.left.as_ref().map(|_| id.clone());
             }
         }
         let target = installed.join("Contents/MacOS").join(&publication.executable_name);
@@ -218,6 +222,7 @@ pub fn prepare(compiled_version: &str) -> Result<Option<StartupLease>, String> {
             handover: redirected.then(|| handed_over_said.unwrap_or_default()),
             activated,
             update_arrival,
+            suite_update,
         });
     }
     wait_for_lock(|| lease.begin_session()).map_err(|e| e.to_string())?;

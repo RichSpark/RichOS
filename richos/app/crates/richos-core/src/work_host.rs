@@ -1607,7 +1607,7 @@ impl WorkHost {
         // This is queue cancellation, not per-tool authority on Stu's session.
         let stopped = || self.handoff_stopped(binding, message);
         self.move_to_account_in_use(backend, binding, true);
-        let _ = self.renew_for_user_settings(backend, binding);
+        let _ = self.renew_for_engine_or_settings(backend, binding);
         // **Every delivery of saved input names its earlier attempt, on this path as on the
         // live one** (P0, 2026-10-28: two of the three copies of the nightly-78 handoff Stu was
         // given after a restart came this way and carried none, so they read as fresh orders).
@@ -2071,9 +2071,12 @@ impl WorkHost {
     /// **The user's own settings files changed since Stu's session read them** (build plan
     /// item 0): his session ends and the normal opener resumes it under the current settings,
     /// unless something of his still runs ([`Renewal::Waits`]), when the next message asks again.
-    fn renew_for_user_settings(self: &Arc<Self>, backend: &Arc<Backend>, binding: &ThreadBinding) -> Renewal {
-        let changed = backend.lease.lock().unwrap().as_ref()
-            .is_some_and(|lease| crate::cognition::user_settings_changed(Some(self.factory.as_ref()), lease.as_ref()));
+    fn renew_for_engine_or_settings(self: &Arc<Self>, backend: &Arc<Backend>, binding: &ThreadBinding) -> Renewal {
+        let changed = backend.lease.lock().unwrap().as_ref().is_some_and(|lease| {
+            let factory = Some(self.factory.as_ref());
+            crate::cognition::engine_changed(factory, lease.as_ref())
+                || crate::cognition::user_settings_changed(factory, lease.as_ref())
+        });
         if !changed { return Renewal::NotDue; }
         let _moving = backend.moving.lock().unwrap();
         self.renew_lease(backend, binding)
@@ -2850,6 +2853,42 @@ impl WorkHost {
             &record.obligation_id,
             stopped.user_stop_requested_at_ms.unwrap(),
         )
+    }
+
+    /// Release old-engine work sessions while idle. The next queued message
+    /// uses the ordinary opener, which resumes the same work transcript.
+    pub fn retire_previous_engine_leases(&self) -> usize {
+        let backends: Vec<_> = self.backends.lock().unwrap().values().cloned().collect();
+        let mut retired = 0;
+        for backend in backends {
+            let Ok(_delivery) = backend.live_delivery.try_lock() else { continue };
+            let Ok(_moving) = backend.moving.try_lock() else { continue };
+            let Ok(mut lease) = backend.lease.try_lock() else { continue };
+            let Some(current) = lease.as_ref() else { continue };
+            if !crate::cognition::engine_changed(Some(self.factory.as_ref()), current.as_ref())
+                || Self::session_in_use(&backend, current.as_ref())
+                || current.worker_status().is_some_and(|view| !crate::work_gate::workers(&view).0.permits_action())
+            {
+                continue;
+            }
+            let mut inner = backend.inner.lock().unwrap();
+            if inner.processing || inner.automatic_turn { continue; }
+            inner.lease_session = None;
+            inner.cancel = None;
+            inner.lease_team = None;
+            let binding = inner.binding.clone();
+            inner.peer_input = None;
+            inner.peer_stopper = None;
+            inner.peer_active_through = None;
+            drop(inner);
+            drop(lease.take());
+            drop(lease);
+            if let Some(binding) = binding {
+                self.note_back_end(&binding, None);
+            }
+            retired += 1;
+        }
+        retired
     }
 
     /// Quit ends provider connections. Job reports, questions and inbox receipts remain unchanged.

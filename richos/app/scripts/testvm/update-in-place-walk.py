@@ -468,9 +468,11 @@ return resultRows as text
         self.wait(lambda: len(self.windows('RichGlance')) == 1, 'the RichGlance window', 30)
         self.facts['suite_windows'] = {name: self.windows(name) for name in ('RichFiles', 'RichGlance')}
         if self.a.suite != 'legacy':
-            for name, pid in (('RichFiles', files_pid), ('RichGlance', glance_pid)):
-                self.wait(lambda: self.running_build(name, pid, self.facts['version_before']),
-                          name + ' to report the original running version', 30)
+            for name in ('RichFiles', 'RichGlance'):
+                def ready():
+                    return next((pid for pid in self.suite_pids(name)
+                                 if self.running_build(name, pid, self.facts['version_before'])), None)
+                self.owned[name + '-before'] = self.wait(ready, name + ' to report the original running version', 60)
         self.shot('suite-before.png')
         if self.a.suite == 'editor':
             self.suite_ax('RichOS', 'set frontmost to true')

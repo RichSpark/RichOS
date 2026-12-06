@@ -169,6 +169,20 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(wheel.scroll(24, units: .points, phase: .direct, at: 4), .up)
     }
 
+    func testArrangementHandoffPreservesUnsavedEditsAndUndo() throws {
+        let item = UUID()
+        let frame = CGRect(x: 30, y: 30, width: 200, height: 120)
+        let original = Workspace(name: "Desk", windows: [], items: [.window(id: item, frame: frame)])
+        var edit = CanvasArrangement(original)
+        edit.move([item], by: CGVector(dx: 100, dy: -20))
+        var restored = try JSONDecoder().decode(CanvasArrangement.self, from: JSONEncoder().encode(edit))
+        XCTAssertNotEqual(restored.workspace, original)
+        XCTAssertEqual(restored.workspace, edit.workspace)
+        XCTAssertTrue(restored.canUndo)
+        restored.undo()
+        XCTAssertEqual(restored.workspace, original)
+    }
+
     func testArrangeCanUndoAndUngroupWithoutChangingTheOriginal() throws {
         let first = UUID(), second = UUID()
         let frame = CGRect(x: 30, y: 30, width: 200, height: 120)

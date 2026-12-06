@@ -50,6 +50,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let document: UUID?
         let editor: Placement?
         let settings: Placement?
+        let pins: [ScreenshotPin.Snapshot]?
     }
 
     static func main() {
@@ -152,7 +153,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func snapshotForUpdate() -> Data? {
         guard capture == nil, permissionProbe == nil, openingPanel == nil, captureNotice == nil,
-              !captureLaunch, pins.isEmpty, editor?.canRestartAfterUpdate != false
+              !captureLaunch, editor?.canRestartAfterUpdate != false
         else { return nil }
         let windows = [viewer?.window, editor?.window, captureSettings?.window].compactMap { $0 }
         guard !windows.contains(where: { $0.styleMask.contains(.fullScreen) }),
@@ -162,14 +163,20 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let settings = captureSettings?.window.flatMap {
             $0.isVisible || $0.isMiniaturized || NSApp.isHidden ? UpdateWindows.Placement($0) : nil
         }
+        let pinned = pins.compactMap { $0.snapshot() }
+        guard pinned.count == pins.count else { return nil }
         let snapshot = UpdateWindows(file: viewer?.file, viewer: viewer.map { .init($0.window) },
                                      document: editor?.restartDocument, editor: editor.map { .init($0.window) },
-                                     settings: settings)
+                                     settings: settings, pins: pinned)
         guard snapshot.viewer == nil || snapshot.file?.isFileURL == true else { return nil }
         return try? JSONEncoder().encode(snapshot)
     }
 
     private func restoreUpdateWindows(_ state: UpdateWindows) {
+        for snapshot in state.pins ?? [] {
+            guard let pin = ScreenshotPin(snapshot: snapshot) else { continue }
+            presentPin(pin)
+        }
         if let file = state.file {
             open(file, activate: false)
             if let window = viewer?.window { state.viewer?.apply(to: window) }
@@ -573,12 +580,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func pin(_ image: CGImage, frame: CGRect?, captureID: UUID?) {
         let started = ProcessInfo.processInfo.systemUptime
-        let pin = ScreenshotPin(image: image, anchoredAt: frame, captureID: captureID)
+        presentPin(ScreenshotPin(image: image, anchoredAt: frame, captureID: captureID))
+        RichFilesDiagnostics.record(.glancePin, id: UUID(), outcome: .complete, started: started, total: 1, confirmed: 1)
+    }
+
+    private func presentPin(_ pin: ScreenshotPin) {
         pin.delegate = self
         pins.append(pin)
         pin.orderFrontRegardless()
         GlancePins.publish(pins.map(\.id))
-        RichFilesDiagnostics.record(.glancePin, id: UUID(), outcome: .complete, started: started, total: 1, confirmed: 1)
     }
 
     func applicationWillTerminate(_ notification: Notification) { GlancePins.publish([]) }

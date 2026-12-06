@@ -32,6 +32,69 @@ const MENUBAR_ICON: &[u8] = include_bytes!("../icons/menubar@2x.png");
 /// The window's one event channel.
 const EVENT: &str = "doctor";
 
+const UPDATE_WINDOW: &str = "update-window.json";
+
+#[derive(Default)]
+struct UpdateWindow {
+    next: std::sync::atomic::AtomicU64,
+    pending: std::sync::Mutex<Option<(u64, std::sync::mpsc::SyncSender<Value>)>>,
+    restored: Option<Value>,
+}
+
+fn prepare_window_update(app: &AppHandle, engine: &Engine) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    let Some(window) = app.get_webview_window("main") else {
+        engine.save_for_update()?;
+        engine.close();
+        return Ok(());
+    };
+    let state = app.state::<UpdateWindow>();
+    let draft = engine.save_for_update()?;
+    let id = state.next.fetch_add(1, Ordering::Relaxed);
+    let (reply, wait) = std::sync::mpsc::sync_channel(1);
+    *state.pending.lock().unwrap() = Some((id, reply));
+    let snapshot = (|| {
+        window.emit(EVENT, json!({"t": "update-handoff", "id": id})).map_err(|e| e.to_string())?;
+        let view = wait.recv_timeout(Duration::from_secs(3)).map_err(|e| e.to_string())?;
+        if !view.is_object() {
+            return Err("RichDoctor is finishing an edit.".into());
+        }
+        let saved = engine.save_for_update()?;
+        if draft != saved {
+            return Err("RichDoctor changed reports while saving the window.".into());
+        }
+        let position = window.outer_position().ok().map(|p| [p.x, p.y]);
+        let size = window.inner_size().ok().map(|s| [s.width, s.height]);
+        let record = json!({"view": view, "draft": saved, "position": position, "size": size,
+                            "minimized": window.is_minimized().unwrap_or(false),
+                            "hidden": !window.is_visible().unwrap_or(true)});
+        let data = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+        richdoctor_core::util::write_private(&engine.env().store.root().join(UPDATE_WINDOW), &data)
+            .map_err(|e| e.to_string())?;
+        engine.close();
+        Ok(())
+    })();
+    *state.pending.lock().unwrap() = None;
+    if snapshot.is_err() {
+        window.emit(EVENT, json!({"t": "update-handoff-canceled"})).ok();
+    }
+    snapshot
+}
+
+#[tauri::command]
+fn save_update_window(state: State<UpdateWindow>, id: u64, view: Value) {
+    let mut pending = state.pending.lock().unwrap();
+    if pending.as_ref().is_some_and(|(serial, _)| *serial == id) {
+        if let Some((_, reply)) = pending.take() { reply.send(view).ok(); }
+    }
+}
+
+#[tauri::command]
+fn finished_update_window(engine: State<Engine>) {
+    std::fs::remove_file(engine.env().store.root().join(UPDATE_WINDOW)).ok();
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/empty"))
 }
@@ -76,12 +139,16 @@ fn run(store: Store, quiet: bool) {
         .invoke_handler(tauri::generate_handler![
             boot, start, answer, cancel, retry, prepare, review, edit, excerpt, save_later, send_report, try_again, delivery, saved,
             open_saved, resume_pending, continue_investigation, decline_resume, delete_saved, set_login, mail_available, open_mail, copy_report, copy_address, save_report_file, open_issue,
-            use_image, remove_image, images, close_help, inspect_image, prepare_image, replace_image, email_plan, note_added
+            use_image, remove_image, images, close_help, inspect_image, prepare_image, replace_image, email_plan, note_added,
+            save_update_window, finished_update_window
         ])
         .setup(move |app| {
             app.set_activation_policy(ActivationPolicy::Accessory);
             let handle = app.handle().clone();
             let emitter = handle.clone();
+            let restored = std::fs::read(store.root().join(UPDATE_WINDOW)).ok()
+                .and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+            app.manage(UpdateWindow { restored: restored.clone(), ..Default::default() });
             let env = Env {
                 store: store.clone(),
                 home: home(),
@@ -106,11 +173,11 @@ fn run(store: Store, quiet: bool) {
                     ask_handle.run_on_main_thread(move || open_window(&h, Some("saved"))).ok();
                     "ok"
                 }
-                instance::Ask::QuitIfIdle => {
-                    if ask_engine.busy() || ask_handle.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false)) {
+                instance::Ask::PrepareUpdate => {
+                    if let Err(error) = prepare_window_update(&ask_handle, &ask_engine) {
+                        eprintln!("[richdoctor] deferred update window handoff: {error}");
                         "busy"
                     } else {
-                        ask_engine.close();
                         let h = ask_handle.clone();
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -138,7 +205,19 @@ fn run(store: Store, quiet: bool) {
             engine.start_outbox();
             #[cfg(target_os = "macos")]
             start_memory_sampler(&home());
-            if !quiet {
+            if let Some(view) = restored {
+                open_window(&handle, Some("update"));
+                if let Some(window) = handle.get_webview_window("main") {
+                    if let (Some(x), Some(y)) = (view["position"][0].as_i64(), view["position"][1].as_i64()) {
+                        window.set_position(tauri::PhysicalPosition::new(x as i32, y as i32)).ok();
+                    }
+                    if let (Some(w), Some(h)) = (view["size"][0].as_u64(), view["size"][1].as_u64()) {
+                        window.set_size(tauri::PhysicalSize::new(w as u32, h as u32)).ok();
+                    }
+                    if view["minimized"].as_bool() == Some(true) { window.minimize().ok(); }
+                    if view["hidden"].as_bool() == Some(true) { window.hide().ok(); }
+                }
+            } else if !quiet {
                 open_window(&handle, None);
             }
             Ok(())
@@ -211,7 +290,9 @@ fn open_window(app: &AppHandle, screen: Option<&str>) {
         Some(s) => format!("index.html?screen={s}"),
         None => "index.html".into(),
     };
+    let restoring = screen == Some("update");
     let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+        .focused(!restoring)
         .title("RichDoctor")
         .inner_size(760.0, 760.0)
         .min_inner_size(600.0, 560.0)
@@ -234,7 +315,7 @@ fn open_window(app: &AppHandle, screen: Option<&str>) {
                     h.set_activation_policy(ActivationPolicy::Accessory).ok();
                 }
             });
-            w.set_focus().ok();
+            if !restoring { w.set_focus().ok(); }
         }
         Err(e) => eprintln!("[richdoctor] the window could not open: {e}"),
     }
@@ -298,13 +379,14 @@ fn refresh_tray(app: &AppHandle) {
 // ---------------------------------------------------------------------------------------
 
 #[tauri::command]
-fn boot(engine: State<Engine>) -> Value {
+fn boot(engine: State<Engine>, update: State<UpdateWindow>) -> Value {
     let login = mac::login_status();
     let mut v = engine.first_screen();
     v["login"] = json!({"on": login.on(), "denied": login.denied()});
     v["mail"] = json!(mac::mail_available());
     v["support"] = json!(richdoctor_core::scrub::SUPPORT_ADDRESS);
     v["destination_ok"] = json!(engine.env().dest.is_ok());
+    if let Some(restored) = &update.restored { v["update_window"] = restored.clone(); }
     v
 }
 
