@@ -5,6 +5,8 @@ import os
 
 enum DesktopUpdate {
     static let notice = Notification.Name("com.richos.app.suite-update.v1")
+    private static let executable = "Contents/MacOS/RichDesktop"
+    private static let embeddedExecutable = "Contents/Applications/RichDesktop.app/" + executable
 
     static func version(in bundle: URL, key: String = "RichOSSuiteVersion") -> String? {
         let plist = bundle.appendingPathComponent("Contents/Info.plist")
@@ -25,7 +27,7 @@ enum DesktopUpdate {
 
     static func launchHelper(bundle: URL, version: String) -> Bool {
         let process = Process()
-        process.executableURL = bundle.appendingPathComponent("Contents/MacOS/RichDesktop")
+        process.executableURL = bundle.appendingPathComponent(executable)
         process.arguments = ["--reopen-updated", String(getpid()), version]
         do { try process.run(); return true }
         catch { return false }
@@ -33,12 +35,16 @@ enum DesktopUpdate {
 
     static func finish(bundle: URL, displaced: URL, version expected: String) -> Bool {
         let span = DesktopTiming.Span()
-        let installed = bundle.appendingPathComponent("Contents/MacOS/RichDesktop")
-        guard let identifier = Bundle.main.bundleIdentifier,
-              canonical(displaced) != canonical(installed) else { return false }
-        let predecessors = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).filter {
-            !$0.isTerminated && image(of: $0.processIdentifier, matches: displaced)
+        let installed = canonical(bundle.appendingPathComponent(executable))
+        let displacedPath = canonical(displaced)
+        guard let identifier = Bundle.main.bundleIdentifier, displacedPath != installed,
+              let journal = journalContaining(displacedPath) else { return false }
+        func isPredecessor(_ app: NSRunningApplication) -> Bool {
+            guard !app.isTerminated, let path = imagePath(of: app.processIdentifier) else { return false }
+            return path == displacedPath || earlierImage(path, in: journal)
         }
+        let predecessors = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+            .filter(isPredecessor)
         var finished = false
         defer {
             DesktopTiming.record(.updateRestart, span: span, outcome: finished ? .complete : .issues,
@@ -46,13 +52,13 @@ enum DesktopUpdate {
         }
         // Give the retiring app its normal window and docking cleanup first.
         // The update notice alone cannot retire a predecessor stuck in AppKit's
-        // asynchronous quit. Only the exact displaced executable is eligible.
+        // asynchronous quit. Only an image displaced by this installation's updater is eligible.
         if !waitForExit(predecessors, seconds: 2) {
-            for app in predecessors where !app.isTerminated && image(of: app.processIdentifier, matches: displaced) {
+            for app in predecessors where isPredecessor(app) {
                 _ = app.terminate()
             }
             if !waitForExit(predecessors, seconds: 8) {
-                for app in predecessors where !app.isTerminated && image(of: app.processIdentifier, matches: displaced) {
+                for app in predecessors where isPredecessor(app) {
                     NSLog("RichDesktop update reopen: retiring unresponsive predecessor pid %d", app.processIdentifier)
                     _ = app.forceTerminate()
                 }
@@ -69,11 +75,38 @@ enum DesktopUpdate {
         return path.hasPrefix(data + "/") ? String(path.dropFirst(data.count)) : path
     }
 
-    private static func image(of pid: pid_t, matches executable: URL) -> Bool {
+    private static func imagePath(of pid: pid_t) -> String? {
         var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
-        let loaded = URL(fileURLWithPath: String(cString: path))
-        return canonical(loaded) == canonical(executable)
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
+        return canonical(URL(fileURLWithPath: String(cString: path)))
+    }
+
+    private static func journalContaining(_ displaced: String) -> String? {
+        let parts = displaced.split(separator: "/")
+        guard let index = parts.lastIndex(of: ".richos-updater") else { return nil }
+        let journal = "/" + parts[...index].joined(separator: "/")
+        return archivedImage(displaced, in: journal) == nil ? nil : journal
+    }
+
+    private static func archivedImage(_ path: String, in journal: String) -> (transaction: URL, archive: String)? {
+        let prefix = journal + "/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let parts = path.dropFirst(prefix.count).split(separator: "/", maxSplits: 2)
+        guard parts.count == 3, parts[0].utf8.count == 64,
+              parts[0].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              parts[1] == "incoming.app" || parts[1] == "retiring.app",
+              parts[2] == embeddedExecutable else { return nil }
+        return (URL(fileURLWithPath: prefix + parts[0], isDirectory: true), String(parts[1]))
+    }
+
+    static func earlierImage(_ path: String, in journal: String) -> Bool {
+        guard let (transaction, archive) = archivedImage(path, in: journal),
+              let data = try? Data(contentsOf: transaction.appendingPathComponent("previous.json")),
+              let receipt = try? JSONDecoder().decode([String: String].self, from: data),
+              let previous = receipt["version"] else { return false }
+        // An incoming archive also exists before an exchange. The previous
+        // receipt and the bundle version must agree that this is the old app.
+        return version(in: transaction.appendingPathComponent(archive), key: "CFBundleShortVersionString") == previous
     }
 
     private static func waitForExit(_ applications: [NSRunningApplication], seconds: TimeInterval) -> Bool {
@@ -113,7 +146,7 @@ enum DesktopUpdate {
         let launched = OSAllocatedUnfairLock(initialState: false)
         NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { app, error in
             if let app, !app.isTerminated, app.processIdentifier != previous,
-               image(of: app.processIdentifier, matches: bundle.appendingPathComponent("Contents/MacOS/RichDesktop")) {
+               imagePath(of: app.processIdentifier) == canonical(bundle.appendingPathComponent(executable)) {
                 launched.withLock { $0 = true }
                 NSLog("RichDesktop update reopen: ready pid %d", app.processIdentifier)
             } else if let error = error as NSError? {
