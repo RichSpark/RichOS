@@ -1062,7 +1062,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func armDesktopGesture(_ kind: DockInput.DirectGesture) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.current == .desktop, !self.desktopGestureBusy else { return }
+            guard let self, !self.desktopGestureBusy else { return }
+            guard self.current == .desktop else {
+                self.showFocusNotice(kind == .sweep ? "Go to Desktop to sweep windows." : "Go to Desktop to resize windows.")
+                return
+            }
             self.closeSettings()
             self.catalogue.close()
             self.dismissFocusNotice()
