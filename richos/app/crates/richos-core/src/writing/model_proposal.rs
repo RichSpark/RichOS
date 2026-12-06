@@ -13,14 +13,29 @@ fn hesitation(word: &str) -> bool {
         && word.chars().any(char::is_lowercase)
 }
 
+fn spoken_value(word: &str) -> bool {
+    word.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || matches!(
+            word,
+            "zero" | "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight"
+                | "nine" | "ten" | "eleven" | "twelve" | "thirteen" | "fourteen" | "fifteen"
+                | "sixteen" | "seventeen" | "eighteen" | "nineteen" | "twenty" | "thirty"
+                | "forty" | "fifty" | "sixty" | "seventy" | "eighty" | "ninety" | "hundred"
+                | "thousand" | "million" | "billion" | "dozen" | "half" | "quarter"
+                | "first" | "second" | "third" | "fourth" | "fifth" | "sixth" | "seventh"
+                | "eighth" | "ninth" | "tenth" | "monday" | "tuesday" | "wednesday"
+                | "thursday" | "friday" | "saturday" | "sunday" | "noon" | "midnight"
+        )
+}
+
 // A detached interruption can be a correction without an explicit phrase
 // like "make that". Require preceding speech so an opening answer is intact.
 fn interrupted_statement(lower: &str) -> bool {
     let mut preceding_speech = false;
     for clause in lower.split([',', '.', '?', '!', ';', '\n']) {
-        let mut terms = words(clause).into_iter();
-        let Some(first) = terms.next() else { continue };
-        let next = terms.next();
+        let terms = words(clause);
+        let Some(&first) = terms.first() else { continue };
+        let next = terms.get(1).copied();
         if preceding_speech && matches!(
             (first, next),
             ("no" | "sorry" | "actually", None)
@@ -31,6 +46,23 @@ fn interrupted_statement(lower: &str) -> bool {
                 | ("i", Some("mean"))
         ) {
             return true;
+        }
+        // The recognizer can omit both the pause before the correction and
+        // the comma after it. Look at the cue and replacement themselves.
+        for (index, pair) in terms.windows(2).enumerate() {
+            let before = index.checked_sub(1).map(|i| terms[i]);
+            let ordinary_wait = pair[0] == "wait" && matches!(
+                before,
+                Some("please" | "to" | "can" | "could" | "will" | "would" | "should"
+                    | "must" | "we" | "you" | "they" | "and")
+            );
+            if (preceding_speech || before.is_some())
+                && !ordinary_wait
+                && matches!(pair[0], "no" | "wait" | "actually" | "sorry")
+                && spoken_value(pair[1])
+            {
+                return true;
+            }
         }
         preceding_speech |= !matches!(first, "no" | "yes" | "um" | "uh" | "erm")
             || next.is_some();
@@ -372,6 +404,12 @@ mod tests {
             "Book it for the fifth or maybe the sixth. No, wait, the seventh.",
             "We need the packages by Thursday for the meeting, actually, Friday.",
             "Please hold the smaller room for the group, sorry, the larger room.",
+            "We need twenty to thirty chairs. No forty.",
+            "We need twenty to thirty chairs no forty.",
+            "Please reserve twenty chairs wait 40.",
+            "Please reserve twenty chairs actually forty.",
+            "Please reserve twenty chairs make that forty.",
+            "Book for Thursday actually Friday.",
         ] {
             assert!(needs_full_edit(raw), "{raw}");
             assert!(super::super::local_automatic(raw).is_none(), "{raw}");
@@ -383,6 +421,8 @@ mod tests {
             "No. No. The case is still open.",
             "No, I want the other one.",
             "Please wait for the rest of the group.",
+            "Please wait five minutes.",
+            "We can wait ten minutes.",
             "Make it blue.",
             "Please make it blue.",
         ] {
