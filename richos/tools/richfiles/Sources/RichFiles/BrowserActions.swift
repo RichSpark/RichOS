@@ -398,7 +398,7 @@ final class BrowserActions: ObservableObject {
             self.transferTask = nil
             if recordsCutReplacement {
                 let replaced = self.transfer.map { $0.id == current.id && $0.succeeded > current.succeeded } == true
-                RichFilesDiagnostics.record(.cutReplacement, id: current.id, outcome: replaced ? .complete : .issues,
+                RichFilesDiagnostics.record(.move, id: current.id, outcome: replaced ? .complete : .issues,
                                             started: started, total: 1, confirmed: replaced ? 1 : 0)
             }
         }) {

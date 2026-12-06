@@ -1359,7 +1359,7 @@ struct CutReplacementSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") {
-                    RichFilesDiagnostics.record(.cutReplacement, id: transferID, outcome: .cancelled,
+                    RichFilesDiagnostics.record(.move, id: transferID, outcome: .cancelled,
                                                 started: started, total: conflicts.count, confirmed: 0)
                     dismiss()
                 }
@@ -1369,10 +1369,6 @@ struct CutReplacementSheet: View {
         }
         .padding(16)
         .frame(width: 460)
-        .onAppear {
-            RichFilesDiagnostics.record(.cutReplacement, id: transferID, outcome: .issues,
-                                        started: started, total: conflicts.count, confirmed: 0)
-        }
         .onChange(of: conflicts.count) { count in
             if count == 0 && actions.operationIssues.isEmpty { dismiss() }
         }
