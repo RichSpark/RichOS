@@ -500,7 +500,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                crate::writing::local_automatic(spoken).as_deref(),
+                edit(spoken).as_deref(),
                 Some(expected),
                 "{spoken}"
             );

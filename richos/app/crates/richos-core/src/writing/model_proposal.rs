@@ -13,68 +13,42 @@ fn hesitation(word: &str) -> bool {
         && word.chars().any(char::is_lowercase)
 }
 
-fn quantity(word: &str) -> bool {
-    word.as_bytes().first().is_some_and(u8::is_ascii_digit)
-        || matches!(
-            word,
-            "zero" | "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight"
-                | "nine" | "ten" | "eleven" | "twelve" | "thirteen" | "fourteen" | "fifteen"
-                | "sixteen" | "seventeen" | "eighteen" | "nineteen" | "twenty" | "thirty"
-                | "forty" | "fifty" | "sixty" | "seventy" | "eighty" | "ninety" | "hundred"
-                | "thousand" | "million" | "billion" | "dozen" | "half" | "quarter" | "noon"
-                | "midnight"
-        )
-}
-
-fn range_or_choice_correction(lower: &str) -> bool {
-    let words = words(lower);
-    let cue = |word| matches!(word, "actually" | "sorry" | "no" | "wait" | "instead" | "correction");
-    let has_phrase = words.windows(2).any(|pair| {
-        matches!(
-            pair,
-            ["i", "mean"] | ["make", "that" | "it"] | ["scratch", "that"] | ["or", "rather"]
-        )
-    });
-    if !has_phrase && !words.iter().copied().any(cue) {
-        return false;
+// A detached interruption can be a correction without an explicit phrase
+// like "make that". Require preceding speech so an opening answer is intact.
+fn interrupted_statement(lower: &str) -> bool {
+    let mut preceding_speech = false;
+    for clause in lower.split([',', '.', '?', '!', ';', '\n']) {
+        let mut terms = words(clause).into_iter();
+        let Some(first) = terms.next() else { continue };
+        let next = terms.next();
+        if preceding_speech && matches!(
+            (first, next),
+            ("no" | "sorry" | "actually", None)
+                | ("no", Some("wait" | "sorry" | "actually"))
+                | ("wait", None)
+                | ("actually" | "sorry", Some("no"))
+                | ("make", Some("it" | "that"))
+                | ("i", Some("mean"))
+        ) {
+            return true;
+        }
+        preceding_speech |= !matches!(first, "no" | "yes" | "um" | "uh" | "erm")
+            || next.is_some();
     }
-
-    // An explicit retraction can replace the whole choice, including when
-    // the options are names or dates. Keep the separate backtracking rule
-    // for "or maybe not" and "or perhaps not".
-    if words
-        .windows(2)
-        .position(|pair| pair[0] == "or" && !matches!(pair[1], "rather" | "maybe" | "perhaps"))
-        .is_some_and(|i| super::umless::contains_retraction(&words[i + 2..].join(" ")))
-    {
-        return true;
-    }
-
-    // Spelled and written quantities follow the same rules. A separator may
-    // be next to qualifiers and units, as in "20 guests to about 25 guests".
-    if words.iter().enumerate().any(|(i, word)| {
-        let before = &words[i.saturating_sub(4)..i];
-        let after = &words[i + 1..words.len().min(i + 5)];
-        (matches!(*word, "to" | "through" | "until" | "dash" | "or")
-            || (*word == "and" && words[..i].contains(&"between")))
-            && before.iter().rev().copied().take_while(|word| !cue(word)).any(quantity)
-            && after.iter().copied().take_while(|word| !cue(word)).any(quantity)
-    }) {
-        return true;
-    }
-
-    // Preserve compact ranges without classifying a hyphenated number
-    // like "twenty-five" as two endpoints.
-    lower.match_indices(['-', '–', '—']).any(|(i, separator)| {
-        lower[..i].trim_end().ends_with(|c: char| c.is_ascii_digit())
-            && lower[i + separator.len()..].trim_start().starts_with(|c: char| c.is_ascii_digit())
-    })
+    false
 }
 
 /// A fluent-looking sentence can still contain instructions or an accidental
 /// repeat. A word-preserving edit cannot decide what the speaker meant here.
 pub fn needs_full_edit(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
+    // Send explicit spoken corrections to the editor regardless of which
+    // value, choice or span of speech the speaker intends to replace.
+    if super::umless::contains_retraction(&lower)
+        || interrupted_statement(&lower)
+    {
+        return true;
+    }
     // These ordinary opening clauses have no earlier instruction to revise.
     // Keep checking every subsequent cue, including repeats of the same words.
     let opening: Vec<_> = lower.split_whitespace().take(6)
@@ -125,7 +99,7 @@ pub fn needs_full_edit(raw: &str) -> bool {
             previous_word = word;
         }
     }
-    range_or_choice_correction(&lower)
+    false
 }
 
 // Word matching alone cannot distinguish "re-sign" from "re sign", or
@@ -375,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn corrections_to_ranges_and_choices_require_the_complete_editor() {
+    fn spoken_corrections_require_the_complete_editor() {
         for raw in [
             "We expect anywhere from twenty to about 25 guests. No, make that 30.",
             "Order between 20 and 25. No, wait, 30.",
@@ -388,6 +362,16 @@ mod tests {
             "Order 20–25 boxes. Wait, no, 30.",
             "Order 20 - 25 boxes. I mean 30.",
             "Order 20 boxes. No, make it 30 to 35.",
+            "Order 5 boxes, no, make that 6.",
+            "Order twenty-five boxes. No, make that 30.",
+            "Transfer 200 to savings. No, 300.",
+            "Please bring 20 bags to room four. No, make that 25.",
+            "We expect anywhere from twenty to about 25 guests. Uh, no, make that 30.",
+            "We expect anywhere from twenty to just a little over 25 guests. No, make that 30.",
+            "We can have 20 or maybe a little over 25. No, wait, 30.",
+            "Book it for the fifth or maybe the sixth. No, wait, the seventh.",
+            "We need the packages by Thursday for the meeting, actually, Friday.",
+            "Please hold the smaller room for the group, sorry, the larger room.",
         ] {
             assert!(needs_full_edit(raw), "{raw}");
             assert!(super::super::local_automatic(raw).is_none(), "{raw}");
@@ -396,9 +380,11 @@ mod tests {
         for raw in [
             "Order between 20 and 25, depending on availability.",
             "Can we book it for Monday or Tuesday?",
-            "Order 5 boxes, no, make that 6.",
-            "Order twenty-five boxes. No, make that 30.",
-            "Transfer 200 to savings. No, 300.",
+            "No. No. The case is still open.",
+            "No, I want the other one.",
+            "Please wait for the rest of the group.",
+            "Make it blue.",
+            "Please make it blue.",
         ] {
             assert!(!needs_full_edit(raw), "{raw}");
         }
