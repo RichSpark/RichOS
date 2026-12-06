@@ -463,4 +463,10 @@ struct DisplayCoordinates: Equatable {
                y: appKitFrame.maxY - (frame.maxY - nativeFrame.minY),
                width: frame.width, height: frame.height)
     }
+
+    func nativeRect(fromAppKit frame: CGRect) -> CGRect {
+        CGRect(x: nativeFrame.minX + frame.minX - appKitFrame.minX,
+               y: nativeFrame.minY + appKitFrame.maxY - frame.maxY,
+               width: frame.width, height: frame.height)
+    }
 }

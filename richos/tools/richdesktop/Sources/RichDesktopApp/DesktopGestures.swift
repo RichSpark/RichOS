@@ -6,9 +6,13 @@ struct DesktopResizeDrag {
     private static let edgeBand: CGFloat = 12
     private static let outsideMargin: CGFloat = 6
 
+    static func isAtEdge(_ point: CGPoint, of frame: CGRect) -> Bool {
+        !frame.insetBy(dx: edgeBand, dy: edgeBand).contains(point)
+    }
+
     static func window(at point: CGPoint, in stack: [WindowOrderEntry]) -> WindowOrderEntry? {
         if let visible = stack.first(where: { $0.frame.contains(point) }),
-           !visible.frame.insetBy(dx: edgeBand, dy: edgeBand).contains(point) {
+           isAtEdge(point, of: visible.frame) {
             return visible
         }
         // Only borrow pixels over another window's interior for the
@@ -28,7 +32,8 @@ struct DesktopResizeDrag {
         vertical = abs(point.y - (top ? frame.minY : frame.maxY)) <= Self.edgeBand
     }
 
-    mutating func frame(from original: CGRect, by delta: CGPoint, inside safe: CGRect) -> CGRect {
+    mutating func frame(from original: CGRect, by delta: CGPoint, inside safe: CGRect,
+                        minimum: CGSize = CGSize(width: 1, height: 1)) -> CGRect {
         // At a side or a corner the grab point sets the axes. Inside the
         // window the first movement picks an axis for the rest of the drag.
         if !horizontal && !vertical {
@@ -37,19 +42,21 @@ struct DesktopResizeDrag {
         }
         var result = original
         if horizontal {
+            let smallest = min(original.width, minimum.width)
             if leading {
-                result.origin.x = min(original.maxX - 1, max(min(safe.minX, original.minX), original.minX + delta.x.rounded()))
+                result.origin.x = min(original.maxX - smallest, max(min(safe.minX, original.minX), original.minX + delta.x.rounded()))
                 result.size.width = original.maxX - result.minX
             } else {
-                result.size.width = max(1, min(max(safe.maxX, original.maxX) - original.minX, original.width + delta.x.rounded()))
+                result.size.width = max(smallest, min(max(safe.maxX, original.maxX) - original.minX, original.width + delta.x.rounded()))
             }
         }
         if vertical {
+            let smallest = min(original.height, minimum.height)
             if top {
-                result.origin.y = min(original.maxY - 1, max(min(safe.minY, original.minY), original.minY + delta.y.rounded()))
+                result.origin.y = min(original.maxY - smallest, max(min(safe.minY, original.minY), original.minY + delta.y.rounded()))
                 result.size.height = original.maxY - result.minY
             } else {
-                result.size.height = max(1, min(max(safe.maxY, original.maxY) - original.minY, original.height + delta.y.rounded()))
+                result.size.height = max(smallest, min(max(safe.maxY, original.maxY) - original.minY, original.height + delta.y.rounded()))
             }
         }
         return result
@@ -104,11 +111,13 @@ struct DesktopResizeDrag {
 /// a selection over it. Compact tiles retain the original AX element.
 @MainActor
 final class DesktopGestures: NSObject {
+    private static let tileMinimum = CGSize(width: 96, height: 96)
+
     struct Tile {
         let window: NativeWindow
         let minimum: CGSize
         var frame: CGRect
-        let display: DisplayCoordinates
+        var display: DisplayCoordinates
         let panel: NSPanel
     }
 
@@ -181,12 +190,19 @@ final class DesktopGestures: NSObject {
         panel.hasShadow = true
         panel.animationBehavior = .none
         panel.collectionBehavior = [.managed, .ignoresCycle, .fullScreenNone]
-        let button = NSButton(image: window.application.icon ?? NSImage(),
-                              target: self, action: #selector(openTile(_:)))
+        let button = DesktopTileButton(frame: CGRect(origin: .zero, size: frame.size))
+        button.image = window.application.icon
+        button.target = self
+        button.action = #selector(openTile(_:))
+        button.imagePosition = .imageOnly
         button.imageScaling = .scaleProportionallyUpOrDown
         button.isBordered = false
         button.setAccessibilityLabel("Restore " + window.displayName)
-        button.toolTip = window.displayName + " · Click to restore"
+        button.toolTip = window.displayName + " · Drag to move · Drag an edge to resize · Click to restore"
+        let identity = window.identity
+        button.onDrag = { [weak self] original, point, delta in
+            self?.dragTile(identity, from: original, at: point, by: delta)
+        }
         panel.title = window.displayName
         panel.contentView = button
         panel.backgroundColor = .windowBackgroundColor
@@ -194,8 +210,9 @@ final class DesktopGestures: NSObject {
         if visible { panel.orderFrontRegardless() }
     }
 
-    func update(_ tile: Tile, to frame: CGRect) {
+    func update(_ tile: Tile, to frame: CGRect, on display: DisplayCoordinates? = nil) {
         var tile = tile
+        if let display { tile.display = display }
         let frame = tileFrame(frame, in: tile.display.nativeSafeFrame)
         tile.frame = frame
         tile.panel.setFrame(tile.display.appKitRect(fromNative: frame), display: true)
@@ -204,10 +221,28 @@ final class DesktopGestures: NSObject {
 
     private func tileFrame(_ frame: CGRect, in safe: CGRect) -> CGRect {
         // Keep a small target for both a pointer and a recognizable icon.
-        let width = min(safe.width, max(96, frame.width))
-        let height = min(safe.height, max(96, frame.height))
+        let width = min(safe.width, max(Self.tileMinimum.width, frame.width))
+        let height = min(safe.height, max(Self.tileMinimum.height, frame.height))
         return CGRect(x: max(safe.minX, min(frame.minX, safe.maxX - width)),
                       y: max(safe.minY, min(frame.minY, safe.maxY - height)), width: width, height: height)
+    }
+
+    private func dragTile(_ identity: WindowIdentity, from original: CGRect, at point: CGPoint, by delta: CGPoint) {
+        guard visible, let tile = tiles[identity] else { return }
+        if DesktopResizeDrag.isAtEdge(point, of: original) {
+            let display = tile.display
+            let frame = display.nativeRect(fromAppKit: original)
+            let start = CGPoint(x: frame.minX + point.x - original.minX, y: frame.minY + original.maxY - point.y)
+            var resize = DesktopResizeDrag(frame: frame, at: start)
+            let proposed = resize.frame(from: frame, by: CGPoint(x: delta.x, y: -delta.y),
+                                        inside: display.nativeSafeFrame, minimum: Self.tileMinimum)
+            update(tile, to: proposed)
+        } else {
+            let cursor = CGPoint(x: point.x + delta.x, y: point.y + delta.y)
+            let display = displays.first(where: { $0.appKitFrame.contains(cursor) }) ?? tile.display
+            let moved = original.offsetBy(dx: delta.x, dy: delta.y)
+            update(tile, to: display.nativeRect(fromAppKit: moved), on: display)
+        }
     }
 
     func remove(_ identity: WindowIdentity) {
@@ -318,6 +353,40 @@ final class DesktopGestures: NSObject {
             overlay = panel
             panel.orderFrontRegardless()
         }
+    }
+}
+
+private final class DesktopTileButton: NSButton {
+    var onDrag: ((CGRect, CGPoint, CGPoint) -> Void)?
+    private var press: (frame: CGRect, point: CGPoint)?
+    private var dragged = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        press = (window.frame, window.convertPoint(toScreen: event.locationInWindow))
+        dragged = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let press, let window else { return }
+        let point = window.convertPoint(toScreen: event.locationInWindow)
+        let delta = CGPoint(x: point.x - press.point.x, y: point.y - press.point.y)
+        guard dragged || hypot(delta.x, delta.y) >= 4 else { return }
+        dragged = true
+        onDrag?(press.frame, press.point, delta)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { press = nil }
+        if dragged {
+            mouseDragged(with: event)
+            return
+        }
+        guard let press, !DesktopResizeDrag.isAtEdge(press.point, of: press.frame),
+              bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        performClick(self)
     }
 }
 
