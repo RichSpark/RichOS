@@ -18,9 +18,21 @@ final class DesktopResizeDragTests: XCTestCase {
         let front = WindowOrderEntry(number: 1, process: 10, frame: window)
         let back = WindowOrderEntry(number: 2, process: 20,
                                     frame: CGRect(x: window.minX - 10, y: 74, width: 800, height: 710))
-        let point = CGPoint(x: window.minX - 8, y: window.midY)
+        let point = CGPoint(x: back.frame.minX, y: window.midY)
         XCTAssertEqual(DesktopResizeDrag.window(at: point, in: [front, back]), front)
         XCTAssertEqual(DesktopResizeDrag.window(at: point, in: [back, front]), back)
+    }
+
+    func testExposedMailEdgeWinsOverChromeOutsideHitArea() {
+        let mail = WindowOrderEntry(number: 1, process: 20, frame: window)
+        let chrome = WindowOrderEntry(number: 2, process: 10,
+                                      frame: CGRect(x: 210, y: 100, width: window.maxX - 220, height: 700))
+        for inset in [CGFloat(1), 4, 8] {
+            let point = CGPoint(x: window.maxX - inset, y: window.midY)
+            XCTAssertEqual(DesktopResizeDrag.window(at: point, in: [chrome, mail]), mail)
+        }
+        let chromeEdge = CGPoint(x: chrome.frame.maxX - 1, y: window.midY)
+        XCTAssertEqual(DesktopResizeDrag.window(at: chromeEdge, in: [chrome, mail]), chrome)
     }
 
     func testAdjacentWindowsKeepTheirOwnResizeEdges() {
