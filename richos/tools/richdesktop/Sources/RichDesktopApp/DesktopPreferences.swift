@@ -64,6 +64,20 @@ enum DesktopPreferences {
         CFPreferencesSetAppValue(key.rawValue as CFString, value, kCFPreferencesCurrentApplication)
     }
 
+    private static let desktopShortcuts = "DesktopGestureShortcuts" as CFString
+
+    static var shortcutData: Data? {
+        CFPreferencesCopyAppValue(desktopShortcuts, kCFPreferencesCurrentApplication) as? Data
+    }
+
+    static func saveShortcuts(_ data: Data) -> Bool {
+        let before = shortcutData
+        CFPreferencesSetAppValue(desktopShortcuts, data as CFData, kCFPreferencesCurrentApplication)
+        if synchronize() { return true }
+        CFPreferencesSetAppValue(desktopShortcuts, before as CFData?, kCFPreferencesCurrentApplication)
+        return false
+    }
+
     static func takePreviewPermissionRequest() -> Bool {
         let pending = CFPreferencesCopyAppValue(pendingPreviewPermission, kCFPreferencesCurrentApplication) as? Bool == true
         guard pending else { return false }

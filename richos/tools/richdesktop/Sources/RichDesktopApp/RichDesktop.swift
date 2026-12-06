@@ -324,6 +324,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func continueLaunch() {
         refreshDocking()
         controls.shortcuts = shortcuts
+        shortcuts.changed = { [weak self] in
+            self?.rebuildMenu()
+            self?.updateControls()
+        }
         voiceChanges = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { [weak self] _, _ in
             Task { @MainActor in
                 self?.shortcuts.refresh()
@@ -898,7 +902,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
         }
-        if let shortcut, shortcuts.isRegistered(shortcut) {
+        if let shortcut, shortcuts.isRegistered(shortcut), let (key, flags) = shortcuts.menuKey(for: shortcut) {
+            item.keyEquivalent = key
+            item.keyEquivalentModifierMask = flags
+        } else if let shortcut, shortcuts.isRegistered(shortcut) {
             let equivalents: [DesktopShortcuts.Command: String] = [
                 .overview: " ", .desktop: "d", .stepOut: String(UnicodeScalar(NSUpArrowFunctionKey)!),
                 .stepIn: String(UnicodeScalar(NSDownArrowFunctionKey)!), .back: "[", .forward: "]", .save: "s", .saved: " ", .layoutUndo: "z", .dock: "k", .fill: "f",
@@ -1205,6 +1212,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func closeSettings() {
         guard let settingsWindow else { return }
+        shortcuts.cancelRecording()
         settingsWindow.parent?.removeChildWindow(settingsWindow)
         settingsWindow.close()
         self.settingsWindow = nil

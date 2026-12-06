@@ -267,7 +267,6 @@ struct DesktopSettings: View {
             ("Overview", ["⌃⌥Space"]), ("Desktop", ["⌃⌥D"]), ("Step out one level", ["⌃⌥↑", "Esc"]),
             ("Step back in", ["⌃⌥↓"]), ("Back, Forward", ["⌃⌥[", "⌃⌥]"]), ("Save This View", ["⌥⌘S"]),
             ("Dock…", ["⌃⌥K"]), ("Fill or Back to Size", ["⌃⌥F"]), ("Undo layout change", ["⌃⌥Z"]),
-            ("Sweep Desktop windows", ["⌃⌥S"]), ("Resize a Desktop window", ["⌃⌥R"]),
             ("Saved Views, then type a name", ["⌥Space"]), ("Find a project in RichOS", ["⌘K"]),
         ]
         return VStack(spacing: 6) {
@@ -285,9 +284,34 @@ struct DesktopSettings: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            editableShortcut(.desktopSweep)
+            editableShortcut(.desktopResize)
+            if bindings.recording != nil {
+                note("Press the new shortcut. Esc to cancel.")
+            }
+            if let feedback = bindings.feedback { note(feedback) }
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 10)
+    }
+
+    private func editableShortcut(_ command: DesktopShortcuts.Command) -> some View {
+        HStack(spacing: 6) {
+            Text(command.title).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            let label = bindings.chord(for: command).label
+            if bindings.isRegistered(command) { DesktopKeycap(label) }
+            else { Text(label + " unavailable").font(.system(size: 14)) }
+            Button(bindings.recording == command ? "Cancel" : "Change") {
+                if bindings.recording == command { bindings.cancelRecording() }
+                else { bindings.record(command) }
+            }
+            .accessibilityLabel((bindings.recording == command ? "Cancel changing " : "Change ") + command.title + " shortcut")
+            if bindings.isCustom(command) {
+                Button("Reset") { bindings.reset(command) }
+                    .accessibilityLabel("Reset " + command.title + " shortcut")
+            }
+        }
     }
 
     private func heading(_ title: String) -> some View {
