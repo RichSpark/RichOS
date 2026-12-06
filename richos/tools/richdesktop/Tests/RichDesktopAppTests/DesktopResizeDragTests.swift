@@ -104,10 +104,10 @@ final class DesktopResizeDragTests: XCTestCase {
 }
 
 final class RestoredDesktopWindowsTests: XCTestCase {
-    func testSweepRecoversOnlyTheExactWindowFromTheOtherDisplay() throws {
+    func testSweepRecoversOnlyTheExactWindowFromTheOtherDisplay() {
         let app = NSRunningApplication.current
         let owner = app.processIdentifier
-        let launched = try XCTUnwrap(app.windowLaunchDate)
+        let launched = Date(timeIntervalSince1970: 123)
         let element = AXUIElementCreateApplication(owner)
         let original = CGRect(x: 290, y: 145, width: 930, height: 580)
         let otherDisplay = CGRect(x: 1920, y: 0, width: 1280, height: 800)

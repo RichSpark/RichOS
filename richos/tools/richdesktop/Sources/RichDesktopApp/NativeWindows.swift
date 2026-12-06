@@ -269,12 +269,16 @@ enum WindowAccessibility {
     /// An icon can be on a different display from the exact window it represents.
     static func restoredWindows(_ windows: [NativeWindow], addingTo snapshot: [NativeWindow],
                                 lookup: (CGWindowID) -> WindowOrderEntry? = row,
-                                readFrame: (AXUIElement) -> CGRect? = { eligibleFrame($0) }) -> [NativeWindow] {
+                                readFrame: (NativeWindow) -> CGRect? = { window in
+        guard !window.application.isHidden, !window.application.isTerminated,
+              window.application.windowLaunchDate == window.identity.launched else { return nil }
+        return eligibleFrame(window.element)
+    }) -> [NativeWindow] {
         let present = Set(snapshot.map(\.identity))
         let restored = windows.compactMap { window -> NativeWindow? in
-            guard !present.contains(window.identity), !window.application.isHidden,
-                  let row = lookup(window.identity.number), window.isCurrent(in: [row]),
-                  let frame = readFrame(window.element), sameGeometry(frame, row.frame) else { return nil }
+            guard !present.contains(window.identity), let row = lookup(window.identity.number),
+                  row.number == window.identity.number, row.process == window.identity.process,
+                  let frame = readFrame(window), sameGeometry(frame, row.frame) else { return nil }
             return NativeWindow(identity: window.identity, application: window.application, element: window.element,
                                 title: window.title, document: window.document, frame: row.frame)
         }
