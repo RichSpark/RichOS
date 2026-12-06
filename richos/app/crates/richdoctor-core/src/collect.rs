@@ -976,7 +976,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
                 | "windowGestureDockMinimize" | "windowGestureDockRestore" | "desktopDeleteShortcut" | "desktopFolderOpen"
                 | "windowGestureTile" | "windowGestureTileRestore" | "windowSwitcherList" | "windowSwitcherActivate"),
             CompanionTiming::Desktop => matches!(operation, "canvasLink" | "windowImport" | "windowImportRetry" | "desktopPreview" | "sweepFeedback" | "sweepTransition"
-                | "desktopHandoff" | "wheelSettle" | "desktopReopen"
+                | "desktopHandoff" | "wheelSettle" | "desktopReopen" | "updateRestart"
                 | "dockInput" | "dockSource" | "dockApproach" | "dockPreview" | "dockRelease" | "dockPlacement" | "dockReturn"
                 | "settingsRead" | "settingsWrite" | "settingsApply" | "menuReveal" | "commandReveal"),
             CompanionTiming::Files => matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
@@ -1514,7 +1514,7 @@ mod tests {
         reveal["operation"] = serde_json::json!("commandReveal");
         reveal["total"] = serde_json::json!(1);
         reveal["confirmed"] = serde_json::json!(1);
-        let docking = ["dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn"]
+        let docking = ["dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn", "updateRestart"]
             .map(|operation| {
                 let mut sample = reveal.clone();
                 sample["operation"] = serde_json::json!(operation);
@@ -1530,7 +1530,7 @@ mod tests {
         assert!(desktop.text.contains("operation=windowImportRetry outcome=complete worker=145ms first_rows=32ms confirmed=2/2"));
         assert!(desktop.text.contains("operation=settingsWrite outcome=complete"));
         assert!(desktop.text.contains("operation=commandReveal outcome=complete worker=145ms first_rows=32ms confirmed=1/1"));
-        for operation in ["dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn"] {
+        for operation in ["dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn", "updateRestart"] {
             assert!(desktop.text.contains(&format!("operation={operation} outcome=complete")));
         }
         assert!(!desktop.text.contains("Private workspace window title"));

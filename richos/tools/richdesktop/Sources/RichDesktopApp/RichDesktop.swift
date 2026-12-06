@@ -145,6 +145,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var addedMembers: [WindowImport] = []
     private var sweepSpan: DesktopTiming.Span?
     private var pendingUpdate: Task<Void, Never>?
+    private var preparingToQuit = false
+    private var readyToQuit = false
     private var liveFrames: [UUID: CGRect] = [:]
     private var observedNativeFrames: [UUID: CGRect] = [:]
     private var savedViewChanged = false
@@ -415,6 +417,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if readyToQuit { return .terminateNow }
+        if preparingToQuit { return .terminateCancel }
+        preparingToQuit = true
+        Task {
+            await prepareToQuit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    private func prepareToQuit() async {
         docking.enable(false)
         dismissFocusNotice()
         stopObservingFocusedEscape()
@@ -429,14 +442,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         previewTask?.cancel()
         sourceTask?.cancel()
         focus.selectionChanged()
-        Task {
-            await departing?.value
-            await docking.finishPlacement()
-            await focus.exit()
-            await desktopDock.endFills()
-            sender.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
+        await departing?.value
+        await docking.finishPlacement()
+        await focus.exit()
+        await desktopDock.endFills()
+        readyToQuit = true
     }
 
     @objc private func suiteQuit(_ event: Notification) {
@@ -453,13 +463,22 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func suiteUpdated(_ event: Notification) {
         let bundle = Bundle.main.bundleURL.standardizedFileURL
         let running = Bundle.main.object(forInfoDictionaryKey: "RichOSSuiteVersion") as? String
-        guard let version = DesktopUpdate.target(for: event, app: bundle, running: running) else { return }
+        guard !preparingToQuit,
+              let version = DesktopUpdate.target(for: event, app: bundle, running: running) else { return }
         pendingUpdate?.cancel()
         pendingUpdate = Task { [weak self] in
             while let self, !Task.isCancelled {
                 guard DesktopUpdate.version(in: bundle) == version else { return }
                 if self.edit == nil, self.settingsWindow?.isVisible != true, NSApp.modalWindow == nil, self.reopening == nil {
-                    if DesktopUpdate.launchHelper(bundle: bundle, version: version) { NSApp.terminate(nil) }
+                    guard !self.preparingToQuit else { return }
+                    self.preparingToQuit = true
+                    // AppKit's terminate-later loop can block the task that
+                    // would reply when terminate is called from this actor.
+                    await self.prepareToQuit()
+                    if !DesktopUpdate.launchHelper(bundle: bundle, version: version) {
+                        NSLog("RichDesktop update reopen: could not start replacement helper")
+                    }
+                    NSApp.terminate(nil)
                     return
                 }
                 try? await Task.sleep(for: .seconds(1))
@@ -3939,8 +3958,12 @@ enum Main {
            previous > 1, getppid() == previous || getppid() == 1 {
             exit(DesktopUpdate.reopen(bundle: bundle, waitingFor: previous, version: arguments[3]) ? 0 : 1)
         }
-        if arguments.count == 2, arguments[1] == "--start-for-suite" {
+        if (2...3).contains(arguments.count), arguments[1] == "--start-for-suite" {
             guard DesktopPreferences.synchronize() else { exit(1) }
+            if arguments.count == 3, let version = DesktopUpdate.version(in: bundle) {
+                let displaced = URL(fileURLWithPath: arguments[2])
+                exit(DesktopUpdate.finish(bundle: bundle, displaced: displaced, version: version) ? 0 : 1)
+            }
             exit(DesktopLogin.launchQuietly(bundle) ? 0 : 1)
         }
         if arguments.dropFirst().first == "--settings" {
