@@ -7,9 +7,13 @@ struct DesktopResizeDrag {
     private static let outsideMargin: CGFloat = 6
 
     static func window(at point: CGPoint, in stack: [WindowOrderEntry]) -> WindowOrderEntry? {
-        // A front window's resize border takes precedence over a
-        // background window whose content extends under that border.
-        stack.first { $0.frame.insetBy(dx: -outsideMargin, dy: -outsideMargin).contains(point) }
+        if let visible = stack.first(where: { $0.frame.contains(point) }),
+           !visible.frame.insetBy(dx: edgeBand, dy: edgeBand).contains(point) {
+            return visible
+        }
+        // Only borrow pixels over another window's interior for the
+        // front window's outside border.
+        return stack.first { $0.frame.insetBy(dx: -outsideMargin, dy: -outsideMargin).contains(point) }
     }
 
     private let leading: Bool
