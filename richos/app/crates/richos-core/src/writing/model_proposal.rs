@@ -26,7 +26,7 @@ fn quantity(word: &str) -> bool {
         )
 }
 
-fn range_correction(lower: &str) -> bool {
+fn range_or_choice_correction(lower: &str) -> bool {
     let words = words(lower);
     let cue = |word| matches!(word, "actually" | "sorry" | "no" | "wait" | "instead" | "correction");
     let has_phrase = words.windows(2).any(|pair| {
@@ -37,6 +37,17 @@ fn range_correction(lower: &str) -> bool {
     });
     if !has_phrase && !words.iter().copied().any(cue) {
         return false;
+    }
+
+    // An explicit retraction can replace the whole choice, including when
+    // the options are names or dates. Keep the separate backtracking rule
+    // for "or maybe not" and "or perhaps not".
+    if words
+        .windows(2)
+        .position(|pair| pair[0] == "or" && !matches!(pair[1], "rather" | "maybe" | "perhaps"))
+        .is_some_and(|i| super::umless::contains_retraction(&words[i + 2..].join(" ")))
+    {
+        return true;
     }
 
     // Spelled and written quantities follow the same rules. A separator may
@@ -114,7 +125,7 @@ pub fn needs_full_edit(raw: &str) -> bool {
             previous_word = word;
         }
     }
-    range_correction(&lower)
+    range_or_choice_correction(&lower)
 }
 
 // Word matching alone cannot distinguish "re-sign" from "re sign", or
@@ -364,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn corrections_to_ranges_require_the_complete_editor() {
+    fn corrections_to_ranges_and_choices_require_the_complete_editor() {
         for raw in [
             "We expect anywhere from twenty to about 25 guests. No, make that 30.",
             "Order between 20 and 25. No, wait, 30.",
@@ -373,6 +384,7 @@ mod tests {
             "Set it from 10 through 20. Sorry, change the upper limit to 30.",
             "Book for 20 guests to about 25 guests. No, make that 30.",
             "Set aside either 20 or 25. Actually, make that 30.",
+            "Book it for Monday or Tuesday, no wait, Wednesday.",
             "Order 20–25 boxes. Wait, no, 30.",
             "Order 20 - 25 boxes. I mean 30.",
             "Order 20 boxes. No, make it 30 to 35.",
@@ -383,6 +395,7 @@ mod tests {
         }
         for raw in [
             "Order between 20 and 25, depending on availability.",
+            "Can we book it for Monday or Tuesday?",
             "Order 5 boxes, no, make that 6.",
             "Order twenty-five boxes. No, make that 30.",
             "Transfer 200 to savings. No, 300.",
