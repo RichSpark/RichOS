@@ -2,6 +2,50 @@ import AppKit
 import ApplicationServices
 import RichDesktopCore
 
+struct DesktopResizeDrag {
+    private static let edgeBand: CGFloat = 12
+    static let outsideMargin: CGFloat = 6
+
+    private let leading: Bool
+    private let top: Bool
+    private var horizontal: Bool
+    private var vertical: Bool
+
+    init(frame: CGRect, at point: CGPoint) {
+        leading = point.x < frame.midX
+        top = point.y < frame.midY
+        horizontal = abs(point.x - (leading ? frame.minX : frame.maxX)) <= Self.edgeBand
+        vertical = abs(point.y - (top ? frame.minY : frame.maxY)) <= Self.edgeBand
+    }
+
+    mutating func frame(from original: CGRect, by delta: CGPoint, inside safe: CGRect) -> CGRect {
+        // At a side or a corner the grab point sets the axes. Inside the
+        // window the first movement picks an axis for the rest of the drag.
+        if !horizontal && !vertical {
+            horizontal = abs(delta.x) >= abs(delta.y)
+            vertical = !horizontal
+        }
+        var result = original
+        if horizontal {
+            if leading {
+                result.origin.x = min(original.maxX - 1, max(min(safe.minX, original.minX), original.minX + delta.x.rounded()))
+                result.size.width = original.maxX - result.minX
+            } else {
+                result.size.width = max(1, min(max(safe.maxX, original.maxX) - original.minX, original.width + delta.x.rounded()))
+            }
+        }
+        if vertical {
+            if top {
+                result.origin.y = min(original.maxY - 1, max(min(safe.minY, original.minY), original.minY + delta.y.rounded()))
+                result.size.height = original.maxY - result.minY
+            } else {
+                result.size.height = max(1, min(max(safe.maxY, original.maxY) - original.minY, original.height + delta.y.rounded()))
+            }
+        }
+        return result
+    }
+}
+
 /// The native Desktop stays visible while a deliberate modifier drag draws
 /// a selection over it. Compact tiles retain the original AX element.
 @MainActor
@@ -23,6 +67,7 @@ final class DesktopGestures: NSObject {
         let numbers: [UUID: CGWindowID]
         let targets: CanvasGeometry.SweepTargets
         let resize: WindowOrderEntry?
+        var resizeDrag: DesktopResizeDrag?
     }
 
     let input = DockInput(direct: true)
@@ -30,10 +75,11 @@ final class DesktopGestures: NSObject {
     private var gesture: Gesture?
     private var overlay: NSPanel?
     private let picture = DesktopGesturePicture()
-    private var armedUntil: Task<Void, Never>?
+    private var armed = false
+    var ownsPointer: Bool { armed || gesture != nil }
     private(set) var tiles: [WindowIdentity: Tile] = [:]
     private var visible = false
-    var onSweep: (([CGWindowID], [WindowOrderEntry], DisplayCoordinates) -> Void)?
+    var onSweep: (([WindowOrderEntry], DisplayCoordinates) -> Void)?
     var onResize: ((WindowOrderEntry, CGRect, DisplayCoordinates) -> Void)?
     var onOpen: ((WindowIdentity) -> Void)?
     var onDisarm: (() -> Void)?
@@ -83,7 +129,7 @@ final class DesktopGestures: NSObject {
         panel.collectionBehavior = [.managed, .ignoresCycle, .fullScreenNone]
         let button = NSButton(image: window.application.icon ?? NSImage(),
                               target: self, action: #selector(openTile(_:)))
-        button.imageScaling = .scaleProportionallyDown
+        button.imageScaling = .scaleProportionallyUpOrDown
         button.isBordered = false
         button.setAccessibilityLabel("Restore " + window.displayName)
         button.toolTip = window.displayName + " · Click to restore"
@@ -131,9 +177,8 @@ final class DesktopGestures: NSObject {
     }
 
     func cancel() {
-        if armedUntil != nil {
-            armedUntil?.cancel()
-            armedUntil = nil
+        if armed {
+            armed = false
             onDisarm?()
         }
         gesture = nil
@@ -145,27 +190,26 @@ final class DesktopGestures: NSObject {
     func arm(_ kind: DockInput.DirectGesture) -> Bool {
         cancel()
         guard input.arm(kind) else { return false }
-        armedUntil = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            if !Task.isCancelled { self?.cancel() }
-        }
+        armed = true
         return true
     }
 
     private func receive(_ event: DockInput.Pointer) {
         if event.type == .leftMouseDown {
-            armedUntil?.cancel()
-            armedUntil = nil
+            armed = false
             onDisarm?()
             guard let kind = event.gesture, input.ready,
                   let display = displays.first(where: { $0.nativeSafeFrame.contains(event.point) }) else { return }
             let stack = stack(on: display)
+            let margin = DesktopResizeDrag.outsideMargin
             let hit = stack.first { $0.frame.contains(event.point) }
+                ?? stack.first { $0.frame.insetBy(dx: -margin, dy: -margin).contains(event.point) }
             if kind == .resize && hit == nil { cancel(); return }
             let members = stack.map { CanvasGeometry.Member(id: UUID(), frame: $0.frame, groups: []) }
             gesture = Gesture(start: event.point, display: display, press: event.press, kind: kind, stack: stack,
                               numbers: Dictionary(uniqueKeysWithValues: zip(members.map(\.id), stack.map(\.number))),
-                              targets: CanvasGeometry.SweepTargets(members: members), resize: hit)
+                              targets: CanvasGeometry.SweepTargets(members: members), resize: hit,
+                              resizeDrag: hit.map { DesktopResizeDrag(frame: $0.frame, at: event.point) })
             return
         }
         guard let gesture, gesture.press == event.press else { return }
@@ -173,29 +217,24 @@ final class DesktopGestures: NSObject {
         let released = event.type == .leftMouseUp
         if released { cancel() }
         guard hypot(delta.x, delta.y) >= 4, input.ready else { return }
-        if gesture.kind == .resize, let hit = gesture.resize {
-            let safe = gesture.display.nativeSafeFrame
-            let origin = CGPoint(x: max(hit.frame.minX, safe.minX), y: max(hit.frame.minY, safe.minY))
-            let frame = CGRect(origin: origin, size: CGSize(
-                width: max(1, min(safe.maxX - origin.x, (hit.frame.width + delta.x).rounded())),
-                height: max(1, min(safe.maxY - origin.y, (hit.frame.height + delta.y).rounded()))))
+        if gesture.kind == .resize, let hit = gesture.resize, var drag = gesture.resizeDrag {
+            let frame = drag.frame(from: hit.frame, by: delta, inside: gesture.display.nativeSafeFrame)
             if released {
-                guard stack(on: gesture.display).first(where: { $0.number == hit.number }) == hit else { return }
+                guard frame != hit.frame, WindowAccessibility.row(hit.number) == hit else { return }
                 onResize?(hit, frame, gesture.display)
             } else {
+                self.gesture?.resizeDrag = drag
                 draw(rectangle: frame, frames: [], display: gesture.display)
             }
         } else {
             let rectangle = CGRect(origin: gesture.start, size: CGSize(width: delta.x, height: delta.y))
                 .standardized.intersection(gesture.display.nativeSafeFrame)
-            let numbers = gesture.targets.touched(by: rectangle).compactMap { gesture.numbers[$0] }
+            let selected = Set(gesture.targets.touched(by: rectangle).compactMap { gesture.numbers[$0] })
+            let rows = gesture.stack.filter { selected.contains($0.number) }
             if released {
-                guard !numbers.isEmpty, stack(on: gesture.display) == gesture.stack else { return }
-                onSweep?(numbers, gesture.stack, gesture.display)
+                onSweep?(rows, gesture.display)
             } else {
-                let selected = Set(numbers)
-                draw(rectangle: rectangle, frames: gesture.stack.filter { selected.contains($0.number) }.map(\.frame),
-                     display: gesture.display)
+                draw(rectangle: rectangle, frames: rows.map(\.frame), display: gesture.display)
             }
         }
     }

@@ -356,7 +356,7 @@ struct DesktopSettings: View {
             }
             if afterDrag {
                 Text(primary == .desktopSweep ? "Open what you drag around as a live view."
-                     : "Drag a corner inward. Below the app’s minimum, the window becomes an icon.")
+                     : "Drag a side to change just the width or height, a corner to change both or drag inside the window. Below the app’s minimum, it becomes an icon.")
                     .foregroundStyle(Color(nsColor: palette.soft))
                     .fixedSize(horizontal: false, vertical: true)
             }

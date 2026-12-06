@@ -234,9 +234,14 @@ final class DockInput: @unchecked Sendable {
             if type == .leftMouseDown {
                 if direct {
                     claimedGesture = nil
-                    guard let armedGesture, !secure,
-                          directAreas.contains(where: { $0.contains(point) }) else { return nil }
-                    guard let copy = event.copy() else { claimedGesture = nil; return nil }
+                    guard let armedGesture else { return nil }
+                    guard !secure, directAreas.contains(where: { $0.contains(point) }),
+                          let copy = event.copy() else {
+                        // Pass this press through and end the visible mode.
+                        finishLocked()
+                        DispatchQueue.main.async { [weak self] in self?.lost?() }
+                        return nil
+                    }
                     self.armedGesture = nil
                     claimedGesture = armedGesture
                     pendingDirectPress = copy
