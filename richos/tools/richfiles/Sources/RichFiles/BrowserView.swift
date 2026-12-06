@@ -1926,7 +1926,12 @@ struct BrowserView: View {
         }
         let operation: DropOperation
         if let drag = actions.currentDrag, BrowserDragSurface.pasteboardToken == drag.token {
-            let device = dropFolder(at: info.location)?.identity.device ?? destination.device
+            let folder = dropFolder(at: info.location)
+            if drag.containsDropFolder(folder?.url ?? destination.url, identity: folder?.identity ?? destination.identity) {
+                dropOperation = nil
+                return DropProposal(operation: .forbidden)
+            }
+            let device = folder?.identity.device ?? destination.device
             operation = drag.moves(toDevice: device, option: NSEvent.modifierFlags.contains(.option)) ? .move : .copy
         } else {
             operation = .copy
@@ -1967,6 +1972,8 @@ struct BrowserView: View {
                         feedback = "The drag selection expired. Select the items again."
                         return
                     }
+                    guard !drag.containsDropFolder(folder?.url ?? current.url,
+                                                   identity: folder?.identity ?? current.identity) else { return }
                     if let folder {
                         let destination = try await Task.detached {
                             try current.verify()

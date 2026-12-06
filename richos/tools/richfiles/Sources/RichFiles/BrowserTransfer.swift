@@ -183,6 +183,12 @@ struct BrowserDragSelection: Sendable {
         return UUID(uuidString: String(value.dropFirst(pasteboardPrefix.count)))
     }
 
+    func containsDropFolder(_ url: URL, identity: FileIdentity?) -> Bool {
+        sources.contains { source in
+            source.identity == identity || url.path == source.url.path || url.path.hasPrefix(source.url.path + "/")
+        }
+    }
+
     func moves(to destination: BrowserTransferDestination, option: Bool) -> Bool {
         moves(toDevice: destination.device, option: option)
     }
