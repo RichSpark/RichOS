@@ -276,6 +276,7 @@ struct DesktopSettings: View {
             ("Overview", ["⌃⌥Space"]), ("Desktop", ["⌃⌥D"]), ("Step out one level", ["⌃⌥↑", "Esc"]),
             ("Step back in", ["⌃⌥↓"]), ("Back, Forward", ["⌃⌥[", "⌃⌥]"]), ("Save This View", ["⌥⌘S"]),
             ("Dock…", ["⌃⌥K"]), ("Fill or Back to Size", ["⌃⌥F"]), ("Undo layout change", ["⌃⌥Z"]),
+            ("Sweep Desktop windows", ["⌃⌥S"]), ("Resize a Desktop window", ["⌃⌥R"]),
             ("Saved Views, then type a name", ["⌥Space"]), ("Find a project in RichOS", ["⌘K"]),
         ]
         return VStack(spacing: 6) {

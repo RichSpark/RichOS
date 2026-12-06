@@ -151,6 +151,46 @@ final class NativeFocus {
         return result
     }
 
+    /// Use the exact retained window. Only eligible ordinary windows can
+    /// be compacted and only a currently minimized window can be opened.
+    func setDesktopMinimized(_ minimized: Bool, window: NativeWindow, expected: CGRect? = nil) async -> Bool {
+        let generation = placements.currentGeneration
+        return await placements.run {
+            guard self.placements.currentGeneration == generation, AXIsProcessTrusted(),
+                  !WindowAccessibility.stageManagerEnabled, !window.application.isHidden,
+                  !window.application.isTerminated, window.application.windowLaunchDate == window.identity.launched
+            else { return false }
+            if minimized {
+                guard let row = WindowAccessibility.row(window.identity.number),
+                      window.isCurrent(in: [row]),
+                      WindowAccessibility.eligibleFrame(window.element) == row.frame,
+                      expected == nil || expected == row.frame else { return false }
+            } else {
+                guard WindowAccessibility.visibility(of: window) == .minimized else { return false }
+            }
+            guard self.placements.currentGeneration == generation,
+                  AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString,
+                                               minimized ? kCFBooleanTrue : kCFBooleanFalse) == .success else { return false }
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.8
+            repeat {
+                let onScreen = WindowAccessibility.row(window.identity.number).map { window.isCurrent(in: [$0]) } == true
+                let flag = WindowAccessibility.value(window.element, kAXMinimizedAttribute) as? Bool
+                if flag == minimized, onScreen != minimized { return true }
+                guard self.placements.currentGeneration == generation else { return false }
+                Thread.sleep(forTimeInterval: 0.01)
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            return false
+        }
+    }
+
+    func fixedDesktopWindow(_ window: NativeWindow) async -> Bool {
+        await placements.run {
+            var settable = DarwinBoolean(false)
+            return AXUIElementIsAttributeSettable(window.element, kAXSizeAttribute as CFString, &settable) == .success &&
+                !settable.boolValue
+        }
+    }
+
     // Only compare the press count during a handoff. There is no global
     // click listener, content capture or synthesized input.
     nonisolated static var presses: UInt32 {
@@ -490,8 +530,8 @@ private final class NativePlacementQueue: @unchecked Sendable {
                           let limits = WorkingLayout.measuredLimits(answers.map { ($0.id, $0.requested, $0.observed) })
                     else { return nil }
                     return together ? working.refitting(original, limits: limits)
-                             : working.accommodating(refusal.id, observed: refusal.observed,
-                                                     original: original, limits: limits)
+                             : working.correctingSizeRefusal(refusal.id, observed: refusal.observed,
+                                                            original: original, limits: limits)
                 }
                 let answer = self.placeVerified(request, generation: generation)
                 result.sizes = answer.sizes

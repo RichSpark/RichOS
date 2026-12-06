@@ -5,7 +5,7 @@ import Combine
 @MainActor
 final class DesktopShortcuts: ObservableObject {
     enum Command: UInt32, CaseIterable {
-        case overview = 1, desktop, stepOut, stepIn, back, forward, save, saved, layoutUndo, dock, fill
+        case overview = 1, desktop, stepOut, stepIn, back, forward, save, saved, layoutUndo, dock, fill, desktopSweep, desktopResize
 
         var title: String {
             switch self {
@@ -20,6 +20,8 @@ final class DesktopShortcuts: ObservableObject {
             case .layoutUndo: return "Undo Layout Change"
             case .dock: return "Dock…"
             case .fill: return "Fill or Back to Size"
+            case .desktopSweep: return "Sweep Desktop Windows"
+            case .desktopResize: return "Resize Desktop Window"
             }
         }
 
@@ -37,6 +39,8 @@ final class DesktopShortcuts: ObservableObject {
             case .layoutUndo: return (UInt32(kVK_ANSI_Z), navigation, "⌃⌥Z")
             case .dock: return (UInt32(kVK_ANSI_K), navigation, "⌃⌥K")
             case .fill: return (UInt32(kVK_ANSI_F), navigation, "⌃⌥F")
+            case .desktopSweep: return (UInt32(kVK_ANSI_S), navigation, "⌃⌥S")
+            case .desktopResize: return (UInt32(kVK_ANSI_R), navigation, "⌃⌥R")
             }
         }
     }
