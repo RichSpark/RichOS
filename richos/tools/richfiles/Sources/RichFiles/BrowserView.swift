@@ -168,6 +168,7 @@ struct BrowserView: View {
         .onChange(of: model.currentTabID) { _ in sessionChanged() }
         .onReceive(actions.cutReplacement) { request in
             guard model.transferVisit == request.visit, sheet == nil else { return }
+            quickInfo.hide()
             sheet = .cutReplacement(request.transfer)
         }
         .onReceive(actions.mutations) { arrival in
@@ -2250,12 +2251,12 @@ private struct RowHighlight: NSViewRepresentable {
             pointed = true
             paint()
             // A pointer that lands on the item in one move sends no mouseMoved first.
-            if let url { quickInfo?.moved(over: url, at: NSEvent.mouseLocation) }
+            if let url { quickInfo?.moved(over: url, at: NSEvent.mouseLocation, in: window) }
         }
 
         override func mouseMoved(with event: NSEvent) {
             if !pointed { pointed = true; paint() }
-            if let url { quickInfo?.moved(over: url, at: NSEvent.mouseLocation) }
+            if let url { quickInfo?.moved(over: url, at: NSEvent.mouseLocation, in: window) }
         }
 
         override func mouseExited(with event: NSEvent) {
