@@ -34,8 +34,11 @@ extension NSWindow {
 final class DesktopPopup: NSPanel {
     var onScroll: ((NSEvent) -> Void)?
     var onCancel: (() -> Void)?
-    init(title: String, content: some View) {
-        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    var onResignKey: (() -> Void)?
+
+    init(title: String, content: some View, takesKeyboard: Bool = false) {
+        let style: NSWindow.StyleMask = takesKeyboard ? [.borderless] : [.borderless, .nonactivatingPanel]
+        super.init(contentRect: .zero, styleMask: style, backing: .buffered, defer: false)
         self.title = title
         setAccessibilityTitle(title)
         isReleasedWhenClosed = false
@@ -55,6 +58,10 @@ final class DesktopPopup: NSPanel {
     }
     override func cancelOperation(_ sender: Any?) {
         if let onCancel { onCancel() } else { close() }
+    }
+    override func resignKey() {
+        super.resignKey()
+        onResignKey?()
     }
     override func scrollWheel(with event: NSEvent) {
         if let onScroll { onScroll(event) } else { super.scrollWheel(with: event) }
@@ -344,7 +351,7 @@ struct DesktopSettings: View {
                     .foregroundStyle(Color(nsColor: palette.soft))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if editing { shortcutEditor(commands) }
+            if editing, let command = bindings.recording { shortcutEditor(command) }
         }
         .padding(.horizontal, 9).padding(.vertical, 5)
         .background(Color(nsColor: palette.selection).opacity(editing || commands.contains(where: bindings.flash.contains) ? 1 : 0),
@@ -367,7 +374,7 @@ struct DesktopSettings: View {
         let warned = bindings.conflict?.owner == command || bindings.unavailable(command)
         let printed = active ? (bindings.typed.isEmpty ? "Type shortcut" : bindings.typed)
                              : (current?.label ?? "Off")
-        let spokenTitle = command == .canvasStepOut ? "Step out on the canvas" : command.title
+        let spokenTitle = command.spokenTitle
         return HStack(spacing: 4) {
             Button { bindings.record(command) } label: {
                 Text(printed)
@@ -392,12 +399,12 @@ struct DesktopSettings: View {
         }
     }
 
-    private func shortcutEditor(_ row: [DesktopShortcuts.Command]) -> some View {
+    private func shortcutEditor(_ command: DesktopShortcuts.Command) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             if let conflict = bindings.conflict {
-                (Text(conflict.shortcut.label + " is " + conflict.owner.title + "’s shortcut.").bold()
+                (Text(conflict.shortcut.label + " is " + conflict.owner.spokenTitle + "’s shortcut.").bold()
                     .foregroundColor(Color(nsColor: palette.attention)) +
-                 Text(" Use it here and " + conflict.owner.title + " has none."))
+                 Text(" Use it here and " + conflict.owner.spokenTitle + " has none."))
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Use Here") { bindings.takeConflict() }.buttonStyle(.borderedProminent)
@@ -416,8 +423,8 @@ struct DesktopSettings: View {
                 }
                 HStack {
                     Button("Turn Off") { bindings.turnOff() }
-                    if row.contains(where: bindings.isCustom) {
-                        Button("Back to " + row.map { $0.standard.label }.joined(separator: " and ")) { bindings.resetRow(row) }
+                    if bindings.isCustom(command) {
+                        Button("Back to " + command.standard.label) { bindings.resetRow([command]) }
                     }
                     Button("Cancel") { bindings.cancelRecording() }
                 }

@@ -190,6 +190,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let key = self?.shortcuts.binding(.canvasStepOut) else { return false }
             return key.code == UInt32(event.keyCode) && DesktopShortcut.modifiers(event.modifierFlags) == 0
         }
+        surface.isChoosingWindows = { [weak self] in self?.choice != nil }
         surface.onUndo = { [weak self] in self?.undoArrange() }
         surface.onKeyboardSelection = { [weak self] selection in self?.openViaKeyboard(selection) }
         surface.onPrimaryKey = { [weak self] in
@@ -1181,8 +1182,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func settings() {
         dismissWheelHint()
         if let settingsWindow, settingsWindow.isVisible {
-            settingsWindow.makeKey()
-            settingsWindow.orderFrontRegardless()
+            focusSettings(settingsWindow)
             trace.info("raised existing Settings popup")
             return
         }
@@ -1197,14 +1197,22 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.closeSettings()
             self?.showWheelHint()
         }, commands: { [weak self] in self?.showCommands() })
-        let popup = DesktopPopup(title: "RichDesktop Settings", content: content)
+        let popup = DesktopPopup(title: "RichDesktop Settings", content: content, takesKeyboard: true)
         popup.onCancel = { [weak self] in self?.closeSettings() }
+        popup.onResignKey = { [weak self] in self?.shortcuts.cancelRecording() }
         settingsWindow = popup
         popup.level = .normal
         if current == .overview { panel.addChildWindow(popup, ordered: .above) }
         placeSettings()
-        popup.makeKey()
-        popup.orderFrontRegardless()
+        focusSettings(popup)
+    }
+
+    private func focusSettings(_ popup: DesktopPopup) {
+        popup.makeKeyAndOrderFront(nil)
+        if !NSApp.isActive {
+            if #available(macOS 14, *) { NSApp.activate() }
+            else { NSApp.activate(ignoringOtherApps: true) }
+        }
     }
 
     private func closeSettings() {

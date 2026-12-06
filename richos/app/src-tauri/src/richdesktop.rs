@@ -203,6 +203,8 @@ struct ProjectShortcut {
     option: bool,
     shift: bool,
     command: bool,
+    #[serde(default)]
+    control_alias: bool,
 }
 
 #[derive(Deserialize, Serialize)]

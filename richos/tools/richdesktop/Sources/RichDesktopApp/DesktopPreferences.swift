@@ -44,9 +44,15 @@ enum DesktopPreferences {
         let option: Bool
         let shift: Bool
         let command: Bool
+        let controlAlias: Bool
 
         @MainActor init() {
-            let shortcut = DesktopShortcuts.binding(.findProject, in: DesktopShortcuts.loadChoices())
+            let choices = DesktopShortcuts.loadChoices()
+            let shortcut = DesktopShortcuts.binding(.findProject, in: choices)
+            let alternate = DesktopShortcut(code: DesktopShortcuts.Command.findProject.standard.code,
+                                            modifiers: DesktopShortcut.modifiers(.control), key: "k")
+            controlAlias = choices[DesktopShortcuts.Command.findProject.rawValue] == nil &&
+                DesktopShortcuts.otherOwner(of: alternate, than: .findProject, in: choices) == nil
             let flags = shortcut?.flags
             let voiceOverReserved = NSWorkspace.shared.isVoiceOverEnabled &&
                 flags?.contains([.control, .option]) == true

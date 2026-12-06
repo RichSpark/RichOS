@@ -28,7 +28,8 @@ struct DesktopShortcut: Codable, Equatable {
 
     var keyName: String {
         let names = [" ": "Space", "\t": "Tab", "\r": "Return", "\u{7f}": "Delete", "\u{1b}": "Esc",
-                     "\u{f700}": "↑", "\u{f701}": "↓", "\u{f702}": "←", "\u{f703}": "→"]
+                     "\u{f700}": "↑", "\u{f701}": "↓", "\u{f702}": "←", "\u{f703}": "→",
+                     "\u{f729}": "Home", "\u{f72b}": "End", "\u{f72c}": "Page Up", "\u{f72d}": "Page Down"]
         if let value = key.unicodeScalars.first?.value, (0xf704...0xf726).contains(value) {
             return "F" + String(value - 0xf703)
         }
@@ -58,7 +59,37 @@ struct DesktopShortcut: Codable, Equatable {
             return position.count == 1 ? "Key" + position.uppercased() : position
         }
         if isFunction { return keyName }
-        return [123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown", 126: "ArrowUp", 117: "Delete"][code]
+        return [
+            kVK_ANSI_KeypadEnter: "NumpadEnter", kVK_ForwardDelete: "Delete", kVK_Escape: "Escape",
+            kVK_Home: "Home", kVK_End: "End", kVK_PageUp: "PageUp", kVK_PageDown: "PageDown",
+            kVK_LeftArrow: "ArrowLeft", kVK_RightArrow: "ArrowRight",
+            kVK_DownArrow: "ArrowDown", kVK_UpArrow: "ArrowUp",
+        ][Int(code)]
+    }
+
+    var usesCommonAppCommand: Bool {
+        (flags == .command || flags == [.command, .shift])
+            && key.count == 1 && "cvxzasqwntopfhm,".contains(key)
+    }
+
+    var usedByRichOS: Bool {
+        // The app menu owns editing, window and Quit commands before WebKit dispatch.
+        switch (flags, key) {
+        case (.command, "q"), (.command, "h"), (.command, "z"), (.command, "x"),
+             (.command, "c"), (.command, "v"), (.command, "a"), (.command, "m"), (.command, "w"):
+            return true
+        default:
+            break
+        }
+        if flags == [.command, .shift], key == "z" { return true }
+        if flags == [.command, .option], key == "h" { return true }
+        if flags == [.command, .control], key == "f" { return true }
+        // RichOS accepts either Control or Command for its web shortcuts.
+        guard flags.contains(.command) || flags.contains(.control) else { return false }
+        if flags.contains(.shift) {
+            return key == "t" || (!flags.contains(.option) && (webCode == "KeyS" || webCode == "KeyO"))
+        }
+        return key == "n" || webCode == "KeyJ"
     }
 }
 
@@ -69,6 +100,8 @@ final class DesktopShortcuts: ObservableObject {
         case canvasStepOut, findProject
 
         var global: Bool { self != .canvasStepOut && self != .findProject }
+
+        var spokenTitle: String { self == .canvasStepOut ? "Step out on the canvas" : title }
 
         var title: String {
             switch self {
@@ -249,8 +282,8 @@ final class DesktopShortcuts: ObservableObject {
                     if self.conflict == nil && self.refusal == nil { self.typed = DesktopShortcut.symbols(flags) }
                     return false
                 }
-                if code == kVK_Escape { self.cancelRecording() }
-                else if !repeats {
+                if code == kVK_Escape && flags == 0 { self.cancelRecording() }
+                else if !repeats && self.conflict == nil {
                     if flags == 0 && (code == kVK_Delete || code == kVK_ForwardDelete) {
                         self.turnOff()
                     } else if let key, key.count == 1 {
@@ -293,8 +326,11 @@ final class DesktopShortcuts: ObservableObject {
         } else if key.modifiers == UInt32(optionKey) && key.isCharacter {
             refusal = Refusal(lead: key.label + " types “" + (character ?? key.key) + "”.", detail: "Add Control or Command.")
             return
-        } else if command != .findProject, key.modifiers == UInt32(cmdKey), "cvxzasqwntopfhm,".contains(key.key) {
-            let lead = key.key == "c" ? "⌘C is Copy in every app." : key.label + " is an app shortcut."
+        } else if command == .findProject, key.usedByRichOS {
+            refusal = Refusal(lead: "RichOS already uses " + key.label + ".", detail: "Press another combination.")
+            return
+        } else if command != .findProject, key.usesCommonAppCommand {
+            let lead = key.label == "⌘C" ? "⌘C is Copy in every app." : key.label + " is an app shortcut."
             refusal = Refusal(lead: lead, detail: "Add Control or Option.")
             return
         } else if usesVoiceOver(key) {
@@ -308,11 +344,12 @@ final class DesktopShortcuts: ObservableObject {
         assign(key, to: command)
     }
 
+    static func otherOwner(of key: DesktopShortcut, than command: Command, in choices: Choices) -> Command? {
+        Command.allCases.first { $0 != command && binding($0, in: choices)?.matches(key) == true }
+    }
+
     private func otherOwner(of key: DesktopShortcut, than command: Command) -> Command? {
-        guard command != .canvasStepOut else { return nil }
-        return Command.allCases.first {
-            $0 != command && $0 != .canvasStepOut && binding($0)?.matches(key) == true
-        }
+        Self.otherOwner(of: key, than: command, in: choices)
     }
 
     private func assign(_ key: DesktopShortcut, to command: Command) {
@@ -354,7 +391,7 @@ final class DesktopShortcuts: ObservableObject {
         var next = choices
         next[conflict.owner.rawValue] = .off
         if conflict.resets.isEmpty {
-            next[command.rawValue] = .key(conflict.shortcut)
+            next[command.rawValue] = conflict.shortcut.matches(command.standard) ? nil : .key(conflict.shortcut)
         } else {
             for reset in conflict.resets { next[reset.rawValue] = nil }
         }

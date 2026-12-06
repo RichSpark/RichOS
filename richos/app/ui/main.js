@@ -9164,13 +9164,17 @@ function openSearch() {
 /// The navigation rail's RichFinder item opens the palette ⌘K opens (round 58).
 let projectShortcut = null;
 let projectShortcutRead = 0;
+let projectShortcutRefreshing = false;
 
 function matchesProjectShortcut(event) {
+  if (projectShortcutRefreshing || event.isComposing || event.repeat) return false;
   if (projectShortcut === null) {
     return (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k";
   }
   const chord = projectShortcut;
-  if (!chord.enabled || event.isComposing || event.repeat) return false;
+  if (!chord.enabled) return false;
+  if (chord.controlAlias && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey &&
+      (event.code === "KeyK" || (!event.code && event.key.toLowerCase() === "k"))) return true;
   return event.ctrlKey === chord.control && event.altKey === chord.option &&
     event.shiftKey === chord.shift && event.metaKey === chord.command &&
     (chord.code && event.code ? event.code === chord.code : event.key.toLowerCase() === chord.key);
@@ -9179,8 +9183,11 @@ function matchesProjectShortcut(event) {
 async function refreshProjectShortcut() {
   if (!IS_MAC || Bridge.isMock) return;
   const ticket = ++projectShortcutRead;
+  projectShortcutRefreshing = true;
   const state = await invokeQuiet("richdesktop_settings", { change: null });
-  if (ticket !== projectShortcutRead || !state?.projectShortcut) return;
+  if (ticket !== projectShortcutRead) return;
+  projectShortcutRefreshing = false;
+  if (!state?.projectShortcut) return;
   projectShortcut = state.projectShortcut;
   const chord = projectShortcut;
   const label = chord.enabled ? chord.label : "";
@@ -9195,7 +9202,7 @@ async function refreshProjectShortcut() {
   const spoken = [chord.control && "Control", chord.option && "Alt", chord.shift && "Shift",
     chord.command && "Meta", chord.key === " " ? "Space" : chord.key?.toUpperCase()].filter(Boolean).join("+");
   for (const button of [finder, legacyButton]) {
-    if (label) button?.setAttribute("aria-keyshortcuts", spoken);
+    if (label) button?.setAttribute("aria-keyshortcuts", chord.controlAlias ? spoken + " Control+K" : spoken);
     else button?.removeAttribute("aria-keyshortcuts");
   }
 }
