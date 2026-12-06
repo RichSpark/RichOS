@@ -112,6 +112,19 @@ class ProcessWalk(up.Walk):
             self.shot('finder-alert.png')
             raise up.StepFailed(alert)
 
+    def download(self):
+        def cue_ready():
+            if any(self.present(button, 'AXButton') for button in ('Connect account', 'Add this company', 'Not now')):
+                try:
+                    self.clear_sheets()
+                except up.StepFailed:
+                    pass
+                return False
+            return self.present('is available', up.CUE_ROLE)
+
+        self.wait(cue_ready, 'the update cue after startup sheets close', 60)
+        return super().download()
+
     def publish_on_quit(self):
         tool = self.work + '/guest-stage'
         self.push(self.a.quit_stage_tool, tool)
