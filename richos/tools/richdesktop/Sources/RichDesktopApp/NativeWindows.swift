@@ -266,6 +266,19 @@ enum WindowAccessibility {
         return order().filter { $0.frame.intersects(display) && $0.process != owner }
     }
 
+    /// An icon can be on a different display from the exact window it represents.
+    static func restoredWindows(_ windows: [NativeWindow], addingTo snapshot: [NativeWindow]) -> [NativeWindow] {
+        let present = Set(snapshot.map(\.identity))
+        let restored = windows.compactMap { window -> NativeWindow? in
+            guard !present.contains(window.identity), !window.application.isHidden,
+                  let row = row(window.identity.number), window.isCurrent(in: [row]),
+                  let frame = eligibleFrame(window.element), sameGeometry(frame, row.frame) else { return nil }
+            return NativeWindow(identity: window.identity, application: window.application, element: window.element,
+                                title: window.title, document: window.document, frame: row.frame)
+        }
+        return snapshot + restored
+    }
+
     static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
                                        timeout: Float, excluding pressed: NativeWindow? = nil,
                                        includeSources: Bool = true, boundOwnerReads: Bool = false) -> [CGWindowID: NativeWindow] {

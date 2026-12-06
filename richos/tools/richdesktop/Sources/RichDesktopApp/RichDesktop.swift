@@ -3859,8 +3859,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let coordinates = self.coordinates else { return }
             let safe = coordinates.nativeSafeFrame
             let reserved = reservedArea(safe)
+            let restoredTiles: [NativeWindow] = id == self.desktopTile ? ids.compactMap { member in
+                guard let window = self.deskWindows[member], self.expandedTiles.contains(window.identity) else { return nil }
+                return window
+            } : []
             var available = await Task.detached {
-                WindowAccessibility.snapshot(on: coordinates.nativeFrame, reusing: pictured)
+                let snapshot = WindowAccessibility.snapshot(on: coordinates.nativeFrame, reusing: pictured)
+                return WindowAccessibility.restoredWindows(restoredTiles, addingTo: snapshot)
             }.value
             guard !Task.isCancelled, self.generation == token else { return }
             self.existingWindows = Set(available.map(\.identity))
@@ -3881,7 +3886,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return window
                 }
                 let retried = await Task.detached {
-                    WindowAccessibility.snapshot(on: coordinates.nativeFrame, retaining: known)
+                    let snapshot = WindowAccessibility.snapshot(on: coordinates.nativeFrame, retaining: known)
+                    return WindowAccessibility.restoredWindows(restoredTiles, addingTo: snapshot)
                 }.value
                 guard !Task.isCancelled, self.generation == token else { return }
                 available = retried
