@@ -41,7 +41,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let desktopGestures = DesktopGestures()
     private var desktopGestureBusy = false
     private var expandedTiles = Set<WindowIdentity>()
-    private var openingDesktopTiles = false
     private var returnToWindow: NativeWindow?
     private var displayScale: CGFloat { coordinates?.scale ?? 1 }
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
@@ -3640,16 +3639,26 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !Task.isCancelled, self.generation == token else { return }
             self.returning = false
             if id == self.desktopTile {
-                self.openingDesktopTiles = true
-                defer { self.openingDesktopTiles = false }
+                var restoredTile = false
                 for member in ids {
                     guard let identity = self.deskWindows[member]?.identity,
                           let tile = self.desktopGestures.tiles[identity],
                           !self.expandedTiles.contains(identity) else { continue }
                     if await self.focus.setDesktopMinimized(false, window: tile.window) {
                         self.expandedTiles.insert(identity)
+                        restoredTile = true
                     }
                     guard !Task.isCancelled, self.generation == token else { return }
+                }
+                if restoredTile {
+                    // The Dock publishes its new inset separately from the
+                    // restored window. Wait for the change, with a bound for
+                    // Dock configurations whose inset stays the same.
+                    let deadline = ProcessInfo.processInfo.systemUptime + 0.85
+                    while self.coordinates == coordinates, ProcessInfo.processInfo.systemUptime < deadline {
+                        try? await Task.sleep(for: .milliseconds(20))
+                        guard !Task.isCancelled, self.generation == token else { return }
+                    }
                 }
             }
             // Restoring a minimized window can change the Dock's height
@@ -4120,8 +4129,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard surviving != previous else { return }
-        let onlyInsetsChanged = surviving.scale == previous.scale
-        if !visits.isEmpty, paused == nil, !(openingDesktopTiles && onlyInsetsChanged) {
+        let directViewStillFits = visits.last?.directDesktopSweep == true && surviving.scale == previous.scale &&
+            (loadingFocus || liveFrames.values.allSatisfy { surviving.nativeSafeFrame.contains($0) })
+        if !visits.isEmpty, paused == nil, !directViewStillFits {
             trace.info("active display insets or scale changed during a visit")
             pauseFocus(leavingContext: true)
         }
