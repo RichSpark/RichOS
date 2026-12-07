@@ -156,14 +156,24 @@ final class NativeFocus {
     }
 
     nonisolated static func desktopParkingOrigins(for size: CGSize, displays: [CGRect]) -> [CGPoint] {
-        displays.flatMap { screen in
-            [CGPoint(x: screen.maxX - 1, y: screen.maxY - 1),
-             CGPoint(x: screen.minX - size.width + 1, y: screen.maxY - 1)]
+        guard let left = displays.map(\.minX).min(), let right = displays.map(\.maxX).max() else { return [] }
+        return displays.flatMap { screen -> [CGPoint] in
+            var corners: [CGPoint] = []
+            if screen.maxX == right { corners.append(CGPoint(x: right - 1, y: screen.maxY - 1)) }
+            if screen.minX == left { corners.append(CGPoint(x: left - size.width + 1, y: screen.maxY - 1)) }
+            return corners
         }.filter { point in
             // Allow for the title bar being kept within reach at the bottom.
             let footprint = CGRect(x: point.x, y: point.y - 170, width: size.width, height: size.height + 170)
-            return displays.allSatisfy { footprint.intersection($0).width <= 1 }
+            return isParkedOnDesktop(footprint, displays: displays)
         }
+    }
+
+    nonisolated static func isParkedOnDesktop(_ frame: CGRect, displays: [CGRect]) -> Bool {
+        guard let left = displays.map(\.minX).min(), let right = displays.map(\.maxX).max() else { return false }
+        let visible = displays.map { frame.intersection($0) }.filter { !$0.isEmpty }
+        guard let strip = visible.first else { return true }
+        return visible.count == 1 && strip.width <= 1 && (strip.minX == left || strip.maxX == right)
     }
 
     enum DesktopParkingResult {
@@ -184,7 +194,7 @@ final class NativeFocus {
             _ = WindowAccessibility.move(window.element, to: point)
             if let parked = self.waitForDesktopWindow(window, matching: { frame in
                 frame.size == original.size && abs(frame.minX - point.x) < 0.5 &&
-                    displays.allSatisfy { frame.intersection($0).width <= 1 }
+                    Self.isParkedOnDesktop(frame, displays: displays)
             }) { return .parked(parked) }
             // An AX timeout can follow a completed write. Compare both native
             // reports before attempting to move a window back.

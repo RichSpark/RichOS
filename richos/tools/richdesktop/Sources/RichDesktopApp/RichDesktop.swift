@@ -2598,7 +2598,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let frame = record.frame.offsetBy(dx: display.nativeFrame.minX - record.home.frame.minX,
                                               dy: display.nativeFrame.minY - record.home.frame.minY)
             let parked = abs(window.frame.minX - record.parkingX) < 0.5 &&
-                displays.allSatisfy { window.frame.intersection($0.nativeFrame).width <= 1 }
+                NativeFocus.isParkedOnDesktop(window.frame, displays: displays.map(\.nativeFrame))
             let original = NativeWindow(identity: window.identity, application: window.application, element: window.element,
                                         title: window.title, document: window.document, frame: record.original)
             if parked {
@@ -4771,9 +4771,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       let record = self.desktopGestures.compactRecords.first(where: {
                           $0.identity.identity == tile.window.identity
                       }) else { continue }
-                if row.frame == tile.parkedFrame && frames.values.allSatisfy({
-                    row.frame.intersection($0).width <= 1
-                }) { continue }
+                if row.frame == tile.parkedFrame,
+                   NativeFocus.isParkedOnDesktop(row.frame, displays: Array(frames.values)) { continue }
                 if let parked = await self.parkCompactWindow(tile.window, from: row.frame, record: record) {
                     self.desktopGestures.updateParking(tile.window.identity, to: parked)
                 } else if !Task.isCancelled {
