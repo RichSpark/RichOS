@@ -106,6 +106,23 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(visit.layout.primary, addition.windowID)
     }
 
+    func testManualAdditionFitsAnOversizedWindowWithoutChangingOtherFrames() throws {
+        let stack = [WindowPlacement(windowID: a, frame: CGRect(x: 10, y: 30, width: 420, height: 450))]
+        let heightOnly = WindowPlacement(windowID: b, frame: CGRect(x: 200, y: 35, width: 530, height: 620))
+        let fitHeight = try XCTUnwrap(WorkingLayout.addingLooseWindow(heightOnly, to: stack, links: .init(),
+                                                                     area: small, scale: 1))
+        XCTAssertEqual(fitHeight.placements, [
+            WindowPlacement(windowID: b, frame: CGRect(x: 200, y: 30, width: 530, height: 600))
+        ] + stack)
+
+        let widthOnly = WindowPlacement(windowID: c, frame: CGRect(x: 0, y: 180, width: 920, height: 300))
+        let fitWidth = try XCTUnwrap(WorkingLayout.addingLooseWindow(widthOnly, to: stack, links: .init(),
+                                                                    area: small, scale: 1))
+        XCTAssertEqual(fitWidth.placements, [
+            WindowPlacement(windowID: c, frame: CGRect(x: 10, y: 180, width: 900, height: 300))
+        ] + stack)
+    }
+
     func testDesktopSweepKeepsAHorizontalPairAndOverlapsByTheMissingWidth() throws {
         let area = CGRect(x: 0, y: 25, width: 1280, height: 720)
         let windows = [

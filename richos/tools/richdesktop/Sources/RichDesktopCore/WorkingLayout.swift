@@ -68,7 +68,11 @@ public struct WorkingLayout: Equatable, Sendable {
     /// current framing so it stays reachable on a full display.
     public static func addingLooseWindow(_ window: WindowPlacement, to stack: [WindowPlacement],
                                          links: DockArrangement, area: CGRect, scale: CGFloat) -> Self? {
-        guard var added = FocusLayout.place([window], in: area).live.first, area.contains(added.frame) else { return nil }
+        guard CanvasGeometry.usable(window.frame), CanvasGeometry.usable(area) else { return nil }
+        var fitted = window
+        fitted.frame.size = CGSize(width: min(fitted.frame.width, area.width),
+                                   height: min(fitted.frame.height, area.height))
+        guard var added = FocusLayout.place([fitted], in: area).live.first else { return nil }
         if let free = CanvasGeometry.nearestFreeFrame(to: added.frame, within: area, avoiding: stack.map(\.frame)) {
             added.frame = free
         }
