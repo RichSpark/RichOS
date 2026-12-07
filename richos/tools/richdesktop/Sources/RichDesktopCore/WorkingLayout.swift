@@ -90,10 +90,16 @@ public struct WorkingLayout: Equatable, Sendable {
     /// A saved window may occupy the toolbar strip. Give the documents
     /// priority when the pictured selection already fits the display.
     public func fitForVisit(_ members: Set<UUID>, safe: CGRect, reserved: CGRect,
-                            scale: CGFloat, zoom: Bool) -> (plan: Self?, yieldsControls: Bool) {
+                            scale: CGFloat, zoom: Bool, preserveSavedFrames: Bool = false) -> (plan: Self?, yieldsControls: Bool) {
         if !zoom {
             let selected = placements.filter { members.contains($0.windowID) }
             let bounds = selected.reduce(CGRect.null) { $0.union($1.frame) }
+            if preserveSavedFrames, safe == layout.area, scale == layout.scale,
+               safe.contains(bounds), selected.count == placements.count,
+               let exact = Self.capture(selected, primary: layout.primary, links: layout.arrangement, area: safe, scale: scale),
+               exact.placements == selected {
+                return (exact, !reserved.contains(bounds))
+            }
             // Only give up the toolbar for an exact return. If the windows
             // need rearranging, let the usual fit try the inset first.
             if safe.contains(bounds), !reserved.contains(bounds),

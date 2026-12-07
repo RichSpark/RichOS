@@ -1913,7 +1913,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             yieldsControls = false
             return expanded
         }
-        let visit = original.fitForVisit(ids, safe: safe, reserved: reserved, scale: displayScale, zoom: zoom)
+        let savedDesktop = library.desktopViews?.contains { $0.id == view.workspaceID } == true
+        let visit = original.fitForVisit(ids, safe: safe, reserved: reserved, scale: displayScale, zoom: zoom,
+                                         preserveSavedFrames: savedDesktop)
         yieldsControls = visit.yieldsControls
         return visit.plan
     }

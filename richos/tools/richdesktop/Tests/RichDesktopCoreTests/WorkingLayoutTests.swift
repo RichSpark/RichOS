@@ -178,6 +178,22 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(files.height, 420)
     }
 
+    func testSavedDesktopRecallPreservesDeliberatelyOverlappingFrames() throws {
+        let safe = CGRect(x: 0, y: 25, width: 1920, height: 970)
+        let reserved = CGRect(x: 0, y: 69, width: 1920, height: 926)
+        let stack = [
+            WindowPlacement(windowID: b, frame: CGRect(x: 923, y: 33, width: 913, height: 954)),
+            WindowPlacement(windowID: a, frame: CGRect(x: 8, y: 33, width: 983, height: 954))
+        ]
+        let saved = try XCTUnwrap(WorkingLayout.capture(stack, primary: a, links: .init(), area: safe, scale: 1))
+        let restored = saved.fitForVisit([a, b], safe: safe, reserved: reserved, scale: 1, zoom: false,
+                                        preserveSavedFrames: true)
+        let plan = try XCTUnwrap(restored.plan)
+        XCTAssertEqual(plan.placements, stack)
+        XCTAssertEqual(plan.layout.primary, a)
+        XCTAssertTrue(restored.yieldsControls)
+    }
+
     func testControlsDoNotShrinkAnAlreadyClearFramingOnEveryReturn() throws {
         let saved = try sample()
         let inset = wide.insetBy(dx: 0, dy: 44)
