@@ -4610,6 +4610,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ordering = Task { [weak self] in
             guard let self else { return }
             defer { if self.generation == token { self.ordering = nil } }
+            var arriving: WindowIdentity?
             if let front, front.activationPolicy == .regular {
                 let (focused, inputSurfaces) = await Task.detached {
                     let id = WindowAccessibility.focusedStandardWindow(in: front, on: coordinates.nativeFrame)
@@ -4622,6 +4623,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.pauseFocus()
                     return
                 }
+                if selected == nil {
+                    // An app can activate before its new document is ready.
+                    // Let the next focus check inspect it before pausing the view.
+                    guard let focused else { return }
+                    arriving = focused
+                }
                 self.focus.ungroupedFrontWindows.formUnion(inputSurfaces.subtracting(self.existingWindows))
                 let active = self.focus.members
                 let attached = await Task.detached { WindowAccessibility.hasAttachedTransient(active, in: front) }.value
@@ -4629,6 +4636,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let windows = await Task.detached { WindowAccessibility.snapshot(on: coordinates.nativeFrame) }.value
             guard !Task.isCancelled, self.generation == token else { return }
+            if let arriving, !windows.contains(where: { $0.identity == arriving }) { return }
             let knownNumbers = Set(WindowAccessibility.order().map(\.number))
             let activeMembers = self.focus.members
             if activeMembers.contains(where: { !knownNumbers.contains($0.identity.number) }),
