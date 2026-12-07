@@ -131,7 +131,7 @@ struct DesktopSheetButtonStyle: ButtonStyle {
 
 struct DesktopSheetName: View {
     @Environment(\.colorScheme) private var scheme
-    @FocusState private var focused: Bool
+    @State private var focused = false
     @Binding var name: String
     let accessibilityName: String
 
@@ -139,17 +139,56 @@ struct DesktopSheetName: View {
         let palette = DesktopDesign(scheme)
         return VStack(alignment: .leading, spacing: 6) {
             Text("Name").fontWeight(.semibold)
-            TextField("Name", text: $name)
-                .textFieldStyle(.plain)
-                .font(.system(size: 18))
+            DesktopNameEntry(name: $name, focused: $focused, label: accessibilityName, ink: palette.ink)
+                .frame(height: 22)
                 .padding(12)
                 .background(Color(nsColor: palette.ground), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(
                     Color(nsColor: focused ? palette.goldText : palette.control), lineWidth: focused ? 2 : 1))
-                .accessibilityLabel(accessibilityName)
-                .focused($focused)
         }
-        .onAppear { focused = true }
+    }
+}
+
+private struct DesktopNameEntry: NSViewRepresentable {
+    @Binding var name: String
+    @Binding var focused: Bool
+    let label: String
+    let ink: NSColor
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.font = .systemFont(ofSize: 18)
+        field.isBezeled = false
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.cell?.usesSingleLineMode = true
+        field.delegate = context.coordinator
+        field.setAccessibilityLabel(label)
+        field.stringValue = name
+        DispatchQueue.main.async { [weak field] in field?.selectText(nil) }
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        field.textColor = ink
+        if field.currentEditor() == nil && field.stringValue != name { field.stringValue = name }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: DesktopNameEntry
+        init(_ parent: DesktopNameEntry) { self.parent = parent }
+
+        func controlTextDidBeginEditing(_ notice: Notification) { parent.focused = true }
+
+        func controlTextDidChange(_ notice: Notification) {
+            if let field = notice.object as? NSTextField { parent.name = field.stringValue }
+        }
+
+        func controlTextDidEndEditing(_ notice: Notification) { parent.focused = false }
     }
 }
 
@@ -264,9 +303,13 @@ private struct PickerContent: View {
         let palette = DesktopDesign(scheme)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         DesktopSheetColumns(title: "New Workspace", primary: "Create Workspace", verb: "creates it",
-                            enabled: !selected.isEmpty && !trimmed.isEmpty,
+                            enabled: !trimmed.isEmpty,
                             height: min(maxHeight, max(394, min(644, 240 + CGFloat(options.count) * 57))),
-                            cancel: close, submit: { create((trimmed, options.filter { selected.contains($0.model.id) })) }) {
+                            cancel: close, submit: {
+            let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            create((name, options.filter { selected.contains($0.model.id) }))
+        }) {
             VStack(alignment: .leading, spacing: 10) {
                 DesktopSheetName(name: $name, accessibilityName: "Workspace Name")
                 HStack(spacing: 10) {
@@ -278,7 +321,7 @@ private struct PickerContent: View {
                     }
                 }
                 if options.isEmpty {
-                    Text("No windows are open on this display. Open the windows you want to keep together, then choose New Workspace again.")
+                    Text("You can create an empty workspace and add windows later.")
                         .foregroundStyle(Color(nsColor: palette.soft)).lineSpacing(3)
                 } else {
                     ScrollView {
