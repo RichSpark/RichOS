@@ -3391,7 +3391,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func include(_ identity: WindowIdentity) {
-        guard !visits.isEmpty, !docking.busy, let window = newReferences[identity] ?? desktopReferences[identity],
+        guard !visits.isEmpty, !loadingFocus, !docking.busy,
+              let window = newReferences[identity] ?? desktopReferences[identity],
               window.isCurrent(in: WindowAccessibility.order()), let coordinates,
               let origin = window.currentFrame(), let bundle = window.application.bundleIdentifier else { return }
         let source = WindowSource(kind: window.document?.isFileURL == true ? .document : window.document == nil ? .application : .web,
@@ -3399,6 +3400,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let attachment = WorkspaceWindow.Attachment(process: identity.process, launched: identity.launched, number: identity.number)
         let member = WorkspaceWindow(label: window.title, source: source, nativeSize: origin.size, attachment: attachment)
         let safe = coordinates.nativeSafeFrame
+        if !liveFrames.isEmpty {
+            let stack = orderedMembers(Array(liveFrames.keys)).map { WindowPlacement(windowID: $0.id, frame: $0.frame) }
+            let joined = WindowPlacement(windowID: member.id, frame: origin)
+            guard stack.count == liveFrames.count,
+                  let plan = WorkingLayout.addingLooseWindow(joined, to: stack, links: docking.arrangement,
+                                                            area: safe, scale: displayScale) else {
+                showFocusNotice("Couldn’t add this window while keeping the current layout. It stays open on the Desktop.")
+                return
+            }
+            var identities = nativeWindows.filter { liveFrames[$0.key] != nil }.mapValues(\.identity)
+            identities[member.id] = identity
+            visits[visits.count - 1].suspended = (plan, identities, yieldsControls)
+        }
         let item = CanvasItem.window(id: member.id, frame: origin.offsetBy(dx: -safe.minX, dy: -safe.minY))
         desktopReferences.removeValue(forKey: identity)
         newReferences.removeValue(forKey: identity)
@@ -4277,6 +4291,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.desktopReferences = Dictionary(uniqueKeysWithValues: available.filter { !members.contains($0.identity) }
                 .map { ($0.identity, $0) })
             for member in members { self.newReferences.removeValue(forKey: member) }
+            // Rebuilding this visit keeps the documents that already floated
+            // in front. Activating an added window can raise its app's other
+            // document too, and that document is still outside membership.
+            self.focus.ungroupedFrontWindows.formUnion(self.newReferences.keys)
             if saved != nil {
                 let absent = workspace.windows.filter { selectedIDs.contains($0.id) && linked[$0.id] == nil }
                 let known = Dictionary(self.deskWindows.values.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
