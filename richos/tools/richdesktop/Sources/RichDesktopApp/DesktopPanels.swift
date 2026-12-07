@@ -2,7 +2,6 @@ import AppKit
 import ApplicationServices
 import CoreFoundation
 import OSLog
-import ScreenCaptureKit
 
 @MainActor
 final class DesktopPanels: NSObject {
@@ -142,8 +141,6 @@ final class DesktopPanels: NSObject {
     private var coordinates: DisplayCoordinates?
     private var refreshing = false
     private var yielded = false
-    private var inkTask: Task<Void, Never>?
-    private var sampledDisplay: DisplayCoordinates?
     private var disabled: Set<Action> = []
     private var selected: Action?
     private var depth = 0
@@ -165,7 +162,6 @@ final class DesktopPanels: NSObject {
         if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
         if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
         revealTimer?.invalidate()
-        inkTask?.cancel()
         if let dockAppearanceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(dockAppearanceObserver)
         }
@@ -175,7 +171,6 @@ final class DesktopPanels: NSObject {
     var sensitivity: Double { DesktopPreferences.threshold }
     var showsLabels: Bool { DesktopPreferences.enabled(.showButtonNames) }
     var seeThrough: Bool { DesktopPreferences.enabled(.seeThroughPanels) }
-    var previewsEnabled: Bool { DesktopPreferences.enabled(.windowPreviews) }
 
     func anchor(for action: Action) -> CGRect? {
         for panel in [right, left] where panel.isVisible {
@@ -347,7 +342,6 @@ final class DesktopPanels: NSObject {
 
     func dismiss() {
         resetTuck()
-        sampleInk(on: nil)
         left.orderOut(nil)
         right.orderOut(nil)
         ledge.orderOut(nil)
@@ -520,7 +514,6 @@ final class DesktopPanels: NSObject {
             if dockVisible || (hideAfter > now && (pointerOnPanels || pointerOnDock)) { hideAfter = now + 0.7 }
             if !dockVisible, now >= hideAfter, !left.usingKeyboard, !right.usingKeyboard {
                 resetTuck()
-                sampleInk(on: nil)
                 left.orderOut(nil)
                 right.orderOut(nil)
                 updateMenuControls(visible: lastDockFrame == nil)
@@ -535,7 +528,6 @@ final class DesktopPanels: NSObject {
         ledge.orderOut(nil)
         guard let dock = dock ?? (autoHides ? lastDockFrame : nil) else {
             resetTuck()
-            sampleInk(on: nil)
             left.orderOut(nil)
             right.orderOut(nil)
             updateMenuControls(visible: true)
@@ -559,11 +551,9 @@ final class DesktopPanels: NSObject {
             recordPlacement(labels ? "split with names" : "split icons")
             show(left, at: leading, actions: primary, labels: labels, depth: depth, vertical: axis.vertical)
             show(right, at: trailing, actions: secondary, labels: labels, depth: nil, vertical: axis.vertical)
-            sampleInk(on: coordinates)
             return
         }
 
-        sampleInk(on: nil)
         let layout = makeTuck(on: usable, at: dock, along: axis)
         tuckLayout = layout
         recordPlacement("tucked in at the ends of the Dock")
@@ -573,38 +563,6 @@ final class DesktopPanels: NSObject {
              actions: secondary, labels: false, depth: nil, vertical: layout.vertical, tucked: true, leading: false)
         updateRevealMonitoring()
         trackTuck()
-    }
-
-    private func sampleInk(on display: DisplayCoordinates?) {
-        let active = seeThrough && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency &&
-            CGPreflightScreenCaptureAccess() ? display : nil
-        guard active != sampledDisplay else { return }
-        inkTask?.cancel()
-        sampledDisplay = active
-        left.clearInk()
-        right.clearInk()
-        guard #available(macOS 14, *), let active else { return }
-        inkTask = Task { [weak self] in
-            guard let filter = await DockInk.filter(for: active.id), !Task.isCancelled else { return }
-            while !Task.isCancelled {
-                let regions = self?.inkRegions(on: active) ?? []
-                guard !regions.isEmpty else { return }
-                let ink = await DockInk.read(regions, display: active.nativeFrame, filter: filter)
-                if Task.isCancelled { return }
-                self?.left.applyInk(ink.first ?? [:])
-                self?.right.applyInk(ink.last ?? [:])
-                try? await Task.sleep(for: .milliseconds(180))
-            }
-        }
-    }
-
-    @available(macOS 14, *)
-    private func inkRegions(on display: DisplayCoordinates) -> [DockInk.Region] {
-        [left, right].map { panel in
-            let rect = display.nativeRect(fromAppKit: panel.frame)
-            return DockInk.Region(frame: rect, tone: DesktopDesign(panel.effectiveAppearance).light ? 0.97 : 0.006,
-                controls: panel.inkFrames().mapValues { display.nativeRect(fromAppKit: $0) })
-        }
     }
 
     private func show(_ panel: DockPanel, at frame: CGRect, actions: [Action], labels: Bool, depth: Int?,
@@ -772,14 +730,6 @@ private final class DockPanel: DesktopControlPanel {
         if !isVisible { orderFrontRegardless() }
     }
 
-    func inkFrames() -> [DesktopPanels.Action: CGRect] {
-        glass.inkFrames().mapValues { convertToScreen($0) }
-    }
-
-    func clearInk() { glass.applyInk([:]) }
-
-    func applyInk(_ ink: [DesktopPanels.Action: Bool]) { glass.applyInk(ink) }
-
     func anchor(for action: DesktopPanels.Action) -> CGRect? {
         guard let button = glass.button(for: action) else { return nil }
         return convertToScreen(button.convert(button.bounds, to: nil))
@@ -844,15 +794,6 @@ private final class DockGlass: NSView {
     required init?(coder: NSCoder) { nil }
 
     func button(for action: DesktopPanels.Action) -> NSButton? { buttons[action] }
-
-    func inkFrames() -> [DesktopPanels.Action: CGRect] {
-        layoutSubtreeIfNeeded()
-        return buttons.mapValues { $0.convert($0.bounds, to: nil) }
-    }
-
-    func applyInk(_ ink: [DesktopPanels.Action: Bool]) {
-        for (action, button) in buttons { button.darkInk = seeThrough ? ink[action] : nil }
-    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func scrollWheel(with event: NSEvent) { handleScroll?(event) }
@@ -927,7 +868,7 @@ private final class DockGlass: NSView {
         layer?.borderColor = palette.glassEdge(solid: solid).cgColor
         layer?.borderWidth = 1
         window?.hasShadow = solid
-        if solid { applyInk([:]) }
+        for button in buttons.values { button.outlinedInk = !solid }
     }
 }
 
@@ -1029,8 +970,8 @@ private final class DockButton: NSButton {
     private var vertical = false
     private var controlHeight: CGFloat = 38
     private var isSelected = false
-    var darkInk: Bool? {
-        didSet { if darkInk != oldValue { needsDisplay = true } }
+    var outlinedInk = false {
+        didSet { if outlinedInk != oldValue { needsDisplay = true } }
     }
     private var hovering = false
     private var tracking: NSTrackingArea?
@@ -1134,11 +1075,11 @@ private final class DockButton: NSButton {
                                         tX: named ? 13 : (bounds.width - iconSize) / 2,
                                         tY: (bounds.height - iconSize) / 2)
         icon.transform(using: transform)
-        let adapted = isSelected ? nil : darkInk
-        let ink = adapted.map { $0 ? NSColor(srgbRed: 0.047, green: 0.075, blue: 0.133, alpha: 1)
-                                   : NSColor(srgbRed: 0.933, green: 0.945, blue: 0.965, alpha: 1) } ?? palette.ink
+        let ink = palette.ink
         let opacity: CGFloat = isEnabled ? 1 : 0.45
-        let outline = adapted.map { ($0 ? NSColor.white : .black).withAlphaComponent(0.9 * opacity) }
+        let outline = outlinedInk && !isSelected
+            ? (palette.light ? NSColor.white : .black).withAlphaComponent(0.9 * opacity)
+            : nil
         if let outline {
             outline.setStroke()
             icon.lineWidth += 1.2
@@ -1166,57 +1107,6 @@ private final class DockButton: NSButton {
     }
 
     @objc private func invoke() { perform(command) }
-}
-
-@available(macOS 14, *)
-private enum DockInk {
-    struct Region {
-        let frame: CGRect
-        let tone: CGFloat
-        let controls: [DesktopPanels.Action: CGRect]
-    }
-
-    static func filter(for id: CGDirectDisplayID) async -> SCContentFilter? {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-              let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
-        let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        return SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
-    }
-
-    static func read(_ regions: [Region], display: CGRect, filter: SCContentFilter) async -> [[DesktopPanels.Action: Bool]] {
-        let rect = regions.reduce(CGRect.null) { $0.union($1.frame) }.integral.intersection(display)
-        guard !rect.isEmpty, !rect.isNull else { return [] }
-        let config = SCStreamConfiguration()
-        config.sourceRect = rect.offsetBy(dx: -display.minX, dy: -display.minY)
-        config.width = Int(rect.width)
-        config.height = Int(rect.height)
-        config.showsCursor = false
-        config.capturesAudio = false
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let pixels = CGContext(data: nil, width: config.width, height: config.height, bitsPerComponent: 8,
-                                     bytesPerRow: config.width * 4, space: colorSpace,
-                                     bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
-                                        CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = pixels.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
-        pixels.draw(image, in: CGRect(origin: .zero, size: rect.size))
-        func linear(_ byte: UInt8) -> CGFloat {
-            let value = CGFloat(byte) / 255
-            return value <= 0.03928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-        }
-        return regions.map { region in
-            region.controls.mapValues { control in
-                let fractions: [CGFloat] = control.width > 60 ? [0.2, 0.5, 0.8] : [0.5]
-                let y = min(config.height - 1, max(0, Int(control.midY - rect.minY)))
-                let sum = fractions.reduce(CGFloat(0)) { total, fraction in
-                    let x = min(config.width - 1, max(0, Int(control.minX + control.width * fraction - rect.minX)))
-                    let i = (y * config.width + x) * 4
-                    return total + 0.2126 * linear(data[i]) + 0.7152 * linear(data[i + 1]) + 0.0722 * linear(data[i + 2])
-                }
-                return (0.2 * region.tone + 0.8 * sum / CGFloat(fractions.count)) > 0.2
-            }
-        }
-    }
 }
 
 private enum DockGeometry {

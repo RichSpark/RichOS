@@ -347,7 +347,6 @@ private final class CatalogueSearchField: NSTextField {
 final class MinimizedWindowsPanel: ObservableObject {
     @Published private(set) var entries: [MinimizedWindow] = []
     @Published private(set) var selected = 0
-    @Published private(set) var previews: [UUID: CGImage] = [:]
     @Published private(set) var loading = false
     private var window: DesktopPopup?
     private var task: Task<Void, Never>?
@@ -384,8 +383,6 @@ final class MinimizedWindowsPanel: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             self.entries = windows
             self.loading = false
-            let previews = await WindowPreviews.minimized(windows)
-            if !Task.isCancelled { self.previews = previews }
         }
     }
 
@@ -397,7 +394,6 @@ final class MinimizedWindowsPanel: ObservableObject {
         previous?.onResignKey = nil
         previous?.close()
         entries = []
-        previews = [:]
         selected = 0
         loading = false
         open = nil
@@ -446,10 +442,7 @@ private struct MinimizedWindowsContent: View {
                                 let selected = index == model.selected
                                 Button { model.choose(index) } label: {
                                     VStack(spacing: 5) {
-                                        if let preview = model.previews[window.id] {
-                                            Image(decorative: preview, scale: 1).resizable().scaledToFit()
-                                                .frame(width: 158, height: 92)
-                                        } else if let icon = window.application.icon {
+                                        if let icon = window.application.icon {
                                             Image(nsImage: icon).resizable().scaledToFit()
                                                 .frame(width: 52, height: 52).frame(width: 158, height: 92)
                                                 .accessibilityHidden(true)

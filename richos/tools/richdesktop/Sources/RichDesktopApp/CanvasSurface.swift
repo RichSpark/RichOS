@@ -73,7 +73,6 @@ final class CanvasSurface: NSView {
     private var accessibleTiles: [TileKey: [CanvasAccessibilityButton]] = [:]
     private var accessibleBounds: CGRect?
     var tiles: [CanvasTile] = [] { didSet { accessibleTiles.removeAll(); needsDisplay = true } }
-    var previews: [UUID: NSImage] = [:] { didSet { needsDisplay = true } }
     var places: [UUID: CanvasPlace] = [:] { didSet { accessibleTiles.removeAll(); updateSpinner(); needsDisplay = true } }
     var pointerNotice: (CGPoint, String)? { didSet { updateSpinner(); needsDisplay = true } }
     var hovered: UUID? { didSet { needsDisplay = true } }
@@ -565,10 +564,7 @@ final class CanvasSurface: NSView {
             (active ? gold : palette.control).setStroke()
             outline.lineWidth = active ? 2 : 1
             outline.stroke()
-            if let preview = previews[tile.id], places[tile.id] == nil, tile.kind == .window, tile.frame.width >= 160, tile.frame.height >= 100 {
-                drawPreview(preview, in: tile.frame, clip: outline)
-                if !covered.contains(tile.id) { drawWindowTag(tile, palette: palette) }
-            } else if tile.kind == .coveredLabel, let icon = tile.icon {
+            if tile.kind == .coveredLabel, let icon = tile.icon {
                 icon.draw(in: CGRect(x: tile.frame.minX + 6, y: tile.frame.midY - 7, width: 14, height: 14),
                           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             } else if let icon = tile.icon, tile.frame.width >= 12, tile.frame.height >= 12 {
@@ -578,8 +574,7 @@ final class CanvasSurface: NSView {
                           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
             if tile.kind != .group, tile.frame.width >= 60, tile.frame.height >= 22,
-               tile.kind != .window || (!covered.contains(tile.id) &&
-                 (places[tile.id] != nil || previews[tile.id] == nil || tile.frame.width < 160 || tile.frame.height < 100)) {
+               tile.kind != .window || !covered.contains(tile.id) {
                 var frame = CanvasGeometry.titleFrame(in: tile.frame)
                 var label = tile.title
                 if tile.kind == .coveredLabel {
@@ -672,8 +667,7 @@ final class CanvasSurface: NSView {
         palette.card.setFill()
         border.fill()
         if place.isPreview {
-            if let preview = previews[tile.id] { drawPreview(preview, in: frame, clip: border) }
-            else { drawPlaceIcon(tile.icon, at: CGPoint(x: frame.midX, y: frame.midY - 40), width: min(42, frame.width - 8)) }
+            drawPlaceIcon(tile.icon, at: CGPoint(x: frame.midX, y: frame.midY - 40), width: min(42, frame.width - 8))
             palette.veil.setFill()
             border.fill()
             if frame.height >= 34 {
@@ -778,18 +772,6 @@ final class CanvasSurface: NSView {
                 Task { @MainActor in self?.needsDisplay = true }
             }
         }
-    }
-
-    private func drawPreview(_ preview: NSImage, in frame: CGRect, clip: NSBezierPath) {
-        guard preview.size.width > 0, preview.size.height > 0 else { return }
-        let scale = min(frame.width / preview.size.width, frame.height / preview.size.height)
-        let size = CGSize(width: preview.size.width * scale, height: preview.size.height * scale)
-        let rect = CGRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2,
-                          width: size.width, height: size.height)
-        NSGraphicsContext.saveGraphicsState()
-        clip.addClip()
-        preview.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        NSGraphicsContext.restoreGraphicsState()
     }
 
     static func iconTitleFrame(in frame: CGRect) -> CGRect {

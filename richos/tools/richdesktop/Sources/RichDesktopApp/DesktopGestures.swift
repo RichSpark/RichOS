@@ -284,8 +284,6 @@ final class DesktopGestures: NSObject {
         return tiles.values.count { !present.contains($0.home.id) }
     }
     private var visible = false
-    private let compactCovers = CompactWindowCovers()
-    private var stoppingCompactCovers = false
     var onSweep: (([WindowOrderEntry], DisplayCoordinates) -> Void)?
     enum ResizePhase { case change, release, cancel }
     var onResize: ((WindowOrderEntry, CGRect, DisplayCoordinates, Bool, ResizePhase) -> Void)?
@@ -318,23 +316,6 @@ final class DesktopGestures: NSObject {
                 else { tile.panel.orderOut(nil) }
             }
         }
-        refreshCompactCovers()
-    }
-
-    private func refreshCompactCovers() {
-        let parked = stoppingCompactCovers ? [] : tiles.values.map {
-            WindowOrderEntry(number: $0.window.identity.number, process: $0.window.identity.process, frame: $0.parkedFrame)
-        }
-        compactCovers.update(parked, displays: displays)
-    }
-
-    func stopCompactCovers() {
-        stoppingCompactCovers = true
-        refreshCompactCovers()
-    }
-
-    func invalidateCompactCovers() {
-        compactCovers.removeAll()
     }
 
     func forgetReopenedTiles() {
@@ -391,7 +372,6 @@ final class DesktopGestures: NSObject {
         tiles[identity] = Tile(window: window, minimum: minimum, parkedFrame: parked, frame: frame, display: display,
                                home: record.home, homeFrame: record.frame, panel: panel)
         if visible { panel.orderFrontRegardless() }
-        refreshCompactCovers()
     }
 
     func update(_ tile: Tile, to frame: CGRect, on display: DisplayCoordinates? = nil, remember: Bool = true) {
@@ -505,13 +485,11 @@ final class DesktopGestures: NSObject {
 
     func updateParking(_ identity: WindowIdentity, to frame: CGRect) {
         tiles[identity]?.parkedFrame = frame
-        refreshCompactCovers()
     }
 
     func remove(_ identity: WindowIdentity) {
         if selectedTile == identity || bubbleTile == identity { deselect() }
         tiles.removeValue(forKey: identity)?.panel.close()
-        refreshCompactCovers()
     }
 
     func tile(number: CGWindowID) -> Tile? {

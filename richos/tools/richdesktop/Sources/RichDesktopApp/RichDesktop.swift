@@ -101,7 +101,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var shortcuts = DesktopShortcuts { [weak self] command in self?.perform(command) }
     private var voiceChanges: NSKeyValueObservation?
     private var controls: DesktopPanels!
-    private var appliedPreviews = false
     private var pendingURL: URL?
     private var settingsWindow: DesktopPopup?
     private var aboutWindow: DesktopPopup?
@@ -181,7 +180,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var namingGroup: UUID?
     private var askedForAccessibility = false
     private var authorizingAccessibility = false
-    private var previewTask: Task<Void, Never>?
+    private var canvasLinkTask: Task<Void, Never>?
     private var sourceTask: Task<Void, Never>?
     private var reopening: DesktopView?
     private var sourceRun: UUID?
@@ -265,7 +264,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         wheel.pointThreshold = 24 * controls.sensitivity
         wheel.lineThreshold = 2 * controls.sensitivity
-        appliedPreviews = controls.previewsEnabled
         catalogue = SavedViewsPanel(open: { [weak self] id in
             self?.openSaved(id, reopenSources: false)
         }, newWorkspace: { [weak self] in self?.newWorkspace() })
@@ -432,7 +430,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             name: DesktopPreferences.changed, object: Bundle.main.bundleURL.standardizedFileURL.path,
             suspensionBehavior: .deliverImmediately)
         restoreArrangementDraft()
-        if !backgroundOnly { requestPreviewPermission(ifNeeded: DesktopPreferences.takePreviewPermissionRequest()) }
         if let url = pendingURL {
             pendingURL = nil
             application(NSApp, open: [url])
@@ -473,15 +470,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch event.name {
         case NSWorkspace.didWakeNotification:
             dockingSuspensions.remove(NSWorkspace.willSleepNotification)
-            desktopGestures.invalidateCompactCovers()
             updateCompactDisplayFrames(onWake: true)
         case NSWorkspace.screensDidWakeNotification:
             dockingSuspensions.remove(NSWorkspace.screensDidSleepNotification)
-            desktopGestures.invalidateCompactCovers()
             updateCompactDisplayFrames(onWake: true)
         case NSWorkspace.sessionDidBecomeActiveNotification: dockingSuspensions.remove(NSWorkspace.sessionDidResignActiveNotification)
-        case NSWorkspace.activeSpaceDidChangeNotification:
-            desktopGestures.invalidateCompactCovers()
+        case NSWorkspace.activeSpaceDidChangeNotification: break
         default: dockingSuspensions.insert(event.name)
         }
         refreshDocking()
@@ -517,7 +511,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func prepareToQuit() async {
-        desktopGestures.stopCompactCovers()
         desktopGestures.enable(false, showTiles: false)
         desktopGestures.input.stop()
         docking.enable(false)
@@ -534,7 +527,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         handoff?.cancel()
         placement?.cancel()
         ordering?.cancel()
-        previewTask?.cancel()
+        canvasLinkTask?.cancel()
         sourceTask?.cancel()
         focus.selectionChanged()
         await departing?.value
@@ -1296,18 +1289,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateControls()
         wheel.pointThreshold = 24 * controls.sensitivity
         wheel.lineThreshold = 2 * controls.sensitivity
-        let previews = controls.previewsEnabled
-        let pendingPermission = DesktopPreferences.takePreviewPermissionRequest()
-        requestPreviewPermission(ifNeeded: pendingPermission || (previews && !appliedPreviews))
-        if previews != appliedPreviews {
-            appliedPreviews = previews
-            refreshPreviews()
-        }
         DesktopTiming.record(.settingsApply, span: span, outcome: .complete)
-    }
-
-    private func requestPreviewPermission(ifNeeded needed: Bool) {
-        if needed, !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
     }
 
     @objc private func settings() {
@@ -1969,11 +1951,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if freshVisit || view != current { addedMembers = visits.last?.additions ?? [] }
         if view.workspaceID != current.workspaceID { absentMembers = [:] }
         ordering = nil
-        previewTask?.cancel()
+        canvasLinkTask?.cancel()
         mapTask?.cancel()
-        if !surface.previews.isEmpty && (view.workspaceID != current.workspaceID || !CGPreflightScreenCaptureAccess()) {
-            surface.previews = [:]
-        }
         focusMonitor?.invalidate()
         focusMonitor = nil
         loadingFocus = false
@@ -2055,7 +2034,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 return
             }
-            refreshPreviews()
+            refreshCanvasLinks()
         }
         rebuildMenu()
         if let window = leftOut.first {
@@ -2067,20 +2046,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func refreshPreviews() {
-        previewTask?.cancel()
-        guard let workspace = currentWorkspace, let coordinates else {
-            surface.previews = [:]
-            return
-        }
-        let capture = controls.previewsEnabled && CGPreflightScreenCaptureAccess()
-        if !capture { surface.previews = [:] }
+    private func refreshCanvasLinks() {
+        canvasLinkTask?.cancel()
+        guard let workspace = currentWorkspace, let coordinates else { return }
         if focusedMembers(in: current) != nil { return }
         let token = generation
         let layout = placement
         let known = workspace.windows.compactMap { nativeWindows[$0.id] }
-        let requested = Set(surface.tiles.filter { $0.kind == .window && $0.frame.width >= 160 && $0.frame.height >= 100 }.map(\.id))
-        previewTask = Task { [weak self] in
+        canvasLinkTask = Task { [weak self] in
             let linkSpan = DesktopTiming.Span()
             // Match WindowServer and Accessibility geometry after the layout has stopped moving windows.
             await layout?.value
@@ -2108,14 +2081,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !self.wheelPreview, !self.stagePreview, self.pendingFocus == nil {
                 self.updatePlaces(workspace, with: linked)
             }
-            guard capture else { return }
-            let span = DesktopTiming.Span()
-            let images = await WindowPreviews.read(linked.filter { requested.contains($0.key) &&
-                self.desktopGestures.tiles[$0.value.identity] == nil })
-            guard !Task.isCancelled, self.generation == token, CGPreflightScreenCaptureAccess() else { return }
-            self.surface.previews = images.mapValues { NSImage(cgImage: $0, size: .zero) }
-            DesktopTiming.record(.desktopPreview, span: span, outcome: images.isEmpty ? .unavailable : .complete,
-                                 total: requested.count, confirmed: images.count)
         }
     }
 
@@ -2232,7 +2197,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !chosen.isSubset(of: Set(deskWindows.keys)) {
             surface.showNotice("A chosen window is gone. Check the selection.")
         }
-        refreshPreviews()
+        refreshCanvasLinks()
         rebuildMenu()
     }
 
@@ -2449,17 +2414,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showCompactWindowNotice(_ app: String) {
-        let key = CompactWindowCovers.permissionOfferedKey
-        if #available(macOS 14, *), !CGPreflightScreenCaptureAccess(), !UserDefaults.standard.bool(forKey: key) {
-            UserDefaults.standard.set(true, forKey: key)
-            showFocusNotice(app + " is compact. " + CompactWindowCovers.permissionExplanation,
-                            for: .seconds(10), actionTitle: "Allow Screen Recording") { [weak self] in
-                self?.dismissFocusNotice()
-                self?.requestPreviewPermission(ifNeeded: true)
-            }
-        } else {
-            showFocusNotice(app + " is compact here. Drag it to move it, drag its edge to resize it. Double-click opens it.")
-        }
+        showFocusNotice(app + " is compact here. Drag it to move it, drag its edge to resize it. Double-click opens it.")
     }
 
     private func applyDesktopResize(_ session: DesktopResizeSession, window: NativeWindow, desired: CGRect,
@@ -2523,24 +2478,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let main = CGDisplayBounds(CGMainDisplayID())
         let others = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:)).map(\.nativeFrame).filter { $0 != main }
         let bounds = [main] + others
-        let parked = Set(desktopGestures.tiles.keys.map(\.number))
-        let occupied = WindowAccessibility.order().filter {
-            $0.number != window.identity.number && $0.process != getpid() && !parked.contains($0.number)
-        }
-        let origins = NativeFocus.desktopParkingOrigins(for: frame.size, displays: bounds)
-        let corners = origins.map { point in
-            // WindowServer keeps the title bar within reach. Use the same allowance as the parking check.
-            let footprint = CGRect(x: point.x, y: point.y - 170, width: frame.width, height: frame.height + 170)
-            let overlaps = bounds.contains { screen in
-                let strip = footprint.intersection(screen)
-                guard !strip.isEmpty else { return false }
-                let region = CompactWindowCovers.shadowRegion(for: strip, on: screen)
-                return occupied.contains { $0.frame.intersects(region) }
-            }
-            return (point: point, overlaps: overlaps)
-        }
-        for corner in corners.filter({ !$0.overlaps }) + corners.filter(\.overlaps) {
-            let point = corner.point
+        for point in NativeFocus.desktopParkingOrigins(for: frame.size, displays: bounds) {
             var record = record
             record.parkingX = point.x
             record.observed = nil

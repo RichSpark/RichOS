@@ -186,7 +186,6 @@ struct DesktopSettings: View {
     @State private var sensitivity = DesktopPreferences.Sensitivity(threshold: DesktopPreferences.threshold)
     @State private var names = DesktopPreferences.enabled(.showButtonNames)
     @State private var through = DesktopPreferences.enabled(.seeThroughPanels)
-    @State private var screenRecording = CGPreflightScreenCaptureAccess()
     @State private var reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     let width: CGFloat
     let maxHeight: CGFloat
@@ -270,17 +269,9 @@ struct DesktopSettings: View {
                         segments("How they look", choices: [(false, "Solid"), (true, "Semi-transparent")], value: through) {
                             through = $0
                             change(.seeThroughPanels, NSNumber(value: $0))
-                            if $0 { screenRecording = CGPreflightScreenCaptureAccess() }
                         }
                     }
-                    note("The desktop shows through sharply. Names and icons follow the brightness behind them.")
-                    let offered = UserDefaults.standard.bool(forKey: CompactWindowCovers.permissionOfferedKey)
-                    if #available(macOS 14, *), !screenRecording && (offered || through) {
-                        row("Screen Recording") {
-                            Button("Allow…") { screenRecording = CGRequestScreenCaptureAccess() }
-                        }
-                        note(CompactWindowCovers.permissionExplanation + " It also enables thumbnails and adaptive labels.")
-                    }
+                    note("The desktop shows through sharply.")
                     row("Reduce Transparency (macOS)") { Text(reduceTransparency ? "On" : "Off") }
                     if reduceTransparency { note("The panels are solid while Reduce Transparency is on.") }
                     heading("About")
@@ -314,7 +305,6 @@ struct DesktopSettings: View {
                 reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
             }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            screenRecording = CGPreflightScreenCaptureAccess()
         }
         .modifier(DesktopPopoverChrome())
     }

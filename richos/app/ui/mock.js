@@ -651,7 +651,6 @@
   const richDesktopPreferences = {
     alwaysOn: false,
     loginStatus: "off",
-    windowPreviews: false,
     wheelSensitivity: "standard",
     reverseWheel: false,
     showButtonNames: true,

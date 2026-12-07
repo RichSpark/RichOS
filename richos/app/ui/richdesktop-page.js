@@ -39,9 +39,6 @@
         : current?.alwaysOn
           ? "Off. After a restart, starts with RichOS."
           : "Off. Turns on with Always on.";
-    $("prev-sum").textContent = current?.windowPreviews
-      ? "Windows on the canvas show what is in them. Uses the Mac’s Screen Recording permission."
-      : "Off: windows on the canvas show as their app icons, with their names.";
     $("rev-sum").textContent = current?.reverseWheel
       ? "Roll the wheel toward you to step in."
       : "Roll the wheel away from you to step in.";

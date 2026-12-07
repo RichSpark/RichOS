@@ -5,12 +5,10 @@ import ServiceManagement
 
 enum DesktopPreferences {
     static let changed = Notification.Name("app.richos.richdesktop.settings-changed")
-    private static let pendingPreviewPermission = "WindowPreviewsPermissionPending" as CFString
 
     enum Key: String {
         case alwaysOn = "AlwaysOn"
         case windowDocking = "WindowDocking"
-        case windowPreviews = "WindowPreviews"
         case wheelSensitivity = "WheelSensitivity"
         case reverseWheel = "InvertWheel"
         case showButtonNames = "ShowPanelLabels"
@@ -71,7 +69,6 @@ enum DesktopPreferences {
         let alwaysOn = enabled(.alwaysOn)
         let windowDocking = enabled(.windowDocking)
         let loginStatus = DesktopLogin.status
-        let windowPreviews = enabled(.windowPreviews)
         let wheelSensitivity = Sensitivity(threshold: threshold)
         let reverseWheel = enabled(.reverseWheel)
         let showButtonNames = enabled(.showButtonNames)
@@ -112,14 +109,6 @@ enum DesktopPreferences {
         return false
     }
 
-    static func takePreviewPermissionRequest() -> Bool {
-        let pending = CFPreferencesCopyAppValue(pendingPreviewPermission, kCFPreferencesCurrentApplication) as? Bool == true
-        guard pending else { return false }
-        CFPreferencesSetAppValue(pendingPreviewPermission, nil, kCFPreferencesCurrentApplication)
-        synchronize()
-        return enabled(.windowPreviews)
-    }
-
     private static func setBackground(_ name: String, _ value: String, bundle: URL) -> Bool {
         guard let on = Bool(value) else { return false }
         if on, !DesktopLogin.launchQuietly(bundle) { return false }
@@ -153,13 +142,6 @@ enum DesktopPreferences {
         } else {
             guard let enabled = Bool(raw) else { return false }
             value = NSNumber(value: enabled)
-        }
-        if key == .windowPreviews {
-            if value.boolValue && !enabled(key) {
-                CFPreferencesSetAppValue(pendingPreviewPermission, kCFBooleanTrue, kCFPreferencesCurrentApplication)
-            } else if !value.boolValue {
-                CFPreferencesSetAppValue(pendingPreviewPermission, nil, kCFPreferencesCurrentApplication)
-            }
         }
         set(key, value)
         return synchronize()
