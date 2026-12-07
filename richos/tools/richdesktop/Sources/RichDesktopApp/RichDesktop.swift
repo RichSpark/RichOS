@@ -4677,7 +4677,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func rememberDesktopDisplayWindows() {
         guard current == .desktop, !backgroundOnly, !returning, AXIsProcessTrusted(),
-              NSEvent.pressedMouseButtons == 0, !desktopGestureBusy, !desktopDock.busy,
+              displayRepairPointerIdle, !desktopGestureBusy, !desktopDock.busy,
               dockingSuspensions.isEmpty, displayFrames() == compactDisplayFrames else { return }
         let displays = NSScreen.screens.compactMap(RestingDesktop.Display.init)
         guard displays.count > 1 || !disconnectedDisplayWindows.isEmpty else { return }
@@ -4698,10 +4698,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktopDisplayWindows = frames
     }
 
+    private var displayRepairPointerIdle: Bool {
+        NSEvent.pressedMouseButtons == 0 && !CGEventSource.buttonState(.combinedSessionState, button: .left)
+    }
+
     private func repairDesktopDisplayWindows(_ homes: DisplayWindows, on displays: [UUID: DisplayCoordinates],
                                              since presses: UInt32) async -> Bool {
         func hasQuietPointer() -> Bool {
-            !Task.isCancelled && current == .desktop && NSEvent.pressedMouseButtons == 0 &&
+            !Task.isCancelled && current == .desktop && displayRepairPointerIdle &&
                 NativeFocus.presses == presses
         }
         guard AXIsProcessTrusted(), hasQuietPointer() else { return false }
@@ -4780,8 +4784,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, !self.preparingToQuit, self.displayFrames() == frames else { return }
             if repark { await self.reparkCompactWindows(in: bounds, settled: true) }
+            var reportedPointerWait = false
             while !toRestore.isEmpty, !Task.isCancelled, self.current == .desktop, AXIsProcessTrusted() {
-                if self.dockingSuspensions.isEmpty, NSEvent.pressedMouseButtons == 0,
+                let pointerIdle = self.displayRepairPointerIdle
+                if !pointerIdle, !reportedPointerWait {
+                    self.trace.info("Display window restore is waiting for the mouse button to be released")
+                    reportedPointerWait = true
+                }
+                if self.dockingSuspensions.isEmpty, pointerIdle,
                    await self.repairDesktopDisplayWindows(toRestore, on: connected, since: NativeFocus.presses) {
                     guard !Task.isCancelled else { return }
                     for home in returningWindows.keys { self.disconnectedDisplayWindows[home] = nil }
