@@ -768,6 +768,17 @@ final class DockDrag {
         }
         let stack = WindowAccessibility.order()
         guard let row = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }) else { return }
+        if p.pull.canceled {
+            guard p.resizing || p.pull.restore, row.frame != p.row.frame else { return }
+            // Native snapping can change the final grab offset. An engaged,
+            // canceled drag already owns this exact window and pressed frame.
+            let source = drop.source
+            let request = DockPlacement(windows: p.windows, released: [source: row.frame],
+                                        original: [source: p.row.frame], desired: [source: p.row.frame],
+                                        safe: drop.safe, tolerance: 1 / p.scale, permit: DockWritePermit())
+            submit(request, change: nil)
+            return
+        }
         if p.resizing { releaseResize(p, drop: drop, frame: row.frame); return }
         guard follows(p, row.frame, stack: stack) || row.frame == p.row.frame else {
             trace.notice("Dock picture ended without a verified native release position")
@@ -840,13 +851,6 @@ final class DockDrag {
 
     private func releaseResize(_ p: Press, drop: DockDrop, frame: CGRect) {
         let source = drop.source
-        if p.pull.canceled {
-            let request = DockPlacement(windows: p.windows, released: [source: frame], original: [source: p.row.frame],
-                                        desired: [source: p.row.frame], safe: drop.safe, tolerance: 1 / drop.scale,
-                                        permit: DockWritePermit())
-            submit(request, change: nil)
-            return
-        }
         guard frame != p.row.frame else { return }
         guard let change = p.resizeChange, resized(p, drop: drop, frame: frame) == change,
               outline.displayed(by: p.last.time) else {
