@@ -403,7 +403,16 @@ final class DockInput: @unchecked Sendable {
         }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.lock.withLock({ self.generation == generation }) else { return }
-            let hit = type == .leftMouseDown && number == 0 ? self.windowAtPress?(point) : number
+            var hit: CGWindowID? = number
+            if type == .leftMouseDown && number == 0 {
+                hit = self.windowAtPress?(point)
+                // AppKit can return no click target on a secondary display.
+                // Keep the first painted window as a candidate for the same
+                // Accessibility title verification, never a window behind it.
+                if hit == nil && !CGDisplayBounds(CGMainDisplayID()).contains(point) {
+                    hit = rows.first?.number
+                }
+            }
             if let initial { self.pointer?(initial) }
             self.pointer?(Pointer(type: type, point: point, press: press, secureAtPress: secure,
                                   time: time, modified: modified, clicks: clicks,
