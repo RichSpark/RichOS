@@ -202,7 +202,10 @@ struct DockPlacement {
         func place(_ id: UUID) -> Bool {
             guard var target = targets[id], let w = windows[id], let before = last[id] else { return false }
             if before.size != target.size {
-                let room = before.roomToResize(to: target, inside: safe)
+                // A returning oversize window may only accept its former size
+                // at its overhanging origin. Moving it inbounds first clamps it.
+                let returnsOversized = returning && (target.width > safe.width || target.height > safe.height)
+                let room = returnsOversized ? target.origin : before.roomToResize(to: target, inside: safe)
                 if room != before.origin && !write(.move(room), to: id, window: w) { return false }
                 if last[id]?.size != target.size, !write(.resize(target.size), to: id, window: w) { return false }
                 guard let actual = last[id] else { return false }
