@@ -272,9 +272,15 @@ struct DesktopSettings: View {
                         }
                     }
                     note("The desktop shows through sharply. Names and icons follow the brightness behind them.")
-                    if through && !screenRecording {
-                        row("Screen Recording for adaptive labels") {
-                            Button("Allow…") { screenRecording = CGRequestScreenCaptureAccess() }
+                    if !screenRecording {
+                        if UserDefaults.standard.bool(forKey: CompactWindowCovers.permissionOfferedKey) {
+                            row("Screen Recording for compact window edges") {
+                                Button("Allow…") { screenRecording = CGRequestScreenCaptureAccess() }
+                            }
+                        } else if through {
+                            row("Screen Recording for adaptive labels") {
+                                Button("Allow…") { screenRecording = CGRequestScreenCaptureAccess() }
+                            }
                         }
                     }
                     row("Reduce Transparency (macOS)") { Text(reduceTransparency ? "On" : "Off") }

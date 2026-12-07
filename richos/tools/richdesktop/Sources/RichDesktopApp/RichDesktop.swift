@@ -511,6 +511,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func prepareToQuit() async {
+        desktopGestures.stopCompactCovers()
         desktopGestures.enable(false, showTiles: false)
         desktopGestures.input.stop()
         docking.enable(false)
@@ -2435,16 +2436,32 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 if !(await self.compactDesktopWindow(window, from: current, to: desired,
                                                                     on: session.display, minimum: current.size)) {
                                     self.showFocusNotice("That window could not be compacted.")
+                                } else {
+                                    self.showCompactWindowNotice(app)
                                 }
                             }
                         }
                     } else { showFocusNotice(message) }
                 } else if compact && update.phase == .release {
-                    showFocusNotice(app + " is compact here. Drag it to move it, drag its edge to resize it. Double-click opens it.")
+                    showCompactWindowNotice(app)
                 }
                 desktopResizeSession = nil
                 return
             }
+        }
+    }
+
+    private func showCompactWindowNotice(_ app: String) {
+        let key = CompactWindowCovers.permissionOfferedKey
+        if !CGPreflightScreenCaptureAccess(), !UserDefaults.standard.bool(forKey: key) {
+            UserDefaults.standard.set(true, forKey: key)
+            showFocusNotice(app + " is compact. Allow Screen Recording to hide the original window’s screen edge.",
+                            for: .seconds(10), actionTitle: "Allow Screen Recording") { [weak self] in
+                self?.dismissFocusNotice()
+                self?.requestPreviewPermission(ifNeeded: true)
+            }
+        } else {
+            showFocusNotice(app + " is compact here. Drag it to move it, drag its edge to resize it. Double-click opens it.")
         }
     }
 
