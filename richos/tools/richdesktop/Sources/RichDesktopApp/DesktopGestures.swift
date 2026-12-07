@@ -14,11 +14,6 @@ struct DesktopResizeDrag {
 
     static func window(at point: CGPoint, in stack: [WindowOrderEntry]) -> WindowOrderEntry? {
         let underPointer = stack.first { $0.frame.contains(point) }
-        // An exposed resize edge under the pointer keeps its own window.
-        if let row = underPointer, point.x > row.frame.minX, point.y > row.frame.minY,
-           isAtEdge(point, of: row.frame) {
-            return row
-        }
         for row in stack {
             if row == underPointer { return row }
             let band = row.frame.insetBy(dx: -outsideBand, dy: -outsideBand)
