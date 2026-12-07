@@ -70,8 +70,12 @@ public struct WorkingLayout: Equatable, Sendable {
                                          links: DockArrangement, area: CGRect, scale: CGFloat) -> Self? {
         guard CanvasGeometry.usable(window.frame), CanvasGeometry.usable(area) else { return nil }
         var fitted = window
-        fitted.frame.size = CGSize(width: min(fitted.frame.width, area.width),
-                                   height: min(fitted.frame.height, area.height))
+        if fitted.frame.width > area.width {
+            fitted.frame.size.width = area.maxX - max(area.minX, min(fitted.frame.minX, area.midX))
+        }
+        if fitted.frame.height > area.height {
+            fitted.frame.size.height = area.maxY - max(area.minY, min(fitted.frame.minY, area.midY))
+        }
         guard var added = FocusLayout.place([fitted], in: area).live.first else { return nil }
         if let free = CanvasGeometry.nearestFreeFrame(to: added.frame, within: area, avoiding: stack.map(\.frame)) {
             added.frame = free

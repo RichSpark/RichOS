@@ -37,6 +37,12 @@ final class DockAdjustmentTests: XCTestCase {
         XCTAssertEqual(alreadyInside.roomToResize(to: target, inside: display), alreadyInside.origin)
     }
 
+    func testOversizedWindowShrinksBeforeItMoves() {
+        let tall = CGRect(x: 22, y: 29, width: 420, height: 705)
+        let fitted = CGRect(x: 200, y: 25, width: 420, height: 696)
+        XCTAssertEqual(tall.roomToResize(to: fitted, inside: safe), tall.origin)
+    }
+
     func testMoveClampsAsOneAndNeverResizes() throws {
         let moved = try XCTUnwrap(pair.translated(by: CGPoint(x: 600, y: -100), inside: safe, scale: 2))
         XCTAssertEqual(moved.frame, CGRect(x: 380, y: 25, width: 900, height: 520))

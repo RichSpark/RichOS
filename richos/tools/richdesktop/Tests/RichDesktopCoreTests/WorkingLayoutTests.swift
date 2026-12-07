@@ -112,7 +112,7 @@ final class WorkingLayoutTests: XCTestCase {
         let fitHeight = try XCTUnwrap(WorkingLayout.addingLooseWindow(heightOnly, to: stack, links: .init(),
                                                                      area: small, scale: 1))
         XCTAssertEqual(fitHeight.placements, [
-            WindowPlacement(windowID: b, frame: CGRect(x: 200, y: 30, width: 530, height: 600))
+            WindowPlacement(windowID: b, frame: CGRect(x: 200, y: 35, width: 530, height: 595))
         ] + stack)
 
         let widthOnly = WindowPlacement(windowID: c, frame: CGRect(x: 0, y: 180, width: 920, height: 300))
