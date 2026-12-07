@@ -1764,7 +1764,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func persist(_ updated: WorkspaceLibrary) -> Bool {
         guard !storageProblem else { return false }
         let previous = library
-        if previous.version == 1 && updated.needsNewFormat {
+        if previous.version == 1, updated.needsNewFormat,
+           FileManager.default.fileExists(atPath: store.file.path) {
             let alert = NSAlert()
             alert.messageText = "Upgrade your workspace library?"
             alert.informativeText = "Saving this layout needs a newer format. Older versions of RichDesktop won’t open it. We’ll keep a verified copy of the old library beside it as " + store.backup.lastPathComponent + ". Restoring that copy leaves out later changes."

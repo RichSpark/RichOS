@@ -181,8 +181,7 @@ extension WorkspaceStore {
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(next)
         guard try decode(data) == next else { throw StoreError.invalidLibrary }
-        if previous.version == 1, next.version > 1 {
-            let old = try bytes ?? encoder.encode(previous)
+        if previous.version == 1, next.version > 1, let old = bytes {
             if !FileManager.default.fileExists(atPath: backup.path) {
                 try writePrivateFile(old, to: backup, replacing: false)
             }
