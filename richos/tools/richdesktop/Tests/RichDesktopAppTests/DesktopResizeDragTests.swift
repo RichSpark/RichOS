@@ -25,12 +25,12 @@ final class DesktopResizeDragTests: XCTestCase {
         XCTAssertEqual(DesktopResizeDrag.window(at: point, in: [back, front]), back)
     }
 
-    func testForegroundOutsideBandWinsOnAnOverlappingBackgroundEdge() {
+    func testExposedBackgroundEdgeTakesPrecedenceOverOutsideBand() {
         let front = WindowOrderEntry(number: 1, process: 10, frame: window)
         let back = WindowOrderEntry(number: 2, process: 20,
                                     frame: CGRect(x: window.minX - 10, y: 74, width: 800, height: 710))
         let point = CGPoint(x: window.minX - 5, y: window.midY)
-        XCTAssertEqual(DesktopResizeDrag.window(at: point, in: [front, back]), front)
+        XCTAssertEqual(DesktopResizeDrag.window(at: point, in: [front, back]), back)
     }
 
     func testExposedMailEdgeWinsOverChromeOutsideHitArea() {
