@@ -292,16 +292,16 @@ public struct DockMotion {
             }
             let resisted = !stationaryChange && onTitle && ((abs(y) >= 3 && abs(y - dy) <= 12 && resists(dx, x)) ||
                                        (abs(x) >= 3 && abs(x - dx) <= 12 && resists(dy, y)))
-            // Native edge attraction can carry the top border just past the
-            // pointer. Keep an established title drag only when the original
-            // grab offset is exact on the other axis. Never accept a new
-            // displacement under a stationary pointer on this evidence.
+            // Native attraction can carry the top border past the pointer
+            // and shift its horizontal grab offset a few points. Keep only
+            // an established drag near that edge, never a displacement at rest.
             let atTopEdge = now.insetBy(dx: 0, dy: -8).contains(point) && point.y <= now.minY + 42
             // When macOS holds the title directly below a stationary
             // neighbor, the pointer can already be on that neighbor's pad.
             // Use the actual shared edge, not a wider title hit area.
             let pinned = above.map { $0.contains(point) && abs(now.minY - $0.maxY) <= 2 && dy < y && y <= 0 } == true
-            let attracted = !stationaryChange && abs(x - dx) <= 0.5 && ((atTopEdge && abs(y - dy) <= 24) || pinned)
+            let attracted = !stationaryChange && ((atTopEdge && abs(x - dx) <= 6 && abs(y - dy) <= 24) ||
+                                                  (pinned && abs(x - dx) <= 0.5))
             // AppKit can hold the bottom at the Dock, then let the same
             // document slide behind it with a shifted grab point. Continue
             // only from that edge, with the original horizontal grab intact
