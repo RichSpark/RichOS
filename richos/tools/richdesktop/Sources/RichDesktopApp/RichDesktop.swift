@@ -4716,6 +4716,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateCompactDisplayFrames(onWake: Bool = false) {
+        if onWake && compactDisplayRepair != nil { return }
         let frames = displayFrames()
         let geometryChanged = frames != compactDisplayFrames
         guard geometryChanged || (onWake && !desktopGestures.tiles.isEmpty) else { return }
@@ -4745,6 +4746,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? await Task.sleep(for: .milliseconds(300))
             guard let self, !Task.isCancelled else { return }
             defer { if !Task.isCancelled { self.compactDisplayRepair = nil } }
+            // Displays can reconnect while WindowServer is still waking. Keep
+            // both the ordinary and compact window repairs alive until it is ready.
+            while self.dockingSuspensions.contains(NSWorkspace.screensDidSleepNotification) ||
+                    self.dockingSuspensions.contains(NSWorkspace.willSleepNotification) {
+                try? await Task.sleep(for: .milliseconds(100))
+                if Task.isCancelled { return }
+            }
             guard !self.preparingToQuit else { return }
             for tile in Array(self.desktopGestures.tiles.values) where !self.expandedTiles.contains(tile.window.identity) {
                 guard !Task.isCancelled,
