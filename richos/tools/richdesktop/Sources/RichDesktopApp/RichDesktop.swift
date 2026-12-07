@@ -474,9 +474,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case NSWorkspace.didWakeNotification:
             dockingSuspensions.remove(NSWorkspace.willSleepNotification)
             desktopGestures.invalidateCompactCovers()
+            updateCompactDisplayFrames(onWake: true)
         case NSWorkspace.screensDidWakeNotification:
             dockingSuspensions.remove(NSWorkspace.screensDidSleepNotification)
             desktopGestures.invalidateCompactCovers()
+            updateCompactDisplayFrames(onWake: true)
         case NSWorkspace.sessionDidBecomeActiveNotification: dockingSuspensions.remove(NSWorkspace.sessionDidResignActiveNotification)
         case NSWorkspace.activeSpaceDidChangeNotification:
             desktopGestures.invalidateCompactCovers()
@@ -4775,9 +4777,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func updateCompactDisplayFrames() {
+    private func updateCompactDisplayFrames(onWake: Bool = false) {
         let frames = displayFrames()
-        guard frames != compactDisplayFrames else { return }
+        let geometryChanged = frames != compactDisplayFrames
+        guard geometryChanged || (onWake && !desktopGestures.tiles.isEmpty) else { return }
         compactDisplayFrames = frames
         let connected = Dictionary(uniqueKeysWithValues: NSScreen.screens.compactMap { screen in
             guard let display = DisplayCoordinates(screen: screen),
@@ -4791,9 +4794,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let kept = oldWindows.filter { connected[$0.key] != nil }
         let returningWindows = disconnectedDisplayWindows.filter { connected[$0.key] != nil }
-        let toRestore = kept.merging(returningWindows) { current, returning in
+        let toRestore = geometryChanged ? kept.merging(returningWindows) { current, returning in
             current.merging(returning) { _, beforeDisconnect in beforeDisconnect }
-        }
+        } : [:]
         let presses = NativeFocus.presses
         let previous = compactDisplayRepair
         previous?.cancel()
@@ -4823,7 +4826,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             await self.repairDesktopDisplayWindows(toRestore, on: connected, since: presses)
-            if !Task.isCancelled {
+            if geometryChanged, !Task.isCancelled {
                 for home in returningWindows.keys { self.disconnectedDisplayWindows[home] = nil }
             }
         }
