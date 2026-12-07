@@ -4674,7 +4674,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func rememberDesktopDisplayWindows() {
         guard current == .desktop, !backgroundOnly, !returning, AXIsProcessTrusted(),
-              NSEvent.pressedMouseButtons == 0, !desktopGestureBusy, !desktopDock.busy else { return }
+              NSEvent.pressedMouseButtons == 0, !desktopGestureBusy, !desktopDock.busy,
+              dockingSuspensions.isEmpty, displayFrames() == compactDisplayFrames else { return }
         let displays = NSScreen.screens.compactMap(RestingDesktop.Display.init)
         guard displays.count > 1 || !disconnectedDisplayWindows.isEmpty else { return }
         let regularApps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isHidden }
@@ -4751,9 +4752,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         previous?.cancel()
         compactDisplayRepair = Task { [weak self] in
             await previous?.value
-            // WindowServer may move or resize windows when the display set changes.
-            // Wait for that one reconfiguration before renewing compact positions.
-            try? await Task.sleep(for: .milliseconds(300))
             guard let self, !Task.isCancelled else { return }
             defer { if !Task.isCancelled { self.compactDisplayRepair = nil } }
             // Displays can reconnect while WindowServer is still waking. Keep
@@ -4763,7 +4761,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try? await Task.sleep(for: .milliseconds(100))
                 if Task.isCancelled { return }
             }
-            guard !self.preparingToQuit else { return }
+            // WindowServer can adjust a window as the display finishes waking.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, !self.preparingToQuit else { return }
             for tile in Array(self.desktopGestures.tiles.values) where !self.expandedTiles.contains(tile.window.identity) {
                 guard !Task.isCancelled,
                       let row = WindowAccessibility.row(tile.window.identity.number),
@@ -4773,7 +4773,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       }) else { continue }
                 if row.frame == tile.parkedFrame,
                    NativeFocus.isParkedOnDesktop(row.frame, displays: Array(frames.values)) { continue }
-                if let parked = await self.parkCompactWindow(tile.window, from: row.frame, record: record) {
+                var parked = await self.parkCompactWindow(tile.window, from: row.frame, record: record)
+                if parked == nil, !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if !Task.isCancelled, let settled = WindowAccessibility.row(row.number), tile.window.isCurrent(in: [settled]) {
+                        parked = await self.parkCompactWindow(tile.window, from: settled.frame, record: record)
+                    }
+                }
+                if let parked, !Task.isCancelled {
                     self.desktopGestures.updateParking(tile.window.identity, to: parked)
                 } else if !Task.isCancelled {
                     self.desktopGestures.remove(tile.window.identity)
