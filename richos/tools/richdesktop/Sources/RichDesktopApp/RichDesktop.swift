@@ -187,6 +187,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sourceRun: UUID?
     private var visitFrames: [DesktopView: [UUID: CGRect]] = [:]
     private var restoredSources: [UUID: SourceRestore.Outcome] = [:]
+    private var desktopReferences: [WindowIdentity: NativeWindow] = [:]
     private var newReferences: [WindowIdentity: NativeWindow] = [:]
     private var addedMembers: [WindowImport] = []
     private var sweepSpan: DesktopTiming.Span?
@@ -637,7 +638,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let moment = linkedMediaMoment() {
                 add("Play " + moment.time, #selector(playLinkedMediaMoment), to: menu)
             }
-            let extras = newReferences.values.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            let extras = manualReferences()
             if !extras.isEmpty {
                 menu.addItem(.separator())
                 section("Open Here, Not in This View", in: menu)
@@ -934,7 +935,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             membersPopup = nil
             return
         }
-        let windows = newReferences.values.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        let windows = manualReferences()
         let extras = windows.map { window in
             let owner = window.application.localizedName ?? "App"
             return MemberRow(id: UUID(), name: window.title, detail: owner + " · where " + owner + " put it",
@@ -1961,6 +1962,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         savedViewChanged = visits.last?.edited ?? false
         let leftOut = view != current && focusedMembers(in: current) != nil && focusedMembers(in: view) == nil
             ? Array(newReferences.values) : []
+        desktopReferences = [:]
         if freshVisit || view != current { newReferences = [:] }
         if freshVisit || view != current { addedMembers = visits.last?.additions ?? [] }
         if view.workspaceID != current.workspaceID { absentMembers = [:] }
@@ -3409,14 +3411,22 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return (original + additions.map(\.model.id)).filter { !omitted.contains($0) }
     }
 
+    private func manualReferences() -> [NativeWindow] {
+        let stack = WindowAccessibility.order()
+        return desktopReferences.merging(newReferences) { _, latest in latest }.values
+            .filter { $0.isCurrent(in: stack) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
     @objc private func includeReference(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? NSNumber,
-              let identity = newReferences.keys.first(where: { $0.number == raw.uint32Value }) else { return }
+              let identity = manualReferences().first(where: { $0.identity.number == raw.uint32Value })?.identity else { return }
         include(identity)
     }
 
     private func include(_ identity: WindowIdentity) {
-        guard !visits.isEmpty, !docking.busy, let window = newReferences[identity], let coordinates,
+        guard !visits.isEmpty, !docking.busy, let window = newReferences[identity] ?? desktopReferences[identity],
+              window.isCurrent(in: WindowAccessibility.order()), let coordinates,
               let origin = window.currentFrame(), let bundle = window.application.bundleIdentifier else { return }
         let source = WindowSource(kind: window.document?.isFileURL == true ? .document : window.document == nil ? .application : .web,
                                   bundleIdentifier: bundle, url: window.document)
@@ -3424,6 +3434,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let member = WorkspaceWindow(label: window.title, source: source, nativeSize: origin.size, attachment: attachment)
         let safe = coordinates.nativeSafeFrame
         let item = CanvasItem.window(id: member.id, frame: origin.offsetBy(dx: -safe.minX, dy: -safe.minY))
+        desktopReferences.removeValue(forKey: identity)
         newReferences.removeValue(forKey: identity)
         addedMembers.append(WindowImport(model: member, item: item))
         refreshMembership()
@@ -4296,6 +4307,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             self.nativeWindows = linked
+            let members = Set(ids.compactMap { linked[$0]?.identity })
+            self.desktopReferences = Dictionary(uniqueKeysWithValues: available.filter { !members.contains($0.identity) }
+                .map { ($0.identity, $0) })
+            for member in members { self.newReferences.removeValue(forKey: member) }
             if saved != nil {
                 let absent = workspace.windows.filter { selectedIDs.contains($0.id) && linked[$0.id] == nil }
                 let known = Dictionary(self.deskWindows.values.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
