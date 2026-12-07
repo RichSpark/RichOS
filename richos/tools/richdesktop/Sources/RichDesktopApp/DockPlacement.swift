@@ -187,8 +187,15 @@ struct DockPlacement {
             guard let observed = first ?? rereadForRepair(id, until: ProcessInfo.processInfo.systemUptime + 1.6) else {
                 return false
             }
-            last[id] = field.attributable(from: prior, observed: observed, answered: answered && immediate,
-                                          tolerance: tolerance)
+            // AppKit can fit an oversized loose window during the position write itself.
+            // Accept only the exact requested final frame, never a different native placement.
+            if answered, immediate, !returning, original.count == 1, groups.isEmpty,
+               (prior.width > safe.width || prior.height > safe.height), observed == targets[id] {
+                last[id] = observed
+            } else {
+                last[id] = field.attributable(from: prior, observed: observed, answered: answered && immediate,
+                                              tolerance: tolerance)
+            }
             if answered && immediate && observed != last[id] { failure = "readback changed another field" }
             return answered && immediate && observed == last[id] && allowed()
         }
@@ -197,7 +204,8 @@ struct DockPlacement {
             if before.size != target.size {
                 let room = before.roomToResize(to: target, inside: safe)
                 if room != before.origin && !write(.move(room), to: id, window: w) { return false }
-                guard write(.resize(target.size), to: id, window: w), let actual = last[id] else { return false }
+                if last[id]?.size != target.size, !write(.resize(target.size), to: id, window: w) { return false }
+                guard let actual = last[id] else { return false }
                 // Even a one-point size refusal can leave a gap at a shared
                 // seam. Account for it before publishing a linked layout.
                 if returning {

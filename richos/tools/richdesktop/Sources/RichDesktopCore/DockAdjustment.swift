@@ -7,14 +7,9 @@ extension CGRect {
         // At a flush lower edge AppKit can take a point off a growing window.
         // Leave room during the size write, then set its exact final position.
         let room = safe.insetBy(dx: 1, dy: 1)
-        let resized = CGRect(origin: origin, size: target.size)
-        // An oversized native window cannot fit anywhere before shrinking.
-        // Moving it first can make the app clamp the size during a position write.
-        if (width > safe.width || height > safe.height), target.width <= width, target.height <= height,
-           safe.contains(resized) { return origin }
         // An app may accept only part of a shrink. Keep both sizes on the
         // display even when the native drag ended with a side off screen.
-        if safe.contains(self), room.contains(resized) { return origin }
+        if safe.contains(self), room.contains(CGRect(origin: origin, size: target.size)) { return origin }
         let width = max(self.width, target.width), height = max(self.height, target.height)
         return CGPoint(x: max(safe.minX, min(target.minX, room.maxX - width)),
                        y: max(safe.minY, min(target.minY, room.maxY - height)))
