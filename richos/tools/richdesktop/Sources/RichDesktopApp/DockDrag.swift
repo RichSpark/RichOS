@@ -21,6 +21,8 @@ final class DockDrag {
         var target: UUID?
         var offers: [DockOffer] = []
         var selected: DockOffer?
+        var pointedPad: DockOffer?
+        var enteredPadAt: TimeInterval?
         var engaged = false
         var yielded = false
         var unavailable = false
@@ -315,7 +317,7 @@ final class DockDrag {
             let crossed = DockOrder.crossesDocument(from: p.last.point, to: event.point, frontToBack: p.exposedOrder)
             p.last = event
             p.pull.move(to: event.point)
-            if event.modified || competing(p) { p.yielded = true }
+            if event.modified { p.yielded = true }
             // Process every exit, even when a busy display combines several
             // moves into one paint. Never restore the previous confirmation
             // merely because the pointer came back to the same pad.
@@ -573,10 +575,11 @@ final class DockDrag {
     }
 
     private func competing(_ p: Press) -> Bool {
-        // RichFiles WindowTile.atEdge reserves 12 points on every screen edge.
-        // Also yield the menu bar, Dock and system tiling at the top.
-        let r = p.display.nativeFrame.insetBy(dx: 13, dy: 13)
-        return p.yielded || !r.contains(p.last.point) || !p.display.nativeSafeFrame.contains(p.last.point)
+        let frame = p.display.nativeFrame
+        let safe = p.display.nativeSafeFrame
+        let point = p.last.point
+        return p.yielded || !safe.contains(point) || point.x - frame.minX <= 3 ||
+            frame.maxX - point.x <= 3 || point.y - safe.minY <= 3
     }
 
     private func follows(_ p: Press, _ r: CGRect, stack: [WindowOrderEntry] = []) -> Bool {
@@ -642,6 +645,8 @@ final class DockDrag {
             p.target = nil
             p.offers = []
             p.selected = nil
+            p.pointedPad = nil
+            p.enteredPadAt = nil
             p.resizeChange = nil
             p.message = message
             if !outline.show(on: p.display, scale: p.scale, source: drop.source, names: [:],
@@ -687,7 +692,13 @@ final class DockDrag {
             p.target = target
             p.offers = target.map { drop.offers(for: $0) } ?? []
         }
-        let selected = p.offers.first { $0.pad?.contains(p.last.point) == true }
+        let pointed = p.offers.first { $0.pad?.contains(p.last.point) == true }
+        let now = ProcessInfo.processInfo.systemUptime
+        if pointed != p.pointedPad {
+            p.pointedPad = pointed
+            p.enteredPadAt = pointed == nil ? nil : now
+        }
+        let selected = p.enteredPadAt.map { now - $0 >= 0.14 } == true ? pointed : nil
         var message = "Drop on an edge picture · Esc cancels"
         if p.pull.canceled { message = p.pull.freely ? "Move freely" : "Canceled" }
         else if let selected {
@@ -698,7 +709,9 @@ final class DockDrag {
             if let join = selected.change?.join, let hint = joinHint(join) { message += " · " + hint }
             if selected.checksSize { message += " · Size needs checking" }
             message += " · Esc cancels"
-        } else if linked { message = p.pull.pulled ? "Release to undock · Esc cancels" : "Pull farther to undock" }
+        } else if linked {
+            message = p.pull.pulled ? "Release to undock · Esc cancels" : "Pull farther to undock · Use the bar to move together"
+        }
         else if target == nil { message = "Move · Esc cancels" }
         guard changedTarget || message != p.message || selected != p.selected else { return }
         var gap: [UUID: CGRect] = [:]

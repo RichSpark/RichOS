@@ -264,6 +264,7 @@ final class DockInput: @unchecked Sendable {
                     pendingDirectPress = nil
                     claimedGesture = nil
                     keys.pointer(nil)
+                    DispatchQueue.main.async { [weak self] in self?.lost?() }
                     return nil
                 }
                 consume = true

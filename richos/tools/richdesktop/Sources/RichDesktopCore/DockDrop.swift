@@ -344,6 +344,6 @@ public struct DockPull {
     public mutating func move(to point: CGPoint) {
         if let canceledAt {
             if !linked && hypot(point.x - canceledAt.x, point.y - canceledAt.y) >= 30 { freely = true }
-        } else if hypot(point.x - origin.x, point.y - origin.y) >= 30 { pulled = true }
+        } else if hypot(point.x - origin.x, point.y - origin.y) >= (linked ? 24 : 30) { pulled = true }
     }
 }
