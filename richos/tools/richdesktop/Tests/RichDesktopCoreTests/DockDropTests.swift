@@ -6,6 +6,17 @@ final class DockDropTests: XCTestCase {
     let safe = CGRect(x: 0, y: 25, width: 1920, height: 1000)
     let frame = CGRect(x: 100, y: 90, width: 660, height: 540)
 
+    func testDesktopDockPadsAre44PointSquaresInThe14PointInset() {
+        let target = CGRect(x: 400, y: 110, width: 720, height: 510)
+        let drop = DockDrop(source: a, layout: .init(), frames: [a: frame, b: target], safe: safe, scale: 2)
+        let pads = drop.offers(for: b).compactMap(\.pad)
+        XCTAssertEqual(pads.count, 4)
+        XCTAssertTrue(pads.allSatisfy {
+            $0.size == CGSize(width: 44, height: 44) && target.insetBy(dx: 14, dy: 14).contains($0)
+        })
+        XCTAssertFalse(pads.contains { $0.contains(CGPoint(x: target.midX, y: target.midY)) })
+    }
+
     func testUndoAllowsAnOverhangingWindowOnlyWhileItsTitleIsReachable() throws {
         let source = CGRect(x: -30, y: 100, width: 450, height: 400)
         let drop = DockDrop(source: a, layout: .init(), frames: [a: source, b: frame], safe: safe, scale: 2)
@@ -341,4 +352,21 @@ final class DockDropTests: XCTestCase {
             }
         }
     }
+    func testDockMotionKeepsAnEstablishedGrabWhenNativeSnappingShiftsItsTopEdge() {
+        let start = CGPoint(x: 1160, y: 138)
+        let edge = CGPoint(x: 985, y: 635)
+        let original = CGRect(x: 800, y: 125, width: 470, height: 308)
+        let snapped = CGRect(x: 621, y: 636, width: 470, height: 308)
+        let safe = CGRect(x: 0, y: 25, width: 1920, height: 970)
+        var motion = DockMotion()
+        func tracks(_ pointer: CGPoint, _ frame: CGRect) -> Bool {
+            motion.follows(from: start, to: pointer, original: original, now: frame, safe: safe)
+        }
+        XCTAssertFalse(tracks(edge, snapped))
+        XCTAssertTrue(tracks(CGPoint(x: 1050, y: 450), original.offsetBy(dx: -110, dy: 312)))
+        XCTAssertTrue(tracks(edge, snapped))
+        XCTAssertTrue(tracks(edge, snapped))
+        XCTAssertFalse(tracks(edge, snapped.offsetBy(dx: 0, dy: 1)))
+    }
+
 }

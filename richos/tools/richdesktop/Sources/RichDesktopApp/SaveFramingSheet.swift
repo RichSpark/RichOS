@@ -82,22 +82,38 @@ private struct FramingContent: View {
     }
 
     private var positions: [RichDesktopCore.WindowPlacement] { allWindows ? all : selected ?? all }
+    private var picked: [RichDesktopCore.WindowPlacement] { positions.filter { checked.contains($0.windowID) } }
+    private var geometry: SavedLayout? { allWindows ? wholeLayout : selectedLayout ?? wholeLayout }
+    private var preview: WorkingLayout? {
+        geometry.flatMap { WorkingLayout.capture(picked, primary: $0.primary, links: $0.arrangement,
+                                                 area: $0.area, scale: $0.scale) }
+    }
+
+    private var references: [Reference] {
+        positions.flatMap { placement -> [Reference] in
+            guard checked.contains(placement.windowID),
+                  let source = snapshots[placement.windowID] ?? placement.source else { return [] }
+            return SuiteSources.shelfReferences(source).map { Reference(window: placement.windowID, index: $0.index, url: $0.url) }
+        }
+    }
+
+    private func submit() {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preview = preview
+        guard !name.isEmpty, bookmark || (!picked.isEmpty && (geometry == nil || preview != nil)) else { return }
+        let kept = references.filter { !omittedReferences.contains($0.id) }
+        let shelf = Dictionary(grouping: kept, by: \.window).mapValues { Set($0.map(\.index)) }
+        save(.init(name: name, placements: preview?.placements ?? picked, shelf: shelf, layout: preview?.layout,
+                   bookmark: bookmark))
+    }
 
     var body: some View {
         let palette = DesktopDesign(scheme)
         let members = Dictionary(uniqueKeysWithValues: workspace.windows.map { ($0.id, $0) })
         let placements = positions
-        let references = placements.flatMap { placement -> [Reference] in
-            guard checked.contains(placement.windowID),
-                  let source = snapshots[placement.windowID] ?? placement.source else { return [] }
-            return SuiteSources.shelfReferences(source).map { Reference(window: placement.windowID, index: $0.index, url: $0.url) }
-        }
+        let references = references
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let picked = placements.filter { checked.contains($0.windowID) }
-        let geometry = allWindows ? wholeLayout : selectedLayout ?? wholeLayout
-        let preview = geometry.flatMap {
-            WorkingLayout.capture(picked, primary: $0.primary, links: $0.arrangement, area: $0.area, scale: $0.scale)
-        }
+        let preview = preview
         let pictured = preview?.placements ?? picked
         let noteAllowance: CGFloat = bookmark ? 0 : 48
         let contentHeight = max(408, 277 + 57 * CGFloat(placements.count + references.count))
@@ -105,11 +121,7 @@ private struct FramingContent: View {
                             primary: bookmark ? "Save Place" : existing == nil ? "Save View" : "Update", verb: "saves",
                             enabled: !trimmed.isEmpty && (bookmark || (!picked.isEmpty && (geometry == nil || preview != nil))),
                             height: min(maxHeight, min(660, contentHeight + noteAllowance)),
-                            cancel: cancel, submit: {
-            let kept = references.filter { !omittedReferences.contains($0.id) }
-            let shelf = Dictionary(grouping: kept, by: \.window).mapValues { Set($0.map(\.index)) }
-            save(.init(name: trimmed, placements: pictured, shelf: shelf, layout: preview?.layout, bookmark: bookmark))
-        }) {
+                            cancel: cancel, submit: submit) {
             VStack(alignment: .leading, spacing: 10) {
                 DesktopSheetName(name: $name, accessibilityName: "Saved View Name")
                 if allowBookmark {
@@ -262,7 +274,10 @@ private struct PlaceSaveContent: View {
                 Text("cancels").foregroundStyle(Color(nsColor: palette.soft))
                 Spacer(minLength: 8)
                 Button("Cancel", action: cancel).buttonStyle(DesktopSheetButtonStyle()).keyboardShortcut(.cancelAction)
-                Button("Save Place") { save(trimmed) }.buttonStyle(DesktopSheetButtonStyle(primary: true))
+                Button("Save Place") {
+                    let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty { save(name) }
+                }.buttonStyle(DesktopSheetButtonStyle(primary: true))
                     .keyboardShortcut(.defaultAction).disabled(trimmed.isEmpty)
             }
         }

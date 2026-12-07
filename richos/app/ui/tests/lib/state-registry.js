@@ -117,8 +117,6 @@ module.exports = [
   {"s": "Off. After a restart, starts with RichOS.", "c": "ACTIONABLE", "why": "The adjacent Start at login switch restores the login item.", "control": "#sw-login"},
   {"s": "On. Starts when you log in to your Mac.", "c": "ACTIONABLE", "why": "The adjacent switch can disable login while Always on stays enabled.", "control": "#sw-login"},
   {"s": "Allow RichDesktop in System Settings under Login Items.", "c": "ACTIONABLE", "why": "The pending Start at login switch opens the macOS Login Items pane.", "control": "#sw-login"},
-  {"s": "Off: windows on the canvas show as their app icons, with their names.", "c": "ACTIONABLE", "why": "Window previews can be enabled by its adjacent switch.", "control": "#sw-prev"},
-  {"s": "Windows on the canvas show what is in them. Uses the Mac’s Screen Recording permission.", "c": "ACTIONABLE", "why": "The adjacent switch disables captured previews.", "control": "#sw-prev"},
   {"s": "How far the wheel turns before RichDesktop steps in or out.", "c": "INFORMATIONAL", "why": "Explains the sensitivity choices underneath."},
   {"s": "Reverse wheel direction", "c": "CONTROL", "why": "Switches the direction that steps into the native canvas."},
   {"s": "Roll the wheel away from you to step in.", "c": "ACTIONABLE", "why": "The switch beside the description reverses this direction.", "control": "#sw-rev"},

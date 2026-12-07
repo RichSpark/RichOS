@@ -197,7 +197,7 @@ async function main() {
         await surface.waitFor();
         assertEqual(await page.locator("#page-crumb").innerText(), "RichDesktop");
         assertEqual(await surface.locator(".app-title--page img").evaluate(img => img.naturalWidth), 256);
-        await surface.locator("#sw-prev:enabled").waitFor();
+        await surface.locator("#sw-names:enabled").waitFor();
         assertEqual(await surface.locator('[aria-checked="true"]').evaluateAll(nodes => nodes.map(node => node.id)), ["sw-names"]);
         assertEqual(await surface.locator('[data-sens][aria-pressed="true"]').getAttribute("data-sens"), "standard");
         const contrastFacts = await checkContrast(page, "#richdesktop-page");
@@ -228,7 +228,6 @@ async function main() {
         await lifecycleState(false, false);
 
         for (const [button, attribute, state] of [
-          ["#sw-prev", "aria-checked", true],
           ['[data-sens="less"]', "aria-pressed", true],
           ['[data-sens="more"]', "aria-pressed", true],
           ["#sw-rev", "aria-checked", true],
@@ -239,7 +238,7 @@ async function main() {
           await surface.locator(`${button}[${attribute}="${state}"][aria-disabled=false]`).waitFor();
           assertEqual(await surface.locator("#dp-saved").innerText(), "Saved.");
         }
-        assert((await surface.locator("#prev-sum").innerText()).includes("Screen Recording permission"));
+        assertEqual(await surface.locator("[data-dp-setting=windowPreviews]").count(), 0);
         assert((await surface.locator("#rev-sum").innerText()).includes("toward you"));
         await surface.locator("#dp-open").click();
         await surface.locator("#dp-settings").click();
@@ -254,7 +253,6 @@ async function main() {
           { option: "alwaysOn", value: false },
           { option: "startAtLogin", value: true },
           { option: "alwaysOn", value: false },
-          { option: "windowPreviews", value: true },
           { option: "wheelSensitivity", value: "less" },
           { option: "wheelSensitivity", value: "more" },
           { option: "reverseWheel", value: true },

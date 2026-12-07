@@ -56,6 +56,37 @@ struct WindowOrderEntry: Equatable {
     let frame: CGRect
 }
 
+enum DesktopWindowAccess: Equatable, Sendable {
+    case available, dialog, fullscreen, unavailable
+
+    var reason: String? {
+        switch self {
+        case .available: nil
+        case .dialog: "has a dialog open. Close it first."
+        case .fullscreen: "is full screen. Exit full screen first."
+        case .unavailable: "could not be controlled."
+        }
+    }
+}
+
+struct MinimizedWindow: Identifiable {
+    let id = UUID()
+    let application: NSRunningApplication
+    let launched: Date
+    let element: AXUIElement
+    let title: String
+    let frame: CGRect?
+    let number: CGWindowID?
+
+    func restore() -> Bool {
+        guard application.windowLaunchDate == launched,
+              WindowAccessibility.value(element, kAXMinimizedAttribute) as? Bool == true else { return false }
+        let restored = AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
+        if restored { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
+        return restored
+    }
+}
+
 struct WindowImport {
     let model: WorkspaceWindow
     let item: CanvasItem
@@ -172,6 +203,44 @@ enum WindowAccessibility {
         return rows.compactMap(entry)
     }
 
+    static func windowNumbers() -> Set<CGWindowID>? {
+        guard let rows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return Set(rows.compactMap { $0[kCGWindowNumber as String] as? CGWindowID })
+    }
+
+    static func desktopAccess(to row: WindowOrderEntry) -> DesktopWindowAccess {
+        guard Self.row(row.number) == row else { return .unavailable }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.15
+        func setDeadline(on element: AXUIElement) -> Bool {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { return false }
+            AXUIElementSetMessagingTimeout(element, Float(remaining))
+            return true
+        }
+        let root = AXUIElementCreateApplication(row.process)
+        guard setDeadline(on: root), let all = value(root, kAXWindowsAttribute) as? [AXUIElement] else { return .unavailable }
+        var matches: [AXUIElement] = []
+        for element in all {
+            guard setDeadline(on: element) else { return .unavailable }
+            if let geometry = frame(element), sameGeometry(row.frame, geometry) { matches.append(element) }
+        }
+        guard matches.count == 1, let window = matches.first, setDeadline(on: window) else { return .unavailable }
+        if value(window, "AXFullScreen") as? Bool == true { return .fullscreen }
+        if value(window, kAXModalAttribute) as? Bool == true || value(window, kAXRoleAttribute) as? String == kAXSheetRole {
+            return .dialog
+        }
+        for child in value(window, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            guard setDeadline(on: child) else { return .unavailable }
+            if value(child, kAXRoleAttribute) as? String == kAXSheetRole { return .dialog }
+        }
+        if let raw = value(root, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() {
+            let focused = raw as! AXUIElement
+            if setDeadline(on: focused), value(focused, kAXModalAttribute) as? Bool == true,
+               value(focused, kAXSubroleAttribute) as? String == kAXDialogSubrole { return .dialog }
+        }
+        return eligibleFrame(window, ownerDeadline: deadline) == nil ? .unavailable : .available
+    }
+
     static func focusedStandardWindow(in app: NSRunningApplication, on display: CGRect) -> WindowIdentity? {
         guard let launched = app.windowLaunchDate else { return nil }
         let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -221,6 +290,69 @@ enum WindowAccessibility {
         return role == kAXSheetRole || modal && value(focused, kAXSubroleAttribute) as? String == kAXDialogSubrole
     }
 
+    static func userMinimizedWindows(owners: Set<pid_t>? = nil) -> [MinimizedWindow] {
+        guard AXIsProcessTrusted() else { return [] }
+        let rows = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+                    as? [[String: Any]] ?? []).compactMap(entry)
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier &&
+                (owners?.contains($0.processIdentifier) ?? true)
+        }
+        var result: [MinimizedWindow] = []
+        for app in apps {
+            guard !app.isHidden, let launched = app.windowLaunchDate else { continue }
+            let root = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(root, 0.10)
+            let own = rows.filter { $0.process == app.processIdentifier }
+            for window in value(root, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
+                guard value(window, kAXMinimizedAttribute) as? Bool == true else { continue }
+                let title = (value(window, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? app.localizedName ?? "Window"
+                let geometry = frame(window)
+                let matches = geometry.map { rect in own.filter { sameGeometry(rect, $0.frame) } } ?? []
+                let number = matches.count == 1 ? matches.first?.number : nil
+                result.append(MinimizedWindow(application: app, launched: launched, element: window,
+                                              title: title, frame: geometry, number: number))
+            }
+        }
+        return result
+    }
+
+    static func savedVisibility(_ members: [WorkspaceWindow],
+                                known: [WindowIdentity: NativeWindow]) -> [UUID: WorkspaceWindow.Visibility] {
+        guard AXIsProcessTrusted(), !members.isEmpty else { return [:] }
+        let owners = Set(members.compactMap { $0.attachment?.process })
+        let minimized = Set(userMinimizedWindows(owners: owners).compactMap { entry -> WindowIdentity? in
+            guard let number = entry.number else { return nil }
+            return WindowIdentity(process: entry.application.processIdentifier, launched: entry.launched, number: number)
+        })
+        let all = windowNumbers()
+        let visible = Set(order().map(\.number))
+        var result: [UUID: WorkspaceWindow.Visibility] = [:]
+        for member in members {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: member.source.bundleIdentifier).first else {
+                result[member.id] = .closed
+                continue
+            }
+            if app.isHidden {
+                result[member.id] = .hidden
+                continue
+            }
+            guard let attachment = member.attachment else { continue }
+            if attachment.launched != app.windowLaunchDate || attachment.process != app.processIdentifier ||
+                all?.contains(attachment.number) == false {
+                result[member.id] = .closed
+            } else if let window = known[attachment.identity], let state = visibility(of: window) {
+                result[member.id] = state
+            } else if minimized.contains(attachment.identity) {
+                result[member.id] = .minimized
+            } else if all?.contains(attachment.number) == true && !visible.contains(attachment.number) {
+                result[member.id] = .offSpace
+            }
+        }
+        return result
+    }
+
     static func restoreMinimized(_ item: WorkspaceWindow) -> Bool {
         guard let owner = NSRunningApplication.runningApplications(withBundleIdentifier: item.source.bundleIdentifier).first else { return false }
         let root = AXUIElementCreateApplication(owner.processIdentifier)
@@ -264,6 +396,25 @@ enum WindowAccessibility {
     static func visibleStack(on display: CGRect) -> [WindowOrderEntry] {
         let owner = ProcessInfo.processInfo.processIdentifier
         return order().filter { $0.frame.intersects(display) && $0.process != owner }
+    }
+
+    /// An icon can be on a different display from the exact window it represents.
+    static func restoredWindows(_ windows: [NativeWindow], addingTo snapshot: [NativeWindow],
+                                lookup: (CGWindowID) -> WindowOrderEntry? = row,
+                                readFrame: (NativeWindow) -> CGRect? = { window in
+        guard !window.application.isHidden, !window.application.isTerminated,
+              window.application.windowLaunchDate == window.identity.launched else { return nil }
+        return eligibleFrame(window.element)
+    }) -> [NativeWindow] {
+        let present = Set(snapshot.map(\.identity))
+        let restored = windows.compactMap { window -> NativeWindow? in
+            guard !present.contains(window.identity), let row = lookup(window.identity.number),
+                  row.number == window.identity.number, row.process == window.identity.process,
+                  let frame = readFrame(window), sameGeometry(frame, row.frame) else { return nil }
+            return NativeWindow(identity: window.identity, application: window.application, element: window.element,
+                                title: window.title, document: window.document, frame: row.frame)
+        }
+        return snapshot + restored
     }
 
     static func visibleMatches(in stack: [WindowOrderEntry], applications: [NSRunningApplication],
@@ -461,6 +612,12 @@ struct DisplayCoordinates: Equatable {
     func appKitRect(fromNative frame: CGRect) -> CGRect {
         CGRect(x: appKitFrame.minX + frame.minX - nativeFrame.minX,
                y: appKitFrame.maxY - (frame.maxY - nativeFrame.minY),
+               width: frame.width, height: frame.height)
+    }
+
+    func nativeRect(fromAppKit frame: CGRect) -> CGRect {
+        CGRect(x: nativeFrame.minX + frame.minX - appKitFrame.minX,
+               y: nativeFrame.minY + appKitFrame.maxY - frame.maxY,
                width: frame.width, height: frame.height)
     }
 }

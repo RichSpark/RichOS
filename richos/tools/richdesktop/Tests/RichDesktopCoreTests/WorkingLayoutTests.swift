@@ -72,25 +72,28 @@ final class WorkingLayoutTests: XCTestCase {
         let stack = [
             WindowPlacement(windowID: outsider, frame: CGRect(x: 0, y: 25, width: 1208, height: 1000)),
             WindowPlacement(windowID: a, frame: CGRect(x: 1208, y: 25, width: 712, height: 430)),
-            WindowPlacement(windowID: b, frame: CGRect(x: 1208, y: 455, width: 80, height: 75)),
+            WindowPlacement(windowID: b, frame: CGRect(x: 1208, y: 455, width: 96, height: 96)),
             WindowPlacement(windowID: c, frame: CGRect(x: 1518, y: 455, width: 402, height: 570)),
         ]
         let desk = try XCTUnwrap(WorkingLayout.capture(stack, primary: outsider, links: .init(), area: desktop, scale: 2))
         let focus = try XCTUnwrap(desk.expandingDesktopSelection([a, b, c], in: work, scale: 2))
         let frames = Dictionary(uniqueKeysWithValues: focus.placements.map { ($0.windowID, $0.frame) })
         XCTAssertEqual(focus.placements.map(\.windowID), [a, b, c])
-        XCTAssertEqual(frames[a]?.width, work.width)
-        XCTAssertEqual(frames[a]?.minY, work.minY)
-        XCTAssertEqual(frames[b]?.minY, frames[a]?.maxY)
-        XCTAssertEqual(frames[c]?.minY, frames[a]?.maxY)
-        XCTAssertEqual(frames[b]?.maxX, frames[c]?.minX)
-        XCTAssertEqual(frames[c]?.maxX, work.maxX)
-        XCTAssertEqual(frames[b]?.maxY, work.maxY)
+        let top = try XCTUnwrap(frames[a])
+        let lowerLeft = try XCTUnwrap(frames[b])
+        let lowerRight = try XCTUnwrap(frames[c])
+        XCTAssertEqual(top.width, work.width - 16)
+        XCTAssertEqual(top.minY, work.minY + 8)
+        XCTAssertEqual(lowerLeft.minY, top.maxY + 8)
+        XCTAssertEqual(lowerRight.minY, lowerLeft.minY)
+        XCTAssertEqual(lowerLeft.maxX, lowerRight.minX - 8)
+        XCTAssertEqual(lowerRight.maxX, work.maxX - 8)
+        XCTAssertEqual(lowerLeft.maxY, work.maxY - 8)
         XCTAssertEqual(desk.placements, stack)
         XCTAssertTrue(desk.layout.arrangement.groups.isEmpty)
     }
 
-    func testDesktopSweepStacksAPairWhenNativeMinimumsExceedScreenWidth() throws {
+    func testDesktopSweepKeepsAHorizontalPairAndOverlapsByTheMissingWidth() throws {
         let area = CGRect(x: 0, y: 25, width: 1280, height: 720)
         let windows = [
             WindowPlacement(windowID: a, frame: CGRect(x: 30, y: 90, width: 60, height: 60)),
@@ -98,20 +101,42 @@ final class WorkingLayoutTests: XCTestCase {
         ]
         let desk = try XCTUnwrap(WorkingLayout.capture(windows, primary: a, links: .init(), area: area, scale: 1))
         let expanded = try XCTUnwrap(desk.expandingDesktopSelection([a, b], in: area, scale: 1))
-        XCTAssertEqual(expanded.placements.map { $0.frame.width }, [640, 640])
+        XCTAssertEqual(expanded.placements.map { $0.frame.width }, [628, 628])
         let original = Dictionary(uniqueKeysWithValues: windows.map { ($0.windowID, $0.frame) })
-        let native = CGSize(width: 700, height: 720)
+        let native = CGSize(width: 700, height: 704)
+        let minimum = CGSize(width: 700, height: 1)
         let first = try XCTUnwrap(expanded.correctingSizeRefusal(a, observed: native, original: original,
-                                                                 limits: [a: CGSize(width: 700, height: 1)]))
-        XCTAssertEqual(first.result[b]?.width, 580)
+                                                                 limits: [a: minimum]))
+        XCTAssertEqual(first.result[b]?.width, 556)
         let second = try XCTUnwrap(expanded.correctingSizeRefusal(b, observed: native, original: original,
-            limits: [a: CGSize(width: 700, height: 1), b: CGSize(width: 700, height: 1)]))
+                                                                 limits: [a: minimum, b: minimum]))
         XCTAssertTrue(second.after.groups.isEmpty)
-        let stacked = second.result.values.sorted { $0.minY < $1.minY }
-        XCTAssertEqual(stacked.map(\.width), [1280, 1280])
-        XCTAssertEqual(stacked.map(\.height), [360, 360])
-        XCTAssertEqual(stacked.first?.minY, area.minY)
-        XCTAssertEqual(stacked.last?.maxY, area.maxY)
+        let left = try XCTUnwrap(second.result[a])
+        let right = try XCTUnwrap(second.result[b])
+        XCTAssertEqual(left, CGRect(x: 8, y: 33, width: 700, height: 704))
+        XCTAssertEqual(right, CGRect(x: 572, y: 33, width: 700, height: 704))
+        XCTAssertEqual(left.intersection(right).width, 136)
+    }
+
+    func testDesktopSweepUsesWidestGapAndFollowsAChangedArrangement() throws {
+        let target = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let left = CGRect(x: 100, y: 100, width: 100, height: 100)
+        let right = CGRect(x: 500, y: 300, width: 100, height: 100)
+        func swept(_ second: CGRect) throws -> [CGRect] {
+            let snapshot = try XCTUnwrap(WorkingLayout.capture([
+                WindowPlacement(windowID: a, frame: left), WindowPlacement(windowID: b, frame: second)
+            ], primary: a, links: .init(), area: target, scale: 1))
+            let expanded = try XCTUnwrap(snapshot.expandingDesktopSelection([a, b], in: target, scale: 1))
+            return expanded.placements.map(\.frame)
+        }
+        let sideBySide = try swept(right)
+        XCTAssertEqual(sideBySide[0].maxX + 8, sideBySide[1].minX)
+        XCTAssertEqual(sideBySide[0].minY, sideBySide[1].minY)
+        let aboveAndBelow = try swept(right.offsetBy(dx: -390, dy: 0))
+        XCTAssertEqual(aboveAndBelow[0].maxY + 8, aboveAndBelow[1].minY)
+        XCTAssertEqual(aboveAndBelow[0].minX, aboveAndBelow[1].minX)
+        let overlap = try swept(left.offsetBy(dx: 10, dy: 40))
+        XCTAssertEqual(overlap[0].maxY + 8, overlap[1].minY)
     }
 
     func testRecallYieldsToolbarInsteadOfShrinkingThePicturedWindow() throws {
@@ -151,6 +176,22 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertTrue(files.intersection(editor).isEmpty)
         XCTAssertGreaterThanOrEqual(files.width, 720)
         XCTAssertGreaterThanOrEqual(files.height, 420)
+    }
+
+    func testSavedDesktopRecallPreservesDeliberatelyOverlappingFrames() throws {
+        let safe = CGRect(x: 0, y: 25, width: 1920, height: 970)
+        let reserved = CGRect(x: 0, y: 69, width: 1920, height: 926)
+        let stack = [
+            WindowPlacement(windowID: b, frame: CGRect(x: 923, y: 33, width: 913, height: 954)),
+            WindowPlacement(windowID: a, frame: CGRect(x: 8, y: 33, width: 983, height: 954))
+        ]
+        let saved = try XCTUnwrap(WorkingLayout.capture(stack, primary: a, links: .init(), area: safe, scale: 1))
+        let restored = saved.fitForVisit([a, b], safe: safe, reserved: reserved, scale: 1, zoom: false,
+                                        preserveSavedFrames: true)
+        let plan = try XCTUnwrap(restored.plan)
+        XCTAssertEqual(plan.placements, stack)
+        XCTAssertEqual(plan.layout.primary, a)
+        XCTAssertTrue(restored.yieldsControls)
     }
 
     func testControlsDoNotShrinkAnAlreadyClearFramingOnEveryReturn() throws {

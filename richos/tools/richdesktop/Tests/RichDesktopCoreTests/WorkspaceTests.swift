@@ -223,7 +223,8 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(wheel.scroll(2, units: .lines, phase: .direct, at: 1, deliveredAt: 1), .up)
         XCTAssertNil(wheel.scroll(2, units: .lines, phase: .direct, at: 1.04, deliveredAt: 1.4))
         XCTAssertEqual(wheel.handoff(at: 1.5), .waitingForQuiet)
-        XCTAssertEqual(wheel.handoff(at: 1.63), .ready)
+        XCTAssertEqual(wheel.handoff(at: 1.639), .waitingForQuiet)
+        XCTAssertEqual(wheel.handoff(at: 1.641), .ready)
         XCTAssertEqual(wheel.scroll(2, units: .lines, phase: .direct, at: 1.7, deliveredAt: 1.7), .up)
     }
 

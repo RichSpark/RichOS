@@ -89,6 +89,15 @@ final class LayoutStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: store.backup), bytes)
     }
 
+    func testFirstSavedLayoutUsesTheCurrentVersionWithoutAMigrationBackup() throws {
+        var library = WorkspaceLibrary()
+        library.desktopViews = [framing()]
+        let saved = try store.save(library, replacing: WorkspaceLibrary())
+        XCTAssertEqual(saved.version, WorkspaceLibrary.currentVersion)
+        XCTAssertEqual(try store.load(), saved)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.backup.path))
+    }
+
     func testBadBackupAndStaleWriterLeaveGoodBytesAndAllowRetry() throws {
         let old = try store.save(WorkspaceLibrary())
         let bytes = try Data(contentsOf: store.file)

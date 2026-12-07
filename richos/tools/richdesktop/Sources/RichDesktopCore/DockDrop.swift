@@ -181,19 +181,17 @@ public struct DockDrop {
     /// Reserve the middle for ordinary overlap. Broader spans sit closer to
     /// the outside. On small targets omit extra choices from the pointer path.
     static func pads(on r: CGRect, side: DockSide, count: Int) -> [CGRect] {
-        let small = r.width < 440 || r.height < 330
-        let w: CGFloat = small ? 66 : 84, h: CGFloat = small ? 44 : 56
-        let depth = side.horizontal ? w : h
-        let room = (side.horizontal ? r.width - w : r.height - h) / 2 - 14
-        let n = min(count, max(0, Int((room + 7) / (depth + 7))))
+        let size: CGFloat = 44
+        let room = (side.horizontal ? r.width - size : r.height - size) / 2 - 14
+        let n = min(count, max(0, Int((room + 7) / (size + 7))))
         return (0..<n).map { index in
-            let inset = 14 + CGFloat(n - index - 1) * (depth + 7)
-            var pad = CGRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h)
+            let inset = 14 + CGFloat(n - index - 1) * (size + 7)
+            var pad = CGRect(x: r.midX - size / 2, y: r.midY - size / 2, width: size, height: size)
             switch side {
             case .left: pad.origin.x = r.minX + inset
-            case .right: pad.origin.x = r.maxX - inset - w
+            case .right: pad.origin.x = r.maxX - inset - size
             case .above: pad.origin.y = r.minY + inset
-            case .below: pad.origin.y = r.maxY - inset - h
+            case .below: pad.origin.y = r.maxY - inset - size
             }
             return pad
         }
@@ -294,16 +292,16 @@ public struct DockMotion {
             }
             let resisted = !stationaryChange && onTitle && ((abs(y) >= 3 && abs(y - dy) <= 12 && resists(dx, x)) ||
                                        (abs(x) >= 3 && abs(x - dx) <= 12 && resists(dy, y)))
-            // Native edge attraction can carry the top border just past the
-            // pointer. Keep an established title drag only when the original
-            // grab offset is exact on the other axis. Never accept a new
-            // displacement under a stationary pointer on this evidence.
+            // Native attraction can carry the top border past the pointer
+            // and shift its horizontal grab offset a few points. Keep only
+            // an established drag near that edge, never a displacement at rest.
             let atTopEdge = now.insetBy(dx: 0, dy: -8).contains(point) && point.y <= now.minY + 42
             // When macOS holds the title directly below a stationary
             // neighbor, the pointer can already be on that neighbor's pad.
             // Use the actual shared edge, not a wider title hit area.
             let pinned = above.map { $0.contains(point) && abs(now.minY - $0.maxY) <= 2 && dy < y && y <= 0 } == true
-            let attracted = !stationaryChange && abs(x - dx) <= 0.5 && ((atTopEdge && abs(y - dy) <= 24) || pinned)
+            let attracted = !stationaryChange && ((atTopEdge && abs(x - dx) <= 6 && abs(y - dy) <= 24) ||
+                                                  (pinned && abs(x - dx) <= 0.5))
             // AppKit can hold the bottom at the Dock, then let the same
             // document slide behind it with a shifted grab point. Continue
             // only from that edge, with the original horizontal grab intact
@@ -344,6 +342,6 @@ public struct DockPull {
     public mutating func move(to point: CGPoint) {
         if let canceledAt {
             if !linked && hypot(point.x - canceledAt.x, point.y - canceledAt.y) >= 30 { freely = true }
-        } else if hypot(point.x - origin.x, point.y - origin.y) >= 30 { pulled = true }
+        } else if hypot(point.x - origin.x, point.y - origin.y) >= (linked ? 24 : 30) { pulled = true }
     }
 }

@@ -157,7 +157,6 @@ pub enum WheelSensitivity {
 pub enum PreferenceChange {
     AlwaysOn(bool),
     StartAtLogin(bool),
-    WindowPreviews(bool),
     WheelSensitivity(WheelSensitivity),
     ReverseWheel(bool),
     ShowButtonNames(bool),
@@ -170,7 +169,6 @@ impl PreferenceChange {
         match self {
             Self::AlwaysOn(enabled) => ["AlwaysOn", toggle(*enabled)],
             Self::StartAtLogin(enabled) => ["StartAtLogin", toggle(*enabled)],
-            Self::WindowPreviews(enabled) => ["WindowPreviews", toggle(*enabled)],
             Self::WheelSensitivity(level) => ["WheelSensitivity", match level {
                 WheelSensitivity::Less => "less",
                 WheelSensitivity::Standard => "standard",
@@ -212,7 +210,6 @@ struct ProjectShortcut {
 pub struct Preferences {
     always_on: bool,
     login_status: LoginStatus,
-    window_previews: bool,
     wheel_sensitivity: WheelSensitivity,
     reverse_wheel: bool,
     show_button_names: bool,

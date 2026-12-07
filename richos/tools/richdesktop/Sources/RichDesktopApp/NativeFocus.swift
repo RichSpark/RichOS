@@ -79,6 +79,10 @@ final class NativeFocus {
         await placements.finishPendingPlacement()
     }
 
+    func recordWorkingMove(_ window: NativeWindow, from previous: CGRect, to frame: CGRect) {
+        placements.recordWorkingMove(window, from: previous, to: frame)
+    }
+
     struct VisitResult {
         var live: [WindowPlacement] = []
         var links = DockArrangement()
@@ -151,36 +155,70 @@ final class NativeFocus {
         return result
     }
 
-    /// Use the exact retained window. Only eligible ordinary windows can
-    /// be compacted and only a currently minimized window can be opened.
-    func setDesktopMinimized(_ minimized: Bool, window: NativeWindow, expected: CGRect? = nil) async -> Bool {
+    nonisolated static func desktopParkingOrigins(for size: CGSize, displays: [CGRect]) -> [CGPoint] {
+        guard let left = displays.map(\.minX).min(), let right = displays.map(\.maxX).max() else { return [] }
+        // Start at the left edge so extending the desktop to the right does
+        // not expose parked windows while WindowServer configures the display.
+        let leftCorners = displays.filter { $0.minX == left }
+            .map { CGPoint(x: left - size.width + 1, y: $0.maxY - 1) }
+        let rightCorners = displays.filter { $0.maxX == right }
+            .map { CGPoint(x: right - 1, y: $0.maxY - 1) }
+        return (leftCorners + rightCorners).filter { point in
+            // Allow for the title bar being kept within reach at the bottom.
+            let footprint = CGRect(x: point.x, y: point.y - 170, width: size.width, height: size.height + 170)
+            return isParkedOnDesktop(footprint, displays: displays)
+        }
+    }
+
+    nonisolated static func isParkedOnDesktop(_ frame: CGRect, displays: [CGRect]) -> Bool {
+        guard let left = displays.map(\.minX).min(), let right = displays.map(\.maxX).max() else { return false }
+        let visible = displays.map { frame.intersection($0) }.filter { !$0.isEmpty }
+        guard let strip = visible.first else { return true }
+        return visible.count == 1 && strip.width <= 1 && (strip.minX == left || strip.maxX == right)
+    }
+
+    enum DesktopParkingResult {
+        case parked(CGRect)
+        case unchanged
+        case unverified
+    }
+
+    func parkDesktopWindow(_ window: NativeWindow, from original: CGRect, at point: CGPoint,
+                           displays: [CGRect]) async -> DesktopParkingResult {
         let generation = placements.currentGeneration
         return await placements.run {
             guard self.placements.currentGeneration == generation, AXIsProcessTrusted(),
-                  !WindowAccessibility.stageManagerEnabled, !window.application.isHidden,
-                  !window.application.isTerminated, window.application.windowLaunchDate == window.identity.launched
-            else { return false }
-            if minimized {
-                guard let row = WindowAccessibility.row(window.identity.number),
-                      window.isCurrent(in: [row]),
-                      WindowAccessibility.eligibleFrame(window.element) == row.frame,
-                      expected == nil || expected == row.frame else { return false }
-            } else {
-                guard WindowAccessibility.visibility(of: window) == .minimized else { return false }
+                  let row = WindowAccessibility.row(window.identity.number), window.isCurrent(in: [row]),
+                  row.frame == original, WindowAccessibility.eligibleFrame(window.element) == original else {
+                return .unchanged
             }
-            guard self.placements.currentGeneration == generation,
-                  AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString,
-                                               minimized ? kCFBooleanTrue : kCFBooleanFalse) == .success else { return false }
-            let deadline = ProcessInfo.processInfo.systemUptime + 0.8
-            repeat {
-                let onScreen = WindowAccessibility.row(window.identity.number).map { window.isCurrent(in: [$0]) } == true
-                let flag = WindowAccessibility.value(window.element, kAXMinimizedAttribute) as? Bool
-                if flag == minimized, onScreen != minimized { return true }
-                guard self.placements.currentGeneration == generation else { return false }
-                Thread.sleep(forTimeInterval: 0.01)
-            } while ProcessInfo.processInfo.systemUptime < deadline
-            return false
+            _ = WindowAccessibility.move(window.element, to: point)
+            if let parked = self.waitForDesktopWindow(window, matching: { frame in
+                frame.size == original.size && abs(frame.minX - point.x) < 0.5 &&
+                    Self.isParkedOnDesktop(frame, displays: displays)
+            }) { return .parked(parked) }
+            // An AX timeout can follow a completed write. Compare both native
+            // reports before attempting to move a window back.
+            guard let after = self.waitForDesktopWindow(window, matching: { $0.size == original.size }) else {
+                return .unverified
+            }
+            if after == original { return .unchanged }
+            guard abs(after.minX - point.x) <= 40 ||
+                displays.contains(where: { abs(after.minX - ($0.minX - after.width + 40)) < 0.5 })
+            else { return .unverified }
+            _ = WindowAccessibility.move(window.element, to: original.origin)
+            return self.waitForDesktopWindow(window, matching: { $0 == original }) == nil ? .unverified : .unchanged
         }
+    }
+
+    private nonisolated func waitForDesktopWindow(_ window: NativeWindow, matching: (CGRect) -> Bool) -> CGRect? {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+        repeat {
+            if let row = WindowAccessibility.row(window.identity.number), window.isCurrent(in: [row]),
+               matching(row.frame), WindowAccessibility.frame(window.element) == row.frame { return row.frame }
+            Thread.sleep(forTimeInterval: 0.01)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return nil
     }
 
     func fixedDesktopWindow(_ window: NativeWindow) async -> Bool {
@@ -553,7 +591,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
             }
 
             var remaining = Set(targets.keys)
-            if working.scaledDown, remaining.count > 1 {
+            if working.scaledDown || working.placesSweepTogether {
                 guard let answer = place(remaining, together: true) else { return result }
                 // Only a known size refusal and complete repair allow us to
                 // continue with the independent pieces that did not refuse.
@@ -584,6 +622,16 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 guard let window = request.windows[id], let before = request.original[id] else { continue }
                 self.remember(window, before: before, after: frame)
             }
+        }
+    }
+
+    func recordWorkingMove(_ window: NativeWindow, from previous: CGRect, to frame: CGRect) {
+        queue.async {
+            if let move = self.moves[window.identity] {
+                guard CFEqual(move.window.element, window.element), move.applied == previous else { return }
+            }
+            guard window.isCurrent(in: WindowAccessibility.order()), window.currentFrame() == frame else { return }
+            self.remember(window, before: previous, after: frame)
         }
     }
 
