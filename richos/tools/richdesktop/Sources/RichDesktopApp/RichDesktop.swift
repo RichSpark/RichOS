@@ -2549,7 +2549,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func openCompactWindow(_ tile: DesktopGestures.Tile, at point: CGPoint, size: CGSize? = nil) async -> CGRect? {
         let safe = tile.display.nativeSafeFrame
-        let size = size ?? tile.window.frame.size
+        let requested = size ?? tile.window.frame.size
+        let size = CGSize(width: min(requested.width, safe.width), height: min(requested.height, safe.height))
         let origin = CGPoint(x: max(safe.minX, min(point.x, safe.maxX - size.width)),
                              y: max(safe.minY, min(point.y, safe.maxY - size.height)))
         let id = UUID()
