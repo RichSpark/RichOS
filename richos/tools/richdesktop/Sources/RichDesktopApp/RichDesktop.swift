@@ -263,9 +263,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wheel.pointThreshold = 24 * controls.sensitivity
         wheel.lineThreshold = 2 * controls.sensitivity
         appliedPreviews = controls.previewsEnabled
-        catalogue = SavedViewsPanel { [weak self] id, reopenSources in
-            self?.openSaved(id, reopenSources: reopenSources)
-        }
+        catalogue = SavedViewsPanel(open: { [weak self] id in
+            self?.openSaved(id, reopenSources: false)
+        }, newWorkspace: { [weak self] in self?.newWorkspace() })
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.autosaveName = "RichDesktop"
@@ -960,7 +960,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openNamedView(_ item: NSMenuItem) {
         guard let raw = item.representedObject as? String, let id = UUID(uuidString: raw) else { return }
-        openSaved(id)
+        openSaved(id, reopenSources: false)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {

@@ -5,9 +5,13 @@ import SwiftUI
 @MainActor
 final class SavedViewsPanel {
     private(set) var window: DesktopPopup?
-    private let open: (UUID, Bool) -> Void
+    private let open: (UUID) -> Void
+    private let newWorkspace: () -> Void
 
-    init(open: @escaping (UUID, Bool) -> Void) { self.open = open }
+    init(open: @escaping (UUID) -> Void, newWorkspace: @escaping () -> Void) {
+        self.open = open
+        self.newWorkspace = newWorkspace
+    }
 
     func show(_ library: WorkspaceLibrary, matching: Set<UUID>? = nil, active: UUID? = nil,
               anchor: CGRect? = nil, menu: CGRect? = nil, safe: CGRect? = nil) {
@@ -34,7 +38,7 @@ final class SavedViewsPanel {
                                       context: "In " + workspace.name, open: live || active == view.id, attention: missing > 0,
                                       items: view.placements.map {
                     DesktopSchematic.Item(id: $0.windowID, frame: $0.frame, icon: members[$0.windowID]?.applicationIcon)
-                }, icon: nil)
+                }, icon: nil, savedAt: view.savedAt)
             }
         }
         if matching == nil {
@@ -42,16 +46,23 @@ final class SavedViewsPanel {
                 CatalogueEntry(id: place.id, name: place.name,
                                status: active == place.id ? "On screen now" : savedTime(place.savedAt),
                                context: "A place to jump back to", open: active == place.id, attention: false,
-                               items: [], icon: place.kind == .desktop ? "macwindow" : "square.grid.2x2")
+                               items: [], icon: place.kind == .desktop ? "macwindow" : "square.grid.2x2", savedAt: place.savedAt)
             }
         }
         entries.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let wheel = CatalogueSelection()
+        let first = entries.firstIndex { $0.id == active } ?? entries.indices.max {
+            (entries[$0].savedAt ?? .distantPast) < (entries[$1].savedAt ?? .distantPast)
+        } ?? 0
+        let create: (() -> Void)? = matching == nil ? { [weak self] in
+            self?.close()
+            self?.newWorkspace()
+        } : nil
         let content = CatalogueContent(entries: entries, height: min(safe.height - 24, 566), wheel: wheel,
                                        close: { [weak self] in self?.close() }, open: { [weak self] id in
             self?.close()
-            self?.open(id, matching == nil)
-        })
+            self?.open(id)
+        }, newWorkspace: create, index: first)
         let panel = DesktopPopup(title: "Saved Views", content: content)
         panel.onScroll = { [weak self] event in
             switch wheel.step(event) {
@@ -59,7 +70,7 @@ final class SavedViewsPanel {
             case .down:
                 if let id = wheel.target {
                     self?.close()
-                    self?.open(id, matching == nil)
+                    self?.open(id)
                 }
             case nil: break
             }
@@ -89,6 +100,7 @@ private struct CatalogueEntry: Identifiable {
     let attention: Bool
     let items: [DesktopSchematic.Item]
     let icon: String?
+    let savedAt: Date?
 }
 
 @MainActor
@@ -108,13 +120,14 @@ private final class CatalogueSelection {
 private struct CatalogueContent: View {
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
-    @State private var index = 0
     @State private var searching = false
     let entries: [CatalogueEntry]
     let height: CGFloat
     let wheel: CatalogueSelection
     let close: () -> Void
     let open: (UUID) -> Void
+    let newWorkspace: (() -> Void)?
+    @State var index: Int
 
     private var matches: [CatalogueEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -179,7 +192,7 @@ private struct CatalogueContent: View {
                             }
                         }
                     }
-                    .frame(height: min(height - 105, CGFloat(matches.count) * 101))
+                    .frame(height: min(height - (newWorkspace == nil ? 105 : 145), CGFloat(matches.count) * 101))
                     .onChange(of: index) { next in
                         if matches.indices.contains(next) { scroller.scrollTo(matches[next].id) }
                     }
@@ -190,10 +203,14 @@ private struct CatalogueContent: View {
                         .accessibilityAddTraits(.updatesFrequently)
                 }
             }
+            if let newWorkspace {
+                Button("New Workspace…", action: newWorkspace)
+                    .buttonStyle(DesktopSheetButtonStyle())
+            }
         }
         .padding(14).frame(width: 600).fixedSize(horizontal: false, vertical: true)
         .modifier(DesktopPopoverChrome())
-        .onAppear { wheel.target = matches.first?.id }
+        .onAppear { wheel.target = matches.indices.contains(index) ? matches[index].id : nil }
         .onChange(of: query) { _ in index = 0; wheel.target = matches.first?.id }
         .onChange(of: index) { id in wheel.target = matches.indices.contains(id) ? matches[id].id : nil }
     }
