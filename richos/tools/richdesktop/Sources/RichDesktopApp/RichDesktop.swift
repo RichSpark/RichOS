@@ -65,6 +65,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var expandedTiles = Set<WindowIdentity>()
     private var returnToWindow: NativeWindow?
     private var returnToTile: WindowIdentity?
+    private var compactDisplayFrames: [CGDirectDisplayID: CGRect] = [:]
+    private var compactDisplayRepair: Task<Void, Never>?
     private var displayScale: CGFloat { coordinates?.scale ?? 1 }
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/RichDesktop/Workspaces.json"))
@@ -223,6 +225,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktopGestures.onResize = { [weak self] in self?.resizeDesktop($0, to: $1, on: $2, snapped: $3, phase: $4) }
         desktopGestures.onOpen = { [weak self] in self?.openDesktopTile($0) }
         desktopGestures.onDisarm = { [weak self] in self?.dismissFocusNotice() }
+        compactDisplayFrames = displayFrames()
         Task { [weak self] in await self?.resumeCompactWindows() }
         surface.onScroll = { [weak self] in self?.scroll($0, at: $1) }
         surface.onEscape = { [weak self] in self?.escapeCanvas() }
@@ -388,7 +391,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshDocking()
-                self.desktopGestures.forgetReopenedTiles()
+                if self.compactDisplayRepair == nil { self.desktopGestures.forgetReopenedTiles() }
                 self.checkDeskPicture()
                 if self.current == .desktop, !self.backgroundOnly { self.updateControls() }
                 self.controls.refreshDock()
@@ -515,6 +518,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         focus.selectionChanged()
         await departing?.value
         await desktopResizeSession?.task?.value
+        await compactDisplayRepair?.value
         await docking.finishPlacement()
         await focus.exit()
         await restoreDesktopTiles()
@@ -4585,7 +4589,47 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         else if !focus.members.isEmpty { reassertOrPause() }
     }
 
+    private func displayFrames() -> [CGDirectDisplayID: CGRect] {
+        Dictionary(uniqueKeysWithValues: NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
+            .map { ($0.id, $0.nativeFrame) })
+    }
+
+    private func updateCompactDisplayFrames() {
+        let frames = displayFrames()
+        guard frames != compactDisplayFrames else { return }
+        compactDisplayFrames = frames
+        let previous = compactDisplayRepair
+        previous?.cancel()
+        compactDisplayRepair = Task { [weak self] in
+            await previous?.value
+            // WindowServer may move or resize windows when the display set changes.
+            // Wait for that one reconfiguration before renewing compact positions.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            defer { if !Task.isCancelled { self.compactDisplayRepair = nil } }
+            guard !self.preparingToQuit else { return }
+            for tile in Array(self.desktopGestures.tiles.values) where !self.expandedTiles.contains(tile.window.identity) {
+                guard !Task.isCancelled,
+                      let row = WindowAccessibility.row(tile.window.identity.number),
+                      tile.window.isCurrent(in: [row]),
+                      let record = self.desktopGestures.compactRecords.first(where: {
+                          $0.identity.identity == tile.window.identity
+                      }) else { continue }
+                if row.frame == tile.parkedFrame && frames.values.allSatisfy({
+                    row.frame.intersection($0).width <= 1
+                }) { continue }
+                if let parked = await self.parkCompactWindow(tile.window, from: row.frame, record: record) {
+                    self.desktopGestures.updateParking(tile.window.identity, to: parked)
+                } else if !Task.isCancelled {
+                    self.desktopGestures.remove(tile.window.identity)
+                    self.trace.notice("Compact window returned to its app after a display change")
+                }
+            }
+        }
+    }
+
     @objc private func displaysChanged() {
+        updateCompactDisplayFrames()
         defer { refreshDocking() }
         docking.leaveContext()
         guard let previous = coordinates else { updateScreen(); updateControls(); return }
