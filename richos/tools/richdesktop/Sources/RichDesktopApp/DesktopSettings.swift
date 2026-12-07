@@ -280,7 +280,7 @@ struct DesktopSettings: View {
                     }
                     note("The desktop shows through sharply. Names and icons follow the brightness behind them.")
                     let offered = UserDefaults.standard.bool(forKey: CompactWindowCovers.permissionOfferedKey)
-                    if !screenRecording && (offered || through) {
+                    if #available(macOS 14, *), !screenRecording && (offered || through) {
                         row("Screen Recording") {
                             Button("Allow…") { screenRecording = CGRequestScreenCaptureAccess() }
                         }

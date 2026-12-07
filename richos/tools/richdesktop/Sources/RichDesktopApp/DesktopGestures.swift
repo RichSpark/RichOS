@@ -333,6 +333,10 @@ final class DesktopGestures: NSObject {
         refreshCompactCovers()
     }
 
+    func invalidateCompactCovers() {
+        compactCovers.removeAll()
+    }
+
     func forgetReopenedTiles() {
         guard visible, !tiles.isEmpty else { return }
         let stack = WindowAccessibility.order()

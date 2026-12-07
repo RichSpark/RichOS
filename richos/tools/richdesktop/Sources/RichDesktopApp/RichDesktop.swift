@@ -475,7 +475,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case NSWorkspace.didWakeNotification: dockingSuspensions.remove(NSWorkspace.willSleepNotification)
         case NSWorkspace.screensDidWakeNotification: dockingSuspensions.remove(NSWorkspace.screensDidSleepNotification)
         case NSWorkspace.sessionDidBecomeActiveNotification: dockingSuspensions.remove(NSWorkspace.sessionDidResignActiveNotification)
-        case NSWorkspace.activeSpaceDidChangeNotification: break
+        case NSWorkspace.activeSpaceDidChangeNotification:
+            desktopGestures.invalidateCompactCovers()
         default: dockingSuspensions.insert(event.name)
         }
         refreshDocking()
@@ -2456,7 +2457,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func showCompactWindowNotice(_ app: String) {
         let key = CompactWindowCovers.permissionOfferedKey
-        if !CGPreflightScreenCaptureAccess(), !UserDefaults.standard.bool(forKey: key) {
+        if #available(macOS 14, *), !CGPreflightScreenCaptureAccess(), !UserDefaults.standard.bool(forKey: key) {
             UserDefaults.standard.set(true, forKey: key)
             showFocusNotice(app + " is compact. " + CompactWindowCovers.permissionExplanation,
                             for: .seconds(10), actionTitle: "Allow Screen Recording") { [weak self] in
