@@ -334,5 +334,23 @@ with tempfile.TemporaryDirectory(prefix='steps-walk-test-') as tmp:
           mod.problems([{'op': 'openlink', 'pattern': '#pair=', 'app': 'Safari', 'seconds': 20}]) == [],
           mod.problems([{'op': 'openlink', 'pattern': '#pair=', 'app': 'Safari', 'seconds': 20}]))
 
+    # mail: Mail's account sheet walked by mail-account.sh on the walk's own VM; its failure kept.
+    seen.clear()
+    mod.run = lambda args, timeout=120: (seen.append((args, timeout)) or (0, 'mail account: ready\ncompose: open'))
+    code, text = mod.step_run('no-such-vm', {'op': 'mail', 'compose': 'Walk draft'}, Path(tmp))
+    check('mail runs mail-account.sh on the walk\'s own VM with the draft subject',
+          code == 0 and seen[-1][0][0].endswith('/mail-account.sh')
+          and seen[-1][0][1:] == ['no-such-vm', '--compose', 'Walk draft'] and seen[-1][1] >= 240 and 'ready' in text,
+          (code, text, seen))
+    seen.clear()
+    mod.run = lambda args, timeout=120: (seen.append((args, timeout)) or (1, 'mail-account: Other Mail Account never appeared'))
+    code, text = mod.step_run('no-such-vm', {'op': 'mail'}, Path(tmp))
+    check('mail with no draft passes no --compose, and a failed sheet fails the step with its sentence',
+          code == 1 and seen[-1][0][1:] == ['no-such-vm'] and 'never appeared' in text, (code, text, seen))
+    check('mail takes nothing or a text compose subject, and refuses any other compose',
+          mod.problems([{'op': 'mail'}, {'op': 'mail', 'compose': 'x'}]) == []
+          and mod.problems([{'op': 'mail', 'compose': 3}]) != [],
+          (mod.problems([{'op': 'mail'}]), mod.problems([{'op': 'mail', 'compose': 3}])))
+
 print('steps-walk.test.py: %d failed' % len(failures))
 sys.exit(1 if failures else 0)
