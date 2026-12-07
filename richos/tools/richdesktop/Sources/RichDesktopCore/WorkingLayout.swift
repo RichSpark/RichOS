@@ -8,7 +8,8 @@ public struct WorkingLayout: Equatable, Sendable {
     public private(set) var previewOnly: Set<UUID> = []
     public private(set) var overlaps = false
     public private(set) var scaledDown = false
-    private var reflowsAfterSizeRefusal = false
+    private var desktopTree: DockTree?
+    public var placesSweepTogether: Bool { desktopTree != nil }
 
     public init(placements: [WindowPlacement], layout: SavedLayout) {
         self.placements = placements
@@ -125,32 +126,22 @@ public struct WorkingLayout: Equatable, Sendable {
                                           scale: CGFloat) -> Self? {
         let selected = placements.filter { members.contains($0.windowID) }
         guard let first = selected.first, CanvasGeometry.usable(area) else { return nil }
-        let pieces = selected.map {
+        let pieces = selected.sorted { a, b in
+            a.frame.midX == b.frame.midX ? a.frame.minY < b.frame.minY : a.frame.midX < b.frame.midX
+        }.map {
             Piece(id: $0.windowID, tree: .window($0.windowID), frame: $0.frame,
                   minimum: CGSize(width: 1, height: 1))
         }
-        var links = DockArrangement()
-        let frames: [UUID: CGRect]
-        if let tree = Self.desktopSplit(pieces), let plan = DockLayout(frame: area, tree: tree).plan(scale: scale) {
-            frames = plan.frames
-            if selected.count > 1 {
-                links.groups[first.windowID] = DockLayout(frame: area, tree: tree)
-                links.looseSizes = Dictionary(uniqueKeysWithValues: selected.map { ($0.windowID, $0.frame.size) })
-            }
-        } else if let packed = Self.arrange(pieces, area: area, scale: scale) {
-            frames = packed
-        } else {
-            return nil
+        guard let tree = Self.desktopSplit(pieces),
+              let frames = Self.desktopFrames(tree, in: area, scale: scale, limits: [:]) else { return nil }
+        let result = selected.map { placement in
+            var placement = placement
+            placement.frame = frames[placement.windowID] ?? placement.frame
+            return placement
         }
-        let result = selected.map { item in
-            var item = item
-            item.frame = frames[item.windowID] ?? item.frame
-            return item
-        }
-        let primary = selected.first { $0.windowID == layout.primary }?.windowID ?? first.windowID
         var expanded = Self(placements: result, layout: SavedLayout(area: area, scale: scale,
-                                                                    primary: primary, arrangement: links))
-        expanded.reflowsAfterSizeRefusal = true
+                                                                    primary: first.windowID, arrangement: .init()))
+        expanded.desktopTree = tree
         return expanded
     }
 
@@ -158,27 +149,78 @@ public struct WorkingLayout: Equatable, Sendable {
         guard let first = pieces.first else { return nil }
         if pieces.count == 1 { return first.tree }
         let bounds = pieces.reduce(CGRect.null) { $0.union($1.frame) }
-        var best: (score: CGFloat, axis: Bool, share: CGFloat, first: [Piece], second: [Piece])?
-        for axis in [true, false] {
-            func low(_ frame: CGRect) -> CGFloat { axis ? frame.minX : frame.minY }
-            func high(_ frame: CGRect) -> CGFloat { axis ? frame.maxX : frame.maxY }
-            let ordered = pieces.sorted { low($0.frame) < low($1.frame) }
-            let length = axis ? bounds.width : bounds.height
-            var edge = high(ordered[0].frame)
-            for i in 1..<ordered.count {
-                let gap = low(ordered[i].frame) - edge
-                if gap >= 0 {
-                    let share = (edge + gap / 2 - low(bounds)) / length
-                    let score = gap / length - abs(share - 0.5)
-                    if best == nil || score > best!.score {
-                        best = (score, axis, share, Array(ordered[..<i]), Array(ordered[i...]))
+        var best: (gap: CGFloat, horizontal: Bool, position: CGFloat, first: [Piece], second: [Piece])?
+        for byCenter in [false, true] {
+            for horizontal in [true, false] {
+                func low(_ r: CGRect) -> CGFloat { horizontal ? r.minX : r.minY }
+                func high(_ r: CGRect) -> CGFloat { horizontal ? r.maxX : r.maxY }
+                func start(_ r: CGRect) -> CGFloat { byCenter ? (low(r) + high(r)) / 2 : low(r) }
+                let ordered = pieces.sorted { start($0.frame) < start($1.frame) }
+                var reach = byCenter ? start(ordered[0].frame) : high(ordered[0].frame)
+                for i in 1..<ordered.count {
+                    let next = start(ordered[i].frame)
+                    let gap = next - reach
+                    if gap >= 0, best.map({ gap > $0.gap }) ?? true {
+                        best = (gap, horizontal, reach + gap / 2, Array(ordered[..<i]), Array(ordered[i...]))
                     }
+                    reach = byCenter ? next : max(reach, high(ordered[i].frame))
                 }
-                edge = max(edge, high(ordered[i].frame))
             }
+            if best != nil { break }
         }
         guard let best, let a = desktopSplit(best.first), let b = desktopSplit(best.second) else { return nil }
-        return .split(horizontal: best.axis, share: best.share, first: a, second: b)
+        let start = best.horizontal ? bounds.minX : bounds.minY
+        let length = best.horizontal ? bounds.width : bounds.height
+        let share = min(0.98, max(0.02, (best.position - start) / length))
+        return .split(horizontal: best.horizontal, share: share, first: a, second: b)
+    }
+
+    private static func desktopFrames(_ tree: DockTree, in area: CGRect, scale: CGFloat,
+                                      limits: [UUID: CGSize]) -> [UUID: CGRect]? {
+        let gap: CGFloat = 8
+        let box = area.insetBy(dx: gap, dy: gap)
+        guard CanvasGeometry.usable(box), scale.isFinite, scale > 0 else { return nil }
+        var frames: [UUID: CGRect] = [:]
+        func minimum(_ tree: DockTree) -> CGSize {
+            switch tree {
+            case let .window(id): return limits[id] ?? CGSize(width: 1, height: 1)
+            case let .split(horizontal, _, a, b):
+                let x = minimum(a), y = minimum(b)
+                return CGSize(width: horizontal ? x.width + y.width + gap : max(x.width, y.width),
+                              height: horizontal ? max(x.height, y.height) : x.height + y.height + gap)
+            }
+        }
+        func place(_ tree: DockTree, in cell: CGRect) {
+            switch tree {
+            case let .window(id):
+                let m = minimum(tree)
+                let width = min(box.width, max(cell.width, m.width))
+                let height = min(box.height, max(cell.height, m.height))
+                frames[id] = CGRect(x: max(box.minX, min(cell.minX, box.maxX - width)),
+                                    y: max(box.minY, min(cell.minY, box.maxY - height)),
+                                    width: width, height: height)
+            case let .split(horizontal, share, a, b):
+                let length = horizontal ? cell.width : cell.height
+                let seam = min(gap, length)
+                let room = length - seam
+                let aSize = minimum(a), bSize = minimum(b)
+                let firstMin = horizontal ? aSize.width : aSize.height
+                let secondMin = horizontal ? bSize.width : bSize.height
+                let requested = firstMin + secondMin <= room
+                    ? min(room - secondMin, max(firstMin, share * length - seam / 2))
+                    : room * firstMin / (firstMin + secondMin)
+                let first = min(room, max(0, (requested * scale).rounded() / scale))
+                if horizontal {
+                    place(a, in: CGRect(x: cell.minX, y: cell.minY, width: first, height: cell.height))
+                    place(b, in: CGRect(x: cell.minX + first + seam, y: cell.minY, width: room - first, height: cell.height))
+                } else {
+                    place(a, in: CGRect(x: cell.minX, y: cell.minY, width: cell.width, height: first))
+                    place(b, in: CGRect(x: cell.minX, y: cell.minY + first + seam, width: cell.width, height: room - first))
+                }
+            }
+        }
+        place(tree, in: box)
+        return frames
     }
 
     /// Recall uses the saved display as the reference. A fresh sweep zooms
@@ -304,6 +346,12 @@ public struct WorkingLayout: Equatable, Sendable {
     /// Reuse the ordinary fit for the entire borrowed set. The library
     /// keeps the original shares and membership for a larger display.
     public func refitting(_ original: [UUID: CGRect], limits: [UUID: CGSize]) -> DockChange? {
+        if let tree = desktopTree?.retaining(Set(original.keys)) {
+            guard let frames = Self.desktopFrames(tree, in: layout.area, scale: layout.scale, limits: limits),
+                  frames.keys == original.keys else { return nil }
+            return DockChange(name: "Fit View", before: layout.arrangement, after: layout.arrangement,
+                              original: original, result: frames)
+        }
         guard let fitted = fit(Set(original.keys), in: layout.area, scale: layout.scale,
                                limits: limits, zoom: false), fitted.previewOnly.isEmpty else { return nil }
         let frames = Dictionary(uniqueKeysWithValues: fitted.placements.map { ($0.windowID, $0.frame) })
@@ -314,8 +362,8 @@ public struct WorkingLayout: Equatable, Sendable {
 
     public func correctingSizeRefusal(_ id: UUID, observed: CGSize, original: [UUID: CGRect],
                                       limits: [UUID: CGSize]) -> DockChange? {
-        accommodating(id, observed: observed, original: original, limits: limits)
-            ?? (reflowsAfterSizeRefusal ? refitting(original, limits: limits) : nil)
+        if desktopTree != nil { return refitting(original, limits: limits) }
+        return accommodating(id, observed: observed, original: original, limits: limits)
     }
 
     /// A real app may reveal a minimum or cell size only during placement.
