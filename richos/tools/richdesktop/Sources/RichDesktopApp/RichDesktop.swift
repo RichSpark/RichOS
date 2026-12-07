@@ -2467,6 +2467,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         if cancel || !result.unrestored.isEmpty { return false }
+        if let refusal = result.refusal {
+            focus.measure(window, scale: display.scale, actual: refusal.observed,
+                          requested: refusal.requested, cell: refusal.cell)
+        }
         let observed = result.refusal?.observed
         let fixed = observed == nil ? await focus.fixedDesktopWindow(window) : false
         let minimum = observed.map { actual in
