@@ -680,15 +680,18 @@ final class DockDrag {
             abort()
             return
         }
+        let linked = layout.group(of: drop.source) != nil
+        let pointerLeftDisplay = !linked && !p.resizeOnly && !p.display.nativeFrame.contains(p.last.point)
         let stack = WindowAccessibility.order()
         guard let source = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }) else {
-            abort()
+            if pointerLeftDisplay { clearMoveMagnet(p); outline.clear() }
+            else { abort() }
             return
         }
         let display = movingDisplay(for: p, drop: drop, frame: source.frame)
-        if display != p.display {
-            // Dock offers belong to the original display. The same verified
-            // free title drag can use magnets on the display it moved onto.
+        if display != p.display || pointerLeftDisplay {
+            // The pointer can cross before its window does. Clear the old
+            // dock offers without ending the verified drag between displays.
             if p.magnetDisplay != display {
                 outline.clear()
                 p.target = nil
@@ -721,11 +724,10 @@ final class DockDrag {
             p.resizeChange = nil
             p.message = message
             if !outline.show(on: p.display, scale: p.scale, source: drop.source, names: [:],
-                             offers: [], selected: nil, message: message, anchor: p.last.point) { abort() }
+                             offers: [], selected: nil, message: message, anchor: p.last.point), linked { abort() }
             return
         }
         let moving = follows(p, source.frame, stack: stack)
-        let linked = layout.group(of: drop.source) != nil
         if linked && (p.resizing || source.frame.size != p.row.frame.size) {
             clearMoveMagnet(p)
             updateResize(p, drop: drop, frame: source.frame)
