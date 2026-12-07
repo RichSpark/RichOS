@@ -57,7 +57,12 @@ its exit status, its output and the clock, so a walk's evidence is one file and 
                                        Safari): the Mac's pairing address handed to the guest's phone
                                        page, as adopt-walk.py does. No such address in time (default
                                        30 s) is exit 1 with a sentence, never a pass
-  relaunch [env[]]                    relaunch.py VM [--env KEY=VALUE ...]: the recorded app stopped by its captured PID and
+  mail   [compose]                     mail-account.sh VM [--compose SUBJECT]: the guest's Apple Mail given an
+                                       account that can reach nothing and send nothing, so Mail opens its real
+                                       main window (with "compose", also a draft with that subject); exit 1
+                                       names the step of Mail's sheet that did not happen (added with the
+                                       nightly 144 walk: RichDesktop's Control-Option-R on a real Mail window)
+  relaunch [env[]]                  relaunch.py VM [--env KEY=VALUE ...]: the recorded app stopped by its captured PID and
                                        started again with its fixture environment (a choice that must
                                        survive a relaunch is checked after this step)
 
@@ -179,6 +184,11 @@ def step_run(vm, step, out):
                    # "asis": the pointer lands with no app raised first (a Dock icon, a background
                    # window); "app" then only names whose tree "find" reads, such as the Dock's.
                    + (['--as-is'] if step.get('asis') else (['--app', step['app']] if step.get('app') else [])))
+    if op == 'mail':
+        # Mail's own account sheet, walked by the committed helper on this walk's guest: it prints
+        # "mail account: ready" or names the step that did not happen and exits 1.
+        return run([str(HERE / 'mail-account.sh'), vm] + (['--compose', step['compose']] if step.get('compose') else []),
+                   timeout=300)
     if op == 'openlink':
         return open_link(vm, step)
     if op == 'wait':
@@ -223,13 +233,13 @@ REQUIRED = {
     'tree': {'name': str}, 'shot': {'name': str}, 'ax': {'args': list}, 'guest': {'command': str},
     'keys': {'text': str}, 'push': {'src': str, 'dest': str}, 'pull': {'src': str, 'dest': str}, 'handfile': {'mode': str, 'path': str},
     'wait': {'seconds': (int, float)}, 'until': {'args': list, 'contains': str}, 'relaunch': {},
-    'pointer': {'points': list}, 'openlink': {'pattern': str},
+    'pointer': {'points': list}, 'openlink': {'pattern': str}, 'mail': {},
 }
 OPTIONAL = {'tree': {'app': str}, 'shot': {'ocr': bool}, 'handfile': {'to': str},
             'pointer': {'right': bool, 'hover': bool, 'find': list, 'scroll': int, 'ctrl': bool, 'double': bool, 'app': str,
                         'asis': bool, 'from': bool, 'within': bool, 'cmd': bool, 'opt': bool, 'rightduring': bool,
                         'thenkey': int, 'thenafter': (int, float)},
-            'relaunch': {'env': list}, 'openlink': {'app': str, 'seconds': (int, float)},
+            'relaunch': {'env': list}, 'openlink': {'app': str, 'seconds': (int, float)}, 'mail': {'compose': str},
             'until': {'seconds': (int, float)}, '*': {'allow_fail': bool}}
 
 

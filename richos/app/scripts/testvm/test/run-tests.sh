@@ -2115,6 +2115,10 @@ t "hid-move: a move as a hardware mouse reports it (reports at a rate, deltas ad
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/hid-move.test.py" >"$TMP/hid-move.log" 2>&1; ok $? "$(cat "$TMP/hid-move.log")"
 t_done
 
+t "second-display: it compiles, each refusal with a sentence, and no display added outside a virtual machine"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/second-display.test.py" >"$TMP/second-display.log" 2>&1; ok $? "$(cat "$TMP/second-display.log")"
+t_done
+
 t "glance-switch-row: the switch on a label's row in System Settings' list, and each refusal with a sentence"
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/glance-switch-row.test.py" >"$TMP/glance-switch-row.log" 2>&1; ok $? "$(cat "$TMP/glance-switch-row.log")"
 t_done
