@@ -63,6 +63,18 @@ public struct WorkingLayout: Equatable, Sendable {
         return result
     }
 
+    /// An explicit addition keeps every existing native frame and split.
+    /// Put the added window in free space if it fits, or in front of the
+    /// current framing so it stays reachable on a full display.
+    public static func addingLooseWindow(_ window: WindowPlacement, to stack: [WindowPlacement],
+                                         links: DockArrangement, area: CGRect, scale: CGFloat) -> Self? {
+        guard var added = FocusLayout.place([window], in: area).live.first, area.contains(added.frame) else { return nil }
+        if let free = CanvasGeometry.nearestFreeFrame(to: added.frame, within: area, avoiding: stack.map(\.frame)) {
+            added.frame = free
+        }
+        return suspended([added] + stack, links: links, area: area, scale: scale)
+    }
+
     /// Only the currently confirmed selection may enter a visit. A draft can
     /// predate an explicit addition or a recovered document. Include each new
     /// member once, without attaching it to a split the user has since edited.

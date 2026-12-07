@@ -93,6 +93,19 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertTrue(desk.layout.arrangement.groups.isEmpty)
     }
 
+    func testManualAdditionKeepsTheExactFramesOfAFullSweep() throws {
+        let area = CGRect(x: 0, y: 32, width: 1920, height: 960)
+        let stack = [
+            WindowPlacement(windowID: a, frame: CGRect(x: 0, y: 32, width: 800, height: 960)),
+            WindowPlacement(windowID: b, frame: CGRect(x: 800, y: 32, width: 1120, height: 540)),
+            WindowPlacement(windowID: c, frame: CGRect(x: 800, y: 572, width: 1120, height: 420))
+        ]
+        let addition = WindowPlacement(windowID: UUID(), frame: CGRect(x: 150, y: 180, width: 520, height: 320))
+        let visit = try XCTUnwrap(WorkingLayout.addingLooseWindow(addition, to: stack, links: .init(), area: area, scale: 1))
+        XCTAssertEqual(visit.placements, [addition] + stack)
+        XCTAssertEqual(visit.layout.primary, addition.windowID)
+    }
+
     func testDesktopSweepKeepsAHorizontalPairAndOverlapsByTheMissingWidth() throws {
         let area = CGRect(x: 0, y: 25, width: 1280, height: 720)
         let windows = [
