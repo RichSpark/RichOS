@@ -4306,7 +4306,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.nativeWindows = linked
             if saved != nil {
                 let absent = workspace.windows.filter { selectedIDs.contains($0.id) && linked[$0.id] == nil }
-                let states = await Task.detached { WindowAccessibility.savedVisibility(absent) }.value
+                let known = Dictionary(self.deskWindows.values.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
+                let states = await Task.detached { WindowAccessibility.savedVisibility(absent, known: known) }.value
                 guard !Task.isCancelled, self.generation == token else { return }
                 self.recalledVisibility = states
             }

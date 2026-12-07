@@ -318,7 +318,8 @@ enum WindowAccessibility {
         return result
     }
 
-    static func savedVisibility(_ members: [WorkspaceWindow]) -> [UUID: WorkspaceWindow.Visibility] {
+    static func savedVisibility(_ members: [WorkspaceWindow],
+                                known: [WindowIdentity: NativeWindow]) -> [UUID: WorkspaceWindow.Visibility] {
         guard AXIsProcessTrusted(), !members.isEmpty else { return [:] }
         let owners = Set(members.compactMap { $0.attachment?.process })
         let minimized = Set(userMinimizedWindows(owners: owners).compactMap { entry -> WindowIdentity? in
@@ -341,6 +342,8 @@ enum WindowAccessibility {
             if attachment.launched != app.windowLaunchDate || attachment.process != app.processIdentifier ||
                 all?.contains(attachment.number) == false {
                 result[member.id] = .closed
+            } else if let window = known[attachment.identity], let state = visibility(of: window) {
+                result[member.id] = state
             } else if minimized.contains(attachment.identity) {
                 result[member.id] = .minimized
             } else if all?.contains(attachment.number) == true && !visible.contains(attachment.number) {
