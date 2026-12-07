@@ -403,7 +403,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.desktopGestures.forgetReopenedTiles()
                     self.rememberDesktopDisplayWindows()
                 }
-                self.desktopGestures.checkSweepWindows()
+                self.desktopGestures.checkActiveWindows()
                 self.checkDeskPicture()
                 if self.current == .desktop, !self.backgroundOnly { self.updateControls() }
                 self.controls.refreshDock()

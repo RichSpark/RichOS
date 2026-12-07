@@ -746,8 +746,13 @@ final class DesktopGestures: NSObject {
         }
     }
 
-    func checkSweepWindows() {
-        guard sweepProbe == nil, let gesture, let sweepPicture else { return }
+    func checkActiveWindows() {
+        guard let gesture else { return }
+        if gesture.didDrag, let row = gesture.resize, WindowAccessibility.row(row.number) == nil {
+            cancel()
+            return
+        }
+        guard sweepProbe == nil, let sweepPicture else { return }
         let selected = sweepPicture.rows.filter { tile(number: $0.number) == nil }
         guard !selected.isEmpty else { return }
         sweepProbe = Task { [weak self] in
