@@ -68,6 +68,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var returnToTile: WindowIdentity?
     private var compactDisplayFrames: [CGDirectDisplayID: CGRect] = [:]
     private var compactDisplayRepair: Task<Void, Never>?
+    private typealias DisplayWindows = [UUID: [WindowIdentity: CGRect]]
+    private var desktopDisplayWindows: DisplayWindows = [:]
+    private var disconnectedDisplayWindows: DisplayWindows = [:]
     private var displayScale: CGFloat { coordinates?.scale ?? 1 }
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/RichDesktop/Workspaces.json"))
@@ -396,7 +399,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshDocking()
-                if self.compactDisplayRepair == nil { self.desktopGestures.forgetReopenedTiles() }
+                if self.compactDisplayRepair == nil {
+                    self.desktopGestures.forgetReopenedTiles()
+                    self.rememberDesktopDisplayWindows()
+                }
                 self.desktopGestures.checkSweepWindows()
                 self.checkDeskPicture()
                 if self.current == .desktop, !self.backgroundOnly { self.updateControls() }
@@ -4681,10 +4687,79 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .map { ($0.id, $0.nativeFrame) })
     }
 
+    private func rememberDesktopDisplayWindows() {
+        guard current == .desktop, !backgroundOnly, !returning, AXIsProcessTrusted(),
+              NSEvent.pressedMouseButtons == 0, !desktopGestureBusy, !desktopDock.busy else { return }
+        let displays = NSScreen.screens.compactMap(RestingDesktop.Display.init)
+        guard displays.count > 1 || !disconnectedDisplayWindows.isEmpty else { return }
+        let regularApps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isHidden }
+        let launches = Dictionary(uniqueKeysWithValues: regularApps.compactMap { app in
+            app.windowLaunchDate.map { (app.processIdentifier, $0) }
+        })
+        let waiting = Set(disconnectedDisplayWindows.values.flatMap(\.keys))
+        let compact = Set(desktopGestures.tiles.keys)
+        var frames = Dictionary(uniqueKeysWithValues: displays.map { ($0.id, [WindowIdentity: CGRect]()) })
+        for row in WindowAccessibility.order() {
+            guard let launched = launches[row.process],
+                  let home = displays.first(where: { $0.frame.contains(row.frame) }) else { continue }
+            let id = WindowIdentity(process: row.process, launched: launched, number: row.number)
+            guard !waiting.contains(id), !compact.contains(id) else { continue }
+            frames[home.id]?[id] = row.frame
+        }
+        desktopDisplayWindows = frames
+    }
+
+    private func repairDesktopDisplayWindows(_ homes: DisplayWindows, on displays: [UUID: DisplayCoordinates],
+                                             since presses: UInt32) async {
+        guard current == .desktop, AXIsProcessTrusted(), NSEvent.pressedMouseButtons == 0,
+              NativeFocus.presses == presses else { return }
+        let wanted = homes.values.reduce(into: [WindowIdentity: CGRect]()) { $0.merge($1) { _, latest in latest } }
+        let rows = WindowAccessibility.order().filter { row in
+            wanted.contains { id, frame in id.number == row.number && id.process == row.process && frame != row.frame }
+        }
+        guard !rows.isEmpty else { return }
+        let owners = Set(rows.map(\.process))
+        let windows = await Task.detached {
+            WindowAccessibility.visibleMatches(in: rows,
+                applications: NSWorkspace.shared.runningApplications.filter { owners.contains($0.processIdentifier) },
+                timeout: 0.15, includeSources: false, boundOwnerReads: true)
+        }.value
+        for (home, frames) in homes {
+            guard let display = displays[home] else { continue }
+            for (identity, target) in frames {
+                guard !Task.isCancelled, current == .desktop, NSEvent.pressedMouseButtons == 0,
+                      NativeFocus.presses == presses else { return }
+                guard let window = windows[identity.number], window.identity == identity,
+                      display.nativeSafeFrame.contains(target) else { continue }
+                let id = UUID()
+                let request = DockPlacement(windows: [id: window], released: [:], original: [id: window.frame],
+                                            desired: [id: target], safe: display.nativeSafeFrame,
+                                            tolerance: 0.5 / display.scale, permit: DockWritePermit())
+                _ = await focus.placeDock(request)
+            }
+        }
+    }
+
     private func updateCompactDisplayFrames() {
         let frames = displayFrames()
         guard frames != compactDisplayFrames else { return }
         compactDisplayFrames = frames
+        let connected = Dictionary(uniqueKeysWithValues: NSScreen.screens.compactMap { screen in
+            guard let display = DisplayCoordinates(screen: screen),
+                  let home = RestingDesktop.Display(coordinates: display) else { return nil as (UUID, DisplayCoordinates)? }
+            return (home.id, display)
+        })
+        let oldWindows = desktopDisplayWindows
+        for (home, windows) in oldWindows where connected[home] == nil {
+            disconnectedDisplayWindows[home] = windows
+            desktopDisplayWindows[home] = nil
+        }
+        let kept = oldWindows.filter { connected[$0.key] != nil }
+        let returningWindows = disconnectedDisplayWindows.filter { connected[$0.key] != nil }
+        let toRestore = kept.merging(returningWindows) { current, returning in
+            current.merging(returning) { _, beforeDisconnect in beforeDisconnect }
+        }
+        let presses = NativeFocus.presses
         let previous = compactDisplayRepair
         previous?.cancel()
         compactDisplayRepair = Task { [weak self] in
@@ -4711,6 +4786,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.desktopGestures.remove(tile.window.identity)
                     self.trace.notice("Compact window returned to its app after a display change")
                 }
+            }
+            await self.repairDesktopDisplayWindows(toRestore, on: connected, since: presses)
+            if !Task.isCancelled {
+                for home in returningWindows.keys { self.disconnectedDisplayWindows[home] = nil }
             }
         }
     }
