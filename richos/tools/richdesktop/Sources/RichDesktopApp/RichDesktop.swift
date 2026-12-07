@@ -52,6 +52,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var task: Task<Void, Never>?
         var window: NativeWindow?
         var current: CGRect
+        var minimum: CGSize?
 
         init(hit: WindowOrderEntry, display: DisplayCoordinates) {
             self.hit = hit
@@ -2358,10 +2359,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let window = session.window else {
                 desktopResizeSession = nil
                 desktopGestures.cancel(notifyResize: false)
-                guard WindowAccessibility.row(hit.number) != nil else { return }
+                let app = NSRunningApplication(processIdentifier: hit.process)?.localizedName ?? "The app"
+                guard WindowAccessibility.row(hit.number) != nil else {
+                    showFocusNotice(app + "’s window closed during the drag. Nothing else was changed.")
+                    return
+                }
                 let access = await Task.detached { WindowAccessibility.desktopAccess(to: hit) }.value
                 guard current == .desktop, desktopResizeSession == nil else { return }
-                let app = NSRunningApplication(processIdentifier: hit.process)?.localizedName ?? "That window"
                 showFocusNotice(app + " " + (access.reason ?? "could not be resized."))
                 return
             }
@@ -2381,20 +2385,32 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let snapTiming = terminal && update.snapped ? DesktopTiming.Span() : nil
             let desired = update.phase == .cancel ? window.frame : update.frame
             let result = await applyDesktopResize(session, window: window, desired: desired, cancel: update.phase == .cancel)
+            let app = window.application.localizedName ?? "The app"
             if !result, WindowAccessibility.row(window.identity.number) == nil {
                 desktopGestures.cancel(notifyResize: false)
                 desktopResizeSession = nil
+                showFocusNotice(app + "’s window closed during the drag. Nothing else was changed.")
                 return
+            }
+            let compact = desktopGestures.tiles[window.identity] != nil
+            if !terminal, result {
+                let atMinimum = session.minimum.map { desired.width == $0.width || desired.height == $0.height } ?? false
+                desktopGestures.resizeRepresentation(of: session.hit,
+                    suffix: compact ? " · compact" : atMinimum ? " · " + app + "’s smallest" : "")
             }
             if terminal {
                 if let snapTiming {
                     DesktopTiming.record(.desktopResizeSnap, span: snapTiming, outcome: result ? .complete : .issues,
                                          total: 1, confirmed: result ? 1 : 0)
                 }
-                desktopResizeSession = nil
                 if !result && update.phase == .release {
-                    let app = window.application.localizedName ?? "The app"
-                    let message = app + " did not take \(Int(desired.width)) × \(Int(desired.height))."
+                    if session.current != window.frame {
+                        _ = await applyDesktopResize(session, window: window, desired: window.frame, cancel: true)
+                    }
+                    let size = "\(Int(desired.width)) × \(Int(desired.height))."
+                    let message = session.current == window.frame
+                        ? app + " kept its size. It did not accept " + size
+                        : app + " did not accept " + size
                     if (desired.width < window.frame.width || desired.height < window.frame.height),
                        let current = window.currentFrame(), current == session.current,
                        desktopGestures.tiles[window.identity] == nil {
@@ -2411,7 +2427,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             }
                         }
                     } else { showFocusNotice(message) }
+                } else if compact && update.phase == .release {
+                    showFocusNotice(app + " is compact here. Drag it to move it, drag its edge to resize it. Double-click opens it.")
                 }
+                desktopResizeSession = nil
                 return
             }
         }
@@ -2434,7 +2453,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let id = UUID()
         let request = DockPlacement(windows: [id: window], released: [:], original: [id: session.current],
                                     desired: [id: desired], safe: display.nativeSafeFrame,
-                                    tolerance: 1 / display.scale, permit: DockWritePermit())
+                                    tolerance: 0.5 / display.scale, permit: DockWritePermit())
         let result = await focus.placeDock(request)
         if let accepted = result.accepted?[id] {
             session.current = accepted
@@ -2448,6 +2467,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                    height: actual.height > desired.height ? actual.height : 1)
         } ?? (fixed ? session.current.size : CGSize(width: 1, height: 1))
         guard desired.width < minimum.width || desired.height < minimum.height else { return false }
+        session.minimum = minimum
         return await compactDesktopWindow(window, from: session.current, to: desired, on: display, minimum: minimum)
     }
 

@@ -114,11 +114,14 @@ struct DesktopResizeDrag {
     }
 
     mutating func aligned(_ frame: CGRect, of source: WindowOrderEntry, beside stack: [WindowOrderEntry],
-                          inside safe: CGRect, screen: CGRect? = nil, isCurrent: (WindowOrderEntry) -> Bool) -> CGRect {
+                          inside safe: CGRect, screen: CGRect? = nil,
+                          minimum: CGSize = CGSize(width: 1, height: 1),
+                          isCurrent: (WindowOrderEntry) -> Bool) -> CGRect {
         var result = frame
         if horizontal {
-            let allowed = leading ? min(safe.minX, source.frame.minX)...(frame.maxX - 1)
-                                  : (frame.minX + 1)...max(safe.maxX, source.frame.maxX)
+            let smallest = min(source.frame.width, minimum.width)
+            let allowed = leading ? min(safe.minX, source.frame.minX)...(frame.maxX - smallest)
+                                  : (frame.minX + smallest)...max(safe.maxX, source.frame.maxX)
             let edge = leading ? frame.minX : frame.maxX
             snapX = snap(edge, before: snapX, at: leading ? safe.minX : safe.maxX,
                          allowed: allowed, along: frame.minY...frame.maxY, horizontal: true, source: source,
@@ -129,8 +132,9 @@ struct DesktopResizeDrag {
             }
         }
         if vertical {
-            let allowed = top ? min(safe.minY, source.frame.minY)...(frame.maxY - 1)
-                              : (frame.minY + 1)...max(safe.maxY, source.frame.maxY)
+            let smallest = min(source.frame.height, minimum.height)
+            let allowed = top ? min(safe.minY, source.frame.minY)...(frame.maxY - smallest)
+                              : (frame.minY + smallest)...max(safe.maxY, source.frame.maxY)
             let edge = top ? frame.minY : frame.maxY
             let label = top ? "the menu bar" : (safe.maxY < (screen?.maxY ?? safe.maxY) ? "the Dock" : "the edge of the screen")
             snapY = snap(edge, before: snapY, at: top ? safe.minY : safe.maxY,
@@ -156,7 +160,7 @@ struct DesktopResizeDrag {
         func consider(_ value: CGFloat, target: WindowOrderEntry?, label: String, start: CGFloat, end: CGFloat) {
             let d = abs(value - edge)
             let within = before?.target == target && before?.value == value ? 14.0 : 10.0
-            guard allowed.contains(value), d <= within, d < distance else { return }
+            guard allowed.contains(value), d <= within, d < distance, target.map(isCurrent) ?? true else { return }
             nearest = Snap(value: value, target: target, label: label, line: line(value, start, end))
             distance = d
         }
@@ -169,7 +173,6 @@ struct DesktopResizeDrag {
             let value = horizontal ? (leading ? f.maxX : f.minX) : (top ? f.maxY : f.minY)
             consider(value, target: row, label: "", start: start, end: end)
         }
-        if let target = nearest?.target, !isCurrent(target) { return nil }
         return nearest
     }
 
@@ -242,6 +245,7 @@ final class DesktopGestures: NSObject {
         let resize: WindowOrderEntry?
         var resizeDrag: DesktopResizeDrag?
         var didDrag = false
+        var resizeSuffix = ""
     }
 
     let input = DockInput(direct: true)
@@ -252,6 +256,8 @@ final class DesktopGestures: NSObject {
     private var bubbleTimer: Timer?
     private var bubble: DesktopControlPanel?
     private var gesture: Gesture?
+    private var tileResizeDrag: DesktopResizeDrag?
+    private var tileResizeStack: [WindowOrderEntry] = []
     private var overlay: NSPanel?
     private let picture = DesktopGesturePicture()
     private var armed = false
@@ -340,6 +346,7 @@ final class DesktopGestures: NSObject {
         }
         button.onCancel = { [weak self] in
             guard let self else { return }
+            self.clearTileResize()
             if let tile = self.tiles[identity] { self.update(tile, to: tile.frame, remember: false) }
             self.deselect()
         }
@@ -413,12 +420,31 @@ final class DesktopGestures: NSObject {
             let base = display.nativeRect(fromAppKit: original)
             let start = display.nativeRect(fromAppKit: CGRect(origin: point, size: .zero)).origin
             let limit = displays.reduce(CGRect.null) { $0.union($1.nativeSafeFrame) }
-            var resize = DesktopResizeDrag(frame: base, at: start)
-            let frame = resize.frame(from: base, by: CGPoint(x: delta.x, y: -delta.y),
+            if tileResizeDrag == nil { tileResizeStack = stack(on: display) }
+            var resize = tileResizeDrag ?? DesktopResizeDrag(frame: base, at: start)
+            var frame = resize.frame(from: base, by: CGPoint(x: delta.x, y: -delta.y),
                                      inside: limit, minimum: Self.tileMinimum)
+            let source = WindowOrderEntry(number: CGWindowID(tile.panel.windowNumber),
+                                          process: ProcessInfo.processInfo.processIdentifier, frame: base)
+            // Only snap to edges on the starting display while the center is there.
+            // The cross-display clamp handles the result once the tile leaves it.
+            if display.nativeFrame.contains(CGPoint(x: frame.midX, y: frame.midY)),
+               display.nativeSafeFrame.contains(frame) {
+                frame = resize.aligned(frame, of: source, beside: tileResizeStack, inside: display.nativeSafeFrame,
+                                       screen: display.nativeFrame, minimum: Self.tileMinimum) {
+                    !ended || WindowAccessibility.row($0.number) == $0
+                }
+            }
             proposed = display.appKitRect(fromNative: frame)
+            if !ended {
+                tileResizeDrag = resize
+                let pointer = CGPoint(x: start.x + delta.x, y: start.y - delta.y)
+                draw(rectangle: .zero, frames: [], display: display, snaps: resize.snaps, fill: false,
+                     caption: resizeSize(frame) + " · compact", pointer: pointer)
+            }
         }
         if ended {
+            clearTileResize()
             let center = CGPoint(x: proposed.midX, y: proposed.midY)
             let index = Self.displayIndex(for: center, in: displays.map(\.appKitFrame))
             let destination = index.map { displays[$0] } ?? display
@@ -426,6 +452,14 @@ final class DesktopGestures: NSObject {
         } else {
             tile.panel.setFrame(proposed, display: true)
         }
+    }
+
+    private func clearTileResize() {
+        guard tileResizeDrag != nil else { return }
+        tileResizeDrag = nil
+        tileResizeStack = []
+        overlay?.orderOut(nil)
+        overlay = nil
     }
 
     func updateParking(_ identity: WindowIdentity, to frame: CGRect) {
@@ -540,6 +574,7 @@ final class DesktopGestures: NSObject {
     }
 
     func cancel(notifyResize: Bool = true) {
+        clearTileResize()
         stopArmHover()
         if notifyResize, let gesture, let row = gesture.resize {
             onResize?(row, row.frame, gesture.display, false, .cancel)
@@ -660,12 +695,15 @@ final class DesktopGestures: NSObject {
             let safe = gesture.display.nativeSafeFrame
             let proposed = drag.frame(from: hit.frame, by: delta, inside: safe, minimum: Self.tileMinimum)
             let frame = drag.aligned(proposed, of: hit, beside: gesture.stack, inside: safe,
-                                     screen: gesture.display.nativeFrame) { neighbor in
+                                     screen: gesture.display.nativeFrame, minimum: Self.tileMinimum) { neighbor in
                 !released || WindowAccessibility.row(neighbor.number) == neighbor
             }
             if !released {
                 self.gesture?.resizeDrag = drag
-                draw(rectangle: frame, frames: [], display: gesture.display, snaps: drag.snaps, fill: false)
+                let label = resizeSize(frame) + gesture.resizeSuffix
+                draw(rectangle: frame, frames: [], display: gesture.display, snaps: drag.snaps,
+                     fill: false, caption: label, pointer: event.point)
+                if !gesture.didDrag { announceResize(label) }
             }
             onResize?(hit, frame, gesture.display, frame != proposed, released ? .release : .change)
         } else {
@@ -691,6 +729,26 @@ final class DesktopGestures: NSObject {
                      caption: caption, pointer: event.point)
             }
         }
+    }
+
+    func resizeRepresentation(of row: WindowOrderEntry, suffix: String) {
+        guard let active = gesture, active.resize == row, active.resizeSuffix != suffix else { return }
+        gesture?.resizeSuffix = suffix
+        guard let current = picture.caption else { return }
+        let label = resizeSize(picture.rectangle) + suffix
+        picture.caption = (label, current.1)
+        picture.needsDisplay = true
+        announceResize(label)
+    }
+
+    private func resizeSize(_ frame: CGRect) -> String {
+        "\(Int(frame.width.rounded())) × \(Int(frame.height.rounded()))"
+    }
+
+    private func announceResize(_ label: String) {
+        guard NSWorkspace.shared.isVoiceOverEnabled else { return }
+        NSAccessibility.post(element: picture, notification: .announcementRequested,
+                             userInfo: [.announcement: label, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
     private func draw(rectangle: CGRect, frames: [CGRect], display: DisplayCoordinates,
@@ -769,9 +827,10 @@ private final class DesktopTileButton: NSButton {
         border.lineWidth = selected ? 2 : 1
         border.stroke()
         let showsName = bounds.width >= 92 && bounds.height >= 104
-        let area = bounds.insetBy(dx: 8, dy: 8)
+        let padding = min(18, max(2, min(bounds.width, bounds.height) * 0.1))
+        let area = bounds.insetBy(dx: padding, dy: padding)
         let labelSpace: CGFloat = showsName ? 22 : 0
-        let side = min(area.width, area.height - labelSpace)
+        let side = min(256, area.width, area.height - labelSpace)
         let top = area.midY - (side + labelSpace) / 2
         if let image, side > 0 {
             image.draw(in: CGRect(x: area.midX - side / 2, y: top, width: side, height: side),
