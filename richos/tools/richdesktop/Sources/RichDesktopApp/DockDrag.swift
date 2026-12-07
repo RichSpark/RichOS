@@ -95,6 +95,7 @@ final class DockDrag {
     private var windows: [UUID: NativeWindow] = [:]
     private var layout = DockArrangement()
     private var history = DockHistory()
+    private var madeLayoutChange = false
     private let borrowed: Bool
     private var resting: RestingDesktop
     var edited: (DockChange, DockChange?) -> DockChange.CanvasEdit? = { _, _ in nil }
@@ -108,9 +109,11 @@ final class DockDrag {
         var entry = DockChange(name: name, before: layout, after: layout, original: picture, result: [:])
         entry.canvas = .init(before: before, after: after)
         history.record(entry)
+        madeLayoutChange = true
         changed()
     }
     var arrangement: DockArrangement { layout }
+    var showsUndo: Bool { madeLayoutChange || !layout.groups.isEmpty }
     var busy: Bool { press != nil || grip != nil || pending != nil }
     private var suspended = Set<UUID>()
     private var needsExactCheck = Set<UUID>()
@@ -1019,7 +1022,10 @@ final class DockDrag {
                 verified.join = change.join
                 verified.canvas = edited(verified, undoing)
                 if let undoing { history.consume(undoing) }
-                else if recordUndo { history.record(verified, returningFromFill: returningFromFill) }
+                else if recordUndo {
+                    history.record(verified, returningFromFill: returningFromFill)
+                    madeLayoutChange = true
+                }
             } else if let nativeResize {
                 layout.releaseChangedMember(nativeResize, scale: 1 / request.tolerance)
                 notice("The group couldn’t take that size. Check the separate window.")

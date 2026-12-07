@@ -385,7 +385,7 @@ final class DesktopPanels: NSObject {
     private func hint(_ action: Action) -> String {
         let text: String
         switch action {
-        case .undo: text = undoName ?? action.title
+        case .undo: text = undoName ?? "Nothing to undo"
         case .back: text = previousName.map { "Back to " + $0 } ?? "Back: nothing earlier"
         case .forward: text = nextName.map { "Forward to " + $0 } ?? "Forward: nothing later"
         default: text = action.title

@@ -1250,7 +1250,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let next = historyIndex + 1 < history.count ? viewName(history[historyIndex + 1]) : nil
         controls.set(coordinates: coordinates, enabled: enabled, selected: selected, depth: depth,
                      yielded: backgroundOnly || authorizingAccessibility,
-                     previous: previous, next: next, showsUndo: docking.undoTitle != nil || !docking.arrangement.groups.isEmpty,
+                     previous: previous, next: next, showsUndo: docking.showsUndo,
                      showsMembers: inWorkingView, showsUpdate: showUpdate)
         surface.controlsInset = 0
         canvasActions.isHidden = (yieldsControls && paused == nil) ||
