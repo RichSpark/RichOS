@@ -181,19 +181,17 @@ public struct DockDrop {
     /// Reserve the middle for ordinary overlap. Broader spans sit closer to
     /// the outside. On small targets omit extra choices from the pointer path.
     static func pads(on r: CGRect, side: DockSide, count: Int) -> [CGRect] {
-        let small = r.width < 440 || r.height < 330
-        let w: CGFloat = small ? 66 : 84, h: CGFloat = small ? 44 : 56
-        let depth = side.horizontal ? w : h
-        let room = (side.horizontal ? r.width - w : r.height - h) / 2 - 14
-        let n = min(count, max(0, Int((room + 7) / (depth + 7))))
+        let size: CGFloat = 44
+        let room = (side.horizontal ? r.width - size : r.height - size) / 2 - 14
+        let n = min(count, max(0, Int((room + 7) / (size + 7))))
         return (0..<n).map { index in
-            let inset = 14 + CGFloat(n - index - 1) * (depth + 7)
-            var pad = CGRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h)
+            let inset = 14 + CGFloat(n - index - 1) * (size + 7)
+            var pad = CGRect(x: r.midX - size / 2, y: r.midY - size / 2, width: size, height: size)
             switch side {
             case .left: pad.origin.x = r.minX + inset
-            case .right: pad.origin.x = r.maxX - inset - w
+            case .right: pad.origin.x = r.maxX - inset - size
             case .above: pad.origin.y = r.minY + inset
-            case .below: pad.origin.y = r.maxY - inset - h
+            case .below: pad.origin.y = r.maxY - inset - size
             }
             return pad
         }
