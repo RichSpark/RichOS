@@ -227,3 +227,39 @@ struct ConnectedWindowLine {
         return (result, stopped)
     }
 }
+
+struct WindowEdgeResizePlan {
+    let source: WindowOrderEntry
+    let lines: [ConnectedWindowLine]
+
+    struct Result {
+        var frames: [CGWindowID: CGRect] = [:]
+        var stopped: [ConnectedWindowLine.Member] = []
+    }
+
+    func frames(toward proposed: CGRect, minimums: [CGWindowID: CGSize], canCompact: Bool,
+                compact: Set<CGWindowID>) -> Result {
+        var result = Result()
+        for line in lines {
+            guard let edge = line.members.first?.edge else { continue }
+            let delta = edge.at(proposed) - edge.at(source.frame)
+            let (adjusted, stopped) = line.limit(delta) { number in
+                let icon = CGSize(width: 96, height: 96)
+                if compact.contains(number) { return icon }
+                guard let minSize = minimums[number] else { return .zero }
+                if canCompact, let member = line.members.first(where: { $0.row.number == number }) {
+                    let extent = edge.length(of: member.row.frame) + (member.edge.leading ? -delta : delta)
+                    let smallest = edge.acrossWidth ? minSize.width : minSize.height
+                    if extent < smallest - 14 { return icon }
+                }
+                return minSize
+            }
+            if let stopped { result.stopped.append(stopped) }
+            for member in line.members {
+                let number = member.row.number
+                result.frames[number] = member.edge.resize(result.frames[number] ?? member.row.frame, by: adjusted)
+            }
+        }
+        return result
+    }
+}

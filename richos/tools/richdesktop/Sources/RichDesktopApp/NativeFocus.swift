@@ -58,6 +58,10 @@ final class NativeFocus {
 
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     private(set) var members: [NativeWindow] = []
+    func showMember(_ window: NativeWindow, visible: Bool) {
+        members.removeAll { $0.identity == window.identity }
+        if visible { members.append(window) }
+    }
     private var parentOrder: NativeOrder?
     var trackingCommand: () -> Bool = { false }
     var orderIssue: (() -> Void)?

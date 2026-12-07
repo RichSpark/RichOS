@@ -192,6 +192,7 @@ final class DesktopGestures: NSObject {
         var display: DisplayCoordinates
         var home: RestingDesktop.Display
         var homeFrame: CGRect
+        let working: Bool
         let panel: DesktopControlPanel
     }
 
@@ -205,6 +206,7 @@ final class DesktopGestures: NSObject {
         let targets: CanvasGeometry.SweepTargets
         let resize: WindowOrderEntry?
         var resizeDrag: DesktopResizeDrag?
+        var resizeLines: [ConnectedWindowLine] = []
         var didDrag = false
         var resizeSuffix = ""
     }
@@ -232,6 +234,7 @@ final class DesktopGestures: NSObject {
     private var tileResizeStack: [WindowOrderEntry] = []
     private var tileResizeLines: [WindowEdge: ConnectedWindowLine] = [:]
     private var tileResizeNoticed: [WindowEdge: CGWindowID] = [:]
+    private var mixedTileResize: WindowOrderEntry?
     private var overlay: NSPanel?
     private let picture = DesktopGesturePicture()
     private var armed = false
@@ -239,8 +242,9 @@ final class DesktopGestures: NSObject {
     private var armHoverRow: WindowOrderEntry?
     private var armHoverAccess: DesktopWindowAccess?
     private var armHoverCheck: Task<Void, Never>?
-    var ownsPointer: Bool { armed || gesture != nil }
+    var ownsPointer: Bool { armed || gesture != nil || tileResizeDrag != nil || tileMoveMagnet != nil }
     private(set) var tiles: [WindowIdentity: Tile] = [:]
+    private(set) var workingTiles: [WindowIdentity: Tile] = [:]
     var waitingForDisplay: Int {
         let present = Set(displays.compactMap { RestingDesktop.Display(coordinates: $0)?.id })
         return tiles.values.count { !present.contains($0.home.id) }
@@ -248,7 +252,9 @@ final class DesktopGestures: NSObject {
     private var visible = false
     var onSweep: (([WindowOrderEntry], DisplayCoordinates) -> Void)?
     enum ResizePhase { case change, release, cancel }
-    var onResize: ((WindowOrderEntry, CGRect, DisplayCoordinates, Bool, ResizePhase) -> Void)?
+    var onResize: ((WindowOrderEntry, CGRect, DisplayCoordinates, Bool, ResizePhase, [ConnectedWindowLine], Bool) -> Void)?
+    var nativeMembers: Set<CGWindowID>?
+    var linkedWindows = Set<CGWindowID>()
     var onOpen: ((WindowIdentity) -> Void)?
     var onResizeLimit: ((String) -> Void)?
     var onDisarm: (() -> Void)?
@@ -260,7 +266,7 @@ final class DesktopGestures: NSObject {
         input.lost = { [weak self] in self?.cancel() }
     }
 
-    func enable(_ enabled: Bool, showTiles: Bool) {
+    func enable(_ enabled: Bool, showTiles: Bool, showWorkingTiles: Bool = false) {
         let next = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
         if displays != next {
             displays = next
@@ -270,7 +276,12 @@ final class DesktopGestures: NSObject {
             relocateTiles()
         }
         if !enabled { cancel() }
+        input.observeNativeEdges(enabled, excluding: linkedWindows, within: nativeMembers)
         if enabled { input.start() }
+        for tile in workingTiles.values where tile.panel.isVisible != showWorkingTiles {
+            if showWorkingTiles { tile.panel.orderFrontRegardless() }
+            else { tile.panel.orderOut(nil) }
+        }
         if visible != showTiles {
             visible = showTiles
             if !visible { deselect() }
@@ -303,7 +314,7 @@ final class DesktopGestures: NSObject {
     }
 
     func add(_ window: NativeWindow, at frame: CGRect, on display: DisplayCoordinates, minimum: CGSize,
-             parked: CGRect, record: CompactRecord) {
+             parked: CGRect, record: CompactRecord, working: Bool = false) {
         let frame = Self.tileFrame(frame, in: display.nativeSafeFrame)
         let panel = DesktopControlPanel(contentRect: display.appKitRect(fromNative: frame),
                                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -330,16 +341,18 @@ final class DesktopGestures: NSObject {
         }
         button.onCancel = { [weak self] in
             guard let self else { return }
-            self.clearTileResize()
-            if let tile = self.tiles[identity] { self.update(tile, to: tile.frame, remember: false) }
+            self.cancelTileResize()
+            if let tile = self.visibleTile(identity) { self.update(tile, to: tile.frame, remember: false) }
             self.deselect()
         }
         panel.title = window.displayName
         panel.contentView = button
         panel.backgroundColor = .clear
-        tiles[identity] = Tile(window: window, minimum: minimum, parkedFrame: parked, frame: frame, display: display,
-                               home: record.home, homeFrame: record.frame, panel: panel)
-        if visible { panel.orderFrontRegardless() }
+        let tile = Tile(window: window, minimum: minimum, parkedFrame: parked, frame: frame, display: display,
+                        home: record.home, homeFrame: record.frame, working: working, panel: panel)
+        if working { workingTiles[identity] = tile }
+        else { tiles[identity] = tile }
+        if working || visible { panel.orderFrontRegardless() }
     }
 
     func update(_ tile: Tile, to frame: CGRect, on display: DisplayCoordinates? = nil, remember: Bool = true) {
@@ -347,7 +360,7 @@ final class DesktopGestures: NSObject {
         if let display { tile.display = display }
         let frame = Self.tileFrame(frame, in: tile.display.nativeSafeFrame)
         tile.frame = frame
-        if remember, displays.contains(where: { RestingDesktop.Display(coordinates: $0)?.id == tile.home.id }),
+        if remember, !tile.working, displays.contains(where: { RestingDesktop.Display(coordinates: $0)?.id == tile.home.id }),
            let home = RestingDesktop.Display(coordinates: tile.display),
            var saved = compactRecords.first(where: { $0.identity.identity == tile.window.identity }) {
             tile.home = home
@@ -357,7 +370,8 @@ final class DesktopGestures: NSObject {
             _ = record(saved)
         }
         tile.panel.setFrame(tile.display.appKitRect(fromNative: frame), display: true)
-        tiles[tile.window.identity] = tile
+        if tile.working { workingTiles[tile.window.identity] = tile }
+        else { tiles[tile.window.identity] = tile }
     }
 
     static func tileFrame(_ frame: CGRect, in safe: CGRect) -> CGRect {
@@ -400,12 +414,13 @@ final class DesktopGestures: NSObject {
 
     private func dragTile(_ identity: WindowIdentity, from original: CGRect, at point: CGPoint,
                           by delta: CGPoint, ended: Bool) {
-        guard visible, let tile = tiles[identity] else { return }
+        guard let tile = visibleTile(identity), tile.panel.isVisible else { return }
         deselect()
         let display = tile.display
         var proposed = original.offsetBy(dx: delta.x, dy: delta.y)
         if DesktopResizeDrag.isAtEdge(point, of: original) {
-            proposed = resizeTile(tile, from: original, at: point, by: delta, ended: ended)
+            guard let resized = resizeTile(tile, from: original, at: point, by: delta, ended: ended) else { return }
+            proposed = resized
         } else {
             let center = CGPoint(x: proposed.midX, y: proposed.midY)
             if let screen = displays.first(where: { $0.appKitFrame.contains(center) }) {
@@ -434,7 +449,7 @@ final class DesktopGestures: NSObject {
     }
 
     private func resizeTile(_ tile: Tile, from original: CGRect, at point: CGPoint,
-                            by delta: CGPoint, ended: Bool) -> CGRect {
+                            by delta: CGPoint, ended: Bool) -> CGRect? {
         let display = tile.display
         let base = display.nativeRect(fromAppKit: original)
         let start = display.nativeRect(fromAppKit: CGRect(origin: point, size: .zero)).origin
@@ -444,8 +459,8 @@ final class DesktopGestures: NSObject {
                                       process: ProcessInfo.processInfo.processIdentifier, frame: base)
         if tileResizeDrag == nil {
             tileResizeStack = stack(on: display)
-            let peers = exposedWindowEdges(in: tileResizeStack, on: display.nativeFrame, excluding: [source.number])
-                .filter { self.tile(number: $0.number) != nil }
+            let peers = exposedWindowEdges(in: tileResizeStack, on: display.nativeFrame,
+                                           excluding: linkedWindows.union([source.number]))
             tileResizeLines = Dictionary(uniqueKeysWithValues: resize.edges.map {
                 ($0, ConnectedWindowLine(source: source, edge: $0, peers: peers, tolerance: 0.5 / display.scale))
             })
@@ -453,6 +468,22 @@ final class DesktopGestures: NSObject {
         tileResizeDrag = resize
         let nativeDelta = CGPoint(x: delta.x, y: -delta.y)
         var frame = resize.frame(from: base, by: nativeDelta, inside: limit, minimum: Self.tileMinimum)
+        let mixed = tileResizeLines.values.contains { line in
+            line.members.dropFirst().contains { self.tile(number: $0.row.number) == nil }
+        }
+        if mixed {
+            let lines = resize.edges.compactMap { tileResizeLines[$0] }
+            let neighbors = Set(lines.flatMap { $0.members.map(\.row.number) })
+            let proposed = frame
+            frame = resize.aligned(frame, of: source, beside: tileResizeStack, inside: display.nativeSafeFrame,
+                                   screen: display.nativeFrame, minimum: Self.tileMinimum, excluding: neighbors) {
+                !ended || WindowAccessibility.row($0.number) == $0
+            }
+            mixedTileResize = source
+            if ended { clearTileResize() }
+            onResize?(source, frame, display, frame != proposed, ended ? .release : .change, lines, false)
+            return nil
+        }
         var stopped: String?
         func limited(_ edge: WindowEdge, _ movement: CGFloat) -> (CGFloat, ConnectedWindowLine.Member?) {
             tileResizeLines[edge]?.limit(movement) { _ in Self.tileMinimum } ?? (movement, nil)
@@ -512,13 +543,22 @@ final class DesktopGestures: NSObject {
         return display.appKitRect(fromNative: frame)
     }
 
+    private func cancelTileResize() {
+        if let hit = mixedTileResize, let tile = tile(number: hit.number) {
+            onResize?(hit, hit.frame, tile.display, false, .cancel, Array(tileResizeLines.values), false)
+        }
+        clearTileResize()
+    }
+
     private func clearTileResize() {
         guard tileResizeDrag != nil || tileMoveMagnet != nil else { return }
+        let delegated = mixedTileResize != nil
+        mixedTileResize = nil
         tileMoveMagnet = nil
         tileResizeDrag = nil
         tileResizeStack = []
         let members = Set(tileResizeLines.values.flatMap { $0.members.map(\.row.number) })
-        for number in members {
+        for number in members where !delegated {
             if let tile = tile(number: number) {
                 tile.panel.setFrame(tile.display.appKitRect(fromNative: tile.frame), display: true)
             }
@@ -538,14 +578,23 @@ final class DesktopGestures: NSObject {
         tiles.removeValue(forKey: identity)?.panel.close()
     }
 
+    func removeWorkingTile(_ identity: WindowIdentity) {
+        if selectedTile == identity || bubbleTile == identity { deselect() }
+        workingTiles.removeValue(forKey: identity)?.panel.close()
+    }
+
+    private func visibleTile(_ identity: WindowIdentity) -> Tile? {
+        visible ? tiles[identity] : workingTiles[identity]
+    }
+
     func tile(number: CGWindowID) -> Tile? {
-        tiles.values.first { $0.panel.windowNumber == Int(number) }
+        (visible ? tiles : workingTiles).values.first { $0.panel.windowNumber == Int(number) }
     }
 
     func selectTile(_ identity: WindowIdentity) { select(identity) }
 
     private func select(_ identity: WindowIdentity) {
-        guard let tile = tiles[identity], let button = tile.panel.contentView as? DesktopTileButton else { return }
+        guard let tile = visibleTile(identity), let button = tile.panel.contentView as? DesktopTileButton else { return }
         deselect()
         selectedTile = identity
         button.selected = true
@@ -555,7 +604,7 @@ final class DesktopGestures: NSObject {
     }
 
     private func deselect() {
-        if let identity = selectedTile, let button = tiles[identity]?.panel.contentView as? DesktopTileButton {
+        if let identity = selectedTile, let button = visibleTile(identity)?.panel.contentView as? DesktopTileButton {
             button.selected = false
         }
         selectedTile = nil
@@ -566,7 +615,7 @@ final class DesktopGestures: NSObject {
     }
 
     private func tileHover(_ identity: WindowIdentity, inside: Bool) {
-        guard visible, selectedTile == nil else { return }
+        guard visibleTile(identity)?.panel.isVisible == true, selectedTile == nil else { return }
         bubbleTimer?.invalidate()
         let timer = Timer(timeInterval: inside ? 0.38 : 0.26, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -580,7 +629,7 @@ final class DesktopGestures: NSObject {
     }
 
     private func showBubble(for identity: WindowIdentity, selected: Bool) {
-        guard let tile = tiles[identity] else { return }
+        guard let tile = visibleTile(identity) else { return }
         bubble?.close()
         let panel = DesktopControlPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                         backing: .buffered, defer: false)
@@ -633,15 +682,17 @@ final class DesktopGestures: NSObject {
     }
 
     func stack(on display: DisplayCoordinates) -> [WindowOrderEntry] {
-        let parked = Set(tiles.values.map { $0.window.identity.number })
+        let parked = Set((visible ? tiles : workingTiles).values.map { $0.window.identity.number })
         return WindowAccessibility.order().filter { row in
             !parked.contains(row.number) && row.frame.intersects(display.nativeSafeFrame) &&
-                (row.process != ProcessInfo.processInfo.processIdentifier || tile(number: row.number) != nil)
+                (tile(number: row.number) != nil || (nativeMembers?.contains(row.number) != false &&
+                    row.process != ProcessInfo.processInfo.processIdentifier))
         }
     }
 
     func cancel(notifyResize: Bool = true) {
-        clearTileResize()
+        if notifyResize { cancelTileResize() }
+        else { clearTileResize() }
         sweepProbe?.cancel()
         sweepProbe = nil
         sweepPicture = nil
@@ -649,7 +700,7 @@ final class DesktopGestures: NSObject {
         blockedSweepRows.removeAll()
         stopArmHover()
         if notifyResize, let gesture, let row = gesture.resize {
-            onResize?(row, row.frame, gesture.display, false, .cancel)
+            onResize?(row, row.frame, gesture.display, false, .cancel, gesture.resizeLines, gesture.kind == .resize)
         }
         if armed {
             armed = false
@@ -743,8 +794,8 @@ final class DesktopGestures: NSObject {
             guard let kind = event.gesture, input.ready,
                   let display = displays.first(where: { $0.nativeSafeFrame.contains(event.point) }) else { return }
             let stack = stack(on: display)
-            let hit = kind == .resize ? DesktopResizeDrag.window(at: event.point, in: stack) : nil
-            if kind == .resize && hit == nil { cancel(); return }
+            let hit = kind.resizes ? event.pressedWindow ?? DesktopResizeDrag.window(at: event.point, in: stack) : nil
+            if kind.resizes && hit == nil { cancel(); return }
             let members = stack.map { CanvasGeometry.Member(id: UUID(), frame: $0.frame, groups: []) }
             gesture = Gesture(start: event.point, display: display, press: event.press, kind: kind, stack: stack,
                               numbers: Dictionary(uniqueKeysWithValues: zip(members.map(\.id), stack.map(\.number))),
@@ -758,26 +809,39 @@ final class DesktopGestures: NSObject {
         if released { cancel(notifyResize: false) }
         guard (gesture.didDrag || hypot(delta.x, delta.y) >= 4), input.ready else {
             if released, let row = gesture.resize {
-                onResize?(row, row.frame, gesture.display, false, .cancel)
+                onResize?(row, row.frame, gesture.display, false, .cancel, gesture.resizeLines, gesture.kind == .resize)
             }
             return
         }
         self.gesture?.didDrag = true
-        if gesture.kind == .resize, let hit = gesture.resize, var drag = gesture.resizeDrag {
+        if gesture.kind.resizes, let hit = gesture.resize, var drag = gesture.resizeDrag {
             let safe = gesture.display.nativeSafeFrame
             let proposed = drag.frame(from: hit.frame, by: delta, inside: safe, minimum: Self.tileMinimum)
+            let lines: [ConnectedWindowLine]
+            if gesture.resizeLines.isEmpty {
+                let peers = exposedWindowEdges(in: gesture.stack, on: gesture.display.nativeFrame,
+                                               excluding: linkedWindows.union([hit.number]))
+                lines = drag.edges.map { edge in
+                    ConnectedWindowLine(source: hit, edge: edge, peers: peers, tolerance: 0.5 / gesture.display.scale)
+                }
+            } else {
+                lines = gesture.resizeLines
+            }
+            let connected = Set(lines.flatMap { $0.members.map(\.row.number) })
             let frame = drag.aligned(proposed, of: hit, beside: gesture.stack, inside: safe,
-                                     screen: gesture.display.nativeFrame, minimum: Self.tileMinimum) { neighbor in
+                                     screen: gesture.display.nativeFrame, minimum: Self.tileMinimum,
+                                     excluding: connected) { neighbor in
                 !released || WindowAccessibility.row(neighbor.number) == neighbor
             }
             if !released {
                 self.gesture?.resizeDrag = drag
+                self.gesture?.resizeLines = lines
                 let label = resizeSize(frame) + gesture.resizeSuffix
                 draw(rectangle: frame, frames: [], display: gesture.display, snaps: drag.snaps,
                      fill: false, caption: label, pointer: event.point)
                 if !gesture.didDrag { announceResize(label) }
             }
-            onResize?(hit, frame, gesture.display, frame != proposed, released ? .release : .change)
+            onResize?(hit, frame, gesture.display, frame != proposed, released ? .release : .change, lines, gesture.kind == .resize)
         } else {
             let rectangle = CGRect(origin: gesture.start, size: CGSize(width: delta.x, height: delta.y))
                 .standardized.intersection(gesture.display.nativeSafeFrame)
@@ -863,6 +927,13 @@ final class DesktopGestures: NSObject {
                              userInfo: [.announcement: label, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
+    func showResizeLine(_ guides: [CGRect], label: String?, on display: DisplayCoordinates) {
+        let pointer = display.nativeRect(fromAppKit: CGRect(origin: NSEvent.mouseLocation, size: .zero)).origin
+        let snaps = picture.snaps
+        draw(rectangle: .zero, frames: [], display: display, fill: false, caption: label, pointer: pointer, guides: guides)
+        if label?.contains("smallest") != true { picture.snaps = snaps }
+    }
+
     func showMagnet(_ snaps: [WindowMagnet.Snap], frame: CGRect, on display: DisplayCoordinates) {
         if snaps.isEmpty {
             overlay?.orderOut(nil)
@@ -904,7 +975,7 @@ final class DesktopGestures: NSObject {
             panel.contentView = picture
             overlay = panel
         }
-        overlay?.orderFrontRegardless()
+        if overlay?.isVisible == false { overlay?.orderFrontRegardless() }
     }
 }
 

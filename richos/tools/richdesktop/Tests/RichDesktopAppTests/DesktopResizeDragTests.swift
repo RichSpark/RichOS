@@ -120,7 +120,7 @@ final class DesktopResizeDragTests: XCTestCase {
         let placed = magnet.moving(start, beside: [peer], inside: display, screen: display)
         XCTAssertEqual(placed.origin, CGPoint(x: 740, y: 250))
         XCTAssertEqual(magnet.snaps.map(\.kind), [.flush, .line])
-        let free = start.offsetBy(dx: 11, dy: 10)
+        let free = start.offsetBy(dx: 11, dy: 30)
         XCTAssertEqual(magnet.moving(free, beside: [peer], inside: display, screen: display), free)
     }
 
