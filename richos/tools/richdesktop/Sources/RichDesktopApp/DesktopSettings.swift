@@ -217,7 +217,7 @@ struct DesktopSettings: View {
                     }
                     note("Drag a title bar onto an edge picture, or choose Dock… in the menu. Turning this off pauses links. When you turn it back on, only unchanged groups reconnect. Saved Views stay available.")
                     if docking {
-                        note("Accessibility lets RichDesktop identify, move and resize windows and handle Esc during a drag. Screen Recording is optional for thumbnails.")
+                        note("Accessibility lets RichDesktop identify, move and resize windows and handle Esc during a drag.")
                         if access {
                             Label("Accessibility allowed", systemImage: "checkmark.circle")
                                 .font(.system(size: 14)).padding(.bottom, 8)
@@ -279,16 +279,12 @@ struct DesktopSettings: View {
                         }
                     }
                     note("The desktop shows through sharply. Names and icons follow the brightness behind them.")
-                    if !screenRecording {
-                        if UserDefaults.standard.bool(forKey: CompactWindowCovers.permissionOfferedKey) {
-                            row("Screen Recording for compact window edges") {
-                                Button("Allow…") { screenRecording = CGRequestScreenCaptureAccess() }
-                            }
-                        } else if through {
-                            row("Screen Recording for adaptive labels") {
-                                Button("Allow…") { screenRecording = CGRequestScreenCaptureAccess() }
-                            }
+                    let offered = UserDefaults.standard.bool(forKey: CompactWindowCovers.permissionOfferedKey)
+                    if !screenRecording && (offered || through) {
+                        row("Screen Recording") {
+                            Button("Allow…") { screenRecording = CGRequestScreenCaptureAccess() }
                         }
+                        note(CompactWindowCovers.permissionExplanation + " It also enables thumbnails and adaptive labels.")
                     }
                     row("Reduce Transparency (macOS)") { Text(reduceTransparency ? "On" : "Off") }
                     if reduceTransparency { note("The panels are solid while Reduce Transparency is on.") }

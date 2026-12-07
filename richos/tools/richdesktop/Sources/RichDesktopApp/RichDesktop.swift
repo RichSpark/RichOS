@@ -2458,7 +2458,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let key = CompactWindowCovers.permissionOfferedKey
         if !CGPreflightScreenCaptureAccess(), !UserDefaults.standard.bool(forKey: key) {
             UserDefaults.standard.set(true, forKey: key)
-            showFocusNotice(app + " is compact. Allow Screen Recording to hide the original window’s screen edge.",
+            showFocusNotice(app + " is compact. " + CompactWindowCovers.permissionExplanation,
                             for: .seconds(10), actionTitle: "Allow Screen Recording") { [weak self] in
                 self?.dismissFocusNotice()
                 self?.requestPreviewPermission(ifNeeded: true)

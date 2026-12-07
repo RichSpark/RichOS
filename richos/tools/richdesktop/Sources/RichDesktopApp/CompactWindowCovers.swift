@@ -6,6 +6,7 @@ import ScreenCaptureKit
 @MainActor
 final class CompactWindowCovers {
     static let permissionOfferedKey = "OfferedCompactWindowScreenRecording"
+    static let permissionExplanation = "Screen Recording is needed to get rid of a small imperfection macOS leaves at the bottom right edge of the screen."
 
     private struct Key: Hashable {
         let display: CGDirectDisplayID
