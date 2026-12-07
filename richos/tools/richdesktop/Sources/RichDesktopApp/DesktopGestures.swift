@@ -400,13 +400,17 @@ final class DesktopGestures: NSObject {
                       width: width, height: height)
     }
 
-    static func displayIndex(for center: CGPoint, in frames: [CGRect]) -> Int? {
+    static func displayIndex(for center: CGPoint, in frames: [CGRect], keeping start: Int? = nil) -> Int? {
         func distance(_ frame: CGRect) -> CGFloat {
             let dx = max(0, frame.minX - center.x, center.x - frame.maxX)
             let dy = max(0, frame.minY - center.y, center.y - frame.maxY)
             return dx * dx + dy * dy
         }
-        return frames.indices.min { distance(frames[$0]) < distance(frames[$1]) }
+        return frames.indices.min { left, right in
+            let a = distance(frames[left])
+            let b = distance(frames[right])
+            return a == b ? left == start : a < b
+        }
     }
 
     private func relocateTiles() {
@@ -462,7 +466,8 @@ final class DesktopGestures: NSObject {
         if ended {
             clearTileResize()
             let center = CGPoint(x: proposed.midX, y: proposed.midY)
-            let index = Self.displayIndex(for: center, in: displays.map(\.appKitFrame))
+            let start = displays.firstIndex { $0.id == display.id }
+            let index = Self.displayIndex(for: center, in: displays.map(\.appKitFrame), keeping: start)
             let destination = index.map { displays[$0] } ?? display
             update(tile, to: destination.nativeRect(fromAppKit: proposed), on: destination)
         } else {

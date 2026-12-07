@@ -119,6 +119,7 @@ final class DesktopResizeDragTests: XCTestCase {
         let right = CGRect(x: 2000, y: 75, width: 800, height: 600)
         XCTAssertEqual(DesktopGestures.displayIndex(for: CGPoint(x: 1924, y: 360), in: [left, right]), 0)
         XCTAssertEqual(DesktopGestures.displayIndex(for: CGPoint(x: 1999, y: 360), in: [left, right]), 1)
+        XCTAssertEqual(DesktopGestures.displayIndex(for: CGPoint(x: 1960, y: 360), in: [left, right], keeping: 1), 1)
         XCTAssertEqual(DesktopGestures.tileFrame(CGRect(x: 1919, y: 1065, width: 4, height: 5), in: left).size,
                        CGSize(width: 96, height: 96))
         let clamped = DesktopGestures.tileFrame(CGRect(x: 1900, y: 640, width: 175, height: 150), in: right)
