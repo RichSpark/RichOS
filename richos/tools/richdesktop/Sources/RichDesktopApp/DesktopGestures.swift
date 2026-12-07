@@ -147,6 +147,11 @@ final class DesktopGestures: NSObject {
         var parkingX: CGFloat
         var observed: CGRect?
         var name: String?
+        var bundle: String?
+
+        var canRecoverOnRelaunch: Bool {
+            bundle != nil && observed.map { abs($0.minX - parkingX) < 0.5 } == true
+        }
     }
 
     private static let recordURL = FileManager.default.homeDirectoryForCurrentUser
@@ -286,8 +291,13 @@ final class DesktopGestures: NSObject {
             return displays.contains { row.frame.intersection($0.nativeFrame).width > 1 }
         }
         for tile in gone {
-            remove(tile.window.identity)
-            clearRecord(tile.window.identity)
+            let identity = tile.window.identity
+            remove(identity)
+            if !tile.window.application.isTerminated || !compactRecords.contains(where: {
+                $0.identity.identity == identity && $0.canRecoverOnRelaunch
+            }) {
+                clearRecord(identity)
+            }
         }
     }
 
