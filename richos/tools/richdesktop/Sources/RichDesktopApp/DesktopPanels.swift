@@ -139,6 +139,7 @@ final class DesktopPanels: NSObject {
     private var previousName: String?
     private var nextName: String?
     private var coordinates: DisplayCoordinates?
+    private let wallpaperInk = DockWallpaperInk()
     private var refreshing = false
     private var yielded = false
     private var disabled: Set<Action> = []
@@ -551,6 +552,11 @@ final class DesktopPanels: NSObject {
             recordPlacement(labels ? "split with names" : "split icons")
             show(left, at: leading, actions: primary, labels: labels, depth: depth, vertical: axis.vertical)
             show(right, at: trailing, actions: secondary, labels: labels, depth: nil, vertical: axis.vertical)
+            if seeThrough && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+                wallpaperInk.update(on: coordinates)
+                left.applyWallpaperInk(wallpaperInk)
+                right.applyWallpaperInk(wallpaperInk)
+            }
             return
         }
 
@@ -735,6 +741,13 @@ private final class DockPanel: DesktopControlPanel {
         return convertToScreen(button.convert(button.bounds, to: nil))
     }
 
+    func applyWallpaperInk(_ wallpaper: DockWallpaperInk) {
+        glass.layoutSubtreeIfNeeded()
+        glass.applyWallpaperInk { rect in
+            wallpaper.useDarkInk(in: convertToScreen(rect), light: DesktopDesign(effectiveAppearance).light)
+        }
+    }
+
     func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, thickness: CGFloat, seeThrough: Bool,
                 vertical: Bool, tucked: Bool, leading: Bool, selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, hint: (DesktopPanels.Action) -> String,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
@@ -794,6 +807,12 @@ private final class DockGlass: NSView {
     required init?(coder: NSCoder) { nil }
 
     func button(for action: DesktopPanels.Action) -> NSButton? { buttons[action] }
+
+    func applyWallpaperInk(_ sample: (CGRect) -> Bool?) {
+        for button in buttons.values {
+            button.darkWallpaperInk = sample(button.convert(button.bounds, to: nil))
+        }
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func scrollWheel(with event: NSEvent) { handleScroll?(event) }
@@ -868,7 +887,10 @@ private final class DockGlass: NSView {
         layer?.borderColor = palette.glassEdge(solid: solid).cgColor
         layer?.borderWidth = 1
         window?.hasShadow = solid
-        for button in buttons.values { button.outlinedInk = !solid }
+        for button in buttons.values {
+            button.outlinedInk = !solid
+            if solid { button.darkWallpaperInk = nil }
+        }
     }
 }
 
@@ -973,6 +995,9 @@ private final class DockButton: NSButton {
     var outlinedInk = false {
         didSet { if outlinedInk != oldValue { needsDisplay = true } }
     }
+    var darkWallpaperInk: Bool? {
+        didSet { if darkWallpaperInk != oldValue { needsDisplay = true } }
+    }
     private var hovering = false
     private var tracking: NSTrackingArea?
     private static let font = DesktopFonts.text(16, weight: .medium)
@@ -1075,10 +1100,14 @@ private final class DockButton: NSButton {
                                         tX: named ? 13 : (bounds.width - iconSize) / 2,
                                         tY: (bounds.height - iconSize) / 2)
         icon.transform(using: transform)
-        let ink = palette.ink
+        let sampledInk = isSelected ? nil : darkWallpaperInk
+        let ink = sampledInk.map {
+            $0 ? NSColor(srgbRed: 0.047, green: 0.075, blue: 0.133, alpha: 1)
+               : NSColor(srgbRed: 0.933, green: 0.945, blue: 0.965, alpha: 1)
+        } ?? palette.ink
         let opacity: CGFloat = isEnabled ? 1 : 0.45
         let outline = outlinedInk && !isSelected
-            ? (palette.light ? NSColor.white : .black).withAlphaComponent(0.9 * opacity)
+            ? ((sampledInk ?? palette.light) ? NSColor.white : .black).withAlphaComponent(0.9 * opacity)
             : nil
         if let outline {
             outline.setStroke()
@@ -1107,6 +1136,93 @@ private final class DockButton: NSButton {
     }
 
     @objc private func invoke() { perform(command) }
+}
+
+@MainActor
+private final class DockWallpaperInk {
+    private struct Picture: Equatable {
+        let url: URL
+        let modified: Date?
+        let display: DisplayCoordinates
+        let appearance: NSAppearance.Name?
+        let scaling: UInt
+        let clips: Bool
+        let fill: NSColor
+    }
+
+    private let width = 160
+    private let height = 100
+    private var picture: Picture?
+    private var colors: [UInt8] = []
+
+    func update(on display: DisplayCoordinates) {
+        let workspace = NSWorkspace.shared
+        guard let screen = NSScreen.screens.first(where: { $0.frame == display.appKitFrame }),
+              let url = workspace.desktopImageURL(for: screen), url.isFileURL else {
+            picture = nil
+            colors = []
+            return
+        }
+        let options = workspace.desktopImageOptions(for: screen) ?? [:]
+        let next = Picture(url: url, modified: try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                           display: display, appearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]),
+                           scaling: (options[.imageScaling] as? NSNumber)?.uintValue ?? NSImageScaling.scaleProportionallyUpOrDown.rawValue,
+                           clips: options[.allowClipping] as? Bool ?? true, fill: options[.fillColor] as? NSColor ?? .black)
+        guard next != picture else { return }
+        picture = next
+        colors = rasterize(next)
+    }
+
+    private func rasterize(_ picture: Picture) -> [UInt8] {
+        guard let image = NSImage(contentsOf: picture.url),
+              let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: colorSpace,
+                                      bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
+                                        CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        let extent = picture.display.appKitFrame.size
+        let size = CGSize(width: CGFloat(source.width) / picture.display.scale,
+                          height: CGFloat(source.height) / picture.display.scale)
+        let widthScale = extent.width / size.width
+        let heightScale = extent.height / size.height
+        let fitted: CGSize
+        switch NSImageScaling(rawValue: picture.scaling) {
+        case .scaleAxesIndependently: fitted = extent
+        case .scaleNone: fitted = size
+        case .scaleProportionallyDown:
+            let ratio = min(1, widthScale, heightScale)
+            fitted = CGSize(width: size.width * ratio, height: size.height * ratio)
+        default:
+            let ratio = picture.clips ? max(widthScale, heightScale) : min(widthScale, heightScale)
+            fitted = CGSize(width: size.width * ratio, height: size.height * ratio)
+        }
+        context.scaleBy(x: CGFloat(width) / extent.width, y: CGFloat(height) / extent.height)
+        context.setFillColor(picture.fill.cgColor)
+        context.fill(CGRect(origin: .zero, size: extent))
+        context.draw(source, in: CGRect(x: (extent.width - fitted.width) / 2, y: (extent.height - fitted.height) / 2,
+                                        width: fitted.width, height: fitted.height))
+        return Array(UnsafeBufferPointer(start: data, count: width * height * 4))
+    }
+
+    func useDarkInk(in rect: CGRect, light: Bool) -> Bool? {
+        guard let picture, !colors.isEmpty else { return nil }
+        let frame = picture.display.appKitFrame
+        let patch = rect.intersection(frame)
+        guard !patch.isEmpty else { return nil }
+        var brightness = 0.0
+        for offsetX in [0.25, 0.5, 0.75] {
+            for offsetY in [0.25, 0.5, 0.75] {
+                let x = Int((patch.minX + patch.width * offsetX - frame.minX) * CGFloat(width) / frame.width)
+                let y = Int((frame.maxY - patch.minY - patch.height * offsetY) * CGFloat(height) / frame.height)
+                let pixel = (min(height - 1, y) * width + min(width - 1, x)) * 4
+                brightness += 0.2126 * Double(colors[pixel]) + 0.7152 * Double(colors[pixel + 1]) + 0.0722 * Double(colors[pixel + 2])
+            }
+        }
+        let tone = 0.8 * brightness / (9 * 255) + (light ? 0.2 : 0)
+        return tone > 0.52
+    }
 }
 
 private enum DockGeometry {
