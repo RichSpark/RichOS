@@ -29,7 +29,7 @@ final class DockInput: @unchecked Sendable {
                       peers: [WindowOrderEntry]) {
         lock.withLock {
             guard keys.press == press else { return }
-            if let current = magneticMove, current.press == press, current.safe == safe, current.screen == screen {
+            if let current = magneticMove, current.press == press, current.safe == safe, current.screen == screen, current.frame == frame {
                 magneticMove?.peers = peers
             } else {
                 magneticMove = MagneticMove(press: press, start: start, frame: frame, safe: safe, screen: screen, peers: peers)

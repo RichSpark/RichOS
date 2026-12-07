@@ -617,6 +617,13 @@ final class DockDrag {
             frame.maxX - point.x <= 3 || point.y - safe.minY <= 3
     }
 
+    private func moveStart(_ p: Press, on display: DisplayCoordinates, observed: CGRect) -> CGRect {
+        guard display != p.display else { return p.row.frame }
+        // AppKit may change the document's size during a display crossing.
+        // The title grab still has to follow its original origin and pointer.
+        return CGRect(origin: p.row.frame.origin, size: observed.size)
+    }
+
     private func follows(_ p: Press, _ r: CGRect, stack: [WindowOrderEntry] = [],
                          on display: DisplayCoordinates? = nil) -> Bool {
         let display = display ?? p.display
@@ -626,7 +633,7 @@ final class DockDrag {
             row.frame.contains(p.last.point) && abs(row.frame.maxY - r.minY) <= 2 &&
                 p.unchangedWindow(row) != nil
         }?.frame : nil
-        return p.motion.follows(from: p.start, to: p.last.point, original: p.row.frame, now: r,
+        return p.motion.follows(from: p.start, to: p.last.point, original: moveStart(p, on: display, observed: r), now: r,
                                 safe: display.nativeSafeFrame, display: display.nativeFrame, above: above)
     }
 
@@ -693,7 +700,7 @@ final class DockDrag {
             }
             if !competing(p, on: display), !p.pull.canceled,
                follows(p, source.frame, stack: stack, on: display), engage(p) {
-                updateMoveMagnet(p, stack: stack, on: display)
+                updateMoveMagnet(p, stack: stack, on: display, observed: source.frame)
             } else {
                 clearMoveMagnet(p)
             }
@@ -749,7 +756,7 @@ final class DockDrag {
             }
         }
         if moving, (!linked || p.pull.pulled), !p.pull.canceled, p.selected == nil {
-            updateMoveMagnet(p, stack: stack, on: display)
+            updateMoveMagnet(p, stack: stack, on: display, observed: source.frame)
         } else {
             clearMoveMagnet(p)
         }
@@ -821,11 +828,12 @@ final class DockDrag {
         return exposedWindowEdges(in: rows, on: display.nativeFrame, excluding: excluding)
     }
 
-    private func updateMoveMagnet(_ p: Press, stack: [WindowOrderEntry], on display: DisplayCoordinates) {
+    private func updateMoveMagnet(_ p: Press, stack: [WindowOrderEntry], on display: DisplayCoordinates, observed: CGRect) {
         if p.magnetDisplay != display { clearMoveMagnet(p); p.magnetDisplay = display }
-        let frame = DockMotion.endpoint(from: p.start, to: p.last.point, original: p.row.frame, scale: display.scale)
+        let original = moveStart(p, on: display, observed: observed)
+        let frame = DockMotion.endpoint(from: p.start, to: p.last.point, original: original, scale: display.scale)
         let peers = magnetPeers(stack, display: display, excluding: [p.row.number])
-        input.followMagnet(press: p.last.press, start: p.start, frame: p.row.frame,
+        input.followMagnet(press: p.last.press, start: p.start, frame: original,
                            safe: display.nativeSafeFrame, screen: display.nativeFrame, peers: peers)
         let aligned = p.magnet.moving(frame, beside: peers, inside: display.nativeSafeFrame, screen: display.nativeFrame)
         let snaps = p.magnet.snaps
@@ -899,15 +907,17 @@ final class DockDrag {
            p.snapped != nil, p.magnetDisplay == display {
             // Recompute from the actual release so a stale guide cannot
             // move the wrong window or latch after the pointer pulls free.
-            let raw = DockMotion.endpoint(from: p.start, to: p.last.point, original: p.row.frame, scale: display.scale)
+            let original = moveStart(p, on: display, observed: row.frame)
+            let raw = DockMotion.endpoint(from: p.start, to: p.last.point, original: original, scale: display.scale)
             let peers = magnetPeers(stack, display: display, excluding: [p.row.number])
             let safe = display.nativeSafeFrame
             let frame = p.magnet.moving(raw, beside: peers, inside: safe, screen: display.nativeFrame)
             if !p.magnet.snaps.isEmpty, frame != row.frame, safe.contains(frame) {
                 let source = drop.source
                 let request = DockPlacement(windows: p.windows, released: [source: row.frame],
-                                            original: [source: p.row.frame], desired: [source: frame],
-                                            safe: safe, tolerance: 1 / display.scale, permit: DockWritePermit())
+                                            original: [source: display == p.display ? p.row.frame : row.frame],
+                                            desired: [source: frame], safe: safe, tolerance: 1 / display.scale,
+                                            permit: DockWritePermit())
                 submit(request, change: nil)
             }
             return
