@@ -4291,6 +4291,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.desktopReferences = Dictionary(uniqueKeysWithValues: available.filter { !members.contains($0.identity) }
                 .map { ($0.identity, $0) })
             for member in members { self.newReferences.removeValue(forKey: member) }
+            // Rebuilding this visit keeps the documents that already floated
+            // in front. Activating an added window can raise its app's other
+            // document too, and that document is still outside membership.
+            self.focus.ungroupedFrontWindows.formUnion(self.newReferences.keys)
             if saved != nil {
                 let absent = workspace.windows.filter { selectedIDs.contains($0.id) && linked[$0.id] == nil }
                 let known = Dictionary(self.deskWindows.values.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
