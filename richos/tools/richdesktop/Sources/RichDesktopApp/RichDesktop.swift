@@ -4354,8 +4354,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let remaining = motionEnd - ProcessInfo.processInfo.systemUptime
             if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
             guard !Task.isCancelled, self.generation == token else { return }
-            let primary = self.preferredMember ?? (plan?.placesSweepTogether == true
-                ? live.first?.windowID : plan?.layout.primary)
+            let primary = self.preferredMember ?? plan?.layout.primary
             let keyWindow = primary.flatMap { self.liveFrames[$0] == nil ? nil : self.nativeWindows[$0] }
             var needsKeyboardChoice = false
             if let window = keyWindow ?? self.focus.members.first {
