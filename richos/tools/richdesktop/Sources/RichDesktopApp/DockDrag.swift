@@ -905,24 +905,15 @@ final class DockDrag {
         }
         DesktopTiming.record(.dockRelease, span: p.span, outcome: selected == nil ? .canceled : .complete)
         var change = selected?.change
-        if selected == nil, !p.pull.restore, layout.group(of: drop.source) == nil,
-           p.snapped != nil, p.magnetDisplay == display {
-            // Recompute from the actual release so a stale guide cannot
-            // move the wrong window or latch after the pointer pulls free.
-            let original = moveStart(p, on: display, observed: row.frame)
-            let raw = DockMotion.endpoint(from: p.start, to: p.last.point, original: original, scale: display.scale)
-            let peers = magnetPeers(stack, display: display, excluding: [p.row.number])
-            let safe = display.nativeSafeFrame
-            let frame = p.magnet.moving(raw, beside: peers, inside: safe, screen: display.nativeFrame)
-            if !p.magnet.snaps.isEmpty, frame != row.frame, safe.contains(frame) {
-                let source = drop.source
-                let request = DockPlacement(windows: p.windows, released: [source: row.frame],
-                                            original: [source: display == p.display ? p.row.frame : row.frame],
-                                            desired: [source: frame], safe: safe, tolerance: 1 / display.scale,
-                                            permit: DockWritePermit())
-                submit(request, change: nil)
+        if selected == nil, !p.pull.restore, layout.group(of: drop.source) == nil {
+            if display != p.display {
+                settleDisplayCrossing(p, source: drop.source, released: row, on: display)
+                return
             }
-            return
+            if p.snapped != nil, p.magnetDisplay == display {
+                snapReleasedWindow(p, source: drop.source, row: row, on: display, stack: stack)
+                return
+            }
         }
         if selected == nil && !p.pull.restore {
             guard let group = layout.group(of: drop.source) else { return }
@@ -946,6 +937,44 @@ final class DockDrag {
         request.titleEndpoint = (drop.source, DockMotion.endpoint(from: p.start, to: p.last.point,
                                                                   original: p.row.frame, scale: p.scale))
         submit(request, change: change, nudge: !p.pull.canceled && selected == nil)
+    }
+
+    private func settleDisplayCrossing(_ p: Press, source: UUID, released: WindowOrderEntry,
+                                       on display: DisplayCoordinates) {
+        let revision = activity
+        let presses = NativeFocus.presses
+        Task { [weak self] in
+            // WindowServer can finish changing the native window's size
+            // after its owner receives mouse-up on the destination display.
+            try? await Task.sleep(for: .milliseconds(35))
+            guard let self, self.enabled, self.activity == revision, NativeFocus.presses == presses,
+                  self.press == nil, self.pending == nil, self.grip == nil,
+                  self.current(display, scale: display.scale) else { return }
+            let stack = WindowAccessibility.order()
+            guard let row = stack.first(where: { $0.number == released.number && $0.process == released.process }),
+                  display.nativeFrame.contains(CGPoint(x: row.frame.midX, y: row.frame.midY)) else { return }
+            let original = self.moveStart(p, on: display, observed: row.frame)
+            let endpoint = DockMotion.endpoint(from: p.start, to: p.last.point, original: original, scale: display.scale)
+            guard row.frame.origin == released.frame.origin || row.frame.origin == endpoint.origin else { return }
+            self.snapReleasedWindow(p, source: source, row: row, on: display, stack: stack)
+        }
+    }
+
+    private func snapReleasedWindow(_ p: Press, source: UUID, row: WindowOrderEntry,
+                                    on display: DisplayCoordinates, stack: [WindowOrderEntry]) {
+        // Recompute with the observed release size and current peers.
+        let original = moveStart(p, on: display, observed: row.frame)
+        let raw = DockMotion.endpoint(from: p.start, to: p.last.point, original: original, scale: display.scale)
+        let peers = magnetPeers(stack, display: display, excluding: [p.row.number])
+        let safe = display.nativeSafeFrame
+        var magnet = p.magnetDisplay == display ? p.magnet : WindowMagnet()
+        let frame = magnet.moving(raw, beside: peers, inside: safe, screen: display.nativeFrame)
+        guard !magnet.snaps.isEmpty, frame != row.frame, safe.contains(frame) else { return }
+        let request = DockPlacement(windows: p.windows, released: [source: row.frame],
+                                    original: [source: display == p.display ? p.row.frame : row.frame],
+                                    desired: [source: frame], safe: safe, tolerance: 1 / display.scale,
+                                    permit: DockWritePermit())
+        submit(request, change: nil)
     }
 
     private func resized(_ p: Press, drop: DockDrop, frame: CGRect) -> DockChange? {
