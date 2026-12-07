@@ -250,6 +250,12 @@ final class DesktopGestures: NSObject {
         var resizeSuffix = ""
     }
 
+    private struct SweepPicture {
+        let rectangle: CGRect
+        let point: CGPoint
+        let rows: [WindowOrderEntry]
+    }
+
     let input = DockInput(direct: true)
     private var displays: [DisplayCoordinates] = []
     private var mainDisplay: DisplayCoordinates?
@@ -258,6 +264,10 @@ final class DesktopGestures: NSObject {
     private var bubbleTimer: Timer?
     private var bubble: DesktopControlPanel?
     private var gesture: Gesture?
+    private var sweepPicture: SweepPicture?
+    private var sweepProbe: Task<Void, Never>?
+    private var changedSweepRows = Set<CGWindowID>()
+    private var blockedSweepRows = Set<CGWindowID>()
     private var tileResizeDrag: DesktopResizeDrag?
     private var tileResizeStack: [WindowOrderEntry] = []
     private var overlay: NSPanel?
@@ -581,6 +591,11 @@ final class DesktopGestures: NSObject {
 
     func cancel(notifyResize: Bool = true) {
         clearTileResize()
+        sweepProbe?.cancel()
+        sweepProbe = nil
+        sweepPicture = nil
+        changedSweepRows.removeAll()
+        blockedSweepRows.removeAll()
         stopArmHover()
         if notifyResize, let gesture, let row = gesture.resize {
             onResize?(row, row.frame, gesture.display, false, .cancel)
@@ -720,21 +735,56 @@ final class DesktopGestures: NSObject {
             if released {
                 onSweep?(rows, gesture.display)
             } else {
-                let names = Array(rows.prefix(3).compactMap { row in
-                    tile(number: row.number)?.window.application.localizedName ??
-                        NSRunningApplication(processIdentifier: row.process)?.localizedName
-                })
-                let caption: String
-                if rows.isEmpty { caption = "No windows yet" }
-                else if rows.count == 1 { caption = "Let go to work with " + (names.first ?? "1 window") }
-                else {
-                    caption = "Let go to work with \(rows.count) windows" +
-                        (names.isEmpty ? "" : " · " + names.joined(separator: ", "))
-                }
-                draw(rectangle: rectangle, frames: rows.map(\.frame), display: gesture.display,
-                     caption: caption, pointer: event.point)
+                sweepPicture = SweepPicture(rectangle: rectangle, point: event.point, rows: rows)
+                drawSweep(on: gesture.display)
             }
         }
+    }
+
+    func checkSweepWindows() {
+        guard sweepProbe == nil, let gesture, let sweepPicture else { return }
+        let selected = sweepPicture.rows.filter { tile(number: $0.number) == nil }
+        guard !selected.isEmpty else { return }
+        sweepProbe = Task { [weak self] in
+            let (changed, blocked) = await Task.detached {
+                let current = Dictionary(uniqueKeysWithValues: WindowAccessibility.order().map { ($0.number, $0) })
+                let stable = selected.filter { current[$0.number] == $0 }
+                let owners = Set(stable.map(\.process))
+                let apps = NSWorkspace.shared.runningApplications.filter { owners.contains($0.processIdentifier) }
+                let live = WindowAccessibility.visibleMatches(in: stable, applications: apps, timeout: 0.12,
+                                                              includeSources: false, boundOwnerReads: true)
+                return (Set(selected.filter { current[$0.number] != $0 }.map(\.number)),
+                        Set(stable.filter { live[$0.number] == nil }.map(\.number)))
+            }.value
+            guard let self, !Task.isCancelled, self.gesture?.press == gesture.press else { return }
+            self.sweepProbe = nil
+            let checked = Set(selected.map(\.number))
+            self.changedSweepRows.subtract(checked)
+            self.changedSweepRows.formUnion(changed)
+            self.blockedSweepRows.subtract(checked)
+            self.blockedSweepRows.formUnion(blocked)
+            self.drawSweep(on: gesture.display)
+        }
+    }
+
+    private func drawSweep(on display: DisplayCoordinates) {
+        guard let sweepPicture else { return }
+        let remaining = sweepPicture.rows.filter { !changedSweepRows.contains($0.number) }
+        let usable = remaining.filter { !blockedSweepRows.contains($0.number) }
+        let warning = remaining.filter { blockedSweepRows.contains($0.number) }
+        let names = usable.prefix(3).compactMap { row in
+            tile(number: row.number)?.window.application.localizedName ??
+                NSRunningApplication(processIdentifier: row.process)?.localizedName
+        }
+        let caption: String
+        if usable.isEmpty { caption = warning.isEmpty ? "No windows yet" : "These windows can’t be opened" }
+        else if usable.count == 1 { caption = "Let go to work with " + (names.first ?? "1 window") }
+        else {
+            caption = "Let go to work with \(usable.count) windows" +
+                (names.isEmpty ? "" : " · " + names.joined(separator: ", "))
+        }
+        draw(rectangle: sweepPicture.rectangle, frames: usable.map(\.frame), display: display,
+             caption: caption, pointer: sweepPicture.point, warnings: warning.map(\.frame))
     }
 
     func resizeRepresentation(of row: WindowOrderEntry, suffix: String) {
@@ -759,13 +809,14 @@ final class DesktopGestures: NSObject {
 
     private func draw(rectangle: CGRect, frames: [CGRect], display: DisplayCoordinates,
                       snaps: [DesktopResizeDrag.Snap] = [], fill: Bool = true, caption: String? = nil,
-                      pointer: CGPoint = .zero, guides: [CGRect] = []) {
+                      pointer: CGPoint = .zero, guides: [CGRect] = [], warnings: [CGRect] = []) {
         let safe = display.nativeSafeFrame
         picture.rectangle = rectangle.offsetBy(dx: -safe.minX, dy: -safe.minY)
         picture.fill = fill
         picture.guides = guides.map { $0.offsetBy(dx: -safe.minX, dy: -safe.minY) }
         picture.caption = caption.map { ($0, CGPoint(x: pointer.x - safe.minX, y: pointer.y - safe.minY)) }
         picture.frames = frames.map { $0.offsetBy(dx: -safe.minX, dy: -safe.minY) }
+        picture.warnings = warnings.map { $0.offsetBy(dx: -safe.minX, dy: -safe.minY) }
         picture.snaps = snaps.map { snap in
             let label = snap.target.flatMap { NSRunningApplication(processIdentifier: $0.process)?.localizedName } ?? snap.label
             return (snap.line.offsetBy(dx: -safe.minX, dy: -safe.minY), "Flush with " + label)
@@ -907,6 +958,7 @@ private final class DesktopTileButton: NSButton {
 private final class DesktopGesturePicture: NSView {
     var rectangle = CGRect.zero
     var frames: [CGRect] = []
+    var warnings: [CGRect] = []
     var snaps: [(CGRect, String)] = []
     var guides: [CGRect] = []
     var fill = true
@@ -918,11 +970,13 @@ private final class DesktopGesturePicture: NSView {
         dirtyRect.fill(using: .copy)
         let palette = DesktopDesign(effectiveAppearance)
         let color = fill ? palette.gold : NSColor.controlAccentColor
-        for frame in frames {
-            color.setStroke()
-            let line = NSBezierPath(roundedRect: frame.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
-            line.lineWidth = 2
-            line.stroke()
+        for (frames, ink) in [(frames, color), (warnings, palette.attention)] {
+            ink.setStroke()
+            for frame in frames {
+                let line = NSBezierPath(roundedRect: frame.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
+                line.lineWidth = 2
+                line.stroke()
+            }
         }
         if fill {
             color.withAlphaComponent(0.16).setFill()

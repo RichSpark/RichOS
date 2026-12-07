@@ -397,6 +397,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 self.refreshDocking()
                 if self.compactDisplayRepair == nil { self.desktopGestures.forgetReopenedTiles() }
+                self.desktopGestures.checkSweepWindows()
                 self.checkDeskPicture()
                 if self.current == .desktop, !self.backgroundOnly { self.updateControls() }
                 self.controls.refreshDock()
