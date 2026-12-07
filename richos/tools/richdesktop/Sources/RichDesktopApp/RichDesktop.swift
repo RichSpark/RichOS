@@ -1390,18 +1390,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let localEditHint = "Only in this view · Save to keep"
 
     private func showFocusNotice(_ message: String, for duration: Duration? = .seconds(5), above anchor: CGRect? = nil,
+                                 secondaryTitle: String? = nil, secondaryAction: (() -> Void)? = nil,
                                  actionTitle: String? = nil, action: (() -> Void)? = nil) {
         guard let safe = coordinates?.appKitSafeFrame else { return }
         dismissFocusNotice()
         let text = message as NSString
         let attributes: [NSAttributedString.Key: Any] = [.font: DesktopFonts.text(16)]
-        let width = min(480, safe.width - 24, ceil(text.size(withAttributes: attributes).width) + 32)
+        let contentWidth = ceil(text.size(withAttributes: attributes).width) + 32
+        let width = min(480, safe.width - 24, max(contentWidth, secondaryAction == nil ? 0 : 310))
         guard width > 32 else { return }
         let lines = text.boundingRect(with: CGSize(width: width - 32, height: .greatestFiniteMagnitude),
                                       options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes)
         let size = CGSize(width: width, height: max(44, ceil(lines.height) + 24) + (action == nil ? 0 : 35))
         let notice = DesktopPopup(title: "RichDesktop notice",
-                                  content: DesktopNotice(message: message, size: size, actionTitle: actionTitle, action: action))
+                                  content: DesktopNotice(message: message, size: size, actionTitle: actionTitle, action: action,
+                                                         secondaryTitle: secondaryTitle, secondaryAction: secondaryAction))
         notice.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         notice.ignoresMouseEvents = action == nil
         if let anchor {
@@ -4678,9 +4681,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.referenceOffered = newDocument.identity
                         self.rebuildMenu()
                         self.renderCanvasActions()
-                        if self.yieldsControls {
-                            self.showFocusNotice("Use Include in This View to add this window.",
-                                                 for: .seconds(8))
+                        if self.canvasActions.isHidden {
+                            let owner = newDocument.application.localizedName ?? "an app"
+                            self.showFocusNotice("New window: " + newDocument.title + " opened in " + owner + ".",
+                                                 for: nil, secondaryTitle: "Not Now",
+                                                 secondaryAction: { [weak self] in self?.dismissOfferedReference() },
+                                                 actionTitle: "Include in This View") { [weak self] in
+                                self?.includeOfferedReference()
+                            }
                         }
                     }
                 }
