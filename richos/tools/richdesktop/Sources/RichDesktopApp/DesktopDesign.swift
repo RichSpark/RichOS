@@ -31,7 +31,7 @@ struct DesktopDesign {
 
     func glass(solid: Bool, reduceTransparency: Bool) -> NSColor {
         color(0xFDFCF8, 0x141E34).withAlphaComponent(
-            reduceTransparency ? 1 : solid ? (light ? 0.88 : 0.84) : (light ? 0.24 : 0.20))
+            reduceTransparency ? 1 : solid ? (light ? 0.88 : 0.84) : 0.20)
     }
 
     func glassEdge(solid: Bool) -> NSColor {

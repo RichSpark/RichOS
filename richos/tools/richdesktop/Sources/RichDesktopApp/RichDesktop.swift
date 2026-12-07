@@ -1162,23 +1162,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let next = historyIndex + 1 < history.count ? viewName(history[historyIndex + 1]) : nil
         controls.set(coordinates: coordinates, enabled: enabled, selected: selected, depth: depth,
                      yielded: backgroundOnly || authorizingAccessibility || (yieldsControls && paused == nil),
-                     previous: previous, next: next,
-                     foregroundWindow: desktopForegroundWindow())
-        surface.controlsInset = controls.reservedHeight
+                     previous: previous, next: next)
+        surface.controlsInset = 0
         canvasActions.isHidden = yieldsControls && paused == nil
         surface.showsChrome = !canvasActions.isHidden
         if canvasActions.isHidden { dismissWheelHint() }
         else if wheelHintWindow?.isVisible == true { placeWheelHint() }
-    }
-
-    private func desktopForegroundWindow() -> CGRect? {
-        guard current == .desktop, !backgroundOnly, let coordinates,
-              let process = NSWorkspace.shared.frontmostApplication,
-              process.activationPolicy == .regular else { return nil }
-        let order = WindowAccessibility.order()
-        guard let window = order.first(where: { $0.process == process.processIdentifier &&
-            $0.frame.intersects(coordinates.nativeFrame) }) else { return nil }
-        return coordinates.appKitRect(fromNative: window.frame)
     }
 
     private func viewName(_ view: DesktopView) -> String {
@@ -3790,7 +3779,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let span = sweepSpan ?? DesktopTiming.Span()
         func reservedArea(_ safe: CGRect) -> CGRect {
             CGRect(x: safe.minX, y: safe.minY + 44, width: safe.width,
-                   height: max(0, safe.height - 44 - controls.reservedHeight))
+                   height: max(0, safe.height - 44))
         }
         let safe = coordinates.nativeSafeFrame
         let reserved = reservedArea(safe)

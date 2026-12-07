@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreFoundation
 import OSLog
+import ScreenCaptureKit
 
 @MainActor
 final class DesktopPanels: NSObject {
@@ -97,6 +98,10 @@ final class DesktopPanels: NSObject {
     private let left = DockPanel()
     private let right = DockPanel()
     private let ledge = DockPanel()
+    private let tuckedLeading = TuckedEnd()
+    private let tuckedTrailing = TuckedEnd()
+    private var tuckLayout: TuckLayout?
+    private var dockAppearanceObserver: NSObjectProtocol?
     private let primary: [Action] = [.overview, .desktop, .save, .back, .forward]
     private let secondary: [Action] = [.undo, .saved, .settings]
     weak var shortcuts: DesktopShortcuts?
@@ -117,14 +122,14 @@ final class DesktopPanels: NSObject {
     private let dockLog = Logger(subsystem: "app.richos.richdesktop", category: "dock")
     private var hideAfter: TimeInterval = 0
     private var lastDockFrame: CGRect?
-    private var compact = false
     private var lastPlacement: String?
     private var previousName: String?
     private var nextName: String?
     private var coordinates: DisplayCoordinates?
     private var refreshing = false
     private var yielded = false
-    private var foregroundWindow: CGRect?
+    private var inkTask: Task<Void, Never>?
+    private var sampledDisplay: DisplayCoordinates?
     private var disabled: Set<Action> = []
     private var selected: Action?
     private var depth = 0
@@ -135,12 +140,21 @@ final class DesktopPanels: NSObject {
         self.onAction = onAction
         self.onScroll = onScroll
         super.init()
+        dockAppearanceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.draw() }
+        }
     }
 
     deinit {
         if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
         if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
         revealTimer?.invalidate()
+        inkTask?.cancel()
+        if let dockAppearanceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(dockAppearanceObserver)
+        }
     }
 
     var invertsWheel: Bool { DesktopPreferences.enabled(.reverseWheel) }
@@ -148,8 +162,6 @@ final class DesktopPanels: NSObject {
     var showsLabels: Bool { DesktopPreferences.enabled(.showButtonNames) }
     var seeThrough: Bool { DesktopPreferences.enabled(.seeThroughPanels) }
     var previewsEnabled: Bool { DesktopPreferences.enabled(.windowPreviews) }
-
-    var reservedHeight: CGFloat { compact && !yielded ? 58 : 0 }
 
     func anchor(for action: Action) -> CGRect? {
         for panel in [right, left] where panel.isVisible {
@@ -159,17 +171,17 @@ final class DesktopPanels: NSObject {
     }
 
     func set(coordinates: DisplayCoordinates?, enabled: Set<Action>, selected: Action?, depth: Int, yielded: Bool,
-             previous: String? = nil, next: String? = nil, foregroundWindow: CGRect? = nil) {
+             previous: String? = nil, next: String? = nil) {
         if coordinates?.id != self.coordinates?.id {
             lastDockFrame = nil
             hideAfter = 0
+            resetTuck()
         }
         self.coordinates = coordinates
         disabled = Set(primary + secondary).subtracting(enabled)
         self.selected = selected
         self.depth = depth
         self.yielded = yielded
-        self.foregroundWindow = foregroundWindow
         previousName = previous
         nextName = next
         updateRevealMonitoring()
@@ -193,6 +205,7 @@ final class DesktopPanels: NSObject {
             }
             if self.dockEdge != info.edge || self.dockProcess != info.process {
                 self.lastDockFrame = nil
+                self.resetTuck()
             }
             self.dockFrame = info.frame
             self.autoHides = info.autoHides
@@ -222,7 +235,7 @@ final class DesktopPanels: NSObject {
     }
 
     private func updateRevealMonitoring() {
-        guard monitorsDockReveal else {
+        guard monitorsDockReveal || tuckLayout != nil else {
             if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
             if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
             globalPointerMonitor = nil
@@ -235,13 +248,18 @@ final class DesktopPanels: NSObject {
         guard globalPointerMonitor == nil else { return }
         let movement: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         globalPointerMonitor = NSEvent.addGlobalMonitorForEvents(matching: movement) { [weak self] _ in
-            MainActor.assumeIsolated { self?.trackDockReveal() }
+            MainActor.assumeIsolated { self?.trackPointer() }
         }
         localPointerMonitor = NSEvent.addLocalMonitorForEvents(matching: movement) { [weak self] event in
-            self?.trackDockReveal()
+            self?.trackPointer()
             return event
         }
+        trackPointer()
+    }
+
+    private func trackPointer() {
         trackDockReveal()
+        trackTuck()
     }
 
     private func trackDockReveal() {
@@ -310,6 +328,8 @@ final class DesktopPanels: NSObject {
     }
 
     func dismiss() {
+        resetTuck()
+        sampleInk(on: nil)
         left.orderOut(nil)
         right.orderOut(nil)
         ledge.orderOut(nil)
@@ -362,74 +382,98 @@ final class DesktopPanels: NSObject {
         onAction(action)
     }
 
-    private struct Placement {
-        let leading: CGRect
-        var trailing: CGRect? = nil
-        var labels = false
+    private struct Axis {
+        let vertical: Bool
 
-        func clears(_ window: CGRect?) -> Bool {
-            guard let window else { return true }
-            return !leading.intersects(window) && trailing?.intersects(window) != true
+        func start(_ frame: CGRect) -> CGFloat { vertical ? -frame.maxY : frame.minX }
+        func end(_ frame: CGRect) -> CGFloat { vertical ? -frame.minY : frame.maxX }
+        func cross(_ frame: CGRect) -> CGFloat { vertical ? frame.width : frame.height }
+
+        func frame(at start: CGFloat, length: CGFloat, alignedTo dock: CGRect) -> CGRect {
+            if vertical { return CGRect(x: dock.minX, y: -start - length, width: dock.width, height: length) }
+            return CGRect(x: start, y: dock.minY, width: length, height: dock.height)
         }
     }
 
-    private func splitPanels(_ display: DisplayCoordinates, dock: CGRect, labels: Bool) -> Placement? {
-        let screen = display.appKitFrame
-        let safe = display.appKitSafeFrame
-        let leftWidth = DockGlass.width(actions: primary, labels: labels, depth: true, compact: false)
-        let rightWidth = DockGlass.width(actions: secondary, labels: labels, depth: false, compact: false)
-        let gap: CGFloat = 10
-        if dock.height > dock.width {
-            let onLeft = dock.midX < screen.midX
-            let low = onLeft ? max(safe.minX, dock.maxX + gap) : safe.minX
-            let high = onLeft ? safe.maxX : min(safe.maxX, dock.minX - gap)
-            let total = leftWidth + gap + rightWidth
-            guard high - low >= total + 16 else { return nil }
-            let leftX = (low + high - total) / 2
-            let rightX = leftX + leftWidth + gap
-            let y = screen.minY + 8
-            return Placement(leading: CGRect(x: leftX, y: y, width: leftWidth, height: 52).integral,
-                             trailing: CGRect(x: rightX, y: y, width: rightWidth, height: 52).integral,
-                             labels: labels)
+    private struct TuckLayout: Equatable {
+        struct End: Equatable {
+            let closed: CGRect
+            let open: CGRect
+            let enter: CGRect
+            let keep: CGRect
         }
-        let leftX = dock.minX - leftWidth - gap
-        let rightX = dock.maxX + gap
-        guard dockRow(dock, on: screen),
-              leftX >= screen.minX + 8, rightX + rightWidth <= screen.maxX - 8 else { return nil }
-        return Placement(leading: panelInDockRow(dock, x: leftX, width: leftWidth),
-                         trailing: panelInDockRow(dock, x: rightX, width: rightWidth),
-                         labels: labels)
+
+        let leading: End
+        let trailing: End
+        let vertical: Bool
     }
 
-    private func dockRow(_ dock: CGRect, on screen: CGRect) -> Bool {
-        dock.width >= dock.height && dock.minY >= screen.minY && dock.minY < screen.minY + 60
-    }
+    @MainActor
+    private final class TuckedEnd {
+        var open = false
+        var pending: Timer?
 
-    private func panelInDockRow(_ dock: CGRect, x: CGFloat, width: CGFloat) -> CGRect {
-        // Align the sides horizontally without rounding either of the Dock's vertical edges.
-        let left = floor(x)
-        return CGRect(x: left, y: dock.minY, width: ceil(x + width) - left, height: dock.height)
-    }
+        deinit { pending?.invalidate() }
 
-    private var combinedWidth: CGFloat {
-        DockGlass.width(actions: primary + secondary, labels: false, depth: true, compact: true)
-    }
-
-    private func besideDock(_ display: DisplayCoordinates, dock: CGRect?) -> [Placement] {
-        guard let dock else { return [] }
-        let labels = showsLabels
-        var placements = (labels ? [true, false] : [false]).compactMap {
-            splitPanels(display, dock: dock, labels: $0)
+        func reset() {
+            pending?.invalidate()
+            pending = nil
+            open = false
         }
-        // With unequal gaps, all controls can sometimes fit in the wider gap.
-        let screen = display.appKitFrame
-        guard dockRow(dock, on: screen) else { return placements }
-        let width = combinedWidth
-        for x in [dock.minX - width - 10, dock.maxX + 10]
-        where x >= screen.minX + 8 && x + width <= screen.maxX - 8 {
-            placements.append(Placement(leading: panelInDockRow(dock, x: x, width: width)))
+    }
+
+    private func length(_ actions: [Action], depth: Bool, labels: Bool, axis: Axis,
+                        dock: CGRect, tucked: Bool = false) -> CGFloat {
+        DockGlass.length(actions: actions, labels: labels, depth: depth, vertical: axis.vertical,
+                         thickness: axis.cross(dock)) + (tucked ? 16 : 0)
+    }
+
+    private func makeTuck(on edge: CGRect, at dock: CGRect, along axis: Axis) -> TuckLayout {
+        let start = axis.start(edge), end = axis.end(edge)
+        func frames(_ actions: [Action], leading: Bool) -> TuckLayout.End {
+            let span = length(actions, depth: leading, labels: false, axis: axis, dock: dock, tucked: true)
+            let closed = axis.frame(at: leading ? start - span + 16 : end - 16, length: span, alignedTo: dock)
+            let open = axis.frame(at: leading ? start + 8 : end - 8 - span, length: span, alignedTo: dock)
+            let enterStart = leading ? start - 60 : end - 20
+            let enter = axis.frame(at: enterStart, length: 80, alignedTo: dock)
+            let enterZone = axis.vertical ? enter.insetBy(dx: -4, dy: 0) : enter.insetBy(dx: 0, dy: -4)
+            let keepZone = open.union(enterZone).insetBy(dx: axis.vertical ? -16 : -18,
+                                                        dy: axis.vertical ? -18 : -16)
+            return TuckLayout.End(closed: closed, open: open, enter: enterZone, keep: keepZone)
         }
-        return placements
+        return TuckLayout(leading: frames(primary, leading: true), trailing: frames(secondary, leading: false),
+                          vertical: axis.vertical)
+    }
+
+    private func resetTuck() {
+        guard tuckLayout != nil else { return }
+        tuckLayout = nil
+        tuckedLeading.reset()
+        tuckedTrailing.reset()
+        updateRevealMonitoring()
+    }
+
+    private func trackTuck() {
+        guard let layout = tuckLayout else { return }
+        let point = NSEvent.mouseLocation
+        for (state, bounds, panel) in [(tuckedLeading, layout.leading, left), (tuckedTrailing, layout.trailing, right)] {
+            let want = panel.usingKeyboard || (state.open ? bounds.keep : bounds.enter).contains(point)
+            if want == state.open {
+                state.pending?.invalidate()
+                state.pending = nil
+            } else if state.pending == nil {
+                let timer = Timer(timeInterval: want ? 0.07 : 0.42, repeats: false) { [weak self, weak state] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let state, self.tuckLayout != nil else { return }
+                        state.pending = nil
+                        state.open = want
+                        self.draw()
+                    }
+                }
+                state.pending = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
     }
 
     private func recordPlacement(_ mode: String) {
@@ -441,7 +485,6 @@ final class DesktopPanels: NSObject {
     private func draw() {
         guard !yielded, let coordinates else { dismiss(); return }
         let screen = coordinates.appKitFrame
-        let safe = coordinates.appKitSafeFrame
         let dock = dockFrame.flatMap { frame -> CGRect? in
             let rect = coordinates.appKitRect(fromNative: frame)
             let intersection = rect.intersection(screen)
@@ -449,74 +492,111 @@ final class DesktopPanels: NSObject {
                   screen.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return nil }
             return rect
         }
-        let pointer = NSEvent.mouseLocation
         if let dock { lastDockFrame = dock }
         if autoHides {
             let now = ProcessInfo.processInfo.systemUptime
+            let pointer = NSEvent.mouseLocation
             let pointerOnPanels = [left, right].contains { $0.isVisible && $0.frame.insetBy(dx: -14, dy: -14).contains(pointer) }
             let pointerOnDock = dock?.insetBy(dx: -14, dy: -14).contains(pointer) == true
             if dockVisible || (hideAfter > now && (pointerOnPanels || pointerOnDock)) { hideAfter = now + 0.7 }
-            let usingPanelKeys = hideAfter > 0 && (left.usingKeyboard || right.usingKeyboard)
-            if !dockVisible, now >= hideAfter, !usingPanelKeys {
-                let placement = besideDock(coordinates, dock: dock ?? lastDockFrame).first
-                let restingLeft = placement?.leading.minX ?? (safe.midX - 164)
+            if !dockVisible, now >= hideAfter, !left.usingKeyboard, !right.usingKeyboard {
+                resetTuck()
+                sampleInk(on: nil)
                 left.orderOut(nil)
                 right.orderOut(nil)
-                compact = false
-                updateMenuControls(visible: dockEdge == "bottom" && placement == nil)
-                show(ledge, at: CGRect(x: restingLeft + 4, y: screen.minY + 2, width: 76, height: 13).integral,
+                updateMenuControls(visible: lastDockFrame == nil)
+                let resting = lastDockFrame.map { $0.minX - 90 } ?? (screen.midX - 164)
+                show(ledge, at: CGRect(x: max(screen.minX + 8, resting), y: screen.minY + 2,
+                                       width: 76, height: 13).integral,
                      actions: [], labels: false, depth: depth)
                 return
             }
         }
-        let visibleDock = dock ?? (autoHides ? lastDockFrame : nil)
-        let placements = besideDock(coordinates, dock: visibleDock)
+
         ledge.orderOut(nil)
-        if !placements.isEmpty {
-            updateMenuControls(visible: false)
-            compact = false
-            guard let placement = placements.first(where: { $0.clears(foregroundWindow) }) else {
-                dismiss()
-                return
-            }
-            if let trailing = placement.trailing {
-                recordPlacement(placement.labels ? "split with names" : "split icons")
-                show(left, at: placement.leading, actions: primary, labels: placement.labels, depth: depth)
-                show(right, at: trailing, actions: secondary, labels: placement.labels, depth: nil)
-            } else {
-                recordPlacement("combined beside Dock")
-                right.orderOut(nil)
-                show(left, at: placement.leading, actions: primary + secondary, labels: false, depth: depth)
-            }
-        } else if dockEdge == "bottom" {
-            compact = false
+        guard let dock = dock ?? (autoHides ? lastDockFrame : nil) else {
+            resetTuck()
+            sampleInk(on: nil)
             left.orderOut(nil)
             right.orderOut(nil)
             updateMenuControls(visible: true)
-            recordPlacement(visibleDock == nil ? "menu bar controls: Dock row unavailable" : "menu bar controls: no fit in Dock row")
-        } else {
-            updateMenuControls(visible: false)
-            compact = true
-            right.orderOut(nil)
-            let width = combinedWidth
-            let frame = CGRect(x: safe.midX - width / 2, y: safe.minY + 8, width: width, height: 46).integral
-            if foregroundWindow?.intersects(frame) == true {
-                dismiss()
-                return
+            recordPlacement("menu bar controls: Dock unavailable")
+            return
+        }
+        updateMenuControls(visible: false)
+        let axis = Axis(vertical: dockEdge != "bottom")
+        let usable = axis.vertical
+            ? CGRect(x: screen.minX, y: screen.minY, width: screen.width,
+                     height: coordinates.appKitSafeFrame.maxY - screen.minY)
+            : screen
+        for labels in showsLabels && !axis.vertical ? [true, false] : [false] {
+            let l = length(primary, depth: true, labels: labels, axis: axis, dock: dock)
+            let r = length(secondary, depth: false, labels: labels, axis: axis, dock: dock)
+            let start = axis.start(dock) - 10 - l, end = axis.end(dock) + 10
+            guard start >= axis.start(usable) + 8, end + r <= axis.end(usable) - 8 else { continue }
+            let leading = axis.frame(at: start, length: l, alignedTo: dock)
+            let trailing = axis.frame(at: end, length: r, alignedTo: dock)
+            resetTuck()
+            recordPlacement(labels ? "split with names" : "split icons")
+            show(left, at: leading, actions: primary, labels: labels, depth: depth, vertical: axis.vertical)
+            show(right, at: trailing, actions: secondary, labels: labels, depth: nil, vertical: axis.vertical)
+            sampleInk(on: coordinates)
+            return
+        }
+
+        sampleInk(on: nil)
+        let layout = makeTuck(on: usable, at: dock, along: axis)
+        tuckLayout = layout
+        recordPlacement("tucked in at the ends of the Dock")
+        show(left, at: tuckedLeading.open ? layout.leading.open : layout.leading.closed,
+             actions: primary, labels: false, depth: depth, vertical: layout.vertical, tucked: true, leading: true)
+        show(right, at: tuckedTrailing.open ? layout.trailing.open : layout.trailing.closed,
+             actions: secondary, labels: false, depth: nil, vertical: layout.vertical, tucked: true, leading: false)
+        updateRevealMonitoring()
+        trackTuck()
+    }
+
+    private func sampleInk(on display: DisplayCoordinates?) {
+        let active = seeThrough && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency &&
+            CGPreflightScreenCaptureAccess() ? display : nil
+        guard active != sampledDisplay else { return }
+        inkTask?.cancel()
+        sampledDisplay = active
+        left.clearInk()
+        right.clearInk()
+        guard #available(macOS 14, *), let active else { return }
+        inkTask = Task { [weak self] in
+            guard let filter = await DockInk.filter(for: active.id), !Task.isCancelled else { return }
+            while !Task.isCancelled {
+                let regions = self?.inkRegions(on: active) ?? []
+                guard !regions.isEmpty else { return }
+                let ink = await DockInk.read(regions, display: active.nativeFrame, filter: filter)
+                if Task.isCancelled { return }
+                self?.left.applyInk(ink.first ?? [:])
+                self?.right.applyInk(ink.last ?? [:])
+                try? await Task.sleep(for: .milliseconds(180))
             }
-            recordPlacement("compact at bottom with side Dock")
-            show(left, at: frame, actions: primary + secondary, labels: false, depth: depth)
         }
     }
 
-    private func show(_ panel: DockPanel, at frame: CGRect, actions: [Action], labels: Bool, depth: Int?) {
-        panel.update(actions: actions, labels: labels, depth: depth, height: frame.height, seeThrough: seeThrough,
-                     selected: selected, disabled: disabled, hint: hint,
-                     onAction: onAction, onScroll: onScroll)
+    @available(macOS 14, *)
+    private func inkRegions(on display: DisplayCoordinates) -> [DockInk.Region] {
+        [left, right].map { panel in
+            let rect = display.nativeRect(fromAppKit: panel.frame)
+            return DockInk.Region(frame: rect, tone: DesktopDesign(panel.effectiveAppearance).light ? 0.97 : 0.006,
+                controls: panel.inkFrames().mapValues { display.nativeRect(fromAppKit: $0) })
+        }
+    }
+
+    private func show(_ panel: DockPanel, at frame: CGRect, actions: [Action], labels: Bool, depth: Int?,
+                      vertical: Bool = false, tucked: Bool = false, leading: Bool = false) {
+        panel.update(actions: actions, labels: labels, depth: depth,
+                     thickness: vertical ? frame.width : frame.height, seeThrough: seeThrough && !tucked,
+                     vertical: vertical, tucked: tucked, leading: leading,
+                     selected: selected, disabled: disabled, hint: hint, onAction: onAction, onScroll: onScroll)
         panel.approach = actions.contains(.overview) ? approach : nil
         panel.configureUndo(name: undoName, preview: previewUndo)
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        panel.place(at: frame, tucked: tucked)
     }
 }
 
@@ -540,11 +620,9 @@ private final class DockPanel: DesktopControlPanel {
     var approach: (() -> Void)? { didSet { glass.approach = approach } }
     private var keyboardHint: NSPanel?
     private var boundaryTimer: Timer?
-    private(set) var usingKeyboard = false {
-        didSet {
-            if usingKeyboard != oldValue { glass.keyboardFocus = usingKeyboard }
-        }
-    }
+    private var targetFrame: CGRect?
+    private var allowsTucking = false
+    private(set) var usingKeyboard = false
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -650,23 +728,54 @@ private final class DockPanel: DesktopControlPanel {
         boundaryTimer?.invalidate()
         boundaryTimer = nil
         keyboardHint?.orderOut(nil)
+        targetFrame = nil
         super.orderOut(sender)
     }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        allowsTucking ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+
+    func place(at frame: CGRect, tucked: Bool) {
+        let animate = tucked && allowsTucking && isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        allowsTucking = tucked
+        if targetFrame != frame {
+            targetFrame = frame
+            if animate {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.18
+                    animator().setFrame(frame, display: true)
+                }
+            } else {
+                setFrame(frame, display: true)
+            }
+        }
+        if !isVisible { orderFrontRegardless() }
+    }
+
+    func inkFrames() -> [DesktopPanels.Action: CGRect] {
+        glass.inkFrames().mapValues { convertToScreen($0) }
+    }
+
+    func clearInk() { glass.applyInk([:]) }
+
+    func applyInk(_ ink: [DesktopPanels.Action: Bool]) { glass.applyInk(ink) }
 
     func anchor(for action: DesktopPanels.Action) -> CGRect? {
         guard let button = glass.button(for: action) else { return nil }
         return convertToScreen(button.convert(button.bounds, to: nil))
     }
 
-    func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, height: CGFloat, seeThrough: Bool,
-                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, hint: (DesktopPanels.Action) -> String,
+    func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, thickness: CGFloat, seeThrough: Bool,
+                vertical: Bool, tucked: Bool, leading: Bool, selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, hint: (DesktopPanels.Action) -> String,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
-        glass.update(actions: actions, labels: labels, depth: depth, height: height, seeThrough: seeThrough, selected: selected,
-                     disabled: disabled, hint: hint, onAction: onAction, onScroll: onScroll)
+        glass.update(actions: actions, labels: labels, depth: depth, thickness: thickness, seeThrough: seeThrough,
+                     vertical: vertical, tucked: tucked, leading: leading, selected: selected, disabled: disabled,
+                     hint: hint, onAction: onAction, onScroll: onScroll)
     }
 }
 
-private final class DockGlass: NSVisualEffectView {
+private final class DockGlass: NSView {
     private let tint = DockTint()
     private let controls = NSStackView()
     private var buttons: [DesktopPanels.Action: DockButton] = [:]
@@ -674,28 +783,29 @@ private final class DockGlass: NSVisualEffectView {
     private var showDepth = false
     private var glassRadius: CGFloat = 0
     private var seenActions: [DesktopPanels.Action]?
+    private var stackVertical = false
+    private var stackTucked = false
+    private var stackLeading = false
     private var seeThrough = false
-    private var hovering = false
     private var hoverTracking: NSTrackingArea?
     var approach: (() -> Void)?
     private var handleScroll: ((NSEvent) -> Void)?
-    var keyboardFocus = false { didSet { applyMaterial() } }
-
-    static func width(actions: [DesktopPanels.Action], labels: Bool, depth: Bool, compact: Bool) -> CGFloat {
-        let dividers = (actions.contains(.save) ? 1 : 0) + (compact ? 1 : 0)
-        let items = actions.count + dividers + (depth ? 1 : 0)
-        return (compact ? 12 : 18) + CGFloat(dividers * 9 + max(0, items - 1) * 4)
-            + (depth ? 22 : 0) + actions.reduce(0) { $0 + DockButton.width(for: $1, labels: labels) }
+    static func length(actions: [DesktopPanels.Action], labels: Bool, depth: Bool, vertical: Bool,
+                       thickness: CGFloat) -> CGFloat {
+        let divider = actions.contains(.save)
+        let items = actions.count + (divider ? 1 : 0) + (depth ? 1 : 0)
+        let buttons = vertical ? CGFloat(actions.count) * controlSize(thickness)
+            : actions.reduce(0) { $0 + DockButton.width(for: $1, labels: labels) }
+        return 18 + CGFloat((divider ? 9 : 0) + max(0, items - 1) * 4)
+            + (depth ? (vertical ? 29 : 22) : 0) + buttons
     }
+
+    private static func controlSize(_ thickness: CGFloat) -> CGFloat { min(38, max(1, thickness - 6)) }
 
     init() {
         super.init(frame: .zero)
-        material = .popover
-        blendingMode = .behindWindow
-        state = .active
         wantsLayer = true
         layer?.masksToBounds = true
-        // The native effect covers its own background layer. Tint above the blur.
         tint.wantsLayer = true
         tint.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tint)
@@ -716,6 +826,15 @@ private final class DockGlass: NSVisualEffectView {
 
     func button(for action: DesktopPanels.Action) -> NSButton? { buttons[action] }
 
+    func inkFrames() -> [DesktopPanels.Action: CGRect] {
+        layoutSubtreeIfNeeded()
+        return buttons.mapValues { $0.convert($0.bounds, to: nil) }
+    }
+
+    func applyInk(_ ink: [DesktopPanels.Action: Bool]) {
+        for (action, button) in buttons { button.darkInk = seeThrough ? ink[action] : nil }
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func scrollWheel(with event: NSEvent) { handleScroll?(event) }
 
@@ -727,53 +846,54 @@ private final class DockGlass: NSVisualEffectView {
         addTrackingArea(area)
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true; applyMaterial(); approach?() }
-    override func mouseExited(with event: NSEvent) { hovering = false; applyMaterial() }
-    override func updateLayer() { super.updateLayer(); applyMaterial() }
+    override func mouseEntered(with event: NSEvent) { approach?() }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyMaterial()
+    }
 
-    func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, height: CGFloat, seeThrough: Bool,
-                selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, hint: (DesktopPanels.Action) -> String,
+    func update(actions: [DesktopPanels.Action], labels: Bool, depth: Int?, thickness: CGFloat, seeThrough: Bool,
+                vertical: Bool, tucked: Bool, leading: Bool, selected: DesktopPanels.Action?, disabled: Set<DesktopPanels.Action>, hint: (DesktopPanels.Action) -> String,
                 onAction: @escaping (DesktopPanels.Action) -> Void, onScroll: @escaping (NSEvent) -> Void) {
         let ledge = actions.isEmpty
-        let compact = actions.contains(.overview) && actions.contains(.undo)
-        let controlHeight = min(38, max(1, height - 6))
-        if seenActions != actions || showDepth != (depth != nil) {
+        let controlSize = Self.controlSize(thickness)
+        if seenActions != actions || showDepth != (depth != nil) || stackVertical != vertical ||
+            stackTucked != tucked || stackLeading != leading {
             for arranged in controls.arrangedSubviews { controls.removeArrangedSubview(arranged); arranged.removeFromSuperview() }
             buttons = [:]
+            controls.orientation = vertical ? .vertical : .horizontal
+            let tab = TuckTab(vertical: vertical)
+            if tucked && !leading { controls.addArrangedSubview(tab) }
             depthMarks.horizontal = ledge
             if depth != nil { controls.addArrangedSubview(depthMarks) }
             for action in actions {
-                if action == .save || (compact && action == .undo) { controls.addArrangedSubview(DockDivider()) }
+                if action == .save { controls.addArrangedSubview(DockDivider(vertical: vertical)) }
                 let button = DockButton(action: action, perform: onAction)
                 controls.addArrangedSubview(button)
                 buttons[action] = button
             }
+            if tucked && leading { controls.addArrangedSubview(tab) }
             seenActions = actions
             showDepth = depth != nil
+            stackVertical = vertical
+            stackTucked = tucked
+            stackLeading = leading
         }
         if let depth {
             depthMarks.depth = depth
-            depthMarks.heightLimit = controlHeight
+            depthMarks.heightLimit = vertical ? 29 : controlSize
         }
         for case let divider as DockDivider in controls.arrangedSubviews {
-            divider.heightLimit = controlHeight
+            divider.heightLimit = controlSize
         }
         for (action, button) in buttons {
-            button.update(labels: labels, height: controlHeight, selected: action == selected,
+            button.update(labels: labels, height: controlSize, vertical: vertical, selected: action == selected,
                           available: !disabled.contains(action), hint: hint(action))
         }
-        let radius: CGFloat = min(height / 2, ledge ? 6 : compact ? 14 : 16)
+        let radius: CGFloat = min(thickness / 2, ledge ? 6 : 16)
         if glassRadius != radius {
             glassRadius = radius
             layer?.cornerRadius = radius
-            let mask = NSImage(size: NSSize(width: radius * 2 + 1, height: radius * 2 + 1), flipped: false) { bounds in
-                NSColor.black.setFill()
-                NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
-                return true
-            }
-            mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-            mask.resizingMode = .stretch
-            maskImage = mask
         }
         self.seeThrough = seeThrough
         handleScroll = depth == nil ? nil : onScroll
@@ -782,12 +902,13 @@ private final class DockGlass: NSVisualEffectView {
 
     private func applyMaterial() {
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let solid = reduced || !seeThrough || hovering || keyboardFocus
+        let solid = reduced || !seeThrough
         let palette = DesktopDesign(effectiveAppearance)
-        tint.layer?.backgroundColor = palette.glass(solid: solid, reduceTransparency: reduced).cgColor
+        tint.layer?.backgroundColor = palette.glass(solid: solid, reduceTransparency: solid).cgColor
         layer?.borderColor = palette.glassEdge(solid: solid).cgColor
         layer?.borderWidth = 1
         window?.hasShadow = solid
+        if solid { applyInk([:]) }
     }
 }
 
@@ -795,14 +916,47 @@ private final class DockTint: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+private final class TuckTab: NSView {
+    private let vertical: Bool
+
+    init(vertical: Bool) {
+        self.vertical = vertical
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var intrinsicContentSize: NSSize {
+        vertical ? NSSize(width: 20, height: 12) : NSSize(width: 12, height: 20)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        DesktopDesign(effectiveAppearance).gold.setFill()
+        let mark = vertical ? CGRect(x: bounds.midX - 9, y: bounds.midY - 1.5, width: 18, height: 3)
+            : CGRect(x: bounds.midX - 1.5, y: bounds.midY - 9, width: 3, height: 18)
+        NSBezierPath(roundedRect: mark, xRadius: 1.5, yRadius: 1.5).fill()
+    }
+}
+
 private final class DockDivider: NSView {
+    private let vertical: Bool
+
+    init(vertical: Bool) {
+        self.vertical = vertical
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
     var heightLimit: CGFloat = 24 {
         didSet { if heightLimit != oldValue { invalidateIntrinsicContentSize() } }
     }
-    override var intrinsicContentSize: NSSize { NSSize(width: 9, height: min(24, heightLimit)) }
+    override var intrinsicContentSize: NSSize {
+        vertical ? NSSize(width: min(24, heightLimit), height: 9) : NSSize(width: 9, height: min(24, heightLimit))
+    }
     override func draw(_ dirtyRect: NSRect) {
         DesktopDesign(effectiveAppearance).glassEdge(solid: true).setFill()
-        CGRect(x: 4, y: 0, width: 1, height: bounds.height).fill()
+        if vertical { CGRect(x: 0, y: 4, width: bounds.width, height: 1).fill() }
+        else { CGRect(x: 4, y: 0, width: 1, height: bounds.height).fill() }
     }
 }
 
@@ -853,8 +1007,12 @@ private final class DockButton: NSButton {
     private let command: DesktopPanels.Action
     private let perform: (DesktopPanels.Action) -> Void
     private var showsName = false
+    private var vertical = false
     private var controlHeight: CGFloat = 38
     private var isSelected = false
+    var darkInk: Bool? {
+        didSet { if darkInk != oldValue { needsDisplay = true } }
+    }
     private var hovering = false
     private var tracking: NSTrackingArea?
     private static let font = DesktopFonts.text(16, weight: .medium)
@@ -878,13 +1036,14 @@ private final class DockButton: NSButton {
     required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize {
-        NSSize(width: Self.width(for: command, labels: showsName), height: controlHeight)
+        NSSize(width: vertical ? controlHeight : Self.width(for: command, labels: showsName), height: controlHeight)
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func update(labels: Bool, height: CGFloat, selected: Bool, available: Bool, hint: String) {
-        if showsName != labels || controlHeight != height {
+    func update(labels: Bool, height: CGFloat, vertical: Bool, selected: Bool, available: Bool, hint: String) {
+        if showsName != labels || controlHeight != height || self.vertical != vertical {
             showsName = labels
+            self.vertical = vertical
             controlHeight = height
             invalidateIntrinsicContentSize()
         }
@@ -956,11 +1115,26 @@ private final class DockButton: NSButton {
                                         tX: named ? 13 : (bounds.width - iconSize) / 2,
                                         tY: (bounds.height - iconSize) / 2)
         icon.transform(using: transform)
-        (isSelected ? palette.goldText : palette.ink.withAlphaComponent(isEnabled ? 1 : 0.36)).setStroke()
+        let adapted = isSelected ? nil : darkInk
+        let ink = adapted.map { $0 ? NSColor(srgbRed: 0.047, green: 0.075, blue: 0.133, alpha: 1)
+                                   : NSColor(srgbRed: 0.933, green: 0.945, blue: 0.965, alpha: 1) } ?? palette.ink
+        let opacity: CGFloat = isEnabled ? 1 : 0.45
+        let outline = adapted.map { ($0 ? NSColor.white : .black).withAlphaComponent(0.9 * opacity) }
+        if let outline {
+            outline.setStroke()
+            icon.lineWidth += 1.2
+            icon.stroke()
+            icon.lineWidth -= 1.2
+        }
+        (isSelected ? palette.goldText : ink.withAlphaComponent(opacity)).setStroke()
         icon.stroke()
         if named {
             let title = command.title as NSString
-            let attributes: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: palette.ink]
+            var attributes: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: ink]
+            if let outline {
+                attributes[.strokeWidth] = -3
+                attributes[.strokeColor] = outline
+            }
             let top = (bounds.height - title.size(withAttributes: attributes).height) / 2
             title.draw(at: CGPoint(x: 38, y: top), withAttributes: attributes)
         }
@@ -973,6 +1147,57 @@ private final class DockButton: NSButton {
     }
 
     @objc private func invoke() { perform(command) }
+}
+
+@available(macOS 14, *)
+private enum DockInk {
+    struct Region {
+        let frame: CGRect
+        let tone: CGFloat
+        let controls: [DesktopPanels.Action: CGRect]
+    }
+
+    static func filter(for id: CGDirectDisplayID) async -> SCContentFilter? {
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
+        let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+        return SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+    }
+
+    static func read(_ regions: [Region], display: CGRect, filter: SCContentFilter) async -> [[DesktopPanels.Action: Bool]] {
+        let rect = regions.reduce(CGRect.null) { $0.union($1.frame) }.integral.intersection(display)
+        guard !rect.isEmpty, !rect.isNull else { return [] }
+        let config = SCStreamConfiguration()
+        config.sourceRect = rect.offsetBy(dx: -display.minX, dy: -display.minY)
+        config.width = Int(rect.width)
+        config.height = Int(rect.height)
+        config.showsCursor = false
+        config.capturesAudio = false
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let pixels = CGContext(data: nil, width: config.width, height: config.height, bitsPerComponent: 8,
+                                     bytesPerRow: config.width * 4, space: colorSpace,
+                                     bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
+                                        CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = pixels.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        pixels.draw(image, in: CGRect(origin: .zero, size: rect.size))
+        func linear(_ byte: UInt8) -> CGFloat {
+            let value = CGFloat(byte) / 255
+            return value <= 0.03928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return regions.map { region in
+            region.controls.mapValues { control in
+                let fractions: [CGFloat] = control.width > 60 ? [0.2, 0.5, 0.8] : [0.5]
+                let y = min(config.height - 1, max(0, Int(control.midY - rect.minY)))
+                let sum = fractions.reduce(CGFloat(0)) { total, fraction in
+                    let x = min(config.width - 1, max(0, Int(control.minX + control.width * fraction - rect.minX)))
+                    let i = (y * config.width + x) * 4
+                    return total + 0.2126 * linear(data[i]) + 0.7152 * linear(data[i + 1]) + 0.0722 * linear(data[i + 2])
+                }
+                return (0.2 * region.tone + 0.8 * sum / CGFloat(fractions.count)) > 0.2
+            }
+        }
+    }
 }
 
 private enum DockGeometry {
