@@ -256,6 +256,9 @@ final class DesktopGestures: NSObject {
     private let picture = DesktopGesturePicture()
     private var armed = false
     private var armHoverMonitor: Any?
+    private var armHoverRow: WindowOrderEntry?
+    private var armHoverAccess: DesktopWindowAccess?
+    private var armHoverCheck: Task<Void, Never>?
     var ownsPointer: Bool { armed || gesture != nil }
     private(set) var tiles: [WindowIdentity: Tile] = [:]
     private var visible = false
@@ -575,19 +578,48 @@ final class DesktopGestures: NSObject {
             NSEvent.removeMonitor(armHoverMonitor)
             self.armHoverMonitor = nil
         }
+        clearArmHover()
+    }
+
+    private func clearArmHover() {
+        armHoverCheck?.cancel()
+        armHoverCheck = nil
+        armHoverRow = nil
+        armHoverAccess = nil
     }
 
     private func showArmedEdge() {
         let pointer = NSEvent.mouseLocation
         guard let display = displays.first(where: { $0.appKitSafeFrame.contains(pointer) }) else {
+            clearArmHover()
             overlay?.orderOut(nil)
             return
         }
         let native = display.nativeRect(fromAppKit: CGRect(origin: pointer, size: .zero)).origin
         guard let row = DesktopResizeDrag.window(at: native, in: stack(on: display)) else {
+            clearArmHover()
             overlay?.orderOut(nil)
             NSCursor.arrow.set()
             return
+        }
+        if tile(number: row.number) == nil {
+            if armHoverRow != row {
+                clearArmHover()
+                armHoverRow = row
+                armHoverCheck = Task { [weak self] in
+                    let access = await Task.detached { WindowAccessibility.desktopAccess(to: row) }.value
+                    guard let self, !Task.isCancelled, self.armed, self.armHoverRow == row else { return }
+                    self.armHoverAccess = access
+                    self.showArmedEdge()
+                }
+            }
+            guard armHoverAccess == .available else {
+                overlay?.orderOut(nil)
+                if armHoverAccess != nil { NSCursor.operationNotAllowed.set() }
+                return
+            }
+        } else {
+            clearArmHover()
         }
         let resize = DesktopResizeDrag(frame: row.frame, at: native)
         resize.cursor.set()

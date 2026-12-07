@@ -1139,7 +1139,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     DesktopTiming.record(.sweepFeedback, span: span, outcome: .unavailable)
                 } else {
-                    self.showFocusNotice("Go to Desktop to resize windows.")
+                    self.showFocusNotice("Go to Desktop to resize windows.", actionTitle: "Desktop") { [weak self] in
+                        self?.desktop()
+                    }
                 }
                 return
             }
@@ -2261,8 +2263,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.desktopGestureBusy = false
                 self.refreshDocking()
             }
-            let live = await Task.detached {
-                WindowAccessibility.snapshot(on: display.nativeFrame)
+            let tileNumbers = Set(tiles.map { CGWindowID($0.panel.windowNumber) })
+            let (live, access) = await Task.detached {
+                let live = WindowAccessibility.snapshot(on: display.nativeFrame)
+                let present = Set(live.map(\.identity.number)).union(tileNumbers)
+                let blocked = chosen.filter { !present.contains($0.number) }
+                return (live, Dictionary(uniqueKeysWithValues: blocked.map { ($0.number, WindowAccessibility.desktopAccess(to: $0)) }))
             }.value
             guard self.generation == token, self.current == .desktop else { return }
             let latest = Dictionary(uniqueKeysWithValues: self.desktopGestures.stack(on: display)
@@ -2271,9 +2277,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let byTile = Dictionary(uniqueKeysWithValues: tiles.map { (CGWindowID($0.panel.windowNumber), $0) })
             let confirmed = chosen.filter { latest[$0.number] == $0 }
             let windows = confirmed.compactMap { byNumber[$0.number] ?? byTile[$0.number]?.window }
+            let excluded = chosen.filter { row in
+                !confirmed.contains(row) || (byNumber[row.number] == nil && byTile[row.number] == nil)
+            }
+            let reasons = excluded.map { row in
+                let owner = NSRunningApplication(processIdentifier: row.process)?.localizedName ?? "A window"
+                if latest[row.number] == nil { return owner + " left during the sweep." }
+                if latest[row.number] != row { return owner + " moved during the sweep." }
+                return owner + " " + (access[row.number]?.reason ?? "could not be opened.")
+            }
             guard !windows.isEmpty else {
                 self.trace.notice("direct desktop sweep found no usable native windows")
-                self.showFocusNotice("The selected windows changed or have a dialog open. Nothing was opened.")
+                self.showFocusNotice(reasons.joined(separator: " ") + " Nothing was opened.")
                 return
             }
             var workspace = self.makeDesk(windows, on: display)
@@ -2305,15 +2320,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.trace.notice("direct desktop sweep omitted \(omitted, privacy: .public) unavailable targets")
                 DesktopTiming.record(.sweepFeedback, span: feedback, outcome: .issues,
                                      total: chosen.count, confirmed: members.count)
-            }
-            let excluded = chosen.filter { row in
-                !confirmed.contains(row) || (byNumber[row.number] == nil && byTile[row.number] == nil)
-            }
-            let reasons = excluded.map { row in
-                let owner = NSRunningApplication(processIdentifier: row.process)?.localizedName ?? "A window"
-                if latest[row.number] == nil { return owner + " left during the sweep." }
-                if latest[row.number] != row { return owner + " moved during the sweep." }
-                return owner + " stayed on the Desktop because it was unavailable."
             }
             let omission = reasons.isEmpty ? nil : reasons.joined(separator: " ") +
                 " Opened the other \(members.count) window\(members.count == 1 ? "" : "s")."
@@ -2351,7 +2357,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }.value
             guard let window = session.window else {
                 desktopResizeSession = nil
-                showFocusNotice("That window could not be resized.")
+                desktopGestures.cancel(notifyResize: false)
+                guard WindowAccessibility.row(hit.number) != nil else { return }
+                let access = await Task.detached { WindowAccessibility.desktopAccess(to: hit) }.value
+                guard current == .desktop, desktopResizeSession == nil else { return }
+                let app = NSRunningApplication(processIdentifier: hit.process)?.localizedName ?? "That window"
+                showFocusNotice(app + " " + (access.reason ?? "could not be resized."))
                 return
             }
             let desktop = desktopDock.desktopMembers([window], on: session.display)
@@ -2370,6 +2381,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let snapTiming = terminal && update.snapped ? DesktopTiming.Span() : nil
             let desired = update.phase == .cancel ? window.frame : update.frame
             let result = await applyDesktopResize(session, window: window, desired: desired, cancel: update.phase == .cancel)
+            if !result, WindowAccessibility.row(window.identity.number) == nil {
+                desktopGestures.cancel(notifyResize: false)
+                desktopResizeSession = nil
+                return
+            }
             if terminal {
                 if let snapTiming {
                     DesktopTiming.record(.desktopResizeSnap, span: snapTiming, outcome: result ? .complete : .issues,

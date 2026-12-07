@@ -56,6 +56,19 @@ struct WindowOrderEntry: Equatable {
     let frame: CGRect
 }
 
+enum DesktopWindowAccess: Equatable, Sendable {
+    case available, dialog, fullscreen, unavailable
+
+    var reason: String? {
+        switch self {
+        case .available: nil
+        case .dialog: "has a dialog open. Close it first."
+        case .fullscreen: "is full screen. Exit full screen first."
+        case .unavailable: "could not be controlled."
+        }
+    }
+}
+
 struct MinimizedWindow: Identifiable {
     let id = UUID()
     let application: NSRunningApplication
@@ -188,6 +201,39 @@ enum WindowAccessibility {
     static func order() -> [WindowOrderEntry] {
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return rows.compactMap(entry)
+    }
+
+    static func desktopAccess(to row: WindowOrderEntry) -> DesktopWindowAccess {
+        guard Self.row(row.number) == row else { return .unavailable }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.15
+        func setDeadline(on element: AXUIElement) -> Bool {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { return false }
+            AXUIElementSetMessagingTimeout(element, Float(remaining))
+            return true
+        }
+        let root = AXUIElementCreateApplication(row.process)
+        guard setDeadline(on: root), let all = value(root, kAXWindowsAttribute) as? [AXUIElement] else { return .unavailable }
+        var matches: [AXUIElement] = []
+        for element in all {
+            guard setDeadline(on: element) else { return .unavailable }
+            if let geometry = frame(element), sameGeometry(row.frame, geometry) { matches.append(element) }
+        }
+        guard matches.count == 1, let window = matches.first, setDeadline(on: window) else { return .unavailable }
+        if value(window, "AXFullScreen") as? Bool == true { return .fullscreen }
+        if value(window, kAXModalAttribute) as? Bool == true || value(window, kAXRoleAttribute) as? String == kAXSheetRole {
+            return .dialog
+        }
+        for child in value(window, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            guard setDeadline(on: child) else { return .unavailable }
+            if value(child, kAXRoleAttribute) as? String == kAXSheetRole { return .dialog }
+        }
+        if let raw = value(root, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() {
+            let focused = raw as! AXUIElement
+            if setDeadline(on: focused), value(focused, kAXModalAttribute) as? Bool == true,
+               value(focused, kAXSubroleAttribute) as? String == kAXDialogSubrole { return .dialog }
+        }
+        return eligibleFrame(window, ownerDeadline: deadline) == nil ? .unavailable : .available
     }
 
     static func focusedStandardWindow(in app: NSRunningApplication, on display: CGRect) -> WindowIdentity? {
