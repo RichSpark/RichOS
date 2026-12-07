@@ -4395,7 +4395,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if plan?.placesSweepTogether == true, live.indices.contains(where: { i in
                 live[..<i].contains { $0.frame.intersects(live[i].frame) }
             }) {
-                self.showFocusNotice("Some windows overlap at their smallest sizes. Use In This View to bring any of them forward.")
+                self.showFocusNotice("Some windows overlap. Use In This View to bring any of them forward.")
             } else if applied.separatedForFit {
                 self.showFocusNotice("The split doesn’t fit here. These windows are separate for this visit. Your saved layout is unchanged.")
             }
