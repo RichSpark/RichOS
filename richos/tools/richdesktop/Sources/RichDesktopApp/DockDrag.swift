@@ -43,6 +43,7 @@ final class DockDrag {
         var lookupIssue = "pending"
         var border = false
         var magnet = WindowMagnet()
+        var magnetDisplay: DisplayCoordinates?
         var snapped: CGRect?
         var drewMagnet = false
 
@@ -598,15 +599,27 @@ final class DockDrag {
         update(p)
     }
 
-    private func competing(_ p: Press) -> Bool {
-        let frame = p.display.nativeFrame
-        let safe = p.display.nativeSafeFrame
+    private func movingDisplay(for p: Press, drop: DockDrop, frame: CGRect) -> DisplayCoordinates {
+        guard !p.resizeOnly, layout.group(of: drop.source) == nil else { return p.display }
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        if p.display.nativeFrame.contains(center) { return p.display }
+        return NSScreen.screens.compactMap(DisplayCoordinates.init(screen:)).first {
+            $0.nativeFrame.contains(center)
+        } ?? p.display
+    }
+
+    private func competing(_ p: Press, on display: DisplayCoordinates? = nil) -> Bool {
+        let display = display ?? p.display
+        let frame = display.nativeFrame
+        let safe = display.nativeSafeFrame
         let point = p.last.point
         return p.yielded || !safe.contains(point) || point.x - frame.minX <= 3 ||
             frame.maxX - point.x <= 3 || point.y - safe.minY <= 3
     }
 
-    private func follows(_ p: Press, _ r: CGRect, stack: [WindowOrderEntry] = []) -> Bool {
+    private func follows(_ p: Press, _ r: CGRect, stack: [WindowOrderEntry] = [],
+                         on display: DisplayCoordinates? = nil) -> Bool {
+        let display = display ?? p.display
         // Reuse this sample's stack. A neighboring edge can explain title
         // motion, but only the normal hit and displayed preview allow docking.
         let above = p.last.point.y < r.minY ? stack.first { row in
@@ -614,7 +627,7 @@ final class DockDrag {
                 p.unchangedWindow(row) != nil
         }?.frame : nil
         return p.motion.follows(from: p.start, to: p.last.point, original: p.row.frame, now: r,
-                                safe: p.display.nativeSafeFrame, display: p.display.nativeFrame, above: above)
+                                safe: display.nativeSafeFrame, display: display.nativeFrame, above: above)
     }
 
     private func destination(_ p: Press, stack: [WindowOrderEntry]) -> UUID? {
@@ -660,6 +673,32 @@ final class DockDrag {
             abort()
             return
         }
+        let stack = WindowAccessibility.order()
+        guard let source = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }) else {
+            abort()
+            return
+        }
+        let display = movingDisplay(for: p, drop: drop, frame: source.frame)
+        if display != p.display {
+            // Dock offers belong to the original display. The same verified
+            // free title drag can use magnets on the display it moved onto.
+            if p.magnetDisplay != display {
+                outline.clear()
+                p.target = nil
+                p.offers = []
+                p.selected = nil
+                p.pointedPad = nil
+                p.enteredPadAt = nil
+                p.message = ""
+            }
+            if !competing(p, on: display), !p.pull.canceled,
+               follows(p, source.frame, stack: stack, on: display), engage(p) {
+                updateMoveMagnet(p, stack: stack, on: display)
+            } else {
+                clearMoveMagnet(p)
+            }
+            return
+        }
         if competing(p) {
             clearMoveMagnet(p)
             // Once the native owner takes over, no later sample from this
@@ -678,8 +717,6 @@ final class DockDrag {
                              offers: [], selected: nil, message: message, anchor: p.last.point) { abort() }
             return
         }
-        let stack = WindowAccessibility.order()
-        guard let source = stack.first(where: { $0.number == p.row.number }) else { abort(); return }
         let moving = follows(p, source.frame, stack: stack)
         let linked = layout.group(of: drop.source) != nil
         if linked && (p.resizing || source.frame.size != p.row.frame.size) {
@@ -712,7 +749,7 @@ final class DockDrag {
             }
         }
         if moving, (!linked || p.pull.pulled), !p.pull.canceled, p.selected == nil {
-            updateMoveMagnet(p, stack: stack)
+            updateMoveMagnet(p, stack: stack, on: display)
         } else {
             clearMoveMagnet(p)
         }
@@ -772,9 +809,10 @@ final class DockDrag {
         p.snapped = nil
         p.magnet = WindowMagnet()
         if p.drewMagnet {
-            showMagnet([], .zero, p.display)
+            showMagnet([], .zero, p.magnetDisplay ?? p.display)
             p.drewMagnet = false
         }
+        p.magnetDisplay = nil
     }
 
     private func magnetPeers(_ stack: [WindowOrderEntry], display: DisplayCoordinates,
@@ -783,9 +821,9 @@ final class DockDrag {
         return exposedWindowEdges(in: rows, on: display.nativeFrame, excluding: excluding)
     }
 
-    private func updateMoveMagnet(_ p: Press, stack: [WindowOrderEntry]) {
-        let frame = DockMotion.endpoint(from: p.start, to: p.last.point, original: p.row.frame, scale: p.scale)
-        let display = p.display
+    private func updateMoveMagnet(_ p: Press, stack: [WindowOrderEntry], on display: DisplayCoordinates) {
+        if p.magnetDisplay != display { clearMoveMagnet(p); p.magnetDisplay = display }
+        let frame = DockMotion.endpoint(from: p.start, to: p.last.point, original: p.row.frame, scale: display.scale)
         let peers = magnetPeers(stack, display: display, excluding: [p.row.number])
         input.followMagnet(press: p.last.press, start: p.start, frame: p.row.frame,
                            safe: display.nativeSafeFrame, screen: display.nativeFrame, peers: peers)
@@ -808,26 +846,25 @@ final class DockDrag {
             DesktopTiming.record(.dockSource, span: p.span, outcome: .unavailable)
             trace.notice("Dock picture unavailable after \(p.attempts) checks: \(p.lookupIssue, privacy: .public)")
         }
-        guard let drop = p.drop, p.engaged, input.ready, input.ownsCancel, !competing(p),
-              current(p.display, scale: p.scale) else {
+        let stack = WindowAccessibility.order()
+        let row = stack.first { $0.number == p.row.number && $0.process == p.row.process }
+        let display = p.drop.flatMap { drop in row.map { movingDisplay(for: p, drop: drop, frame: $0.frame) } } ?? p.display
+        let competed = competing(p, on: display)
+        guard let drop = p.drop, let row, p.engaged, input.ready, input.ownsCancel, !competed,
+              current(p.display, scale: p.scale), current(display, scale: display.scale) else {
             if let drop = p.drop {
-                if competing(p), let group = layout.group(of: drop.source), layout.filledFrom[group] == nil,
-                   let source = p.windows[drop.source], let initial = drop.frames[drop.source],
-                   let row = WindowAccessibility.order().first(where: {
-                       $0.number == source.identity.number && $0.process == source.identity.process
-                   }), !row.frame.dockMatches(initial, tolerance: 1 / p.scale) {
+                if competed, let group = layout.group(of: drop.source), layout.filledFrom[group] == nil,
+                   let initial = drop.frames[drop.source], let row, !row.frame.dockMatches(initial, tolerance: 1 / p.scale) {
                     let previous = layout
                     layout.releaseChangedMember(drop.source, scale: p.scale)
                     remember(previous)
                     changed()
                 }
-                DesktopTiming.record(.dockApproach, span: p.span, outcome: competing(p) ? .interrupted : .unavailable,
+                DesktopTiming.record(.dockApproach, span: p.span, outcome: competed ? .interrupted : .unavailable,
                                      total: p.windows.count, confirmed: p.engaged ? 1 : 0)
             }
             return
         }
-        let stack = WindowAccessibility.order()
-        guard let row = stack.first(where: { $0.number == p.row.number && $0.process == p.row.process }) else { return }
         if p.pull.canceled {
             guard p.resizing || p.pull.restore, row.frame != p.row.frame else { return }
             // Native snapping can change the final grab offset. An engaged,
@@ -840,12 +877,12 @@ final class DockDrag {
             return
         }
         if p.resizing { releaseResize(p, drop: drop, frame: row.frame); return }
-        guard follows(p, row.frame, stack: stack) || row.frame == p.row.frame else {
+        guard follows(p, row.frame, stack: stack, on: display) || row.frame == p.row.frame else {
             trace.notice("Dock picture ended without a verified native release position")
             if p.pull.restore { notice("Couldn’t verify the last move. Check the window’s position.") }
             return
         }
-        let selected = p.selected.flatMap { offer -> DockOffer? in
+        let selected = (display == p.display ? p.selected : nil).flatMap { offer -> DockOffer? in
             guard destination(p, stack: stack) == p.target, offer.pad?.contains(p.last.point) == true else {
                 trace.notice("Dock picture rejected because the release destination changed")
                 return nil
@@ -859,17 +896,18 @@ final class DockDrag {
         DesktopTiming.record(.dockRelease, span: p.span, outcome: selected == nil ? .canceled : .complete)
         var change = selected?.change
         if selected == nil, !p.pull.restore, layout.group(of: drop.source) == nil,
-           p.snapped != nil {
+           p.snapped != nil, p.magnetDisplay == display {
             // Recompute from the actual release so a stale guide cannot
             // move the wrong window or latch after the pointer pulls free.
-            let raw = DockMotion.endpoint(from: p.start, to: p.last.point, original: p.row.frame, scale: p.scale)
-            let peers = magnetPeers(stack, display: p.display, excluding: [p.row.number])
-            let frame = p.magnet.moving(raw, beside: peers, inside: drop.safe, screen: p.display.nativeFrame)
-            if !p.magnet.snaps.isEmpty, frame != row.frame, drop.safe.contains(frame) {
+            let raw = DockMotion.endpoint(from: p.start, to: p.last.point, original: p.row.frame, scale: display.scale)
+            let peers = magnetPeers(stack, display: display, excluding: [p.row.number])
+            let safe = display.nativeSafeFrame
+            let frame = p.magnet.moving(raw, beside: peers, inside: safe, screen: display.nativeFrame)
+            if !p.magnet.snaps.isEmpty, frame != row.frame, safe.contains(frame) {
                 let source = drop.source
                 let request = DockPlacement(windows: p.windows, released: [source: row.frame],
                                             original: [source: p.row.frame], desired: [source: frame],
-                                            safe: drop.safe, tolerance: 1 / p.scale, permit: DockWritePermit())
+                                            safe: safe, tolerance: 1 / display.scale, permit: DockWritePermit())
                 submit(request, change: nil)
             }
             return
