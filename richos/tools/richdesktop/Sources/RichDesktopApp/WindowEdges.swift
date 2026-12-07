@@ -229,6 +229,8 @@ struct ConnectedWindowLine {
 }
 
 struct WindowEdgeResizePlan {
+    static let compactMinimum = CGSize(width: 96, height: 96)
+
     let source: WindowOrderEntry
     let lines: [ConnectedWindowLine]
 
@@ -244,13 +246,12 @@ struct WindowEdgeResizePlan {
             guard let edge = line.members.first?.edge else { continue }
             let delta = edge.at(proposed) - edge.at(source.frame)
             let (adjusted, stopped) = line.limit(delta) { number in
-                let icon = CGSize(width: 96, height: 96)
-                if compact.contains(number) { return icon }
+                if compact.contains(number) { return Self.compactMinimum }
                 guard let minSize = minimums[number] else { return .zero }
                 if canCompact, let member = line.members.first(where: { $0.row.number == number }) {
                     let extent = edge.length(of: member.row.frame) + (member.edge.leading ? -delta : delta)
                     let smallest = edge.acrossWidth ? minSize.width : minSize.height
-                    if extent < smallest - 14 { return icon }
+                    if extent < smallest - 14 { return Self.compactMinimum }
                 }
                 return minSize
             }

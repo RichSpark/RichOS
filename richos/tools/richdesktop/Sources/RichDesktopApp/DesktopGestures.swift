@@ -136,7 +136,7 @@ struct DesktopResizeDrag {
 /// a selection over it. Compact tiles retain the original AX element.
 @MainActor
 final class DesktopGestures: NSObject {
-    private static let tileMinimum = CGSize(width: 96, height: 96)
+    private static let tileMinimum = WindowEdgeResizePlan.compactMinimum
 
     struct CompactRecord: Codable {
         let identity: WorkspaceWindow.Attachment

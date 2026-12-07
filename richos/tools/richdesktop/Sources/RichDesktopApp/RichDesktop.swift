@@ -1862,7 +1862,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         visits[visits.count - 1].suspended = (plan, identities, yieldsControls)
     }
 
-    private func recordDraft(links: DockArrangement, edited: Bool) {
+    private func recordDraft(links: DockArrangement, edited: Bool, showEditHint: Bool = true) {
         guard !visits.isEmpty, let coordinates, !liveFrames.isEmpty else { return }
         let index = visits.count - 1
         let rows = WindowAccessibility.order()
@@ -1875,7 +1875,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if edited && focusedMembers(in: current) != nil && !visits[index].edited {
             visits[index].edited = true
             savedViewChanged = true
-            showFocusNotice(Self.localEditHint, above: controls.anchor(for: .save))
+            if showEditHint { showFocusNotice(Self.localEditHint, above: controls.anchor(for: .save)) }
         }
         renderCanvasActions()
         rebuildMenu()
@@ -2487,7 +2487,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             session.pending = nil
             let settled = await placeConnectedEdges(plan, session: session, update: update)
             if update.phase != .change {
-                if settled && current != .desktop { recordDraft(links: docking.arrangement, edited: true) }
+                if settled, update.phase == .release, current != .desktop,
+                   plan.lines.contains(where: { line in
+                       line.members.contains { member in session.positions[member.row.number] != member.row.frame }
+                   }) {
+                    recordDraft(links: docking.arrangement, edited: true, showEditHint: session.announcedLimits.isEmpty)
+                }
                 desktopResizeSession = nil
                 return
             }
@@ -2596,18 +2601,31 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }).sorted()
         var label = names.isEmpty ? nil : ListFormatter.localizedString(byJoining: names)
             + (names.count == 1 ? " stays connected" : " stay connected")
-        if let stop = planned.stopped.first, let minimum = session.minimums[stop.row.number],
-           let name = session.participants[stop.row.number]?.application.localizedName {
-            let dimension = stop.edge.acrossWidth ? "width" : "height"
+        var stops: [String] = []
+        var notices: [String] = []
+        for stop in planned.stopped {
+            let number = stop.row.number
+            let tile = desktopGestures.tile(number: number)
+            let isIcon = tile != nil || session.compacted.contains(number)
+            let minimum = isIcon ? WindowEdgeResizePlan.compactMinimum : session.minimums[number]
+            guard let minimum, let name = tile?.window.application.localizedName
+                ?? session.participants[number]?.application.localizedName else { continue }
             let points = Int((stop.edge.acrossWidth ? minimum.width : minimum.height).rounded())
-            if points > 0 {
-                label = "\(name): smallest \(dimension), \(points) pt"
-                if !session.allowsCompact, session.announcedLimits[stop.edge, default: []].insert(stop.row.number).inserted {
+            guard points > 0 else { continue }
+            let dimension = stop.edge.acrossWidth ? "width" : "height"
+            let subject = isIcon ? "\(name)’s icon" : name
+            stops.append("\(subject): smallest \(dimension), \(points) pt")
+            if (isIcon || !session.allowsCompact), session.announcedLimits[stop.edge, default: []].insert(number).inserted {
+                var message = "\(subject) is at its smallest \(dimension): \(points) pt. The edge stops here."
+                if !isIcon {
                     let shortcut = shortcuts.binding(.desktopResize)?.label ?? "⌃⌥R"
-                    showFocusNotice("\(name) is at its smallest \(dimension): \(points) pt. The edge stops here. Press \(shortcut) first to go smaller: \(name) becomes its icon.", for: .seconds(7))
+                    message += " Press \(shortcut) first to go smaller: \(name) becomes its icon."
                 }
+                notices.append(message)
             }
         }
+        if !stops.isEmpty { label = stops.joined(separator: " · ") }
+        if !notices.isEmpty { showFocusNotice(notices.joined(separator: " "), for: .seconds(7)) }
         if update.phase == .change, !guides.isEmpty || label != nil {
             desktopGestures.showResizeLine(guides, label: label, on: session.display)
         }
