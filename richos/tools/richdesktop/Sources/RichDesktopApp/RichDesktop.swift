@@ -2609,7 +2609,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func resumeCompactWindows() async {
-        guard AXIsProcessTrusted(), !backgroundOnly, current == .desktop else { return }
+        guard AXIsProcessTrusted(), current == .desktop else { return }
         let records = desktopGestures.compactRecords
         guard !records.isEmpty else { return }
         let owners = Set(records.map { $0.identity.process })
@@ -2658,6 +2658,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 changed.append(name)
             }
         }
+        guard !backgroundOnly else { return }
         let restored = desktopGestures.tiles.count
         let waiting = desktopGestures.waitingForDisplay
         let saved = library.destinations.reduce(library.savedPlaces?.count ?? 0) { $0 + $1.savedViews.count }
