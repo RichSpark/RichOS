@@ -20,6 +20,10 @@ final class CompactWindowCovers {
 
     private var covers: [Key: Cover] = [:]
 
+    static func shadowRegion(for strip: CGRect, on display: CGRect) -> CGRect {
+        strip.insetBy(dx: -72, dy: -40).integral.intersection(display)
+    }
+
     func update(_ parked: [WindowOrderEntry], displays: [DisplayCoordinates]) {
         guard #available(macOS 14, *), !parked.isEmpty, CGPreflightScreenCaptureAccess() else {
             removeAll()
@@ -27,6 +31,7 @@ final class CompactWindowCovers {
         }
         let order = WindowAccessibility.order()
         let indices = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element.number, $0.offset) })
+        let parkedNumbers = Set(parked.map(\.number))
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         var next: [Key: Region] = [:]
         for display in displays {
@@ -41,7 +46,7 @@ final class CompactWindowCovers {
             let picture = screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
             for (window, strip) in strips {
                 // Include the shadow surrounding the system's visible strip.
-                let frame = strip.insetBy(dx: -72, dy: -40).integral.intersection(display.nativeFrame)
+                let frame = Self.shadowRegion(for: strip, on: display.nativeFrame)
                 next[Key(window: window, display: display.id)] =
                     Region(display: display, frame: frame, desktopPicture: picture, darkAppearance: dark)
             }
@@ -51,9 +56,20 @@ final class CompactWindowCovers {
             covers.removeValue(forKey: key)
         }
         for (key, region) in next {
+            guard let target = indices[key.window] else { continue }
             let cover = covers[key] ?? Cover(region: region)
             covers[key] = cover
-            if let panel = cover.panel, let target = indices[key.window] {
+            // AppKit orders our panel relative to an app's window. It cannot lower the
+            // app's window itself. Let any real window under that pair draw through.
+            let cutouts = order.dropFirst(target + 1).compactMap { row -> CGRect? in
+                guard row.process != getpid(), !parkedNumbers.contains(row.number) else { return nil }
+                let overlap = row.frame.intersection(region.frame)
+                guard !overlap.isEmpty else { return nil }
+                return CGRect(x: overlap.minX - region.frame.minX, y: region.frame.maxY - overlap.maxY,
+                              width: overlap.width, height: overlap.height)
+            }
+            cover.setCutouts(cutouts)
+            if let panel = cover.panel {
                 if target == 0 || order[target - 1].number != CGWindowID(exactly: panel.windowNumber) {
                     panel.order(.above, relativeTo: Int(key.window))
                 }
@@ -71,11 +87,16 @@ final class CompactWindowCovers {
     private final class Cover {
         let region: Region
         private(set) var panel: NSPanel?
+        private let picture = DesktopPicture()
         private var captureTask: Task<Void, Never>?
         private var nextCaptureAt: TimeInterval = 0
 
         init(region: Region) {
             self.region = region
+        }
+
+        func setCutouts(_ frames: [CGRect]) {
+            if picture.cutouts != frames { picture.cutouts = frames }
         }
 
         @available(macOS 14, *)
@@ -106,24 +127,21 @@ final class CompactWindowCovers {
         }
 
         private func show(_ image: CGImage, above window: CGWindowID) {
-            let contents = NSImage(cgImage: image, size: region.frame.size)
-            if let picture = panel?.contentView as? NSImageView {
-                picture.image = contents
-                return
-            }
+            picture.image = NSImage(cgImage: image, size: region.frame.size)
+            guard panel == nil else { return }
             let frame = region.display.appKitRect(fromNative: region.frame)
             let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
             panel.level = .normal
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.hidesOnDeactivate = false
             panel.ignoresMouseEvents = true
             panel.isReleasedWhenClosed = false
             panel.collectionBehavior = [.managed, .ignoresCycle, .fullScreenNone]
             panel.animationBehavior = .none
-            let picture = NSImageView(frame: CGRect(origin: .zero, size: frame.size))
-            picture.image = contents
-            picture.imageScaling = .scaleAxesIndependently
+            picture.frame = CGRect(origin: .zero, size: frame.size)
             panel.contentView = picture
             panel.order(.above, relativeTo: Int(window))
             self.panel = panel
@@ -132,6 +150,17 @@ final class CompactWindowCovers {
         func close() {
             captureTask?.cancel()
             panel?.close()
+        }
+    }
+
+    private final class DesktopPicture: NSView {
+        var image: NSImage? { didSet { needsDisplay = true } }
+        var cutouts: [CGRect] = [] { didSet { needsDisplay = true } }
+
+        override func draw(_ dirtyRect: NSRect) {
+            image?.draw(in: bounds)
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
+            for rect in cutouts { context.clear(rect) }
         }
     }
 }

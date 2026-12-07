@@ -2521,7 +2521,24 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let main = CGDisplayBounds(CGMainDisplayID())
         let others = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:)).map(\.nativeFrame).filter { $0 != main }
         let bounds = [main] + others
-        for point in NativeFocus.desktopParkingOrigins(for: frame.size, displays: bounds) {
+        let parked = Set(desktopGestures.tiles.keys.map(\.number))
+        let occupied = WindowAccessibility.order().filter {
+            $0.number != window.identity.number && $0.process != getpid() && !parked.contains($0.number)
+        }
+        let origins = NativeFocus.desktopParkingOrigins(for: frame.size, displays: bounds)
+        let corners = origins.map { point in
+            // WindowServer keeps the title bar within reach. Use the same allowance as the parking check.
+            let footprint = CGRect(x: point.x, y: point.y - 170, width: frame.width, height: frame.height + 170)
+            let overlaps = bounds.contains { screen in
+                let strip = footprint.intersection(screen)
+                guard !strip.isEmpty else { return false }
+                let region = CompactWindowCovers.shadowRegion(for: strip, on: screen)
+                return occupied.contains { $0.frame.intersects(region) }
+            }
+            return (point: point, overlaps: overlaps)
+        }
+        for corner in corners.filter({ !$0.overlaps }) + corners.filter(\.overlaps) {
+            let point = corner.point
             var record = record
             record.parkingX = point.x
             record.observed = nil
