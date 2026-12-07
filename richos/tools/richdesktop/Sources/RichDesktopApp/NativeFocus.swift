@@ -609,6 +609,19 @@ private final class NativePlacementQueue: @unchecked Sendable {
             result.live = desired.compactMap { item in
                 placed[item.windowID].map { WindowPlacement(windowID: item.windowID, frame: $0) }
             }
+            if working.placesSweepTogether {
+                // Keep the pictured region visible where a neighbor had to grow
+                // into it to reach a native minimum. Keep the stack otherwise.
+                let enlarged = result.live.filter { item in
+                    guard let target = targets[item.windowID] else { return false }
+                    return item.frame.width > target.width || item.frame.height > target.height
+                }
+                let exposed = result.live.filter { item in
+                    item.frame == targets[item.windowID] && enlarged.contains { $0.frame.intersects(item.frame) }
+                }
+                let exposedIDs = Set(exposed.map(\.windowID))
+                result.live = exposed + result.live.filter { !exposedIDs.contains($0.windowID) }
+            }
             return result
         }
     }

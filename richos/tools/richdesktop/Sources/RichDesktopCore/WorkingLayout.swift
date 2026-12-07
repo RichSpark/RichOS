@@ -228,8 +228,10 @@ public struct WorkingLayout: Equatable, Sendable {
                 let aSize = minimum(a), bSize = minimum(b)
                 let firstMin = horizontal ? aSize.width : aSize.height
                 let secondMin = horizontal ? bSize.width : bSize.height
+                // A native minimum can extend a window past its pictured cell.
+                // Keep the chosen split unless even the two minimums do not fit.
                 let requested = firstMin + secondMin <= room
-                    ? min(room - secondMin, max(firstMin, share * length - seam / 2))
+                    ? share * length - seam / 2
                     : room * firstMin / (firstMin + secondMin)
                 let first = min(room, max(0, (requested * scale).rounded() / scale))
                 if horizontal {
