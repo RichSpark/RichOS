@@ -502,6 +502,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshDocking()
     }
 
+    private var workingViewIsInteractive: Bool {
+        !visits.isEmpty && !loadingFocus && paused == nil && edit == nil &&
+            (!liveFrames.isEmpty || !desktopGestures.workingTiles.isEmpty)
+    }
+
     private func refreshDocking() {
         let stage = WindowAccessibility.stageManagerEnabled
         if stage != usingStageManager {
@@ -510,8 +515,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !visits.isEmpty, paused == nil { pauseFocus(leavingContext: true) }
             else { focus.selectionChanged(leavingContext: true) }
         }
-        let live = current == .desktop || (!visits.isEmpty && !loadingFocus && paused == nil && !liveFrames.isEmpty && edit == nil)
-        docking.enable(!stage && dockingSuspensions.isEmpty && live && !returning && !backgroundOnly && !storageProblem &&
+        let live = current == .desktop || workingViewIsInteractive
+        docking.enable(!stage && dockingSuspensions.isEmpty && live && (current == .desktop || !liveFrames.isEmpty) &&
+                       !returning && !backgroundOnly && !storageProblem &&
                        DesktopPreferences.enabled(.windowDocking))
         let onDesktop = current == .desktop && !stage && dockingSuspensions.isEmpty && !returning &&
             !backgroundOnly && AXIsProcessTrusted()
@@ -1163,7 +1169,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func armDesktopGesture(_ kind: DockInput.DirectGesture) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let working = kind.resizes && !self.visits.isEmpty && !self.liveFrames.isEmpty && !self.loadingFocus && self.paused == nil
+            let working = kind.resizes && self.workingViewIsInteractive
             guard self.current == .desktop || working else {
                 if kind == .sweep {
                     let span = DesktopTiming.Span()
@@ -2347,8 +2353,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if phase == .cancel, desktopResizeSession == nil { return }
-        let working = !visits.isEmpty && !liveFrames.isEmpty && paused == nil
-        guard current == .desktop || working || phase == .cancel, !desktopGestureBusy, !returning, !docking.busy else { return }
+        guard current == .desktop || workingViewIsInteractive || phase == .cancel,
+              !desktopGestureBusy, !returning, !docking.busy else { return }
         let session = desktopResizeSession ?? DesktopResizeSession(hit: row, display: display,
                                                                   lines: lines, allowsCompact: allowsCompact)
         guard session.hit == row else { return }
