@@ -4556,11 +4556,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             defer { if self.generation == token { self.ordering = nil } }
             var arriving: WindowIdentity?
             if let front, front.activationPolicy == .regular {
-                let (focused, inputSurfaces) = await Task.detached {
-                    let id = WindowAccessibility.focusedStandardWindow(in: front, on: coordinates.nativeFrame)
-                    return (id, id.map { WindowAccessibility.inputSurfaces(over: $0) } ?? [])
-                }.value
+                let inspect: @Sendable () -> (WindowIdentity?, Set<WindowIdentity>) = {
+                    let focused = WindowAccessibility.focusedStandardWindow(in: front, on: coordinates.nativeFrame)
+                    return (focused, focused.map { WindowAccessibility.inputSurfaces(over: $0) } ?? [])
+                }
+                var (focused, inputSurfaces) = await Task.detached(operation: inspect).value
                 guard !Task.isCancelled, self.generation == token else { return }
+                if selected == nil, let first = focused, self.existingWindows.contains(first), self.newReferences[first] == nil {
+                    // Opening a document can first focus the app's old window.
+                    // Observe the settled focus before treating that as a departure.
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled, self.generation == token,
+                          NSWorkspace.shared.frontmostApplication?.processIdentifier == front.processIdentifier else { return }
+                    (focused, inputSurfaces) = await Task.detached(operation: inspect).value
+                    guard !Task.isCancelled, self.generation == token else { return }
+                }
                 if let focused, self.existingWindows.contains(focused),
                    self.newReferences[focused] == nil,
                    !self.focus.members.contains(where: { $0.identity == focused }) {
