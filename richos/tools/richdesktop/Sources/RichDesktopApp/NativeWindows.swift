@@ -290,12 +290,13 @@ enum WindowAccessibility {
         return role == kAXSheetRole || modal && value(focused, kAXSubroleAttribute) as? String == kAXDialogSubrole
     }
 
-    static func userMinimizedWindows() -> [MinimizedWindow] {
+    static func userMinimizedWindows(owners: Set<pid_t>? = nil) -> [MinimizedWindow] {
         guard AXIsProcessTrusted() else { return [] }
         let rows = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
                     as? [[String: Any]] ?? []).compactMap(entry)
         let apps = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+            $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier &&
+                (owners?.contains($0.processIdentifier) ?? true)
         }
         var result: [MinimizedWindow] = []
         for app in apps {
@@ -312,6 +313,38 @@ enum WindowAccessibility {
                 let number = matches.count == 1 ? matches.first?.number : nil
                 result.append(MinimizedWindow(application: app, launched: launched, element: window,
                                               title: title, frame: geometry, number: number))
+            }
+        }
+        return result
+    }
+
+    static func savedVisibility(_ members: [WorkspaceWindow]) -> [UUID: WorkspaceWindow.Visibility] {
+        guard AXIsProcessTrusted(), !members.isEmpty else { return [:] }
+        let owners = Set(members.compactMap { $0.attachment?.process })
+        let minimized = Set(userMinimizedWindows(owners: owners).compactMap { entry -> WindowIdentity? in
+            guard let number = entry.number else { return nil }
+            return WindowIdentity(process: entry.application.processIdentifier, launched: entry.launched, number: number)
+        })
+        let all = windowNumbers()
+        let visible = Set(order().map(\.number))
+        var result: [UUID: WorkspaceWindow.Visibility] = [:]
+        for member in members {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: member.source.bundleIdentifier).first else {
+                result[member.id] = .closed
+                continue
+            }
+            if app.isHidden {
+                result[member.id] = .hidden
+                continue
+            }
+            guard let attachment = member.attachment else { continue }
+            if attachment.launched != app.windowLaunchDate || attachment.process != app.processIdentifier ||
+                all?.contains(attachment.number) == false {
+                result[member.id] = .closed
+            } else if minimized.contains(attachment.identity) {
+                result[member.id] = .minimized
+            } else if all?.contains(attachment.number) == true && !visible.contains(attachment.number) {
+                result[member.id] = .offSpace
             }
         }
         return result

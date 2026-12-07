@@ -200,6 +200,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var savedViewChanged = false
     private var savingFraming = false
     private var absentMembers: [UUID: NativeWindow] = [:]
+    private var recalledVisibility: [UUID: WorkspaceWindow.Visibility] = [:]
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "workspace")
 
     init(backgroundOnly: Bool) {
@@ -1983,6 +1984,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wheelPreview = false
         wheelWaiting = false
         placeStatuses = [:]
+        recalledVisibility = [:]
         pendingPlaceActions = []
         surface.places = [:]
         surface.pointerNotice = nil
@@ -4109,6 +4111,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for item in workspace.windows where linked[item.id] == nil {
             let source = saved?.placements.first(where: { $0.windowID == item.id })?.source ?? item.source
             let app = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIdentifier).first
+            let visibility = recalledVisibility[item.id] ?? item.visibility
             let status: CanvasPlace
             if let opening = openingPlaces[item.id] {
                 placeStatuses[item.id] = opening
@@ -4139,11 +4142,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                          actions: ["Locate", "Reconnect Window", "Keep Its Place"])
                 } else if app?.isHidden == true {
                     status = CanvasPlace(label: "Hidden", detail: "Show this app to use its windows.", actions: ["Show App"])
-                } else if app != nil, item.visibility == .minimized {
+                } else if app != nil, visibility == .minimized {
                     status = CanvasPlace(label: "Minimized", detail: "Its place is still in this view.", actions: ["Restore Window"])
-                } else if app != nil, item.visibility == .fullscreen || item.visibility == .offSpace {
-                    status = CanvasPlace(label: item.visibility?.label ?? "Unavailable", detail: "Open its Space to use it.", actions: [])
-                } else if app != nil, item.visibility != .closed {
+                } else if app != nil, visibility == .fullscreen || visibility == .offSpace {
+                    status = CanvasPlace(label: visibility?.label ?? "Unavailable", detail: "Open its Space to use it.", actions: [])
+                } else if app != nil, visibility != .closed {
                     status = CanvasPlace(label: "Needs you", detail: "Choose an existing window or open the original.",
                         actions: source.kind == .application ? ["Reconnect Window", "Open App"] : ["Reconnect Window", "Open Window"])
                 } else {
@@ -4301,6 +4304,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             self.nativeWindows = linked
+            if saved != nil {
+                let absent = workspace.windows.filter { selectedIDs.contains($0.id) && linked[$0.id] == nil }
+                let states = await Task.detached { WindowAccessibility.savedVisibility(absent) }.value
+                guard !Task.isCancelled, self.generation == token else { return }
+                self.recalledVisibility = states
+            }
             self.updatePlaces(workspace, with: self.nativeWindows)
             if WindowAccessibility.stageManagerEnabled {
                 self.stagePreview = true
