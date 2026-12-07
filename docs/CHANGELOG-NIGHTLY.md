@@ -2,6 +2,32 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.13-nightly.20261207.146
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261207.146)
+
+- Added Minimized Windows to RichDesktop: press Control-Option-M or choose it in RichDesktop's menu to see every window you minimized and bring one back with a click or Return
+- Added RichDesktop's version to its menu, opening an About RichDesktop window with Copy Version that is also under About in its Settings
+- Added RichDesktop putting your windows back on a display when you plug it in again or wake your Mac, when you use more than one display and are on the Desktop
+- Added rolling the wheel over your desktop picture to step out in RichDesktop and Step In with the pointer over a window to open that window together with any windows docked to it
+- Changed a window you resize below its app's smallest size in RichDesktop to stay where it is as a compact icon, at least 96 by 96 points, instead of going into the Dock: drag it to move it or drag its edge to resize it; double-click it, press Return or choose Open Window to open it; compact windows open normally when RichDesktop quits and turn compact again when it starts
+- Changed Control-Option-R in RichDesktop to resize the window as you drag, showing its size and snapping flush with nearby windows, the screen edges, the menu bar and the Dock; when an app does not accept a smaller size, RichDesktop says so and offers Make It Compact There
+- Changed Overview in RichDesktop to show your Desktop's windows small, which is also where stepping out from the Desktop goes: click or roll in on a window to open it with any windows docked to it, while clicking empty space or pressing Escape takes you back; the map of your workspaces is now Workspace Map… in RichDesktop's menu
+- Changed RichDesktop's controls beside the Dock to stay visible when a window covers them; with no room beside the Dock they tuck in at its two ends and slide out when you point at them, with a side Dock they line up along it and while you work in a view they add In This View and Update Saved View
+- Changed See-through in RichDesktop's Settings to Semi-transparent: the desktop shows through without blur even under the pointer and each button turns dark or light to stand out from your desktop picture; Settings also shows when macOS Reduce Transparency keeps the controls solid
+- Changed new windows that open while you work in a RichDesktop view to stay out of it instead of offering Include in This View; In This View and the menu's Open Here, Not in This View list them with the other windows open on your Desktop and adding one leaves the windows already in the view where they are
+- Changed opening a saved view from Saved Views or RichDesktop's menu to leave closed windows closed instead of reopening their apps, each keeping its place marked Closed with Open Window; a saved Desktop view also puts each window exactly where you saved it when your screen has not changed
+- Changed Saved Views in RichDesktop to start on the view you are in or the one you saved last, select a view as you point at it, open it when you roll the wheel in and close when you roll out, with New Workspace… at the bottom; a new workspace can now start with no windows
+- Changed RichDesktop to show windows on its canvas by their app icon and name only: Window previews is gone from RichDesktop's page in RichOS, so RichDesktop no longer uses Screen Recording
+- Changed docking in RichDesktop to use smaller edge pictures that respond once your pointer rests on one, undock after a shorter pull and remind you to drag the bar to move docked windows together
+- Improved Control-Option-S in RichDesktop: while you drag it names the windows you will get and marks any it cannot open; it opens the rest and says which were left out and why, such as an open dialog or full screen; the windows keep their left-to-right and top-to-bottom order across the screen even when they overlapped
+- Fixed Control-Option-R and Control-Option-S in RichDesktop doing nothing when you were not on the Desktop; they now tell you to go to the Desktop, with a Desktop button
+- Fixed Control-Option-R in RichDesktop grabbing the window behind when you pressed just outside the front window's edge or where two windows meet; the window whose edge you are on now resizes
+- Fixed a window you moved or resized while working in a RichDesktop view staying that way on your Desktop after you left the view; it now goes back to where it was
+- Fixed a RichDesktop view pausing when an app briefly brought one of its other windows forward while opening a new document
+- Fixed RichDesktop asking to upgrade your saved data the first time you saved a view when you had none yet
+- [technical] Added to RichDoctor's reports how long RichDesktop took to finish a resize that snapped to an edge and each Control-Option-S that left windows out or was pressed away from the Desktop
+
 ## 1.3.13-nightly.20261206.143
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261206.143)
