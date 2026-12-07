@@ -532,10 +532,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ordering?.cancel()
         canvasLinkTask?.cancel()
         sourceTask?.cancel()
+        let displayRepair = compactDisplayRepair
+        compactDisplayRepair = nil
+        if let displayRepair {
+            displayRepair.cancel()
+            trace.info("Quit canceled a pending display repair")
+        }
         focus.selectionChanged()
         await departing?.value
         await desktopResizeSession?.task?.value
-        await compactDisplayRepair?.value
+        await displayRepair?.value
         await docking.finishPlacement()
         await focus.exit()
         await restoreDesktopTiles()
@@ -4737,6 +4743,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateCompactDisplayFrames(onWake: Bool = false) {
+        guard !preparingToQuit else { return }
         if onWake && compactDisplayRepair != nil { return }
         let frames = displayFrames()
         let geometryChanged = frames != compactDisplayFrames
