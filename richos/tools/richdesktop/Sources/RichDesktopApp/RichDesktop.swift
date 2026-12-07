@@ -470,8 +470,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !visits.isEmpty, paused == nil { pauseFocus(leavingContext: true) }
         else { focus.selectionChanged(leavingContext: true) }
         switch event.name {
-        case NSWorkspace.didWakeNotification: dockingSuspensions.remove(NSWorkspace.willSleepNotification)
-        case NSWorkspace.screensDidWakeNotification: dockingSuspensions.remove(NSWorkspace.screensDidSleepNotification)
+        case NSWorkspace.didWakeNotification:
+            dockingSuspensions.remove(NSWorkspace.willSleepNotification)
+            desktopGestures.invalidateCompactCovers()
+        case NSWorkspace.screensDidWakeNotification:
+            dockingSuspensions.remove(NSWorkspace.screensDidSleepNotification)
+            desktopGestures.invalidateCompactCovers()
         case NSWorkspace.sessionDidBecomeActiveNotification: dockingSuspensions.remove(NSWorkspace.sessionDidResignActiveNotification)
         case NSWorkspace.activeSpaceDidChangeNotification:
             desktopGestures.invalidateCompactCovers()

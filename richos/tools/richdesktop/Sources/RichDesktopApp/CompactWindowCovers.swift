@@ -57,9 +57,8 @@ final class CompactWindowCovers {
                 if target == 0 || order[target - 1].number != CGWindowID(exactly: panel.windowNumber) {
                     panel.order(.above, relativeTo: Int(key.window))
                 }
-            } else {
-                cover.capture(above: key.window)
             }
+            cover.captureIfDue(above: key.window)
         }
     }
 
@@ -73,25 +72,24 @@ final class CompactWindowCovers {
         let region: Region
         private(set) var panel: NSPanel?
         private var captureTask: Task<Void, Never>?
-        private var retryAfter: TimeInterval = 0
+        private var nextCaptureAt: TimeInterval = 0
 
         init(region: Region) {
             self.region = region
         }
 
         @available(macOS 14, *)
-        func capture(above window: CGWindowID) {
-            guard captureTask == nil, ProcessInfo.processInfo.systemUptime >= retryAfter else { return }
+        func captureIfDue(above window: CGWindowID) {
+            guard captureTask == nil, ProcessInfo.processInfo.systemUptime >= nextCaptureAt else { return }
+            // Dynamic pictures can change their pixels while keeping the same URL.
+            nextCaptureAt = ProcessInfo.processInfo.systemUptime + 5
             captureTask = Task { [weak self] in
                 guard let self else { return }
                 defer { self.captureTask = nil }
                 let region = self.region
                 guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
                       let display = content.displays.first(where: { $0.displayID == region.display.id }),
-                      !Task.isCancelled else {
-                    self.retryAfter = ProcessInfo.processInfo.systemUptime + 5
-                    return
-                }
+                      !Task.isCancelled else { return }
                 let filter = SCContentFilter(display: display, excludingWindows: content.windows)
                 if #available(macOS 14.2, *) { filter.includeMenuBar = false }
                 let configuration = SCStreamConfiguration()
@@ -101,15 +99,18 @@ final class CompactWindowCovers {
                 configuration.height = Int(region.frame.height * region.display.scale)
                 configuration.showsCursor = false
                 guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
-                      !Task.isCancelled, WindowAccessibility.row(window) != nil else {
-                    self.retryAfter = ProcessInfo.processInfo.systemUptime + 5
-                    return
-                }
+                      !Task.isCancelled, WindowAccessibility.row(window) != nil else { return }
+                self.nextCaptureAt = ProcessInfo.processInfo.systemUptime + 15
                 self.show(image, above: window)
             }
         }
 
         private func show(_ image: CGImage, above window: CGWindowID) {
+            let contents = NSImage(cgImage: image, size: region.frame.size)
+            if let picture = panel?.contentView as? NSImageView {
+                picture.image = contents
+                return
+            }
             let frame = region.display.appKitRect(fromNative: region.frame)
             let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
@@ -121,7 +122,7 @@ final class CompactWindowCovers {
             panel.collectionBehavior = [.managed, .ignoresCycle, .fullScreenNone]
             panel.animationBehavior = .none
             let picture = NSImageView(frame: CGRect(origin: .zero, size: frame.size))
-            picture.image = NSImage(cgImage: image, size: frame.size)
+            picture.image = contents
             picture.imageScaling = .scaleAxesIndependently
             panel.contentView = picture
             panel.order(.above, relativeTo: Int(window))
