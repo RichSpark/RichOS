@@ -79,6 +79,10 @@ final class NativeFocus {
         await placements.finishPendingPlacement()
     }
 
+    func recordWorkingMove(_ window: NativeWindow, from previous: CGRect, to frame: CGRect) {
+        placements.recordWorkingMove(window, from: previous, to: frame)
+    }
+
     struct VisitResult {
         var live: [WindowPlacement] = []
         var links = DockArrangement()
@@ -607,6 +611,16 @@ private final class NativePlacementQueue: @unchecked Sendable {
                 guard let window = request.windows[id], let before = request.original[id] else { continue }
                 self.remember(window, before: before, after: frame)
             }
+        }
+    }
+
+    func recordWorkingMove(_ window: NativeWindow, from previous: CGRect, to frame: CGRect) {
+        queue.async {
+            if let move = self.moves[window.identity] {
+                guard CFEqual(move.window.element, window.element), move.applied == previous else { return }
+            }
+            guard window.isCurrent(in: WindowAccessibility.order()), window.currentFrame() == frame else { return }
+            self.remember(window, before: previous, after: frame)
         }
     }
 

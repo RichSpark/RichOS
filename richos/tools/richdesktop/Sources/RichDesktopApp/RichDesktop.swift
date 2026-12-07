@@ -4467,7 +4467,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 updated.workspaces[index].items[item] = .window(id: id, frame: footprint)
                 updated.workspaces[index].windows[member].nativeSize = frame.size
                 if persist(updated) { liveFrames[id] = frame }
-            } else {
+            } else if let window = nativeWindows[id] {
+                focus.recordWorkingMove(window, from: old, to: frame)
                 liveFrames[id] = frame
                 visitFrames[current, default: [:]][id] = frame
                 recordDraft(links: docking.arrangement, edited: true)
