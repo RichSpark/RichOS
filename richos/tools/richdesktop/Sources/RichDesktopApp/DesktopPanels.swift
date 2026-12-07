@@ -1211,17 +1211,22 @@ private final class DockWallpaperInk {
         let frame = picture.display.appKitFrame
         let patch = rect.intersection(frame)
         guard !patch.isEmpty else { return nil }
-        var brightness = 0.0
+        func linear(_ value: UInt8) -> Double {
+            let channel = Double(value) / 255
+            return channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        var luminance = 0.0
         for offsetX in [0.25, 0.5, 0.75] {
             for offsetY in [0.25, 0.5, 0.75] {
                 let x = Int((patch.minX + patch.width * offsetX - frame.minX) * CGFloat(width) / frame.width)
                 let y = Int((frame.maxY - patch.minY - patch.height * offsetY) * CGFloat(height) / frame.height)
                 let pixel = (min(height - 1, y) * width + min(width - 1, x)) * 4
-                brightness += 0.2126 * Double(colors[pixel]) + 0.7152 * Double(colors[pixel + 1]) + 0.0722 * Double(colors[pixel + 2])
+                luminance += 0.2126 * linear(colors[pixel]) +
+                    0.7152 * linear(colors[pixel + 1]) + 0.0722 * linear(colors[pixel + 2])
             }
         }
-        let tone = 0.8 * brightness / (9 * 255) + (light ? 0.2 : 0)
-        return tone > 0.52
+        let panel = light ? 0.97 : 0.006
+        return 0.8 * luminance / 9 + 0.2 * panel > 0.2
     }
 }
 
