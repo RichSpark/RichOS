@@ -39,9 +39,32 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sweepChanged = false
     private var deskWindows: [UUID: NativeWindow] = [:]
     private let desktopGestures = DesktopGestures()
+    private struct DesktopResizeUpdate {
+        let frame: CGRect
+        let phase: DesktopGestures.ResizePhase
+        let snapped: Bool
+    }
+
+    private final class DesktopResizeSession {
+        let hit: WindowOrderEntry
+        let display: DisplayCoordinates
+        var pending: DesktopResizeUpdate?
+        var task: Task<Void, Never>?
+        var window: NativeWindow?
+        var current: CGRect
+
+        init(hit: WindowOrderEntry, display: DisplayCoordinates) {
+            self.hit = hit
+            self.display = display
+            self.current = hit.frame
+        }
+    }
+
+    private var desktopResizeSession: DesktopResizeSession?
     private var desktopGestureBusy = false
     private var expandedTiles = Set<WindowIdentity>()
     private var returnToWindow: NativeWindow?
+    private var returnToTile: WindowIdentity?
     private var displayScale: CGFloat { coordinates?.scale ?? 1 }
     private let store = WorkspaceStore(file: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/RichDesktop/Workspaces.json"))
@@ -96,6 +119,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var history: [DesktopView] = [.desktop]
     private var historyIndex = 0
     private var lastWorkspace: UUID?
+    private var lastOverviewHover: UUID?
     private var lastFraming: [UUID: [UUID]] = [:]
     private var nativeWindows: [UUID: NativeWindow] = [:]
     private var coordinates: DisplayCoordinates?
@@ -196,9 +220,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.onClick = { [weak self] in self?.click($0) }
         surface.onFrame = { [weak self] in self?.frame($0, commit: $1) }
         desktopGestures.onSweep = { [weak self] in self?.sweepDesktop($0, display: $1) }
-        desktopGestures.onResize = { [weak self] in self?.resizeDesktop($0, to: $1, on: $2, snapped: $3) }
+        desktopGestures.onResize = { [weak self] in self?.resizeDesktop($0, to: $1, on: $2, snapped: $3, phase: $4) }
         desktopGestures.onOpen = { [weak self] in self?.openDesktopTile($0) }
         desktopGestures.onDisarm = { [weak self] in self?.dismissFocusNotice() }
+        Task { [weak self] in await self?.resumeCompactWindows() }
         surface.onScroll = { [weak self] in self?.scroll($0, at: $1) }
         surface.onEscape = { [weak self] in self?.escapeCanvas() }
         surface.isStepOutKey = { [weak self] event in
@@ -489,9 +514,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sourceTask?.cancel()
         focus.selectionChanged()
         await departing?.value
+        await desktopResizeSession?.task?.value
         await docking.finishPlacement()
         await focus.exit()
         await restoreDesktopTiles()
+        await openTilesForQuit()
         await desktopDock.endFills()
         readyToQuit = true
     }
@@ -636,6 +663,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusButton.setAccessibilityHelp(statusText.isEmpty ? nil : statusText)
         }
         add("Overview", #selector(overview), to: menu, shortcut: .overview)
+        add("Workspace Map…", #selector(workspaceMap), to: menu)
         add("Desktop", #selector(desktop), to: menu, shortcut: .desktop)
         if current == .desktop {
             add("Sweep Desktop Windows", #selector(armDesktopSweep), to: menu, shortcut: .desktopSweep)
@@ -669,6 +697,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if selectedSavedView(in: current) != nil {
             add("Update Saved View", #selector(updateSavedView), to: menu)
             add(selectedSavedView(in: current)?.layout == nil ? "Put Back" : "Go Back to Saved Layout", #selector(putBack), to: menu)
+        }
+        if current == .desktop, !desktopGestures.tiles.isEmpty {
+            section("Compact Windows on Desktop", in: menu)
+            let tiles = desktopGestures.tiles.values.sorted {
+                $0.window.displayName.localizedStandardCompare($1.window.displayName) == .orderedAscending
+            }
+            for tile in tiles {
+                let item = add(tile.window.displayName + " · Open Window", #selector(openCompactFromMenu(_:)), to: menu)
+                item.image = menuIcon(tile.window.application.icon)
+                item.representedObject = NSNumber(value: tile.window.identity.number)
+            }
         }
         add("Minimized Windows…", #selector(toggleMinimizedWindows), to: menu, shortcut: .minimized)
         add("Settings…", #selector(settings), to: menu)
@@ -870,6 +909,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showMembers(_ sender: NSButton) {
+        presentMembers(above: nil, below: sender.window?.convertToScreen(sender.convert(sender.bounds, to: nil)))
+    }
+
+    private func presentMembers(above: CGRect?, below: CGRect?) {
         guard let workspace = currentWorkspace, let ids = focusedMembers(in: current), let coordinates else { return }
         closeSettings()
         if membersPopup?.isVisible == true {
@@ -894,8 +937,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let popup = DesktopPopup(title: "In This View", content: content)
         membersPopup = popup
-        let anchor = sender.window?.convertToScreen(sender.convert(sender.bounds, to: nil))
-        popup.place(in: coordinates.appKitSafeFrame, above: nil, below: anchor)
+        popup.place(in: coordinates.appKitSafeFrame, above: above, below: below)
         popup.makeKeyAndOrderFront(nil)
         // AppKit can raise the canvas when it finishes handling the toolbar click.
         // Put only the canvas back so the list keeps the keyboard.
@@ -919,7 +961,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.isEnabled = NSApp.modalWindow == nil
                 continue
             case #selector(overview):
-                item.state = current == .overview ? .on : .off
+                item.state = current == .canvas(desktopTile) ? .on : .off
                 available = true
             case #selector(desktop):
                 item.state = current == .desktop ? .on : .off
@@ -981,7 +1023,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func overview() {
+        show(.canvas(desktopTile))
+        focusOverview()
+    }
+
+    @objc private func workspaceMap() {
         show(.overview)
+        focusOverview()
+    }
+
+    private func focusOverview() {
         panel.permitsKeyboardFocus = true
         panel.makeKey()
         panel.makeFirstResponder(surface)
@@ -1073,14 +1124,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if kind == .sweep {
                     let span = DesktopTiming.Span()
                     self.trace.info("direct desktop sweep requested outside Desktop")
-                    self.showFocusNotice("Go to Desktop to sweep windows.")
+                    let label = self.shortcuts.binding(.desktop)?.label
+                    self.showFocusNotice("Go to Desktop to sweep windows.", actionTitle: label.map { "Desktop  " + $0 } ?? "Desktop") { [weak self] in
+                        self?.desktop()
+                    }
                     DesktopTiming.record(.sweepFeedback, span: span, outcome: .unavailable)
                 } else {
                     self.showFocusNotice("Go to Desktop to resize windows.")
                 }
                 return
             }
-            guard !self.desktopGestureBusy else { return }
+            guard !self.desktopGestureBusy, self.desktopResizeSession == nil else { return }
+            guard self.canArrange() else { return }
             self.closeSettings()
             self.catalogue.close()
             self.dismissFocusNotice()
@@ -1137,6 +1192,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .forward: forward()
         case .saved: savedCatalogue()
         case .undo: undoLayout()
+        case .members: presentMembers(above: controls.anchor(for: .members), below: nil)
         case .settings: settings()
         }
     }
@@ -1147,7 +1203,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if docking.undoTitle != nil { enabled.insert(.undo) }
         if historyIndex > 0 { enabled.insert(.back) }
         if historyIndex + 1 < history.count { enabled.insert(.forward) }
-        if !storageProblem, paused == nil { enabled.insert(.save) }
+        let inWorkingView = focusedMembers(in: current) != nil
+        if !storageProblem, paused == nil, inWorkingView { enabled.insert(.save) }
+        if inWorkingView { enabled.insert(.members) }
         let depth: Int
         switch current {
         case .desktop: depth = 2
@@ -1160,7 +1218,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if currentPlace != nil { selected = .saved }
         else {
             switch current {
-            case .overview: selected = .overview
+            case .overview: selected = nil
+            case .canvas(let id) where id == desktopTile: selected = .overview
             case .desktop: selected = .desktop
             default: selected = selectedSavedView(in: current) == nil ? nil : .saved
             }
@@ -1169,9 +1228,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let next = historyIndex + 1 < history.count ? viewName(history[historyIndex + 1]) : nil
         controls.set(coordinates: coordinates, enabled: enabled, selected: selected, depth: depth,
                      yielded: backgroundOnly || authorizingAccessibility || (yieldsControls && paused == nil),
-                     previous: previous, next: next)
+                     previous: previous, next: next, showsUndo: docking.undoTitle != nil || !docking.arrangement.groups.isEmpty,
+                     showsMembers: inWorkingView)
         surface.controlsInset = 0
-        canvasActions.isHidden = yieldsControls && paused == nil
+        canvasActions.isHidden = (yieldsControls && paused == nil) ||
+            (visits.last?.directDesktopSweep == true && paused == nil && choice == nil && edit == nil)
         surface.showsChrome = !canvasActions.isHidden
         if canvasActions.isHidden { dismissWheelHint() }
         else if wheelHintWindow?.isVisible == true { placeWheelHint() }
@@ -1180,10 +1241,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func viewName(_ view: DesktopView) -> String {
         switch view {
         case .desktop: return "Desktop"
-        case .overview: return "Overview"
+        case .overview: return "Workspace Map"
         default:
             if let name = selectedSavedView(in: view)?.name { return name }
-            if view == .canvas(desktopTile) { return "Desktop canvas" }
+            if view == .canvas(desktopTile) { return "Overview" }
             return workspace(for: view.workspaceID)?.name ?? "Workspace"
         }
     }
@@ -1304,7 +1365,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private static let localEditHint = "Only in this view · Save to keep"
 
-    private func showFocusNotice(_ message: String, for duration: Duration? = .seconds(5), above anchor: CGRect? = nil) {
+    private func showFocusNotice(_ message: String, for duration: Duration? = .seconds(5), above anchor: CGRect? = nil,
+                                 actionTitle: String? = nil, action: (() -> Void)? = nil) {
         guard let safe = coordinates?.appKitSafeFrame else { return }
         dismissFocusNotice()
         let text = message as NSString
@@ -1313,9 +1375,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard width > 32 else { return }
         let lines = text.boundingRect(with: CGSize(width: width - 32, height: .greatestFiniteMagnitude),
                                       options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes)
-        let size = CGSize(width: width, height: max(44, ceil(lines.height) + 24))
-        let notice = DesktopPopup(title: "RichDesktop notice", content: DesktopNotice(message: message, size: size))
-        notice.ignoresMouseEvents = true
+        let size = CGSize(width: width, height: max(44, ceil(lines.height) + 24) + (action == nil ? 0 : 35))
+        let notice = DesktopPopup(title: "RichDesktop notice",
+                                  content: DesktopNotice(message: message, size: size, actionTitle: actionTitle, action: action))
+        notice.ignoresMouseEvents = action == nil
         if let anchor {
             notice.place(in: safe, above: anchor, alignLeading: true)
         } else {
@@ -1412,9 +1475,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if visits.count > 1 { show(visits[visits.count - 2].view); return }
         if visits.last?.directDesktopSweep == true { desktop(); return }
         switch current {
-        case .desktop: show(.canvas(desktopTile))
-        case .overview: controls.showBoundary("Overview is the outermost view")
-        case .canvas: show(.overview)
+        case .desktop: overview()
+        case .overview, .canvas(desktopTile): controls.showBoundary("Overview is the outermost view")
+        case .canvas: workspaceMap()
         case .saved(let id, _): show(.canvas(library.desktopViews?.contains { $0.id == id } == true ? desktopTile : id))
         case .focus(let id, _, let single):
             if single, let prior = previousFraming(in: id) { show(.focus(id, prior, single: false)) }
@@ -1821,7 +1884,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard let original = original?.including(confirmed) else { return nil }
         if zoom, visits.last?.directDesktopSweep == true,
-           let expanded = original.expandingDesktopSelection(ids, in: reserved, scale: displayScale) {
+           let expanded = original.expandingDesktopSelection(ids, in: safe, scale: displayScale) {
             yieldsControls = false
             return expanded
         }
@@ -1833,7 +1896,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func show(_ view: DesktopView, record: Bool = true, reopenSources: Bool = false,
                       freshVisit: Bool = false, deferFocus: Bool = false, choosing: Bool = false,
                       resize: Set<UUID> = [], resuming: [UUID: CGRect] = [:],
-                      directSweep: (frames: [UUID: CGRect], incomplete: Bool)? = nil) {
+                      directSweep: (frames: [UUID: CGRect], omission: String?)? = nil) {
         let mapSpan = view == .overview ? DesktopTiming.Span() : nil
         if edit != nil, view != current {
             doneArrange()
@@ -1911,7 +1974,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         memberOrder = []
         membersPopup?.close()
         membersPopup = nil
-        panel.level = view == .overview ? NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1) : .normal
+        panel.level = view == .overview || view == .canvas(desktopTile)
+            ? NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1) : .normal
         trace.info("show \(view.diagnosticName, privacy: .public)")
         if let id = view.workspaceID {
             lastWorkspace = library.workspaces.contains { $0.id == id } ? id : desktopTile
@@ -1946,7 +2010,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     restoreDesktopPlacements()
                 } else {
                     beginFocus(view, reopening: reopenSources, resize: resize, resuming: resuming,
-                               from: from, incompleteSweep: directSweep?.incomplete ?? false)
+                               from: from, incompleteSweep: directSweep?.omission)
                 }
             }
             else if !choosing, let workspace = currentWorkspace, workspace.arranged == true, edit == nil {
@@ -2006,7 +2070,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DesktopTiming.record(.canvasLink, span: linkSpan, outcome: .canceled)
                 return
             }
-            let linked = Self.link(workspace, to: available)
+            var linked = Self.link(workspace, to: available)
+            if workspace.id == self.desktopTile {
+                for (id, window) in self.deskWindows where self.desktopGestures.tiles[window.identity] != nil {
+                    linked[id] = window
+                }
+            }
             let outcome: DesktopTiming.Outcome = !trusted ? .unavailable : linked.count == workspace.windows.count ? .complete : .issues
             DesktopTiming.record(.canvasLink, span: linkSpan, outcome: outcome,
                                  total: workspace.windows.count, confirmed: linked.count)
@@ -2015,7 +2084,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             guard capture else { return }
             let span = DesktopTiming.Span()
-            let images = await WindowPreviews.read(linked.filter { requested.contains($0.key) })
+            let images = await WindowPreviews.read(linked.filter { requested.contains($0.key) &&
+                self.desktopGestures.tiles[$0.value.identity] == nil })
             guard !Task.isCancelled, self.generation == token, CGPreflightScreenCaptureAccess() else { return }
             self.surface.previews = images.mapValues { NSImage(cgImage: $0, size: .zero) }
             DesktopTiming.record(.desktopPreview, span: span, outcome: images.isEmpty ? .unavailable : .complete,
@@ -2073,6 +2143,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
                 self.refreshDocking()
+                if let identity = self.returnToTile {
+                    self.returnToTile = nil
+                    self.desktopGestures.selectTile(identity)
+                }
                 return
             }
             self.panel.orderFrontRegardless()
@@ -2122,7 +2196,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let chosen = choice?.selected ?? []
-        desk = makeDesk(stack, on: coordinates)
+        let compact = desktopGestures.tiles.values.filter { $0.display.id == coordinates.id }.sorted {
+            $0.window.identity.number < $1.window.identity.number
+        }.map(\.window)
+        let compactIDs = Set(desktopGestures.tiles.keys)
+        desk = makeDesk(compact + stack.filter { !compactIDs.contains($0.identity) }, on: coordinates)
         nativeWindows = deskWindows
         render()
         if !chosen.isSubset(of: Set(deskWindows.keys)) {
@@ -2142,7 +2220,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let source = WindowSource.reference(for: bundle, document: window.document)
             workspace.windows.append(WorkspaceWindow(id: id, label: window.title, source: source,
                                                      nativeSize: window.frame.size, attachment: window.identity.attachment))
-            workspace.items.append(.window(id: id, frame: normal[id] ?? window.frame))
+            let frame = desktopGestures.tiles[window.identity]?.frame ?? normal[id] ?? window.frame
+            workspace.items.append(.window(id: id, frame: frame))
         }
         workspace.arrangement = snapshot.links
         deskWindows = snapshot.windows
@@ -2150,7 +2229,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func sweepDesktop(_ chosen: [WindowOrderEntry], display: DisplayCoordinates) {
-        guard current == .desktop, !desktopGestureBusy, !returning, !desktopDock.busy else { return }
+        guard current == .desktop, desktopResizeSession == nil, !desktopGestureBusy,
+              !returning, !desktopDock.busy else { return }
         trace.info("direct desktop sweep released with \(chosen.count, privacy: .public) targets")
         guard !chosen.isEmpty else {
             showFocusNotice("No windows in that rectangle.")
@@ -2172,24 +2252,20 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 WindowAccessibility.snapshot(on: display.nativeFrame)
             }.value
             guard self.generation == token, self.current == .desktop else { return }
-            // The rectangle identifies the windows. Other windows can
-            // move or close without changing what the user selected.
-            guard self.desktopGestures.stack(on: display).filter({ selected.contains($0.number) }) == chosen else {
-                self.trace.notice("direct desktop sweep targets changed during selection")
-                self.showFocusNotice("The selected windows changed. Try the sweep again.")
-                return
-            }
+            let latest = Dictionary(uniqueKeysWithValues: self.desktopGestures.stack(on: display)
+                .filter { selected.contains($0.number) }.map { ($0.number, $0) })
             let byNumber = Dictionary(uniqueKeysWithValues: live.map { ($0.identity.number, $0) })
             let byTile = Dictionary(uniqueKeysWithValues: tiles.map { (CGWindowID($0.panel.windowNumber), $0) })
-            let windows = chosen.compactMap { byNumber[$0.number] ?? byTile[$0.number]?.window }
+            let confirmed = chosen.filter { latest[$0.number] == $0 }
+            let windows = confirmed.compactMap { byNumber[$0.number] ?? byTile[$0.number]?.window }
             guard !windows.isEmpty else {
                 self.trace.notice("direct desktop sweep found no usable native windows")
-                self.showFocusNotice("RichDesktop couldn’t open the selected windows.")
+                self.showFocusNotice("The selected windows changed or have a dialog open. Nothing was opened.")
                 return
             }
             var workspace = self.makeDesk(windows, on: display)
             let ids = Dictionary(uniqueKeysWithValues: self.deskWindows.map { ($0.value.identity, $0.key) })
-            let source = Dictionary(uniqueKeysWithValues: chosen.compactMap { row -> (UUID, CGRect)? in
+            let source = Dictionary(uniqueKeysWithValues: confirmed.compactMap { row -> (UUID, CGRect)? in
                 guard let window = byNumber[row.number] ?? byTile[row.number]?.window,
                       let id = ids[window.identity] else { return nil }
                 return (id, row.frame)
@@ -2217,102 +2293,193 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DesktopTiming.record(.sweepFeedback, span: feedback, outcome: .issues,
                                      total: chosen.count, confirmed: members.count)
             }
+            let excluded = chosen.filter { row in
+                !confirmed.contains(row) || (byNumber[row.number] == nil && byTile[row.number] == nil)
+            }
+            let reasons = excluded.map { row in
+                let owner = NSRunningApplication(processIdentifier: row.process)?.localizedName ?? "A window"
+                if latest[row.number] == nil { return owner + " left during the sweep." }
+                if latest[row.number] != row { return owner + " moved during the sweep." }
+                return owner + " stayed on the Desktop because it was unavailable."
+            }
+            let omission = reasons.isEmpty ? nil : reasons.joined(separator: " ") +
+                " Opened the other \(members.count) window\(members.count == 1 ? "" : "s")."
             self.show(.focus(self.desktopTile, members, single: members.count == 1),
-                      directSweep: (animation, omitted > 0))
+                      directSweep: (animation, omission))
         }
     }
 
-    private func resizeDesktop(_ row: WindowOrderEntry, to frame: CGRect, on display: DisplayCoordinates, snapped: Bool) {
-        let snap = snapped ? DesktopTiming.Span() : nil
-        guard current == .desktop, !desktopGestureBusy, !returning, !desktopDock.busy else {
-            if let snap { DesktopTiming.record(.desktopResizeSnap, span: snap, outcome: .unavailable, total: 1) }
+    private func resizeDesktop(_ row: WindowOrderEntry, to frame: CGRect, on display: DisplayCoordinates,
+                               snapped: Bool, phase: DesktopGestures.ResizePhase) {
+        if let tile = desktopGestures.tile(number: row.number) {
+            if phase == .release { desktopGestures.update(tile, to: frame) }
             return
         }
-        desktopGestureBusy = true
-        refreshDocking()
-        let token = generation
-        let tile = desktopGestures.tile(number: row.number)
-        Task { [weak self] in
-            guard let self else { return }
-            var confirmed = false
-            defer {
-                if let snap {
-                    DesktopTiming.record(.desktopResizeSnap, span: snap, outcome: confirmed ? .complete : .issues,
-                                         total: 1, confirmed: confirmed ? 1 : 0)
-                }
-                self.desktopGestureBusy = false
-                self.refreshDocking()
+        if phase == .cancel, desktopResizeSession == nil { return }
+        guard current == .desktop || phase == .cancel, !desktopGestureBusy, !returning, !desktopDock.busy else { return }
+        let session = desktopResizeSession ?? DesktopResizeSession(hit: row, display: display)
+        guard session.hit == row else { return }
+        desktopResizeSession = session
+        session.pending = DesktopResizeUpdate(frame: frame, phase: phase, snapped: snapped)
+        guard session.task == nil else { return }
+        session.task = Task { [weak self, weak session] in
+            guard let self, let session else { return }
+            await self.runDesktopResize(session)
+        }
+    }
+
+    private func runDesktopResize(_ session: DesktopResizeSession) async {
+        defer { session.task = nil }
+        if session.window == nil {
+            let hit = session.hit
+            let display = session.display.nativeFrame
+            session.window = await Task.detached {
+                WindowAccessibility.snapshot(on: display).first { $0.isCurrent(in: [hit]) && $0.frame == hit.frame }
+            }.value
+            guard let window = session.window else {
+                desktopResizeSession = nil
+                showFocusNotice("That window could not be resized.")
+                return
             }
-            let window: NativeWindow
-            if let tile {
-                guard frame.width >= tile.minimum.width, frame.height >= tile.minimum.height else {
-                    self.desktopGestures.update(tile, to: frame)
-                    confirmed = self.desktopGestures.tiles[tile.window.identity]?.frame == frame
-                    return
-                }
-                guard await self.focus.setDesktopMinimized(false, window: tile.window) else { return }
-                self.desktopGestures.remove(tile.window.identity)
-                guard let row = WindowAccessibility.row(tile.window.identity.number),
-                      tile.window.isCurrent(in: [row]) else { return }
-                window = NativeWindow(identity: tile.window.identity, application: tile.window.application,
-                                      element: tile.window.element, title: tile.window.title,
-                                      document: tile.window.document, frame: row.frame)
-            } else {
-                let match = await Task.detached {
-                    WindowAccessibility.snapshot(on: display.nativeFrame).first {
-                        $0.isCurrent(in: [row]) && $0.frame == row.frame
-                    }
-                }.value
-                guard let match else {
-                    self.showFocusNotice("That window could not be resized.")
-                    return
-                }
-                window = match
+            let desktop = desktopDock.desktopMembers([window], on: session.display)
+            if let id = desktop.windows.keys.first, desktopDock.arrangement.group(of: id) != nil {
+                desktopGestures.cancel(notifyResize: false)
+                desktopResizeSession = nil
+                showFocusNotice((window.application.localizedName ?? "This window") +
+                                " is docked. Pull it free by its title bar first.")
+                return
             }
-            guard self.generation == token, self.current == .desktop, self.dockingSuspensions.isEmpty,
-                  NSScreen.screens.compactMap(DisplayCoordinates.init(screen:)).contains(display) else { return }
-            let fixed = await self.focus.fixedDesktopWindow(window)
-            guard self.generation == token, self.dockingSuspensions.isEmpty else { return }
-            if fixed {
-                if frame.width < window.frame.width || frame.height < window.frame.height {
-                    await self.compactDesktopWindow(window, to: frame, on: display, minimum: window.frame.size)
-                    confirmed = self.desktopGestures.tiles[window.identity]?.frame == frame
+        }
+        guard let window = session.window else { return }
+        while let update = session.pending {
+            session.pending = nil
+            let terminal = update.phase != .change
+            let snapTiming = terminal && update.snapped ? DesktopTiming.Span() : nil
+            let desired = update.phase == .cancel ? window.frame : update.frame
+            let result = await applyDesktopResize(session, window: window, desired: desired, cancel: update.phase == .cancel)
+            if terminal {
+                if let snapTiming {
+                    DesktopTiming.record(.desktopResizeSnap, span: snapTiming, outcome: result ? .complete : .issues,
+                                         total: 1, confirmed: result ? 1 : 0)
+                }
+                desktopResizeSession = nil
+                if !result && update.phase == .release {
+                    let app = window.application.localizedName ?? "The app"
+                    let message = app + " did not take \(Int(desired.width)) × \(Int(desired.height))."
+                    if (desired.width < window.frame.width || desired.height < window.frame.height),
+                       let current = window.currentFrame(), current == session.current,
+                       desktopGestures.tiles[window.identity] == nil {
+                        showFocusNotice(message, for: .seconds(8), actionTitle: "Make It Compact There") { [weak self] in
+                            self?.dismissFocusNotice()
+                            Task { [weak self] in
+                                guard let self, !self.desktopGestureBusy, self.current == .desktop else { return }
+                                self.desktopGestureBusy = true
+                                defer { self.desktopGestureBusy = false; self.refreshDocking() }
+                                if !(await self.compactDesktopWindow(window, from: current, to: desired,
+                                                                    on: session.display, minimum: current.size)) {
+                                    self.showFocusNotice("That window could not be compacted.")
+                                }
+                            }
+                        }
+                    } else { showFocusNotice(message) }
                 }
                 return
             }
-            let id = UUID()
-            let request = DockPlacement(windows: [id: window], released: [:], original: [id: window.frame],
-                                        desired: [id: frame], safe: display.nativeSafeFrame,
-                                        tolerance: 1 / display.scale, permit: DockWritePermit())
-            let result = await self.focus.placeDock(request)
-            guard self.generation == token, self.dockingSuspensions.isEmpty else { return }
-            if result.accepted != nil {
-                confirmed = true
-                self.trace.info("desktop resize accepted")
-            } else if let refusal = result.refusal, result.unrestored.isEmpty,
-                      refusal.observed.width > frame.width || refusal.observed.height > frame.height {
-                let minimum = CGSize(width: refusal.observed.width > frame.width ? refusal.observed.width : 1,
-                                     height: refusal.observed.height > frame.height ? refusal.observed.height : 1)
-                await self.compactDesktopWindow(window, to: frame, on: display, minimum: minimum)
-                confirmed = self.desktopGestures.tiles[window.identity]?.frame == frame
-            } else {
-                self.trace.notice("desktop resize could not verify the requested frame")
-                self.showFocusNotice("That window could not be resized.")
-            }
         }
     }
 
-    private func compactDesktopWindow(_ window: NativeWindow, to frame: CGRect, on display: DisplayCoordinates,
-                                      minimum: CGSize) async {
-        let token = generation
-        guard current == .desktop, dockingSuspensions.isEmpty,
-              await focus.setDesktopMinimized(true, window: window, expected: window.frame) else {
-            showFocusNotice("That window could not be compacted.")
-            return
+    private func applyDesktopResize(_ session: DesktopResizeSession, window: NativeWindow, desired: CGRect,
+                                    cancel: Bool) async -> Bool {
+        let display = session.display
+        if let tile = desktopGestures.tiles[window.identity] {
+            if !cancel && (desired.width < tile.minimum.width || desired.height < tile.minimum.height) {
+                desktopGestures.update(tile, to: desired)
+                return true
+            }
+            guard let restored = await openCompactWindow(tile, at: desired.origin, size: desired.size) else { return false }
+            desktopGestures.remove(window.identity)
+            desktopGestures.clearRecord(window.identity)
+            session.current = restored
         }
-        guard generation == token, current == .desktop else { return }
-        desktopGestures.add(window, at: frame, on: display, minimum: minimum)
-        trace.info("desktop resize represented an app minimum with an icon tile")
+        if desired == session.current { return true }
+        let id = UUID()
+        let request = DockPlacement(windows: [id: window], released: [:], original: [id: session.current],
+                                    desired: [id: desired], safe: display.nativeSafeFrame,
+                                    tolerance: 1 / display.scale, permit: DockWritePermit())
+        let result = await focus.placeDock(request)
+        if let accepted = result.accepted?[id] {
+            session.current = accepted
+            return true
+        }
+        if cancel || !result.unrestored.isEmpty { return false }
+        let observed = result.refusal?.observed
+        let fixed = observed == nil ? await focus.fixedDesktopWindow(window) : false
+        let minimum = observed.map { actual in
+            CGSize(width: actual.width > desired.width ? actual.width : 1,
+                   height: actual.height > desired.height ? actual.height : 1)
+        } ?? (fixed ? session.current.size : CGSize(width: 1, height: 1))
+        guard desired.width < minimum.width || desired.height < minimum.height else { return false }
+        return await compactDesktopWindow(window, from: session.current, to: desired, on: display, minimum: minimum)
+    }
+
+    private func compactDesktopWindow(_ window: NativeWindow, from native: CGRect, to frame: CGRect,
+                                      on display: DisplayCoordinates, minimum: CGSize) async -> Bool {
+        guard current == .desktop, dockingSuspensions.isEmpty,
+              let home = RestingDesktop.Display(coordinates: display) else { return false }
+        let record = DesktopGestures.CompactRecord(identity: window.identity.attachment, original: window.frame,
+                                                   minimum: minimum, home: home, frame: frame, parkingX: 0)
+        guard let parked = await parkCompactWindow(window, from: native, record: record) else {
+            trace.notice("Compact window could not verify parking")
+            return false
+        }
+        desktopGestures.add(window, at: frame, on: display, minimum: minimum, parked: parked, record: record)
+        trace.info("Desktop window compacted without minimizing to the Dock")
+        rebuildMenu()
+        return true
+    }
+
+    private func parkCompactWindow(_ window: NativeWindow, from frame: CGRect,
+                                   record: DesktopGestures.CompactRecord) async -> CGRect? {
+        let main = CGDisplayBounds(CGMainDisplayID())
+        let others = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:)).map(\.nativeFrame).filter { $0 != main }
+        let bounds = [main] + others
+        for point in NativeFocus.desktopParkingOrigins(for: frame.size, displays: bounds) {
+            var record = record
+            record.parkingX = point.x
+            record.observed = nil
+            guard desktopGestures.record(record) else { return nil }
+            switch await focus.parkDesktopWindow(window, from: frame, at: point, displays: bounds) {
+            case .parked(let parked):
+                record.observed = parked
+                _ = desktopGestures.record(record)
+                return parked
+            case .unchanged:
+                continue
+            case .unverified:
+                trace.notice("Compact window move needs recovery")
+                return nil
+            }
+        }
+        desktopGestures.clearRecord(window.identity)
+        return nil
+    }
+
+    private func openCompactWindow(_ tile: DesktopGestures.Tile, at point: CGPoint, size: CGSize? = nil) async -> CGRect? {
+        let safe = tile.display.nativeSafeFrame
+        let size = size ?? tile.window.frame.size
+        let origin = CGPoint(x: max(safe.minX, min(point.x, safe.maxX - size.width)),
+                             y: max(safe.minY, min(point.y, safe.maxY - size.height)))
+        let id = UUID()
+        let request = DockPlacement(windows: [id: tile.window], released: [:], original: [id: tile.parkedFrame],
+                                    desired: [id: CGRect(origin: origin, size: size)], safe: safe,
+                                    tolerance: 1 / tile.display.scale, permit: DockWritePermit())
+        return await focus.placeDock(request).accepted?[id]
+    }
+
+    @objc private func openCompactFromMenu(_ sender: NSMenuItem) {
+        guard let number = (sender.representedObject as? NSNumber)?.uint32Value,
+              let tile = desktopGestures.tiles.values.first(where: { $0.window.identity.number == number }) else { return }
+        openDesktopTile(tile.window.identity)
     }
 
     private func openDesktopTile(_ identity: WindowIdentity) {
@@ -2322,21 +2489,76 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { [weak self] in
             guard let self else { return }
             defer { self.desktopGestureBusy = false; self.refreshDocking() }
-            if await self.focus.setDesktopMinimized(false, window: tile.window) {
-                self.desktopGestures.remove(identity)
-                _ = await self.focus.bringForward([tile.window], key: tile.window)
+            guard let frame = await self.openCompactWindow(tile, at: tile.frame.origin) else {
+                self.showFocusNotice("That window could not be opened.")
+                return
             }
+            self.desktopGestures.remove(identity)
+            self.desktopGestures.clearRecord(identity)
+            let native = NativeWindow(identity: identity, application: tile.window.application, element: tile.window.element,
+                                      title: tile.window.title, document: tile.window.document, frame: frame)
+            _ = await self.focus.bringForward([native], key: native)
         }
     }
 
     private func restoreDesktopTiles() async {
         for identity in expandedTiles {
-            guard let tile = desktopGestures.tiles[identity] else { continue }
-            if !(await focus.setDesktopMinimized(true, window: tile.window)) {
+            guard let tile = desktopGestures.tiles[identity],
+                  let record = desktopGestures.compactRecords.first(where: { $0.identity.identity == identity }),
+                  let native = tile.window.currentFrame() else { continue }
+            if let parked = await parkCompactWindow(tile.window, from: native, record: record) {
+                desktopGestures.updateParking(identity, to: parked)
+            } else {
                 desktopGestures.remove(identity)
             }
         }
         expandedTiles.removeAll()
+    }
+
+    private func openTilesForQuit() async {
+        for tile in desktopGestures.tiles.values {
+            if let frame = await openCompactWindow(tile, at: tile.frame.origin),
+               var record = desktopGestures.compactRecords.first(where: { $0.identity.identity == tile.window.identity }) {
+                record.observed = frame
+                _ = desktopGestures.record(record)
+            }
+        }
+    }
+
+    private func resumeCompactWindows() async {
+        guard AXIsProcessTrusted(), !backgroundOnly, current == .desktop else { return }
+        let records = desktopGestures.compactRecords
+        guard !records.isEmpty else { return }
+        let owners = Set(records.map { $0.identity.process })
+        let matches = await Task.detached {
+            WindowAccessibility.visibleMatches(in: WindowAccessibility.order().filter { owners.contains($0.process) },
+                applications: NSWorkspace.shared.runningApplications.filter { owners.contains($0.processIdentifier) },
+                timeout: 0.5, boundOwnerReads: true)
+        }.value
+        let displays = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
+        guard let main = displays.first(where: { $0.id == CGMainDisplayID() }), current == .desktop else { return }
+        for record in records {
+            guard let window = matches[record.identity.number], window.identity == record.identity.identity else { continue }
+            guard window.frame == record.observed ||
+                  (record.observed == nil && (window.frame == record.original || window.frame.minX == record.parkingX)) else {
+                desktopGestures.clearRecord(window.identity)
+                continue
+            }
+            let display = displays.first { RestingDesktop.Display(coordinates: $0)?.id == record.home.id } ?? main
+            let frame = record.frame.offsetBy(dx: display.nativeFrame.minX - record.home.frame.minX,
+                                              dy: display.nativeFrame.minY - record.home.frame.minY)
+            let parked = abs(window.frame.minX - record.parkingX) < 0.5 &&
+                displays.allSatisfy { window.frame.intersection($0.nativeFrame).width <= 1 }
+            let original = NativeWindow(identity: window.identity, application: window.application, element: window.element,
+                                        title: window.title, document: window.document, frame: record.original)
+            if parked {
+                desktopGestures.add(original, at: frame, on: display, minimum: record.minimum,
+                                    parked: window.frame, record: record)
+            } else if let restored = await parkCompactWindow(window, from: window.frame, record: record) {
+                desktopGestures.add(original, at: frame, on: display, minimum: record.minimum,
+                                    parked: restored, record: record)
+            }
+        }
     }
 
     private func updateScreen() {
@@ -2472,13 +2694,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         surface.sweepCaption = ""
         surface.allowsSweep = current.workspaceID != nil && edit == nil
         if current == .overview {
-            surface.title = "Overview"
+            surface.title = "Workspace Map"
             surface.hint = ""
-            surface.hovered = lastWorkspace ?? desktopTile
+            surface.hovered = overviewWheelTarget
             surface.mapReturns = true
             renderMap()
         } else if let workspace = edit?.workspace ?? currentWorkspace {
-            surface.title = selectedSavedView(in: current)?.name ?? workspace.name
+            surface.title = current == .canvas(desktopTile) ? "Overview" : selectedSavedView(in: current)?.name ?? workspace.name
             surface.hint = edit == nil ? "Drag across windows to focus" : "Click windows to select them. Drag one to move it, or its corner to resize it. A group is selected by its name."
             render(workspace)
             if edit != nil { surface.highlighted = editSelection }
@@ -2529,6 +2751,14 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             canvasActions.spacer()
             button("Commands", #selector(showCommands))
             button("▢  New Workspace", #selector(newWorkspace), enabled: !storageProblem)
+        } else if current == .canvas(desktopTile), choice == nil {
+            label("Desktop", style: .title)
+            let count = desk?.items.count ?? 0
+            let compact = desktopGestures.tiles.values.filter { $0.display.id == coordinates?.id }.count
+            label("\(count) window\(count == 1 ? "" : "s")" + (compact > 0 ? ", \(compact) compact" : ""))
+            label("Drag across windows or roll in where you point.")
+            canvasActions.spacer()
+            button("Return to Desktop", #selector(desktop))
         } else if let workspace = currentWorkspace {
             let members = focusedMembers(in: current)
             let parent = members == nil ? "Overview" : workspace.name
@@ -2851,6 +3081,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func escapeCanvas() {
+        if current == .canvas(desktopTile), choice == nil { desktop(); return }
         if let choice { choice.cancel(); return }
         if namingGroup != nil {
             clearGroupName()
@@ -3152,8 +3383,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard current == .overview else { return }
         let hovered = point.flatMap { surface.tile(at: $0)?.id }
-        surface.hovered = hovered ?? lastWorkspace ?? desktopTile
+        if let hovered { lastOverviewHover = hovered }
+        surface.hovered = hovered ?? overviewWheelTarget
         surface.mapReturns = hovered == nil
+    }
+
+    private var overviewWheelTarget: UUID {
+        if let lastOverviewHover, lastOverviewHover == desktopTile ||
+            library.workspaces.contains(where: { $0.id == lastOverviewHover }) { return lastOverviewHover }
+        return lastWorkspace ?? desktopTile
     }
 
     private func click(_ point: CGPoint) {
@@ -3168,13 +3406,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             render()
             return
         }
+        if current == .canvas(desktopTile), choice == nil {
+            enterOverviewTarget(at: point, wheelDriven: false)
+            return
+        }
         guard let tile = surface.tile(at: point) else { return }
         if let choice { choice.toggle(tile.id); return }
         if current == .overview { enterMapTile(tile.id) }
-        else if current == .canvas(desktopTile) {
-            returnToWindow = deskWindows[tile.id]
-            desktop()
-        }
         else if let place = placeStatuses[tile.id], focusedMembers(in: current) != nil, liveFrames.count > 0 {
             showRetainedPlace(tile, place: place)
         } else if let id = current.workspaceID {
@@ -3212,7 +3450,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let choice { choice.toggle(first); return }
         if stagePreview { focusNamedWindow(first); return }
         if current == .overview { enterMapTile(first) }
-        else if let id = current.workspaceID {
+        else if current == .canvas(desktopTile), let tile = surface.tiles.first(where: { $0.id == first }) {
+            enterOverviewTarget(at: CGPoint(x: tile.frame.midX, y: tile.frame.midY), wheelDriven: false)
+        } else if let id = current.workspaceID {
             var seen: Set<UUID> = []
             let members = selection.flatMap { groupMembers[$0] ?? [$0] }.filter { seen.insert($0).inserted }
             openFraming(id, members: members)
@@ -3297,29 +3537,44 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func openFraming(_ workspace: UUID, members: [UUID]) {
+    private func enterOverviewTarget(at point: CGPoint, wheelDriven: Bool) {
+        guard let tile = surface.tile(at: point) else {
+            if wheelDriven { scheduleWheelFocus(.desktop) } else { desktop() }
+            return
+        }
+        if let identity = deskWindows[tile.id]?.identity, desktopGestures.tiles[identity] != nil {
+            returnToTile = identity
+            if wheelDriven { scheduleWheelFocus(.desktop) } else { desktop() }
+            return
+        }
+        let group = desk?.arrangement?.group(of: tile.id).flatMap { desk?.arrangement?.groups[$0] }
+        openFraming(desktopTile, members: group?.tree.members ?? [tile.id], wheelDriven: wheelDriven)
+    }
+
+    private func openFraming(_ workspace: UUID, members: [UUID], wheelDriven: Bool = false) {
         if workspace == desktopTile, current == .canvas(desktopTile) {
-            // A sweep borrows exactly what was shown. Never substitute a
-            // matching document or launch an app when the stack has changed.
             guard !returning, let stack = picturedStack, checkDeskPicture() else {
-                surface.highlighted = choice?.selected ?? []
+                surface.highlighted = []
                 sweepSpan = nil
                 surface.showNotice("The windows changed. Choose them again.")
                 return
             }
-            let byNumber = Dictionary(uniqueKeysWithValues: deskWindows.map { ($0.value.identity.number, $0.key) })
-            let currentOrder = stack.compactMap { byNumber[$0.number] }
-            guard currentOrder == desk?.items.map(\.id),
-                  deskWindows.values.allSatisfy({ window in
-                      window.isCurrent(in: stack) && stack.first { $0.number == window.identity.number }?.frame == window.frame
-                  }) else {
-                surface.highlighted = []
-                surface.showNotice("The windows changed. Choose them again.")
-                let token = generation
-                mapTask?.cancel()
-                mapTask = Task { [weak self] in await self?.refreshDesk(token) }
-                return
+            let rows = Dictionary(uniqueKeysWithValues: stack.map { ($0.number, $0) })
+            let live = members.filter { id in
+                guard let window = deskWindows[id] else { return false }
+                if desktopGestures.tiles[window.identity] != nil { return true }
+                guard let row = rows[window.identity.number] else { return false }
+                return window.isCurrent(in: [row]) && window.frame == row.frame
             }
+            guard !live.isEmpty else { surface.showNotice("Those windows are unavailable."); return }
+            let destination = DesktopView.focus(desktopTile, live, single: live.count == 1)
+            let frames = visibleWindowTiles().filter { live.contains($0.key) }
+            if wheelDriven {
+                scheduleWheelFocus(destination, directSweep: (frames, nil))
+            } else {
+                show(destination, directSweep: (frames, nil))
+            }
+            return
         }
         let matches = library.workspaces.first(where: { $0.id == workspace })?.savedMatches(selection: Set(members)) ?? []
         if matches.count > 1 {
@@ -3343,7 +3598,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wheelSettled?.invalidate()
         if phase == .momentumEnded { wheelStatus.text = "settled" }
         else {
-            wheelSettled = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
+            wheelSettled = Timer.scheduledTimer(withTimeInterval: WheelNavigation.quietInterval, repeats: false) { [weak self] _ in
                 Task { @MainActor in self?.wheelStatus.text = "settled" }
             }
         }
@@ -3373,12 +3628,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch current {
         case .desktop: controls.showBoundary("Nothing further in from here")
         case .overview:
-            let target = surface.tile(at: point)?.id ?? lastWorkspace ?? desktopTile
+            let target = surface.tile(at: point)?.id ?? overviewWheelTarget
             enterMapTile(target)
         case .canvas(let id):
             if id == desktopTile {
-                returnToWindow = surface.tile(at: point).flatMap { deskWindows[$0.id] }
-                if wheelDriven { scheduleWheelFocus(.desktop) } else { desktop() }
+                enterOverviewTarget(at: point, wheelDriven: wheelDriven)
                 return
             }
             let group = surface.group(at: point).flatMap { groupMembers[$0.id] }
@@ -3410,11 +3664,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return preferredMember ?? members.first
     }
 
-    private func scheduleWheelFocus(_ view: DesktopView) {
+    private func scheduleWheelFocus(_ view: DesktopView, directSweep: (frames: [UUID: CGRect], omission: String?)? = nil) {
         if view == .desktop {
             surface.pointerNotice = (CGPoint(x: surface.bounds.midX, y: 74), "Finishing Scroll")
         } else {
-            show(view, deferFocus: true)
+            show(view, deferFocus: true, directSweep: directSweep)
         }
         pendingFocus = view
         wheelWaiting = true
@@ -3433,7 +3687,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             self.surface.hint = "Click a window or press Return to resume Desktop."
                         } else { self.desktop() }
                     } else if self.wheelPreview { self.renderWheelPreviews() }
-                    else { self.beginFocus(pending) }
+                    else { self.beginFocus(pending, from: directSweep?.frames ?? [:]) }
                     return
                 case .showPreview:
                     if !self.wheelPreview {
@@ -3804,7 +4058,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func beginFocus(_ view: DesktopView, reopening: Bool = false, resize: Set<UUID> = [],
                             canvasLeaves: [UUID]? = nil, resuming: [UUID: CGRect] = [:],
-                            from: [UUID: CGRect] = [:], incompleteSweep: Bool = false) {
+                            from: [UUID: CGRect] = [:], incompleteSweep: String? = nil) {
         guard let id = view.workspaceID, let selected = canvasLeaves ?? focusedMembers(in: view), let coordinates,
               let workspace = currentWorkspace, workspace.id == id else { return }
         let ids: [UUID]
@@ -3850,8 +4104,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             defer {
                 // The placement may show other notices while bringing the
                 // selected windows forward. Report omissions once it settles.
-                if incompleteSweep, !Task.isCancelled, self.generation == token {
-                    self.showFocusNotice("Part of the selection couldn’t open in this view.")
+                if let incompleteSweep, !Task.isCancelled, self.generation == token {
+                    self.showFocusNotice(incompleteSweep, for: .seconds(8))
                 }
             }
             await self.departing?.value
@@ -3859,30 +4113,16 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !Task.isCancelled, self.generation == token else { return }
             self.returning = false
             if id == self.desktopTile {
-                var restoredTile = false
                 for member in ids {
                     guard let identity = self.deskWindows[member]?.identity,
                           let tile = self.desktopGestures.tiles[identity],
                           !self.expandedTiles.contains(identity) else { continue }
-                    if await self.focus.setDesktopMinimized(false, window: tile.window) {
+                    if await self.openCompactWindow(tile, at: tile.window.frame.origin) != nil {
                         self.expandedTiles.insert(identity)
-                        restoredTile = true
                     }
                     guard !Task.isCancelled, self.generation == token else { return }
                 }
-                if restoredTile {
-                    // The Dock publishes its new inset separately from the
-                    // restored window. Wait for the change, with a bound for
-                    // Dock configurations whose inset stays the same.
-                    let deadline = ProcessInfo.processInfo.systemUptime + 0.85
-                    while self.coordinates == coordinates, ProcessInfo.processInfo.systemUptime < deadline {
-                        try? await Task.sleep(for: .milliseconds(20))
-                        guard !Task.isCancelled, self.generation == token else { return }
-                    }
-                }
             }
-            // Restoring a minimized window can change the Dock's height
-            // before placement. Use the resulting usable area for the fit.
             guard let coordinates = self.coordinates else { return }
             let safe = coordinates.nativeSafeFrame
             let reserved = reservedArea(safe)
@@ -4346,6 +4586,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func displaysChanged() {
+        defer { refreshDocking() }
         docking.leaveContext()
         guard let previous = coordinates else { updateScreen(); updateControls(); return }
         let displays = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))

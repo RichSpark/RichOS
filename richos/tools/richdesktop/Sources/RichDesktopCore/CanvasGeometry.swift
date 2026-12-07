@@ -38,10 +38,14 @@ public enum CanvasGeometry {
     public struct SweepTargets {
         private let regions: [(id: UUID, areas: [CGRect])]
 
-        public init(members: [Member], labels: [UUID: CGRect] = [:]) {
+        private let border: CGFloat
+
+        public init(members: [Member], labels: [UUID: CGRect] = [:], border: CGFloat = 0) {
+            self.border = border
             var covered = labels.values.filter(CanvasGeometry.usable)
             regions = members.filter { CanvasGeometry.usable($0.frame) }.map { member in
-                let exposed = CanvasGeometry.uncovered(member.frame, by: covered)
+                let inside = member.frame.insetBy(dx: border, dy: border)
+                let exposed = CanvasGeometry.usable(inside) ? CanvasGeometry.uncovered(inside, by: covered) : []
                 covered.append(member.frame)
                 let label = labels[member.id].flatMap { CanvasGeometry.usable($0) ? $0 : nil }
                 return (member.id, exposed + [label].compactMap { $0 })
@@ -52,7 +56,10 @@ public enum CanvasGeometry {
             let selection = rectangle.standardized
             guard CanvasGeometry.usable(selection) else { return [] }
             return regions.compactMap { region in
-                region.areas.contains { CanvasGeometry.usable($0.intersection(selection)) } ? region.id : nil
+                region.areas.contains { area in
+                    let overlap = area.intersection(selection)
+                    return !overlap.isNull && overlap.width > border / 2 && overlap.height > border / 2
+                } ? region.id : nil
             }
         }
     }

@@ -165,7 +165,7 @@ final class CanvasSurface: NSView {
             placed.frame = frame
             return placed
         }
-        transition(from: moving, to: destinations, duration: 0.15)
+        transition(from: moving, to: destinations, duration: 0.44)
         return transitionStart + transitionDuration
     }
 

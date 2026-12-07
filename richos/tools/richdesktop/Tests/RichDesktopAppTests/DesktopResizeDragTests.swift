@@ -12,16 +12,16 @@ final class DesktopResizeDragTests: XCTestCase {
         let back = WindowOrderEntry(number: 2, process: 20, frame: CGRect(x: 600, y: 100, width: 900, height: 700))
         let stack = [front, back]
         XCTAssertEqual(DesktopResizeDrag.window(at: CGPoint(x: window.maxX + 3, y: window.midY), in: stack), front)
-        XCTAssertEqual(DesktopResizeDrag.window(at: CGPoint(x: window.maxX + 9, y: window.midY), in: stack), front)
+        XCTAssertEqual(DesktopResizeDrag.window(at: CGPoint(x: window.maxX + 6, y: window.midY), in: stack), front)
         XCTAssertEqual(DesktopResizeDrag.window(at: CGPoint(x: window.maxX + 13, y: window.midY), in: stack), back)
     }
 
-    func testOverlappingForegroundLeftEdgeWinsEvenNearBackgroundBorder() {
+    func testAnExposedBackgroundEdgeOutsideTheFrontBandKeepsItsWindow() {
         let front = WindowOrderEntry(number: 1, process: 10, frame: window)
         let back = WindowOrderEntry(number: 2, process: 20,
                                     frame: CGRect(x: window.minX - 10, y: 74, width: 800, height: 710))
-        let point = CGPoint(x: back.frame.minX, y: window.midY)
-        XCTAssertEqual(DesktopResizeDrag.window(at: point, in: [front, back]), front)
+        let point = CGPoint(x: back.frame.minX + 4, y: window.midY)
+        XCTAssertEqual(DesktopResizeDrag.window(at: point, in: [front, back]), back)
         XCTAssertEqual(DesktopResizeDrag.window(at: point, in: [back, front]), back)
     }
 
@@ -90,6 +90,32 @@ final class DesktopResizeDragTests: XCTestCase {
         let pastEdge = drag.frame(from: window, by: CGPoint(x: 80, y: 0), inside: display)
         XCTAssertEqual(drag.aligned(pastEdge, of: source, beside: stack, inside: display, isCurrent: { _ in true }),
                        pastEdge)
+    }
+
+    func testSnapHasTenPointEntryAndFourteenPointExit() {
+        let source = WindowOrderEntry(number: 1, process: 10, frame: window)
+        let neighbor = WindowOrderEntry(number: 2, process: 20,
+                                        frame: CGRect(x: 1280, y: 280, width: 300, height: 420))
+        let stack = [source, neighbor]
+        var drag = DesktopResizeDrag(frame: window, at: CGPoint(x: window.maxX, y: window.midY))
+        for (offset, expected) in [(CGFloat(49), 1269.0), (50, 1280), (74, 1280), (75, 1295)] {
+            let proposed = drag.frame(from: window, by: CGPoint(x: offset, y: 0), inside: display)
+            XCTAssertEqual(drag.aligned(proposed, of: source, beside: stack, inside: display, isCurrent: { _ in true }).maxX,
+                           expected)
+        }
+    }
+
+    @MainActor
+    func testCompactGeometryUsesNearestDisplayEdgeAndKeepsTileWhole() {
+        let left = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let right = CGRect(x: 2000, y: 75, width: 800, height: 600)
+        XCTAssertEqual(DesktopGestures.displayIndex(for: CGPoint(x: 1924, y: 360), in: [left, right]), 0)
+        XCTAssertEqual(DesktopGestures.displayIndex(for: CGPoint(x: 1999, y: 360), in: [left, right]), 1)
+        XCTAssertEqual(DesktopGestures.tileFrame(CGRect(x: 1919, y: 1065, width: 4, height: 5), in: left).size,
+                       CGSize(width: 96, height: 96))
+        let clamped = DesktopGestures.tileFrame(CGRect(x: 1900, y: 640, width: 175, height: 150), in: right)
+        XCTAssertTrue(right.contains(clamped))
+        XCTAssertEqual(clamped.size, CGSize(width: 175, height: 150))
     }
 
     func testTopEdgeSnapsToWindowAboveWithBottomAnchored() {

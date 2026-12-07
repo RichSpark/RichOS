@@ -7,7 +7,7 @@ import ScreenCaptureKit
 @MainActor
 final class DesktopPanels: NSObject {
     enum Action: Hashable {
-        case overview, desktop, save, back, forward, undo, saved, settings
+        case overview, desktop, save, back, forward, undo, members, saved, settings
 
         var title: String {
             switch self {
@@ -17,12 +17,13 @@ final class DesktopPanels: NSObject {
             case .back: return "Back"
             case .forward: return "Forward"
             case .undo: return "Undo Layout Change"
+            case .members: return "In This View"
             case .saved: return "Saved Views"
             case .settings: return "Settings"
             }
         }
 
-        var hasName: Bool { self == .overview || self == .desktop || self == .saved }
+        var hasName: Bool { self == .overview || self == .desktop || self == .members || self == .saved }
 
         var shortcut: DesktopShortcuts.Command? {
             switch self {
@@ -32,7 +33,7 @@ final class DesktopPanels: NSObject {
             case .back: return .back
             case .forward: return .forward
             case .saved: return .saved
-            case .undo, .settings: return nil
+            case .undo, .members, .settings: return nil
             }
         }
 
@@ -68,6 +69,11 @@ final class DesktopPanels: NSObject {
                 path.line(to: CGPoint(x: 10, y: 7))
                 path.curve(to: CGPoint(x: 11, y: 15.5), controlPoint1: CGPoint(x: 17, y: 7),
                            controlPoint2: CGPoint(x: 18, y: 15.5))
+            case .members:
+                for y in [5.0, 9, 13] {
+                    line([CGPoint(x: 3, y: y), CGPoint(x: 3.5, y: y)])
+                    line([CGPoint(x: 6.5, y: y), CGPoint(x: 15, y: y)])
+                }
             case .saved:
                 path.move(to: CGPoint(x: 5, y: 2.6))
                 path.line(to: CGPoint(x: 13, y: 2.6))
@@ -103,7 +109,11 @@ final class DesktopPanels: NSObject {
     private var tuckLayout: TuckLayout?
     private var dockAppearanceObserver: NSObjectProtocol?
     private let primary: [Action] = [.overview, .desktop, .save, .back, .forward]
-    private let secondary: [Action] = [.undo, .saved, .settings]
+    private var secondary: [Action] {
+        (showsUndo ? [.undo] : []) + (showsMembers ? [.members] : []) + [.saved, .settings]
+    }
+    private var showsUndo = false
+    private var showsMembers = false
     weak var shortcuts: DesktopShortcuts?
     var undoName: String?
     var previewUndo: ((Bool) -> Void)?
@@ -171,13 +181,15 @@ final class DesktopPanels: NSObject {
     }
 
     func set(coordinates: DisplayCoordinates?, enabled: Set<Action>, selected: Action?, depth: Int, yielded: Bool,
-             previous: String? = nil, next: String? = nil) {
+             previous: String? = nil, next: String? = nil, showsUndo: Bool = false, showsMembers: Bool = false) {
         if coordinates?.id != self.coordinates?.id {
             lastDockFrame = nil
             hideAfter = 0
             resetTuck()
         }
         self.coordinates = coordinates
+        self.showsUndo = showsUndo
+        self.showsMembers = showsMembers
         disabled = Set(primary + secondary).subtracting(enabled)
         self.selected = selected
         self.depth = depth
@@ -338,7 +350,7 @@ final class DesktopPanels: NSObject {
 
     private func updateMenuControls(visible: Bool) {
         if visible && menuControls.isEmpty {
-            for action in (primary + secondary).reversed() {
+            for action in (primary + [.undo, .members, .saved, .settings]).reversed() {
                 let item = NSStatusBar.system.statusItem(withLength: 23)
                 if let button = item.button {
                     let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
@@ -356,8 +368,9 @@ final class DesktopPanels: NSObject {
             }
         }
         for (action, item) in menuControls {
-            if item.isVisible != visible { item.isVisible = visible }
-            guard visible, let button = item.button else { continue }
+            let show = visible && (primary.contains(action) || secondary.contains(action))
+            if item.isVisible != show { item.isVisible = show }
+            guard show, let button = item.button else { continue }
             button.isEnabled = !disabled.contains(action)
             button.toolTip = hint(action)
         }

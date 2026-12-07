@@ -21,7 +21,7 @@ public struct WheelNavigation: Sendable {
     public var pointThreshold: Double
 
     private var latchedDirection: Direction?
-    private static let quietInterval = 0.22
+    public static let quietInterval = 0.24
     private var lastInput: TimeInterval?
     private var lastDelivery: TimeInterval?
     private var stepTime: TimeInterval?

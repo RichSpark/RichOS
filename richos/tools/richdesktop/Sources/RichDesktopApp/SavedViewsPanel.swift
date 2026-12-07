@@ -46,12 +46,24 @@ final class SavedViewsPanel {
             }
         }
         entries.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let content = CatalogueContent(entries: entries, height: min(safe.height - 24, 566),
+        let wheel = CatalogueSelection()
+        let content = CatalogueContent(entries: entries, height: min(safe.height - 24, 566), wheel: wheel,
                                        close: { [weak self] in self?.close() }, open: { [weak self] id in
             self?.close()
             self?.open(id, matching == nil)
         })
         let panel = DesktopPopup(title: "Saved Views", content: content)
+        panel.onScroll = { [weak self] event in
+            switch wheel.step(event) {
+            case .up: self?.close()
+            case .down:
+                if let id = wheel.target {
+                    self?.close()
+                    self?.open(id, matching == nil)
+                }
+            case nil: break
+            }
+        }
         panel.place(in: safe, above: anchor, below: menu)
         window = panel
         panel.makeKeyAndOrderFront(nil)
@@ -79,6 +91,20 @@ private struct CatalogueEntry: Identifiable {
     let icon: String?
 }
 
+@MainActor
+private final class CatalogueSelection {
+    var target: UUID?
+    private var wheel = WheelNavigation()
+
+    func step(_ event: NSEvent) -> WheelNavigation.Direction? {
+        let phase: WheelNavigation.Phase = event.momentumPhase.contains(.ended) ? .momentumEnded
+            : event.momentumPhase.isEmpty ? .direct : .momentum
+        let delta = DesktopPreferences.enabled(.reverseWheel) ? -event.scrollingDeltaY : event.scrollingDeltaY
+        return wheel.scroll(Double(delta), units: event.hasPreciseScrollingDeltas ? .points : .lines,
+                            phase: phase, at: event.timestamp)
+    }
+}
+
 private struct CatalogueContent: View {
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
@@ -86,6 +112,7 @@ private struct CatalogueContent: View {
     @State private var searching = false
     let entries: [CatalogueEntry]
     let height: CGFloat
+    let wheel: CatalogueSelection
     let close: () -> Void
     let open: (UUID) -> Void
 
@@ -142,6 +169,12 @@ private struct CatalogueContent: View {
                                 Button { open(entry.id) } label: { item(entry, selected: row == index, palette: palette) }
                                     .buttonStyle(.plain)
                                     .accessibilityAddTraits(row == index ? .isSelected : [])
+                                    .onHover { inside in
+                                        if inside {
+                                            index = row
+                                            wheel.target = entry.id
+                                        }
+                                    }
                                     .id(entry.id)
                             }
                         }
@@ -151,11 +184,18 @@ private struct CatalogueContent: View {
                         if matches.indices.contains(next) { scroller.scrollTo(matches[next].id) }
                     }
                 }
+                if matches.indices.contains(index) {
+                    Text("Roll in to open " + matches[index].name)
+                        .foregroundStyle(Color(nsColor: palette.soft))
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
             }
         }
         .padding(14).frame(width: 600).fixedSize(horizontal: false, vertical: true)
         .modifier(DesktopPopoverChrome())
-        .onChange(of: query) { _ in index = 0 }
+        .onAppear { wheel.target = matches.first?.id }
+        .onChange(of: query) { _ in index = 0; wheel.target = matches.first?.id }
+        .onChange(of: index) { id in wheel.target = matches.indices.contains(id) ? matches[id].id : nil }
     }
 
     private func item(_ entry: CatalogueEntry, selected: Bool, palette: DesktopDesign) -> some View {
