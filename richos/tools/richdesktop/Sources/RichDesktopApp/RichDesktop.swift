@@ -4396,7 +4396,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if plan?.placesSweepTogether == true, live.indices.contains(where: { i in
                 live[..<i].contains { $0.frame.intersects(live[i].frame) }
             }) {
-                self.showFocusNotice("Some windows overlap. Use In This View to bring any of them forward.")
+                self.showFocusNotice("Some windows overlap at their smallest sizes. Use In This View to bring any of them forward.")
+            } else if let limit = applied.sweepLimit,
+                      let name = self.nativeWindows[limit.id]?.application.localizedName {
+                let wide = limit.observed.width > limit.requested.width
+                let dimension = wide ? "width" : "height"
+                let points = Int((wide ? limit.observed.width : limit.observed.height).rounded())
+                self.showFocusNotice("\(name) is at its smallest \(dimension): \(points) pt. It can’t take less of the screen than that, so the proportions here are a little different from the Desktop’s.")
             } else if applied.separatedForFit {
                 self.showFocusNotice("The split doesn’t fit here. These windows are separate for this visit. Your saved layout is unchanged.")
             }

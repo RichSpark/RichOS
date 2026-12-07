@@ -183,7 +183,10 @@ public struct WorkingLayout: Equatable, Sendable {
                     let next = start(ordered[i].frame)
                     let gap = next - reach
                     if gap >= 0, best.map({ gap > $0.gap }) ?? true {
-                        best = (gap, horizontal, reach + gap / 2, Array(ordered[..<i]), Array(ordered[i...]))
+                        let sharedStart = low(ordered[i].frame)
+                        let sharedEnd = min(high(ordered[i - 1].frame), high(ordered[i].frame))
+                        let divide = byCenter && sharedEnd > sharedStart ? (sharedStart + sharedEnd) / 2 : reach + gap / 2
+                        best = (gap, horizontal, divide, Array(ordered[..<i]), Array(ordered[i...]))
                     }
                     reach = byCenter ? next : max(reach, high(ordered[i].frame))
                 }
@@ -228,10 +231,8 @@ public struct WorkingLayout: Equatable, Sendable {
                 let aSize = minimum(a), bSize = minimum(b)
                 let firstMin = horizontal ? aSize.width : aSize.height
                 let secondMin = horizontal ? bSize.width : bSize.height
-                // A native minimum can extend a window past its pictured cell.
-                // Keep the chosen split unless even the two minimums do not fit.
                 let requested = firstMin + secondMin <= room
-                    ? share * length - seam / 2
+                    ? min(room - secondMin, max(firstMin, share * length - seam / 2))
                     : room * firstMin / (firstMin + secondMin)
                 let first = min(room, max(0, (requested * scale).rounded() / scale))
                 if horizontal {

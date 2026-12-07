@@ -137,7 +137,7 @@ final class WorkingLayoutTests: XCTestCase {
         let minimum = CGSize(width: 700, height: 1)
         let first = try XCTUnwrap(expanded.correctingSizeRefusal(a, observed: native, original: original,
                                                                  limits: [a: minimum]))
-        XCTAssertEqual(first.result[b]?.width, 628)
+        XCTAssertEqual(first.result[b]?.width, 556)
         let second = try XCTUnwrap(expanded.correctingSizeRefusal(b, observed: native, original: original,
                                                                  limits: [a: minimum, b: minimum]))
         XCTAssertTrue(second.after.groups.isEmpty)
@@ -169,34 +169,28 @@ final class WorkingLayoutTests: XCTestCase {
         XCTAssertEqual(overlap[0].maxY + 8, overlap[1].minY)
     }
 
-    func testDesktopResweepKeepsTheResizedTopShareWhenTheLowerWindowsHitTheirMinimum() throws {
+    func testDesktopResweepMovesTheDividerOnlyAsFarAsNativeMinimumsRequire() throws {
         let area = CGRect(x: 0, y: 25, width: 1920, height: 970)
-        func sweep(top: CGRect, left: CGRect, right: CGRect) throws -> [UUID: CGRect] {
-            let pictured = [WindowPlacement(windowID: a, frame: top), WindowPlacement(windowID: b, frame: left),
-                            WindowPlacement(windowID: c, frame: right)]
-            let desktop = try XCTUnwrap(WorkingLayout.capture(pictured, primary: b, links: .init(), area: area, scale: 1))
-            let visit = try XCTUnwrap(desktop.expandingDesktopSelection([a, b, c], in: area, scale: 1))
-            let original = Dictionary(uniqueKeysWithValues: pictured.map { ($0.windowID, $0.frame) })
-            let lowerMinimum = CGSize(width: 1, height: 619)
-            return try XCTUnwrap(visit.refitting(original, limits: [b: lowerMinimum, c: lowerMinimum])).result
-        }
-        let first = try sweep(top: CGRect(x: 1320, y: 550, width: 540, height: 156),
-                              left: CGRect(x: 1320, y: 725, width: 247, height: 235),
-                              right: CGRect(x: 1594, y: 725, width: 266, height: 235))
-        let second = try sweep(top: CGRect(x: 1320, y: 321, width: 540, height: 385),
-                               left: CGRect(x: 1320, y: 849, width: 247, height: 111),
-                               right: CGRect(x: 1594, y: 849, width: 266, height: 111))
-        let top = try XCTUnwrap(second[a])
-        let lowerLeft = try XCTUnwrap(second[b])
-        let lowerRight = try XCTUnwrap(second[c])
-        XCTAssertEqual(first[a]?.height, 381)
-        XCTAssertEqual(top.height, 678)
-        XCTAssertEqual(lowerLeft.height, 619)
-        XCTAssertEqual(lowerRight.height, 619)
-        XCTAssertEqual(lowerLeft.maxX + 8, lowerRight.minX)
-        XCTAssertEqual(lowerLeft.maxY, area.maxY - 8)
-        XCTAssertEqual(lowerRight.maxY, area.maxY - 8)
-        XCTAssertGreaterThan(lowerLeft.maxY, top.maxY)
+        let pictured = [
+            WindowPlacement(windowID: a, frame: CGRect(x: 1320, y: 321, width: 540, height: 385)),
+            WindowPlacement(windowID: b, frame: CGRect(x: 1320, y: 849, width: 247, height: 111)),
+            WindowPlacement(windowID: c, frame: CGRect(x: 1594, y: 849, width: 266, height: 111)),
+        ]
+        let desktop = try XCTUnwrap(WorkingLayout.capture(pictured, primary: b, links: .init(), area: area, scale: 1))
+        let visit = try XCTUnwrap(desktop.expandingDesktopSelection([a, b, c], in: area, scale: 1))
+        XCTAssertEqual(visit.placements.first?.frame.height, 678)
+        let original = Dictionary(uniqueKeysWithValues: pictured.map { ($0.windowID, $0.frame) })
+        let minimum = CGSize(width: 1, height: 619)
+        let fit = try XCTUnwrap(visit.refitting(original, limits: [b: minimum, c: minimum])).result
+        let mail = try XCTUnwrap(fit[a])
+        let calendar = try XCTUnwrap(fit[b])
+        let photos = try XCTUnwrap(fit[c])
+        XCTAssertEqual(mail.height, 327)
+        XCTAssertEqual(calendar.height, 619)
+        XCTAssertEqual(photos.height, 619)
+        XCTAssertEqual(mail.maxY + 8, calendar.minY)
+        XCTAssertEqual(mail.maxY + 8, photos.minY)
+        XCTAssertEqual(calendar.maxX + 8, photos.minX)
     }
 
     func testRecallYieldsToolbarInsteadOfShrinkingThePicturedWindow() throws {
