@@ -7,8 +7,6 @@ struct DesktopNotice: View {
     let size: CGSize
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
-    var secondaryTitle: String? = nil
-    var secondaryAction: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 8) {
@@ -18,10 +16,7 @@ struct DesktopNotice: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             if let actionTitle, let action {
-                HStack(spacing: 10) {
-                    if let secondaryTitle, let secondaryAction { Button(secondaryTitle, action: secondaryAction) }
-                    Button(actionTitle, action: action)
-                }
+                Button(actionTitle, action: action)
             }
         }
         .padding(.horizontal, 16)

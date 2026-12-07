@@ -188,8 +188,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var visitFrames: [DesktopView: [UUID: CGRect]] = [:]
     private var restoredSources: [UUID: SourceRestore.Outcome] = [:]
     private var newReferences: [WindowIdentity: NativeWindow] = [:]
-    private var referenceOffered: WindowIdentity?
-    private var dismissedReferences: Set<WindowIdentity> = []
     private var addedMembers: [WindowImport] = []
     private var sweepSpan: DesktopTiming.Span?
     private var pendingUpdate: Task<Void, Never>?
@@ -618,13 +616,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if paused != nil { statusText += " · paused" }
             else if stagePreview || wheelPreview { statusText += " · previews" }
             else if behind > 0 { statusText += " · \(behind) behind" }
-            if let referenceOffered, let window = newReferences[referenceOffered] {
-                statusText += " · 1 new window"
-                section("New window · " + window.title + " · " + (window.application.localizedName ?? "App"), in: menu)
-                add("Include in This View", #selector(includeOfferedReference), to: menu)
-                add("Not Now", #selector(dismissOfferedReference), to: menu)
-                menu.addItem(.separator())
-            }
             section(viewName(current) + " · " + statusText, in: menu)
             if stagePreview { section("Live Focus Unavailable in Current Layout", in: menu) }
             if wheelWaiting && !wheelPreview { section("Finishing Scroll", in: menu) }
@@ -642,8 +633,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let moment = linkedMediaMoment() {
                 add("Play " + moment.time, #selector(playLinkedMediaMoment), to: menu)
             }
-            let extras = newReferences.values.filter { $0.identity != referenceOffered }
-                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            let extras = newReferences.values.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             if !extras.isEmpty {
                 menu.addItem(.separator())
                 section("Open Here, Not in This View", in: menu)
@@ -1391,21 +1381,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let localEditHint = "Only in this view · Save to keep"
 
     private func showFocusNotice(_ message: String, for duration: Duration? = .seconds(5), above anchor: CGRect? = nil,
-                                 secondaryTitle: String? = nil, secondaryAction: (() -> Void)? = nil,
                                  actionTitle: String? = nil, action: (() -> Void)? = nil) {
         guard let safe = coordinates?.appKitSafeFrame else { return }
         dismissFocusNotice()
         let text = message as NSString
         let attributes: [NSAttributedString.Key: Any] = [.font: DesktopFonts.text(16)]
-        let contentWidth = ceil(text.size(withAttributes: attributes).width) + 32
-        let width = min(480, safe.width - 24, max(contentWidth, secondaryAction == nil ? 0 : 310))
+        let width = min(480, safe.width - 24, ceil(text.size(withAttributes: attributes).width) + 32)
         guard width > 32 else { return }
         let lines = text.boundingRect(with: CGSize(width: width - 32, height: .greatestFiniteMagnitude),
                                       options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes)
         let size = CGSize(width: width, height: max(44, ceil(lines.height) + 24) + (action == nil ? 0 : 35))
         let notice = DesktopPopup(title: "RichDesktop notice",
-                                  content: DesktopNotice(message: message, size: size, actionTitle: actionTitle, action: action,
-                                                         secondaryTitle: secondaryTitle, secondaryAction: secondaryAction))
+                                  content: DesktopNotice(message: message, size: size, actionTitle: actionTitle, action: action))
         notice.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         notice.ignoresMouseEvents = action == nil
         if let anchor {
@@ -1970,9 +1957,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         savedViewChanged = visits.last?.edited ?? false
         let leftOut = view != current && focusedMembers(in: current) != nil && focusedMembers(in: view) == nil
             ? Array(newReferences.values) : []
-        newReferences = [:]
-        dismissedReferences = []
-        referenceOffered = nil
+        if freshVisit || view != current { newReferences = [:] }
         if freshVisit || view != current { addedMembers = visits.last?.additions ?? [] }
         if view.workspaceID != current.workspaceID { absentMembers = [:] }
         ordering = nil
@@ -2926,10 +2911,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             } else {
                 label(ids.count == 1 ? workspace.windows.first { $0.id == ids.first }?.label ?? "1 window" : "\(ids.count) windows in focus", style: .title)
-                if referenceOffered == nil {
-                    label("●  Not saved yet", style: .attention)
-                    button("+  Save This View…", #selector(saveView), enabled: !storageProblem, primary: true)
-                }
+                label("●  Not saved yet", style: .attention)
+                button("+  Save This View…", #selector(saveView), enabled: !storageProblem, primary: true)
             }
             let behind = memberRows(ids, in: workspace).filter { $0.state.hasPrefix("Behind") }
             if !behind.isEmpty {
@@ -2940,12 +2923,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             canvasActions.spacer()
-            if let referenceOffered, let window = newReferences[referenceOffered] {
-                let owner = window.application.localizedName ?? "App"
-                label("●  New window: \(window.title) opened in \(owner)", style: .attention)
-                button("Include in This View", #selector(includeOfferedReference), enabled: !storageProblem, primary: true)
-                button("Not Now", #selector(dismissOfferedReference))
-            }
             let needsYou = ids.filter { placeStatuses[$0]?.needsAttention == true }.count
             if needsYou > 0 {
                 let text = needsYou == 1 ? "1 item needs you" : "\(needsYou) items need you"
@@ -3428,22 +3405,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return (original + additions.map(\.model.id)).filter { !omitted.contains($0) }
     }
 
-    @objc private func dismissOfferedReference() {
-        if let referenceOffered, let window = newReferences[referenceOffered] {
-            dismissedReferences.insert(referenceOffered)
-            let message = "“" + window.title + "” stays open in " + (window.application.localizedName ?? "its app")
-                + ". Find it under In This View."
-            showFocusNotice(message)
-        }
-        referenceOffered = nil
-        renderCanvasActions()
-        rebuildMenu()
-    }
-
-    @objc private func includeOfferedReference() {
-        if let referenceOffered { include(referenceOffered) }
-    }
-
     @objc private func includeReference(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? NSNumber,
               let identity = newReferences.keys.first(where: { $0.number == raw.uint32Value }) else { return }
@@ -3459,6 +3420,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let member = WorkspaceWindow(label: window.title, source: source, nativeSize: origin.size, attachment: attachment)
         let safe = coordinates.nativeSafeFrame
         let item = CanvasItem.window(id: member.id, frame: origin.offsetBy(dx: -safe.minX, dy: -safe.minY))
+        newReferences.removeValue(forKey: identity)
         addedMembers.append(WindowImport(model: member, item: item))
         refreshMembership()
     }
@@ -4624,6 +4586,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }.value
                 guard !Task.isCancelled, self.generation == token else { return }
                 if let focused, self.existingWindows.contains(focused),
+                   self.newReferences[focused] == nil,
                    !self.focus.members.contains(where: { $0.identity == focused }) {
                     self.trace.info("pre-existing nonmember took keyboard focus")
                     self.pauseFocus()
@@ -4669,31 +4632,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 !self.existingWindows.contains(window.identity)
                     && !activeMembers.contains { $0.identity == window.identity }
             }
-            for newDocument in newWindows {
-                let fresh = self.newReferences.updateValue(newDocument, forKey: newDocument.identity) == nil
-                self.focus.ungroupedFrontWindows.insert(newDocument.identity)
-                if fresh {
-                    Task { [weak self] in
-                        try? await Task.sleep(for: .milliseconds(850))
-                        guard let self, self.generation == token, self.paused == nil,
-                              newDocument.isCurrent(in: WindowAccessibility.order()),
-                              !self.dismissedReferences.contains(newDocument.identity),
-                              self.referenceOffered == nil else { return }
-                        self.referenceOffered = newDocument.identity
-                        self.rebuildMenu()
-                        self.renderCanvasActions()
-                        if self.canvasActions.isHidden {
-                            let owner = newDocument.application.localizedName ?? "an app"
-                            self.showFocusNotice("New window: " + newDocument.title + " opened in " + owner + ".",
-                                                 for: nil, secondaryTitle: "Not Now",
-                                                 secondaryAction: { [weak self] in self?.dismissOfferedReference() },
-                                                 actionTitle: "Include in This View") { [weak self] in
-                                self?.includeOfferedReference()
-                            }
-                        }
-                    }
-                }
+            let previousReferences = Set(self.newReferences.keys)
+            self.newReferences = self.newReferences.filter { knownNumbers.contains($0.key.number) }
+            for window in newWindows {
+                self.newReferences[window.identity] = window
+                self.focus.ungroupedFrontWindows.insert(window.identity)
             }
+            if previousReferences != Set(self.newReferences.keys) { self.rebuildMenu() }
             // Typing in a newly opened reference needs no change to the stack.
             if self.focus.isOrdered(on: self.panel, display: coordinates.nativeFrame) { return }
             let appearedInFront = newWindows.first { $0.identity.process == front?.processIdentifier }
