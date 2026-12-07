@@ -3,6 +3,7 @@ import ApplicationServices
 import CoreFoundation
 import ImageIO
 import OSLog
+import RichDesktopCore
 
 @MainActor
 final class DesktopPanels: NSObject {
@@ -1141,6 +1142,8 @@ private final class DockButton: NSButton {
 
 @MainActor
 private final class DockWallpaperInk {
+    private typealias Settings = [String: Any]
+
     private struct Picture: Equatable {
         let url: URL
         let modified: Date?
@@ -1153,6 +1156,10 @@ private final class DockWallpaperInk {
 
     private let width = 160
     private let height = 100
+    private let wallpaperIndex = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
+    private var wallpaperIndexDate: Date?
+    private var wallpaperSettings: Settings?
     private var picture: Picture?
     private var colors: [UInt8] = []
 
@@ -1165,13 +1172,58 @@ private final class DockWallpaperInk {
             return
         }
         let options = workspace.desktopImageOptions(for: screen) ?? [:]
-        let next = Picture(url: url, modified: try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                           display: display, appearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]),
+        let appearance = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
+        let (file, variant) = wallpaperFile(url, on: display, appearance: appearance)
+        let next = Picture(url: file, modified: try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                           display: display, appearance: variant,
                            scaling: (options[.imageScaling] as? NSNumber)?.uintValue ?? NSImageScaling.scaleProportionallyUpOrDown.rawValue,
                            clips: options[.allowClipping] as? Bool ?? true, fill: options[.fillColor] as? NSColor ?? .black)
         guard next != picture else { return }
         picture = next
         colors = rasterize(next)
+    }
+
+    private func wallpaperFile(_ url: URL, on display: DisplayCoordinates,
+                               appearance: NSAppearance.Name?) -> (URL, NSAppearance.Name?) {
+        guard ["heic", "heif"].contains(url.pathExtension.lowercased()) else { return (url, nil) }
+        let date = try? wallpaperIndex.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        if date != wallpaperIndexDate {
+            wallpaperIndexDate = date
+            wallpaperSettings = (try? Data(contentsOf: wallpaperIndex)).flatMap {
+                (try? PropertyListSerialization.propertyList(from: $0, format: nil)) as? Settings
+            }
+        }
+        let identifier = RestingDesktop.Display(coordinates: display)?.id.uuidString ?? ""
+        let screens = wallpaperSettings?["Displays"] as? [String: Settings]
+        let shared = wallpaperSettings?["AllSpacesAndDisplays"] as? Settings
+        func choice(_ location: Settings?) -> Settings? {
+            let desktop = (location?["Desktop"] ?? location?["Linked"]) as? Settings
+            let content = desktop?["Content"] as? Settings
+            guard let choices = content?["Choices"] as? [Settings], choices.count == 1 else { return nil }
+            return choices.first
+        }
+        guard let selected = choice(screens?[identifier]) ?? choice(shared),
+              let provider = selected["Provider"] as? String else { return (url, appearance) }
+        if provider == "com.apple.wallpaper.choice.image",
+           let files = selected["Files"] as? [Settings], files.count == 1,
+           let path = files.first?["relative"] as? String,
+           URL(string: path)?.standardizedFileURL == url.standardizedFileURL {
+            // A HEIC installed as a Photo uses its primary image.
+            return (url, nil)
+        }
+        // AppKit can report the unrelated default picture URL for Sonoma.
+        let sonoma = URL(fileURLWithPath: "/System/Library/Desktop Pictures/Sonoma.heic")
+        guard provider == "com.apple.wallpaper.choice.sonoma",
+              url == sonoma || url.path == "/System/Library/CoreServices/DefaultDesktop.heic",
+              FileManager.default.isReadableFile(atPath: sonoma.path) else { return (url, appearance) }
+        let configuration: Settings? = (selected["Configuration"] as? Data).flatMap {
+            (try? PropertyListSerialization.propertyList(from: $0, format: nil)) as? Settings
+        }
+        switch configuration?["style"] as? Int {
+        case 2: return (sonoma, .aqua)
+        case 3: return (sonoma, .darkAqua)
+        default: return (sonoma, appearance)
+        }
     }
 
     private func rasterize(_ picture: Picture) -> [UInt8] {
@@ -1208,13 +1260,13 @@ private final class DockWallpaperInk {
     }
 
     private func appearanceImage(_ picture: Picture) -> CGImage? {
-        guard let file = CGImageSourceCreateWithURL(picture.url as CFURL, nil),
+        guard let appearance = picture.appearance, let file = CGImageSourceCreateWithURL(picture.url as CFURL, nil),
               CGImageSourceGetCount(file) > 1,
               let metadata = CGImageSourceCopyMetadataAtIndex(file, CGImageSourceGetPrimaryImageIndex(file), nil),
               let encoded = CGImageMetadataCopyStringValueWithPath(metadata, nil, "apple_desktop:apr" as CFString),
               let data = Data(base64Encoded: encoded as String),
               let variants = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Int],
-              let index = variants[picture.appearance == .darkAqua ? "d" : "l"],
+              let index = variants[appearance == .darkAqua ? "d" : "l"],
               (0..<CGImageSourceGetCount(file)).contains(index) else { return nil }
         return CGImageSourceCreateImageAtIndex(file, index, nil)
     }
