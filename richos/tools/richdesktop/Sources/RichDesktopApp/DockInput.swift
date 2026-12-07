@@ -40,6 +40,7 @@ final class DockInput: @unchecked Sendable {
     private var directAreas: [CGRect] = []
     private var resizeExcluded = Set<CGWindowID>()
     private var resizeMembers: Set<CGWindowID>?
+    private var compactEdgeTargets = Set<CGWindowID>()
     private var observesNativeEdges = false
     private var pendingEdge: WindowOrderEntry?
     private var claimedGesture: DirectGesture?
@@ -59,6 +60,10 @@ final class DockInput: @unchecked Sendable {
             resizeExcluded = excluding
             resizeMembers = members
         }
+    }
+
+    func setCompactEdgeTargets(_ numbers: Set<CGWindowID>) {
+        lock.withLock { compactEdgeTargets = numbers }
     }
 
     func arm(_ gesture: DirectGesture) -> Bool {
@@ -270,19 +275,33 @@ final class DockInput: @unchecked Sendable {
         let target = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
         var edge: WindowOrderEntry?
         if direct, type == .leftMouseDown, count == 1, flags.isEmpty, !secure {
-            let observes = lock.withLock {
+            let compacts = lock.withLock {
                 observesNativeEdges && armedGesture == nil && directAreas.contains { $0.contains(point) }
+                    ? compactEdgeTargets : nil
             }
-            if observes {
-                // A press can arrive before WindowServer fills in its target
-                // number. In that case use the first painted window only.
-                let hit = target > 0 ? WindowAccessibility.row(target)
-                    : WindowAccessibility.order().first { $0.frame.contains(point) }
-                if let row = hit, row.process != ProcessInfo.processInfo.processIdentifier,
-                   row.frame.insetBy(dx: -4, dy: -4).contains(point),
-                   !row.frame.insetBy(dx: 4, dy: 4).contains(point),
-                   lock.withLock({ !resizeExcluded.contains(row.number) && resizeMembers?.contains(row.number) != false }),
-                   WindowAccessibility.desktopAccess(to: row) == .available { edge = row }
+            if let compacts {
+                let rows = target == 0 || !compacts.isEmpty ? WindowAccessibility.order() : []
+                let painted = rows.first { $0.frame.contains(point) }
+                // WindowServer may route a press just inside a compact tile
+                // to a touching native window's outside resize border.
+                if let painted, compacts.contains(painted.number),
+                   DesktopResizeDrag.isAtEdge(point, of: painted.frame),
+                   rows.contains(where: { row in
+                       row.process != ProcessInfo.processInfo.processIdentifier &&
+                       (target == 0 || target == painted.number || target == row.number) &&
+                       !row.frame.contains(point) && row.frame.insetBy(dx: -6, dy: -6).contains(point)
+                   }) {
+                    edge = painted
+                } else {
+                    // Before WindowServer supplies a target, use the first
+                    // painted window, exactly as for a native title press.
+                    let hit = target > 0 ? WindowAccessibility.row(target) : painted
+                    if let row = hit, row.process != ProcessInfo.processInfo.processIdentifier,
+                       row.frame.insetBy(dx: -4, dy: -4).contains(point),
+                       !row.frame.insetBy(dx: 4, dy: 4).contains(point),
+                       lock.withLock({ !resizeExcluded.contains(row.number) && resizeMembers?.contains(row.number) != false }),
+                       WindowAccessibility.desktopAccess(to: row) == .available { edge = row }
+                }
             }
         }
         var consume = false

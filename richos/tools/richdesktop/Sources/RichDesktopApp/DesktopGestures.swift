@@ -290,6 +290,15 @@ final class DesktopGestures: NSObject {
                 else { tile.panel.orderOut(nil) }
             }
         }
+        updateCompactEdgeTargets()
+    }
+
+    private func updateCompactEdgeTargets() {
+        let shown = visible ? tiles : workingTiles
+        input.setCompactEdgeTargets(Set(shown.values.compactMap { tile in
+            let number = tile.panel.windowNumber
+            return tile.panel.isVisible && number > 0 ? CGWindowID(number) : nil
+        }))
     }
 
     func forgetReopenedTiles() {
@@ -353,6 +362,7 @@ final class DesktopGestures: NSObject {
         if working { workingTiles[identity] = tile }
         else { tiles[identity] = tile }
         if working || visible { panel.orderFrontRegardless() }
+        updateCompactEdgeTargets()
     }
 
     func update(_ tile: Tile, to frame: CGRect, on display: DisplayCoordinates? = nil, remember: Bool = true) {
@@ -576,11 +586,13 @@ final class DesktopGestures: NSObject {
     func remove(_ identity: WindowIdentity) {
         if selectedTile == identity || bubbleTile == identity { deselect() }
         tiles.removeValue(forKey: identity)?.panel.close()
+        updateCompactEdgeTargets()
     }
 
     func removeWorkingTile(_ identity: WindowIdentity) {
         if selectedTile == identity || bubbleTile == identity { deselect() }
         workingTiles.removeValue(forKey: identity)?.panel.close()
+        updateCompactEdgeTargets()
     }
 
     private func visibleTile(_ identity: WindowIdentity) -> Tile? {
