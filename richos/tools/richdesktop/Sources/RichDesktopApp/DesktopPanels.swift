@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreFoundation
+import ImageIO
 import OSLog
 
 @MainActor
@@ -1174,8 +1175,8 @@ private final class DockWallpaperInk {
     }
 
     private func rasterize(_ picture: Picture) -> [UInt8] {
-        guard let image = NSImage(contentsOf: picture.url),
-              let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+        guard let source = appearanceImage(picture) ??
+                NSImage(contentsOf: picture.url)?.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: width * 4, space: colorSpace,
@@ -1204,6 +1205,18 @@ private final class DockWallpaperInk {
         context.draw(source, in: CGRect(x: (extent.width - fitted.width) / 2, y: (extent.height - fitted.height) / 2,
                                         width: fitted.width, height: fitted.height))
         return Array(UnsafeBufferPointer(start: data, count: width * height * 4))
+    }
+
+    private func appearanceImage(_ picture: Picture) -> CGImage? {
+        guard let file = CGImageSourceCreateWithURL(picture.url as CFURL, nil),
+              CGImageSourceGetCount(file) > 1,
+              let metadata = CGImageSourceCopyMetadataAtIndex(file, CGImageSourceGetPrimaryImageIndex(file), nil),
+              let encoded = CGImageMetadataCopyStringValueWithPath(metadata, nil, "apple_desktop:apr" as CFString),
+              let data = Data(base64Encoded: encoded as String),
+              let variants = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Int],
+              let index = variants[picture.appearance == .darkAqua ? "d" : "l"],
+              (0..<CGImageSourceGetCount(file)).contains(index) else { return nil }
+        return CGImageSourceCreateImageAtIndex(file, index, nil)
     }
 
     func useDarkInk(in rect: CGRect, light: Bool) -> Bool? {
