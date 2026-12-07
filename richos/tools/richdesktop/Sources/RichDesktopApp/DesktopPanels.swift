@@ -701,7 +701,7 @@ private final class DockPanel: DesktopControlPanel {
         hint.isOpaque = false
         hint.backgroundColor = .clear
         hint.hasShadow = true
-        hint.level = .floating
+        hint.level = level
         hint.ignoresMouseEvents = true
         hint.setFrame(rect, display: true)
         hint.orderFrontRegardless()
@@ -724,6 +724,8 @@ private final class DockPanel: DesktopControlPanel {
     func place(at frame: CGRect, tucked: Bool) {
         let animate = tucked && allowsTucking && isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         allowsTucking = tucked
+        let targetLevel = tucked ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1) : .floating
+        if level != targetLevel { level = targetLevel }
         if targetFrame != frame {
             targetFrame = frame
             if animate {
