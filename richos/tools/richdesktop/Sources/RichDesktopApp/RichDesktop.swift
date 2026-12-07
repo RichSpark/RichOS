@@ -530,7 +530,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             && !desktopGestureBusy && !docking.busy && !menuOpen && settingsWindow?.isVisible != true
             && catalogue.window?.isVisible != true && NSApp.modalWindow == nil
         desktopGestures.enable(canResize, showTiles: onDesktop,
-                               showWorkingTiles: !onDesktop && (live || retainingWorkingCompacts))
+                               showWorkingTiles: !onDesktop && (live || retainingWorkingCompacts || paused != nil))
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -1553,7 +1553,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func resume() {
         guard let paused else { return }
-        show(paused, record: false, resuming: liveFrames)
+        show(paused, record: false, resuming: liveFrames, keepingCompacts: compactMembers(in: paused))
     }
 
     private func openSaved(_ id: UUID, reopenSources: Bool = true) {
@@ -3754,10 +3754,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !visits.isEmpty else { return }
         let first = !visits[visits.count - 1].edited
         visits[visits.count - 1].edited = true
-        let selected = Set(focusedMembers(in: current) ?? [])
-        let kept = nativeWindows.filter { selected.contains($0.key) && desktopGestures.workingTiles[$0.value.identity] != nil }
-        show(current, record: false, keepingCompacts: kept)
+        show(current, record: false, keepingCompacts: compactMembers(in: current))
         if first { showFocusNotice(Self.localEditHint, above: controls.anchor(for: .save)) }
+    }
+
+    private func compactMembers(in view: DesktopView) -> [UUID: NativeWindow] {
+        let selected = Set(focusedMembers(in: view) ?? [])
+        return nativeWindows.filter { selected.contains($0.key) && desktopGestures.workingTiles[$0.value.identity] != nil }
     }
 
     private func beginInput() -> Bool {
@@ -4633,7 +4636,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // document too, and that document is still outside membership.
             self.focus.ungroupedFrontWindows.formUnion(self.newReferences.keys)
             if saved != nil {
-                let absent = workspace.windows.filter { selectedIDs.contains($0.id) && linked[$0.id] == nil }
+                let absent = workspace.windows.filter { liveIDs.contains($0.id) && linked[$0.id] == nil }
                 let known = Dictionary(self.deskWindows.values.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
                 let states = await Task.detached { WindowAccessibility.savedVisibility(absent, known: known) }.value
                 guard !Task.isCancelled, self.generation == token else { return }
@@ -5022,6 +5025,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         trace.info("pause \(self.current.diagnosticName, privacy: .public)")
         paused = current
         loadingFocus = false
+        retainingWorkingCompacts = false
         refreshDocking()
         focusMonitor?.invalidate()
         focusMonitor = nil
