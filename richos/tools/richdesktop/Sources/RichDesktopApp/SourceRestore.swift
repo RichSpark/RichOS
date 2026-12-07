@@ -12,6 +12,21 @@ enum SourceRestore {
         case failed
     }
 
+    static func openApplication(_ source: WindowSource) async -> Outcome {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: source.bundleIdentifier) else {
+            return .missing
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+            return .openedInApp
+        } catch {
+            return .failed
+        }
+    }
+
     static func open(_ source: WindowSource, on display: CGRect) async -> Outcome {
         guard let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: source.bundleIdentifier) else {
             return .missing

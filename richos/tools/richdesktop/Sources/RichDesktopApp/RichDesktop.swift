@@ -1242,7 +1242,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let previous = historyIndex > 0 ? viewName(history[historyIndex - 1]) : nil
         let next = historyIndex + 1 < history.count ? viewName(history[historyIndex + 1]) : nil
         controls.set(coordinates: coordinates, enabled: enabled, selected: selected, depth: depth,
-                     yielded: backgroundOnly || authorizingAccessibility || (yieldsControls && paused == nil),
+                     yielded: backgroundOnly || authorizingAccessibility,
                      previous: previous, next: next, showsUndo: docking.undoTitle != nil || !docking.arrangement.groups.isEmpty,
                      showsMembers: inWorkingView, showsUpdate: showUpdate)
         surface.controlsInset = 0
@@ -3367,11 +3367,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func dismissOfferedReference() {
         if let referenceOffered, let window = newReferences[referenceOffered] {
             dismissedReferences.insert(referenceOffered)
-            let place = yieldsControls ? "the RichDesktop menu" : "In this view"
             let message = "“" + window.title + "” stays open in " + (window.application.localizedName ?? "its app")
-                + ". Find it under " + place + "."
-            if yieldsControls { showFocusNotice(message) }
-            else { surface.showNotice(message) }
+                + ". Find it under In This View."
+            showFocusNotice(message)
         }
         referenceOffered = nil
         renderCanvasActions()
@@ -3894,21 +3892,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.updatePlaces(workspace, with: self.nativeWindows)
                 }
                 return
-            case "Open App":
-                guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: source.bundleIdentifier) else { return }
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.activates = false
-                configuration.addsToRecentItems = false
-                do {
-                    _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
-                    result = .openedInApp
-                } catch {
-                    result = .failed
-                }
-            case "Open Chat", "Open Window":
+            case "Open Chat", "Open Window", "Open App":
                 self.markOpening(member, source: source)
                 self.updatePlaces(workspace, with: self.nativeWindows)
-                if source.kind == .richFiles || source.kind == .richOS {
+                if source.kind == .application {
+                    result = await SourceRestore.openApplication(source)
+                } else if source.kind == .richFiles || source.kind == .richOS {
                     result = await SuiteSources.restore(id, source: source, display: coordinates.nativeFrame,
                                                         explicitChat: action == "Open Chat")
                 } else {
@@ -4123,7 +4112,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         actions: source.kind == .application ? ["Reconnect Window", "Open App"] : ["Reconnect Window", "Open Window"])
                 } else {
                     status = CanvasPlace(label: "Closed", detail: "Its place is still in this view.",
-                        actions: [source.kind == .application ? "Open App" : "Open Window"])
+                        actions: ["Open Window", "Keep Its Place"])
                 }
             }
             placeStatuses[item.id] = status
@@ -4388,8 +4377,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.showFocusNotice("Click the window you want to type in, or select it in the window list.")
                 } else if canvasLeaves == nil && !resuming.isEmpty {
                     self.showFocusNotice("Back in the view.")
-                } else if canvasLeaves == nil && self.yieldsControls {
-                    self.showFocusNotice("RichDesktop’s controls made room for the windows. Choose Step Out in the RichDesktop menu.")
                 }
                 self.focusMonitor = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
                     Task { @MainActor in
@@ -4597,11 +4584,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.show(self.current, record: false)
                 return
             }
-            let newDocuments = windows.filter { window in
-                !self.existingWindows.contains(window.identity) && window.document != nil
+            let newWindows = windows.filter { window in
+                !self.existingWindows.contains(window.identity)
                     && !activeMembers.contains { $0.identity == window.identity }
             }
-            for newDocument in newDocuments {
+            for newDocument in newWindows {
                 let fresh = self.newReferences.updateValue(newDocument, forKey: newDocument.identity) == nil
                 self.focus.ungroupedFrontWindows.insert(newDocument.identity)
                 if fresh {
@@ -4615,7 +4602,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.rebuildMenu()
                         self.renderCanvasActions()
                         if self.yieldsControls {
-                            self.showFocusNotice("Use Include in This View in the RichDesktop menu to add this window.",
+                            self.showFocusNotice("Use Include in This View to add this window.",
                                                  for: .seconds(8))
                         }
                     }
@@ -4623,7 +4610,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             // Typing in a newly opened reference needs no change to the stack.
             if self.focus.isOrdered(on: self.panel, display: coordinates.nativeFrame) { return }
-            let appearedInFront = newDocuments.first { $0.identity.process == front?.processIdentifier }
+            let appearedInFront = newWindows.first { $0.identity.process == front?.processIdentifier }
             let ordered = await self.focus.reassert(on: self.panel, display: coordinates.nativeFrame, keeping: appearedInFront ?? selected)
             guard !Task.isCancelled, self.generation == token else { return }
             if !ordered { self.pauseFocus() }
