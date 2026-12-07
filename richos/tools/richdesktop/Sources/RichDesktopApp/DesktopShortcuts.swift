@@ -97,7 +97,7 @@ struct DesktopShortcut: Codable, Equatable {
 final class DesktopShortcuts: ObservableObject {
     enum Command: UInt32, CaseIterable {
         case overview = 1, desktop, stepOut, stepIn, back, forward, save, saved, layoutUndo, dock, fill, desktopSweep, desktopResize
-        case canvasStepOut, findProject
+        case canvasStepOut, findProject, minimized
 
         var global: Bool { self != .canvasStepOut && self != .findProject }
 
@@ -119,6 +119,7 @@ final class DesktopShortcuts: ObservableObject {
             case .desktopSweep: return "Sweep Desktop windows"
             case .desktopResize: return "Resize a Desktop window"
             case .findProject: return "Find a project in RichOS"
+            case .minimized: return "Minimized Windows"
             }
         }
 
@@ -141,6 +142,7 @@ final class DesktopShortcuts: ObservableObject {
             case .desktopResize: fields = (kVK_ANSI_R, nav, "r")
             case .canvasStepOut: fields = (kVK_Escape, 0, "\u{1b}")
             case .findProject: fields = (kVK_ANSI_K, UInt32(cmdKey), "k")
+            case .minimized: fields = (kVK_ANSI_M, nav, "m")
             }
             return DesktopShortcut(code: UInt32(fields.0), modifiers: fields.1, key: fields.2)
         }

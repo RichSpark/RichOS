@@ -37,6 +37,24 @@ enum WindowPreviews {
         return !Task.isCancelled && CGPreflightScreenCaptureAccess() ? results : [:]
     }
 
+    static func minimized(_ targets: [MinimizedWindow]) async -> [UUID: CGImage] {
+        guard CGPreflightScreenCaptureAccess(), !targets.isEmpty,
+              let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        else { return [:] }
+        var result: [UUID: CGImage] = [:]
+        for target in targets {
+            guard !Task.isCancelled, CGPreflightScreenCaptureAccess() else { return [:] }
+            guard let number = target.number, let frame = target.frame,
+                  let window = content.windows.first(where: {
+                      $0.windowID == number && $0.owningApplication?.processID == target.application.processIdentifier &&
+                          $0.frame == frame && $0.title == target.title
+                  }), let image = try? await snapshot(window),
+                  WindowAccessibility.value(target.element, kAXMinimizedAttribute) as? Bool == true else { continue }
+            result[target.id] = image
+        }
+        return result
+    }
+
     private static func snapshot(_ window: SCWindow) async throws -> CGImage? {
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let size = window.frame.size

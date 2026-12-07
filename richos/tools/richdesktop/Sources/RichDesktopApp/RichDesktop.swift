@@ -75,6 +75,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var appliedPreviews = false
     private var pendingURL: URL?
     private var settingsWindow: DesktopPopup?
+    private var aboutWindow: DesktopPopup?
+    private let minimizedPanel = MinimizedWindowsPanel()
     private var wheelHintWindow: DesktopPopup?
     private var focusNotice: DesktopPopup?
     private weak var lastDockNotice: DesktopPopup?
@@ -472,6 +474,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktopGestures.input.stop()
         docking.enable(false)
         dismissFocusNotice()
+        minimizedPanel.close()
+        aboutWindow?.close()
         stopObservingFocusedEscape()
         panel.orderOut(nil)
         controls.dismiss()
@@ -666,7 +670,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Update Saved View", #selector(updateSavedView), to: menu)
             add(selectedSavedView(in: current)?.layout == nil ? "Put Back" : "Go Back to Saved Layout", #selector(putBack), to: menu)
         }
+        add("Minimized Windows…", #selector(toggleMinimizedWindows), to: menu, shortcut: .minimized)
         add("Settings…", #selector(settings), to: menu)
+        add(DesktopBuild.current.displayName, #selector(about), to: menu)
         if storageProblem {
             section("Workspace File Unavailable", in: menu)
             add("Retry Opening Workspaces…", #selector(retryLibrary), to: menu)
@@ -1116,6 +1122,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .fill: fillGroup()
         case .desktopSweep: armDesktopSweep()
         case .desktopResize: armDesktopResize()
+        case .minimized: toggleMinimizedWindows()
         case .canvasStepOut, .findProject: break
         }
     }
@@ -1237,7 +1244,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }, hint: { [weak self] in
             self?.closeSettings()
             self?.showWheelHint()
-        }, commands: { [weak self] in self?.showCommands() })
+        }, commands: { [weak self] in self?.showCommands() }, about: { [weak self] in self?.about() })
         let popup = DesktopPopup(title: "RichDesktop Settings", content: content, takesKeyboard: true)
         popup.onCancel = { [weak self] in self?.closeSettings() }
         popup.onResignKey = { [weak self] in self?.shortcuts.cancelRecording() }
@@ -1246,6 +1253,37 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if current == .overview { panel.addChildWindow(popup, ordered: .above) }
         placeSettings()
         focusSettings(popup)
+    }
+
+    @objc private func about() {
+        if let aboutWindow, aboutWindow.isVisible {
+            aboutWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
+        let content = DesktopAbout(build: .current) { [weak self] in self?.aboutWindow?.close() }
+        let popup = DesktopPopup(title: "About RichDesktop", content: content, takesKeyboard: true)
+        aboutWindow = popup
+        popup.place(in: safe, above: nil)
+        popup.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func toggleMinimizedWindows() {
+        if minimizedPanel.isShowing { minimizedPanel.close(); return }
+        guard canArrange(), let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
+        closeSettings()
+        catalogue.close()
+        minimizedPanel.show(in: safe) { [weak self] target in
+            Task { [weak self] in
+                let restored = await Task.detached { target.restore() }.value
+                guard restored else {
+                    self?.showFocusNotice("That minimized window is no longer available.")
+                    return
+                }
+                target.application.activate(options: [.activateIgnoringOtherApps])
+            }
+        }
     }
 
     private func focusSettings(_ popup: DesktopPopup) {

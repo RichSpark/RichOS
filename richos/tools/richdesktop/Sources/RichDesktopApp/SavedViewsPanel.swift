@@ -284,3 +284,140 @@ private final class CatalogueSearchField: NSTextField {
         return true
     }
 }
+
+
+@MainActor
+final class MinimizedWindowsPanel: ObservableObject {
+    @Published private(set) var entries: [MinimizedWindow] = []
+    @Published private(set) var selected = 0
+    @Published private(set) var previews: [UUID: CGImage] = [:]
+    @Published private(set) var loading = false
+    private var window: DesktopPopup?
+    private var task: Task<Void, Never>?
+    private var open: ((MinimizedWindow) -> Void)?
+
+    var isShowing: Bool { window?.isVisible == true }
+
+    func show(in safe: CGRect, open: @escaping (MinimizedWindow) -> Void) {
+        close()
+        self.open = open
+        loading = true
+        let content = MinimizedWindowsContent(model: self, width: min(640, safe.width - 24))
+        let panel = DesktopPopup(title: "Minimized Windows", content: content)
+        window = panel
+        panel.onCancel = { [weak self] in self?.close() }
+        panel.onResignKey = { [weak self] in self?.close() }
+        panel.onKey = { [weak self] event in
+            guard let self else { return false }
+            switch event.keyCode {
+            case 123, 126: self.move(-1)
+            case 124, 125: self.move(1)
+            case 36, 76: self.choose(self.selected)
+            case 53: self.close()
+            default: return false
+            }
+            return true
+        }
+        panel.place(in: safe, above: nil)
+        panel.makeKeyAndOrderFront(nil)
+        task = Task { [weak self] in
+            let windows = await Task.detached { WindowAccessibility.userMinimizedWindows() }.value
+            guard let self, !Task.isCancelled else { return }
+            self.entries = windows
+            self.loading = false
+            let previews = await WindowPreviews.minimized(windows)
+            if !Task.isCancelled { self.previews = previews }
+        }
+    }
+
+    func close() {
+        task?.cancel()
+        task = nil
+        let previous = window
+        window = nil
+        previous?.onResignKey = nil
+        previous?.close()
+        entries = []
+        previews = [:]
+        selected = 0
+        loading = false
+        open = nil
+    }
+
+    private func move(_ amount: Int) {
+        guard !entries.isEmpty else { return }
+        selected = (selected + amount + entries.count) % entries.count
+    }
+
+    fileprivate func choose(_ index: Int) {
+        guard entries.indices.contains(index), let open else { return }
+        let entry = entries[index]
+        close()
+        open(entry)
+    }
+}
+
+private struct MinimizedWindowsContent: View {
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject var model: MinimizedWindowsPanel
+    let width: CGFloat
+
+    var body: some View {
+        let palette = DesktopDesign(scheme)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Minimized Windows").font(DesktopFonts.swiftTitle(24)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                DesktopKeycap("← →")
+                DesktopKeycap("Return")
+            }
+            if model.loading {
+                Text("Finding minimized windows…")
+            } else if model.entries.isEmpty {
+                Text("No minimized windows.").font(DesktopFonts.swiftText(18, weight: .semibold))
+                Text("Windows minimized with ⌘M or their yellow button appear here.")
+                    .foregroundStyle(Color(nsColor: palette.soft))
+            } else {
+                ScrollViewReader { scroller in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, window in
+                                let selected = index == model.selected
+                                Button { model.choose(index) } label: {
+                                    VStack(spacing: 5) {
+                                        if let preview = model.previews[window.id] {
+                                            Image(decorative: preview, scale: 1).resizable().scaledToFit()
+                                                .frame(width: 158, height: 92)
+                                        } else if let icon = window.application.icon {
+                                            Image(nsImage: icon).resizable().scaledToFit()
+                                                .frame(width: 52, height: 52).frame(width: 158, height: 92)
+                                                .accessibilityHidden(true)
+                                        }
+                                        Text(window.title).lineLimit(1)
+                                        Text(window.application.localizedName ?? "App").lineLimit(1)
+                                            .foregroundStyle(Color(nsColor: palette.soft))
+                                    }
+                                    .frame(width: 174, height: 152)
+                                    .background(Color(nsColor: selected ? palette.selection : palette.card),
+                                                in: RoundedRectangle(cornerRadius: 9))
+                                    .overlay(RoundedRectangle(cornerRadius: 9)
+                                        .strokeBorder(Color(nsColor: selected ? palette.goldText : palette.control),
+                                                      lineWidth: selected ? 2 : 1))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                                .id(window.id)
+                            }
+                        }
+                    }
+                    .onChange(of: model.selected) { index in
+                        if model.entries.indices.contains(index) { scroller.scrollTo(model.entries[index].id) }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14).frame(width: width, height: 232)
+        .modifier(DesktopPopoverChrome())
+    }
+}

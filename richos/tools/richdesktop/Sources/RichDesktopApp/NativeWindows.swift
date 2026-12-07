@@ -56,6 +56,24 @@ struct WindowOrderEntry: Equatable {
     let frame: CGRect
 }
 
+struct MinimizedWindow: Identifiable {
+    let id = UUID()
+    let application: NSRunningApplication
+    let launched: Date
+    let element: AXUIElement
+    let title: String
+    let frame: CGRect?
+    let number: CGWindowID?
+
+    func restore() -> Bool {
+        guard application.windowLaunchDate == launched,
+              WindowAccessibility.value(element, kAXMinimizedAttribute) as? Bool == true else { return false }
+        let restored = AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
+        if restored { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
+        return restored
+    }
+}
+
 struct WindowImport {
     let model: WorkspaceWindow
     let item: CanvasItem
@@ -219,6 +237,33 @@ enum WindowAccessibility {
         let role = value(focused, kAXRoleAttribute) as? String
         let modal = value(focused, kAXModalAttribute) as? Bool == true
         return role == kAXSheetRole || modal && value(focused, kAXSubroleAttribute) as? String == kAXDialogSubrole
+    }
+
+    static func userMinimizedWindows() -> [MinimizedWindow] {
+        guard AXIsProcessTrusted() else { return [] }
+        let rows = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+                    as? [[String: Any]] ?? []).compactMap(entry)
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        }
+        var result: [MinimizedWindow] = []
+        for app in apps {
+            guard let launched = app.windowLaunchDate else { continue }
+            let root = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(root, 0.10)
+            let own = rows.filter { $0.process == app.processIdentifier }
+            for window in value(root, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
+                guard value(window, kAXMinimizedAttribute) as? Bool == true else { continue }
+                let title = (value(window, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? app.localizedName ?? "Window"
+                let geometry = frame(window)
+                let matches = geometry.map { rect in own.filter { sameGeometry(rect, $0.frame) } } ?? []
+                let number = matches.count == 1 ? matches.first?.number : nil
+                result.append(MinimizedWindow(application: app, launched: launched, element: window,
+                                              title: title, frame: geometry, number: number))
+            }
+        }
+        return result
     }
 
     static func restoreMinimized(_ item: WorkspaceWindow) -> Bool {

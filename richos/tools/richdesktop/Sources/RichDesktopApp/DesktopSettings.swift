@@ -5,17 +5,22 @@ struct DesktopNotice: View {
     @Environment(\.colorScheme) private var scheme
     let message: String
     let size: CGSize
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
 
     var body: some View {
-        Text(message)
-            .font(DesktopFonts.swiftText(16))
-            .foregroundStyle(Color(nsColor: DesktopDesign(scheme).ink))
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(width: size.width, height: size.height)
-            .modifier(DesktopPopoverChrome())
+        VStack(spacing: 8) {
+            Text(message)
+                .font(DesktopFonts.swiftText(16))
+                .foregroundStyle(Color(nsColor: DesktopDesign(scheme).ink))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let actionTitle, let action { Button(actionTitle, action: action) }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(width: size.width, height: size.height)
+        .modifier(DesktopPopoverChrome())
     }
 }
 
@@ -33,6 +38,7 @@ extension NSWindow {
 @MainActor
 final class DesktopPopup: NSPanel {
     var onScroll: ((NSEvent) -> Void)?
+    var onKey: ((NSEvent) -> Bool)?
     var onCancel: (() -> Void)?
     var onResignKey: (() -> Void)?
 
@@ -63,6 +69,12 @@ final class DesktopPopup: NSPanel {
         super.resignKey()
         onResignKey?()
     }
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onKey?(event) == true { return }
+        if event.type == .scrollWheel, let onScroll { onScroll(event); return }
+        super.sendEvent(event)
+    }
+
     override func scrollWheel(with event: NSEvent) {
         if let onScroll { onScroll(event) } else { super.scrollWheel(with: event) }
     }
@@ -172,12 +184,15 @@ struct DesktopSettings: View {
     @State private var sensitivity = DesktopPreferences.Sensitivity(threshold: DesktopPreferences.threshold)
     @State private var names = DesktopPreferences.enabled(.showButtonNames)
     @State private var through = DesktopPreferences.enabled(.seeThroughPanels)
+    @State private var screenRecording = CGPreflightScreenCaptureAccess()
+    @State private var reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     let width: CGFloat
     let maxHeight: CGFloat
     @ObservedObject var bindings: DesktopShortcuts
     let apply: () -> Void
     let hint: () -> Void
     let commands: () -> Void
+    let about: () -> Void
 
     private var palette: DesktopDesign { DesktopDesign(scheme) }
 
@@ -250,12 +265,23 @@ struct DesktopSettings: View {
                     }
                     note("Hidden leaves the icons. Each name still appears when the pointer or the keyboard is on its button.")
                     row("How they look") {
-                        segments("How they look", choices: [(false, "Solid"), (true, "See-through")], value: through) {
+                        segments("How they look", choices: [(false, "Solid"), (true, "Semi-transparent")], value: through) {
                             through = $0
                             change(.seeThroughPanels, NSNumber(value: $0))
+                            if $0 { screenRecording = CGPreflightScreenCaptureAccess() }
                         }
                     }
-                    note("See-through lets the desktop show through, for when you know the controls by heart. They turn solid under the pointer. On a bright or busy desktop they are harder to read.")
+                    note("The desktop shows through sharply. Names and icons follow the brightness behind them.")
+                    if through && !screenRecording {
+                        row("Screen Recording for adaptive labels") {
+                            Button("Allow…") { screenRecording = CGRequestScreenCaptureAccess() }
+                        }
+                    }
+                    row("Reduce Transparency (macOS)") { Text(reduceTransparency ? "On" : "Off") }
+                    if reduceTransparency { note("The panels are solid while Reduce Transparency is on.") }
+                    heading("About")
+                    row(DesktopBuild.current.displayName) { Button("About…", action: about) }
+                    note("Version " + DesktopBuild.current.version)
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
 
@@ -279,6 +305,13 @@ struct DesktopSettings: View {
         }
         }
         .frame(width: width, height: min(760, maxHeight))
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(
+            for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)) { _ in
+                reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            screenRecording = CGPreflightScreenCaptureAccess()
+        }
         .modifier(DesktopPopoverChrome())
     }
 
@@ -289,7 +322,7 @@ struct DesktopSettings: View {
                 note("VoiceOver keeps Control-Option while it is on. Change an unavailable one to keys it leaves free, or choose Show RichDesktop Menu above.")
             }
             shortcutGroup("Getting around", rows: [[.overview], [.desktop], [.stepOut, .canvasStepOut], [.stepIn], [.back], [.forward]])
-            shortcutGroup("Finding and saving", rows: [[.saved], [.save], [.findProject]])
+            shortcutGroup("Finding and saving", rows: [[.saved], [.save], [.minimized], [.findProject]])
             shortcutGroup("Arranging windows", rows: [[.dock], [.fill], [.layoutUndo]])
             shortcutGroup("On the Desktop: press, then drag", rows: [[.desktopSweep], [.desktopResize]])
             if bindings.defaultsUndo != nil {
@@ -538,5 +571,58 @@ private struct DesktopShortcutRegion: NSViewRepresentable {
 
     private final class Region: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+
+struct DesktopBuild {
+    let version: String
+    let build: String
+    let short: String
+
+    static var current: Self {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let short = info["CFBundleShortVersionString"] as? String ?? "Unknown"
+        return Self(version: info["RichOSSuiteVersion"] as? String ?? short,
+                    build: info["CFBundleVersion"] as? String ?? "Unknown", short: short)
+    }
+
+    var displayName: String {
+        let suffix = version.components(separatedBy: "-nightly.").dropFirst().first
+        if let number = suffix?.split(separator: ".").last, Int(number) != nil {
+            return "RichDesktop " + short + " · Nightly " + number
+        }
+        return "RichDesktop " + short
+    }
+}
+
+struct DesktopAbout: View {
+    @Environment(\.colorScheme) private var scheme
+    @State private var copied = false
+    let build: DesktopBuild
+    let close: () -> Void
+
+    var body: some View {
+        let palette = DesktopDesign(scheme)
+        VStack(spacing: 12) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 72, height: 72)
+                .accessibilityHidden(true)
+            Text("RichDesktop").font(DesktopFonts.swiftTitle(26))
+            Text("Part of RichOS").foregroundStyle(Color(nsColor: palette.soft))
+            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+                GridRow { Text("Version"); Text(build.version).textSelection(.enabled) }
+                GridRow { Text("Build"); Text(build.build).textSelection(.enabled) }
+            }
+            HStack {
+                Button(copied ? "Copied" : "Copy Version") {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString("RichDesktop " + build.version + " (" + build.build + ")",
+                                                          forType: .string)
+                }
+                Button("Done", action: close).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18).frame(width: 400)
+        .modifier(DesktopPopoverChrome())
     }
 }
