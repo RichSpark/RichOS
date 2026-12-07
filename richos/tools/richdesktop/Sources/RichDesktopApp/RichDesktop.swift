@@ -2646,9 +2646,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let owner = NSRunningApplication(processIdentifier: record.identity.process)
             let name = record.name ?? owner?.localizedName ?? "A compact window"
             guard owner?.windowLaunchDate == record.identity.launched, numbers?.contains(record.identity.number) != false else {
-                closed.append(name)
                 if owner?.windowLaunchDate == record.identity.launched || !record.canRecoverOnRelaunch {
+                    closed.append(name)
                     desktopGestures.clearRecord(record.identity.identity)
+                } else if record.closureReported != true, !backgroundOnly {
+                    var retained = record
+                    retained.closureReported = true
+                    if desktopGestures.record(retained) { closed.append(name) }
                 }
                 continue
             }

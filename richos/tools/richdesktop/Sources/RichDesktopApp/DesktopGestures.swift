@@ -148,6 +148,7 @@ final class DesktopGestures: NSObject {
         var observed: CGRect?
         var name: String?
         var bundle: String?
+        var closureReported: Bool?
 
         var canRecoverOnRelaunch: Bool {
             bundle != nil && observed.map { abs($0.minX - parkingX) < 0.5 } == true
