@@ -228,6 +228,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktopGestures.onSweep = { [weak self] in self?.sweepDesktop($0, display: $1) }
         desktopGestures.onResize = { [weak self] in self?.resizeDesktop($0, to: $1, on: $2, snapped: $3, phase: $4) }
         desktopGestures.onOpen = { [weak self] in self?.openDesktopTile($0) }
+        desktopGestures.onResizeLimit = { [weak self] in self?.showFocusNotice($0, for: .seconds(7)) }
         desktopGestures.onDisarm = { [weak self] in self?.dismissFocusNotice() }
         compactDisplayFrames = displayFrames()
         Task { [weak self] in await self?.resumeCompactWindows() }

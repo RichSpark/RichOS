@@ -196,7 +196,7 @@ public enum CanvasGeometry {
         !frame.isNull && !frame.isInfinite && frame.minX.isFinite && frame.minY.isFinite && frame.width > 0 && frame.height > 0
     }
 
-    static func uncovered(_ frame: CGRect, by obstacles: [CGRect]) -> [CGRect] {
+    public static func uncovered(_ frame: CGRect, by obstacles: [CGRect]) -> [CGRect] {
         obstacles.reduce([frame]) { remaining, obstacle in
             remaining.flatMap { area -> [CGRect] in
                 let cut = area.intersection(obstacle)

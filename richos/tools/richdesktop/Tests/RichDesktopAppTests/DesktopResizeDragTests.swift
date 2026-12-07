@@ -82,12 +82,12 @@ final class DesktopResizeDragTests: XCTestCase {
                        CGRect(x: 290, y: 145, width: 130, height: 502))
     }
 
-    func testRightEdgeSnapsOnlyToAnOverlappingCurrentNeighbor() {
+    func testRightEdgeSnapsToAnOverlappingCurrentNeighbor() {
         let source = WindowOrderEntry(number: 1, process: 10, frame: window)
         let neighbor = WindowOrderEntry(number: 2, process: 20,
                                         frame: CGRect(x: 1280, y: 280, width: 300, height: 420))
         let lower = WindowOrderEntry(number: 3, process: 30,
-                                     frame: CGRect(x: 1275, y: 730, width: 300, height: 200))
+                                     frame: CGRect(x: 1300, y: 730, width: 300, height: 200))
         var drag = DesktopResizeDrag(frame: window, at: CGPoint(x: window.maxX - 2, y: window.midY))
         let proposed = drag.frame(from: window, by: CGPoint(x: 54, y: 40), inside: display)
         let stack = [source, lower, neighbor]
@@ -111,6 +111,44 @@ final class DesktopResizeDragTests: XCTestCase {
             XCTAssertEqual(drag.aligned(proposed, of: source, beside: stack, inside: display, isCurrent: { _ in true }).maxX,
                            expected)
         }
+    }
+
+    func testMovedWindowSnapsOnBothAxesAndLetsGo() {
+        let peer = WindowOrderEntry(number: 2, process: 20, frame: CGRect(x: 500, y: 250, width: 240, height: 180))
+        let start = CGRect(x: 744, y: 255, width: 200, height: 160)
+        var magnet = WindowMagnet()
+        let placed = magnet.moving(start, beside: [peer], inside: display, screen: display)
+        XCTAssertEqual(placed.origin, CGPoint(x: 740, y: 250))
+        XCTAssertEqual(magnet.snaps.map(\.kind), [.flush, .line])
+        let free = start.offsetBy(dx: 11, dy: 10)
+        XCTAssertEqual(magnet.moving(free, beside: [peer], inside: display, screen: display), free)
+    }
+
+    func testNearPeerCanSupplyAMatchingHeight() {
+        let peer = WindowOrderEntry(number: 2, process: 20, frame: CGRect(x: 500, y: 200, width: 200, height: 180))
+        let frame = CGRect(x: 750, y: 220, width: 200, height: 184)
+        var magnet = WindowMagnet()
+        let matched = magnet.resizing(frame, edges: [.bottom], beside: [peer], inside: display, screen: display) { _, _ in true }
+        XCTAssertEqual(matched.height, 180)
+        XCTAssertEqual(magnet.snaps.first?.kind, .size)
+        XCTAssertEqual(magnet.snaps.first?.guides(in: matched).count, 2)
+    }
+
+    func testConnectedLineFollowsAcrossBothLowerWindowsAndStopsAtTheFirstMinimum() {
+        let mail = WindowOrderEntry(number: 1, process: 10, frame: CGRect(x: 20, y: 60, width: 820, height: 230))
+        let calendar = WindowOrderEntry(number: 2, process: 20, frame: CGRect(x: 20, y: 298, width: 410, height: 260))
+        let photos = WindowOrderEntry(number: 3, process: 30, frame: CGRect(x: 438, y: 298, width: 402, height: 260))
+        let line = ConnectedWindowLine(source: calendar, edge: .top, peers: [photos, mail], tolerance: 0)
+        XCTAssertEqual(line.members.map(\.row.number), [calendar.number, mail.number, photos.number])
+        let (delta, stopped) = line.limit(70) { number in
+            CGSize(width: 96, height: number == calendar.number ? 240 : 96)
+        }
+        XCTAssertEqual(delta, 20)
+        XCTAssertEqual(stopped?.row, calendar)
+        let after = line.members.map { $0.edge.resize($0.row.frame, by: delta) }
+        XCTAssertEqual(after[0].minY - after[1].maxY, 8)
+        XCTAssertEqual(after[2].minY, after[0].minY)
+        XCTAssertEqual(after[0].maxY, calendar.frame.maxY)
     }
 
     @MainActor
