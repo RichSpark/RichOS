@@ -212,6 +212,13 @@ final class DockDrag {
                                         frames: live.mapValues(\.frame), active: layout))
     }
 
+    func linkedNumbers(containing row: WindowOrderEntry) -> Set<CGWindowID> {
+        guard let member = windows.first(where: { $0.value.identity.process == row.process &&
+                                                   $0.value.identity.number == row.number }),
+              let id = layout.group(of: member.key), let group = layout.groups[id] else { return [] }
+        return Set(group.tree.members.compactMap { windows[$0]?.identity.number })
+    }
+
     func finishPlacement() async { await placementTask?.value }
 
     /// A visit can only link windows it actually placed. Keep the same

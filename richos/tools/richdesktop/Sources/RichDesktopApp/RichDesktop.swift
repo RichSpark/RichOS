@@ -109,6 +109,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let wheelStatus = DesktopWheelStatus()
     private var wheelSettled: Timer?
     private var statusScroll: Any?
+    private var desktopScroll: Any?
     private var catalogue: SavedViewsPanel!
     private var dockMonitor: Timer?
     private var dockingSuspensions = Set<Notification.Name>()
@@ -292,6 +293,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   button.bounds.contains(button.convert(event.locationInWindow, from: nil)) else { return event }
             self.scroll(event, at: CGPoint(x: -1, y: -1))
             return nil
+        }
+        desktopScroll = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            MainActor.assumeIsolated { self?.scrollOverWallpaper(event) }
         }
         configure(desktopDock)
         desktopDock.allowsPointerPress = { [weak self] in self?.desktopGestures.ownsPointer != true }
@@ -508,6 +512,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.orderOut(nil)
         controls.dismiss()
         if let statusScroll { NSEvent.removeMonitor(statusScroll); self.statusScroll = nil }
+        if let desktopScroll { NSEvent.removeMonitor(desktopScroll); self.desktopScroll = nil }
         dockMonitor?.invalidate()
         focusMonitor?.invalidate()
         handoff?.cancel()
@@ -1197,6 +1202,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .saved: savedCatalogue()
         case .undo: undoLayout()
         case .members: presentMembers(above: controls.anchor(for: .members), below: nil)
+        case .update: updateSavedView()
         case .settings: settings()
         }
     }
@@ -1210,6 +1216,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let inWorkingView = focusedMembers(in: current) != nil
         if !storageProblem, paused == nil, inWorkingView { enabled.insert(.save) }
         if inWorkingView { enabled.insert(.members) }
+        let showUpdate = selectedSavedView(in: current) != nil && (savedViewChanged || !addedMembers.isEmpty)
+        if showUpdate && !storageProblem { enabled.insert(.update) }
         let depth: Int
         switch current {
         case .desktop: depth = 2
@@ -1233,7 +1241,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controls.set(coordinates: coordinates, enabled: enabled, selected: selected, depth: depth,
                      yielded: backgroundOnly || authorizingAccessibility || (yieldsControls && paused == nil),
                      previous: previous, next: next, showsUndo: docking.undoTitle != nil || !docking.arrangement.groups.isEmpty,
-                     showsMembers: inWorkingView)
+                     showsMembers: inWorkingView, showsUpdate: showUpdate)
         surface.controlsInset = 0
         canvasActions.isHidden = (yieldsControls && paused == nil) ||
             (visits.last?.directDesktopSweep == true && paused == nil && choice == nil && edit == nil)
@@ -1339,7 +1347,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard canArrange(), let safe = coordinates?.appKitSafeFrame ?? NSScreen.main?.visibleFrame else { return }
         closeSettings()
         catalogue.close()
-        minimizedPanel.show(in: safe) { [weak self] target in
+        minimizedPanel.show(in: safe, compactCount: desktopGestures.tiles.count) { [weak self] target in
             Task { [weak self] in
                 let restored = await Task.detached { target.restore() }.value
                 guard restored else {
@@ -3591,6 +3599,35 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func scrollOverWallpaper(_ event: NSEvent) {
+        guard current == .desktop, !backgroundOnly, !menuOpen, !returning, dockingSuspensions.isEmpty,
+              !desktopGestures.ownsPointer, !desktopDock.busy, AXIsProcessTrusted() else { return }
+        let pointer = NSEvent.mouseLocation
+        guard let display = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
+            .first(where: { $0.appKitSafeFrame.contains(pointer) }) else { return }
+        let native = display.nativeRect(fromAppKit: CGRect(origin: pointer, size: .zero)).origin
+        guard !desktopGestures.stack(on: display).contains(where: { $0.frame.contains(native) }) else { return }
+        scroll(event, at: CGPoint(x: -1, y: -1))
+    }
+
+    private func stepIntoDesktopWindow() {
+        let pointer = NSEvent.mouseLocation
+        guard let display = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
+            .first(where: { $0.appKitSafeFrame.contains(pointer) }) else { return }
+        let native = display.nativeRect(fromAppKit: CGRect(origin: pointer, size: .zero)).origin
+        let stack = desktopGestures.stack(on: display)
+        guard let row = stack.first(where: { $0.frame.contains(native) }) else {
+            controls.showBoundary("Nothing further in from here")
+            return
+        }
+        guard desktopGestures.tile(number: row.number) == nil else {
+            showFocusNotice("Double-click the compact window or choose Open Window.")
+            return
+        }
+        let related = desktopDock.linkedNumbers(containing: row)
+        sweepDesktop(stack.filter { $0 == row || related.contains($0.number) }, display: display)
+    }
+
     private func scroll(_ event: NSEvent, at point: CGPoint) {
         let phase: WheelNavigation.Phase = event.momentumPhase.contains(.ended) ? .momentumEnded
             : event.momentumPhase.isEmpty ? .direct : .momentum
@@ -3630,7 +3667,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             else { show(view) }
         }
         switch current {
-        case .desktop: controls.showBoundary("Nothing further in from here")
+        case .desktop: stepIntoDesktopWindow()
         case .overview:
             let target = surface.tile(at: point)?.id ?? overviewWheelTarget
             enterMapTile(target)

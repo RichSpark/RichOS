@@ -248,7 +248,7 @@ enum WindowAccessibility {
         }
         var result: [MinimizedWindow] = []
         for app in apps {
-            guard let launched = app.windowLaunchDate else { continue }
+            guard !app.isHidden, let launched = app.windowLaunchDate else { continue }
             let root = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(root, 0.10)
             let own = rows.filter { $0.process == app.processIdentifier }

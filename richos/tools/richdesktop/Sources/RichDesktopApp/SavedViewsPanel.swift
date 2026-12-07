@@ -338,11 +338,13 @@ final class MinimizedWindowsPanel: ObservableObject {
 
     var isShowing: Bool { window?.isVisible == true }
 
-    func show(in safe: CGRect, open: @escaping (MinimizedWindow) -> Void) {
+    func show(in safe: CGRect, compactCount: Int, open: @escaping (MinimizedWindow) -> Void) {
         close()
         self.open = open
         loading = true
-        let content = MinimizedWindowsContent(model: self, width: min(640, safe.width - 24))
+        let hidden = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.isHidden }.count
+        let content = MinimizedWindowsContent(model: self, width: min(640, safe.width - 24),
+                                              compactCount: compactCount, hiddenCount: hidden)
         let panel = DesktopPopup(title: "Minimized Windows", content: content)
         window = panel
         panel.onCancel = { [weak self] in self?.close() }
@@ -401,6 +403,8 @@ private struct MinimizedWindowsContent: View {
     @Environment(\.colorScheme) private var scheme
     @ObservedObject var model: MinimizedWindowsPanel
     let width: CGFloat
+    let compactCount: Int
+    let hiddenCount: Int
 
     var body: some View {
         let palette = DesktopDesign(scheme)
@@ -455,9 +459,16 @@ private struct MinimizedWindowsContent: View {
                     }
                 }
             }
+            if compactCount > 0 || hiddenCount > 0 {
+                Text([compactCount > 0 ? "Compact windows are on the Desktop." : nil,
+                      hiddenCount > 0 ? "Click a hidden app in the Dock to show it." : nil]
+                    .compactMap { $0 }.joined(separator: " "))
+                .font(DesktopFonts.swiftText(14))
+                .foregroundStyle(Color(nsColor: palette.soft))
+            }
             Spacer(minLength: 0)
         }
-        .padding(14).frame(width: width, height: 232)
+        .padding(14).frame(width: width, height: compactCount > 0 || hiddenCount > 0 ? 252 : 232)
         .modifier(DesktopPopoverChrome())
     }
 }

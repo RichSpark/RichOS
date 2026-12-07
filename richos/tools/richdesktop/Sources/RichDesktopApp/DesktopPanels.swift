@@ -7,7 +7,7 @@ import ScreenCaptureKit
 @MainActor
 final class DesktopPanels: NSObject {
     enum Action: Hashable {
-        case overview, desktop, save, back, forward, undo, members, saved, settings
+        case overview, desktop, save, back, forward, undo, members, update, saved, settings
 
         var title: String {
             switch self {
@@ -18,12 +18,13 @@ final class DesktopPanels: NSObject {
             case .forward: return "Forward"
             case .undo: return "Undo Layout Change"
             case .members: return "In This View"
+            case .update: return "Update Saved View"
             case .saved: return "Saved Views"
             case .settings: return "Settings"
             }
         }
 
-        var hasName: Bool { self == .overview || self == .desktop || self == .members || self == .saved }
+        var hasName: Bool { self == .overview || self == .desktop || self == .members || self == .update || self == .saved }
 
         var shortcut: DesktopShortcuts.Command? {
             switch self {
@@ -33,7 +34,7 @@ final class DesktopPanels: NSObject {
             case .back: return .back
             case .forward: return .forward
             case .saved: return .saved
-            case .undo, .members, .settings: return nil
+            case .undo, .members, .update, .settings: return nil
             }
         }
 
@@ -74,6 +75,8 @@ final class DesktopPanels: NSObject {
                     line([CGPoint(x: 3, y: y), CGPoint(x: 3.5, y: y)])
                     line([CGPoint(x: 6.5, y: y), CGPoint(x: 15, y: y)])
                 }
+            case .update:
+                line([CGPoint(x: 3.5, y: 9.5), CGPoint(x: 7.5, y: 13.5), CGPoint(x: 14.5, y: 5)])
             case .saved:
                 path.move(to: CGPoint(x: 5, y: 2.6))
                 path.line(to: CGPoint(x: 13, y: 2.6))
@@ -110,10 +113,11 @@ final class DesktopPanels: NSObject {
     private var dockAppearanceObserver: NSObjectProtocol?
     private let primary: [Action] = [.overview, .desktop, .save, .back, .forward]
     private var secondary: [Action] {
-        (showsUndo ? [.undo] : []) + (showsMembers ? [.members] : []) + [.saved, .settings]
+        (showsUndo ? [.undo] : []) + (showsMembers ? [.members] : []) + (showsUpdate ? [.update] : []) + [.saved, .settings]
     }
     private var showsUndo = false
     private var showsMembers = false
+    private var showsUpdate = false
     weak var shortcuts: DesktopShortcuts?
     var undoName: String?
     var previewUndo: ((Bool) -> Void)?
@@ -181,7 +185,8 @@ final class DesktopPanels: NSObject {
     }
 
     func set(coordinates: DisplayCoordinates?, enabled: Set<Action>, selected: Action?, depth: Int, yielded: Bool,
-             previous: String? = nil, next: String? = nil, showsUndo: Bool = false, showsMembers: Bool = false) {
+             previous: String? = nil, next: String? = nil, showsUndo: Bool = false, showsMembers: Bool = false,
+             showsUpdate: Bool = false) {
         if coordinates?.id != self.coordinates?.id {
             lastDockFrame = nil
             hideAfter = 0
@@ -190,6 +195,7 @@ final class DesktopPanels: NSObject {
         self.coordinates = coordinates
         self.showsUndo = showsUndo
         self.showsMembers = showsMembers
+        self.showsUpdate = showsUpdate
         disabled = Set(primary + secondary).subtracting(enabled)
         self.selected = selected
         self.depth = depth
@@ -350,7 +356,7 @@ final class DesktopPanels: NSObject {
 
     private func updateMenuControls(visible: Bool) {
         if visible && menuControls.isEmpty {
-            for action in (primary + [.undo, .members, .saved, .settings]).reversed() {
+            for action in (primary + [.undo, .members, .update, .saved, .settings]).reversed() {
                 let item = NSStatusBar.system.statusItem(withLength: 23)
                 if let button = item.button {
                     let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
