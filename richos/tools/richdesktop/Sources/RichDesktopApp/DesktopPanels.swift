@@ -130,6 +130,9 @@ final class DesktopPanels: NSObject {
     private var dockRevealDelay: TimeInterval = 0
     private var dockProcess: pid_t?
     private var dockVisible = false
+    private var dockHoverTap: CFMachPort?
+    private var coveredDock: [CGRect] = []
+    private var awayFromDock = CGPoint.zero
     private var globalPointerMonitor: Any?
     private var localPointerMonitor: Any?
     private var revealTimer: Timer?
@@ -162,6 +165,7 @@ final class DesktopPanels: NSObject {
     }
 
     deinit {
+        if let dockHoverTap { CFMachPortInvalidate(dockHoverTap) }
         if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
         if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
         revealTimer?.invalidate()
@@ -466,7 +470,47 @@ final class DesktopPanels: NSObject {
         tuckLayout = nil
         tuckedLeading.reset()
         tuckedTrailing.reset()
+        stopDockHoverRouting()
         updateRevealMonitoring()
+    }
+
+    private func stopDockHoverRouting() {
+        if let dockHoverTap { CFMachPortInvalidate(dockHoverTap) }
+        dockHoverTap = nil
+        coveredDock = []
+    }
+
+    private func routeDockHover(under layout: TuckLayout, at dock: CGRect, on display: DisplayCoordinates) {
+        coveredDock = [(tuckedLeading, layout.leading), (tuckedTrailing, layout.trailing)].compactMap { state, end in
+            let overlap = end.open.intersection(dock)
+            guard state.open, !overlap.isEmpty else { return nil }
+            return display.nativeRect(fromAppKit: overlap)
+        }
+        guard !coveredDock.isEmpty, let dockProcess else { stopDockHoverRouting(); return }
+        awayFromDock = CGPoint(x: display.nativeFrame.midX, y: display.nativeFrame.midY)
+        guard dockHoverTap == nil else { return }
+
+        // The Dock receives hover copies even below an open control. Give only
+        // the Dock an off-Dock location so its old label clears as well.
+        guard let tap = CGEvent.tapCreateForPid(pid: dockProcess, place: .headInsertEventTap, options: .defaultTap,
+                eventsOfInterest: 1 << CGEventType.mouseMoved.rawValue, callback: { _, type, event, context in
+                    MainActor.assumeIsolated {
+                        guard let context else { return Unmanaged.passUnretained(event) }
+                        let panels = Unmanaged<DesktopPanels>.fromOpaque(context).takeUnretainedValue()
+                        if type == .mouseMoved, panels.coveredDock.contains(where: { $0.contains(event.location) }) {
+                            event.location = panels.awayFromDock
+                        } else if type == .tapDisabledByTimeout, let tap = panels.dockHoverTap {
+                            CGEvent.tapEnable(tap: tap, enable: true)
+                        }
+                        return Unmanaged.passUnretained(event)
+                    }
+                }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
+              let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
+            dockLog.notice("Dock hover routing unavailable")
+            return
+        }
+        dockHoverTap = tap
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
     }
 
     private func trackTuck() {
@@ -569,6 +613,7 @@ final class DesktopPanels: NSObject {
              actions: primary, labels: false, depth: depth, vertical: layout.vertical, tucked: true, leading: true)
         show(right, at: tuckedTrailing.open ? layout.trailing.open : layout.trailing.closed,
              actions: secondary, labels: false, depth: nil, vertical: layout.vertical, tucked: true, leading: false)
+        routeDockHover(under: layout, at: dock, on: coordinates)
         updateRevealMonitoring()
         trackTuck()
     }
