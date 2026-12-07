@@ -157,12 +157,13 @@ final class NativeFocus {
 
     nonisolated static func desktopParkingOrigins(for size: CGSize, displays: [CGRect]) -> [CGPoint] {
         guard let left = displays.map(\.minX).min(), let right = displays.map(\.maxX).max() else { return [] }
-        return displays.flatMap { screen -> [CGPoint] in
-            var corners: [CGPoint] = []
-            if screen.maxX == right { corners.append(CGPoint(x: right - 1, y: screen.maxY - 1)) }
-            if screen.minX == left { corners.append(CGPoint(x: left - size.width + 1, y: screen.maxY - 1)) }
-            return corners
-        }.filter { point in
+        // Start at the left edge so extending the desktop to the right does
+        // not expose parked windows while WindowServer configures the display.
+        let leftCorners = displays.filter { $0.minX == left }
+            .map { CGPoint(x: left - size.width + 1, y: $0.maxY - 1) }
+        let rightCorners = displays.filter { $0.maxX == right }
+            .map { CGPoint(x: right - 1, y: $0.maxY - 1) }
+        return (leftCorners + rightCorners).filter { point in
             // Allow for the title bar being kept within reach at the bottom.
             let footprint = CGRect(x: point.x, y: point.y - 170, width: size.width, height: size.height + 170)
             return isParkedOnDesktop(footprint, displays: displays)

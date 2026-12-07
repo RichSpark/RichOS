@@ -4763,6 +4763,12 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await previous?.value
             guard let self, !Task.isCancelled else { return }
             defer { if !Task.isCancelled { self.compactDisplayRepair = nil } }
+            let bounds = Array(frames.values)
+            if geometryChanged {
+                // Move exposed parked windows as soon as the new bounds are
+                // available. Ordinary window restoration can wait for wake.
+                await self.reparkCompactWindows(in: bounds, settled: false)
+            }
             // Displays can reconnect while WindowServer is still waking. Keep
             // both the ordinary and compact window repairs alive until it is ready.
             while self.dockingSuspensions.contains(NSWorkspace.screensDidSleepNotification) ||
@@ -4772,31 +4778,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             // WindowServer can adjust a window as the display finishes waking.
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, !self.preparingToQuit else { return }
-            let tiles = repark ? Array(self.desktopGestures.tiles.values) : []
-            for tile in tiles where !self.expandedTiles.contains(tile.window.identity) {
-                guard !Task.isCancelled,
-                      let row = WindowAccessibility.row(tile.window.identity.number),
-                      tile.window.isCurrent(in: [row]),
-                      let record = self.desktopGestures.compactRecords.first(where: {
-                          $0.identity.identity == tile.window.identity
-                      }) else { continue }
-                if row.frame == tile.parkedFrame,
-                   NativeFocus.isParkedOnDesktop(row.frame, displays: Array(frames.values)) { continue }
-                var parked = await self.parkCompactWindow(tile.window, from: row.frame, record: record)
-                if parked == nil, !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(200))
-                    if !Task.isCancelled, let settled = WindowAccessibility.row(row.number), tile.window.isCurrent(in: [settled]) {
-                        parked = await self.parkCompactWindow(tile.window, from: settled.frame, record: record)
-                    }
-                }
-                if let parked, !Task.isCancelled {
-                    self.desktopGestures.updateParking(tile.window.identity, to: parked)
-                } else if !Task.isCancelled {
-                    self.desktopGestures.remove(tile.window.identity)
-                    self.trace.notice("Compact window returned to its app after a display change")
-                }
-            }
+            guard !Task.isCancelled, !self.preparingToQuit, self.displayFrames() == frames else { return }
+            if repark { await self.reparkCompactWindows(in: bounds, settled: true) }
             while !toRestore.isEmpty, !Task.isCancelled, self.current == .desktop, AXIsProcessTrusted() {
                 if self.dockingSuspensions.isEmpty, NSEvent.pressedMouseButtons == 0,
                    await self.repairDesktopDisplayWindows(toRestore, on: connected, since: NativeFocus.presses) {
@@ -4807,6 +4790,44 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // A wake click can interrupt a write. Keep the original frames
                 // until a quiet pass completes or a newer display change takes over.
                 try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    private func reparkCompactWindows(in displays: [CGRect], settled: Bool) async {
+        for tile in Array(desktopGestures.tiles.values) where !expandedTiles.contains(tile.window.identity) {
+            guard !Task.isCancelled, !preparingToQuit else { return }
+            guard let row = WindowAccessibility.row(tile.window.identity.number), tile.window.isCurrent(in: [row]),
+                  let record = desktopGestures.compactRecords.first(where: {
+                      $0.identity.identity == tile.window.identity
+                  }) else { continue }
+            let safe = NativeFocus.isParkedOnDesktop(row.frame, displays: displays)
+            if settled {
+                if safe && row.frame == tile.parkedFrame { continue }
+            } else {
+                // AppKit can move ordinary windows through provisional
+                // display modes. The early pass is only for a still-parked
+                // window whose former edge is now part of another display.
+                guard !safe, row.frame == tile.parkedFrame else { continue }
+            }
+
+            let parked = await parkCompactWindow(tile.window, from: row.frame, record: record)
+            if parked == nil { _ = desktopGestures.record(record) }
+            guard !Task.isCancelled else { return }
+            if let parked {
+                desktopGestures.updateParking(tile.window.identity, to: parked)
+                continue
+            }
+            guard settled else { continue }
+
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            if let current = WindowAccessibility.row(row.number), tile.window.isCurrent(in: [current]),
+               let parked = await parkCompactWindow(tile.window, from: current.frame, record: record) {
+                desktopGestures.updateParking(tile.window.identity, to: parked)
+            } else if !Task.isCancelled {
+                desktopGestures.remove(tile.window.identity)
+                trace.notice("Compact window returned to its app after a display change")
             }
         }
     }
