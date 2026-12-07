@@ -2476,7 +2476,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard current == .desktop, dockingSuspensions.isEmpty,
               let home = RestingDesktop.Display(coordinates: display) else { return false }
         let record = DesktopGestures.CompactRecord(identity: window.identity.attachment, original: window.frame,
-                                                   minimum: minimum, home: home, frame: frame, parkingX: 0)
+                                                   minimum: minimum, home: home, frame: frame, parkingX: 0,
+                                                   name: window.displayName)
         guard let parked = await parkCompactWindow(window, from: native, record: record) else {
             trace.notice("Compact window could not verify parking")
             return false
@@ -2579,18 +2580,32 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let records = desktopGestures.compactRecords
         guard !records.isEmpty else { return }
         let owners = Set(records.map { $0.identity.process })
-        let matches = await Task.detached {
-            WindowAccessibility.visibleMatches(in: WindowAccessibility.order().filter { owners.contains($0.process) },
+        let (matches, numbers) = await Task.detached {
+            let matches = WindowAccessibility.visibleMatches(in: WindowAccessibility.order().filter { owners.contains($0.process) },
                 applications: NSWorkspace.shared.runningApplications.filter { owners.contains($0.processIdentifier) },
                 timeout: 0.5, boundOwnerReads: true)
+            return (matches, WindowAccessibility.windowNumbers())
         }.value
         let displays = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
         guard let main = displays.first(where: { $0.id == CGMainDisplayID() }), current == .desktop else { return }
+        var closed: [String] = []
+        var changed: [String] = []
         for record in records {
-            guard let window = matches[record.identity.number], window.identity == record.identity.identity else { continue }
+            let owner = NSRunningApplication(processIdentifier: record.identity.process)
+            let name = record.name ?? owner?.localizedName ?? "A compact window"
+            guard owner?.windowLaunchDate == record.identity.launched, numbers?.contains(record.identity.number) != false else {
+                closed.append(name)
+                desktopGestures.clearRecord(record.identity.identity)
+                continue
+            }
+            guard let window = matches[record.identity.number], window.identity == record.identity.identity else {
+                changed.append(name)
+                continue
+            }
             guard window.frame == record.observed ||
                   (record.observed == nil && (window.frame == record.original || window.frame.minX == record.parkingX)) else {
                 desktopGestures.clearRecord(window.identity)
+                changed.append(name)
                 continue
             }
             let display = displays.first { RestingDesktop.Display(coordinates: $0)?.id == record.home.id } ?? main
@@ -2606,8 +2621,18 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if let restored = await parkCompactWindow(window, from: window.frame, record: record) {
                 desktopGestures.add(original, at: frame, on: display, minimum: record.minimum,
                                     parked: restored, record: record)
+            } else {
+                changed.append(name)
             }
         }
+        let restored = desktopGestures.tiles.count
+        let waiting = desktopGestures.waitingForDisplay
+        let saved = library.destinations.reduce(library.savedPlaces?.count ?? 0) { $0 + $1.savedViews.count }
+        var summary = ["RichDesktop is open again. \(restored) compact and \(saved) saved."]
+        if waiting > 0 { summary.append("\(waiting) waiting for a display.") }
+        if !closed.isEmpty { summary.append("Closed: " + closed.joined(separator: ", ") + ".") }
+        if !changed.isEmpty { summary.append("Could not restore " + changed.joined(separator: ", ") + ".") }
+        showFocusNotice(summary.joined(separator: " "), for: .seconds(8))
     }
 
     private func updateScreen() {
@@ -4691,7 +4716,15 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func displaysChanged() {
         updateCompactDisplayFrames()
-        defer { refreshDocking() }
+        let waitingBefore = desktopGestures.waitingForDisplay
+        defer {
+            refreshDocking()
+            let waiting = desktopGestures.waitingForDisplay
+            if waiting > waitingBefore {
+                showFocusNotice(waiting == 1 ? "One compact window is waiting for its display."
+                                : "\(waiting) compact windows are waiting for their displays.")
+            }
+        }
         docking.leaveContext()
         guard let previous = coordinates else { updateScreen(); updateControls(); return }
         let displays = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))

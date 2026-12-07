@@ -203,6 +203,11 @@ enum WindowAccessibility {
         return rows.compactMap(entry)
     }
 
+    static func windowNumbers() -> Set<CGWindowID>? {
+        guard let rows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return Set(rows.compactMap { $0[kCGWindowNumber as String] as? CGWindowID })
+    }
+
     static func desktopAccess(to row: WindowOrderEntry) -> DesktopWindowAccess {
         guard Self.row(row.number) == row else { return .unavailable }
         let deadline = ProcessInfo.processInfo.systemUptime + 0.15

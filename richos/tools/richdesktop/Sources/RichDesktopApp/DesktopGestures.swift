@@ -187,6 +187,7 @@ final class DesktopGestures: NSObject {
         var frame: CGRect
         var parkingX: CGFloat
         var observed: CGRect?
+        var name: String?
     }
 
     private static let recordURL = FileManager.default.homeDirectoryForCurrentUser
@@ -262,6 +263,10 @@ final class DesktopGestures: NSObject {
     private var armHoverCheck: Task<Void, Never>?
     var ownsPointer: Bool { armed || gesture != nil }
     private(set) var tiles: [WindowIdentity: Tile] = [:]
+    var waitingForDisplay: Int {
+        let present = Set(displays.compactMap { RestingDesktop.Display(coordinates: $0)?.id })
+        return tiles.values.count { !present.contains($0.home.id) }
+    }
     private var visible = false
     var onSweep: (([WindowOrderEntry], DisplayCoordinates) -> Void)?
     enum ResizePhase { case change, release, cancel }
