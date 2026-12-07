@@ -205,18 +205,30 @@ struct DockPlacement {
                 // A returning oversize window may only accept its former size
                 // at its overhanging origin. Moving it inbounds first clamps it.
                 let returnsOversized = returning && (target.width > safe.width || target.height > safe.height)
-                let room = returnsOversized ? target.origin : before.roomToResize(to: target, inside: safe)
+                let atOriginalOrigin = CGRect(origin: target.origin, size: before.size)
+                let canMoveFirst = returnsOversized && FocusLayout.hasReachableTitle(in: atOriginalOrigin, area: safe, occupied: [])
+                let room = canMoveFirst ? target.origin : before.roomToResize(to: target, inside: safe)
                 if room != before.origin && !write(.move(room), to: id, window: w) { return false }
                 if last[id]?.size != target.size, !write(.resize(target.size), to: id, window: w) { return false }
                 guard let actual = last[id] else { return false }
                 // Even a one-point size refusal can leave a gap at a shared
                 // seam. Account for it before publishing a linked layout.
                 if returning {
-                    // Restore position independently even if macOS gave the
-                    // app a size it cannot take back. Never resize again.
-                    // The caller compares the actual return to the original
-                    // and reports any difference as an incomplete return.
-                    target.size = actual.size
+                    if returnsOversized, room != target.origin {
+                        let staged = CGRect(origin: target.origin, size: actual.size)
+                        if !FocusLayout.hasReachableTitle(in: staged, area: safe, occupied: []) {
+                            // Keep the recovered window accessible if it still
+                            // cannot reach its original overhanging position.
+                            target.origin = actual.origin
+                        } else if actual.size != target.size {
+                            // The safe resize made the old origin reachable.
+                            // Finish growing there, where the app has room.
+                            guard write(.move(target.origin), to: id, window: w),
+                                  write(.resize(target.size), to: id, window: w) else { return false }
+                        }
+                    }
+                    // The caller reports any native limit as an incomplete return.
+                    target.size = last[id]?.size ?? actual.size
                 } else if actual.size != target.size {
                     guard allowed() else { return false }
                     let cell = cellHint(w.element)
