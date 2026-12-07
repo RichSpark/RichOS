@@ -1401,6 +1401,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let size = CGSize(width: width, height: max(44, ceil(lines.height) + 24) + (action == nil ? 0 : 35))
         let notice = DesktopPopup(title: "RichDesktop notice",
                                   content: DesktopNotice(message: message, size: size, actionTitle: actionTitle, action: action))
+        notice.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         notice.ignoresMouseEvents = action == nil
         if let anchor {
             notice.place(in: safe, above: anchor, alignLeading: true)
