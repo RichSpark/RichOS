@@ -58,6 +58,10 @@ final class NativeFocus {
 
     private let trace = Logger(subsystem: "app.richos.richdesktop", category: "placement")
     private(set) var members: [NativeWindow] = []
+    func showMember(_ window: NativeWindow, visible: Bool) {
+        members.removeAll { $0.identity == window.identity }
+        if visible { members.append(window) }
+    }
     private var parentOrder: NativeOrder?
     var trackingCommand: () -> Bool = { false }
     var orderIssue: (() -> Void)?
@@ -88,6 +92,7 @@ final class NativeFocus {
         var links = DockArrangement()
         var incompleteRepair = false
         var separatedForFit = false
+        var sweepLimit: DockPlacement.Refusal?
         var sizes: [UUID: DockSizing] = [:]
     }
 
@@ -593,6 +598,7 @@ private final class NativePlacementQueue: @unchecked Sendable {
             var remaining = Set(targets.keys)
             if working.scaledDown || working.placesSweepTogether {
                 guard let answer = place(remaining, together: true) else { return result }
+                if working.placesSweepTogether, answer.accepted != nil { result.sweepLimit = answer.refusal }
                 // Only a known size refusal and complete repair allow us to
                 // continue with the independent pieces that did not refuse.
                 remaining.removeAll()

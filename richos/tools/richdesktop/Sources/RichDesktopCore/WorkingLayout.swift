@@ -67,13 +67,15 @@ public struct WorkingLayout: Equatable, Sendable {
     /// Put the added window in free space if it fits, or in front of the
     /// current framing so it stays reachable on a full display.
     public static func addingLooseWindow(_ window: WindowPlacement, to stack: [WindowPlacement],
-                                         links: DockArrangement, area: CGRect, scale: CGFloat) -> Self? {
+                                         links: DockArrangement, area: CGRect, scale: CGFloat,
+                                         avoiding otherFrames: [CGRect] = []) -> Self? {
         guard CanvasGeometry.usable(window.frame), CanvasGeometry.usable(area) else { return nil }
         var fitted = window
         fitted.frame.size = CGSize(width: min(fitted.frame.width, area.width),
                                    height: min(fitted.frame.height, area.height))
         guard var added = FocusLayout.place([fitted], in: area).live.first else { return nil }
-        if let free = CanvasGeometry.nearestFreeFrame(to: added.frame, within: area, avoiding: stack.map(\.frame)) {
+        let occupied = stack.map(\.frame) + otherFrames
+        if let free = CanvasGeometry.nearestFreeFrame(to: added.frame, within: area, avoiding: occupied) {
             added.frame = free
         }
         return suspended([added] + stack, links: links, area: area, scale: scale)
@@ -183,7 +185,10 @@ public struct WorkingLayout: Equatable, Sendable {
                     let next = start(ordered[i].frame)
                     let gap = next - reach
                     if gap >= 0, best.map({ gap > $0.gap }) ?? true {
-                        best = (gap, horizontal, reach + gap / 2, Array(ordered[..<i]), Array(ordered[i...]))
+                        let sharedStart = low(ordered[i].frame)
+                        let sharedEnd = min(high(ordered[i - 1].frame), high(ordered[i].frame))
+                        let divide = byCenter && sharedEnd > sharedStart ? (sharedStart + sharedEnd) / 2 : reach + gap / 2
+                        best = (gap, horizontal, divide, Array(ordered[..<i]), Array(ordered[i...]))
                     }
                     reach = byCenter ? next : max(reach, high(ordered[i].frame))
                 }
@@ -228,10 +233,8 @@ public struct WorkingLayout: Equatable, Sendable {
                 let aSize = minimum(a), bSize = minimum(b)
                 let firstMin = horizontal ? aSize.width : aSize.height
                 let secondMin = horizontal ? bSize.width : bSize.height
-                // A native minimum can extend a window past its pictured cell.
-                // Keep the chosen split unless even the two minimums do not fit.
                 let requested = firstMin + secondMin <= room
-                    ? share * length - seam / 2
+                    ? min(room - secondMin, max(firstMin, share * length - seam / 2))
                     : room * firstMin / (firstMin + secondMin)
                 let first = min(room, max(0, (requested * scale).rounded() / scale))
                 if horizontal {
