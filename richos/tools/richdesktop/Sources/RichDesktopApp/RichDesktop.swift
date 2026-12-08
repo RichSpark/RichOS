@@ -2975,6 +2975,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let restored = desktopGestures.tiles.count
         let waiting = desktopGestures.waitingForDisplay
         let saved = library.destinations.reduce(library.savedPlaces?.count ?? 0) { $0 + $1.savedViews.count }
+        guard restored > 0 || saved > 0 || waiting > 0 || !closed.isEmpty || !changed.isEmpty else { return nil }
         var summary = ["RichDesktop is open again. \(restored) compact and \(saved) saved."]
         if waiting > 0 { summary.append("\(waiting) waiting for a display.") }
         if !closed.isEmpty { summary.append("Closed: " + closed.joined(separator: ", ") + ".") }
