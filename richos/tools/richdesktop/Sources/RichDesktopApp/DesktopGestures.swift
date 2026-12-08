@@ -46,9 +46,14 @@ struct DesktopResizeDrag {
         return result
     }
 
-    init(frame: CGRect, at point: CGPoint) {
+    init(frame: CGRect, at point: CGPoint, sharedEdge: WindowEdge? = nil) {
         leading = point.x < frame.midX
         top = point.y < frame.midY
+        if let sharedEdge {
+            horizontal = sharedEdge.acrossWidth
+            vertical = !horizontal
+            return
+        }
         let dx = leading ? point.x - frame.minX : frame.maxX - point.x
         let dy = top ? point.y - frame.minY : frame.maxY - point.y
         let side = dx <= min(Self.insideBand, frame.width * 0.25)
@@ -812,7 +817,9 @@ final class DesktopGestures: NSObject {
             gesture = Gesture(start: event.point, display: display, press: event.press, kind: kind, stack: stack,
                               numbers: Dictionary(uniqueKeysWithValues: zip(members.map(\.id), stack.map(\.number))),
                               targets: CanvasGeometry.SweepTargets(members: members, border: 1), resize: hit,
-                              resizeDrag: hit.map { DesktopResizeDrag(frame: $0.frame, at: event.point) })
+                              resizeDrag: hit.map {
+                                  DesktopResizeDrag(frame: $0.frame, at: event.point, sharedEdge: event.sharedEdge)
+                              })
             return
         }
         guard let gesture, gesture.press == event.press else { return }

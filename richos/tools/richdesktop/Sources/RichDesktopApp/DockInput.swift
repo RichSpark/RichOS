@@ -46,6 +46,7 @@ final class DockInput: @unchecked Sendable {
     private var compactEdgeTargets = Set<CGWindowID>()
     private var observesNativeEdges = false
     private var pendingEdge: WindowOrderEntry?
+    private var pendingSharedEdge: WindowEdge?
     private var claimedGesture: DirectGesture?
     private var pendingDirectPress: CGEvent?
     private var armedGesture: DirectGesture?
@@ -92,6 +93,7 @@ final class DockInput: @unchecked Sendable {
         let clicks: Int64
         let pressedWindow: WindowOrderEntry?
         let gesture: DirectGesture?
+        let sharedEdge: WindowEdge?
     }
 
     @MainActor var windowAtPress: ((CGPoint) -> CGWindowID?)?
@@ -211,6 +213,7 @@ final class DockInput: @unchecked Sendable {
         claimedGesture = nil
         pendingDirectPress = nil
         pendingEdge = nil
+        pendingSharedEdge = nil
         armedGesture = nil
         keys.pointer(nil)
         magneticMove = nil
@@ -260,6 +263,7 @@ final class DockInput: @unchecked Sendable {
                     armedGesture = nil
                     pendingDirectPress = nil
                     pendingEdge = nil
+                    pendingSharedEdge = nil
                     let point = lastPoint
                     let owner = keys.owner
                     DispatchQueue.main.async { [weak self] in
@@ -277,20 +281,35 @@ final class DockInput: @unchecked Sendable {
         let count = event.getIntegerValueField(.mouseEventClickState)
         let target = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
         var edge: WindowOrderEntry?
+        var sharedEdge: WindowEdge?
         if direct, type == .leftMouseDown, count == 1, flags.isEmpty, !secure {
-            let compacts = lock.withLock {
-                observesNativeEdges && armedGesture == nil && directAreas.contains { $0.contains(point) }
-                    ? compactEdgeTargets : nil
+            let context = lock.withLock { () -> (CGRect, Set<CGWindowID>, Set<CGWindowID>, Set<CGWindowID>?)? in
+                guard observesNativeEdges, armedGesture == nil,
+                      let area = directAreas.first(where: { $0.contains(point) }) else { return nil }
+                return (area, compactEdgeTargets, resizeExcluded, resizeMembers)
             }
-            if let compacts {
-                let rows = target == 0 || !compacts.isEmpty ? WindowAccessibility.order() : []
+            if let (area, compacts, excluded, members) = context {
+                let ownProcess = ProcessInfo.processInfo.processIdentifier
+                let hit = target > 0 ? WindowAccessibility.row(target) : nil
+                let possibleGap = hit.map { $0.process == ownProcess || !$0.frame.contains(point) } ?? true
+                let rows = possibleGap || !compacts.isEmpty ? WindowAccessibility.order() : []
                 let painted = rows.first { $0.frame.contains(point) }
+                let eligible: (WindowOrderEntry) -> Bool = { row in
+                    compacts.contains(row.number) || (row.process != ownProcess &&
+                        !excluded.contains(row.number) && members?.contains(row.number) != false)
+                }
+                // WindowServer can route the space between two resize borders to
+                // the wallpaper/backdrop or to only one of the neighboring apps.
+                if possibleGap, let grab = ConnectedWindowLine.grab(at: point, in: rows, on: area, eligible: eligible),
+                   compacts.contains(grab.row.number) || WindowAccessibility.desktopAccess(to: grab.row) == .available {
+                    edge = grab.row
+                    sharedEdge = grab.edge
                 // WindowServer may route a press just inside a compact tile
                 // to a touching native window's outside resize border.
-                if let painted, compacts.contains(painted.number),
+                } else if let painted, compacts.contains(painted.number),
                    DesktopResizeDrag.isAtEdge(point, of: painted.frame),
                    rows.contains(where: { row in
-                       row.process != ProcessInfo.processInfo.processIdentifier &&
+                       row.process != ownProcess &&
                        (target == 0 || target == painted.number || target == row.number) &&
                        !row.frame.contains(point) && row.frame.insetBy(dx: -6, dy: -6).contains(point)
                    }) {
@@ -298,11 +317,9 @@ final class DockInput: @unchecked Sendable {
                 } else {
                     // Before WindowServer supplies a target, use the first
                     // painted window, exactly as for a native title press.
-                    let hit = target > 0 ? WindowAccessibility.row(target) : painted
-                    if let row = hit, row.process != ProcessInfo.processInfo.processIdentifier,
+                    if let row = target > 0 ? hit : painted, row.process != ownProcess, eligible(row),
                        row.frame.insetBy(dx: -4, dy: -4).contains(point),
                        !row.frame.insetBy(dx: 4, dy: 4).contains(point),
-                       lock.withLock({ !resizeExcluded.contains(row.number) && resizeMembers?.contains(row.number) != false }),
                        WindowAccessibility.desktopAccess(to: row) == .available { edge = row }
                 }
             }
@@ -311,6 +328,7 @@ final class DockInput: @unchecked Sendable {
         var click: CGEvent?
         var start: CGPoint?
         var initialEdge: WindowOrderEntry?
+        var initialSharedEdge: WindowEdge?
         let state: (UInt64, Int, DirectGesture?)? = lock.withLock {
             guard down != nil else { return nil }
             if type == .leftMouseDown {
@@ -333,6 +351,7 @@ final class DockInput: @unchecked Sendable {
                     claimedGesture = gesture
                     pendingDirectPress = copy
                     pendingEdge = gesture == .edgeResize ? edge : nil
+                    pendingSharedEdge = gesture == .edgeResize ? sharedEdge : nil
                     keys.finish()
                     keys.pointer(event.timestamp)
                     _ = keys.engage(event.timestamp)
@@ -352,6 +371,7 @@ final class DockInput: @unchecked Sendable {
                     click = pending
                     pendingDirectPress = nil
                     pendingEdge = nil
+                    pendingSharedEdge = nil
                     claimedGesture = nil
                     keys.pointer(nil)
                     DispatchQueue.main.async { [weak self] in self?.lost?() }
@@ -362,7 +382,9 @@ final class DockInput: @unchecked Sendable {
                 guard hypot(point.x - origin.x, point.y - origin.y) >= 4 else { return nil }
                 start = origin
                 initialEdge = pendingEdge
+                initialSharedEdge = pendingSharedEdge
                 pendingEdge = nil
+                pendingSharedEdge = nil
                 pendingDirectPress = nil
             }
             if var follow = magneticMove, follow.press == press, flags.isEmpty,
@@ -399,7 +421,8 @@ final class DockInput: @unchecked Sendable {
         else { rows = [WindowAccessibility.row(number)].compactMap { $0 } }
         let initial = start.map {
             Pointer(type: .leftMouseDown, point: $0, press: press, secureAtPress: false,
-                    time: Double(press) / 1_000_000_000, modified: gesture != .edgeResize, clicks: 1, pressedWindow: initialEdge, gesture: gesture)
+                    time: Double(press) / 1_000_000_000, modified: gesture != .edgeResize, clicks: 1,
+                    pressedWindow: initialEdge, gesture: gesture, sharedEdge: initialSharedEdge)
         }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.lock.withLock({ self.generation == generation }) else { return }
@@ -416,7 +439,7 @@ final class DockInput: @unchecked Sendable {
             if let initial { self.pointer?(initial) }
             self.pointer?(Pointer(type: type, point: point, press: press, secureAtPress: secure,
                                   time: time, modified: modified, clicks: clicks,
-                                  pressedWindow: rows.first { $0.number == hit }, gesture: gesture))
+                                  pressedWindow: rows.first { $0.number == hit }, gesture: gesture, sharedEdge: nil))
         }
         return direct
     }
