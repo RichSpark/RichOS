@@ -2,6 +2,20 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.13-nightly.20261208.149
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261208.149)
+
+- Added snapping when you drag a window by its title bar in RichDesktop with Window docking on, on the Desktop or in a view: it pulls flush with or in line with nearby windows, the screen edges, the menu bar and the Dock, also on another display and when you move docked windows by their bar; compact icons snap the same way
+- Added resizing windows and compact icons that sit next to each other together in RichDesktop: dragging the edge they share, anywhere in the gap between them, moves every window along it, names the windows that stay connected and stops when one reaches its smallest size
+- Changed dragging a window's edge on the Desktop or in a view, unless the window is docked, so RichDesktop resizes it: it shows the size, snaps to nearby windows, the screen edges and the same width or height as a nearby window and stops at the app's smallest size, telling you to press Control-Option-R first to make the window an icon
+- Changed Control-Option-R in RichDesktop to also work while you work in a view, where a window you drag smaller than its app allows becomes an icon until you leave the view; a window now stops at its smallest size and turns into an icon only when you drag a little further
+- Improved Control-Option-S in RichDesktop to tell you when an app cannot get any smaller, naming its smallest width or height, so the windows' proportions differ a little from your Desktop's
+- Fixed windows you made compact in RichDesktop not turning compact again when RichDesktop was opened from RichOS after it had quit
+- Fixed an app you quit while one of its windows was compact in RichDesktop reopening that window out of sight; it now comes back where its icon was
+- Fixed a window larger than your screen coming back smaller and moved when you left a RichDesktop view; it now returns at its full size and place
+- Fixed the Dock showing an app's name over RichDesktop's controls when they slide out at the ends of the Dock
+
 ## 1.3.13-nightly.20261207.146
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261207.146)
