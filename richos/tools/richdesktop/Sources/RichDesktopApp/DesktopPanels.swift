@@ -487,7 +487,11 @@ final class DesktopPanels: NSObject {
             return display.nativeRect(fromAppKit: overlap)
         }
         guard !coveredDock.isEmpty, let dockProcess else { stopDockHoverRouting(); return }
-        awayFromDock = CGPoint(x: display.nativeFrame.midX, y: display.nativeFrame.midY)
+        let nativeDock = display.nativeRect(fromAppKit: dock)
+        // The Dock can resolve a label by its long axis after a pointer has
+        // entered it. Leave the icon run as well as the Dock's thickness.
+        awayFromDock = CGPoint(x: dockEdge == "left" ? nativeDock.maxX + 32 : nativeDock.minX - 32,
+                               y: nativeDock.minY - 32)
         guard dockHoverTap == nil else { return }
 
         // The Dock receives hover copies even below an open control. Give only
