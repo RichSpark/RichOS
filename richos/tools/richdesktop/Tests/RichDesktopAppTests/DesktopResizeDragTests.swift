@@ -54,6 +54,33 @@ final class DesktopResizeDragTests: XCTestCase {
         XCTAssertEqual(DesktopResizeDrag.window(at: CGPoint(x: window.maxX + 2, y: window.midY), in: stack), right)
     }
 
+    func testSharedEdgeCanBeGrabbedAcrossTheFullGap() {
+        let left = WindowOrderEntry(number: 1, process: 10, frame: window)
+        let right = WindowOrderEntry(number: 2, process: 20,
+                                     frame: CGRect(x: window.maxX + 8, y: window.minY, width: 420, height: window.height))
+        let backdrop = WindowOrderEntry(number: 3, process: 30, frame: display)
+        for offset in 0...8 {
+            let point = CGPoint(x: window.maxX + CGFloat(offset), y: window.midY)
+            let grab = ConnectedWindowLine.grab(at: point, in: [left, right, backdrop], on: display) { $0 != backdrop }
+            XCTAssertEqual(grab?.row, offset <= 4 ? left : right)
+            XCTAssertEqual(grab?.edge, offset <= 4 ? .right : .left)
+            XCTAssertNil(ConnectedWindowLine.grab(at: point, in: [backdrop, left, right], on: display) { $0 != backdrop })
+            XCTAssertNil(ConnectedWindowLine.grab(at: point, in: [left, right, backdrop], on: display) { $0 == left })
+        }
+    }
+
+    func testHorizontalSharedEdgeUsesOneAxisEvenNearTheCorner() {
+        let upper = WindowOrderEntry(number: 1, process: 10, frame: window)
+        let lower = WindowOrderEntry(number: 2, process: 20,
+                                     frame: CGRect(x: window.minX, y: window.maxY + 8, width: window.width, height: 250))
+        let point = CGPoint(x: window.minX + 2, y: window.maxY + 2)
+        let grab = ConnectedWindowLine.grab(at: point, in: [upper, lower], on: display) { _ in true }
+        XCTAssertEqual(grab?.edge, .bottom)
+        var drag = DesktopResizeDrag(frame: window, at: point, sharedEdge: grab?.edge)
+        XCTAssertEqual(drag.frame(from: window, by: CGPoint(x: 20, y: -30), inside: display),
+                       CGRect(x: window.minX, y: window.minY, width: window.width, height: window.height - 30))
+    }
+
     func testSideDragsPreserveHeightAndOppositeEdge() {
         var right = DesktopResizeDrag(frame: window, at: CGPoint(x: window.maxX + 2, y: window.midY))
         XCTAssertEqual(right.frame(from: window, by: CGPoint(x: -120, y: 36), inside: display),
@@ -122,6 +149,15 @@ final class DesktopResizeDragTests: XCTestCase {
         XCTAssertEqual(magnet.snaps.map(\.kind), [.flush, .line])
         let free = start.offsetBy(dx: 11, dy: 30)
         XCTAssertEqual(magnet.moving(free, beside: [peer], inside: display, screen: display), free)
+    }
+
+    func testExistingSnapHoldsAgainstANearerTargetUntilPulledPastFourteenPoints() {
+        let peer = WindowOrderEntry(number: 2, process: 20, frame: CGRect(x: 600, y: 37, width: 400, height: 400))
+        var magnet = WindowMagnet()
+        for (rawTop, expectedTop) in [(27.0, 25.0), (33.0, 25.0), (39.0, 25.0), (40.0, 37.0)] {
+            let raw = CGRect(x: 180, y: rawTop, width: 420, height: 500)
+            XCTAssertEqual(magnet.moving(raw, beside: [peer], inside: display, screen: display).minY, expectedTop)
+        }
     }
 
     func testNearPeerCanSupplyAMatchingHeight() {

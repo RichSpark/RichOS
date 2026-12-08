@@ -115,6 +115,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var voiceChanges: NSKeyValueObservation?
     private var controls: DesktopPanels!
     private var pendingURL: URL?
+    private var compactRestoration: Task<Void, Never>?
     private var settingsWindow: DesktopPopup?
     private var aboutWindow: DesktopPopup?
     private let minimizedPanel = MinimizedWindowsPanel()
@@ -246,7 +247,6 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desktopGestures.onResizeLimit = { [weak self] in self?.showFocusNotice($0, for: .seconds(7)) }
         desktopGestures.onDisarm = { [weak self] in self?.dismissFocusNotice() }
         compactDisplayFrames = displayFrames()
-        Task { [weak self] in await self?.resumeCompactWindows() }
         surface.onScroll = { [weak self] in self?.scroll($0, at: $1) }
         surface.onEscape = { [weak self] in self?.escapeCanvas() }
         surface.isStepOutKey = { [weak self] event in
@@ -451,6 +451,24 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(preferencesChanged(_:)),
             name: DesktopPreferences.changed, object: Bundle.main.bundleURL.standardizedFileURL.path,
             suspensionBehavior: .deliverImmediately)
+        guard !desktopGestures.compactRecords.isEmpty else {
+            finishLaunch()
+            return
+        }
+        // The suite's Open RichDesktop command arrives as an Overview URL.
+        // Recover Desktop tiles before that command changes the visible view.
+        compactRestoration = Task { [weak self] in
+            guard let self else { return }
+            let notice = await self.resumeCompactWindows()
+            self.compactRestoration = nil
+            if !self.preparingToQuit {
+                self.finishLaunch()
+                if let notice { self.showFocusNotice(notice, for: .seconds(8)) }
+            }
+        }
+    }
+
+    private func finishLaunch() {
         restoreArrangementDraft()
         if let url = pendingURL {
             pendingURL = nil
@@ -463,7 +481,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             $0.absoluteString == "richdesktop-workspace://overview" ||
             $0.absoluteString == "richdesktop-workspace://settings"
         }) else { return }
-        guard controls != nil else {
+        guard controls != nil, compactRestoration == nil else {
             pendingURL = url
             return
         }
@@ -476,6 +494,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if compactRestoration != nil {
+            pendingURL = pendingURL ?? URL(string: "richdesktop-workspace://overview")
+            return false
+        }
         // A second LaunchServices open can arrive after the update restored Arrange.
         // Let AppKit show the existing windows without committing the restored draft.
         if edit != nil { return true }
@@ -573,6 +595,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         await departing?.value
         await desktopResizeSession?.task?.value
         await displayRepair?.value
+        await compactRestoration?.value
         await docking.finishPlacement()
         await reopenWorkingCompacts()
         await focus.exit()
@@ -2893,10 +2916,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func resumeCompactWindows() async {
-        guard AXIsProcessTrusted(), current == .desktop else { return }
+    private func resumeCompactWindows() async -> String? {
+        guard AXIsProcessTrusted(), current == .desktop else { return nil }
         let records = desktopGestures.compactRecords
-        guard !records.isEmpty else { return }
+        guard !records.isEmpty else { return nil }
         let owners = Set(records.map { $0.identity.process })
         let (matches, numbers) = await Task.detached {
             let matches = WindowAccessibility.visibleMatches(in: WindowAccessibility.order().filter { owners.contains($0.process) },
@@ -2905,7 +2928,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return (matches, WindowAccessibility.windowNumbers())
         }.value
         let displays = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
-        guard let main = displays.first(where: { $0.id == CGMainDisplayID() }), current == .desktop else { return }
+        guard let main = displays.first(where: { $0.id == CGMainDisplayID() }), current == .desktop else { return nil }
         var closed: [String] = []
         var changed: [String] = []
         for record in records {
@@ -2949,7 +2972,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 changed.append(name)
             }
         }
-        guard !backgroundOnly else { return }
+        guard !backgroundOnly else { return nil }
         let restored = desktopGestures.tiles.count
         let waiting = desktopGestures.waitingForDisplay
         let saved = library.destinations.reduce(library.savedPlaces?.count ?? 0) { $0 + $1.savedViews.count }
@@ -2957,7 +2980,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if waiting > 0 { summary.append("\(waiting) waiting for a display.") }
         if !closed.isEmpty { summary.append("Closed: " + closed.joined(separator: ", ") + ".") }
         if !changed.isEmpty { summary.append("Could not restore " + changed.joined(separator: ", ") + ".") }
-        showFocusNotice(summary.joined(separator: " "), for: .seconds(8))
+        return summary.joined(separator: " ")
     }
 
     private func updateScreen() {

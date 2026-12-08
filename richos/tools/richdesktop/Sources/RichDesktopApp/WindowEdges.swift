@@ -33,6 +33,7 @@ enum WindowEdge: CaseIterable {
     }
 
     func delta(_ point: CGPoint) -> CGFloat { acrossWidth ? point.x : point.y }
+    func oppositeAxis(at point: CGPoint) -> CGFloat { acrossWidth ? point.y : point.x }
 
     func line(at value: CGFloat, along span: ClosedRange<CGFloat>) -> CGRect {
         let length = span.upperBound - span.lowerBound
@@ -142,6 +143,7 @@ struct WindowMagnet {
     private static func pick(_ edges: [WindowEdge], _ frame: CGRect, prev: Snap?, peers: [WindowOrderEntry],
                              safe: CGRect, screen: CGRect, resizing: Bool = false,
                              allows: (WindowEdge, CGFloat) -> Bool = { _, _ in true }) -> Snap? {
+        var held: Snap?
         var nearest: (snap: Snap, distance: CGFloat, gap: CGFloat)?
         for edge in edges {
             func offer(_ value: CGFloat, _ kind: Kind, _ target: WindowOrderEntry?, _ gap: CGFloat,
@@ -149,6 +151,10 @@ struct WindowMagnet {
                 let candidate = Snap(edge: edge, value: value, kind: kind, target: target, screenEdge: screenEdge)
                 let distance = abs(value - edge.at(frame))
                 guard distance <= (candidate == prev ? 14 : 10), allows(edge, value) else { return }
+                if candidate == prev {
+                    held = candidate
+                    return
+                }
                 if let best = nearest, (distance, kind.rawValue, gap) >= (best.distance, best.snap.kind.rawValue, best.gap) { return }
                 nearest = (candidate, distance, gap)
             }
@@ -178,17 +184,49 @@ struct WindowMagnet {
                 }
             }
         }
-        return nearest?.snap
+        return held ?? nearest?.snap
     }
 }
 
 struct ConnectedWindowLine {
+    private static let spacing: CGFloat = 8
+
     struct Member {
         let row: WindowOrderEntry
         let edge: WindowEdge
     }
 
     let members: [Member]
+
+    static func grab(at point: CGPoint, in stack: [WindowOrderEntry], on display: CGRect,
+                     eligible: (WindowOrderEntry) -> Bool) -> Member? {
+        // The first window that paints inside the gap hides any seams behind it.
+        let exposed = stack.prefix { row in
+            let frame = row.frame
+            return !(point.x > frame.minX && point.x < frame.maxX && point.y > frame.minY && point.y < frame.maxY)
+        }.filter { $0.frame.intersects(display) && eligible($0) }
+        var closest: (Member, CGFloat)?
+        for row in exposed {
+            for edge in WindowEdge.allCases {
+                let axis = edge.delta(point)
+                let along = edge.oppositeAxis(at: point)
+                let border = edge.at(row.frame)
+                let distance = edge.leading ? border - axis : axis - border
+                guard (0...(spacing + 0.5)).contains(distance), edge.span(row.frame).contains(along),
+                      closest.map({ distance < $0.1 }) != false else { continue }
+                let opposite = edge.opposite
+                let hasNeighbor = exposed.contains { peer in
+                    guard peer.number != row.number, opposite.span(peer.frame).contains(along),
+                          edge.isBeside(row.frame, peer.frame) else { return false }
+                    let other = opposite.at(peer.frame)
+                    let gap = edge.leading ? border - other : other - border
+                    return gap >= distance && gap <= spacing + 0.5
+                }
+                if hasNeighbor { closest = (Member(row: row, edge: edge), distance) }
+            }
+        }
+        return closest?.0
+    }
 
     init(source: WindowOrderEntry, edge: WindowEdge, peers: [WindowOrderEntry], tolerance: CGFloat) {
         var members = [Member(row: source, edge: edge)]
@@ -201,7 +239,7 @@ struct ConnectedWindowLine {
             for row in peers where !seen.contains(row.number) && side.isBeside(member.row.frame, row.frame) {
                 let difference = opposite.at(row.frame) - side.at(member.row.frame)
                 let gap = side.leading ? -difference : difference
-                if (-tolerance...(8 + tolerance)).contains(gap) {
+                if (-tolerance...(Self.spacing + tolerance)).contains(gap) {
                     members.append(Member(row: row, edge: opposite))
                     seen.insert(row.number)
                 }
