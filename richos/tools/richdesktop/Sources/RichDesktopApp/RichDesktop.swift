@@ -2545,11 +2545,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let compact = Set(session.positions.keys.filter { desktopGestures.tile(number: $0) != nil })
             let planned = plan.frames(toward: source, minimums: session.minimums,
                                       canCompact: session.allowsCompact, compact: compact)
-            let wantsCompact = Set(planned.frames.compactMap { number, frame -> CGWindowID? in
-                guard update.phase != .cancel, session.allowsCompact, let minimum = session.minimums[number],
-                      frame.width < minimum.width || frame.height < minimum.height else { return nil }
-                return number
-            })
+            let wantsCompact = update.phase == .cancel ? [] : planned.wantsCompact
             for number in session.compacted.subtracting(wantsCompact) {
                 guard let window = session.participants[number], let frame = planned.frames[number] else { continue }
                 let tile = working ? desktopGestures.workingTiles[window.identity] : desktopGestures.tiles[window.identity]
@@ -2673,9 +2669,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func applyDesktopResize(_ session: DesktopResizeSession, window: NativeWindow, desired: CGRect,
                                     cancel: Bool) async -> Bool {
         let display = session.display
+        let edges = session.lines.compactMap { $0.members.first?.edge }
         if let tile = desktopGestures.tiles[window.identity] {
             if !cancel && (desired.width < tile.minimum.width || desired.height < tile.minimum.height) {
-                desktopGestures.update(tile, to: desired)
+                desktopGestures.update(tile, to: WindowEdgeResizePlan.iconFrame(desired, along: edges))
                 return true
             }
             guard let restored = await openCompactWindow(tile, at: desired.origin, size: desired.size) else { return false }
@@ -2706,7 +2703,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } ?? (fixed ? session.current.size : CGSize(width: 1, height: 1))
         guard desired.width < minimum.width || desired.height < minimum.height else { return false }
         session.minimum = minimum
-        if desired.width >= minimum.width - 14 && desired.height >= minimum.height - 14 {
+        let hold = WindowEdgeResizePlan.compactPull
+        if desired.width >= minimum.width - hold && desired.height >= minimum.height - hold {
             let plan = WindowEdgeResizePlan(source: session.hit, lines: session.lines)
             guard let constrained = plan.frames(toward: desired, minimums: [session.hit.number: minimum],
                                                 canCompact: false, compact: []).frames[session.hit.number] else { return false }
@@ -2718,7 +2716,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             session.current = resized
             return true
         }
-        return await compactDesktopWindow(window, from: session.current, to: desired, on: display, minimum: minimum)
+        let icon = WindowEdgeResizePlan.iconFrame(desired, along: edges)
+        return await compactDesktopWindow(window, from: session.current, to: icon, on: display, minimum: minimum)
     }
 
     private func compactDesktopWindow(_ window: NativeWindow, from native: CGRect, to frame: CGRect,

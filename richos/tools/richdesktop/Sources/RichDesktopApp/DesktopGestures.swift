@@ -835,7 +835,12 @@ final class DesktopGestures: NSObject {
         self.gesture?.didDrag = true
         if gesture.kind.resizes, let hit = gesture.resize, var drag = gesture.resizeDrag {
             let safe = gesture.display.nativeSafeFrame
-            let proposed = drag.frame(from: hit.frame, by: delta, inside: safe, minimum: Self.tileMinimum)
+            // A native window can reach its own minimum at or below the icon
+            // floor. Keep the pointer's travel beyond that floor available
+            // for detecting when to turn the window into its icon.
+            let minimum = gesture.kind == .resize && tile(number: hit.number) == nil
+                ? CGSize(width: 1, height: 1) : Self.tileMinimum
+            let proposed = drag.frame(from: hit.frame, by: delta, inside: safe, minimum: minimum)
             let lines: [ConnectedWindowLine]
             if gesture.resizeLines.isEmpty {
                 let peers = exposedWindowEdges(in: gesture.stack, on: gesture.display.nativeFrame,
@@ -848,15 +853,16 @@ final class DesktopGestures: NSObject {
             }
             let connected = Set(lines.flatMap { $0.members.map(\.row.number) })
             let frame = drag.aligned(proposed, of: hit, beside: gesture.stack, inside: safe,
-                                     screen: gesture.display.nativeFrame, minimum: Self.tileMinimum,
+                                     screen: gesture.display.nativeFrame, minimum: minimum,
                                      excluding: connected) { neighbor in
                 !released || WindowAccessibility.row(neighbor.number) == neighbor
             }
             if !released {
                 self.gesture?.resizeDrag = drag
                 self.gesture?.resizeLines = lines
-                let label = resizeSize(frame) + gesture.resizeSuffix
-                draw(rectangle: frame, frames: [], display: gesture.display, snaps: drag.snaps,
+                let preview = WindowEdgeResizePlan.iconFrame(frame, along: drag.edges)
+                let label = resizeSize(preview) + gesture.resizeSuffix
+                draw(rectangle: preview, frames: [], display: gesture.display, snaps: drag.snaps,
                      fill: false, caption: label, pointer: event.point)
                 if !gesture.didDrag { announceResize(label) }
             }

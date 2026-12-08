@@ -268,6 +268,15 @@ struct ConnectedWindowLine {
 
 struct WindowEdgeResizePlan {
     static let compactMinimum = CGSize(width: 96, height: 96)
+    static let compactPull: CGFloat = 14
+
+    static func iconFrame(_ frame: CGRect, along edges: [WindowEdge]) -> CGRect {
+        edges.reduce(frame) { result, edge in
+            let limit = edge.acrossWidth ? compactMinimum.width : compactMinimum.height
+            let growth = max(0, limit - edge.length(of: result))
+            return edge.resize(result, by: edge.leading ? -growth : growth)
+        }
+    }
 
     let source: WindowOrderEntry
     let lines: [ConnectedWindowLine]
@@ -275,6 +284,7 @@ struct WindowEdgeResizePlan {
     struct Result {
         var frames: [CGWindowID: CGRect] = [:]
         var stopped: [ConnectedWindowLine.Member] = []
+        var wantsCompact = Set<CGWindowID>()
     }
 
     func frames(toward proposed: CGRect, minimums: [CGWindowID: CGSize], canCompact: Bool,
@@ -289,7 +299,7 @@ struct WindowEdgeResizePlan {
                 if canCompact, let member = line.members.first(where: { $0.row.number == number }) {
                     let extent = edge.length(of: member.row.frame) + (member.edge.leading ? -delta : delta)
                     let smallest = edge.acrossWidth ? minSize.width : minSize.height
-                    if extent < smallest - 14 { return Self.compactMinimum }
+                    if extent < smallest - Self.compactPull { return Self.compactMinimum }
                 }
                 return minSize
             }
@@ -297,6 +307,17 @@ struct WindowEdgeResizePlan {
             for member in line.members {
                 let number = member.row.number
                 result.frames[number] = member.edge.resize(result.frames[number] ?? member.row.frame, by: adjusted)
+                if canCompact, let minimum = minimums[number] {
+                    let native = edge.acrossWidth ? minimum.width : minimum.height
+                    let icon = edge.acrossWidth ? Self.compactMinimum.width : Self.compactMinimum.height
+                    let original = edge.length(of: member.row.frame)
+                    let request = original + (member.edge.leading ? -delta : delta)
+                    let actual = original + (member.edge.leading ? -adjusted : adjusted)
+                    let hold = compact.contains(number) ? 0 : Self.compactPull
+                    if request < original, request < native - hold, actual <= max(native - 1, icon) {
+                        result.wantsCompact.insert(number)
+                    }
+                }
             }
         }
         return result
