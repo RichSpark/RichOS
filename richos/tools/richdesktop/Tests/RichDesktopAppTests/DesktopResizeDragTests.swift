@@ -151,6 +151,15 @@ final class DesktopResizeDragTests: XCTestCase {
         XCTAssertEqual(magnet.moving(free, beside: [peer], inside: display, screen: display), free)
     }
 
+    func testExistingSnapHoldsAgainstANearerTargetUntilPulledPastFourteenPoints() {
+        let peer = WindowOrderEntry(number: 2, process: 20, frame: CGRect(x: 600, y: 37, width: 400, height: 400))
+        var magnet = WindowMagnet()
+        for (rawTop, expectedTop) in [(27.0, 25.0), (33.0, 25.0), (39.0, 25.0), (40.0, 37.0)] {
+            let raw = CGRect(x: 180, y: rawTop, width: 420, height: 500)
+            XCTAssertEqual(magnet.moving(raw, beside: [peer], inside: display, screen: display).minY, expectedTop)
+        }
+    }
+
     func testNearPeerCanSupplyAMatchingHeight() {
         let peer = WindowOrderEntry(number: 2, process: 20, frame: CGRect(x: 500, y: 200, width: 200, height: 180))
         let frame = CGRect(x: 750, y: 220, width: 200, height: 184)

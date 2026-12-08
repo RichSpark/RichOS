@@ -143,6 +143,7 @@ struct WindowMagnet {
     private static func pick(_ edges: [WindowEdge], _ frame: CGRect, prev: Snap?, peers: [WindowOrderEntry],
                              safe: CGRect, screen: CGRect, resizing: Bool = false,
                              allows: (WindowEdge, CGFloat) -> Bool = { _, _ in true }) -> Snap? {
+        var held: Snap?
         var nearest: (snap: Snap, distance: CGFloat, gap: CGFloat)?
         for edge in edges {
             func offer(_ value: CGFloat, _ kind: Kind, _ target: WindowOrderEntry?, _ gap: CGFloat,
@@ -150,6 +151,10 @@ struct WindowMagnet {
                 let candidate = Snap(edge: edge, value: value, kind: kind, target: target, screenEdge: screenEdge)
                 let distance = abs(value - edge.at(frame))
                 guard distance <= (candidate == prev ? 14 : 10), allows(edge, value) else { return }
+                if candidate == prev {
+                    held = candidate
+                    return
+                }
                 if let best = nearest, (distance, kind.rawValue, gap) >= (best.distance, best.snap.kind.rawValue, best.gap) { return }
                 nearest = (candidate, distance, gap)
             }
@@ -179,7 +184,7 @@ struct WindowMagnet {
                 }
             }
         }
-        return nearest?.snap
+        return held ?? nearest?.snap
     }
 }
 
