@@ -187,6 +187,36 @@ final class DesktopResizeDragTests: XCTestCase {
         XCTAssertEqual(after[0].maxY, calendar.frame.maxY)
     }
 
+    func testNativeMinimumAtOrBelowIconFloorCanStillTriggerCompaction() {
+        let window = WindowOrderEntry(number: 1, process: 10, frame: CGRect(x: 100, y: 100, width: 300, height: 240))
+        let right = ConnectedWindowLine(source: window, edge: .right, peers: [], tolerance: 0)
+        let bottom = ConnectedWindowLine(source: window, edge: .bottom, peers: [], tolerance: 0)
+        let plan = WindowEdgeResizePlan(source: window, lines: [right, bottom])
+        let minimums = [window.number: CGSize(width: 101, height: 96)]
+        let holding = plan.frames(toward: CGRect(x: 100, y: 100, width: 90, height: 86),
+                                  minimums: minimums, canCompact: true, compact: [])
+        XCTAssertTrue(holding.wantsCompact.isEmpty)
+        XCTAssertEqual(holding.frames[window.number]?.size, CGSize(width: 101, height: 96))
+
+        let deepWidth = plan.frames(toward: CGRect(x: 100, y: 100, width: 30, height: 96),
+                                    minimums: minimums, canCompact: true, compact: [])
+        XCTAssertEqual(deepWidth.wantsCompact, [window.number])
+        XCTAssertEqual(deepWidth.frames[window.number]?.size, CGSize(width: 96, height: 96))
+
+        let deepHeight = plan.frames(toward: CGRect(x: 100, y: 100, width: 101, height: 20),
+                                     minimums: minimums, canCompact: true, compact: [])
+        XCTAssertEqual(deepHeight.wantsCompact, [window.number])
+        XCTAssertEqual(deepHeight.frames[window.number]?.size, CGSize(width: 101, height: 96))
+    }
+
+    func testIconFloorKeepsOppositeEdgeWhileClampingDisplaySize() {
+        let frame = CGRect(x: 450, y: 380, width: 30, height: 20)
+        let icon = WindowEdgeResizePlan.iconFrame(frame, along: [.left, .top])
+        XCTAssertEqual(icon, CGRect(x: 384, y: 304, width: 96, height: 96))
+        XCTAssertEqual(WindowEdgeResizePlan.iconFrame(frame, along: [.right, .bottom]),
+                       CGRect(x: 450, y: 380, width: 96, height: 96))
+    }
+
     @MainActor
     func testCompactGeometryUsesNearestDisplayEdgeAndKeepsTileWhole() {
         let left = CGRect(x: 0, y: 0, width: 1920, height: 1080)
