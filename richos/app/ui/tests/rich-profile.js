@@ -1,13 +1,15 @@
 "use strict";
 
+const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
 const { launchGuardedWebKit } = require("./lib/browser-watchdog");
 const { assert, assertEqual, createRun, leaveHome, loadPlaywright, UI_DIR } = require("./lib/harness");
+const { runPage } = require("./lib/mac-webview");
 
-async function openApp(browser, theme, width, preset = null) {
+async function openApp(browser, theme, width, preset = null, height = 900) {
   const context = await browser.newContext({
-    viewport: { width, height: 900 }, locale: "en-US", timezoneId: "Etc/UTC",
+    viewport: { width, height }, locale: "en-US", timezoneId: "Etc/UTC",
     reducedMotion: "reduce",
   });
   const page = await context.newPage();
@@ -71,6 +73,55 @@ async function main() {
         await page.locator(".nav-thread[data-thread-id='partner'][aria-current='true']").first().waitFor();
         assert(await profile.isHidden(), "opening a chat closes the profile");
         await page.context().close();
+      }
+    });
+
+    await run.check("the profile never scrolls sideways, at the smallest window and wider, light and dark", async () => {
+      // The Mac's WebKit adds the panel's right padding after any box that pokes into it, so a box
+      // past the text column is a sideways scrollbar there (Alex's screenshot, 2026-12-08), though
+      // Playwright's WebKit does not draw one.
+      for (const [width, height] of [[1024, 700], [1180, 700], [1440, 900]]) {
+        for (const theme of ["light", "dark"]) {
+          const page = await openApp(browser, theme, width, null, height);
+          const profile = await openFromGreeting(page);
+          await profile.locator(".rich-profile-now-row").first().waitFor();
+          const fit = await profile.evaluate((panel) => {
+            const body = panel.querySelector(".rich-profile-body");
+            const edge = body.getBoundingClientRect().left + body.clientLeft + body.clientWidth - parseFloat(getComputedStyle(body).paddingRight);
+            const past = Array.from(body.querySelectorAll("*")).filter((node) => node.getBoundingClientRect().right > edge + 0.5)
+              .map((node) => node.getAttribute("class") || node.tagName);
+            return { scroll: body.scrollWidth, client: body.clientWidth, past };
+          });
+          const at = `${width}x${height} ${theme}`;
+          assertEqual(fit.past, [], at + " boxes past the text column");
+          assert(fit.scroll <= fit.client, `${at}: the profile is ${fit.scroll}px wide in a ${fit.client}px panel`);
+          await page.context().close();
+        }
+      }
+      const ran = await runPage(path.join(UI_DIR, "index.html"), `
+        const post = (message) => window.webkit.messageHandlers.suite.postMessage(JSON.stringify(message));
+        const until = (read) => new Promise((resolve) => { const look = () => { const value = read(); if (value) resolve(value); else setTimeout(look, 50); }; look(); });
+        addEventListener("load", async () => {
+          try {
+            if (window.RichSplash?.state?.shown) window.RichSplash.yieldNow("acceptance-suite");
+            await until(() => !document.getElementById("splash"));
+            if (window.RichHome?.isOpen()) window.RichHome.hide("acceptance-suite");
+            await until(() => document.getElementById("home")?.hidden !== false);
+            (await until(() => document.querySelector(".tl-rich-meta .tl-avatar"))).click();
+            const body = await until(() => document.querySelector("#rich-profile:not([hidden]) .rich-profile-body"));
+            await until(() => body.querySelector(".rich-profile-now-row"));
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            post({ done: { scroll: body.scrollWidth, client: body.clientWidth } });
+          } catch (error) {
+            post({ done: { error: String(error) } });
+          }
+        });`, 90);
+      try {
+        assertEqual(ran.said.filter((message) => message.became_active), [], "the program became the active app");
+        assert(ran.code === 0 && ran.done && !ran.done.error, "the page did not finish (exit " + ran.code + "): " + JSON.stringify(ran.said.slice(-4)) + " " + (ran.stderr || "").slice(-300));
+        assert(ran.done.scroll <= ran.done.client, `in the Mac's own webview the profile is ${ran.done.scroll}px wide in a ${ran.done.client}px panel`);
+      } finally {
+        fs.rmSync(ran.dir, { recursive: true, force: true });
       }
     });
 
