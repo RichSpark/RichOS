@@ -327,7 +327,11 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     [self stopFeeding];
     [self.clock setRate:0 time:self.clock.currentTime];
     __weak RichSplashPlayer *weak = self;
-    dispatch_async(dispatch_get_main_queue(), ^{ weak.video.hidden = YES; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        RichSplashPlayer *player = weak;
+        player.video.hidden = YES;
+        player.loading.hidden = NO;
+    });
     self.phase(reason, self.anchorMs);
 }
 
@@ -455,10 +459,10 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     surface.masksToBounds = YES;
     self.cover.layer = surface;
     self.cover.wantsLayer = YES;
-    // The native cover is visible before the first video frame and while a
-    // failed renderer waits for the page to install its fallback.
+    // Show this label only after the renderer fails or Home takes too long.
     CATextLayer *loading = [CATextLayer layer];
     self.loading = loading;
+    loading.hidden = YES;
     loading.string = @"Starting RichOS…";
     loading.fontSize = 16;
     loading.alignmentMode = kCAAlignmentCenter;
@@ -535,6 +539,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     [CATransaction setDisableActions:YES];
     self.video.hidden = YES;
     self.loading.string = @"RichOS is taking longer to start.";
+    self.loading.hidden = NO;
     [CATransaction commit];
     NSButton *button = [NSButton buttonWithTitle:@"Restart RichOS"
                                          target:self action:@selector(restartRichOS:)];
