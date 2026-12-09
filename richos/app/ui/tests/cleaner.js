@@ -25,12 +25,205 @@ async function main(){
    await page.close();
  });
  await run.check("a refused capture offers Settings and Recent without inventing a saved file",async()=>{const page=await open(true);await page.evaluate(()=>window.__say({id:'refused',stage:'error',message:'Choose your filing folder in RichCleaner settings'}));assertEqual(await page.locator('.rf-name').count(),0,"no invented target");await page.getByRole('button',{name:'RichCleaner settings',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_open_main' && args.surface==='cleaner'),"settings route");assertEqual(await page.getByRole('button',{name:'Recent files',exact:true}).count(),1,"saved notes remain reachable");await page.close();});
- await run.check("capture problems are explained in words", async () => {
+ // Round 140.1 rule 4: what happened, then what to do with the key drawn as a key, only a button that
+ // fixes it, and the line that nothing was saved.
+ await run.check("capture problems say what happened, then what to do (round 140.1)", async () => {
    const page = await open(true);
-   await page.evaluate(() => window.__say({id:"capture-1",stage:"error",message:"no-sound"}));
-   await page.getByText("I can't hear anything. Check that your microphone is on.", {exact:true}).waitFor();
+   const file = {path:"/Desktop/quote.png",name:"quote.png"};
+   await page.evaluate(file => window.__say({id:"capture-1",stage:"error",message:"no-sound",key:7,file}), file);
+   await page.getByText("I can't hear anything", {exact:true}).waitFor();
+   assertEqual(await page.locator(".rf-sub").innerText(), "Check that your microphone is on, then tap F7 and talk.", "the action, with the key");
+   assertEqual(await page.locator(".rf-sub kbd.dov-kcap").innerText(), "F7", "the key is drawn as a key");
+   assertEqual(await page.locator(".rf-panel.is-problem .dh-orb svg").count(), 1, "the outlined problem orb carries a microphone");
+   assertEqual(await page.locator(".kd-now").innerText(), "Nothing was saved and the file stays where it is.", "nothing was saved");
+   assertEqual(await page.getByRole("button", {name:"RichCleaner settings", exact:true}).count(), 0, "settings cannot fix a microphone");
+   assertEqual(await page.getByRole("button", {name:"Recent files", exact:true}).count(), 0, "Recent files cannot fix a microphone");
    assertEqual(await page.getByText("no-sound", {exact:true}).count(), 0, "the panel keeps the wire code out of the UI");
+   await page.getByRole("button", {name:"Sound settings", exact:true}).click();
+   assert((await page.evaluate(() => window.__calls)).some(([name]) => name === "cleaner_open_sound"), "Sound settings opens macOS Sound");
+   await page.evaluate(file => window.__say({id:"capture-2",stage:"error",message:"did-not-catch",key:7,file}), file);
+   await page.getByText("I didn't catch anything", {exact:true}).waitFor();
+   assertEqual(await page.locator(".rf-sub").innerText(), "Tap F7 and say your note again.", "say it again");
+   assertEqual(await page.locator(".rf-acts").count(), 0, "no button that cannot help");
+   await page.evaluate(file => window.__say({id:"capture-3",stage:"error",message:"no-microphone",key:7,file}), file);
+   await page.getByRole("button", {name:"Allow microphone", exact:true}).click();
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_open_main" && args.surface === "scribe"), "Allow microphone goes where RichScribe's Fix goes");
+   await page.evaluate(file => window.__say({id:"capture-4",stage:"error",message:"model-missing",key:7,file}), file);
+   await page.getByText("The voice AI is still downloading", {exact:true}).waitFor();
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_panel_leave" && args.seconds === 10), "a problem leaves after 10 seconds");
    await page.close();
+ });
+ await run.check("every finished panel closes with its close button and with Escape, and leaves by itself (round 140.1 rule 0)", async () => {
+   const page = await open(true);
+   await page.evaluate(() => window.__say({id:"c",stage:"listening",key:7,shown:4,file:{path:"/Desktop/quote.png",name:"quote.png"}}));
+   assertEqual(await page.locator(".kd-close").count(), 0, "a listening panel has no close button");
+   await page.evaluate(() => window.__say({id:"c",stage:"filed",entry:window.__entry,noteSaved:true,shown:5}));
+   const close = page.getByRole("button", {name:"Close", exact:true});
+   assertEqual(await close.count(), 1, "the close button beside the RichCleaner mark");
+   assertEqual(await page.locator(".rf-file .kd-corner .rf-mark + .kd-close").count(), 1, "in the panel's top-right corner");
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_panel_leave" && args.shown === 5 && args.seconds === 5), "it leaves by itself after 5 seconds");
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_prefetch" && args.id === "file-1"), "macOS is asked for the contents of the file it shows");
+   await close.click();
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_panel_dismiss" && args.shown === 5), "the close button dismisses this panel");
+   await page.evaluate(() => { window.__calls = []; document.querySelector(".rf-panel").setAttribute("tabindex", "-1"); document.querySelector(".rf-panel").focus(); });
+   await page.keyboard.press("Escape");
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_panel_dismiss" && args.shown === 5), "Escape dismisses it too");
+   await page.evaluate(() => window.__listeners["cleaner-leave"]({payload:{shown:5}}));
+   assertEqual(await page.locator(".rf-panel.kd-leaving").count(), 1, "it fades as it leaves");
+   await page.close();
+ });
+ await run.check("Open whose contents are not here yet keeps its place: Opening… with a turning ring (round 140.1 rule 3)", async () => {
+   const page = await open(true);
+   await page.evaluate(() => {
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => name === "cleaner_action" && args.action === "open"
+       ? new Promise(resolve => { window.__opened = () => resolve(window.__entry); }) : invoke(name, args);
+     window.__say({id:"c",stage:"scheduled",noteSaved:true,entry:{...window.__entry,path:"/Desktop/quote.png",
+       scheduled:{dueAt:Date.now()+86400000,choice:"day",destination:{Category:{folder:"Board"}}}}});
+   });
+   assert((await page.locator(".dh-label").innerText()).startsWith("Note saved. On your Desktop until tomorrow at"), "the saved panel");
+   await page.getByRole("button", {name:"Open", exact:true}).click();
+   await page.evaluate(() => window.__listeners["rich://cleaner-download"]({payload:{id:"file-1"}}));
+   const busy = page.locator('.rf-open.is-busy[data-action="open"]');
+   assertEqual(await busy.innerText(), "Opening…", "one short word");
+   assertEqual(await busy.locator(".kd-spin").count(), 1, "a small turning ring");
+   assertEqual(await busy.getAttribute("aria-disabled"), "true", "not pressable while it waits");
+   assert(!(await page.locator("body").innerText()).includes("iCloud"), "the word iCloud never appears");
+   await page.evaluate(() => window.__opened());
+   await page.getByRole("button", {name:"Open", exact:true}).waitFor();
+   await page.close();
+ });
+ await run.check("Move it now that finds a different file says so in the panel itself (round 140.1 rules 6 and 7)", async () => {
+   const page = await open(true);
+   await page.evaluate(() => {
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => name === "cleaner_action" && args.action === "move-time:now"
+       ? Promise.resolve({...window.__entry,path:"/Desktop/quote.png",phase:"draft",scheduled:null,notMoved:"different-file"}) : invoke(name, args);
+     window.__say({id:"c",stage:"scheduled",noteSaved:true,entry:{...window.__entry,path:"/Desktop/quote.png",
+       scheduled:{dueAt:Date.now()+86400000,choice:"day",destination:{Category:{folder:"Board"}}}}});
+   });
+   await page.getByRole("button", {name:"Move it now", exact:true}).click();
+   await page.getByText("Not moved: this is a different file now", {exact:true}).waitFor();
+   assertEqual(await page.locator(".rf-sub").first().innerText(), "A different file now has this name, so RichCleaner left it on your Desktop. Your note is kept in Recent files.", "why, and that the note is kept");
+   assertEqual(await page.locator(".rf-error").count(), 0, "never a box above the panel");
+   assertEqual(await page.getByRole("button", {name:"Move it now", exact:true}).count(), 0, "no promise to move it");
+   await page.getByRole("button", {name:"Show on Desktop", exact:true}).click();
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_action" && args.action === "show-place"), "Show on Desktop shows its place");
+   assert(!/timer|RichOS/.test(await page.locator(".rf-panel").innerText()), "no timer, no RichOS in RichCleaner's words");
+   await page.close();
+ });
+ await run.check("the key on a file already described says so, with its time and the six choices (round 140.1 rule 10)", async () => {
+   const page = await open(true);
+   await page.evaluate(() => {
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => name === "cleaner_action" && args.action === "move-time:week"
+       ? (window.__calls.push([name, args]), Promise.resolve({...window.__waiting,scheduled:{...window.__waiting.scheduled,choice:"week",dueAt:Date.now()+7*86400000}})) : invoke(name, args);
+     const due = new Date(); due.setHours(23, 58, 0, 0);
+     window.__waiting = {...window.__entry,path:"/Desktop/lease.pdf",phase:"draft",scheduled:{dueAt:due.getTime(),choice:"day",destination:{Category:{folder:"Legal"}}}};
+     window.__say({id:"c",stage:"scheduled",already:true,noteSaved:true,entry:window.__waiting});
+   });
+   await page.getByText("You already described this file", {exact:true}).waitFor();
+   assert((await page.locator(".rf-sub").first().innerText()).startsWith("It moves to Legal today at"), "when it moves");
+   assert((await page.locator(".rf-sub").first().innerText()).endsWith("Choose another time below or Edit note to change what you said."), "what to do");
+   assertEqual(await page.locator(".kd-seg button").count(), 6, "round 140's six choices");
+   assertEqual(await page.locator(".kd-seg button.is-gold").innerText(), "In 1 day", "gold on the file's choice");
+   assertEqual(await page.locator(".kd kbd").count(), 0, "no space key: nothing is listening");
+   assertEqual(await page.getByRole("button", {name:"Move it now", exact:true}).count(), 0, "Move now is one of the six");
+   await page.getByRole("button", {name:"In 1 week", exact:true}).click();
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_action" && args.action === "move-time:week" && args.id === "file-1"), "the choice counts from now");
+   await page.waitForFunction(() => document.querySelector(".kd-seg button.is-gold")?.textContent === "In 1 week");
+   await page.close();
+ });
+ await run.check("several files count and use plural words; one not found is told file by file (round 140.1 rule 9)", async () => {
+   const page = await open(true);
+   await page.evaluate(() => {
+     const dueAt = Date.now() + 86400000;
+     const files = ["Slides for Friday.png", "Revenue model.xlsx", "Budget 2027.pdf"].map((file, i) => ({...window.__entry, id:"b" + i, path:"/Desktop/" + file, phase:"draft", scheduled:{dueAt,choice:"day"}}));
+     window.__batchEntries = files;
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => {
+       if (name === "cleaner_action" && args.action === "move-batch-now") {
+         window.__batchEntries = files.map((file, i) => i < 2 ? {...file, phase:"filed", folder:"Board", path:"/Documents/RichCleaner/Board/" + file.path.split("/").pop(), scheduled:null}
+           : {...file, scheduled:{...file.scheduled, failed:true}, notMoved:"missing"});
+         window.__calls.push([name, args]);
+         return Promise.resolve({filed:2, failed:1});
+       }
+       return name === "cleaner_details" && args.batch ? Promise.resolve({entries:window.__batchEntries}) : invoke(name, args);
+     };
+     window.__say({id:"batch-1",stage:"batch-result",batch:{total:3,names:files.map(f => f.path.split("/").pop())},noteSaved:true,batchNote:"Material for Friday's board review.",
+       batchResult:{scheduled:3},moveAt:dueAt,moveTime:"day",moveFolder:"Board"});
+   });
+   assert((await page.locator(".dh-label").innerText()).startsWith("Note saved. All 3 stay on your Desktop until tomorrow at"), "the count, plural");
+   assertEqual(await page.locator(".rf-sub").first().innerText(), "Then RichCleaner moves them to Board.", "them, not it");
+   await page.getByRole("button", {name:"Move them now", exact:true}).click();
+   await page.getByText("2 of 3 moved to Board", {exact:true}).waitFor();
+   assertEqual(await page.locator(".rf-sub").first().innerText(), "Budget 2027.pdf is no longer on your Desktop, so it wasn't moved. If you moved or deleted it yourself, there's nothing to do.", "which file and why");
+   assertEqual(await page.locator(".kd-files li").allInnerTexts().then(rows => rows.map(row => row.replace(/\s+/g, " ").trim())).then(rows => rows.join(" | ")),
+     "Slides for Friday.png Moved to Board | Revenue model.xlsx Moved to Board | Budget 2027.pdf Not found", "one row per file");
+   assertEqual(await page.getByRole("button", {name:"Move them now", exact:true}).count(), 0, "not offered again");
+   await page.getByRole("button", {name:"Locate original", exact:true}).click();
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_action" && args.action === "locate" && args.id === "b2"), "Locate original for the file not found");
+   await page.close();
+ });
+ await run.check("a paused preview says the recording goes on (round 140.1 rule 5)", async () => {
+   const page = await open(true);
+   await page.evaluate(() => window.__say({id:"c",stage:"listening",key:7,file:{path:"/Desktop/quote.png",name:"quote.png"}}));
+   await page.evaluate(() => window.__listeners["cleaner-preview"]({payload:{id:"c",preview:{paused:true,text:""}}}));
+   assertEqual(await page.locator(".dhx-paused").innerText(), "Preview paused", "RichScribe's own tag");
+   assertEqual(await page.locator(".dhx-words").innerText(), "Still listening. Every word you say is kept.", "where the words go");
+   await page.close();
+ });
+ await run.check("the window: a file not moved says why in plain words, a waiting file as round 140 drew it, a gone note as a quiet row (round 140.1 rules 7, 11, 12)", async () => {
+   const page = await browser.newPage({viewport:{width:1000,height:700}});
+   await page.addInitScript(BRIDGE);
+   await page.addInitScript(() => {
+     const due = Date.now() + 3 * 86400000;
+     window.__lease = {...window.__entry, id:"w1", path:"/Desktop/Lease renewal - signed.pdf", phase:"draft", folder:"", note:"Signed lease renewal",
+       scheduled:{dueAt:due, choice:"day", failed:true, destination:{Category:{folder:"Legal"}}}, notMoved:"missing"};
+     window.__deck = {...window.__entry, id:"w2", path:"/Desktop/Q4 board deck draft.pptx", phase:"draft", folder:"", note:"Draft deck",
+       scheduled:{dueAt:due, choice:"week", destination:{Category:{folder:"Board"}}}};
+     window.__other2 = {...window.__entry, id:"w3", path:"/Desktop/Contract.pdf", phase:"draft", folder:"", note:"Contract", notMoved:"different-file"};
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = async (name, args) => {
+       if (name === "cleaner_list") return {entries:[window.__other2, window.__entry], waiting:[window.__lease, window.__deck], total:4, next:null};
+       if (name === "cleaner_details") {
+         if (args.id === "gone") throw "Couldn't open the requested note";
+         return {entry:[window.__lease, window.__deck, window.__other2, window.__entry].find(e => e.id === args.id), available:true};
+       }
+       return invoke(name, args);
+     };
+   });
+   await page.goto("file://" + path.join(UI_DIR, "cleaner.html") + "?edit=gone");
+   await page.getByText("That note isn't in RichCleaner anymore, so there is nothing to edit. It may have been removed.", {exact:true}).waitFor();
+   assertEqual(await page.locator(".rf-win > .rf-win-bar + .kd-notice").count(), 1, "a quiet row inside the window, under its title bar");
+   assertEqual(await page.locator(".rf-error").count(), 0, "never a box above the title bar");
+   await page.locator(".kd-notice").getByRole("button", {name:"OK", exact:true}).click();
+   assertEqual(await page.locator(".kd-notice").count(), 0, "OK dismisses it");
+   const chipOf = id => page.locator(`[data-select="${id}"] .rf-chip`).innerText();
+   assertEqual(await chipOf("w1"), "Couldn't move", "a file that is gone");
+   assertEqual(await page.locator('[data-select="w1"] .rf-chip.is-warn svg').count(), 1, "the attention mark");
+   assertEqual(await chipOf("w3"), "Not moved", "a different file has its name");
+   await page.getByText("RichCleaner couldn't find it", {exact:true}).waitFor();
+   const details = page.locator("#cleaner-details");
+   assertEqual(await details.locator(".rf-sec-t").first().innerText(), "Not moved", "it leads with Not moved");
+   assertEqual(await details.locator(".kd-why").innerText(), "It's no longer on your Desktop. If you moved or deleted it yourself, there's nothing to do. If not, show RichCleaner where it is.", "what to do");
+   assertEqual(await details.locator(".kd-seg").count(), 0, "no six choices for a file that cannot move");
+   assertEqual(await details.getByRole("button", {name:"Locate original", exact:true}).count(), 1, "Locate original");
+   assert(!/No such file|iCloud|RichOS/.test(await details.innerText()), "no system error, no iCloud, no RichOS");
+   await page.locator('[data-select="w3"]').click();
+   await page.getByText("A different file has its name now", {exact:true}).waitFor();
+   await page.locator('[data-select="w2"]').click();
+   await details.getByRole("heading", {name:"Still on your Desktop", exact:true}).waitFor();
+   assertEqual(await details.locator(".rf-sec p").nth(1).innerText(), "Then RichCleaner moves it to Board. To change that, choose again:", "round 140's sentence");
+   await details.getByRole("button", {name:"Show on Desktop", exact:true}).waitFor();
+   assertEqual(await details.getByRole("heading", {name:"Where it is", exact:true}).count(), 0, "no Where it is for a waiting file");
+   assertEqual(await details.getByRole("heading", {name:"Filing", exact:true}).count(), 0, "no Filing for a waiting file");
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_prefetch" && args.id === "w2"), "a selected row asks macOS for its contents");
+   await page.close();
+ });
+ await run.check("no iCloud anywhere in RichCleaner's words (round 140.1 rule 1)", async () => {
+   const fs = require("fs");
+   for (const file of ["cleaner.js", "rich-files.js"]) assert(!/iCloud/.test(fs.readFileSync(path.join(UI_DIR, file), "utf8").replace(/\/\/.*$/gm, "")), file + " says iCloud");
  });
  await run.check("Done and Cancel name their capture and reuse the configured key",async()=>{const page=await open(true);await page.evaluate(()=>window.__say({id:'capture-1',stage:'listening',key:7,file:{path:'/Desktop/quote.png',name:'quote.png'}}));await assertCleanerIcon(page, ".rf-mark img", "capture panel icon");assert((await page.locator('body').innerText()).includes('Tap F7 to finish'),"configured key");await page.getByRole('button',{name:'Done',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_capture_control' && args.id==='capture-1' && args.action==='finish'),"scoped finish");await page.evaluate(()=>window.__say({id:'capture-1',stage:'choosing',noteSaved:true,entry:window.__entry}));assert((await page.locator('body').innerText()).includes("Builder's quote"),"saved note");await page.getByRole('button',{name:'Cancel',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_capture_control' && args.action==='cancel'),"cancel routed");await page.close();});
  await run.check("atomic Filing has no Cancel; Filed names its actual folder and Undo",async()=>{const page=await open(true);await page.evaluate(()=>window.__say({id:'c',stage:'filing',folder:'Home/Kitchen',entry:window.__entry,noteSaved:true}));assertEqual(await page.locator('[data-action=cancel]').count(),0,"no cancellation promise");await page.evaluate(()=>window.__say({id:'c',stage:'filed',entry:window.__entry,noteSaved:true}));assertEqual(await page.getByRole('button',{name:'Undo filing',exact:true}).count(),1,"Undo visible");assert((await page.locator('body').innerText()).includes('/Documents/RichCleaner/Home/Kitchen/quote.png'),"actual final path");await page.close();});
@@ -107,8 +300,8 @@ async function main(){
      window.__say({id:"batch-1",stage:"batch-result",batch:{total:2},noteSaved:true,batchNote:"Board notes",
        batchResult:{scheduled:2},moveAt:dueAt,moveTime:"hours",moveFolder:"Board"});
    });
+   await page.getByRole("button", {name:"Move them now",exact:true}).waitFor();
    const move = page.getByRole("button", {name:"Move it now",exact:true});
-   await move.waitFor();
    await page.evaluate(() => window.__say({stage:"library-changed"}));
    await page.getByText("1 file filed to Board. 1 file still on your Desktop", {exact:true}).waitFor();
    assertEqual(await move.count(), 1, "the other original can still move");

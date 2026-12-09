@@ -231,3 +231,59 @@ html.cleaner-panel {background:transparent;}
 
 /* Reserve enough room for the longest listening message as the choice changes. */
 .rf-panel.is-listen .rf-sub { min-height: 2.7em; }
+
+/* =============================================================================================
+   ROUND 140.1: the states that were built without a design. Ported from the round's own `.kd-` rules
+   (richos-hq design/mockups/rounds/round-140.1/build/mockup.css, part 1). Contrast as the round's walk
+   measured it, in both themes: every text 4.5:1 or more, every mark and edge 3:1 or more.
+   ============================================================================================= */
+
+/* Every finished panel gets out of the way: a close button in its corner (Escape does the same), and it
+   leaves by itself a few seconds after it appears unless the pointer is on it (rule 0). */
+.kd-corner { display: flex; align-items: center; gap: 8px; align-self: start; }
+.kd-corner.kd-solo { justify-content: flex-end; padding: 12px 16px 0; }
+.kd-close { width: 28px; height: 28px; margin: -2px -6px 0 0; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--ink-soft); cursor: pointer; }
+.kd-close svg { width: 16px; height: 16px; }
+.kd-close:hover { background: var(--tint-soft); color: var(--ink); }
+.kd-close:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.rf-panel.kd-leaving { opacity: 0; transform: translate(-50%, 10px); transition: opacity .22s ease, transform .22s ease; }
+.cleaner-panel .rf-panel.kd-leaving { transform: translateY(10px); }
+@media (prefers-reduced-motion: reduce) { .rf-panel.kd-leaving { transition: none; } }
+
+/* A key named in a sentence, as RichScribe's own problem lines show it ("Tap [F5] and talk"). */
+.rf-sub .dov-kcap { background: transparent; color: var(--ink); margin: 0 1px; }
+
+/* A problem: the app's own outlined orb (`.is-problem .dh-orb`), carrying a glyph instead of a check. */
+.rf-panel.is-problem .dh-orb svg { width: 1.25rem; height: 1.25rem; }
+
+/* A button whose wait cannot be removed (Open, while macOS fetches the contents) keeps its place: a small turning
+   ring and one short word, Opening…, never where the contents come from. */
+.rf-open.is-busy, .rf-quiet.is-busy { cursor: default; }
+.kd-spin { width: 14px; height: 14px; flex-shrink: 0; animation: dovspin 1s linear infinite; }
+.rf-open.is-busy .kd-spin { color: var(--gold-text); }
+
+/* One quiet line under the buttons that says what is happening right now. */
+.kd-now { display: flex; align-items: center; gap: 8px; font-size: 1rem; line-height: 1.45; color: var(--ink-soft); margin: 0; }
+.kd-now svg { width: 18px; height: 18px; flex-shrink: 0; color: var(--gold-text); }
+.rf-stage .kd-now { flex-basis: 100%; padding-left: 54px; }
+
+/* Several files after Move them now: one row per file, what happened to it, in words. */
+.kd-files { list-style: none; margin: 0 16px 12px; padding: 6px 0; border-radius: 10px; background: var(--surface-sunk); border: 1px solid var(--line-soft); }
+.kd-files li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 5px 14px; font-size: 1rem; line-height: 1.4; }
+.kd-files .kd-f-name { color: var(--ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kd-files .kd-f-what { color: var(--ink-soft); white-space: nowrap; }
+.kd-files svg { width: 18px; height: 18px; }
+.kd-files .is-done svg { color: var(--gold-text); }
+.kd-files .is-warn svg { color: var(--attention); }
+.kd-files .is-warn .kd-f-what { color: var(--ink); }
+
+/* A note from the window to the user (in place of a red box above the window): a row under the title bar. */
+.kd-notice { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--surface-sunk); border-bottom: 1px solid var(--line-soft); font-size: 1rem; line-height: 1.45; color: var(--ink); }
+.kd-notice svg { width: 20px; height: 20px; flex-shrink: 0; color: var(--gold-text); }
+.kd-notice p { margin: 0; flex: 1; }
+.rf-win.has-notice { grid-template-rows: auto auto minmax(0, 1fr); }
+
+/* The details' headline for a file that did not move: the attention ink, never red. */
+.rf-sec p.kd-when.is-warn { color: var(--ink); }
+.rf-sec .kd-why { margin: 0; }
+.rf-sec .rf-det-acts { margin-top: 6px; }
