@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Check replacement in signed standalone RichFiles with a muted, disposable test VM."""
+
+import argparse
+import base64
+import hashlib
+import importlib.util
+from pathlib import Path
+import shlex
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("round107", HERE / "richfiles-round107-walk.py")
+previous = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(previous)
+q = shlex.quote
+
+
+def png_fixture(background, foreground, width):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    height = 84
+    rows = []
+    for y in range(height):
+        row = [background if x < 20 or (x + y) % 82 > 48 else foreground for x in range(width)]
+        rows.append(b"\x00" + b"".join(bytes(pixel) for pixel in row))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
+
+
+class ReplacementWalk(previous.Walk):
+    def checked(self, cmd):
+        code, text = self.guest(cmd)
+        if code != 0:
+            raise RuntimeError(text or f"guest command exited {code}: {cmd}")
+        return text
+
+    def wait(self, predicate, label, seconds=10):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            result = predicate()
+            if result:
+                return result
+            time.sleep(0.25)
+        raise RuntimeError(f"Timed out waiting for {label}")
+
+    def find(self, text, role="AXButton", *, value=False, contains=False):
+        match = ["--value" if value else "--title", text, "--role", role]
+        if contains:
+            match.append("--contains")
+        nodes = self.nodes(*match)
+        return next(iter(nodes), None)
+
+    def visible(self, text):
+        return self.find(text, "AXStaticText", value=True, contains=True) or self.find(text, contains=True)
+
+    def click_button(self, title):
+        button = self.wait(lambda: self.find(title, contains=True), title)
+        code, detail = self.click(*self.center(button))
+        if code:
+            raise RuntimeError(detail)
+
+    def settings(self, theme):
+        self.checked(
+            f"defaults write {previous.BUNDLE} richfiles.theme -string {theme} && "
+            f"defaults write {previous.BUNDLE} richfiles.windowsKeys -bool false && "
+            "osascript -e 'set volume with output muted'"
+        )
+        assert self.checked("osascript -e 'output muted of (get volume settings)'") == "true"
+
+    def open_folder(self, folder, marker):
+        self.checked("open -a /Applications/RichFiles.app " + q(folder))
+        self.wait(lambda: self.find(marker), marker)
+
+    def capture(self, label):
+        self.shot(f"{self.theme}-{self.number:02d}-{label}")
+
+    def write(self, path, data):
+        self.checked(f"printf %s {q(data)} > {q(path)}")
+
+    def exists(self, path):
+        return self.guest(f"test -e {q(path)}")[0] == 0
+
+    def read(self, path):
+        return self.guest(f"cat {q(path)}")[1]
+
+    def shot_state(self, label, text):
+        self.wait(lambda: self.visible(text), text)
+        self.capture(label)
+
+    def start(self, number):
+        self.number = number
+        self.root = f"/Users/admin/round139/{self.theme}/{number:02d}"
+        self.source = self.root + "/Downloads"
+        self.target = self.source + "/images"
+        self.name = "cover-notes.txt"
+        self.incoming = self.source + "/" + self.name
+        self.existing = self.target + "/" + self.name
+        self.checked(f"mkdir -p {q(self.target)} && touch {q(self.target + '/destination-marker')}")
+        self.write(self.incoming, "incoming")
+        self.write(self.existing, "previous")
+
+    def png_replacement(self):
+        self.checked(f"rm {q(self.incoming)} {q(self.existing)}")
+        self.name = "richcleaner-headline-banner@2x.png"
+        self.incoming, self.existing = (folder + "/" + self.name for folder in (self.source, self.target))
+        incoming = png_fixture((44, 58, 92), (230, 199, 125), 320)
+        existing = png_fixture((25, 33, 45), (104, 120, 174), 240)
+        for path, data in ((self.incoming, incoming), (self.existing, existing)):
+            encoded = base64.b64encode(data).decode("ascii")
+            self.checked(f"printf %s {q(encoded)} | base64 -D > {q(path)}")
+        self.checked(f"touch -t 202612060930 {q(self.existing)} && touch -t 202612091030 {q(self.incoming)}")
+        self.select_source()
+        self.paste(toolbar=True)
+        self.shot_state("review", "Replace the one in")
+        assert self.digest(self.existing) == hashlib.sha256(existing).hexdigest()
+        self.click_button("Replace the one in")
+        self.wait(lambda: self.digest(self.existing) == hashlib.sha256(incoming).hexdigest()
+                  and not self.exists(self.incoming), "replacement bytes and removal from source")
+        self.wait(lambda: not self.find("Replace the one in", contains=True), "replacement sheet closed")
+        self.shot_state("replaced", "Replaced")
+        self.click_button("Undo")
+        self.wait(lambda: self.digest(self.existing) == hashlib.sha256(existing).hexdigest() and
+                  self.digest(self.incoming) == hashlib.sha256(incoming).hexdigest(), "both versions restored")
+
+    def digest(self, path):
+        code, output = self.guest(f"shasum -a 256 {q(path)}")
+        return output.split()[0] if code == 0 else None
+
+    def select_source(self, copy=False, all_items=False):
+        self.open_folder(self.source, self.name)
+        self.click_button(self.name)
+        if all_items:
+            self.keystroke("a", previous.COMMAND)
+            # The images directory is nested so it can also be a real drop target.
+            # A batch uses a separate destination outside the source selection.
+        self.keystroke("c" if copy else "x", previous.COMMAND)
+        word = "Copied" if copy else "Cut"
+        self.wait(lambda: self.visible(word), word + " status")
+
+    def paste(self, toolbar=False):
+        self.open_folder(self.target, "destination-marker")
+        self.click_button("destination-marker")
+        if toolbar:
+            self.click_button("Paste")
+        else:
+            self.keystroke("v", previous.COMMAND)
+
+    def assert_replaced(self, data="incoming", copied=False):
+        self.wait(lambda: self.read(self.existing) == data and self.exists(self.incoming) == copied, "file contents")
+        self.wait(lambda: not self.find("Replace the one in", contains=True), "replacement sheet closed")
+        self.wait(lambda: self.visible("Replaced"), "replacement completion message")
+
+    def batch_fixture(self, count, clean=0):
+        self.target = self.root + "/images"
+        self.checked(f"rmdir {q(self.source + '/images')} 2>/dev/null || "
+                     f"mv {q(self.source + '/images')} {q(self.target)}")
+        self.incoming = self.source + "/" + self.name
+        self.existing = self.target + "/" + self.name
+        self.names = [self.name] + [f"draft-{index:02d}.md" for index in range(1, count)]
+        fixture = []
+        for name in self.names[1:]:
+            fixture.append(f"printf incoming > {q(self.source + '/' + name)}")
+            fixture.append(f"printf previous > {q(self.target + '/' + name)}")
+        for index in range(clean):
+            fixture.append(f"printf new > {q(f'{self.source}/new-{index}.txt')}")
+        self.checked(" && ".join(fixture))
+
+    def batch_is(self, folder, contents):
+        check = " && ".join(f'test "$(cat {q(folder + "/" + name)})" = {q(contents)}' for name in self.names)
+        return self.guest(check)[0] == 0
+
+    def state(self, number):
+        self.start(number)
+        if number == 1:
+            self.png_replacement()
+        elif number == 2:
+            self.open_folder(self.source, self.name)
+            source = self.wait(lambda: self.find(self.name), self.name)
+            target = self.wait(lambda: self.find("images"), "images drop target")
+            start, end = self.center(source), self.center(target)
+            with subprocess.Popen(
+                [str(HERE / "pointer-drag.sh"), self.vm, f"{start[0]},{start[1]}", f"{end[0]},{end[1]}",
+                 "--rest", "3", "--app", previous.APP], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            ) as pointer:
+                try:
+                    self.wait(lambda: self.visible("Move to images"), "drop target's Move to images label", seconds=8)
+                    self.capture("target")
+                finally:
+                    detail, _ = pointer.communicate(timeout=30)
+                if pointer.returncode:
+                    raise RuntimeError(detail)
+            self.shot_state("drop", "A file with this name")
+            self.click_button("Replace the one in")
+            self.assert_replaced()
+        elif number in (4, 5, 6):
+            size = 3 if number == 4 else 18
+            self.batch_fixture(size, clean=1 if number == 4 else 0)
+            self.select_source(all_items=True)
+            self.paste()
+            self.shot_state("batch", f"Replace all {size}")
+            assert self.read(self.existing) == "previous"
+            if number == 6:
+                self.click_button("Choose for each file")
+                self.shot_state("each", "Choose for each file")
+                self.click_button("Keep both for all")
+                self.click_button(f"Move {size} Files")
+                self.wait(lambda: self.exists(self.target + "/cover-notes (2).txt"), "kept both")
+                assert self.read(self.existing) == "previous"
+            else:
+                if number == 4:
+                    self.key(53)
+                    assert not self.exists(self.target + "/new-0.txt")
+                    self.paste(toolbar=True)
+                    self.wait(lambda: self.find("Replace all 3", contains=True), "batch after toolbar Paste")
+                self.key(36)
+                self.wait(lambda: self.batch_is(self.target, "incoming"), "all files replaced")
+                final = f"Replaced {'all ' if number == 5 else ''}{size} files"
+                self.wait(lambda: self.visible(final), "group completion")
+                self.click_button("Undo")
+                self.wait(lambda: self.read(self.existing) == "previous", "undo batch")
+                assert self.batch_is(self.source, "incoming")
+        elif number in (7, 8):
+            self.checked(f"rm {q(self.incoming)} && mkdir {q(self.incoming)}")
+            self.write(self.incoming + "/first.md", "incoming")
+            if number == 8:
+                self.checked(f"rm {q(self.existing)} && mkdir {q(self.existing)}")
+                self.write(self.incoming + "/second.md", "incoming")
+                self.write(self.existing + "/first.md", "previous")
+                self.write(self.existing + "/second.md", "previous")
+            self.select_source()
+            self.paste()
+            if number == 7:
+                self.shot_state("mixed", "A folder and a file")
+                self.click_button("Replace the file with this folder")
+                self.wait(lambda: self.read(self.existing + "/first.md") == "incoming", "folder replaced file")
+            else:
+                self.shot_state("folders", "Combine them into one folder")
+                self.click_button("Combine them into one folder")
+                self.shot_state("inside-folders", "have the same names")
+                self.click_button("Replace all 2")
+                self.wait(lambda: self.read(self.existing + "/first.md") == "incoming", "first folder child")
+                self.wait(lambda: not self.exists(self.incoming), "empty source folder moved")
+                self.click_button("Undo")
+                self.wait(lambda: self.read(self.incoming + "/second.md") == "incoming", "restored folder child")
+                assert self.read(self.existing + "/second.md") == "previous"
+        else:
+            self.select_source(copy=number == 3)
+            if number == 10:
+                self.checked(f"rm {q(self.incoming)}")
+            if number == 11:
+                self.write(self.incoming + ".saving", "editor atomic save")
+                self.checked(f"mv {q(self.incoming + '.saving')} {q(self.incoming)}")
+            if number == 13:
+                self.checked(f"chflags uchg {q(self.existing)}")
+            self.paste()
+            if number == 10:
+                self.shot_state("missing-before-paste", "Nothing to paste")
+                assert self.read(self.existing) == "previous"
+                return
+            self.wait(lambda: self.find("Replace the one in", contains=True), "replacement choices")
+            assert self.read(self.existing) == "previous"
+            if number == 12:
+                self.checked(f"rm {q(self.existing)}")
+                self.shot_state("destination-gone", "Nothing is in the way any more")
+                self.click_button("Move it here")
+                self.wait(lambda: self.read(self.existing) == "incoming", "file moved")
+                assert not self.exists(self.incoming)
+                return
+            if number == 14:
+                self.checked(f"rm {q(self.incoming)}")
+                self.shot_state("source-gone", "is no longer in")
+                self.click_button("OK")
+                assert self.read(self.existing) == "previous"
+                return
+            if number == 13:
+                self.shot_state("locked", "It’s locked")
+                self.key(36)
+                self.wait(lambda: self.exists(self.target + "/cover-notes (2).txt"), "locked version kept")
+                assert self.read(self.existing) == "previous"
+                self.checked(f"chflags nouchg {q(self.existing)}")
+                return
+            if number == 11:
+                self.shot_state("edited", "Edited after you cut it")
+            else:
+                self.capture("review")
+            self.click_button("Replace the one in")
+            self.assert_replaced("editor atomic save" if number == 11 else "incoming", copied=number == 3)
+            if number == 9:
+                self.capture("replaced")
+            if number == 9:
+                self.click_button("Undo")
+                self.wait(lambda: self.read(self.existing) == "previous" and self.read(self.incoming) == "incoming",
+                          "both original versions")
+                self.capture("undo")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("vm")
+    parser.add_argument("--standalone-zip", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--themes", default="daybreak,sovereign")
+    parser.add_argument("--states", default=",".join(map(str, range(1, 15))))
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    walk = ReplacementWalk(args.vm, args.out)
+    walk.prepare(args.standalone_zip)
+    for theme in args.themes.split(","):
+        walk.theme = theme
+        walk.settings(theme)
+        for number in map(int, args.states.split(",")):
+            try:
+                walk.state(number)
+                walk.record(f"{theme} state {number}", True)
+            except (RuntimeError, AssertionError) as error:
+                walk.record(f"{theme} state {number}", False, str(error))
+                walk.capture("failed")
+            finally:
+                if not walk.quit():
+                    raise RuntimeError("RichFiles did not quit in the guest")
+    previous.run([HERE / "guest.sh", args.vm, "--pull",
+                  "/Users/admin/Library/Logs/RichOS/richfiles-timing.jsonl", args.out / "timing.jsonl"])
+    return 0 if walk.checks and all(check["ok"] for check in walk.checks) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

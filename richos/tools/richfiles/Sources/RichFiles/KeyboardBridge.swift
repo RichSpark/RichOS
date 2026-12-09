@@ -209,6 +209,10 @@ struct KeyboardBridge: NSViewRepresentable {
                 return perform?(action) == true
             }
             if let preset, shortcuts[preset] == nil { return perform?(preset) == true }
+            let alternate = BrowserShortcut.preset(!windowsKeys)[chord]
+            if let alternate, [.cut, .copy, .paste, .undo].contains(alternate), shortcuts[alternate] == nil {
+                return perform?(alternate) == true
+            }
             if modifiers.isEmpty || modifiers == .shift {
                 let extend = modifiers == .shift
                 switch event.keyCode {

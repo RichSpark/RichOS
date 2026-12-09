@@ -45,6 +45,7 @@ struct BrowserView: View {
     @State private var listRows = 12
     @State private var iconColumns = 4
     @State private var detailsViewport = DetailsViewport()
+    @State private var dropTarget: URL?
     @State private var dropOperation: DropOperation?
     @State private var dropDestination: BrowserTransferDestination?
     @State private var destinationRefresh = UUID()
@@ -108,6 +109,11 @@ struct BrowserView: View {
                 }
                 .font(BrowserTypography.reading(16 * textSize.scale))
                 .background(palette.pane)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: BrowserToolbarHeight.self, value: geometry.size.height)
+                    }
+                }
                 .layoutValue(key: BrowserLayoutKey.self, value: .toolbar)
                 if sidebarVisible {
                     sidebar.font(BrowserTypography.reading(16 * textSize.scale))
@@ -166,10 +172,15 @@ struct BrowserView: View {
         .onChange(of: model.showHidden) { _ in configureQuickInfo() }
         .onChange(of: model.tabs.map(\.folder)) { _ in sessionChanged() }
         .onChange(of: model.currentTabID) { _ in sessionChanged() }
-        .onReceive(actions.cutReplacement) { request in
-            guard model.transferVisit == request.visit, sheet == nil else { return }
-            quickInfo.hide()
-            sheet = .cutReplacement(request.transfer)
+        .onReceive(actions.$replacementReview) { review in
+            if review?.request.reviewVisit == model.transferVisit {
+                quickInfo.hide()
+                toolbarTooltip.hide()
+            }
+        }
+        .onReceive(actions.replacementRestored) { references in
+            let local = references.filter { BrowserTransferJob.isSameFolder($0.url, model.folder) }
+            if !local.isEmpty { model.selectCreatedItems(local) }
         }
         .onReceive(actions.mutations) { arrival in
             // Undo Rename (and Redo) keep the sidebar's open branches open, as the rename did.
@@ -281,6 +292,8 @@ struct BrowserView: View {
                             .fontWeight(path == model.breadcrumbs.last ? .semibold : .regular)
                             .foregroundStyle(path == model.breadcrumbs.last ? palette.ink : palette.muted)
                             .help(path.path)
+                            .modifier(BrowserFolderDrop(folder: path, title: path.lastPathComponent,
+                                proposal: folderDropProposal, receive: receiveFolderDrop))
                         }
                     }
                 }
@@ -379,7 +392,7 @@ struct BrowserView: View {
                                 FolderTreeRow(url: url, title: url.lastPathComponent, symbol: "pin",
                                               current: model.folder, showHidden: model.showHidden,
                                               reveal: reveal(for: url), revision: treeRevision, tree: folderTree,
-                                              open: model.openFolder, opened: { showOpened($0, scroll) }, isPin: true)
+                                              open: model.openFolder, opened: { showOpened($0, scroll) }, drop: folderDrop, isPin: true)
                                     .contextMenu {
                                         Button("Remove from Quick Access") { model.removeFavorite(url) }
                                         Button("Move Up") { model.moveFavorite(from: IndexSet(integer: index), to: index - 1) }
@@ -404,7 +417,7 @@ struct BrowserView: View {
                                 FolderTreeRow(url: place.url, title: place.title, symbol: place.symbol,
                                               current: model.folder, showHidden: model.showHidden,
                                               reveal: reveal(for: place.url), revision: treeRevision, tree: folderTree,
-                                              open: model.openFolder, opened: { showOpened($0, scroll) })
+                                              open: model.openFolder, opened: { showOpened($0, scroll) }, drop: folderDrop)
                             }
                             ForEach(model.volumes) { volume in
                                 HStack(alignment: .top, spacing: 1) {
@@ -413,7 +426,7 @@ struct BrowserView: View {
                                                   current: model.folder, showHidden: model.showHidden,
                                                   reveal: reveal(for: volume.url), revision: treeRevision,
                                                   tree: folderTree, open: model.openFolder, opened: { showOpened($0, scroll) },
-                                                  volume: volume)
+                                                  drop: folderDrop, volume: volume)
                                     if volume.isEjectable == true {
                                         barButton("Eject \(volume.name)", "eject", compact: true) { eject(volume) }
                                             .disabled(actions.busy)
@@ -566,14 +579,8 @@ struct BrowserView: View {
                     .disabled(model.selected.isEmpty || actions.busy)
                 barButton("Copy", "doc.on.doc", showTitle: labeled, toolbarHelp: true) { _ = perform(.copy) }
                     .disabled(model.selected.isEmpty)
-                Menu {
-                    Button("Paste") { paste() }
-                    Button("Paste, Skip Conflicts") { paste(.skip) }
-                    Button("Paste, Keep Both") { paste(.keepBoth) }
-                } label: { barLabel("Paste", "clipboard", labeled) }
-                    .accessibilityLabel("Paste")
-                    .disabled(!actions.canScheduleTransfer || !writableFolder)
-                    .background { toolbarTooltip.anchor("Paste", scheme: scheme) }
+                barButton("Paste", "clipboard", showTitle: labeled, toolbarHelp: true) { paste() }
+                    .disabled(!actions.canScheduleTransfer || !actions.pasteAvailable || !writableFolder)
                 barButton("Rename", "pencil", showTitle: labeled, toolbarHelp: true) { _ = perform(.rename) }
                     .disabled(model.selected.count != 1 || actions.busy)
                 barButton("Move to Trash", "trash", showTitle: labeled, visibleTitle: "Trash", toolbarHelp: true) {
@@ -690,18 +697,33 @@ struct BrowserView: View {
                     .accessibilityLabel("Reading files")
             }
             if let dropOperation {
-                Text(dropOperation == .move ? "Move here" : "Copy here")
+                Text((dropOperation == .move ? "Move to " : "Copy to ") + (dropTarget?.lastPathComponent ?? model.folder.lastPathComponent))
                     .padding(7).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
                     .padding(8).allowsHitTesting(false)
             }
         }
         .background(palette.pane)
         .coordinateSpace(name: "richfiles-items")
+        .overlay(alignment: .topLeading) {
+            if dropOperation != nil, let dropTarget, let frame = rowFrames[dropTarget] {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(palette.selectionFill.opacity(0.35))
+                    .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(palette.signal, style: StrokeStyle(lineWidth: 2, dash: [5, 4])) }
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.minX, y: frame.minY)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay { dragSurface.allowsHitTesting(false) }
+        .overlay(alignment: .bottom) {
+            if let message = actions.replacementFeedback, message.visit == model.transferVisit {
+                BrowserReplacementToast(message: message, actions: actions).id(message.id)
+            }
+        }
         .onPreferenceChange(RowFramesKey.self) { rowFrames = $0 }
         .onPreferenceChange(FileColumnFrameKey.self) { fileColumnFrame = $0 }
         .onDrop(of: [UTType.fileURL.identifier, BrowserDragSelection.type], delegate: BrowserDropTarget(
-            proposal: proposeDrop, exited: { dropOperation = nil }, receive: receiveDrop
+            proposal: proposeDrop, exited: { dropOperation = nil }, receive: { receiveDrop($0, at: $1) }
         ))
         .contextMenu { folderMenu }
     }
@@ -1326,7 +1348,7 @@ struct BrowserView: View {
             Button("Cut") { withReferences(entries) { actions.copy($0, cut: true) } }
             Button("Copy") { withReferences(entries) { actions.copy($0) } }
             Button("Paste") { paste() }
-                .disabled(!actions.canScheduleTransfer || !writableFolder)
+                .disabled(!actions.canScheduleTransfer || !actions.pasteAvailable || !writableFolder)
             Button("Create ZIP…") {
                 guard let destination = currentDropDestination else {
                     feedback = "The destination folder is unavailable. Refresh this folder and try again."
@@ -1407,7 +1429,7 @@ struct BrowserView: View {
         creationMenu
         Divider()
         Button("Paste") { paste() }
-                .disabled(!actions.canScheduleTransfer || !writableFolder)
+                .disabled(!actions.canScheduleTransfer || !actions.pasteAvailable || !writableFolder)
         Button("Copy Current Path") { copyPaths([model.folder]) }
         Button("Expand to Current Folder") { expandToCurrentFolder() }
         Button("Workspaces…") { sheet = .workspaces }
@@ -1898,13 +1920,13 @@ struct BrowserView: View {
         !model.isDisconnected && model.currentVolume?.isReadOnly != true
     }
 
-    private func paste(_ conflict: BrowserConflictPolicy? = nil) {
-        guard writableFolder, actions.canScheduleTransfer else { return }
+    private func paste() {
+        guard writableFolder, actions.canScheduleTransfer, actions.pasteAvailable else { return }
         guard let destination = currentDropDestination else {
             feedback = "The destination folder is unavailable. Refresh this folder and try again."
             return
         }
-        actions.paste(into: destination.url, conflict: conflict, destination: destination,
+        actions.paste(into: destination.url, destination: destination,
                       revealIn: model.transferVisit)
     }
 
@@ -1925,6 +1947,7 @@ struct BrowserView: View {
             return DropProposal(operation: .forbidden)
         }
         let operation: DropOperation
+        dropTarget = dropFolder(at: info.location)?.url
         if let drag = actions.currentDrag, BrowserDragSurface.pasteboardToken == drag.token {
             let folder = dropFolder(at: info.location)
             if drag.containsDropFolder(folder?.url ?? destination.url, identity: folder?.identity ?? destination.identity) {
@@ -1940,12 +1963,29 @@ struct BrowserView: View {
         return DropProposal(operation: operation)
     }
 
-    private func receiveDrop(_ providers: [NSItemProvider], at point: CGPoint) -> Bool {
+    private func folderDrop(_ url: URL, _ title: String) -> BrowserFolderDrop {
+        BrowserFolderDrop(folder: url, title: title, proposal: folderDropProposal, receive: receiveFolderDrop)
+    }
+
+    private func folderDropProposal(_ url: URL) -> DropOperation {
+        guard actions.canScheduleTransfer else { return .forbidden }
+        guard let drag = actions.currentDrag, BrowserDragSurface.pasteboardToken == drag.token else { return .copy }
+        guard let target = try? BrowserTransferDestination(folder: url),
+              !drag.containsDropFolder(target.url, identity: target.identity) else { return .forbidden }
+        return drag.moves(to: target, option: NSEvent.modifierFlags.contains(.option)) ? .move : .copy
+    }
+
+    private func receiveFolderDrop(_ providers: [NSItemProvider], _ url: URL) -> Bool {
+        receiveDrop(providers, at: .zero, fixedFolder: url)
+    }
+
+    private func receiveDrop(_ providers: [NSItemProvider], at point: CGPoint, fixedFolder: URL? = nil) -> Bool {
         let proposedOperation = dropOperation
         dropOperation = nil
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard let current = currentDropDestination, !fileProviders.isEmpty else { return false }
-        let folder = dropFolder(at: point)
+        let folder = fixedFolder == nil ? dropFolder(at: point) : nil
+        let folderURL = fixedFolder ?? folder?.url
         workspace.select(side)
         let option = NSEvent.modifierFlags.contains(.option)
         let local = BrowserDragSurface.pasteboardToken
@@ -1965,6 +2005,22 @@ struct BrowserView: View {
                 if let local { token = local }
                 else if let provider { token = await Self.dragToken(from: provider) }
                 else { token = nil }
+                let destination: BrowserTransferDestination
+                if let folderURL {
+                    let expected = folder?.identity
+                    destination = try await Task.detached {
+                        try current.verify()
+                        let target = try BrowserTransferDestination(folder: folderURL)
+                        guard expected == nil || target.identity == expected else {
+                            throw FileOperationError.folderChanged(folderURL)
+                        }
+                        return target
+                    }.value
+                } else {
+                    destination = current
+                }
+                let sources: [FileReference]
+                let move: Bool
                 if let token {
                     guard let primary = actions.currentDrag?.primary.url,
                           urls.contains(where: { $0.path == primary.path }),
@@ -1972,27 +2028,16 @@ struct BrowserView: View {
                         feedback = "The drag selection expired. Select the items again."
                         return
                     }
-                    guard !drag.containsDropFolder(folder?.url ?? current.url,
-                                                   identity: folder?.identity ?? current.identity) else { return }
-                    if let folder {
-                        let destination = try await Task.detached {
-                            try current.verify()
-                            let target = try BrowserTransferDestination(folder: folder.url)
-                            guard target.identity == folder.identity else {
-                                throw FileOperationError.folderChanged(folder.url)
-                            }
-                            return target
-                        }.value
-                        actions.transfer(drag.sources, into: destination.url,
-                                         move: drag.moves(to: destination, option: option), destination: destination)
-                    } else {
-                        let move = proposedOperation == .move && drag.moves(to: current, option: option)
-                        actions.transfer(drag.sources, into: current.url, move: move, destination: current, revealIn: visit)
-                    }
+                    guard !drag.containsDropFolder(destination.url, identity: destination.identity) else { return }
+                    sources = drag.sources
+                    move = (folderURL != nil || proposedOperation == .move) && drag.moves(to: destination, option: option)
                 } else {
-                    let sources = try await Task.detached { try urls.map { try FileReference(url: $0) } }.value
-                    actions.transfer(sources, into: current.url, move: false, destination: current, revealIn: visit)
+                    let locations = urls
+                    sources = try await Task.detached { try locations.map { try FileReference(url: $0) } }.value
+                    move = false
                 }
+                actions.transfer(sources, into: destination.url, move: move, destination: destination,
+                                 revealIn: destination.url.path == current.url.path ? visit : nil, reviewIn: visit)
             } catch { feedback = error.localizedDescription }
         }
         return true
@@ -2053,9 +2098,6 @@ struct BrowserView: View {
         case .duplicates(let folder): DuplicateSheet(folder: folder, openFolder: model.openFolder)
         case .compare(let folder): CompareFoldersSheet(first: folder, actions: actions, openFolder: model.openFolder)
         case .checksum(let reference): ChecksumSheet(file: reference)
-        case .cutReplacement(let transferID):
-            CutReplacementSheet(actions: actions, transferID: transferID)
-                .modifier(BrowserAppearance())
         case .trash: TrashSheet(actions: actions)
         case .trashFailures(let sources): TrashFailuresSheet(sources: sources, actions: actions)
         case .operationIssues(let issues): OperationIssuesSheet(issues: issues)
@@ -2101,7 +2143,7 @@ struct BrowserView: View {
         case .up: return model.folder.path != "/"
         case .undo: return actions.undoName != nil && !actions.busy
         case .redo: return actions.redoName != nil && !actions.busy
-        case .paste: return actions.canScheduleTransfer && writableFolder
+        case .paste: return actions.canScheduleTransfer && actions.pasteAvailable && writableFolder
         case .newFolder: return !actions.busy && writableFolder
         case .switchPane: return workspace.isSplit
         default: return true
@@ -2319,6 +2361,48 @@ private struct SelectionContent<Content: View>: View {
     var body: some View { content(selection) }
 }
 
+private struct BrowserFolderDrop: ViewModifier {
+    let folder: URL
+    let title: String
+    let proposal: (URL) -> DropOperation
+    let receive: ([NSItemProvider], URL) -> Bool
+    @Environment(\.colorScheme) private var scheme
+    @State private var operation: DropOperation?
+
+    func body(content: Content) -> some View {
+        let palette = BrowserPalette(scheme)
+        content
+            .contentShape(Rectangle())
+            .overlay {
+                if operation != nil {
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(palette.signal, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let operation {
+                    Text((operation == .move ? "Move to " : "Copy to ") + title)
+                        .padding(6)
+                        .background(palette.floating, in: RoundedRectangle(cornerRadius: 6))
+                        .offset(y: 28)
+                        .fixedSize()
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [UTType.fileURL.identifier, BrowserDragSelection.type], delegate: BrowserDropTarget(
+                proposal: { _ in
+                    let next = proposal(folder)
+                    operation = next == .forbidden ? nil : next
+                    return DropProposal(operation: next)
+                }, exited: { operation = nil }, receive: { providers, _ in
+                    operation = nil
+                    return receive(providers, folder)
+                }
+            ))
+    }
+}
+
 private struct BrowserDropTarget: DropDelegate {
     let proposal: (DropInfo) -> DropProposal
     let exited: () -> Void
@@ -2460,6 +2544,7 @@ private struct FolderTreeRow: View {
     @ObservedObject var tree: FolderTreeState
     let open: (URL) -> Void
     let opened: ([String]) -> Void
+    var drop: ((URL, String) -> BrowserFolderDrop)?
     var isPin = false
     var volume: VolumeInfo?
     var level = 0
@@ -2499,12 +2584,16 @@ private struct FolderTreeRow: View {
         let palette = BrowserPalette(scheme)
         let here = current.standardizedFileURL.path == url.standardizedFileURL.path
         VStack(alignment: .leading, spacing: 0) {
-            row(palette, here: here).id(id)
+            if let drop {
+                row(palette, here: here).modifier(drop(url, title)).id(id)
+            } else {
+                row(palette, here: here).id(id)
+            }
             if expanded {
                 ForEach(children) { entry in
                     FolderTreeRow(url: entry.url, title: entry.name, symbol: "folder", current: current,
                                   showHidden: showHidden, reveal: reveal, revision: revision, tree: tree,
-                                  open: open, opened: opened, level: level + 1, parentID: id)
+                                  open: open, opened: opened, drop: drop, level: level + 1, parentID: id)
                 }
                 if !problem.isEmpty {
                     Text(problem).font(BrowserTypography.reading(14 * textSize.scale)).foregroundStyle(palette.muted)

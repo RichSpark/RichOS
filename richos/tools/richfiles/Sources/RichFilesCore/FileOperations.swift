@@ -36,6 +36,15 @@ public struct FileReference: Equatable, Codable, Sendable {
         self = try parent.reference(named: name)
     }
 
+    /// Clipboard entries follow editor saves at the selected name in the original folder.
+    public func currentAtLocation(allowReplacement: Bool) throws -> FileReference {
+        let current = try FileReference(url: url)
+        guard current.parentIdentity == parentIdentity, allowReplacement || current.identity == identity else {
+            throw FileOperationError.sourceChanged(url)
+        }
+        return current
+    }
+
     fileprivate init(folder: OpenFolder, name: String, status: stat) {
         url = folder.childURL(name)
         identity = FileIdentity(status)
@@ -108,11 +117,17 @@ public struct ReviewedFile: Codable, Sendable {
     public let size: Int64
     public let modified: Date
     let version: FileVersion
+    let descendants: String?
 
-    public init(_ reference: FileReference) throws {
+    public init(_ reference: FileReference, includingFolder: Bool = false) throws {
         let parent = try OpenFolder(reference.parent)
         let status = try parent.verifiedStatus(of: reference)
-        guard status.st_mode & S_IFMT == S_IFREG else {
+        switch status.st_mode & S_IFMT {
+        case S_IFREG:
+            descendants = nil
+        case S_IFDIR where includingFolder:
+            descendants = try TreeInventory(reference, expected: FileVersion(status), isCancelled: { Task.isCancelled }).descendants
+        default:
             throw FileOperationError.replacementRequiresFiles
         }
         self.reference = reference
@@ -663,17 +678,21 @@ public enum FileOperations {
         if isCancelled() { throw CancellationError() }
         let input = source.reference
         let occupant = target.reference
-        guard input.identity != occupant.identity else { throw FileOperationError.replacementRequiresFiles }
+        guard input.identity != occupant.identity, source.descendants == nil || target.descendants == nil else {
+            throw FileOperationError.replacementRequiresFiles
+        }
         let parent = try OpenFolder(input.parent)
         let initial = try parent.verifiedStatus(of: input)
         let destination = try OpenFolder(occupant.parent)
-        guard FileVersion(initial) == source.version else { throw FileOperationError.sourceChanged(input.url) }
+        try checkAncestry(source: initial, destination: destination)
+        try validateReviewed(source, in: parent)
         try validateReviewed(target, in: destination)
 
         let ((installed, previous), remaining) = try stageCopy(
             input, from: parent, initial: initial, into: destination, isCancelled: isCancelled, onProgress: { _, _ in }
         ) { staged in
             if isCancelled() { throw CancellationError() }
+            try validateReviewed(source, in: parent)
             return try replaceKeepingBackup(target, in: destination, sendToTrash: sendToTrash) {
                 try relocate(staged, into: destination, named: occupant.name).moved
             }
@@ -690,11 +709,14 @@ public enum FileOperations {
     ) throws -> ReplaceReceipt {
         let input = source.reference
         let occupant = target.reference
-        guard input.identity != occupant.identity else { throw FileOperationError.replacementRequiresFiles }
+        guard input.identity != occupant.identity, source.descendants == nil || target.descendants == nil else {
+            throw FileOperationError.replacementRequiresFiles
+        }
         guard input.identity.device == occupant.identity.device else { throw FileOperationError.crossVolumeMove }
         let parent = try OpenFolder(input.parent)
         let destination = try OpenFolder(occupant.parent)
         try validateReviewed(source, in: parent)
+        try checkAncestry(source: parent.verifiedStatus(of: input), destination: destination)
         let (installed, previous) = try replaceKeepingBackup(target, in: destination, sendToTrash: sendToTrash) {
             try validateReviewed(source, in: parent)
             return try relocate(input, into: destination, named: occupant.name).moved
@@ -708,6 +730,7 @@ public enum FileOperations {
         if isCancelled() { throw CancellationError() }
         let input = source.reference
         let occupant = target.reference
+        guard source.descendants == nil, target.descendants == nil else { throw FileOperationError.replacementRequiresFiles }
         guard input.identity.device != occupant.identity.device else { throw FileOperationError.crossVolumeMove }
         let parent = try OpenFolder(input.parent)
         let destination = try OpenFolder(occupant.parent)
@@ -895,8 +918,8 @@ public enum FileOperations {
             catch { throw FileOperationError.replacementNeedsReview(occupied.url) }
             throw restoreError
         }
-        guard let reviewedSource = try? ReviewedFile(restoredSource),
-              let reviewedDestination = try? ReviewedFile(restoredDestination) else {
+        guard let reviewedSource = try? ReviewedFile(restoredSource, includingFolder: true),
+              let reviewedDestination = try? ReviewedFile(restoredDestination, includingFolder: true) else {
             throw FileOperationError.replacementNeedsReview(occupied.url)
         }
         return (reviewedSource, reviewedDestination)
@@ -949,7 +972,7 @@ public enum FileOperations {
             catch { throw FileOperationError.replacementNeedsReview(occupant.url) }
             throw publicationError
         }
-        guard let verified = try? ReviewedFile(installed) else {
+        guard let verified = try? ReviewedFile(installed, includingFolder: true) else {
             throw FileOperationError.replacementNeedsReview(occupant.url)
         }
         return (verified, previous)
@@ -959,6 +982,10 @@ public enum FileOperations {
         try parent.verifyLocation()
         let current = try parent.verifiedStatus(of: file.reference)
         guard FileVersion(current) == file.version else { throw FileOperationError.sourceChanged(file.reference.url) }
+        if let descendants = file.descendants {
+            let actual = try TreeInventory(file.reference, expected: file.version, isCancelled: { Task.isCancelled })
+            guard actual.descendants == descendants else { throw FileOperationError.sourceChanged(file.reference.url) }
+        }
     }
 
     private static func stageCopy<Result>(

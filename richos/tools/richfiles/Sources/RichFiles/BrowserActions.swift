@@ -43,7 +43,14 @@ final class BrowserActions: ObservableObject {
     @Published private(set) var mutationRevision = UUID()
     // Deliver each completion to its pane, including back-to-back queued transfers.
     let mutations = PassthroughSubject<BrowserTransferArrival?, Never>()
-    let cutReplacement = PassthroughSubject<(visit: UUID, transfer: UUID), Never>()
+    @Published private(set) var replacementReview: BrowserReplacementReview?
+    @Published private(set) var replacementFeedback: BrowserReplacementFeedback?
+    @Published private var emptyPasteboardGeneration: Int?
+    private var coordinatingReview = false
+    let replacementRestored = PassthroughSubject<[FileReference], Never>()
+
+    var pasteAvailable: Bool { emptyPasteboardGeneration != pasteboard.changeCount }
+
     /// What the last Undo or Redo moved on disk, from where to where, in the order it moved
     /// them, so a view that keeps state by path (the sidebar's open folders) can follow, as
     /// the forward rename already does. Empty after any other change.
@@ -51,7 +58,7 @@ final class BrowserActions: ObservableObject {
 
     var canRestartAfterUpdate: Bool {
         !busy && transfer?.running != true && transferTask == nil && preparingQueue.isEmpty
-            && queuedTransfers.isEmpty && !replacingFile && currentDrag == nil && cutURLs.isEmpty
+            && queuedTransfers.isEmpty && replacementReview == nil && !replacingFile && currentDrag == nil && cutURLs.isEmpty
             && !canRetryTransfer && shelves.isEmpty
             && (undoRedoPersisted || (undoHistory.isEmpty && redoHistory.isEmpty))
     }
@@ -79,6 +86,7 @@ final class BrowserActions: ObservableObject {
         let sources: [FileReference]
         let cut: Bool
         let generation: Int
+        var entries: [URL: FileEntry] = [:]
     }
 
     init(pasteboard: NSPasteboard? = nil, recoveryURL: URL? = nil, peerRecoveryURL: URL? = nil) {
@@ -204,7 +212,9 @@ final class BrowserActions: ObservableObject {
         status = cut ? "Cut \(itemCount(sources.count))." : "Copied \(itemCount(sources.count)) to the clipboard."
     }
 
-    var canScheduleTransfer: Bool { !replacingFile && (!busy || transfer?.running == true) }
+    var canScheduleTransfer: Bool {
+        !replacingFile && replacementReview == nil && !coordinatingReview && (!busy || transfer?.running == true)
+    }
 
     func paste(into folder: URL, conflict: BrowserConflictPolicy? = nil,
                destination: BrowserTransferDestination? = nil, revealIn: UUID? = nil) {
@@ -216,7 +226,8 @@ final class BrowserActions: ObservableObject {
                 folder: folder, move: clipboard.cut, conflict: conflict ?? .skip,
                 clipboardGeneration: clipboard.cut ? clipboard.generation : nil,
                 destination: destination, revealIn: revealIn,
-                confirmCutReplacement: clipboard.cut && conflict == nil
+                confirmReplacement: conflict == nil && revealIn != nil, fromClipboard: true,
+                clipboardEntries: clipboard.entries
             ))
             return
         }
@@ -234,18 +245,21 @@ final class BrowserActions: ObservableObject {
         }
         submitTransfer(BrowserTransferRequest(
             sources: urls.map(BrowserTransferSource.clipboard), folder: folder,
-            move: false, conflict: conflict ?? .skip, clipboardGeneration: nil, destination: destination, revealIn: revealIn
+            move: false, conflict: conflict ?? .skip, clipboardGeneration: nil, destination: destination, revealIn: revealIn,
+            confirmReplacement: conflict == nil && revealIn != nil
         ))
     }
 
     func transfer(
         _ sources: [FileReference], into folder: URL, move: Bool,
-        conflict: BrowserConflictPolicy = .skip, destination: BrowserTransferDestination? = nil, revealIn: UUID? = nil
+        conflict: BrowserConflictPolicy = .skip, destination: BrowserTransferDestination? = nil, revealIn: UUID? = nil,
+        reviewIn: UUID? = nil
     ) {
         submitTransfer(BrowserTransferRequest(
             sources: unique(sources).map(BrowserTransferSource.captured),
             folder: folder, move: move, conflict: conflict,
-            clipboardGeneration: nil, destination: destination, revealIn: revealIn
+            clipboardGeneration: nil, destination: destination, revealIn: revealIn, reviewIn: reviewIn,
+            confirmReplacement: conflict == .skip && reviewIn != nil
         ))
     }
 
@@ -344,7 +358,7 @@ final class BrowserActions: ObservableObject {
     }
 
     private func startNextQueuedTransfer() {
-        guard !busy, !queuePaused, let next = queuedTransfers.first else { return }
+        guard !busy, replacementReview == nil, !queuePaused, let next = queuedTransfers.first else { return }
         switch next.state {
         case .preparing: return
         case .unavailable:
@@ -370,11 +384,6 @@ final class BrowserActions: ObservableObject {
         transfer = nil
         retryRequest = nil
         canRetryTransfer = false
-    }
-
-    func cutReplacementIssues(for transferID: UUID) -> [BrowserTransferIssue] {
-        guard let transfer, transfer.id == transferID, !transfer.running else { return [] }
-        return transfer.issues.filter { $0.conflict?.reviewed != nil }
     }
 
     func replaceConflict(_ issue: BrowserTransferIssue) {
@@ -474,19 +483,26 @@ final class BrowserActions: ObservableObject {
     }
 
     private func setClipboard(_ sources: [FileReference], cut: Bool, generation: Int) {
-        clipboard = ClipboardSelection(sources: sources, cut: cut, generation: generation)
+        clipboard = ClipboardSelection(sources: sources, cut: cut, generation: generation,
+            entries: Dictionary(uniqueKeysWithValues: sources.compactMap { source in
+                (try? FileEntry(url: source.url)).map { (source.url, $0) }
+            }))
         cutURLs = cut ? Set(sources.map(\.url)) : []
     }
 
     private func startTransfer(_ request: BrowserTransferRequest) {
-        guard !request.sources.isEmpty, !busy else { return }
+        guard !busy, !request.sources.isEmpty || !request.combinedFolders.isEmpty else { return }
+        if request.confirmReplacement {
+            prepareReplacement(request)
+            return
+        }
         busy = true
         retryRequest = nil
         canRetryTransfer = false
         issuesAreFromTransfer = true
         issues = []
         let progress = BrowserTransfer(
-            destination: request.folder, move: request.move, total: request.sources.count
+            id: request.reviewID ?? UUID(), destination: request.folder, move: request.move, total: request.sources.count
         )
         transfer = progress
         watchForStall(in: progress.id)
@@ -498,6 +514,130 @@ final class BrowserActions: ObservableObject {
             }
             await self.finishTransfer(result, request: request)
         }
+    }
+
+    private func prepareReplacement(_ request: BrowserTransferRequest) {
+        busy = true
+        coordinatingReview = true
+        let started = ProcessInfo.processInfo.systemUptime
+        let id = UUID()
+        Task {
+            let prepared = await Task.detached(priority: .userInitiated) {
+                Result {
+                    let destination = try request.destination ?? BrowserTransferDestination(folder: request.folder)
+                    try destination.verify()
+                    return BrowserReplacementReview(id: id, request: request, destination: destination)
+                }
+            }.value
+            coordinatingReview = false
+            busy = false
+            switch prepared {
+            case .success(let review):
+                let clashes = review.items.count { $0.incoming != nil && $0.existing != nil }
+                RichFilesDiagnostics.record(.replacementPreflight, id: id, outcome: .complete, started: started,
+                                            total: request.sources.count, confirmed: clashes)
+                if clashes > 0 {
+                    replacementReview = review
+                } else {
+                    completeReplacement(review, items: review.items, decisions: [:], fromPreflight: true)
+                }
+            case .failure:
+                RichFilesDiagnostics.record(.replacementPreflight, id: id, outcome: .unavailable, started: started,
+                                            total: request.sources.count, confirmed: 0)
+                postReplacementFeedback("The destination folder is unavailable.", undo: false, visit: request.reviewVisit)
+                startNextQueuedTransfer()
+            }
+        }
+    }
+
+    func cancelReplacement(_ review: BrowserReplacementReview) {
+        guard replacementReview?.id == review.id else { return }
+        replacementReview = nil
+        RichFilesDiagnostics.record(.replacementReview, id: review.id, outcome: .cancelled,
+                                    started: review.started, total: review.items.count, confirmed: 0)
+        startNextQueuedTransfer()
+    }
+
+    func failReplacement(_ review: BrowserReplacementReview, message: String) {
+        postReplacementFeedback(message, undo: false, visit: review.request.reviewVisit)
+        cancelReplacement(review)
+    }
+
+    func completeReplacement(_ review: BrowserReplacementReview, items: [BrowserReplacementItem],
+                             decisions: [URL: BrowserReplacementChoice], combined: [FileReference] = [],
+                             fromPreflight: Bool = false) {
+        guard !busy, fromPreflight ? replacementReview == nil : replacementReview?.id == review.id else { return }
+        let request = review.request
+        let reviewedByUser = replacementReview != nil
+        replacementReview = nil
+        if reviewedByUser {
+            RichFilesDiagnostics.record(.replacementReview, id: review.id, outcome: .complete,
+                                        started: review.started, total: items.count,
+                                        confirmed: items.count { $0.incoming != nil && decisions[$0.id] != .skip })
+        }
+        let missing = items.filter { $0.incoming == nil }
+        var generation = request.clipboardGeneration
+        if !missing.isEmpty && request.move {
+            let gone = missing.compactMap { try? $0.input.reference() }
+            if !gone.isEmpty { generation = consumeCut(generation, originals: gone) }
+        }
+        let selected = items.filter { $0.incoming != nil && decisions[$0.id] != .skip }
+        if selected.isEmpty && (combined.isEmpty || !request.move) {
+            if let first = missing.first {
+                let name = first.input.url.lastPathComponent
+                let folder = first.input.url.deletingLastPathComponent().lastPathComponent
+                let action = request.move ? "cut" : "copied"
+                if request.fromClipboard, missing.count == request.sources.count {
+                    let board = pasteboard
+                    if clipboard?.generation == board.changeCount {
+                        board.clearContents()
+                        clipboard = nil
+                        cutURLs = []
+                        emptyPasteboardGeneration = board.changeCount
+                    } else if request.move && (board.pasteboardItems ?? []).isEmpty {
+                        emptyPasteboardGeneration = board.changeCount
+                    }
+                }
+                postReplacementFeedback("Nothing to paste. “\(name)” is no longer in “\(folder)”. It was moved or deleted after you \(action) it.",
+                                        undo: false, visit: request.reviewVisit)
+            }
+            startNextQueuedTransfer()
+            return
+        }
+        let sources = selected.map { item -> BrowserTransferSource in
+            if request.fromClipboard, let reference = try? item.input.currentReference(followsEdits: true) {
+                return .captured(reference)
+            }
+            if let entry = item.incoming, let reference = try? entry.operationReference() { return .captured(reference) }
+            return item.input
+        }
+        let reviewed = Dictionary(uniqueKeysWithValues: selected.compactMap { item in
+            item.replacement.map { (item.id, $0) }
+        })
+        var reviewedRequest = BrowserTransferRequest(
+            sources: sources, folder: request.folder, move: request.move, conflict: .skip,
+            clipboardGeneration: generation, destination: request.destination, revealIn: request.revealIn, reviewIn: request.reviewIn)
+        reviewedRequest.decisions = decisions
+        reviewedRequest.fromClipboard = request.fromClipboard
+        reviewedRequest.reviewedTargets = reviewed
+        reviewedRequest.itemDestinations = Dictionary(uniqueKeysWithValues: selected.map { ($0.id, $0.destination) })
+        reviewedRequest.missingNames = missing.map { $0.input.url.lastPathComponent }
+        reviewedRequest.combinedFolders = combined
+        reviewedRequest.reviewID = review.id
+        let duplicate = !request.move && selected.allSatisfy {
+            BrowserTransferJob.isSameFolder($0.input.url, request.folder)
+        }
+        if !duplicate { reviewedRequest.reviewName = review.folderName }
+        startTransfer(reviewedRequest)
+    }
+
+    private func postReplacementFeedback(_ message: String, undo: Bool, visit: UUID?) {
+        status = message
+        replacementFeedback = BrowserReplacementFeedback(message: message, undo: undo, visit: visit)
+    }
+
+    func dismissReplacementFeedback(_ id: UUID) {
+        if replacementFeedback?.id == id { replacementFeedback = nil }
     }
 
     private func setTransfer(_ progress: BrowserTransfer) {
@@ -538,7 +678,39 @@ final class BrowserActions: ObservableObject {
         busy = false
         let changed = result.moves.filter { $0.original.url.absoluteString != $0.moved.url.absoluteString }
         removeMovedShelfItems(changed.map(\.original))
-        let generation = consumeCut(request.clipboardGeneration, originals: result.moves.map(\.original))
+        var replacedOriginals: [FileReference] = []
+        var replacementSteps: [HistoryStep] = []
+        var replacementTrash: [TrashChange] = []
+        var installed: [FileReference] = []
+        for replacement in result.replacements {
+            switch replacement {
+            case .local(let receipt, let source):
+                let previous = BrowserTrashItem(receipt: receipt.previous)
+                replacementTrash.append(.add(previous))
+                if let source {
+                    replacedOriginals.append(source)
+                    replacementSteps.append(.undoMoveReplacement(source, receipt.installed, previous))
+                } else {
+                    replacementSteps.append(.replacement(receipt.installed, previous))
+                }
+                installed.append(receipt.installed.reference)
+            case .crossVolume(let receipt):
+                let source = BrowserTrashItem(receipt: receipt.sourceBackup)
+                let previous = BrowserTrashItem(receipt: receipt.previousTarget)
+                replacementTrash += [.add(source), .add(previous)]
+                replacementSteps.append(.undoCrossVolumeReplacement(receipt, source, previous))
+                replacedOriginals.append(receipt.sourceBackup.original)
+                installed.append(receipt.installed.reference)
+            }
+        }
+        let emptied = result.emptiedFolders.map { BrowserTrashItem(receipt: $0) }
+        let completedOriginals = replacedOriginals + result.emptiedFolders.map(\.original)
+        removeMovedShelfItems(completedOriginals)
+        let generation = consumeCut(request.clipboardGeneration, originals: result.moves.map(\.original) + completedOriginals)
+        replacementTrash += emptied.map(TrashChange.add)
+        for partial in result.partialReplacements {
+            replacementTrash += changes(for: partial, known: trashItems)
+        }
         if !result.retry.isEmpty, let destination = result.destination {
             retryRequest = BrowserTransferRequest(
                 sources: result.retry, folder: request.folder, move: request.move, conflict: request.conflict,
@@ -547,7 +719,7 @@ final class BrowserActions: ObservableObject {
             canRetryTransfer = true
         }
         let errors = result.progress.issues.map { "\($0.name): \($0.message)" }
-        let succeeded = request.move ? changed.count : result.progress.succeeded
+        let succeeded = request.move ? changed.count + installed.count + emptied.count : result.progress.succeeded
         let unchanged = result.moves.count - changed.count
         let noMove = unchanged > 0 ? " \(itemCount(unchanged)) already in the destination." : ""
         let operation = request.move ? "Moved" : "Copied"
@@ -560,7 +732,24 @@ final class BrowserActions: ObservableObject {
         if duplicates.count == 1, succeeded == 1, request.sources.count == 1, lead.isEmpty {
             message = "Copied as “\(duplicates[0].url.lastPathComponent)”."
         }
-        let items = request.move ? changed.map(\.moved) : result.copies
+        if let folder = request.reviewName {
+            if !result.progress.issues.isEmpty {
+                message = succeeded == 0 ? "Couldn’t \(request.move ? "move" : "copy") the files into “\(folder)”." :
+                    "\(operation) \(succeeded) items into “\(folder)”. Some items couldn’t be transferred."
+            } else if installed.count == 1 && succeeded == 1, let item = installed.first {
+                message = "Replaced “\(item.url.lastPathComponent)” in “\(folder)”."
+            } else if !installed.isEmpty {
+                let other = succeeded - installed.count - emptied.count
+                message = "Replaced \(other == 0 ? "all " : "")\(installed.count) files in “\(folder)”" +
+                    (other > 0 ? " and \(operation.lowercased()) \(itemCount(other))." : ".")
+            } else {
+                message = "\(operation) \(itemCount(succeeded)) into “\(folder)”."
+            }
+            if !request.missingNames.isEmpty {
+                message += " Left out: " + request.missingNames.map { "“" + $0 + "”" }.joined(separator: ", ") + "."
+            }
+        }
+        let items = (request.move ? changed.map(\.moved) : result.copies) + installed
         let arrival = request.revealIn.flatMap { visit in
             items.isEmpty ? nil : BrowserTransferArrival(visit: visit, id: result.progress.id,
                 started: ProcessInfo.processInfo.systemUptime, items: items)
@@ -568,15 +757,18 @@ final class BrowserActions: ObservableObject {
         let saved = finishMutation(MutationResult(
             message: message,
             issues: errors,
-            changed: request.move ? !changed.isEmpty : succeeded > 0,
-            undo: duplicates.isEmpty ? history.undo : duplicates.reversed().map(HistoryStep.trash),
-            trashChanges: history.trash
-        ), title: duplicates.isEmpty ? "Move" : "Duplicate", arrival: arrival)
-        if saved, let journal = result.journal { clearSettledTransfer { try journal.discard() } }
-        if request.confirmCutReplacement, !result.progress.cancelled, let visit = request.revealIn,
-           !cutReplacementIssues(for: result.progress.id).isEmpty {
-            cutReplacement.send((visit, result.progress.id))
+            changed: succeeded > 0 || !result.partialReplacements.isEmpty,
+            undo: emptied.reversed().filter(\.canRestore).map(HistoryStep.restoreEmpty) +
+                Array(replacementSteps.reversed()) + history.undo +
+                (request.reviewName != nil ? result.copies.reversed().map(HistoryStep.trash) :
+                    duplicates.reversed().map(HistoryStep.trash)),
+            trashChanges: history.trash + replacementTrash
+        ), title: installed.isEmpty ? (duplicates.isEmpty ? operation == "Moved" ? "Move" : "Copy" : "Duplicate") : "Replace",
+           arrival: arrival)
+        if request.reviewName != nil {
+            postReplacementFeedback(message, undo: succeeded > 0, visit: request.reviewVisit)
         }
+        if saved, let journal = result.journal { clearSettledTransfer { try journal.discard() } }
         queuePaused = !queuedTransfers.isEmpty && (result.progress.cancelled || !result.progress.issues.isEmpty)
         startNextQueuedTransfer()
     }
@@ -872,7 +1064,10 @@ final class BrowserActions: ObservableObject {
         }
     }
 
-    func undo() { replay(undo: true) }
+    func undo() {
+        replacementFeedback = nil
+        replay(undo: true)
+    }
     func redo() { replay(undo: false) }
 
     @discardableResult
@@ -881,7 +1076,7 @@ final class BrowserActions: ObservableObject {
         onResult: ((MutationResult) -> Void)? = nil,
         _ operation: @escaping @Sendable () throws -> MutationResult
     ) -> Task<Void, Never>? {
-        guard !busy else { return nil }
+        guard !busy, replacementReview == nil else { return nil }
         busy = true
         issuesAreFromTransfer = false
         issues = []
@@ -946,7 +1141,7 @@ final class BrowserActions: ObservableObject {
     }
 
     private func replay(undo: Bool) {
-        guard !busy, let group = undo ? undoHistory.last : redoHistory.last else { return }
+        guard !busy, replacementReview == nil, let group = undo ? undoHistory.last : redoHistory.last else { return }
         busy = true
         issuesAreFromTransfer = false
         issues = []
@@ -975,6 +1170,9 @@ final class BrowserActions: ObservableObject {
                 issues = [issue]
             }
             notifyMutation(moves: result.inverse.reversed().compactMap(\.movedPath))
+            if undo, group.title == "Replace" {
+                replacementRestored.send(result.inverse.flatMap(\.restoredByReplacementUndo))
+            }
         }
     }
 
@@ -1052,6 +1250,13 @@ private func moveHistory(for moves: [BrowserCompletedMove]) -> (undo: [HistorySt
     return (undo, trash)
 }
 
+struct BrowserReplacementFeedback: Identifiable {
+    let id = UUID()
+    let message: String
+    let undo: Bool
+    let visit: UUID?
+}
+
 private func itemCount(_ count: Int) -> String { count == 1 ? "1 item" : "\(count) items" }
 
 private struct MutationResult: Sendable {
@@ -1099,6 +1304,17 @@ private enum HistoryStep: Codable, Sendable {
     var movedPath: BrowserMovedPath? {
         guard case .undoMove(let receipt, _) = self else { return nil }
         return BrowserMovedPath(from: receipt.original.url, to: receipt.moved.url)
+    }
+
+    var restoredByReplacementUndo: [FileReference] {
+        switch self {
+        case .redoMoveReplacement(let source, let destination): return [source.reference, destination.reference]
+        case .replacement(let installed, _): return [installed.reference]
+        case .redoCrossVolumeReplacement(let receipt, _):
+            return [receipt.source.reference, receipt.destination.reference]
+        case .undoMove(let receipt, _): return [receipt.moved]
+        default: return []
+        }
     }
 
     func perform() throws -> (inverse: HistoryStep?, trashChanges: [TrashChange]) {

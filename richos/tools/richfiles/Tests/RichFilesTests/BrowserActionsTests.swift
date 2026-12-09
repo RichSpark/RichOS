@@ -682,7 +682,7 @@ final class BrowserActionsTests: XCTestCase {
             defer { observation.cancel() }
 
             actions.copy([first, colliding])
-            try await perform(actions) { actions.paste(into: folder, revealIn: visit) }
+            try await perform(actions) { actions.paste(into: folder, conflict: .skip, revealIn: visit) }
             XCTAssertEqual(arrival?.visit, visit)
             XCTAssertEqual(arrival?.id, actions.transfer?.id)
             let copied = try XCTUnwrap(arrival?.items.first)
@@ -879,6 +879,38 @@ final class BrowserActionsTests: XCTestCase {
             XCTAssertFalse(actions.issues.isEmpty)
             XCTAssertTrue(actions.operationIssues.isEmpty)
             XCTAssertFalse(actions.canRetryTransfer)
+        }
+    }
+
+    @MainActor
+    func testReplacementReviewWaitsForConsentAndUsesTheEditedClipboardVersion() async throws {
+        try await withFixture { root, destination, board in
+            let original = try write("original", named: "Selected.txt", in: root)
+            let existing = try write("existing", named: "Selected.txt", in: destination)
+            let clean = try write("other", named: "Clean.txt", in: root)
+            let actions = BrowserActions(pasteboard: board)
+            actions.copy([original, clean], cut: true)
+            try Data("edited version".utf8).write(to: original.url, options: .atomic)
+
+            let presented = expectation(description: "Collision review presented")
+            let observer = actions.$replacementReview.compactMap { $0 }.prefix(1).sink { _ in presented.fulfill() }
+            defer { observer.cancel() }
+            actions.paste(into: destination, revealIn: UUID())
+            await fulfillment(of: [presented], timeout: 5)
+
+            let review = try XCTUnwrap(actions.replacementReview)
+            let item = try XCTUnwrap(review.items.first { $0.id == original.url })
+            XCTAssertTrue(item.edited)
+            XCTAssertEqual(item.existing?.identity, existing.identity)
+            XCTAssertEqual(try contents(original.url), "edited version")
+            XCTAssertEqual(try contents(existing.url), "existing")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.appendingPathComponent("Clean.txt").path))
+
+            actions.cancelReplacement(review)
+            XCTAssertNil(actions.replacementReview)
+            XCTAssertEqual(try contents(existing.url), "existing")
+            XCTAssertEqual(try contents(clean.url), "other")
+            XCTAssertTrue(actions.isCut(original.url))
         }
     }
 

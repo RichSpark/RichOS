@@ -150,6 +150,7 @@ struct WindowBrowserView: View {
     @State private var switchError = ""
     @State private var showSwitchError = false
     @State private var suiteFrameApplied = false
+    @State private var toolbarHeight: CGFloat = 0
     @State private var closeForWindowlessUpdate = false
     @State private var suiteWindow: SuiteBrowserWindow?
 
@@ -179,13 +180,20 @@ struct WindowBrowserView: View {
         self.desktopRequestID = desktopRequestID
     }
 
+    private var replacementReview: BrowserReplacementReview? {
+        guard let review = actions.replacementReview,
+              let visit = review.request.reviewVisit,
+              workspace.primary.transferVisit == visit || workspace.secondary?.transferVisit == visit else { return nil }
+        return review
+    }
+
     var body: some View {
         ZStack {
             GitBrowserSplit(git: workspace.git) { browserLayout }
                 .opacity(workspace.cleanupFolder == nil ? 1 : 0)
-                .disabled(workspace.cleanupFolder != nil)
-                .allowsHitTesting(workspace.cleanupFolder == nil)
-                .accessibilityHidden(workspace.cleanupFolder != nil)
+                .disabled(workspace.cleanupFolder != nil || replacementReview != nil)
+                .allowsHitTesting(workspace.cleanupFolder == nil && replacementReview == nil)
+                .accessibilityHidden(workspace.cleanupFolder != nil || replacementReview != nil)
             if let folder = workspace.cleanupFolder {
                 DiskCleanupView(folder: folder, actions: actions, volumes: workspace.activeModel.volumes, close: {
                     workspace.cleanupFolder = nil
@@ -198,6 +206,12 @@ struct WindowBrowserView: View {
                 })
             }
         }
+        .overlay {
+            if let review = replacementReview {
+                BrowserReplacementOverlay(review: review, toolbarHeight: toolbarHeight, actions: actions).id(review.id)
+            }
+        }
+        .onPreferenceChange(BrowserToolbarHeight.self) { toolbarHeight = $0 }
         .modifier(BrowserAppearance(setsWindowAppearance: true))
         .background { BrowserWindowReference(report: attachWindow) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notice in
@@ -212,7 +226,7 @@ struct WindowBrowserView: View {
             NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
         ), perform: saveWindowFrame)
         .focusedSceneValue(\.browserCommand) { command in
-            workspace.perform(command)
+            if replacementReview == nil { workspace.perform(command) }
         }
         .alert("Could not open Git in RichFiles", isPresented: $showSwitchError) {
             Button("OK", role: .cancel) {}
@@ -241,7 +255,10 @@ struct WindowBrowserView: View {
         .onChange(of: scenePhase) { if $0 != .active { saveSession() } }
         .onChange(of: restoreSession) { _ in saveSession(rememberWindow: true) }
         .onChange(of: openRequests.requestID) { _ in receiveFolderOpen() }
-        .onDisappear { saveSession() }
+        .onDisappear {
+            if let review = replacementReview { actions.cancelReplacement(review) }
+            saveSession()
+        }
     }
 
     private var browserLayout: some View {
@@ -317,7 +334,7 @@ struct WindowBrowserView: View {
 
     private func pane(_ model: BrowserModel, side: BrowserPaneSide, size: CGSize) -> some View {
         BrowserView(model: model, workspace: workspace, side: side, windowSize: size, actions: actions, shelfID: shelfID,
-                    acceptsKeyboard: { workspace.active == side && workspace.cleanupFolder == nil },
+                    acceptsKeyboard: { workspace.active == side && workspace.cleanupFolder == nil && replacementReview == nil },
                     sessionChanged: { saveSession(rememberWindow: true) })
     }
 
