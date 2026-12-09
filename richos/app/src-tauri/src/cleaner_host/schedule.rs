@@ -2,7 +2,7 @@
 use super::{catalog, host, settings, EVENT};
 use crate::{cleaner_native::Native, AppState};
 use chrono::{DateTime, Duration, Local, Months};
-use richos_core::cleaner::{self, Catalog, Entry, Files, FilingChoice, MoveTime, ScheduledMove};
+use richos_core::cleaner::{self, Catalog, Entry, FilingChoice, MoveTime, ScheduledMove};
 use serde_json::json;
 use std::{path::Path, time::Duration as Wait};
 use tauri::{AppHandle, Emitter, Manager};
@@ -36,15 +36,17 @@ pub(super) fn save_or_file(
     if choice == MoveTime::Now {
         return cleaner::file(db, native, id, root, destination);
     }
-    let mut entry = db.get(id)?;
-    entry.scheduled = Some(ScheduledMove {
+    let entry = db.get(id)?;
+    let scheduled = ScheduledMove {
         choice,
         due_at: deadline(choice, finished_at),
         root: root.to_owned(),
         destination: destination.clone(),
         failed: false,
-    });
-    db.save(&entry)?;
+        retry_at: None,
+        note_prepared: false,
+    };
+    let entry = cleaner::schedule_note(db, native, entry, scheduled)?;
     crate::dictation::log::line(&format!(
         "RichCleaner schedule {}",
         json!({"outcome":"saved","choice":choice})
@@ -58,17 +60,22 @@ pub(super) fn change(
     mut entry: Entry,
     choice: MoveTime,
 ) -> Result<Entry, String> {
+    if choice == MoveTime::Now && entry.scheduled.is_none() && entry.phase == cleaner::Phase::Filed
+    {
+        return Ok(entry);
+    }
     let scheduled = entry
         .scheduled
         .as_mut()
         .ok_or("This file has no scheduled move")?;
     if choice == MoveTime::Now {
-        return move_file(db, native, &entry);
+        return move_file(db, native, entry, true);
     }
     if scheduled.choice != choice || scheduled.failed {
         scheduled.choice = choice;
         scheduled.due_at = deadline(choice, richos_core::util::now_millis());
         scheduled.failed = false;
+        scheduled.retry_at = None;
         entry.problem = None;
         db.save(&entry)?;
         crate::dictation::log::line(&format!(
@@ -79,16 +86,45 @@ pub(super) fn change(
     Ok(entry)
 }
 
-fn move_file(db: &mut Catalog, native: &Native, entry: &Entry) -> Result<Entry, String> {
-    let scheduled = entry
+fn move_file(
+    db: &mut Catalog,
+    native: &Native,
+    mut entry: Entry,
+    immediately: bool,
+) -> Result<Entry, String> {
+    let mut scheduled = entry
         .scheduled
-        .as_ref()
+        .clone()
         .ok_or("This file has no scheduled move")?;
-    let actual = native.inspect(&entry.path)?;
-    if !entry.identity.unchanged(&actual) {
-        return Err("The original has changed. Locate it before trying again".into());
+    let original = native.request(json!({
+        "action":"scheduled-original", "path":entry.path, "identity":entry.identity
+    }))?;
+    if original["download"] == true {
+        let now = richos_core::util::now_millis();
+        if immediately {
+            scheduled.due_at = Some(now);
+        }
+        scheduled.failed = false;
+        scheduled.retry_at = Some(now + 30_000);
+        entry.scheduled = Some(scheduled);
+        entry.problem = Some(
+            "RichCleaner will move this file when it finishes downloading from iCloud.".into(),
+        );
+        db.save(&entry)?;
+        return Ok(entry);
     }
+    let current: cleaner::Identity =
+        serde_json::from_value(original["identity"].clone()).map_err(|e| e.to_string())?;
+    if !entry.identity.same_object(&current) {
+        return Err("Locate the original file".into());
+    }
+    entry.path = original["path"]
+        .as_str()
+        .ok_or("Locate the original file")?
+        .into();
+    entry.identity = current;
     native.request(json!({"action":"root","path":scheduled.root}))?;
+    db.save(&entry)?;
     cleaner::file(
         db,
         native,
@@ -136,16 +172,21 @@ fn run_due(app: &AppHandle) -> Result<(), String> {
             .and_then(|()| db.get(&entry.id))
             .and_then(|current| {
                 if current.scheduled.is_some() {
-                    move_file(&mut db, &native, &current).map(|_| ())
+                    move_file(&mut db, &native, current, false)
+                        .map(|saved| saved.scheduled.is_some())
                 } else {
-                    Ok(())
+                    Ok(false)
                 }
             });
         if let Err(problem) = &result {
             cleaner::recover_entry(&mut db, &native, &entry.id)?;
             let mut current = db.get(&entry.id)?;
             if let Some(scheduled) = current.scheduled.as_mut() {
-                scheduled.failed = true;
+                let retry = problem.contains("downloading from iCloud")
+                    || problem == "The selected file changed. Nothing was replaced"
+                    || problem == "The file changed. Your saved note is still here";
+                scheduled.failed = !retry;
+                scheduled.retry_at = retry.then(|| richos_core::util::now_millis() + 30_000);
                 current.problem = Some(problem.clone());
                 db.save(&current)?;
             }
@@ -153,7 +194,11 @@ fn run_due(app: &AppHandle) -> Result<(), String> {
         crate::dictation::log::line(&format!(
             "RichCleaner schedule {}",
             json!({
-                "outcome": if result.is_ok() {"moved"} else {"needs-attention"},
+                "outcome": match &result {
+                    Ok(false) => "moved",
+                    Ok(true) => "waiting-for-download",
+                    Err(_) => "needs-attention",
+                },
                 "late_ms": richos_core::util::now_millis().saturating_sub(entry.scheduled.and_then(|move_| move_.due_at).unwrap_or(0))
             })
         ));

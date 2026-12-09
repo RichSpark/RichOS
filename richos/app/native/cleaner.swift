@@ -226,6 +226,19 @@ func main(_ r:[String:Any])throws->[String:Any] {
         guard fm.isWritableFile(atPath:root.path),access(root.path,X_OK)==0 else {try fail("The filing folder is not writable")}
         return ["path":root.path]
     case "inspect":return try identity(url(string(r,"path")))
+    case "scheduled-original":
+        let (target, expected) = try original(r)
+        let desktop = try canonical(fm.url(for:.desktopDirectory,in:.userDomainMask,appropriateFor:nil,create:false))
+        guard target.deletingLastPathComponent().standardizedFileURL.path == desktop.path else {
+            try fail("The original is no longer on your Desktop")
+        }
+        if try needsDownload(target) {
+            try? fm.startDownloadingUbiquitousItem(at: target)
+            return ["download":true]
+        }
+        let current = try identity(target, local: false)
+        try same(expected, current, version: false)
+        return ["path":target.path,"identity":current]
     case "resolve", "resolve-local", "open-check", "open-location":
         var (target, actual) = try original(r)
         if r["action"] as? String == "resolve-local", try needsDownload(target) {

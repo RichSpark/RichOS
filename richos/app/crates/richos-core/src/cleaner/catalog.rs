@@ -422,8 +422,14 @@ impl Catalog {
         let mut query = self.db.prepare(
             "SELECT record FROM files
              WHERE json_type(record, '$.scheduled') = 'object'
-               AND (?1 IS NULL OR (json_extract(record, '$.scheduled.failed') = 0
-                    AND json_extract(record, '$.scheduled.dueAt') <= ?1))
+               AND (?1 IS NULL OR (
+                    (json_extract(record, '$.scheduled.failed') = 0
+                     OR json_extract(record, '$.problem') IN (
+                        'The file is downloading from iCloud. Try again when it is available',
+                        'The original has changed. Locate it before trying again',
+                        'No such file or directory'))
+                    AND json_extract(record, '$.scheduled.dueAt') <= ?1
+                    AND coalesce(json_extract(record, '$.scheduled.retryAt'), 0) <= ?1))
              ORDER BY json_extract(record, '$.scheduled.dueAt') IS NULL,
                       json_extract(record, '$.scheduled.dueAt'), id"
         ).map_err(|e| e.to_string())?;

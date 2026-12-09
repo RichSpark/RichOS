@@ -226,6 +226,10 @@ pub struct ScheduledMove {
     pub destination: FilingChoice,
     #[serde(default)]
     pub failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<u64>,
+    #[serde(default)]
+    pub note_prepared: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +292,9 @@ pub fn file(
     if !e.identity.unchanged(&actual) {
         return Err("The file changed. Your saved note is still here".into());
     }
+    if e.scheduled.is_some() && path.parent() != e.path.parent() {
+        return Err("The original is no longer on your Desktop".into());
+    }
     e.path = path;
     let name = e.path.file_name().ok_or("Missing filename")?;
     let destination_for = |folder: &str, existing_only: bool| -> Result<PathBuf> {
@@ -332,7 +339,7 @@ pub fn file(
     e.problem = reason;
     e.phase = Phase::Prepared;
     db.save(&e)?;
-    {
+    if !e.scheduled.as_ref().is_some_and(|scheduled| scheduled.note_prepared) {
         match fs.stage(&e) {
             Ok(Some(staged)) => {
                 e.staged = Some(staged.clone());
@@ -488,34 +495,56 @@ pub fn edit(db: &mut Catalog, fs: &impl Files, id: &str, note: String) -> Result
             return Ok(e);
         }
     };
+    project_note_in_place(db, fs, e)
+}
+
+/// Save the schedule before projecting metadata. The ordinary recovery journal
+/// protects the in-place replacement without introducing a move intent.
+pub fn schedule_note(db: &mut Catalog, fs: &impl Files, mut entry: Entry, mut scheduled: ScheduledMove) -> Result<Entry> {
+    entry.labels = match &scheduled.destination {
+        FilingChoice::Category { labels, .. } => labels.clone(),
+        FilingChoice::Inbox { .. } => vec![],
+    };
+    entry.scheduled = Some(scheduled.clone());
+    db.save(&entry)?;
+    let mut saved = project_note_in_place(db, fs, entry)?;
+    scheduled.note_prepared = true;
+    saved.scheduled = Some(scheduled);
+    db.save(&saved)?;
+    Ok(saved)
+}
+
+fn project_note_in_place(db: &mut Catalog, fs: &impl Files, mut e: Entry) -> Result<Entry> {
     e.return_phase = Some(e.phase.clone());
     e.phase = Phase::Prepared;
     db.save(&e)?;
-    let update = || -> Result<Staged> {
-        let staged = fs
-            .stage(&e)?
-            .ok_or("There is no safe embedded note field")?;
-        Ok(staged)
-    };
-    let result = update().and_then(|staged| {
+    let result = (|| -> Result<()> {
+        let Some(staged) = fs.stage(&e)? else {
+            if e.scheduled.is_none() {
+                return Err("There is no safe embedded note field".into());
+            }
+            e.projection.reason = "This file type has no supported in-file note field".into();
+            return Ok(());
+        };
         e.staged = Some(staged.clone());
         db.save(&e)?;
         let staged = fs.annotate(&e, &staged)?;
         e.staged = Some(staged.clone());
         db.save(&e)?;
-        if staged.projection.mode != "embedded" {
+        if staged.projection.mode == "embedded" {
+            e.identity = fs.replace(&e, &staged)?;
+        } else if e.scheduled.is_none() {
             return Err(staged.projection.reason);
         }
-        e.identity = fs.replace(&e, &staged)?;
         e.projection = staged.projection;
         Ok(())
-    });
+    })();
     if let Err(reason) = result {
         // A native replacement can finish before its process reports an error.
         // Keep the persisted staged identity until recovery reconciles that gap.
-        let pending = db.get(id)?;
+        let pending = db.get(&e.id)?;
         recover_entries(db, fs, vec![pending])?;
-        let mut recovered = db.get(id)?;
+        let mut recovered = db.get(&e.id)?;
         recovered.problem = Some(if recovered.projection.mode == "embedded" {
             "Your note is saved inside the file. Its folder is unchanged".into()
         } else {
@@ -757,7 +786,7 @@ mod tests {
         ] {
             let mut e = entry(&format!("/Desktop/{i}.txt"), "board notes", i);
             e.scheduled = Some(ScheduledMove {
-                choice, due_at, failed, root: "/Library".into(),
+                choice, due_at, failed, retry_at: None, note_prepared: false, root: "/Library".into(),
                 destination: FilingChoice::category("Board", vec![], false),
             });
             db.save(&e).unwrap();

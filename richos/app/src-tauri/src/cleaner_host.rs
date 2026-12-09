@@ -1079,6 +1079,26 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
         .lock()
         .map_err(|_| "File operations unavailable")?;
     let mut db = catalog(&app)?;
+    if action == "move-batch-now" {
+        let mut filed = 0;
+        let mut inbox = 0;
+        let mut waiting = 0;
+        let mut failed = 0;
+        for entry in db.waiting(None)?.into_iter().filter(|entry| entry.batch_id.as_deref() == Some(id.as_str())) {
+            let entry_id = entry.id.clone();
+            match schedule::change(&mut db, &native, entry, MoveTime::Now) {
+                Ok(saved) if saved.scheduled.is_some() => waiting += 1,
+                Ok(saved) if saved.inbox => inbox += 1,
+                Ok(_) => filed += 1,
+                Err(_) => {
+                    cleaner::recover_entry(&mut db, &native, &entry_id)?;
+                    failed += 1;
+                }
+            }
+        }
+        schedule::changed(&app);
+        return Ok(json!({"filed":filed,"inbox":inbox,"scheduled":waiting,"failed":failed}));
+    }
     let mut entry = db.get(&id)?;
     if let Some(choice) = action.strip_prefix("move-time:") {
         let result = schedule::change(&mut db, &native, entry, parse_move_time(choice)?);

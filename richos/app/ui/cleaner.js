@@ -43,6 +43,7 @@
     return `Tap F${view.key || status.key || 1} to finish. ${next}`;
   }
   function moveChip(scheduled) {
+    if (scheduled.retryAt) return "Waiting to move";
     if (scheduled.failed) return "Move needs attention";
     return scheduled.dueAt ? `Moves ${when(scheduled.dueAt)}` : "Stays on your Desktop";
   }
@@ -89,10 +90,15 @@
     else if(e && ["filed","inbox","inbox-pending","draft","error","busy"].includes(view.stage)) controls=actions(e)+button("library","Recent files");
     if(view.stage==="error" && (!e || view.needsFilingFolder)) controls=button("settings","RichCleaner settings")+button("library","Recent files");
     if(batch && ["inbox-pending","busy","batch-result"].includes(view.stage))controls=button("library","Recent files");
-    if (schedule) controls = button("library","Recent files");
+    if (schedule) {
+      controls = e ? openButton(e.id) + button("move-it-now","Move it now",e.id)
+        + button("edit-focus","Edit note",e.id) : button("move-batch-now","Move it now",view.id);
+      controls += button("library","Recent files");
+    }
     let sub=view.message || "";
     if(listening) sub=listeningLine(view);
-    if(schedule?.dueAt) sub=`Then RichCleaner moves it to ${schedule.destination?.Inbox ? "Inbox" : schedule.destination?.Category?.folder || view.moveFolder || "your folder"}.`;
+    if(schedule?.retryAt) sub=e.problem || "RichCleaner is waiting to move this file.";
+    else if(schedule?.dueAt) sub=`Then RichCleaner moves it to ${schedule.destination?.Inbox ? "Inbox" : schedule.destination?.Category?.folder || view.moveFolder || "your folder"}.`;
     if(view.stage==="choosing") sub=batch ? "Cancel keeps the note and leaves the files where they are." : "Cancel keeps the note and leaves the file where it is.";
     if(view.batchResult?.localNote) {
       const count = view.batchResult.localNote;
@@ -162,7 +168,19 @@
       if(action==="settings"){await call("cleaner_open_main",{surface:"cleaner"});return;}
       if(action==="library" || action==="edit-focus"){await call("cleaner_open_window");if(!panel){document.getElementById("cleaner-note")?.focus();}return;}
       if(!panel)await flushEdits();
-      b.disabled=true;const result=await call("cleaner_action",{id,action,note:null});
+      const capture = operation;
+      b.disabled=true;
+      const result=await call("cleaner_action",{id,action:action==="move-it-now" ? "move-time:now" : action,note:null});
+      if(panel && operation.id !== capture.id) return;
+      if(panel && action==="move-it-now"){
+        paintPanel({...capture,entry:result,stage:result.scheduled ? "scheduled" : result.inbox ? "inbox" : "filed"});
+        return;
+      }
+      if(panel && action==="move-batch-now"){
+        paintPanel({...capture,batchResult:result,folder:capture.moveFolder,moveAt:null,
+          message:result.scheduled ? "RichCleaner is waiting for the iCloud download." : ""});
+        return;
+      }
       if(panel && result.id) paintPanel({id:operation.id,stage:action==="undo" ? "draft" : operation.stage,entry:result,noteSaved:true,message:action==="undo" ? "Filing undone. Your note is kept." : ""});
       if(!panel) await load(false);
     }catch(e){tell(e);}finally{
