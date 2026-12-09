@@ -979,7 +979,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
                 | "desktopHandoff" | "wheelSettle" | "desktopReopen" | "desktopResizeSnap" | "updateRestart"
                 | "dockInput" | "dockSource" | "dockApproach" | "dockPreview" | "dockRelease" | "dockPlacement" | "dockReturn"
                 | "settingsRead" | "settingsWrite" | "settingsApply" | "menuReveal" | "commandReveal"),
-            CompanionTiming::Files => matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
+            CompanionTiming::Files => matches!(operation, "listing" | "listingVisible" | "copy" | "move" | "replacementPreflight" | "replacementReview" | "recovery" | "gitHistory" | "gitComparison" | "railVideoFrame"
                 | "suiteRestartRunning" | "richFilesSuiteRestart" | "richGlanceSuiteRestart" | "captureHelperSuiteRestart" | "gesturesSuiteRestart"
                 | "windowPlacement" | "transferStall" | "transferSelection" | "cleanupScan" | "cleanupDuplicates" | "cleanupTrash" | "cleanupDelete"
                 | "openWithDiscovery" | "toolbarTooltip" | "selectionMarquee"
@@ -1482,7 +1482,13 @@ mod tests {
         tooltip["workerMS"] = serde_json::json!(357);
         tooltip["total"] = serde_json::json!(1);
         tooltip["confirmed"] = serde_json::json!(1);
-        write(&scope.logs_root().join("richfiles-timing.jsonl"), &format!("{record}\n{glance}\n{defaults}\n{metadata}\n{captures}\n{cleanup}\n{suite}\n{tooltip}"));
+        let replacement = ["replacementPreflight", "replacementReview"].map(|operation| {
+            let mut sample = record.clone();
+            sample["operation"] = serde_json::json!(operation);
+            sample["filename"] = serde_json::json!("Private replacement filename");
+            sample.to_string()
+        }).join("\n");
+        write(&scope.logs_root().join("richfiles-timing.jsonl"), &format!("{record}\n{glance}\n{defaults}\n{metadata}\n{captures}\n{cleanup}\n{suite}\n{tooltip}\n{replacement}"));
         let mut desktop_delete = record.clone();
         desktop_delete["operation"] = serde_json::json!("desktopDeleteShortcut");
         desktop_delete["path"] = serde_json::json!("/Users/private/Desktop/test.txt");
@@ -1564,6 +1570,9 @@ mod tests {
         assert!(timing.text.contains("operation=transferSelection"));
         assert!(timing.text.contains("operation=openWithDiscovery"));
         assert!(timing.text.contains("operation=toolbarTooltip outcome=complete worker=357ms"));
+        assert!(timing.text.contains("operation=replacementPreflight outcome=canceled worker=145ms"));
+        assert!(timing.text.contains("operation=replacementReview outcome=canceled worker=145ms"));
+        assert!(!timing.text.contains("Private replacement filename"));
         assert!(timing.text.contains("operation=selectionMarquee outcome=canceled"));
         assert!(timing.text.contains("operation=listingVisible"));
         for stage in ["cleanupScan", "cleanupDuplicates", "cleanupTrash", "cleanupDelete"] {

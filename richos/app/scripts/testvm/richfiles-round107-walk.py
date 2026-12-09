@@ -946,7 +946,7 @@ class Walk:
         code, detail = self.keystroke("v", COMMAND)
         if code:
             raise RuntimeError(detail)
-        replace = wait(lambda: self.node("Replace File", "--role", "AXButton"))
+        replace = wait(lambda: self.node("Replace the one in", "--contains", "--role", "AXButton"))
         before = unchanged()
         self.record(f"{theme}: cut and paste prompts before touching either file", replace and before,
                     f"both original contents preserved: {before}")
@@ -959,11 +959,11 @@ class Walk:
         panel = wait(quick_info_windows, seconds=1.5)
         self.record(f"{theme}: Quick Info stays hidden while the replacement popup is open", not panel)
         self.shot(f"{theme}-replace-popup")
-        cancel = self.node("Cancel", "--role", "AXButton")
+        cancel = self.node("Don’t move it", "--contains", "--role", "AXButton")
         if not cancel:
             raise RuntimeError("The replacement popup has no Cancel button")
         self.click(*self.center(cancel))
-        dismissed = wait(lambda: not self.node("Replace File", "--role", "AXButton"))
+        dismissed = wait(lambda: not self.node("Replace the one in", "--contains", "--role", "AXButton"))
         self.record(f"{theme}: Cancel keeps both files", dismissed and unchanged())
 
         paste_menu = self.node("Paste")
@@ -972,16 +972,7 @@ class Walk:
         code, detail = self.click(*self.center(paste_menu))
         if code:
             raise RuntimeError(detail)
-        paste_item = wait(lambda: self.node("Paste", "--role", "AXMenuItem"))
-        if not paste_item:
-            self.record(f"{theme}: toolbar Paste opens the replacement popup", False, "Paste menu item missing")
-            self.shot(f"{theme}-missing-toolbar-paste")
-            self.key(53)
-            return
-        code, detail = self.click(*self.center(paste_item))
-        if code:
-            raise RuntimeError(detail)
-        replace = wait(lambda: self.node("Replace File", "--role", "AXButton"))
+        replace = wait(lambda: self.node("Replace the one in", "--contains", "--role", "AXButton"))
         self.record(f"{theme}: toolbar Paste opens the replacement popup", replace and unchanged())
         if not replace:
             self.shot(f"{theme}-missing-toolbar-replace")

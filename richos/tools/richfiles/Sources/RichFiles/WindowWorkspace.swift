@@ -145,11 +145,13 @@ struct WindowBrowserView: View {
     @SceneStorage("richfiles.windowPlacementSlot.v2") private var savedPlacementSlot = -1
     @State private var appeared = false
     @State private var nativeWindowNumber: Int?
+    @State private var hostsReplacementReview = false
     @State private var placementSlot: BrowserWindowPlacement.Slot?
     @State private var cleanLaunchDeadline: TimeInterval?
     @State private var switchError = ""
     @State private var showSwitchError = false
     @State private var suiteFrameApplied = false
+    @State private var toolbarHeight: CGFloat = 0
     @State private var closeForWindowlessUpdate = false
     @State private var suiteWindow: SuiteBrowserWindow?
 
@@ -179,13 +181,17 @@ struct WindowBrowserView: View {
         self.desktopRequestID = desktopRequestID
     }
 
+    private var replacementReview: BrowserReplacementReview? {
+        hostsReplacementReview ? actions.replacementReview : nil
+    }
+
     var body: some View {
         ZStack {
             GitBrowserSplit(git: workspace.git) { browserLayout }
                 .opacity(workspace.cleanupFolder == nil ? 1 : 0)
                 .disabled(workspace.cleanupFolder != nil)
-                .allowsHitTesting(workspace.cleanupFolder == nil)
-                .accessibilityHidden(workspace.cleanupFolder != nil)
+                .allowsHitTesting(workspace.cleanupFolder == nil && replacementReview == nil)
+                .accessibilityHidden(workspace.cleanupFolder != nil || replacementReview != nil)
             if let folder = workspace.cleanupFolder {
                 DiskCleanupView(folder: folder, actions: actions, volumes: workspace.activeModel.volumes, close: {
                     workspace.cleanupFolder = nil
@@ -198,6 +204,21 @@ struct WindowBrowserView: View {
                 })
             }
         }
+        .overlay {
+            if let review = replacementReview {
+                BrowserReplacementOverlay(review: review, toolbarHeight: toolbarHeight, actions: actions).id(review.id)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let review = actions.replacementReview, !hostsReplacementReview {
+                Text("Finish the replacement review for “\(review.folderName)” to continue file transfers.")
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(.regularMaterial)
+            }
+        }
+        .onPreferenceChange(BrowserToolbarHeight.self) { toolbarHeight = $0 }
         .modifier(BrowserAppearance(setsWindowAppearance: true))
         .background { BrowserWindowReference(report: attachWindow) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notice in
@@ -206,13 +227,16 @@ struct WindowBrowserView: View {
                 workspace.git.refreshOnWindowFocus()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeMainNotification)) { notice in
+            hostsReplacementReview = (notice.object as? NSWindow)?.windowNumber == nativeWindowNumber
+        }
         .onReceive(Publishers.Merge3(
             NotificationCenter.default.publisher(for: NSWindow.didMoveNotification),
             NotificationCenter.default.publisher(for: NSWindow.didResizeNotification),
             NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
         ), perform: saveWindowFrame)
         .focusedSceneValue(\.browserCommand) { command in
-            workspace.perform(command)
+            if replacementReview == nil { workspace.perform(command) }
         }
         .alert("Could not open Git in RichFiles", isPresented: $showSwitchError) {
             Button("OK", role: .cancel) {}
@@ -241,7 +265,9 @@ struct WindowBrowserView: View {
         .onChange(of: scenePhase) { if $0 != .active { saveSession() } }
         .onChange(of: restoreSession) { _ in saveSession(rememberWindow: true) }
         .onChange(of: openRequests.requestID) { _ in receiveFolderOpen() }
-        .onDisappear { saveSession() }
+        .onDisappear {
+            saveSession()
+        }
     }
 
     private var browserLayout: some View {
@@ -317,7 +343,7 @@ struct WindowBrowserView: View {
 
     private func pane(_ model: BrowserModel, side: BrowserPaneSide, size: CGSize) -> some View {
         BrowserView(model: model, workspace: workspace, side: side, windowSize: size, actions: actions, shelfID: shelfID,
-                    acceptsKeyboard: { workspace.active == side && workspace.cleanupFolder == nil },
+                    acceptsKeyboard: { workspace.active == side && workspace.cleanupFolder == nil && replacementReview == nil },
                     sessionChanged: { saveSession(rememberWindow: true) })
     }
 
@@ -354,6 +380,7 @@ struct WindowBrowserView: View {
                 savedPlacementSlot = slot.index
             }
             nativeWindowNumber = window?.windowNumber
+            hostsReplacementReview = window?.isMainWindow == true
             updateTitle(of: window, folder: workspace.activeModel.folder)
         }
         if let window {

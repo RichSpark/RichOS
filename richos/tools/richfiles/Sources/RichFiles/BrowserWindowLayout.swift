@@ -62,6 +62,13 @@ struct BrowserWindowLayout: Layout {
     }
 }
 
+struct BrowserToolbarHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct BrowserPaneDivider: View {
     let name: String
     let resize: (CGFloat) -> Void

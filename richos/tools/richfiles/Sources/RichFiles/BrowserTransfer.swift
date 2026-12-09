@@ -59,7 +59,7 @@ struct BrowserTransfer: Sendable {
         }
     }
 
-    let id = UUID()
+    var id = UUID()
     let destination: URL
     let move: Bool
     let total: Int
@@ -101,6 +101,11 @@ enum BrowserTransferSource: Sendable {
         }
     }
 
+    func currentReference(followsEdits: Bool) throws -> FileReference {
+        let original = try reference()
+        return try original.currentAtLocation(allowReplacement: followsEdits)
+    }
+
     func reference() throws -> FileReference {
         switch self {
         case .captured(let reference): return reference
@@ -118,7 +123,18 @@ struct BrowserTransferRequest: Sendable {
     /// A retry should still apply to the same destination folder.
     let destination: BrowserTransferDestination?
     var revealIn: UUID? = nil
-    var confirmCutReplacement = false
+    var reviewIn: UUID?
+    var reviewVisit: UUID? { reviewIn ?? revealIn }
+    var confirmReplacement = false
+    var fromClipboard = false
+    var clipboardEntries: [URL: FileEntry] = [:]
+    var decisions: [URL: BrowserReplacementChoice] = [:]
+    var reviewedTargets: [URL: BrowserFileConflict.Replacement] = [:]
+    var itemDestinations: [URL: BrowserTransferDestination] = [:]
+    var reviewName: String? = nil
+    var missingNames: [String] = []
+    var combinedFolders: [FileReference] = []
+    var reviewID: UUID?
 }
 
 struct BrowserTransferArrival {
@@ -148,17 +164,13 @@ extension BrowserTransferRequest {
     func pinned() throws -> Self {
         // The worker checks this captured destination again when the queued transfer starts.
         let target = try destination ?? BrowserTransferDestination(folder: folder)
-        let captured = try sources.map { source in
+        let request = Self(sources: confirmReplacement ? sources : try sources.map { source in
             try Task.checkCancellation()
-            let selected = try source.reference()
-            guard try FileReference(url: selected.url) == selected else {
-                throw FileOperationError.sourceChanged(selected.url)
-            }
-            return BrowserTransferSource.captured(selected)
-        }
-        return Self(sources: captured, folder: target.url, move: move, conflict: conflict,
-                    clipboardGeneration: clipboardGeneration, destination: target, revealIn: revealIn,
-                    confirmCutReplacement: confirmCutReplacement)
+            return .captured(try source.currentReference(followsEdits: false))
+        }, folder: target.url, move: move, conflict: conflict,
+                    clipboardGeneration: clipboardGeneration, destination: target, revealIn: revealIn, reviewIn: reviewIn,
+                    confirmReplacement: confirmReplacement, fromClipboard: fromClipboard, clipboardEntries: clipboardEntries)
+        return request
     }
 }
 
@@ -254,6 +266,14 @@ enum BrowserCompletedMove: Codable, Sendable {
 
 struct BrowserTransferResult: Sendable {
     var progress: BrowserTransfer
+    enum Replacement: Sendable {
+        case local(ReplaceReceipt, FileReference?)
+        case crossVolume(CrossVolumeReplacementReceipt)
+    }
+
+    var replacements: [Replacement] = []
+    var emptiedFolders: [TrashReceipt] = []
+    var partialReplacements: [CrossVolumeReplacementNeedsReview] = []
     var moves: [BrowserCompletedMove] = []
     var copies: [FileReference] = []
     /// Copies made into the folder their source is in, named `name - Copy.ext`.
@@ -323,6 +343,10 @@ enum BrowserTransferJob {
                 result.retry.append(contentsOf: request.sources[index...])
                 break
             }
+            let choice = request.decisions[input.url]
+            if choice == .skip { continue }
+            let target = request.itemDestinations[input.url] ?? destination
+            let conflictPolicy: BrowserConflictPolicy = choice == .keepBoth ? .keepBoth : request.conflict
             let name = input.url.lastPathComponent
             result.progress.currentSource = input.url
             result.progress.copyProgress = nil
@@ -337,7 +361,7 @@ enum BrowserTransferJob {
             }
 
             do {
-                try destination.verify()
+                try target.verify()
             } catch {
                 retainUnstarted(request.sources[index...], for: destination.url, in: &result)
                 break
@@ -355,7 +379,7 @@ enum BrowserTransferJob {
             let previousMoves = result.moves.count
             var retrySource: BrowserTransferSource?
             do {
-                let source = try input.reference()
+                let source = try input.currentReference(followsEdits: false)
                 retrySource = .captured(source)
                 let copyStarted = ProcessInfo.processInfo.systemUptime
                 var lastSample: TimeInterval = 0
@@ -384,14 +408,36 @@ enum BrowserTransferJob {
                     publishBytes(.init(source: sample.source, written: sample.written, total: sample.total,
                                        elapsed: sample.elapsed))
                 }
-                if request.move {
+                if choice == .replace, let pair = request.reviewedTargets[input.url],
+                   !Self.isMissing(pair.existing.reference.url) {
+                    let incoming = request.fromClipboard
+                        ? try ReviewedFile(source, includingFolder: true)
+                        : pair.incoming
+                    if request.move && source.identity.device != pair.existing.reference.identity.device {
+                        let replaced = try FileOperations.replaceMoveAcrossVolumes(
+                            incoming, replacing: pair.existing, isCancelled: { Task.isCancelled })
+                        result.replacements.append(.crossVolume(replaced.receipt))
+                        if replaced.remainingStagingFolder != nil {
+                            result.progress.issues.append(.init(name: name, message: "Temporary cleanup failed.", kind: .warning))
+                        }
+                    } else {
+                        let replaced = try request.move
+                            ? FileOperations.replaceMove(incoming, replacing: pair.existing)
+                            : FileOperations.replaceCopy(incoming, replacing: pair.existing,
+                                                         isCancelled: { Task.isCancelled })
+                        result.replacements.append(.local(replaced, request.move ? source : nil))
+                        if replaced.remainingStagingFolder != nil {
+                            result.progress.issues.append(.init(name: name, message: "Temporary cleanup failed.", kind: .warning))
+                        }
+                    }
+                } else if request.move {
                     do {
-                        let receipt = try move(source, into: destination, conflict: request.conflict)
+                        let receipt = try move(source, into: target, conflict: conflictPolicy)
                         result.moves.append(.sameVolume(receipt))
                     } catch FileOperationError.crossVolumeMove {
                         let moved = try FileOperations.moveAcrossVolumes(
-                            source, into: destination.url, expectedFolder: destination.identity,
-                            conflictPolicy: request.conflict == .keepBoth ? .keepBoth : .refuse,
+                            source, into: target.url, expectedFolder: target.identity,
+                            conflictPolicy: conflictPolicy == .keepBoth ? .keepBoth : .refuse,
                             isCancelled: { Task.isCancelled }, onNestedProgress: showNestedBytes,
                             onActivity: reportActivity,
                             onProgress: showBytes, onVerify: {
@@ -410,12 +456,12 @@ enum BrowserTransferJob {
                 } else {
                     // A copy pasted into the folder it came from is a duplicate, as in Windows
                     // File Explorer: Ctrl+C, Ctrl+V makes `name - Copy.ext`, then `- Copy (2)`.
-                    let duplicate = Self.isSameFolder(source.url, destination.url)
+                    let duplicate = Self.isSameFolder(source.url, target.url)
                     let receipt = try FileOperations.copy(
                         source,
-                        into: destination.url,
-                        expectedFolder: destination.identity,
-                        conflictPolicy: duplicate ? .duplicate : request.conflict == .keepBoth ? .keepBoth : .refuse,
+                        into: target.url,
+                        expectedFolder: target.identity,
+                        conflictPolicy: duplicate ? .duplicate : conflictPolicy == .keepBoth ? .keepBoth : .refuse,
                         isCancelled: { Task.isCancelled }, onNestedProgress: showNestedBytes,
                         onActivity: reportActivity, onProgress: showBytes
                     )
@@ -430,6 +476,9 @@ enum BrowserTransferJob {
                     }
                 }
                 result.progress.succeeded += 1
+            } catch let partial as CrossVolumeReplacementNeedsReview {
+                result.partialReplacements.append(partial)
+                result.progress.issues.append(.init(name: name, message: partial.localizedDescription, kind: .failed))
             } catch is CancellationError {
                 result.progress.cancelled = true
                 result.retry.append(retrySource ?? input)
@@ -468,11 +517,30 @@ enum BrowserTransferJob {
             result.progress.revision += 1
             await publish(result.progress)
         }
+        if request.move, !result.progress.cancelled {
+            // Children move first. Trash only verified empty source folders, deepest first,
+            // so Undo can restore the original hierarchy before putting the children back.
+            for source in request.combinedFolders.reversed() {
+                do {
+                    result.emptiedFolders.append(try FileOperations.trashEmptyFolder(source, allowingFinderMetadata: true))
+                } catch FileOperationError.folderNotEmpty {
+                    continue
+                } catch {
+                    result.progress.issues.append(.init(name: source.url.lastPathComponent,
+                        message: "Could not finish combining this folder.", kind: .warning))
+                }
+            }
+        }
         result.progress.currentSource = nil
         result.progress.copyProgress = nil
         result.progress.verifyingCopy = false
         result.progress.running = false
         return result
+    }
+
+    private static func isMissing(_ location: URL) -> Bool {
+        var status = stat()
+        return lstat(location.path, &status) != 0 && errno == ENOENT
     }
 
     static func isSameFolder(_ item: URL, _ folder: URL) -> Bool {
@@ -499,8 +567,8 @@ enum BrowserTransferJob {
         }
     }
 
-    private static func describeConflict(
-        _ source: BrowserTransferSource, existing: URL, move: Bool
+    static func describeConflict(
+        _ source: BrowserTransferSource, existing: URL, move: Bool, includingFolder: Bool = false
     ) -> BrowserFileConflict? {
         guard let incoming = try? source.reference(), let occupant = try? FileReference(url: existing),
               let first = try? FileEntry(url: incoming.url), let second = try? FileEntry(url: occupant.url) else {
@@ -518,7 +586,8 @@ enum BrowserTransferJob {
             return values.volumeSupportsExclusiveRenaming == true && values.volumeIsReadOnly != true
         }
         if canReplace, incoming.identity != occupant.identity,
-           let a = try? ReviewedFile(incoming), let b = try? ReviewedFile(occupant) {
+           let a = try? ReviewedFile(incoming, includingFolder: includingFolder),
+           let b = try? ReviewedFile(occupant, includingFolder: includingFolder) {
             reviewed = .init(incoming: a, existing: b)
         } else {
             reviewed = nil
