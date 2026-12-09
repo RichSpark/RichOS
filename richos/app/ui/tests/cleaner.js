@@ -324,6 +324,27 @@ async function main(){
    assertEqual(await panel.locator(".rf-where").innerText(), "/Documents/RichCleaner/Home/Kitchen/quote.png", "the panel shows the filed path");
    await panel.close();
  });
+ await run.check("a note removed while its panel shows keeps the panel quiet", async () => {
+   const panel = await open(true);
+   await panel.evaluate(() => {
+     const scheduled = {dueAt: Date.now() + 10800000};
+     window.__say({id:"capture-1",stage:"scheduled",entry:{...window.__entry,path:"/Desktop/quote.png",scheduled},noteSaved:true});
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => {
+       if (name !== "cleaner_details") return invoke(name, args);
+       window.__detailsAsked = true;
+       return Promise.reject("Query returned no rows");
+     };
+   });
+   await panel.getByRole("button", {name:"Move it now",exact:true}).waitFor();
+   await panel.evaluate(() => window.__say({stage:"library-changed"}));
+   await panel.waitForFunction(() => window.__detailsAsked === true);
+   // Two painted frames after the refused lookup: any text it was going to write is on screen.
+   await panel.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+   assertEqual(await panel.getByText("Query returned no rows").count(), 0, "no lookup error text in the panel");
+   assertEqual(await panel.getByRole("button", {name:"Edit note",exact:true}).count(), 1, "Edit note is still offered");
+   await panel.close();
+ });
  await run.check("a batch panel keeps only its remaining moves", async () => {
    const page = await open(true);
    await page.evaluate(() => {

@@ -320,8 +320,10 @@
     const batch = shown.batch && (force || shown.batchResult?.scheduled > 0);
     if (!batch && !shown.entry?.scheduled) return;
     const revision = ++panelRefresh;
-    const detail = await call("cleaner_details", batch ? {id:shown.id,batch:true} : {id:shown.entry.id});
-    if (revision !== panelRefresh || shown !== operation) return;
+    // A note removed from RichCleaner meanwhile has no details: the panel keeps what it shows
+    // (Edit note then opens the window's quiet row), never the lookup's own error text.
+    const detail = await call("cleaner_details", batch ? {id:shown.id,batch:true} : {id:shown.entry.id}).catch(() => null);
+    if (!detail || revision !== panelRefresh || shown !== operation) return;
     if (batch) {
       refreshBatchResult(shown, detail.entries);
       return;
