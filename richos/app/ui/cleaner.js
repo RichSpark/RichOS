@@ -18,6 +18,16 @@
   function tell(error) {let target=document.getElementById("cleaner-error");if(!target){target=document.createElement("p");target.id="cleaner-error";target.className="rf-error";target.setAttribute("role","alert");root.prepend(target);}target.textContent=String(error);}
   function noteMode(e) {return e.projection.mode==="embedded" ? "Note inside the file: current" : e.projection.mode==="older" ? "Note saved in RichOS. The note inside the file is older" : `Note saved in RichOS only. ${e.projection.reason || ""}`;}
   function actions(e) {return openButton(e.id)+button("reveal","Show in Folder",e.id)+(e.undo ? button("undo","Undo filing",e.id) : "")+button("edit-focus","Edit note",e.id);}
+  const captureProblems = new Map([
+    ["no-sound", "I can't hear anything. Check that your microphone is on."],
+    ["did-not-catch", "I didn't catch anything. Say the note again."],
+    ["no-microphone", "I need the microphone to hear you."],
+    ["model-missing", "I'm still downloading the voice AI. Try again in a few minutes."],
+    ["no-text-box", "RichCleaner couldn't write down the note. Try again."],
+    ["could-not-write", "RichCleaner couldn't write down the note. Try again."],
+    ["no-accessibility", "Allow RichScribe in Accessibility settings, then try again."],
+    ["voice-still-listening", "Voice mode is still listening. Try again when it stops."],
+  ]);
   const moveChoices = [
     ["now", "Move now"], ["hours", "In 3 hours"], ["day", "In 1 day"],
     ["week", "In 1 week"], ["month", "In 1 month"], ["never", "Never"],
@@ -97,7 +107,8 @@
         + button("edit-focus","Edit note",e.id) : button("move-batch-now","Move it now",view.id);
       controls += button("library","Recent files");
     }
-    let sub=view.message || "";
+    let sub = view.message || "";
+    if (view.stage === "error") sub = captureProblems.get(sub) || sub;
     if(listening) sub=listeningLine(view);
     if(schedule?.retryAt) sub=e.problem || "RichCleaner is waiting to move this file.";
     else if(schedule?.dueAt) sub=`Then RichCleaner moves it to ${schedule.destination?.Inbox ? "Inbox" : schedule.destination?.Category?.folder || view.moveFolder || "your folder"}.`;
