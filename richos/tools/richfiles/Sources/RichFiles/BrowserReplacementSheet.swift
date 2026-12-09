@@ -60,11 +60,7 @@ struct BrowserReplacementSheet: View {
         }
         .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
         .frame(maxWidth: 648)
-        .background {
-            RoundedRectangle(cornerRadius: 14).fill(panel)
-                .shadow(color: .black.opacity(dark ? 0.55 : 0.18), radius: 15, y: 10)
-        }
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.controlLine) }
+        .background(panel)
         .font(BrowserTypography.reading(16))
         .background {
             ReplacementKeys { event in
@@ -396,7 +392,8 @@ struct BrowserReplacementSheet: View {
                          gone: Bool, note: String?, origin: String?, compact: Bool) -> some View {
         let layout = picture ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
         let width: CGFloat? = picture ? nil : compact ? 44 : 50
-        let height: CGFloat = picture ? 104 : compact ? 40 : 58
+        let pictureHeight = min(104, max(56, maximumHeight - 458))
+        let height: CGFloat = picture ? pictureHeight : compact ? 40 : 58
         return layout {
             thumbnail(entry, width: width, height: height).opacity(gone ? 0.35 : 1)
             VStack(alignment: .leading, spacing: 3) {
@@ -580,29 +577,48 @@ struct BrowserReplacementOverlay: View {
     let toolbarHeight: CGFloat
     @ObservedObject var actions: BrowserActions
     @Environment(\.colorScheme) private var scheme
+    @State private var contentHeight: CGFloat?
 
     var body: some View {
         GeometryReader { geometry in
             let top = max(58, toolbarHeight + 8)
             let available = max(0, geometry.size.height - top - 16)
             let width = min(648, max(0, geometry.size.width - 28))
+            let outline = RoundedRectangle(cornerRadius: 14)
+            let palette = BrowserPalette(scheme)
+            let dark = scheme == .dark
             ZStack(alignment: .top) {
-                (scheme == .dark ? Color.black.opacity(0.38) : BrowserPalette.rgb(0x0c1322).opacity(0.22))
+                (dark ? Color.black.opacity(0.38) : BrowserPalette.rgb(0x0c1322).opacity(0.22))
                     .accessibilityHidden(true)
-                ViewThatFits(in: .vertical) {
-                    sheet(width: width, height: available)
-                    ScrollView { sheet(width: width, height: available) }
+                ScrollView(showsIndicators: (contentHeight ?? 0) > available) {
+                    BrowserReplacementSheet(review: review, maximumHeight: available, actions: actions)
+                        .frame(width: width)
+                        .background {
+                            GeometryReader { content in
+                                Color.clear.preference(key: ReplacementContentHeight.self, value: content.size.height)
+                            }
+                        }
                 }
-                .frame(maxWidth: width, maxHeight: available, alignment: .top)
+                .onPreferenceChange(ReplacementContentHeight.self) { height in
+                    if height > 0 { contentHeight = height }
+                }
+                .frame(width: width, height: min(available, contentHeight ?? available))
+                .clipShape(outline)
+                .background {
+                    outline.fill(palette.floating)
+                        .shadow(color: .black.opacity(dark ? 0.55 : 0.18), radius: 15, y: 10)
+                }
+                .overlay { outline.strokeBorder(palette.controlLine) }
                 .padding(.top, top)
             }
         }
     }
 
-    private func sheet(width: CGFloat, height: CGFloat) -> some View {
-        BrowserReplacementSheet(review: review, maximumHeight: height, actions: actions)
-            .frame(width: width)
-            .fixedSize(horizontal: false, vertical: true)
+    private struct ReplacementContentHeight: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+            value = max(value, nextValue())
+        }
     }
 }
 

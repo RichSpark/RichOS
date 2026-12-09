@@ -62,7 +62,7 @@ class ReplacementWalk(previous.Walk):
             next(iter(self.nodes("--value", text, "--contains")), None)
 
     def click_button(self, title):
-        button = self.wait(lambda: self.find(title, contains=True), title)
+        button = self.wait(lambda: self.find(title, contains=True) or self.find(title, "AXLink", contains=True), title)
         code, detail = self.click(*self.center(button))
         if code:
             raise RuntimeError(detail)
@@ -209,7 +209,7 @@ class ReplacementWalk(previous.Walk):
             assert self.read(self.existing) == "previous"
             if number == 6:
                 self.click_button("Choose for each file")
-                self.shot_state("each", "Choose for each file")
+                self.shot_state("each", f"For all {size}")
                 self.click_button("Keep both for all")
                 self.click_button(f"Move {size} Files")
                 self.wait(lambda: self.exists(self.target + "/cover-notes (2).txt"), "kept both")
