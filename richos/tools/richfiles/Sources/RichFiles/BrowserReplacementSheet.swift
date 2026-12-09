@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct BrowserReplacementSheet: View {
     let review: BrowserReplacementReview
+    let maximumHeight: CGFloat
     @ObservedObject var actions: BrowserActions
     @Environment(\.colorScheme) private var scheme
     @State private var items: [BrowserReplacementItem] = []
@@ -36,8 +37,9 @@ struct BrowserReplacementSheet: View {
     private var badgeFill: Color { BrowserPalette.rgb(dark ? 0x2a2617 : 0xefe4c4) }
     private var signal: Color { palette.signal }
 
-    init(review: BrowserReplacementReview, actions: BrowserActions) {
+    init(review: BrowserReplacementReview, maximumHeight: CGFloat, actions: BrowserActions) {
         self.review = review
+        self.maximumHeight = maximumHeight
         self.actions = actions
         _items = State(initialValue: review.items)
     }
@@ -238,7 +240,7 @@ struct BrowserReplacementSheet: View {
                         if item.id != live.last?.id { Divider() }
                     }
                 }
-            }.frame(height: CGFloat(min(live.count, 4)) * 49)
+            }.frame(height: min(CGFloat(min(live.count, 4)) * 49, max(49, maximumHeight - 422)))
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(edge) }
             choiceRows(batchOptions)
             if clean > 0 || inner != nil {
@@ -268,7 +270,7 @@ struct BrowserReplacementSheet: View {
                         eachRow(item)
                     }
                 }.padding(2)
-            }.frame(height: CGFloat(min(live.count, 3)) * 145)
+            }.frame(height: min(CGFloat(min(live.count, 4)) * 136, 470, max(110, maximumHeight - 175)))
             eachFooter
         }
     }
@@ -580,21 +582,27 @@ struct BrowserReplacementOverlay: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        ZStack(alignment: .top) {
-            (scheme == .dark ? Color.black.opacity(0.38) : BrowserPalette.rgb(0x0c1322).opacity(0.22))
-                .accessibilityHidden(true)
-            ViewThatFits(in: .vertical) {
-                sheet
-                ScrollView { sheet }
+        GeometryReader { geometry in
+            let top = max(58, toolbarHeight + 8)
+            let available = max(0, geometry.size.height - top - 16)
+            let width = min(648, max(0, geometry.size.width - 28))
+            ZStack(alignment: .top) {
+                (scheme == .dark ? Color.black.opacity(0.38) : BrowserPalette.rgb(0x0c1322).opacity(0.22))
+                    .accessibilityHidden(true)
+                ViewThatFits(in: .vertical) {
+                    sheet(width: width, height: available)
+                    ScrollView { sheet(width: width, height: available) }
+                }
+                .frame(maxWidth: width, maxHeight: available, alignment: .top)
+                .padding(.top, top)
             }
-            .padding(.top, max(58, toolbarHeight + 8))
-            .padding(.horizontal, 14)
-            .padding(.bottom, 16)
         }
     }
 
-    private var sheet: some View {
-        BrowserReplacementSheet(review: review, actions: actions).fixedSize(horizontal: false, vertical: true)
+    private func sheet(width: CGFloat, height: CGFloat) -> some View {
+        BrowserReplacementSheet(review: review, maximumHeight: height, actions: actions)
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
