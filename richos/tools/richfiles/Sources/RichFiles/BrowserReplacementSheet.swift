@@ -74,7 +74,6 @@ struct BrowserReplacementSheet: View {
         }
         .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
         .frame(maxWidth: 648)
-        .background(panel)
         .font(BrowserTypography.reading(16))
         .background {
             ReplacementKeys { event in
@@ -657,7 +656,7 @@ struct BrowserReplacementOverlay: View {
             let palette = BrowserPalette(scheme)
             let dark = scheme == .dark
             ZStack(alignment: .top) {
-                (dark ? Color.black.opacity(0.38) : BrowserPalette.rgb(0x0c1322).opacity(0.22))
+                Rectangle().fill(dark ? Color.black.opacity(0.38) : BrowserPalette.rgb(0x0c1322).opacity(0.22))
                     .accessibilityHidden(true)
                 ScrollView(showsIndicators: (contentHeight ?? 0) > available) {
                     BrowserReplacementSheet(review: review, maximumHeight: available, actions: actions)

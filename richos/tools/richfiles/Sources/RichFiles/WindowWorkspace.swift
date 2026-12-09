@@ -186,27 +186,31 @@ struct WindowBrowserView: View {
     }
 
     var body: some View {
-        ZStack {
-            GitBrowserSplit(git: workspace.git) { browserLayout }
-                .opacity(workspace.cleanupFolder == nil ? 1 : 0)
-                .disabled(workspace.cleanupFolder != nil)
-                .allowsHitTesting(workspace.cleanupFolder == nil && replacementReview == nil)
-                .accessibilityHidden(workspace.cleanupFolder != nil || replacementReview != nil)
-            if let folder = workspace.cleanupFolder {
-                DiskCleanupView(folder: folder, actions: actions, volumes: workspace.activeModel.volumes, close: {
-                    workspace.cleanupFolder = nil
-                }, openInBrowser: { url, directory in
-                    workspace.cleanupFolder = nil
-                    if directory { workspace.activeModel.openFolder(url) }
-                    else { workspace.activeModel.revealFile(url) }
-                }, titleChanged: { title in
-                    if let number = nativeWindowNumber { NSApp.window(withWindowNumber: number)?.title = title }
-                })
+        GeometryReader { geometry in
+            ZStack {
+                GitBrowserSplit(git: workspace.git) { browserLayout }
+                    .opacity(workspace.cleanupFolder == nil ? 1 : 0)
+                    .disabled(workspace.cleanupFolder != nil)
+                    .allowsHitTesting(workspace.cleanupFolder == nil && replacementReview == nil)
+                    .accessibilityHidden(workspace.cleanupFolder != nil || replacementReview != nil)
+                if let folder = workspace.cleanupFolder {
+                    DiskCleanupView(folder: folder, actions: actions, volumes: workspace.activeModel.volumes, close: {
+                        workspace.cleanupFolder = nil
+                    }, openInBrowser: { url, directory in
+                        workspace.cleanupFolder = nil
+                        if directory { workspace.activeModel.openFolder(url) }
+                        else { workspace.activeModel.revealFile(url) }
+                    }, titleChanged: { title in
+                        if let number = nativeWindowNumber { NSApp.window(withWindowNumber: number)?.title = title }
+                    })
+                }
             }
-        }
-        .overlay {
-            if let review = replacementReview {
-                BrowserReplacementOverlay(review: review, toolbarHeight: toolbarHeight, actions: actions).id(review.id)
+            // Keep the native split view sized to the window content while the review is open.
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .overlay {
+                if let review = replacementReview {
+                    BrowserReplacementOverlay(review: review, toolbarHeight: toolbarHeight, actions: actions).id(review.id)
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
