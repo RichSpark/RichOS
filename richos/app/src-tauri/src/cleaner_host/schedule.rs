@@ -86,6 +86,9 @@ pub(super) fn change(
     Ok(entry)
 }
 
+const DIFFERENT_FILE: &str =
+    "A different file has this name. The timer was canceled and your note is saved in RichOS.";
+
 fn move_file(
     db: &mut Catalog,
     native: &Native,
@@ -99,6 +102,15 @@ fn move_file(
     let original = native.request(json!({
         "action":"scheduled-original", "path":entry.path, "identity":entry.identity
     }))?;
+    if original["differentFile"] == true {
+        entry.scheduled = None;
+        entry.problem = Some(DIFFERENT_FILE.into());
+        if entry.projection.mode == "embedded" {
+            entry.projection.mode = "older".into();
+        }
+        db.save(&entry)?;
+        return Err(DIFFERENT_FILE.into());
+    }
     if original["download"] == true {
         let now = richos_core::util::now_millis();
         if immediately {
@@ -204,6 +216,7 @@ fn run_due(app: &AppHandle) -> Result<(), String> {
                 "outcome": match &result {
                     Ok(false) => "moved",
                     Ok(true) => "waiting-for-download",
+                    Err(problem) if problem == DIFFERENT_FILE => "canceled-different-file",
                     Err(_) => "needs-attention",
                 },
                 "late_ms": richos_core::util::now_millis().saturating_sub(entry.scheduled.and_then(|move_| move_.due_at).unwrap_or(0))

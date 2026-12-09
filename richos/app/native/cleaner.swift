@@ -20,6 +20,7 @@ func startDownloadForInspection(_ target: URL) throws -> Never {
     try fm.startDownloadingUbiquitousItem(at: target)
     try fail("The file is downloading from iCloud. Try again when it is available")
 }
+let safeSaveKeys: Set<URLResourceKey> = [.documentIdentifierKey, .creationDateKey]
 func identity(_ u:URL,local:Bool=true,makeBookmark:Bool=true)throws->[String:Any] {
     let u=try canonical(u)
     var s=stat();guard lstat(u.path,&s)==0 else {try fail(String(cString:strerror(errno)))}
@@ -29,7 +30,7 @@ func identity(_ u:URL,local:Bool=true,makeBookmark:Bool=true)throws->[String:Any
     if local && values.isUbiquitousItem == true && values.ubiquitousItemDownloadingStatus != .current {
         try startDownloadForInspection(u)
     }
-    let bookmark=try !makeBookmark || s.st_nlink>1 ? Data():u.bookmarkData(options:.suitableForBookmarkFile,includingResourceValuesForKeys:nil,relativeTo:nil)
+    let bookmark=try !makeBookmark || s.st_nlink>1 ? Data():u.bookmarkData(options:.suitableForBookmarkFile,includingResourceValuesForKeys:safeSaveKeys,relativeTo:nil)
     return ["volume":UInt64(UInt32(bitPattern:s.st_dev)),"object":s.st_ino,"size":UInt64(s.st_size),"modified":"\(s.st_mtimespec.tv_sec):\(s.st_mtimespec.tv_nsec)","changed":"\(s.st_ctimespec.tv_sec):\(s.st_ctimespec.tv_nsec)","bookmark":bookmark.base64EncodedString()]
 }
 func same(_ a:[String:Any],_ b:[String:Any],version:Bool=true)throws {
@@ -52,12 +53,29 @@ func original(_ request: [String: Any]) throws -> (URL, [String: Any]) {
     try fail("Locate the original file")
 }
 
-func bookmarkTarget(_ expected: [String: Any]) -> URL? {
+func savedBookmark(_ expected: [String: Any]) -> Data? {
     guard let text = expected["bookmark"] as? String,
           let data = Data(base64Encoded: text), !data.isEmpty else { return nil }
+    return data
+}
+
+func bookmarkTarget(_ expected: [String: Any]) -> URL? {
+    guard let data = savedBookmark(expected) else { return nil }
     var stale = false
     return try? URL(resolvingBookmarkData: data, options: [.withoutUI, .withoutMounting],
                     relativeTo: nil, bookmarkDataIsStale: &stale)
+}
+
+func isSafeSave(_ target: URL, saved: [String: Any], current: [String: Any]) -> Bool {
+    guard let volume = saved["volume"] as? NSNumber, volume == current["volume"] as? NSNumber,
+          let data = savedBookmark(saved),
+          let before = URL.resourceValues(forKeys: safeSaveKeys, fromBookmarkData: data),
+          let creationDate = before.creationDate,
+          let after = try? target.resourceValues(forKeys: safeSaveKeys),
+          after.creationDate == creationDate else { return false }
+    // Some volumes do not provide a document identifier. An identifier that
+    // was available at capture must still be present and match after the save.
+    return before.documentIdentifier.map { $0 == after.documentIdentifier } ?? true
 }
 
 func scheduledOriginal(_ request: [String: Any]) throws -> [String: Any] {
@@ -77,9 +95,13 @@ func scheduledOriginal(_ request: [String: Any]) throws -> [String: Any] {
         // follow only its bookmark location or the recorded path on Desktop.
         let recorded = url(try string(request, "path"))
         let candidates = [bookmarkTarget(saved), recorded].compactMap { $0 }
-        guard let found = candidates.lazy.filter(onDesktop).compactMap({ path in
+        let files = candidates.filter(onDesktop).compactMap { path in
             (try? identity(path, local: false, makeBookmark: false)).map { (path, $0) }
-        }).first else { try fail("The original is no longer on your Desktop") }
+        }
+        guard !files.isEmpty else { try fail("The original is no longer on your Desktop") }
+        guard let found = files.first(where: { isSafeSave($0.0, saved: saved, current: $0.1) }) else {
+            return ["differentFile":true]
+        }
         (target, expected) = found
         replacement = true
     }
