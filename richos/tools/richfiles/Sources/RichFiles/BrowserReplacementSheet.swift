@@ -323,12 +323,15 @@ struct BrowserReplacementSheet: View {
             ForEach(choices.indices, id: \.self) { index in
                 let choice = choices[index]
                 let selected = !choice.disabled && choices.prefix(index).count { !$0.disabled } == safeHighlight
-                Button(action: choice.run) {
-                    ReplacementChoiceRow(
-                        label: choice.label, details: choice.details, icon: choice.icon,
-                        disabled: choice.disabled, highlighted: selected, card: card
-                    )
-                }.buttonStyle(.plain).disabled(choice.disabled)
+                let row = ReplacementChoiceRow(
+                    label: choice.label, details: choice.details, icon: choice.icon,
+                    disabled: choice.disabled, highlighted: selected, card: card
+                )
+                if choice.disabled {
+                    row.accessibilityElement(children: .combine)
+                } else {
+                    Button(action: choice.run) { row }.buttonStyle(.plain)
+                }
             }
         }
     }
@@ -351,7 +354,7 @@ struct BrowserReplacementSheet: View {
                     .foregroundStyle(highlighted ? palette.pane : palette.folder)
                     .background(highlighted ? palette.signal : card, in: RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(label).fontWeight(.semibold)
+                    Text(label).fontWeight(.semibold).foregroundStyle(disabled ? palette.hint : palette.ink)
                     Text(details).foregroundStyle(disabled ? palette.attention : palette.hint).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)

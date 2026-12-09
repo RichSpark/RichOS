@@ -221,8 +221,11 @@ class ReplacementWalk(previous.Walk):
                 self.shot_state("each", f"For all {size}")
                 self.click_button("Keep both for all")
                 self.click_button(f"Move {size} Files")
-                self.wait(lambda: self.exists(self.target + "/cover-notes (2).txt"), "kept both")
-                assert self.read(self.existing) == "previous"
+                kept = [name.rsplit(".", 1)[0] + " (2)." + name.rsplit(".", 1)[1] for name in self.names]
+                all_kept = " && ".join(f'test "$(cat {q(self.target + "/" + name)})" = incoming' for name in kept)
+                self.wait(lambda: self.guest(all_kept)[0] == 0, "all 18 new names and contents")
+                self.wait(lambda: self.visible(f"Moved {size} items"), "group operation completed")
+                assert self.batch_is(self.target, "previous")
             else:
                 if number == 4:
                     self.key(53)
@@ -251,6 +254,7 @@ class ReplacementWalk(previous.Walk):
                 self.shot_state("mixed", "A folder and a file")
                 self.click_button("Replace the file with this folder")
                 self.wait(lambda: self.read(self.existing + "/first.md") == "incoming", "folder replaced file")
+                self.wait(lambda: self.visible("Replaced"), "folder replacement completed")
             else:
                 self.shot_state("folders", "Combine them into one folder")
                 self.click_button("Combine them into one folder")
@@ -261,6 +265,7 @@ class ReplacementWalk(previous.Walk):
                 self.shot_state("combined", "Combined the two")
                 self.click_button("Undo")
                 self.wait(lambda: self.read(self.incoming + "/second.md") == "incoming", "restored folder child")
+                self.wait(lambda: self.visible("Everything is back where it was."), "folder Undo completed")
                 assert self.read(self.existing + "/first.md") == "previous"
         else:
             self.select_source(copy=number == 3)
@@ -276,13 +281,14 @@ class ReplacementWalk(previous.Walk):
                 self.shot_state("missing-before-paste", "Nothing to paste")
                 assert self.read(self.existing) == "previous"
                 return
-            self.wait(lambda: self.find("Replace the one in", contains=True), "replacement choices")
+            self.wait(lambda: self.visible("Replace the one in"), "replacement choices")
             assert self.read(self.existing) == "previous"
             if number == 12:
                 self.checked(f"rm {q(self.existing)}")
                 self.shot_state("destination-gone", "Nothing is in the way any more")
                 self.click_button("Move it here")
                 self.wait(lambda: self.read(self.existing) == "incoming", "file moved")
+                self.wait(lambda: self.visible("Moved"), "move completed")
                 assert not self.exists(self.incoming)
                 return
             if number == 14:
@@ -295,6 +301,7 @@ class ReplacementWalk(previous.Walk):
                 self.shot_state("locked", "It’s locked")
                 self.key(36)
                 self.wait(lambda: self.exists(self.target + "/cover-notes (2).txt"), "locked version kept")
+                self.wait(lambda: self.visible("Both versions are there now."), "keep both completed")
                 assert self.read(self.existing) == "previous"
                 self.checked(f"chflags nouchg {q(self.existing)}")
                 return
