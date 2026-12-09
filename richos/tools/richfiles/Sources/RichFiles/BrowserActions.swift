@@ -582,7 +582,7 @@ final class BrowserActions: ObservableObject {
             if !gone.isEmpty { generation = consumeCut(generation, originals: gone) }
         }
         let selected = items.filter { $0.incoming != nil && decisions[$0.id] != .skip }
-        if selected.isEmpty && (combined.isEmpty || !request.move || !items.isEmpty) {
+        if selected.isEmpty && (combined.isEmpty || !request.move) {
             if let first = missing.first {
                 let name = first.input.url.lastPathComponent
                 let folder = first.input.url.deletingLastPathComponent().lastPathComponent

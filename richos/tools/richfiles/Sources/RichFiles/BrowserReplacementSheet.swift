@@ -14,7 +14,7 @@ struct BrowserReplacementSheet: View {
     @State private var inner: [BrowserReplacementItem]?
     @State private var combiningParents: [BrowserReplacementItem] = []
     @State private var outsideDecisions: [URL: BrowserReplacementChoice] = [:]
-    @State private var combinedFolders: [FileReference] = []
+    @State private var combinations: [BrowserFolderCombination] = []
     @State private var combining = false
     @State private var choosingEach = false
     @State private var decisions: [URL: BrowserReplacementChoice] = [:]
@@ -27,6 +27,18 @@ struct BrowserReplacementSheet: View {
     }
     private var live: [BrowserReplacementItem] { clashes.filter { $0.incoming != nil } }
     private var clean: Int { all.count { $0.incoming != nil } - live.count }
+    private var outsideItems: [BrowserReplacementItem] {
+        guard inner != nil else { return [] }
+        let parents = Set(combiningParents.map(\.id))
+        return items.filter { !parents.contains($0.id) }
+    }
+    private var outsideCount: Int {
+        outsideItems.count { $0.incoming != nil && outsideDecisions[$0.id] != .skip }
+    }
+    private var selectedCount: Int {
+        clean + live.count { selection($0) != .skip }
+            + (review.request.move ? combinations.count { $0.items.isEmpty } : 0)
+    }
     private var folder: String { quoted(combiningParents.count == 1 ? combiningParents[0].input.url.lastPathComponent : review.folderName) }
     private var verb: String { review.verb }
     private var gerund: String { review.gerund }
@@ -299,11 +311,14 @@ struct BrowserReplacementSheet: View {
 
     private var eachFooter: some View {
         let counts = Dictionary(grouping: live, by: selection).mapValues(\.count)
-        let count = clean + live.count - (counts[.skip] ?? 0)
+        let count = selectedCount + outsideCount
         let parts = [(BrowserReplacementChoice.replace, "replaced"), (.combine, "combined"),
                      (.keepBoth, "kept as both"), (.skip, "skipped")]
-        let summary = parts.compactMap { choice, label in counts[choice].map { "\($0) \(label)" } }
-        let title = count == 0 ? "Nothing to \(verb.capitalized)" : inner != nil ? "Combine Folders" :
+        var summary = parts.compactMap { choice, label in counts[choice].map { "\($0) \(label)" } }
+        if outsideCount > 0 {
+            summary.append("\(outsideCount) outside the \(combiningParents.count == 1 ? "folder" : "folders") to \(verb)")
+        }
+        let title = count == 0 ? "Nothing to \(verb.capitalized)" : inner != nil && selectedCount > 0 ? "Combine Folders" :
             counts[.combine] != nil ? "Review Folders" :
             "\(verb.capitalized) \(count) \(count == 1 ? "File" : "Files")"
         return HStack {
@@ -549,7 +564,7 @@ struct BrowserReplacementSheet: View {
             case .success(let plans):
                 combiningParents = parents
                 outsideDecisions = outside
-                combinedFolders = plans.flatMap(\.sources)
+                combinations = plans
                 let children = plans.flatMap(\.items)
                 inner = children
                 choosingEach = false
@@ -563,7 +578,7 @@ struct BrowserReplacementSheet: View {
 
     private func apply() {
         let choices = choosingEach ? Dictionary(uniqueKeysWithValues: live.map { ($0.id, selection($0)) }) : [:]
-        if choosingEach, clean == 0, !live.isEmpty, live.allSatisfy({ choices[$0.id] == .skip }) { return }
+        if choosingEach, selectedCount + outsideCount == 0 { return }
         if inner == nil {
             let parents = live.filter { $0.folders && choices[$0.id] == .combine }
             if !parents.isEmpty {
@@ -575,15 +590,16 @@ struct BrowserReplacementSheet: View {
     }
 
     private func apply(_ choices: [URL: BrowserReplacementChoice]) {
-        let parents = Set(combiningParents.map(\.id))
-        let outside = inner == nil ? [] : items.filter { !parents.contains($0.id) }
-        let combined = combinedFolders.filter { source in
-            guard let inner, !inner.isEmpty else { return true }
-            return inner.contains {
-                $0.id.path.hasPrefix(source.url.path + "/") && $0.incoming != nil && choices[$0.id] != .skip
+        let selected = Set(all.filter { $0.incoming != nil && choices[$0.id] != .skip }.map(\.id))
+        let combined = combinations.flatMap { plan -> [FileReference] in
+            let candidates = plan.items.map(\.id)
+            guard candidates.isEmpty || candidates.contains(where: selected.contains) else { return [] }
+            return plan.sources.filter { source in
+                let descendants = candidates.filter { $0.path.hasPrefix(source.url.path + "/") }
+                return descendants.isEmpty || descendants.contains(where: selected.contains)
             }
         }
-        actions.completeReplacement(review, items: all + outside,
+        actions.completeReplacement(review, items: all + outsideItems,
                                     decisions: choices.merging(outsideDecisions) { child, _ in child }, combined: combined)
     }
 
