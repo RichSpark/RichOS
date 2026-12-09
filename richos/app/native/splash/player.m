@@ -550,6 +550,9 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     button.frame = frame;
     button.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin |
                              NSViewMinYMargin | NSViewMaxYMargin;
+    // Layer ordering also has to put the control above the layer-hosting cover.
+    button.wantsLayer = YES;
+    button.layer.zPosition = self.cover.layer.zPosition + 1;
     self.restartButton = button;
     [view addSubview:button positioned:NSWindowAbove relativeTo:self.cover];
 }
