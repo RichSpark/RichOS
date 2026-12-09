@@ -10,7 +10,7 @@ async function assertCleanerIcon(page, selector, surface) {
   assertEqual(await image.getAttribute("src"), CLEANER_ICON, surface);
   await image.evaluate(img => img.decode());
 }
-const BRIDGE=`window.__calls=[];window.__listeners={};window.__entry={id:'file-1',path:'/Documents/RichCleaner/Home/Kitchen/quote.png',note:"Builder's quote for the kitchen",phase:'filed',folder:'Home/Kitchen',updated:1,inbox:false,pendingSort:false,undo:'/Desktop/quote.png',identity:{size:123},projection:{mode:'embedded',reason:''}};window.__TAURI__={core:{invoke:async(name,args)=>{window.__calls.push([name,args]);if(name==='cleaner_status')return {key:7,theme:'dark',fontScale:100,operation:{stage:'idle'}};if(name==='cleaner_list')return {entries:[window.__entry],total:1,next:null};if(name==='cleaner_details')return {entry:window.__entry,available:true};if(name==='cleaner_action')return {...window.__entry,note:args.note||window.__entry.note};return null;}},event:{listen:async(name,fn)=>{window.__listeners[name]=fn;return ()=>{};}}};window.__say=payload=>window.__listeners['rich://cleaner']({payload});`;
+const BRIDGE=`window.__calls=[];window.__listeners={};window.__entry={id:'file-1',path:'/Documents/RichCleaner/Home/Kitchen/quote.png',note:"Builder's quote for the kitchen",phase:'filed',folder:'Home/Kitchen',updated:1,inbox:false,pendingSort:false,undo:'/Desktop/quote.png',identity:{size:123},projection:{mode:'embedded',reason:''}};window.__other={...window.__entry,id:'file-2',path:'/Documents/RichCleaner/board.pdf',note:'Board review'};window.__TAURI__={core:{invoke:async(name,args)=>{window.__calls.push([name,args]);if(name==='cleaner_status')return {key:7,theme:'dark',fontScale:100,operation:{stage:'idle'}};if(name==='cleaner_list')return {entries:[window.__entry],total:1,next:null};if(name==='cleaner_details')return {entry:args.id==='file-2'?window.__other:window.__entry,available:true};if(name==='cleaner_action')return {...window.__entry,note:args.note||window.__entry.note};return null;}},event:{listen:async(name,fn)=>{window.__listeners[name]=fn;return ()=>{};}}};window.__say=payload=>window.__listeners['rich://cleaner']({payload});`;
 async function main(){
  const run=createRun("RichCleaner"),{webkit}=loadPlaywright(),browser=await webkit.launch({headless:true});
  async function open(panel){const page=await browser.newPage({viewport:{width:1000,height:700}});await page.addInitScript(BRIDGE);await page.goto("file://"+path.join(UI_DIR,"cleaner.html")+(panel?"?panel=1":""));await page.waitForFunction(()=>!!window.__listeners['rich://cleaner']);return page;}
@@ -56,6 +56,22 @@ async function main(){
    await page.getByRole("button",{name:"Undo filing",exact:true}).click();
    assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==="cleaner_action" && args.id==="file-1" && args.action==="undo"),"id-bound Undo");
    await page.close();
+ });
+ await run.check("completion Edit note selects and focuses the captured file in the library",async()=>{
+   const panel=await open(true);
+   await panel.evaluate(()=>window.__say({id:"capture",stage:"filed",entry:window.__other,noteSaved:true}));
+   await panel.getByRole("button",{name:"Edit note",exact:true}).click();
+   assert((await panel.evaluate(()=>window.__calls)).some(([name,args])=>name==="cleaner_open_window" && args.id==="file-2"),"the panel hands off the exact captured ID");
+   await panel.close();
+   const library=await open(false);
+   await library.getByRole("heading",{name:"quote.png",exact:true}).waitFor();
+   await library.evaluate(()=>window.__listeners["rich://cleaner-edit"]({payload:"file-2"}));
+   await library.waitForFunction(()=>document.activeElement?.dataset.id==="file-2");
+   assertEqual(await library.getByRole("textbox",{name:"Your note"}).inputValue(),"Board review","the requested note is focused even outside the first page");
+   await library.goto("file://"+path.join(UI_DIR,"cleaner.html")+"?edit=file-2");
+   await library.waitForFunction(()=>document.activeElement?.dataset.id==="file-2");
+   assertEqual(await library.getByRole("textbox",{name:"Your note"}).inputValue(),"Board review","a new library opens the same focused editor");
+   await library.close();
  });
  await run.check("spoken markup remains literal text",async()=>{const page=await open(true);await page.evaluate(()=>{window.__entry.note='<img src=x onerror=alert(1)> & private';window.__say({id:'c',stage:'saved',entry:window.__entry,noteSaved:true});});assertEqual(await page.locator('.rf-note img').count(),0,"no injected image");assert((await page.locator('.rf-note').innerText()).includes('<img'),"exact text");await page.close();});
 

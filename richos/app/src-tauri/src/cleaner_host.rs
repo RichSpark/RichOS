@@ -929,15 +929,21 @@ pub fn cleaner_list(app: AppHandle, query: String, offset: u64) -> Result<Value,
     Ok(result)
 }
 #[richos_command::command]
-pub fn cleaner_open_window(app: AppHandle) -> Result<(), String> {
-    let window = if let Some(window) = app.get_webview_window("cleaner") {
+pub fn cleaner_open_window(app: AppHandle, id: Option<String>) -> Result<(), String> {
+    let id = id.as_deref();
+    if id.is_some_and(|id| id.len() != 36 || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')) {
+        return Err("Invalid RichCleaner file ID".into());
+    }
+    let already_open = app.get_webview_window("cleaner");
+    let window = if let Some(window) = &already_open {
         window.show().map_err(|e| e.to_string())?;
-        window
+        window.clone()
     } else {
+        let page = id.map_or_else(|| "cleaner.html".into(), |id| format!("cleaner.html?edit={id}"));
         let window = tauri::WebviewWindowBuilder::new(
             &app,
             "cleaner",
-            tauri::WebviewUrl::App("cleaner.html".into()),
+            tauri::WebviewUrl::App(page.into()),
         )
         .title("RichCleaner")
         .inner_size(900., 580.)
@@ -959,7 +965,11 @@ pub fn cleaner_open_window(app: AppHandle) -> Result<(), String> {
     window.set_focus().map_err(|e| e.to_string())?;
     // The recording listener needs to be installed before the window gets focus.
     // Focusing the window alone leaves its initially unfocused webview without Escape.
-    window.as_ref().set_focus().map_err(|e| e.to_string())
+    window.as_ref().set_focus().map_err(|e| e.to_string())?;
+    if let (Some(_), Some(id)) = (already_open, id) {
+        window.emit_to("cleaner", "rich://cleaner-edit", id).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 fn select_move_time(app: &AppHandle, id: &str, select: impl FnOnce(MoveTime) -> MoveTime) -> Result<(), String> {
     let h = host(app);

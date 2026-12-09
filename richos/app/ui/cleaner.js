@@ -4,7 +4,9 @@
   const native = window.__TAURI__;
   if (!native || !native.core) return;
   const call = (name, args) => native.core.invoke(name, args || {});
-  const panel = new URLSearchParams(location.search).has("panel");
+  const params = new URLSearchParams(location.search);
+  const panel = params.has("panel");
+  let editTarget = params.get("edit");
   const root = document.getElementById("cleaner-root");
   const esc = value => String(value == null ? "" : value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
   const name = entry => String(entry.path || "").split("/").pop();
@@ -116,7 +118,7 @@
       ${listening ? `<div class="kd">${moveButtons(view.moveTime || "now", view.id)}<kbd class="dov-kcap">space</kbd></div>` : ""}
       </section>`;
   }
-  function paintList(total) {
+  function paintList(total, detail) {
     const list=document.getElementById("cleaner-list");
     const pending = query.trim() ? [] : waiting;
     const recent = query.trim() ? entries : entries.filter(entry => !entry.scheduled);
@@ -132,7 +134,7 @@
     if(!entries.length && !query && status.enabled===false) {list.innerHTML+=`<div class="rf-empty"><img src="assets/app-icons/richcleaner-128.png" alt=""><h3>RichCleaner is off</h3><p>Turn it on to file the Desktop files you describe. Your files stay where they are until you do.</p>${button("settings","Turn on RichCleaner",null,"rf-open")}</div>`;selected=null;paintDetails();return;}
     if(!entries.length) {list.innerHTML+=`<div class="rf-empty"><img src="assets/app-icons/richcleaner-128.png" alt=""><h3>${query ? "No matching files" : "A clear Desktop starts here"}</h3><p>${query ? "Try a different filename or words from your note." : `Select the Desktop files, tap F${status.key || 1}, describe your selection and tap the same key again.`}</p></div>`;selected=null;paintDetails();return;}
     if(!selected || !entries.some(e=>e.id===selected)) selected=(pending[0] || entries[0]).id;
-    for(const row of list.querySelectorAll("[data-select]")) row.setAttribute("aria-selected",String(row.dataset.select===selected));paintDetails();
+    for(const row of list.querySelectorAll("[data-select]")) row.setAttribute("aria-selected",String(row.dataset.select===selected));paintDetails(detail);
   }
   function paintDetails(verified) {
     const detail=document.getElementById("cleaner-details");const e=entries.find(e=>e.id===selected);
@@ -148,8 +150,58 @@
 
   }
   async function load(more) {
-    if(loading){if(!more)reload=true;return;}loading=true;const id=generation;
-    try{const [answer,view]=await Promise.all([call("cleaner_list",{query,offset:more ? next || 0 : 0}),more ? null : call("cleaner_status").catch(()=>null)]);if(view)status=view;if(id!==generation)return;if(saveBusy || dirty()){deferredRefresh=true;return;}if(!more)waiting=answer.waiting || [];const seen=new Set(more ? entries.map(e=>e.id) : waiting.map(e=>e.id));entries=(more ? entries : waiting).concat(answer.entries.filter(e=>!seen.has(e.id)));next=answer.next;paintList(answer.total);}catch(e){tell(e);}finally{loading=false;if(reload){reload=false;load(false);}}
+    if(loading){if(!more)reload=true;return;}
+    loading=true;
+    const id=generation, target=more ? null : editTarget;
+    try {
+      const [answer,view,detail]=await Promise.all([
+        call("cleaner_list",{query,offset:more ? next || 0 : 0}),
+        more ? null : call("cleaner_status").catch(()=>null),
+        target ? call("cleaner_details",{id:target}) : null,
+      ]);
+      if(view)status=view;
+      if(id!==generation)return;
+      if(saveBusy || dirty() || !target && document.activeElement?.id==="cleaner-note"){
+        deferredRefresh=true;
+        return;
+      }
+      if(!more)waiting=answer.waiting || [];
+      const seen=new Set(more ? entries.map(e=>e.id) : waiting.map(e=>e.id));
+      entries=(more ? entries : waiting).concat(answer.entries.filter(e=>!seen.has(e.id)));
+      next=answer.next;
+      if(detail){
+        const entry=detail.entry;
+        if(entry.id!==target)throw new Error("Couldn't open the requested note");
+        const index=entries.findIndex(e=>e.id===target);
+        if(index<0)entries.unshift(entry);else entries[index]=entry;
+        const waitingIndex=waiting.findIndex(e=>e.id===target);
+        if(entry.scheduled){
+          if(waitingIndex<0)waiting.unshift(entry);else waiting[waitingIndex]=entry;
+        }else if(waitingIndex>=0)waiting.splice(waitingIndex,1);
+        selected=target;
+        editTarget=null;
+      }
+      paintList(answer.total,detail);
+      if(detail)document.getElementById("cleaner-note")?.focus();
+    } catch(e) {
+      if(id===generation){if(target)editTarget=null;tell(e);}
+    } finally {
+      loading=false;
+      if(reload){reload=false;load(false);}
+    }
+  }
+  async function openNote(id) {
+    const search=document.getElementById("cleaner-search");
+    if(!search){editTarget=id;return;}
+    if(document.getElementById("cleaner-note")?.dataset.id===id){
+      document.getElementById("cleaner-note").focus();
+      return;
+    }
+    await flushEdits();
+    editTarget=id;
+    search.value=query="";
+    generation++;
+    await load(false);
   }
   function paintLibrary() {
     root.innerHTML=`<section class="rf-win"><header class="rf-win-bar"><div class="app-title app-title--bar"><img class="app-title-icon" src="assets/app-icons/richcleaner-128.png" alt=""><span class="app-title-name">RichCleaner</span></div><label class="rf-search"><input id="cleaner-search" type="search" placeholder="Search filed Desktop files" aria-label="Search filed Desktop files"></label></header><div class="rf-win-body"><div class="rf-list" id="cleaner-list" role="listbox" aria-label="RichCleaner files"></div><aside class="rf-det" id="cleaner-details" aria-label="Selected file"></aside></div></section>`;
@@ -166,7 +218,8 @@
     try{
       if(panel && (["finish","cancel"].includes(action) || action.startsWith("move-time:"))){await call("cleaner_capture_control",{id,action});return;}
       if(action==="settings"){await call("cleaner_open_main",{surface:"cleaner"});return;}
-      if(action==="library" || action==="edit-focus"){await call("cleaner_open_window");if(!panel){document.getElementById("cleaner-note")?.focus();}return;}
+      if(action==="library"){await call("cleaner_open_window");return;}
+      if(action==="edit-focus"){if(panel)await call("cleaner_open_window",{id});else await openNote(id);return;}
       if(!panel)await flushEdits();
       const capture = operation;
       b.disabled=true;
@@ -230,6 +283,7 @@
       if(control.dataset.id===id)control.textContent="Downloading from iCloud…";
     }
   }).catch(tell);
+  if (!panel) native.event.listen("rich://cleaner-edit", ({payload})=>openNote(payload).catch(tell)).catch(tell);
   if (panel) {
     native.event.listen("cleaner-move-time", ({payload}) => {
       if (operation.id !== payload.id || operation.stage !== "listening") return;
