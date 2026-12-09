@@ -215,6 +215,10 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     BOOL _ready;                    // timeline queue
 }
 @property(nonatomic, strong) RichSplashCover *cover;
+@property(nonatomic, strong) CATextLayer *loading;
+- (void)showRestart;
+@property(nonatomic, strong) NSButton *restartButton;
+@property(nonatomic) void (*restartApp)(void);
 @property(nonatomic, strong) AVSampleBufferDisplayLayer *video;
 @property(nonatomic, strong) id<AVQueuedSampleBufferRendering> renderer;
 @property(nonatomic, strong) dispatch_queue_t timeline;
@@ -454,6 +458,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     // The native cover is visible before the first video frame and while a
     // failed renderer waits for the page to install its fallback.
     CATextLayer *loading = [CATextLayer layer];
+    self.loading = loading;
     loading.string = @"Starting RichOS…";
     loading.fontSize = 16;
     loading.alignmentMode = kCAAlignmentCenter;
@@ -509,12 +514,44 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
         RichSplashPlayer *player = weak;
         if (player) dispatch_async(player.timeline, ^{ [player fail:VideoSurfaceLost]; });
     };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{ [weak showRestart]; });
     // Read ahead while the first frame becomes ready. The renderer controls its
     // own backpressure and its reader never occupies the clock's queue.
     [self feed];
 }
 
+- (void)restartRichOS:(NSButton *)sender {
+    if (self.restartApp) {
+        sender.enabled = NO;
+        self.restartApp();
+    }
+}
+
+- (void)showRestart {
+    NSView *view = self.cover.superview;
+    if (!view || _removing) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.video.hidden = YES;
+    self.loading.string = @"RichOS is taking longer to start.";
+    [CATransaction commit];
+    NSButton *button = [NSButton buttonWithTitle:@"Restart RichOS"
+                                         target:self action:@selector(restartRichOS:)];
+    [button sizeToFit];
+    NSRect frame = button.frame;
+    frame.origin.x = NSMidX(view.bounds) - NSWidth(frame) / 2;
+    frame.origin.y = NSMidY(view.bounds) + (view.isFlipped ? 28 : -28 - NSHeight(frame));
+    button.frame = frame;
+    button.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin |
+                             NSViewMinYMargin | NSViewMaxYMargin;
+    self.restartButton = button;
+    [view addSubview:button positioned:NSWindowAbove relativeTo:self.cover];
+}
+
 - (void)closeSurface {
+    [self.restartButton removeFromSuperview];
+    self.restartButton = nil;
     [self.cover removeFromSuperview];
     self.cover = nil;
 }
@@ -525,6 +562,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
         return;
     }
     _removing = YES;
+    self.restartButton.hidden = YES;
     int expected = VideoPreroll;
     atomic_compare_exchange_strong(&_status, &expected, VideoFailed);
     self.cover.lostWindow = nil;
@@ -596,18 +634,25 @@ void richos_splash_discard_prepared(void *handle) {
 }
 
 // Attach the prepared layer to AppKit on the main thread.
-bool richos_splash_attach(void *window, void *handle) {
+bool richos_splash_attach(void *window, void *handle, void (*restart)(void)) {
     NSView *view = [(__bridge NSWindow *)window contentView];
     if (!view || !view.window) return false;
-    [(__bridge RichSplashPlayer *)handle attach:view];
+    RichSplashPlayer *player = (__bridge RichSplashPlayer *)handle;
+    player.restartApp = restart;
+    [player attach:view];
     return true;
 }
 
 void richos_splash_raise_cover(void *handle) {
     // Wry just added the Home webview to the same content view. Keep the cover
     // above it for drawing and hit testing until the normal handoff.
-    RichSplashCover *cover = [(__bridge RichSplashPlayer *)handle cover];
-    [cover.superview addSubview:cover positioned:NSWindowAbove relativeTo:nil];
+    RichSplashPlayer *player = (__bridge RichSplashPlayer *)handle;
+    RichSplashCover *cover = player.cover;
+    NSView *view = cover.superview;
+    [view addSubview:cover positioned:NSWindowAbove relativeTo:nil];
+    if (player.restartButton) {
+        [view addSubview:player.restartButton positioned:NSWindowAbove relativeTo:cover];
+    }
 }
 
 void richos_splash_window_visible(void *handle) {

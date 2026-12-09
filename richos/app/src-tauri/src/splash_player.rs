@@ -8,7 +8,7 @@ use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, Window};
+use tauri::{AppHandle, Manager, Webview, Window};
 use tokio::sync::{oneshot, watch};
 
 use crate::SplashPlayback;
@@ -24,7 +24,11 @@ extern "C" {
         audio_outcome: extern "C" fn(i32),
     ) -> *mut c_void;
     fn richos_splash_discard_prepared(player: *mut c_void);
-    fn richos_splash_attach(window: *mut c_void, player: *mut c_void) -> bool;
+    fn richos_splash_attach(
+        window: *mut c_void,
+        player: *mut c_void,
+        restart: extern "C" fn(),
+    ) -> bool;
     fn richos_splash_raise_cover(player: *mut c_void);
     fn richos_splash_window_visible(player: *mut c_void);
     fn richos_splash_remove(
@@ -192,12 +196,21 @@ pub fn prepare(pack: Pack) -> Option<JoinHandle<Option<Prepared>>> {
     }).ok()
 }
 
+static RESTART_APP: OnceLock<AppHandle> = OnceLock::new();
+
+extern "C" fn restart() {
+    if let Some(app) = RESTART_APP.get() {
+        app.request_restart();
+    }
+}
+
 pub fn show_on_window(window: &Window, worker: JoinHandle<Option<Prepared>>) -> bool {
+    let _registered = RESTART_APP.set(window.app_handle().clone());
     let Ok(window) = window.ns_window() else { return false };
     let Ok(Some(prepared)) = worker.join() else { return false };
     let player = prepared.0.as_ptr();
     // SAFETY: called on the AppKit thread with this window and the prepared player.
-    if !unsafe { richos_splash_attach(window, player) } {
+    if !unsafe { richos_splash_attach(window, player, restart) } {
         return false;
     }
     std::mem::forget(prepared);
@@ -259,6 +272,17 @@ async fn wait_for_end(mut receiver: watch::Receiver<Phase>) -> SplashPlayback {
             started_at_ms: phase.started_at_ms(),
         },
     }
+}
+
+/// WebKit's completed load is an independent handoff if the page misses app-ready.
+pub async fn home_page_loaded(page: Webview) {
+    let _playback = finished().await;
+    // Let the page's regular startup and renderer recovery finish first.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let _handoff = page.eval("window.RichSplash?.yieldNow('app-ready')");
+    // Give the page time to release its key handlers and request the native fade.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    dismiss(page.app_handle(), true).await;
 }
 
 extern "C" fn faded(data: *mut c_void) {
