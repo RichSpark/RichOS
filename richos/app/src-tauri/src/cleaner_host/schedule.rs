@@ -69,7 +69,16 @@ pub(super) fn change(
         .as_mut()
         .ok_or("This file has no scheduled move")?;
     if choice == MoveTime::Now {
-        return move_file(db, native, entry);
+        let id = entry.id.clone();
+        return match move_file(db, native, entry) {
+            Ok(saved) => Ok(saved),
+            // The file is on the Desktop (a gone or replaced one comes back Ok): macOS refused it.
+            Err(_) => {
+                cleaner::recover_entry(db, native, &id)?;
+                let current = db.get(&id)?;
+                not_moved(db, current, REFUSED)
+            }
+        };
     }
     // Round 140.1 rule 10: a choice counts from the moment it is pressed, the same one again too.
     scheduled.choice = choice;
@@ -90,6 +99,8 @@ pub(super) fn change(
 /// into round 140.1's sentences; a system error string is never what the user reads (rule 7).
 pub(super) const MISSING: &str = "missing";
 pub(super) const DIFFERENT_FILE: &str = "different-file";
+/// Still on the Desktop, but macOS refused the move (a locked file, say). Tried again later.
+pub(super) const REFUSED: &str = "refused";
 /// A missing original is looked for again now and then, so one put back still moves.
 const LOOK_AGAIN_MS: u64 = 60_000;
 
@@ -204,6 +215,7 @@ fn run_due(app: &AppHandle) -> Result<(), String> {
         let mut outcome = match &result {
             Ok(None) => "moved",
             Ok(Some(why)) if why == DIFFERENT_FILE => "canceled-different-file",
+            Ok(Some(why)) if why == REFUSED => "refused",
             Ok(Some(_)) => "missing",
             Err(_) => "needs-attention",
         };
@@ -223,7 +235,9 @@ fn run_due(app: &AppHandle) -> Result<(), String> {
                     outcome = "retry";
                 }
             } else if current.scheduled.is_some() {
-                not_moved(&mut db, current, MISSING)?;
+                // It was found on the Desktop and the move itself failed: macOS refused it.
+                not_moved(&mut db, current, REFUSED)?;
+                outcome = "refused";
             }
         }
         crate::dictation::log::line(&format!(

@@ -113,6 +113,43 @@ async function main(){
    assert(!/timer|RichOS/.test(await page.locator(".rf-panel").innerText()), "no timer, no RichOS in RichCleaner's words");
    await page.close();
  });
+ await run.check("Move it now that macOS refuses says so plainly, never a raw error (review of round 140.1)", async () => {
+   const page = await open(true);
+   await page.evaluate(() => {
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => name === "cleaner_action" && args.action === "move-time:now"
+       ? Promise.resolve({...window.__entry,path:"/Desktop/quote.png",phase:"draft",scheduled:{dueAt:Date.now()+60000,choice:"day",failed:true},notMoved:"refused"}) : invoke(name, args);
+     window.__say({id:"c",stage:"scheduled",noteSaved:true,entry:{...window.__entry,path:"/Desktop/quote.png",
+       scheduled:{dueAt:Date.now()+86400000,choice:"day",destination:{Category:{folder:"Board"}}}}});
+   });
+   await page.getByRole("button", {name:"Move it now", exact:true}).click();
+   await page.getByText("Not moved", {exact:true}).waitFor();
+   assertEqual(await page.locator(".rf-sub").first().innerText(), "macOS didn't let RichCleaner move it, so it stays on your Desktop. RichCleaner tries again in a minute.", "what happened, plainly");
+   assertEqual(await page.getByRole("button", {name:"Show on Desktop", exact:true}).count(), 1, "where it is");
+   assertEqual(await page.locator(".kd-now.is-told, .rf-error").count(), 0, "no raw error line");
+   await page.close();
+ });
+ await run.check("several files: each kind of file not moved is told in its own words, and every row can be reached (review of round 140.1)", async () => {
+   const page = await open(true);
+   await page.evaluate(() => {
+     const dueAt = Date.now() + 86400000;
+     const names = Array.from({length:20}, (_, i) => `File ${i + 1}.pdf`);
+     const files = names.map((file, i) => ({...window.__entry, id:"m" + i, path:"/Documents/RichCleaner/Board/" + file, original:"/Desktop/" + file, phase:"filed", folder:"Board", scheduled:null}));
+     files[19] = {...files[19], path:"/Desktop/File 20.pdf", phase:"draft", scheduled:null, notMoved:"different-file"};
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => name === "cleaner_details" && args.batch ? Promise.resolve({entries:files}) : invoke(name, args);
+     window.__say({id:"batch-9",stage:"batch-result",batch:{total:20,names},noteSaved:true,batchNote:"Board pack",batchResult:{scheduled:20},moveAt:dueAt,moveTime:"day",moveFolder:"Board"});
+   });
+   await page.evaluate(() => window.__say({stage:"library-changed"}));
+   await page.getByText("19 of 20 moved to Board", {exact:true}).waitFor();
+   assertEqual(await page.locator(".rf-sub").first().innerText(), "A different file now has the name File 20.pdf, so RichCleaner left it on your Desktop.", "the replacement's own words");
+   assertEqual(await page.locator(".kd-files li").count(), 20, "one row per file");
+   assertEqual(await page.locator(".kd-files").evaluate(list => getComputedStyle(list).overflowY), "auto", "the list scrolls");
+   await page.locator(".kd-files li").last().scrollIntoViewIfNeeded();
+   assert(await page.locator(".kd-files li").last().isVisible(), "the last row can be reached");
+   assertEqual(await page.locator(".kd-files li").last().innerText().then(t => t.replace(/\s+/g, " ").trim()), "File 20.pdf Not moved", "its status");
+   await page.close();
+ });
  await run.check("the key on a file already described says so, with its time and the six choices (round 140.1 rule 10)", async () => {
    const page = await open(true);
    await page.evaluate(() => {

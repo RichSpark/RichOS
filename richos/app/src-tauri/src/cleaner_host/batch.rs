@@ -287,7 +287,8 @@ pub(super) fn accept(
                 ) {
                     Ok(saved) if saved.scheduled.is_some() => ResultKind::Scheduled,
                     Ok(saved) => {
-                        if saved.projection.mode != "embedded" {
+                        // A note queued for when the contents are here is not a local-only note.
+                        if saved.projection.mode != "embedded" && !saved.note_later {
                             outcomes.local_note += 1;
                         }
                         if saved.inbox {

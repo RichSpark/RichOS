@@ -452,7 +452,7 @@ impl Catalog {
                         'The original has changed. Locate it before trying again',
                         'Locate the original file',
                         'No such file or directory')
-                     OR json_extract(record, '$.notMoved') = 'missing')
+                     OR json_extract(record, '$.notMoved') IN ('missing', 'refused'))
                     AND json_extract(record, '$.scheduled.dueAt') <= ?1
                     AND coalesce(json_extract(record, '$.scheduled.retryAt'), 0) <= ?1))
              ORDER BY json_extract(record, '$.scheduled.dueAt') IS NULL,

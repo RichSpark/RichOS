@@ -111,6 +111,8 @@
   function notMovedOf(e) {
     if (e.notMoved === "different-file") return {chip:"Not moved", head:"A different file has its name now",
       text:"RichCleaner never moves a file it doesn't recognize, so it left your Desktop alone. Your note is kept below. If the file you described is somewhere else, show RichCleaner where it is."};
+    if (e.notMoved === "refused") return {chip:"Couldn't move", head:"RichCleaner couldn't move it", place:true,
+      text:"It's still on your Desktop, but macOS didn't let RichCleaner move it. RichCleaner tries again in a minute."};
     if (e.notMoved === "missing" || e.scheduled?.failed) return {chip:"Couldn't move", head:"RichCleaner couldn't find it",
       text:"It's no longer on your Desktop. If you moved or deleted it yourself, there's nothing to do. If not, show RichCleaner where it is."};
     return null;
@@ -196,6 +198,10 @@
         label = "Not moved: this is a different file now";
         sub = "A different file now has this name, so RichCleaner left it on your Desktop. Your note is kept in Recent files.";
         controls = button("show-place","Show on Desktop",e.id) + button("library","Recent files");
+      } else if (e.notMoved === "refused") {
+        label = "Not moved";
+        sub = "macOS didn't let RichCleaner move it, so it stays on your Desktop. RichCleaner tries again in a minute.";
+        controls = button("show-place","Show on Desktop",e.id) + button("library","Recent files");
       } else {
         label = "Not moved";
         sub = "It's no longer on your Desktop. If you moved or deleted it yourself, there's nothing to do.";
@@ -227,10 +233,18 @@
       problem = true;
       orb = G.bang;
       label = `${batch.total - missed.length} of ${batch.total} moved to ${view.moveFolder || view.folder || "your folder"}`;
-      sub = missed.length === 1
+      // What happened, in the words for that kind of file (review of round 140.1).
+      const kinds = new Set(missed.map(file => file.kind));
+      sub = missed.length === 1 && missed[0].kind === "different-file"
+        ? `A different file now has the name ${missed[0].name}, so RichCleaner left it on your Desktop.`
+        : missed.length === 1 && missed[0].kind === "refused"
+        ? `macOS didn't let RichCleaner move ${missed[0].name}, so it stays on your Desktop.`
+        : missed.length === 1
         ? `${missed[0].name} is no longer on your Desktop, so it wasn't moved. If you moved or deleted it yourself, there's nothing to do.`
-        : `${missed.length} files are no longer on your Desktop, so they weren't moved. If you moved or deleted them yourself, there's nothing to do.`;
-      controls = button("locate","Locate original",missed[0].id) + button("library","Recent files");
+        : kinds.size === 1 && kinds.has("missing")
+        ? `${missed.length} files are no longer on your Desktop, so they weren't moved. If you moved or deleted them yourself, there's nothing to do.`
+        : `${missed.length} files weren't moved. What happened to each is below.`;
+      controls = (missed[0].kind === "missing" ? button("locate","Locate original",missed[0].id) : button("show-place","Show on Desktop",missed[0].id)) + button("library","Recent files");
       list = `<ul class="kd-files" aria-label="What happened to each file">${view.batchFiles.map(file =>
         `<li class="is-${file.state}">${file.state === "done" ? G.check : G.bang}<span class="kd-f-name">${esc(file.name)}</span><span class="kd-f-what">${esc(file.what)}</span></li>`).join("")}</ul>`;
     } else if (stage !== "filing" && batchWaiting) {
@@ -293,9 +307,9 @@
     // In the order the files were selected, as the panel's file row lists them.
     const order = shown.batch.names || [];
     const rank = entry => { const at = order.indexOf(name({path:entry.original || entry.path})); return at < 0 ? order.length : at; };
-    const batchFiles = missed && !batchResult.scheduled ? [...entries].sort((x, y) => rank(x) - rank(y)).map(entry => ({id:entry.id, name:name(entry),
+    const batchFiles = missed && !batchResult.scheduled ? [...entries].sort((x, y) => rank(x) - rank(y)).map(entry => ({id:entry.id, name:name(entry), kind:entry.notMoved,
       state: entry.phase === "filed" && !entry.scheduled ? "done" : "warn",
-      what: entry.phase === "filed" && !entry.scheduled ? `Moved to ${entry.folder || folder}` : entry.notMoved === "different-file" ? "Not moved" : "Not found"})) : null;
+      what: entry.phase === "filed" && !entry.scheduled ? `Moved to ${entry.folder || folder}` : entry.notMoved === "missing" ? "Not found" : "Not moved"})) : null;
     paintPanel({...shown, stage:"batch-result", batchResult, batchFiles, moveAt, folder,
       moveTime:sameTime && moveAt === null ? "never" : null, message:null});
   }
@@ -352,7 +366,7 @@
     if(why){
       // Round 140.1 rule 7: not moved, in the attention ink, why in one serif line, what to do.
       // A file that cannot move gets no six choices.
-      detail.innerHTML=`${top}<section class="rf-sec"><h3 class="rf-sec-t">Not moved</h3><p class="kd-when is-warn">${esc(why.head)}</p><p class="kd-why">${esc(why.text)}</p><div class="rf-det-acts">${button("locate","Locate original",e.id,"rf-open")}</div></section>${note}${remove}`;
+      detail.innerHTML=`${top}<section class="rf-sec"><h3 class="rf-sec-t">Not moved</h3><p class="kd-when is-warn">${esc(why.head)}</p><p class="kd-why">${esc(why.text)}</p><div class="rf-det-acts">${why.place ? button("show-place","Show on Desktop",e.id,"rf-open") : button("locate","Locate original",e.id,"rf-open")}</div></section>${note}${remove}`;
     }else if(e.scheduled){
       // Round 140.1 rule 12: a waiting file's details as round 140 drew them.
       const folder=folderOf(e.scheduled) || "your folder";

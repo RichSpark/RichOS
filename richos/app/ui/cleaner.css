@@ -268,7 +268,7 @@ html.cleaner-panel {background:transparent;}
 .rf-stage .kd-now { flex-basis: 100%; padding-left: 54px; }
 
 /* Several files after Move them now: one row per file, what happened to it, in words. */
-.kd-files { list-style: none; margin: 0 16px 12px; padding: 6px 0; border-radius: 10px; background: var(--surface-sunk); border: 1px solid var(--line-soft); }
+.kd-files { list-style: none; margin: 0 16px 12px; padding: 6px 0; border-radius: 10px; background: var(--surface-sunk); border: 1px solid var(--line-soft); max-height: 11rem; overflow-y: auto; }
 .kd-files li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 5px 14px; font-size: 1rem; line-height: 1.4; }
 .kd-files .kd-f-name { color: var(--ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kd-files .kd-f-what { color: var(--ink-soft); white-space: nowrap; }
