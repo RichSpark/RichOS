@@ -1475,7 +1475,7 @@ struct BrowserView: View {
             }
             Spacer(minLength: 4)
             if let undo = actions.undoName {
-                Button("Undo " + undo) { actions.undo() }
+                Button("Undo " + undo) { actions.undo(in: model.transferVisit) }
                     .buttonStyle(.borderless).disabled(actions.busy).lineLimit(1)
             }
             if let transfer = actions.transfer {
@@ -1541,7 +1541,7 @@ struct BrowserView: View {
             withReferences(entries) { actions.copy($0, cut: command == .cut) }
         case .copyPath: copyPaths(entries.isEmpty ? [model.folder] : entries.map(\.url))
         case .paste: paste()
-        case .undo: actions.undo()
+        case .undo: actions.undo(in: model.transferVisit)
         case .redo: actions.redo()
         case .newFolder: newItem(directory: true, extension: nil)
         case .newTab: model.newTab()

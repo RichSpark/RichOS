@@ -145,13 +145,22 @@ class ReplacementWalk(previous.Walk):
         word = "Copied" if copy else "Cut"
         self.wait(lambda: self.visible(word), word + " status")
 
-    def paste(self, toolbar=False):
+    def paste(self, toolbar=False, route=None):
         self.open_folder(self.target, "destination-marker")
         self.click_button("destination-marker")
         if toolbar:
             self.click_button("Paste")
+        elif route in ("row", "pane"):
+            x, y = self.center(self.wait(lambda: self.find("destination-marker"), "destination marker"))
+            if route == "pane":
+                y += 100
+            code, detail = self.right(x, y)
+            if code:
+                raise RuntimeError(detail)
+            item = self.wait(lambda: self.find("Paste", "AXMenuItem"), "Paste menu item")
+            self.click(*self.center(item))
         else:
-            self.keystroke("v", previous.COMMAND)
+            self.keystroke("v", previous.CONTROL if route == "control" else previous.COMMAND)
 
     def assert_replaced(self, data="incoming", copied=False):
         self.wait(lambda: self.read(self.existing) == data and self.exists(self.incoming) == copied, "file contents")
@@ -234,7 +243,8 @@ class ReplacementWalk(previous.Walk):
                 self.checked(f"rm {q(self.existing)} && mkdir {q(self.existing)}")
                 self.write(self.incoming + "/second.md", "incoming")
                 self.write(self.existing + "/first.md", "previous")
-                self.write(self.existing + "/second.md", "previous")
+                self.write(self.existing + "/second.md", "incoming")
+                self.checked(f"touch -r {q(self.incoming + '/second.md')} {q(self.existing + '/second.md')}")
             self.select_source()
             self.paste()
             if number == 7:
@@ -244,13 +254,14 @@ class ReplacementWalk(previous.Walk):
             else:
                 self.shot_state("folders", "Combine them into one folder")
                 self.click_button("Combine them into one folder")
-                self.shot_state("inside-folders", "have the same names")
+                self.shot_state("inside-folders", "Same size and date")
                 self.click_button("Replace all 2")
                 self.wait(lambda: self.read(self.existing + "/first.md") == "incoming", "first folder child")
                 self.wait(lambda: not self.exists(self.incoming), "empty source folder moved")
+                self.shot_state("combined", "Combined the two")
                 self.click_button("Undo")
                 self.wait(lambda: self.read(self.incoming + "/second.md") == "incoming", "restored folder child")
-                assert self.read(self.existing + "/second.md") == "previous"
+                assert self.read(self.existing + "/first.md") == "previous"
         else:
             self.select_source(copy=number == 3)
             if number == 10:
@@ -260,7 +271,7 @@ class ReplacementWalk(previous.Walk):
                 self.checked(f"mv {q(self.incoming + '.saving')} {q(self.incoming)}")
             if number == 13:
                 self.checked(f"chflags uchg {q(self.existing)}")
-            self.paste()
+            self.paste(route={3: "row", 11: "control", 12: "pane"}.get(number))
             if number == 10:
                 self.shot_state("missing-before-paste", "Nothing to paste")
                 assert self.read(self.existing) == "previous"
@@ -299,7 +310,7 @@ class ReplacementWalk(previous.Walk):
                 self.click_button("Undo")
                 self.wait(lambda: self.read(self.existing) == "previous" and self.read(self.incoming) == "incoming",
                           "both original versions")
-                self.capture("undo")
+                self.shot_state("undo", "Both files are back where they were.")
 
 
 def main():

@@ -601,6 +601,9 @@ final class BrowserActions: ObservableObject {
                 postReplacementFeedback("Nothing to paste. “\(name)” is no longer in “\(folder)”. It was moved or deleted after you \(action) it.",
                                         undo: false, visit: request.reviewVisit)
             }
+            if let folder = combined.first?.url.lastPathComponent, missing.isEmpty {
+                postReplacementFeedback("Combined the two “\(folder)” folders.", undo: false, visit: request.reviewVisit)
+            }
             startNextQueuedTransfer()
             return
         }
@@ -732,16 +735,33 @@ final class BrowserActions: ObservableObject {
         if duplicates.count == 1, succeeded == 1, request.sources.count == 1, lead.isEmpty {
             message = "Copied as “\(duplicates[0].url.lastPathComponent)”."
         }
+        let items = (request.move ? changed.map(\.moved) : result.copies) + installed
+        let combinedName = request.combinedFolders.first?.url.lastPathComponent
+        let historyTitle: String
+        if combinedName != nil { historyTitle = "Combine Folders" }
+        else if !installed.isEmpty { historyTitle = "Replace" }
+        else if request.decisions.values.contains(.keepBoth) { historyTitle = "Keep Both" }
+        else if !duplicates.isEmpty { historyTitle = "Duplicate" }
+        else { historyTitle = request.move ? "Move" : "Copy" }
         if let folder = request.reviewName {
-            if !result.progress.issues.isEmpty {
-                message = succeeded == 0 ? "Couldn’t \(request.move ? "move" : "copy") the files into “\(folder)”." :
-                    "\(operation) \(succeeded) items into “\(folder)”. Some items couldn’t be transferred."
+            if result.progress.cancelled || !result.progress.issues.isEmpty {
+                let reason = result.progress.cancelled ? "The transfer was cancelled." : "Some items couldn’t be transferred."
+                message = succeeded == 0 ? "Nothing was \(operation.lowercased()) into “\(folder)”. " + reason :
+                    "\(operation) \(itemCount(succeeded)) into “\(folder)”. " + reason
+            } else if let combinedName {
+                let detail = installed.isEmpty ? "" : " Replaced \(itemCount(installed.count)) inside it."
+                message = "Combined the two “\(combinedName)” folders." + detail
             } else if installed.count == 1 && succeeded == 1, let item = installed.first {
                 message = "Replaced “\(item.url.lastPathComponent)” in “\(folder)”."
             } else if !installed.isEmpty {
-                let other = succeeded - installed.count - emptied.count
+                let other = succeeded - installed.count
                 message = "Replaced \(other == 0 ? "all " : "")\(installed.count) files in “\(folder)”" +
                     (other > 0 ? " and \(operation.lowercased()) \(itemCount(other))." : ".")
+            } else if succeeded == 1, let item = items.first {
+                let name = item.url.lastPathComponent
+                message = historyTitle == "Keep Both"
+                    ? "\(operation) into “\(folder)” as “\(name)”. Both versions are there now."
+                    : "\(operation) “\(name)” into “\(folder)”."
             } else {
                 message = "\(operation) \(itemCount(succeeded)) into “\(folder)”."
             }
@@ -749,7 +769,6 @@ final class BrowserActions: ObservableObject {
                 message += " Left out: " + request.missingNames.map { "“" + $0 + "”" }.joined(separator: ", ") + "."
             }
         }
-        let items = (request.move ? changed.map(\.moved) : result.copies) + installed
         let arrival = request.revealIn.flatMap { visit in
             items.isEmpty ? nil : BrowserTransferArrival(visit: visit, id: result.progress.id,
                 started: ProcessInfo.processInfo.systemUptime, items: items)
@@ -763,8 +782,7 @@ final class BrowserActions: ObservableObject {
                 (request.reviewName != nil ? result.copies.reversed().map(HistoryStep.trash) :
                     duplicates.reversed().map(HistoryStep.trash)),
             trashChanges: history.trash + replacementTrash
-        ), title: installed.isEmpty ? (duplicates.isEmpty ? operation == "Moved" ? "Move" : "Copy" : "Duplicate") : "Replace",
-           arrival: arrival)
+        ), title: historyTitle, arrival: arrival)
         if request.reviewName != nil {
             postReplacementFeedback(message, undo: succeeded > 0, visit: request.reviewVisit)
         }
@@ -1064,9 +1082,10 @@ final class BrowserActions: ObservableObject {
         }
     }
 
-    func undo() {
+    func undo(in visit: UUID? = nil) {
+        let origin = visit ?? replacementFeedback?.visit
         replacementFeedback = nil
-        replay(undo: true)
+        replay(undo: true, reviewVisit: origin)
     }
     func redo() { replay(undo: false) }
 
@@ -1140,7 +1159,7 @@ final class BrowserActions: ObservableObject {
         return notifyMutation(arrival: arrival)
     }
 
-    private func replay(undo: Bool) {
+    private func replay(undo: Bool, reviewVisit: UUID? = nil) {
         guard !busy, replacementReview == nil, let group = undo ? undoHistory.last : redoHistory.last else { return }
         busy = true
         issuesAreFromTransfer = false
@@ -1170,8 +1189,21 @@ final class BrowserActions: ObservableObject {
                 issues = [issue]
             }
             notifyMutation(moves: result.inverse.reversed().compactMap(\.movedPath))
-            if undo, group.title == "Replace" {
+            if undo, ["Replace", "Combine Folders", "Keep Both"].contains(group.title) {
                 replacementRestored.send(result.inverse.flatMap(\.restoredByReplacementUndo))
+                if result.remaining.isEmpty, result.issue == nil, let reviewVisit {
+                    let message: String
+                    switch result.inverse.count == 1 ? result.inverse.first : nil {
+                    case .redoMoveReplacement, .redoCrossVolumeReplacement:
+                        message = "Both files are back where they were."
+                    case .replacement(let installed, _):
+                        let url = installed.reference.url
+                        message = "The earlier “\(url.lastPathComponent)” is back in “\(url.deletingLastPathComponent().lastPathComponent)”."
+                    default:
+                        message = "Everything is back where it was."
+                    }
+                    postReplacementFeedback(message, undo: false, visit: reviewVisit)
+                }
             }
         }
     }
@@ -1313,6 +1345,7 @@ private enum HistoryStep: Codable, Sendable {
         case .redoCrossVolumeReplacement(let receipt, _):
             return [receipt.source.reference, receipt.destination.reference]
         case .undoMove(let receipt, _): return [receipt.moved]
+        case .trashEmpty(let restored): return [restored]
         default: return []
         }
     }
