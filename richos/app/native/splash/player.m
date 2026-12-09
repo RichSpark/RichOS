@@ -8,6 +8,9 @@
 #import <stdatomic.h>
 
 enum { Width = 2800, Height = 1704, FPS = 60, FadeMs = 180, PrerollFrames = 4 };
+// Frame zero is the authored dark fade-in. Use the first legible title still
+// while the player runs up to that same point on its authored clock.
+static const int StillFrame = 48;
 static const int VideoFailed = -1;
 static const int VideoSurfaceLost = -2;
 static const int VideoLateFrames = -3;
@@ -198,19 +201,6 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 - (void)scrollWheel:(NSEvent *)event {}
 @end
 
-// The cover is its own compositor surface, owned by the app's one main window.
-@interface RichSplashPanel : NSPanel
-@end
-
-@implementation RichSplashPanel
-- (BOOL)canBecomeKeyWindow { return NO; }
-- (BOOL)canBecomeMainWindow { return NO; }
-@end
-
-static NSRect contentOnScreen(NSView *view) {
-    return [view.window convertRectToScreen:[view convertRect:view.bounds toView:nil]];
-}
-
 @interface RichSplashPlayer : NSObject {
     atomic_int _status;
     AVAssetReader *_reader;
@@ -220,16 +210,21 @@ static NSRect contentOnScreen(NSView *view) {
     int _frameCount;
     atomic_int _queuedFrames;
     id _endObserver;
+    id _stillObserver;
+    id _stillImage;
     id _readyObserver;
     id _failedObserver;
-    id _sizeObserver;
     BOOL _watchingStatus;
     BOOL _removing;                 // main thread
     BOOL _visible;                  // timeline queue
     BOOL _ready;                    // timeline queue
 }
 @property(nonatomic, strong) RichSplashCover *cover;
-@property(nonatomic, strong) RichSplashPanel *panel;
+@property(nonatomic, strong) CATextLayer *loading;
+@property(nonatomic, strong) CALayer *still;
+- (void)showRestart;
+@property(nonatomic, strong) NSButton *restartButton;
+@property(nonatomic) void (*restartApp)(void);
 @property(nonatomic, strong) AVSampleBufferDisplayLayer *video;
 @property(nonatomic, strong) id<AVQueuedSampleBufferRendering> renderer;
 @property(nonatomic, strong) dispatch_queue_t timeline;
@@ -260,6 +255,13 @@ static NSRect contentOnScreen(NSView *view) {
     if (!format || CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264) return nil;
     CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format);
     if (dimensions.width != Width || dimensions.height != Height) return nil;
+
+    AVAssetImageGenerator *images = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+    images.maximumSize = CGSizeMake(1400, 852);
+    images.requestedTimeToleranceBefore = kCMTimeZero;
+    images.requestedTimeToleranceAfter = kCMTimeZero;
+    _stillImage = CFBridgingRelease([images copyCGImageAtTime:CMTimeMake(StillFrame, FPS)
+                                                 actualTime:NULL error:NULL]);
 
     _reader = [[AVAssetReader alloc] initWithAsset:asset error:nil];
     // The packs have no reordered frames. Send their H.264 samples directly to
@@ -312,10 +314,6 @@ static NSRect contentOnScreen(NSView *view) {
 - (int)status { return atomic_load(&_status); }
 
 - (void)unwatch {
-    if (_sizeObserver) {
-        [NSNotificationCenter.defaultCenter removeObserver:_sizeObserver];
-        _sizeObserver = nil;
-    }
     if (_readyObserver) {
         [NSNotificationCenter.defaultCenter removeObserver:_readyObserver];
         _readyObserver = nil;
@@ -341,6 +339,13 @@ static NSRect contentOnScreen(NSView *view) {
     atomic_store(&_status, VideoFailed);
     [self stopFeeding];
     [self.clock setRate:0 time:self.clock.currentTime];
+    __weak RichSplashPlayer *weak = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        RichSplashPlayer *player = weak;
+        player.video.hidden = YES;
+        player.still.hidden = YES;
+        player.loading.hidden = NO;
+    });
     self.phase(reason, self.anchorMs);
 }
 
@@ -377,6 +382,14 @@ static NSRect contentOnScreen(NSView *view) {
     CMTime time = CMClockGetTime(CMClockGetHostTimeClock());
     self.anchorMs = NSDate.date.timeIntervalSince1970 * 1000;
     __weak RichSplashPlayer *weak = self;
+    _stillObserver = [self.clock addBoundaryTimeObserverForTimes:@[[NSValue valueWithCMTime:CMTimeMake(StillFrame, FPS)]]
+                                                      queue:self.timeline usingBlock:^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RichSplashPlayer *player = weak;
+            player.still.hidden = YES;
+            if (player.status == VideoPlaying && !player.restartButton) player.loading.hidden = YES;
+        });
+    }];
     _endObserver = [self.clock addBoundaryTimeObserverForTimes:@[[NSValue valueWithCMTime:CMTimeMake(_frameCount, FPS)]]
                                                     queue:self.timeline usingBlock:^{
         RichSplashPlayer *player = weak;
@@ -414,13 +427,7 @@ static NSRect contentOnScreen(NSView *view) {
     }
     self.phase(VideoPlaying, self.anchorMs);
 
-    // If the page never painted, the final frame may stay briefly while it loads.
-    // A failed WebView cannot leave the native cover permanently in the window.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((_frameCount / FPS + 3) * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        RichSplashPlayer *player = weak;
-        if (player && !player->_removing) [player removeAnimated:NO completion:^{}];
-    });
+    // The renderer retains the final frame until the ready Home page asks to fade.
 }
 
 - (void)rendererReady {
@@ -465,29 +472,40 @@ static NSRect contentOnScreen(NSView *view) {
 }
 
 - (void)attach:(NSView *)view {
-    NSWindow *parent = view.window;
-    self.panel = [[RichSplashPanel alloc] initWithContentRect:contentOnScreen(view)
-        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-        backing:NSBackingStoreBuffered defer:NO];
-    self.panel.releasedWhenClosed = NO;
-    self.panel.opaque = YES;
-    self.panel.hasShadow = NO;
-    self.panel.excludedFromWindowsMenu = YES;
-    self.panel.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
-    self.panel.backgroundColor = parent.backgroundColor;
-    self.cover = [[RichSplashCover alloc] initWithFrame:self.panel.contentView.bounds];
+    self.cover = [[RichSplashCover alloc] initWithFrame:view.bounds];
     self.cover.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     CALayer *surface = [CALayer layer];
     surface.frame = self.cover.bounds;
     surface.zPosition = 1;
+    surface.backgroundColor = view.window.backgroundColor.CGColor;
     surface.masksToBounds = YES;
     self.cover.layer = surface;
     self.cover.wantsLayer = YES;
+    // Show this label only after the renderer fails or Home takes too long.
+    CATextLayer *loading = [CATextLayer layer];
+    self.loading = loading;
+    loading.hidden = _stillImage != nil;
+    loading.string = @"Starting RichOS…";
+    loading.fontSize = 16;
+    loading.alignmentMode = kCAAlignmentCenter;
+    loading.foregroundColor = NSColor.whiteColor.CGColor;
+    loading.contentsScale = view.window.backingScaleFactor;
+    loading.frame = CGRectMake(CGRectGetMidX(surface.bounds) - 140,
+                               CGRectGetMidY(surface.bounds) - 12, 280, 24);
+    loading.autoresizingMask = kCALayerMinXMargin | kCALayerMaxXMargin |
+                               kCALayerMinYMargin | kCALayerMaxYMargin;
+    [surface addSublayer:loading];
     self.video = [AVSampleBufferDisplayLayer layer];
     self.video.frame = self.cover.bounds;
     self.video.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
     self.video.videoGravity = AVLayerVideoGravityResizeAspectFill;
     [surface addSublayer:self.video];
+    self.still = [CALayer layer];
+    self.still.frame = self.cover.bounds;
+    self.still.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    self.still.contentsGravity = kCAGravityResizeAspectFill;
+    self.still.contents = _stillImage;
+    [surface addSublayer:self.still];
     self.timeline = dispatch_queue_create("com.richos.splash.timeline",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     if (@available(macOS 14.0, *)) self.renderer = self.video.sampleBufferRenderer;
@@ -523,28 +541,55 @@ static NSRect contentOnScreen(NSView *view) {
         _watchingStatus = YES;
         [self.video addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew context:NULL];
     }
-    self.panel.contentView = self.cover;
-    [parent addChildWindow:self.panel ordered:NSWindowAbove];
-    __weak NSView *hostView = view;
-    _sizeObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResizeNotification
-        object:parent queue:nil usingBlock:^(NSNotification *note) {
-            (void)note;
-            NSView *host = hostView;
-            if (host) [weak.panel setFrame:contentOnScreen(host) display:NO];
-        }];
+    [view addSubview:self.cover positioned:NSWindowAbove relativeTo:nil];
     self.cover.lostWindow = ^{
         RichSplashPlayer *player = weak;
         if (player) dispatch_async(player.timeline, ^{ [player fail:VideoSurfaceLost]; });
     };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{ [weak showRestart]; });
     // Read ahead while the first frame becomes ready. The renderer controls its
     // own backpressure and its reader never occupies the clock's queue.
     [self feed];
 }
 
+- (void)restartRichOS:(NSButton *)sender {
+    if (self.restartApp) {
+        sender.enabled = NO;
+        self.restartApp();
+    }
+}
+
+- (void)showRestart {
+    NSView *view = self.cover.superview;
+    if (!view || _removing) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.video.hidden = YES;
+    self.still.hidden = YES;
+    self.loading.string = @"RichOS is taking longer to start.";
+    self.loading.hidden = NO;
+    [CATransaction commit];
+    NSButton *button = [NSButton buttonWithTitle:@"Restart RichOS"
+                                         target:self action:@selector(restartRichOS:)];
+    [button sizeToFit];
+    NSRect frame = button.frame;
+    frame.origin.x = NSMidX(view.bounds) - NSWidth(frame) / 2;
+    frame.origin.y = NSMidY(view.bounds) + (view.isFlipped ? 28 : -28 - NSHeight(frame));
+    button.frame = frame;
+    button.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin |
+                             NSViewMinYMargin | NSViewMaxYMargin;
+    // Layer ordering also has to put the control above the layer-hosting cover.
+    button.wantsLayer = YES;
+    button.layer.zPosition = self.cover.layer.zPosition + 1;
+    self.restartButton = button;
+    [view addSubview:button positioned:NSWindowAbove relativeTo:self.cover];
+}
+
 - (void)closeSurface {
-    [self.panel.parentWindow removeChildWindow:self.panel];
-    [self.panel close];
-    self.panel = nil;
+    [self.restartButton removeFromSuperview];
+    self.restartButton = nil;
+    [self.cover removeFromSuperview];
     self.cover = nil;
 }
 
@@ -554,11 +599,16 @@ static NSRect contentOnScreen(NSView *view) {
         return;
     }
     _removing = YES;
+    self.restartButton.hidden = YES;
     int expected = VideoPreroll;
     atomic_compare_exchange_strong(&_status, &expected, VideoFailed);
     self.cover.lostWindow = nil;
     [self unwatch];
     dispatch_async(self.timeline, ^{
+        if (self->_stillObserver) {
+            [self.clock removeTimeObserver:self->_stillObserver];
+            self->_stillObserver = nil;
+        }
         if (self->_endObserver) {
             [self.clock removeTimeObserver:self->_endObserver];
             self->_endObserver = nil;
@@ -571,15 +621,25 @@ static NSRect contentOnScreen(NSView *view) {
         completion();
         return;
     }
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = FadeMs / 1000.0;
-        context.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-        self.panel.animator.alphaValue = 0;
-    } completionHandler:^{
+    // The cover hosts its layer directly, so AppKit's view animator does not
+    // interpolate its alpha. Animate the displayed layer and keep the model
+    // value transparent once the animation is removed.
+    CALayer *layer = self.cover.layer;
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @(layer.opacity);
+    fade.toValue = @0;
+    fade.duration = FadeMs / 1000.0;
+    fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [CATransaction setCompletionBlock:^{
         [self closeSurface];
         fputs("[richos] native splash: fade complete\n", stderr);
         completion();
     }];
+    layer.opacity = 0;
+    [layer addAnimation:fade forKey:@"opacity"];
+    [CATransaction commit];
 }
 
 @end
@@ -615,11 +675,25 @@ void richos_splash_discard_prepared(void *handle) {
 }
 
 // Attach the prepared layer to AppKit on the main thread.
-bool richos_splash_attach(void *window, void *handle) {
+bool richos_splash_attach(void *window, void *handle, void (*restart)(void)) {
     NSView *view = [(__bridge NSWindow *)window contentView];
     if (!view || !view.window) return false;
-    [(__bridge RichSplashPlayer *)handle attach:view];
+    RichSplashPlayer *player = (__bridge RichSplashPlayer *)handle;
+    player.restartApp = restart;
+    [player attach:view];
     return true;
+}
+
+void richos_splash_raise_cover(void *handle) {
+    // Wry just added the Home webview to the same content view. Keep the cover
+    // above it for drawing and hit testing until the normal handoff.
+    RichSplashPlayer *player = (__bridge RichSplashPlayer *)handle;
+    RichSplashCover *cover = player.cover;
+    NSView *view = cover.superview;
+    [view addSubview:cover positioned:NSWindowAbove relativeTo:nil];
+    if (player.restartButton) {
+        [view addSubview:player.restartButton positioned:NSWindowAbove relativeTo:cover];
+    }
 }
 
 void richos_splash_window_visible(void *handle) {

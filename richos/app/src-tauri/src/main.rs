@@ -5014,6 +5014,11 @@ fn main() {
                 #[cfg(target_os = "macos")]
                 {
                     exit_code = code.unwrap_or_default();
+                    // The startup cover owns this Restart button. Its Home page
+                    // cannot show or answer the ordinary quit question yet.
+                    if exit_code == tauri::RESTART_EXIT_CODE {
+                        return;
+                    }
                 }
                 if let Some(state) = handle.try_state::<AppState>() {
                     let request = lifecycle::ExitRequest {
@@ -5197,6 +5202,16 @@ fn main() {
                     // with the worker threads once explicit application cleanup is complete.
                     handle.cleanup_before_exit();
                     eprintln!("[richos] quit: application and runtime cleanup complete (status {exit_code}).");
+                    // Tauri usually relaunches after the exit callback returns. On macOS
+                    // this callback ends the process itself, so start the replacement here.
+                    if exit_code == tauri::RESTART_EXIT_CODE {
+                        let relaunched = std::env::current_exe().and_then(|executable| {
+                            std::process::Command::new(executable)
+                                .args(std::env::args_os().skip(1))
+                                .spawn()
+                        });
+                        exit_code = if relaunched.is_ok() { 0 } else { 1 };
+                    }
                     // SAFETY: _exit takes only an exit status and runs no user-space destructors.
                     unsafe { libc::_exit(exit_code) }
                 }
@@ -11237,13 +11252,14 @@ fn start_native_window(
         .min_inner_size(placement.min_width, placement.min_height)
         .background_color(background)
         .focused(true)
-        .visible(true);
+        .visible(false);
     if let Some((x, y)) = placement.position {
         builder = builder.position(x, y);
     }
     let window = builder.build()?;
     launch_timing::mark_window();
     let playing = splash_player::show_on_window(&window, worker);
+    window.show()?;
     if let Err(error) = window.set_focus() {
         eprintln!("[richos] window did not come to the front: {error}");
     }
@@ -11282,6 +11298,7 @@ fn start_native_window(
                     .background_color(background)
                     .auto_resize();
                 window.add_child(webview, tauri::LogicalPosition::new(0.0, 0.0), window.inner_size()?)?;
+                splash_player::raise_cover();
                 let page = main.get_webview_window(window.label()).ok_or(tauri::Error::WindowNotFound)?;
                 remember_window_geometry(&page, geometry_path);
                 mac_attachments::listen_for_drops(&page);
