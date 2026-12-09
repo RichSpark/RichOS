@@ -640,11 +640,11 @@ struct BrowserReplacementToast: View {
                 .accessibilityHidden(true)
             Text(message.message)
             if message.undo {
-                Button("Undo") { actions.undo(in: message.visit) }
+                Button("Undo") { actions.undoReplacement(message) }
                     .fontWeight(.semibold)
                     .buttonStyle(.plain)
                     .foregroundStyle(BrowserPalette.rgb(dark ? 0x5c4610 : 0xe6c77d))
-                    .disabled(actions.busy)
+                    .disabled(!actions.canUndoReplacement(message))
             }
         }
         .font(BrowserTypography.reading(16))

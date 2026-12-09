@@ -634,9 +634,9 @@ final class BrowserActions: ObservableObject {
         startTransfer(reviewedRequest)
     }
 
-    private func postReplacementFeedback(_ message: String, undo: Bool, visit: UUID?) {
+    private func postReplacementFeedback(_ message: String, undo: Bool, visit: UUID?, historyID: UUID? = nil) {
         status = message
-        replacementFeedback = BrowserReplacementFeedback(message: message, undo: undo, visit: visit)
+        replacementFeedback = BrowserReplacementFeedback(message: message, undo: undo, visit: visit, historyID: historyID)
     }
 
     func dismissReplacementFeedback(_ id: UUID) {
@@ -782,9 +782,10 @@ final class BrowserActions: ObservableObject {
                 (request.reviewName != nil ? result.copies.reversed().map(HistoryStep.trash) :
                     duplicates.reversed().map(HistoryStep.trash)),
             trashChanges: history.trash + replacementTrash
-        ), title: historyTitle, arrival: arrival)
+        ), title: historyTitle, arrival: arrival, historyID: result.progress.id)
         if request.reviewName != nil {
-            postReplacementFeedback(message, undo: succeeded > 0, visit: request.reviewVisit)
+            let group = undoHistory.last?.id == result.progress.id ? result.progress.id : nil
+            postReplacementFeedback(message, undo: group != nil, visit: request.reviewVisit, historyID: group)
         }
         if saved, let journal = result.journal { clearSettledTransfer { try journal.discard() } }
         queuePaused = !queuedTransfers.isEmpty && (result.progress.cancelled || !result.progress.issues.isEmpty)
@@ -1123,7 +1124,8 @@ final class BrowserActions: ObservableObject {
     }
 
     @discardableResult
-    private func finishMutation(_ mutation: MutationResult, title: String, arrival: BrowserTransferArrival? = nil) -> Bool {
+    private func finishMutation(_ mutation: MutationResult, title: String, arrival: BrowserTransferArrival? = nil,
+                                historyID: UUID? = nil) -> Bool {
         applyTrashChanges(mutation.trashChanges)
         if let untrashed = mutation.untrashed { self.untrashed = untrashed }
         if mutation.changed {
@@ -1145,11 +1147,11 @@ final class BrowserActions: ObservableObject {
                         default: return true
                         }
                     }
-                    return remaining.isEmpty ? nil : HistoryGroup(title: group.title, steps: remaining)
+                    return remaining.isEmpty ? nil : HistoryGroup(title: group.title, steps: remaining, id: group.id)
                 }
             }
             if !mutation.undo.isEmpty {
-                undoHistory.append(HistoryGroup(title: title, steps: mutation.undo))
+                undoHistory.append(HistoryGroup(title: title, steps: mutation.undo, id: historyID))
             }
             updateHistoryNames()
         }
@@ -1159,8 +1161,22 @@ final class BrowserActions: ObservableObject {
         return notifyMutation(arrival: arrival)
     }
 
-    private func replay(undo: Bool, reviewVisit: UUID? = nil) {
-        guard !busy, replacementReview == nil, let group = undo ? undoHistory.last : redoHistory.last else { return }
+    func canUndoReplacement(_ message: BrowserReplacementFeedback) -> Bool {
+        guard let id = message.historyID else { return false }
+        return !busy && replacementReview == nil && undoHistory.contains { $0.id == id }
+    }
+
+    func undoReplacement(_ message: BrowserReplacementFeedback) {
+        guard replacementFeedback?.id == message.id, canUndoReplacement(message), let id = message.historyID else { return }
+        replacementFeedback = nil
+        replay(undo: true, reviewVisit: message.visit, historyID: id)
+    }
+
+    private func replay(undo: Bool, reviewVisit: UUID? = nil, historyID: UUID? = nil) {
+        let history = undo ? undoHistory : redoHistory
+        let index = historyID.map { id in history.firstIndex { $0.id == id } } ?? history.indices.last
+        guard !busy, replacementReview == nil, let index else { return }
+        let group = history[index]
         busy = true
         issuesAreFromTransfer = false
         issues = []
@@ -1170,11 +1186,11 @@ final class BrowserActions: ObservableObject {
             let result = await Task.detached(priority: .userInitiated) { group.perform(knownTrash: knownTrash) }.value
             busy = false
             applyTrashChanges(result.trashChanges)
-            let pending = HistoryGroup(title: group.title, steps: result.remaining)
+            let pending = HistoryGroup(title: group.title, steps: result.remaining, id: group.id)
             let reverse = HistoryGroup(title: group.title, steps: result.inverse)
             if undo {
-                undoHistory.removeLast()
-                if !pending.steps.isEmpty { undoHistory.append(pending) }
+                undoHistory.remove(at: index)
+                if !pending.steps.isEmpty { undoHistory.insert(pending, at: index) }
                 if !reverse.steps.isEmpty { redoHistory.append(reverse) }
             } else {
                 redoHistory.removeLast()
@@ -1287,6 +1303,7 @@ struct BrowserReplacementFeedback: Identifiable {
     let message: String
     let undo: Bool
     let visit: UUID?
+    let historyID: UUID?
 }
 
 private func itemCount(_ count: Int) -> String { count == 1 ? "1 item" : "\(count) items" }
@@ -1403,6 +1420,7 @@ private enum HistoryStep: Codable, Sendable {
 private struct HistoryGroup: Codable, Sendable {
     let title: String
     let steps: [HistoryStep]
+    var id: UUID? = nil
 
     struct Result: Sendable {
         var inverse: [HistoryStep] = []
@@ -1497,7 +1515,7 @@ private struct RecoveryState: Codable {
         for group in groups.suffix(40).reversed() {
             guard remaining > 0 else { break }
             let steps = Array(group.steps.prefix(remaining))
-            result.append(HistoryGroup(title: group.title, steps: steps))
+            result.append(HistoryGroup(title: group.title, steps: steps, id: group.id))
             remaining -= steps.count
         }
         return result.reversed()
