@@ -3340,7 +3340,10 @@ async function main() {
           set(value) {
             splash = value;
             const yieldNow = value.yieldNow;
-            window.__native.ready = () => yieldNow("app-ready");
+            const watchInitialization = value.watchInitialization;
+            value.watchInitialization = () => watchInitialization(new Promise(resolve => {
+              window.__native.completeInitialization = resolve;
+            }));
             value.yieldNow = reason => { if (reason !== "app-ready") yieldNow(reason); };
           },
         });
@@ -3376,8 +3379,9 @@ async function main() {
       dismissing: window.__native.calls.includes("splash_native_dismiss"),
       covered: window.loroCovered(),
     })), { dismissing: false, covered: true }, "the final frame stays while Home is still starting");
+    await page.evaluate(() => window.__native.completeInitialization());
+    await page.clock.runFor(500);
     const fading = await page.evaluate(() => {
-      window.__native.ready();
       const style = document.querySelector(".ro-handover")?.style;
       return {
         animated: window.__native.animated,
@@ -3479,6 +3483,7 @@ async function main() {
     });
     await page.clock.runFor(2000);
     const held = await page.evaluate(async () => {
+      window.RichSplash.yieldNow("app-ready");
       window.__native.fail({
         state: "fallback", elapsedMs: 1250, nativeCue: true,
         startedAtMs: performance.timeOrigin + performance.now() - 1250,

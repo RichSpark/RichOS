@@ -8,7 +8,7 @@ use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, Webview, Window};
+use tauri::{AppHandle, Manager, Window};
 use tokio::sync::{oneshot, watch};
 
 use crate::SplashPlayback;
@@ -272,17 +272,6 @@ async fn wait_for_end(mut receiver: watch::Receiver<Phase>) -> SplashPlayback {
             started_at_ms: phase.started_at_ms(),
         },
     }
-}
-
-/// WebKit's completed load is an independent handoff if the page misses app-ready.
-pub async fn home_page_loaded(page: Webview) {
-    let _playback = finished().await;
-    // Let the page's regular startup and renderer recovery finish first.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let _handoff = page.eval("window.RichSplash?.yieldNow('app-ready')");
-    // Give the page time to release its key handlers and request the native fade.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    dismiss(page.app_handle(), true).await;
 }
 
 extern "C" fn faded(data: *mut c_void) {

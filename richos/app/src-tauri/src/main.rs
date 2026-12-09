@@ -11285,22 +11285,12 @@ fn start_native_window(
                 return;
             }
             let result = (|| -> tauri::Result<()> {
-                let mut webview = tauri::webview::WebviewBuilder::from_config(&config)
+                let webview = tauri::webview::WebviewBuilder::from_config(&config)
                     .initialization_script(launch_script)
                     .initialization_script(openings_record)
                     .initialization_script_for_all_frames(webview_menu::EVERY_FRAME)
                     .background_color(background)
                     .auto_resize();
-                if playing {
-                    let first_load = std::sync::atomic::AtomicBool::new(true);
-                    webview = webview.on_page_load(move |page, payload| {
-                        if payload.event() == tauri::webview::PageLoadEvent::Finished
-                            && first_load.swap(false, std::sync::atomic::Ordering::Relaxed)
-                        {
-                            drop(tauri::async_runtime::spawn(splash_player::home_page_loaded(page)));
-                        }
-                    });
-                }
                 window.add_child(webview, tauri::LogicalPosition::new(0.0, 0.0), window.inner_size()?)?;
                 splash_player::raise_cover();
                 let page = main.get_webview_window(window.label()).ok_or(tauri::Error::WindowNotFound)?;
