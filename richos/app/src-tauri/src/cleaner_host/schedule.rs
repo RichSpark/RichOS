@@ -71,19 +71,18 @@ pub(super) fn change(
     if choice == MoveTime::Now {
         return move_file(db, native, entry);
     }
-    if scheduled.choice != choice || scheduled.failed {
-        scheduled.choice = choice;
-        scheduled.due_at = deadline(choice, richos_core::util::now_millis());
-        scheduled.failed = false;
-        scheduled.retry_at = None;
-        entry.problem = None;
-        entry.not_moved = None;
-        db.save(&entry)?;
-        crate::dictation::log::line(&format!(
-            "RichCleaner schedule {}",
-            json!({"outcome":"changed","choice":choice})
-        ));
-    }
+    // Round 140.1 rule 10: a choice counts from the moment it is pressed, the same one again too.
+    scheduled.choice = choice;
+    scheduled.due_at = deadline(choice, richos_core::util::now_millis());
+    scheduled.failed = false;
+    scheduled.retry_at = None;
+    entry.problem = None;
+    entry.not_moved = None;
+    db.save(&entry)?;
+    crate::dictation::log::line(&format!(
+        "RichCleaner schedule {}",
+        json!({"outcome":"changed","choice":choice})
+    ));
     Ok(entry)
 }
 

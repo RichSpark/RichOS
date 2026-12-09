@@ -104,6 +104,7 @@ async function main(){
    });
    await page.getByRole("button", {name:"Move it now", exact:true}).click();
    await page.getByText("Not moved: this is a different file now", {exact:true}).waitFor();
+   assert((await page.evaluate(() => window.__calls)).some(([name]) => name === "cleaner_panel_busy"), "while it moves, the panel is not let go");
    assertEqual(await page.locator(".rf-sub").first().innerText(), "A different file now has this name, so RichCleaner left it on your Desktop. Your note is kept in Recent files.", "why, and that the note is kept");
    assertEqual(await page.locator(".rf-error").count(), 0, "never a box above the panel");
    assertEqual(await page.getByRole("button", {name:"Move it now", exact:true}).count(), 0, "no promise to move it");

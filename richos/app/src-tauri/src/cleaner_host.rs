@@ -1424,6 +1424,17 @@ pub fn cleaner_panel_leave(app: AppHandle, shown: u64, seconds: u64) -> Result<(
     });
     Ok(())
 }
+/// The panel is at work again (Move it now shows Filing to … while the file moves): a finished
+/// panel's timer and Escape stop, so a slow move keeps its progress and then its result on screen.
+#[richos_command::command]
+pub fn cleaner_panel_busy(app: AppHandle, shown: u64) -> Result<(), String> {
+    let h = host(&app);
+    if h.shown.load(Ordering::Acquire) == shown {
+        h.leave.fetch_add(1, Ordering::AcqRel);
+        escape_watch(&app, &h, false);
+    }
+    Ok(())
+}
 /// The panel's close button (or Escape in the panel itself).
 #[richos_command::command]
 pub fn cleaner_panel_dismiss(app: AppHandle, shown: u64) -> Result<(), String> {

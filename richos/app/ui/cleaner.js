@@ -261,6 +261,9 @@
     if (finished) {
       call("cleaner_panel_leave", {shown: shownId, seconds: problem || stage === "error" ? 10 : 5}).catch(() => {});
       if (e) prefetch(e.id);
+    } else if (stage === "filing") {
+      // Move it now at work: the panel stays until its result is shown (review of round 140.1).
+      call("cleaner_panel_busy", {shown: shownId}).catch(() => {});
     }
   }
   function refreshBatchResult(shown, entries) {
@@ -289,7 +292,7 @@
     // Every file either moved or was not found: one row per file says which.
     // In the order the files were selected, as the panel's file row lists them.
     const order = shown.batch.names || [];
-    const rank = entry => { const at = order.indexOf(name(entry)); return at < 0 ? order.length : at; };
+    const rank = entry => { const at = order.indexOf(name({path:entry.original || entry.path})); return at < 0 ? order.length : at; };
     const batchFiles = missed && !batchResult.scheduled ? [...entries].sort((x, y) => rank(x) - rank(y)).map(entry => ({id:entry.id, name:name(entry),
       state: entry.phase === "filed" && !entry.scheduled ? "done" : "warn",
       what: entry.phase === "filed" && !entry.scheduled ? `Moved to ${entry.folder || folder}` : entry.notMoved === "different-file" ? "Not moved" : "Not found"})) : null;

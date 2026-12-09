@@ -443,7 +443,7 @@ pub fn has_note_field(path: &Path) -> bool {
 pub fn write_later_notes(db: &mut Catalog, fs: &impl Files) -> Result<usize> {
     let mut written = 0;
     for mut e in db.note_later()? {
-        if !matches!(e.phase, Phase::Draft | Phase::Filed) || e.scheduled.is_some() {
+        if !matches!(e.phase, Phase::Draft | Phase::Filed) {
             continue;
         }
         let Ok((path, actual, remote)) = fs.resolve_move(&e.path, &e.identity) else { continue };
@@ -462,7 +462,12 @@ pub fn write_later_notes(db: &mut Catalog, fs: &impl Files) -> Result<usize> {
         e.path = path;
         e.identity = actual;
         db.save(&e)?;
-        project_note_in_place(db, fs, e)?;
+        let mut saved = project_note_in_place(db, fs, e)?;
+        // A file still waiting on the Desktop now carries its note, so its move needs no rewrite.
+        if let Some(scheduled) = saved.scheduled.as_mut() {
+            scheduled.note_prepared = saved.projection.mode == "embedded";
+            db.save(&saved)?;
+        }
         written += 1;
     }
     Ok(written)
@@ -573,9 +578,8 @@ pub fn edit(db: &mut Catalog, fs: &impl Files, id: &str, note: String) -> Result
     if fs.resolve_move(&e.path, &e.identity).is_ok_and(|(_, _, remote)| remote) {
         if let Some(scheduled) = e.scheduled.as_mut() {
             scheduled.note_prepared = false;
-        } else {
-            e.note_later = true;
         }
+        e.note_later = true;
         db.save(&e)?;
         return Ok(e);
     }
@@ -594,6 +598,8 @@ pub fn schedule_note(db: &mut Catalog, fs: &impl Files, mut entry: Entry, mut sc
     // Without the contents on this Mac the note is written when the file moves (or later still),
     // never waited for now.
     if fs.resolve_move(&entry.path, &entry.identity).is_ok_and(|(_, _, remote)| remote) {
+        entry.note_later = has_note_field(&entry.path);
+        db.save(&entry)?;
         return Ok(entry);
     }
     let mut saved = project_note_in_place(db, fs, entry)?;
@@ -1698,6 +1704,35 @@ mod tests {
         assert_eq!(saved.phase, Phase::Filed);
         assert_eq!(disk.staged.get(), 1);
         assert!(db.note_later().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_waiting_file_without_its_contents_gets_its_note_while_it_waits() {
+        let f = Fixture::new();
+        let mut db = f.db();
+        let e = entry("/Desktop/lease.pdf", "Signed lease renewal", 22);
+        db.save(&e).unwrap();
+        let disk = Remote {
+            place: std::cell::RefCell::new(e.path.clone()),
+            identity: std::cell::RefCell::new(e.identity.clone()),
+            remote: std::cell::Cell::new(true),
+            staged: std::cell::Cell::new(0),
+        };
+        let never = ScheduledMove {
+            choice: MoveTime::Never, due_at: None, root: PathBuf::from("/Docs/RichCleaner"),
+            destination: FilingChoice::category("Legal", vec![], false), failed: false, retry_at: None,
+            note_prepared: false,
+        };
+        let current = db.get(&e.id).unwrap();
+        let saved = schedule_note(&mut db, &disk, current, never).unwrap();
+        assert!(saved.note_later && disk.staged.get() == 0, "nothing waits for the contents");
+        disk.remote.set(false);
+        assert_eq!(write_later_notes(&mut db, &disk).unwrap(), 1, "a file set to Never still gets its note");
+        let saved = db.get(&e.id).unwrap();
+        assert!(!saved.note_later);
+        assert_eq!(saved.projection.mode, "embedded");
+        assert!(saved.scheduled.as_ref().is_some_and(|scheduled| scheduled.note_prepared), "its move needs no rewrite");
+        assert_eq!(*disk.place.borrow(), e.path, "it stays on the Desktop");
     }
 
 }
