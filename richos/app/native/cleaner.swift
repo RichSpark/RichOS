@@ -199,11 +199,21 @@ func selectedItems(_ focused: AXUIElement) -> [AXUIElement] {
 }
 
 func selectedURL(_ item: AXUIElement) throws -> URL {
-    guard let raw = ax(item, kAXURLAttribute) else {
-        try fail("macOS did not provide the selected file URL. Use Services")
-    }
+    let raw = ax(item, kAXURLAttribute)
     if let target = raw as? URL, target.isFileURL { return target }
     if let text = raw as? String, let target = URL(string: text), target.isFileURL { return target }
+    // After RichCleaner writes a note inside a file (a PDF's note replaces the file object), Finder
+    // keeps that Desktop icon without a usable URL for a long while: measured in the round 140.1
+    // guest walk, still unavailable 20 seconds later, so the key on a described file failed. The
+    // icon still carries its file name, and a selection is only ever taken directly on the Desktop
+    // (selectionPayload checks that again), so the Desktop file of that name is the selected file.
+    if let name = axString(item, "AXFilename") ?? axString(item, kAXTitleAttribute),
+       !name.isEmpty, !name.contains("/"), name != ".", name != ".." {
+        let desktop = try fm.url(for: .desktopDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        let target = desktop.appendingPathComponent(name)
+        if fm.fileExists(atPath: target.path) { return target }
+    }
+    if raw == nil { try fail("macOS did not provide the selected file URL. Use Services") }
     try fail("The selected file URL is unavailable. Use Services")
 }
 
