@@ -18,21 +18,27 @@ fn append(previous: &str, note: &str) -> String {
         format!("{previous}\n\n{note}")
     }
 }
+fn projection_base<'a>(current: &'a str, previous: &'a str, written: &str, e: &Entry) -> Option<&'a str> {
+    if current == written {
+        return Some(previous);
+    }
+    // A save can remove our whole field or restore its pre-RichCleaner value.
+    // A different, nonempty description still belongs to the other editor.
+    let scheduled_filing = e.intended.is_some()
+        && e.scheduled.as_ref().is_some_and(|scheduled| !scheduled.note_prepared);
+    if scheduled_filing && (current.is_empty() || current == previous) {
+        return Some(current);
+    }
+    None
+}
 fn edited(current: String, e: &Entry) -> Result<Projection> {
     let previous = if e.projection.mode == "embedded" || e.projection.mode == "older" {
-        if current != e.projection.written {
-            return Err(
-                "Another app changed the note inside the file. Your correction is saved in RichOS"
-                    .into(),
-            );
-        }
-        // Keep the original description as the base for every later rewrite.
-        e.projection.previous.clone()
+        projection_base(&current, &e.projection.previous, &e.projection.written, e)
+            .ok_or("Another app changed the note inside the file. Your correction is saved in RichOS")?
     } else {
-        current
+        &current
     };
-    let written = append(&previous, &e.note);
-    Ok(projection(previous, written))
+    Ok(projection(previous.into(), append(previous, &e.note)))
 }
 fn projection(previous: String, written: String) -> Projection {
     Projection {
@@ -367,15 +373,13 @@ fn write_exif(path: &Path, e: &Entry, ext: &str, resources: &Path) -> Result<Pro
         // language alternatives are retained.
         let key = field.strip_suffix("-x-default").unwrap_or(field);
         let actual = current[key].as_str().unwrap_or_default();
-        if old
-            .as_ref()
-            .is_some_and(|old| old[key].as_str().unwrap_or_default() != actual)
-        {
-            return Err(
-                "Another app changed the embedded note. The correction is saved in RichOS".into(),
-            );
-        }
-        let before = prior[key].as_str().unwrap_or_default();
+        let before = if let Some(old) = &old {
+            projection_base(actual, prior[key].as_str().unwrap_or_default(),
+                old[key].as_str().unwrap_or_default(), e)
+                .ok_or("Another app changed the embedded note. The correction is saved in RichOS")?
+        } else {
+            actual
+        };
         let value = append(before, &e.note);
         previous.insert(key.into(), serde_json::json!(before));
         written.insert(key.into(), serde_json::json!(value));
@@ -1383,6 +1387,22 @@ mod tests {
         assert!(edited("Another app's replacement".into(), &e).is_err());
         assert_eq!(
             edited("Earlier owned projection".into(), &e).unwrap().written,
+            "Existing user comment\n\nCorrected note"
+        );
+        e.intended = Some("/Filed/a.zip".into());
+        e.scheduled = Some(richos_core::cleaner::ScheduledMove {
+            choice: richos_core::cleaner::MoveTime::Hours,
+            due_at: Some(1),
+            root: "/Filed".into(),
+            destination: richos_core::cleaner::FilingChoice::Inbox { reason: String::new() },
+            failed: false,
+            retry_at: None,
+            note_prepared: false,
+        });
+        assert!(edited("Another app's replacement".into(), &e).is_err());
+        assert_eq!(edited(String::new(), &e).unwrap().written, "Corrected note");
+        assert_eq!(
+            edited("Existing user comment".into(), &e).unwrap().written,
             "Existing user comment\n\nCorrected note"
         );
     }

@@ -122,6 +122,13 @@ fn move_file(
         .as_str()
         .ok_or("Locate the original file")?
         .into();
+    if !entry.identity.unchanged(&current) {
+        scheduled.note_prepared = false;
+        if entry.projection.mode == "embedded" {
+            entry.projection.mode = "older".into();
+        }
+        entry.scheduled = Some(scheduled.clone());
+    }
     entry.identity = current;
     native.request(json!({"action":"root","path":scheduled.root}))?;
     db.save(&entry)?;
