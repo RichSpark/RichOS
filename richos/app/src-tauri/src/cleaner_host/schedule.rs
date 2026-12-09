@@ -115,8 +115,8 @@ fn move_file(
     }
     let current: cleaner::Identity =
         serde_json::from_value(original["identity"].clone()).map_err(|e| e.to_string())?;
-    if !entry.identity.same_object(&current) {
-        return Err("Locate the original file".into());
+    if !entry.identity.same_object(&current) && original["replacement"] != true {
+        return Err("The original is no longer on your Desktop".into());
     }
     entry.path = original["path"]
         .as_str()

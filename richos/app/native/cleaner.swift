@@ -44,16 +44,53 @@ func original(_ request: [String: Any]) throws -> (URL, [String: Any]) {
        (try? same(expected, actual, version: false)) != nil {
         return (path, actual)
     }
-    if let text = expected["bookmark"] as? String, let data = Data(base64Encoded: text), !data.isEmpty {
-        var stale = false
-        if let target = try? URL(resolvingBookmarkData: data, options: [.withoutUI, .withoutMounting],
-                                 relativeTo: nil, bookmarkDataIsStale: &stale),
-           let actual = try? identity(target, local: false, makeBookmark: false),
-           (try? same(expected, actual, version: false)) != nil {
-            return (target, actual)
-        }
+    if let target = bookmarkTarget(expected),
+       let actual = try? identity(target, local: false, makeBookmark: false),
+       (try? same(expected, actual, version: false)) != nil {
+        return (target, actual)
     }
     try fail("Locate the original file")
+}
+
+func bookmarkTarget(_ expected: [String: Any]) -> URL? {
+    guard let text = expected["bookmark"] as? String,
+          let data = Data(base64Encoded: text), !data.isEmpty else { return nil }
+    var stale = false
+    return try? URL(resolvingBookmarkData: data, options: [.withoutUI, .withoutMounting],
+                    relativeTo: nil, bookmarkDataIsStale: &stale)
+}
+
+func scheduledOriginal(_ request: [String: Any]) throws -> [String: Any] {
+    guard let saved = request["identity"] as? [String: Any] else { try fail("Missing identity") }
+    let desktop = try canonical(fm.url(for:.desktopDirectory,in:.userDomainMask,appropriateFor:nil,create:false))
+    func onDesktop(_ target: URL) -> Bool {
+        target.standardizedFileURL.deletingLastPathComponent().path == desktop.path
+    }
+    let target: URL
+    let expected: [String: Any]
+    let replacement: Bool
+    if let found = try? original(request) {
+        (target, expected) = found
+        replacement = false
+    } else {
+        // Safe saves replace the file object. Once the old object is gone,
+        // follow only its bookmark location or the recorded path on Desktop.
+        let recorded = url(try string(request, "path"))
+        let candidates = [bookmarkTarget(saved), recorded].compactMap { $0 }
+        guard let found = candidates.lazy.filter(onDesktop).compactMap({ path in
+            (try? identity(path, local: false, makeBookmark: false)).map { (path, $0) }
+        }).first else { try fail("The original is no longer on your Desktop") }
+        (target, expected) = found
+        replacement = true
+    }
+    guard onDesktop(target) else { try fail("The original is no longer on your Desktop") }
+    if try needsDownload(target) {
+        try? fm.startDownloadingUbiquitousItem(at: target)
+        return ["download":true]
+    }
+    let current = try identity(target, local: false)
+    try same(expected, current, version: false)
+    return ["path":target.path,"identity":current,"replacement":replacement]
 }
 
 let cloudKeys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
@@ -226,19 +263,7 @@ func main(_ r:[String:Any])throws->[String:Any] {
         guard fm.isWritableFile(atPath:root.path),access(root.path,X_OK)==0 else {try fail("The filing folder is not writable")}
         return ["path":root.path]
     case "inspect":return try identity(url(string(r,"path")))
-    case "scheduled-original":
-        let (target, expected) = try original(r)
-        let desktop = try canonical(fm.url(for:.desktopDirectory,in:.userDomainMask,appropriateFor:nil,create:false))
-        guard target.deletingLastPathComponent().standardizedFileURL.path == desktop.path else {
-            try fail("The original is no longer on your Desktop")
-        }
-        if try needsDownload(target) {
-            try? fm.startDownloadingUbiquitousItem(at: target)
-            return ["download":true]
-        }
-        let current = try identity(target, local: false)
-        try same(expected, current, version: false)
-        return ["path":target.path,"identity":current]
+    case "scheduled-original":return try scheduledOriginal(r)
     case "resolve", "resolve-local", "open-check", "open-location":
         var (target, actual) = try original(r)
         if r["action"] as? String == "resolve-local", try needsDownload(target) {

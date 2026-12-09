@@ -427,6 +427,7 @@ impl Catalog {
                      OR json_extract(record, '$.problem') IN (
                         'The file is downloading from iCloud. Try again when it is available',
                         'The original has changed. Locate it before trying again',
+                        'Locate the original file',
                         'No such file or directory'))
                     AND json_extract(record, '$.scheduled.dueAt') <= ?1
                     AND coalesce(json_extract(record, '$.scheduled.retryAt'), 0) <= ?1))
