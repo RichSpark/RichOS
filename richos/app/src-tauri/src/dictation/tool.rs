@@ -788,6 +788,9 @@ impl Tool {
         if !matches!(self.session.phase(), Phase::Listening { .. } | Phase::Writing) { self.end_navigation(); }
         if let Phase::Problem(problem)=self.session.phase(){if let Some((id,_))=self.cleaner_target.take(){self.session.reset();self.hub.broadcast(&ToolMessage::Cleaner{id,action:"error".into(),payload:serde_json::json!({"message":problem.tag()})});}}
 
+        if let Some(tap) = &self.tap {
+            tap.cleaner_choices(self.cleaner_target.is_some() && matches!(self.session.phase(), Phase::Listening { .. }));
+        }
         let message = {
             let Ok(mut s) = self.shared.lock() else { return };
             s.phase = self.session.phase();
@@ -1001,8 +1004,13 @@ impl Tool {
                             if !(clear_words || caption_expired) || self.live_words.take().is_none() { continue; }
                         }
                     }
-                    bar::preview(&self.app, self.bar.sequence(), true,
-                        self.live_words.as_ref().map(|(text, _)| text.as_str()), self.live_preview_paused);
+                    let words = self.live_words.as_ref().map(|(text, _)| text.as_str());
+                    if let Some((id, _)) = &self.cleaner_target {
+                        self.hub.broadcast(&ToolMessage::Cleaner { id: id.clone(), action: "preview".into(),
+                            payload: serde_json::json!({"text":words,"paused":self.live_preview_paused}) });
+                    } else {
+                        bar::preview(&self.app, self.bar.sequence(), true, words, self.live_preview_paused);
+                    }
                 }
                 Control::DraftExpiry => {} // next loop expires and clears any open panel
                 Control::Vocabulary { seq, client, publication } => {
@@ -1040,6 +1048,11 @@ impl Tool {
                         self.drafts.clear();
                         self.close_menu();
                         self.publish();
+                    }
+                }
+                Control::Tap(TapEvent::CleanerStep { backward }) => {
+                    if let Some((id, _)) = self.cleaner_target.as_ref().filter(|_| matches!(self.session.phase(), Phase::Listening { .. })) {
+                        self.hub.broadcast(&ToolMessage::Cleaner { id: id.clone(), action: "move-step".into(), payload: serde_json::json!({"backward": backward}) });
                     }
                 }
                 Control::Tap(TapEvent::RestoreOriginal) => self.restore_original(),
@@ -1266,7 +1279,7 @@ impl Tool {
                         Err(why) => log::line(&why),
                     }
                     self.prepare_stream_models();
-                    if !self.settings.live_preview {
+                    if !self.settings.live_preview && self.cleaner_target.is_none() {
                         self.stop_live_preview();
                         self.live_preview_enabled = false;
                         self.live_words = None;
@@ -1700,7 +1713,7 @@ impl Tool {
         self.close_menu();
         self.show_bar(BarView::Hidden);
         self.notice = None;
-        self.live_preview_enabled = self.settings.live_preview && self.cleaner_target.is_none();
+        self.live_preview_enabled = self.settings.live_preview || self.cleaner_target.is_some();
         self.live_words = None;
         self.live_preview_paused = false;
         self.destination = self.cleaner_target.is_none().then(insert::Destination::capture);
@@ -1912,6 +1925,7 @@ impl Tool {
 
     fn stop(&mut self, duration_ms: u64) {
         let instruction=self.instruction_recording();
+        let finished_at = richos_core::util::now_millis();
         let mut timings = self.timings.take();
         if let Some(t) = &mut timings { t.stop(); }
         // Dropping the capture closes the microphone.
@@ -1939,7 +1953,7 @@ impl Tool {
         let automatic_consent = self.settings.automatic_cleanup_consent.clone();
         let automatic_client = self.writing_client;
         let automatic_replies = self.automatic_replies.clone();
-        if let Some(id)=&target{self.hub.broadcast(&ToolMessage::Cleaner{id:id.clone(),action:"writing".into(),payload:serde_json::json!({})});}
+        if let Some(id)=&target{self.hub.broadcast(&ToolMessage::Cleaner{id:id.clone(),action:"writing".into(),payload:serde_json::json!({"finishedAt":finished_at,"key":self.settings.key()})});}
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         match std::thread::Builder::new().name("dictation-write".into()).spawn(move || {
@@ -1948,7 +1962,7 @@ impl Tool {
                 hub: &hub, client: automatic_client, replies: &automatic_replies, consent,
                 capture_seq, during_capture: false,
                 company: vocabulary.as_ref().map(|v| v.company.id.as_str()),
-                richos_target: destination.as_ref().is_some_and(insert::Destination::is_richos),
+                richos_target: target.is_some() || destination.as_ref().is_some_and(insert::Destination::is_richos),
             });
             let text = TextContext { streaming, early, instruction, timings: timings.as_ref(), cleaner: target.as_deref().map(|id|(id,hub.as_ref())),
                                      vocabulary: vocabulary.as_ref(), vocabulary_revoked: &vocabulary_revoked,
@@ -2167,11 +2181,6 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
         }
         return Ok(WriteResult {instruction:Some(words),anchor:None,outcome:then.map_or(Ok(()),Err),words:None,draft:None,delivery:None});
     }
-    if let Some((id,hub))=text.cleaner {
-        if stop.load(Ordering::Acquire){return Err(Problem::CouldNotWrite)}
-        if hub.broadcast(&ToolMessage::Cleaner{id:id.into(),action:"transcript".into(),payload:serde_json::json!({"note":words})})==0{return Err(Problem::CouldNotWrite)}
-        return Ok(WriteResult { instruction: None, anchor: None, outcome: then.map_or(Ok(()), Err), words: None, draft: None, delivery: None });
-    }
     if text.automatic.is_some() && automatic::only_fillers(&words) {
         if let Some(t) = timings {
             t.event("automatic_cleanup_completed", serde_json::json!({"outcome": "filler-only"}));
@@ -2186,6 +2195,29 @@ fn write_words(recording: Recording, duration_ms: u64, chosen: &str, data_dir: &
     let words = saved.map_or_else(|| original.clone(), |saved| saved.apply(&original, snapshot));
     if words != original {
         if let Some(t) = timings { t.event("vocabulary_applied", serde_json::json!({})); }
+    }
+    if let Some((id, hub)) = text.cleaner {
+        let revision = text.automatic.and_then(|cleanup| {
+            let started = Instant::now();
+            if let Some(t) = timings { t.event("automatic_cleanup_started", serde_json::json!({})); }
+            let result = cleanup.revise_note(&words, data_dir, stop).ok()
+                .filter(|revision| automatic::usable(&revision.text));
+            if let Some(t) = timings {
+                t.event("automatic_cleanup_completed", serde_json::json!({
+                    "cleanup_ms": started.elapsed().as_millis(),
+                    "outcome": if result.is_some() { "revised" } else { "original" }
+                }));
+            }
+            result
+        });
+        let cleaned = revision.is_some();
+        let note = revision.map_or(words, |result| result.text);
+        if stop.load(Ordering::Acquire) || hub.broadcast(&ToolMessage::Cleaner {
+            id: id.into(), action: "transcript".into(), payload: serde_json::json!({"note":note,"cleaned":cleaned})
+        }) == 0 {
+            return Err(Problem::CouldNotWrite);
+        }
+        return Ok(WriteResult { instruction: None, anchor: None, outcome: then.map_or(Ok(()), Err), words: None, draft: None, delivery: None });
     }
     let words = match (text.automatic, text.destination) {
         (Some(cleanup), Some(destination)) if !destination.secure

@@ -4,7 +4,7 @@ use crate::{
     dictation::ipc::{AppMessage, ToolMessage},
     AppState,
 };
-use richos_core::cleaner::{self, choice::{FolderContext, Prepared}, Catalog, Entry, Files, FilingChoice, Identity, Phase};
+use richos_core::cleaner::{self, choice::{FolderContext, Prepared}, Catalog, Entry, Files, FilingChoice, Identity, MoveTime, Phase};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -17,6 +17,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 mod batch;
 mod folders;
+mod schedule;
 const EVENT: &str = "rich://cleaner";
 pub(crate) const PANEL: &str = "cleaner-panel";
 struct Active {
@@ -28,6 +29,9 @@ struct Active {
     cancel: Arc<AtomicBool>,
     chooser: Option<Arc<Prepared>>,
     timings: FilingTimings,
+    move_time: MoveTime,
+    finished_at: u64,
+    cleaned: bool,
 }
 struct FilingTimings {
     checking: Instant,
@@ -142,6 +146,7 @@ fn show(app: &AppHandle, mut value: Value) {
     let same = previous["id"] == value["id"];
     let quiet = value["force"] != true
         && fast
+        && !matches!(value["moveTime"].as_str(), Some("hours" | "day" | "week" | "month" | "never"))
         && value["noteSaved"] == true
         && (matches!(value["stage"].as_str(), Some("choosing" | "filing"))
             || same && previous["quiet"] == true);
@@ -190,7 +195,7 @@ fn stage(app: &AppHandle, id: &str, name: &str, extra: Value) {
     }
     show(app, value);
 }
-fn finish(app: &AppHandle, id: &str, value: Value) {
+fn finish(app: &AppHandle, id: &str, mut value: Value) {
     let h = host(app);
     let mut active = h.active.lock().unwrap_or_else(|p| p.into_inner());
     let Some(done) = active.take_if(|op| op.id == id) else {
@@ -204,6 +209,7 @@ fn finish(app: &AppHandle, id: &str, value: Value) {
         eprintln!("[richos] RichCleaner release: {e}");
     }
     let outcome = value["stage"].as_str().unwrap_or("unknown").to_string();
+    value["cleaned"] = json!(done.cleaned);
     show(app, value);
     let published = Instant::now();
     drop(active);
@@ -223,6 +229,9 @@ fn error(app: &AppHandle, id: &str, message: String) {
 }
 fn located(app: &AppHandle, entry: &mut Entry, path: PathBuf) {
     if entry.path != path {
+        if entry.path.parent() != path.parent() {
+            entry.scheduled = None;
+        }
         if let Some(parent) = path.parent() {
             entry.folder = settings(app)
                 .ok()
@@ -315,6 +324,7 @@ pub fn start(app: &AppHandle, _main: objc2::MainThreadMarker) -> Result<(), Stri
             }
         });
     }
+    schedule::start(app.clone());
     Ok(())
 }
 fn recover_idle(app: &AppHandle, db: &mut Catalog, native: &Native) -> Result<(), String> {
@@ -365,7 +375,7 @@ fn build_panel(app: &AppHandle) -> Result<(), String> {
     .always_on_top(true)
     .visible_on_all_workspaces(true)
     .accept_first_mouse(true)
-    .inner_size(650., 340.)
+    .inner_size(728., 340.)
     .build()
     .map_err(|e| e.to_string())?;
     let ns = crate::dictation::appkit::Win(panel.ns_window().map_err(|e| e.to_string())? as *mut _);
@@ -378,7 +388,7 @@ fn build_panel(app: &AppHandle) -> Result<(), String> {
         let pos = monitor.position();
         panel
             .set_position(tauri::LogicalPosition::new(
-                pos.x as f64 / scale + (size.width as f64 / scale - 650.) / 2.,
+                pos.x as f64 / scale + (size.width as f64 / scale - 728.) / 2.,
                 pos.y as f64 / scale + size.height as f64 / scale - 430.,
             ))
             .map_err(|e| e.to_string())?;
@@ -473,6 +483,9 @@ pub fn on_message(app: &AppHandle, message: Option<&ToolMessage>) {
                 cancel: Arc::new(AtomicBool::new(false)),
                 chooser: None,
                 timings: FilingTimings::default(),
+                move_time: MoveTime::Now,
+                finished_at: 0,
+                cleaned: false,
             });
             drop(active);
             show(
@@ -498,21 +511,40 @@ pub fn on_message(app: &AppHandle, message: Option<&ToolMessage>) {
             let mut active = h.active.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(a) = active.as_mut().filter(|a| a.id == *id && !a.cancel.load(Ordering::Acquire)) {
                 a.stage = action.clone();
+                if action == "writing" {
+                    a.finished_at = payload["finishedAt"].as_u64().unwrap_or_else(richos_core::util::now_millis);
+                }
+                let move_time = a.move_time;
                 drop(active);
                 stage(
                     app,
                     id,
                     action,
-                    json!({"key":payload["key"],"started":richos_core::util::now_millis()}),
+                    json!({"key":payload["key"],"started":richos_core::util::now_millis(),"moveTime":move_time}),
                 );
+            }
+        }
+        "move-step" => {
+            if let Err(error) = select_move_time(app, id, |time| time.step(payload["backward"] == true)) {
+                eprintln!("[richos] RichCleaner timing selection: {error}");
+            }
+        }
+        "preview" => {
+            let h = host(app);
+            let active = h.active.lock().unwrap_or_else(|p| p.into_inner());
+            if active.as_ref().is_some_and(|a| a.id == *id && a.stage == "listening") {
+                if let Err(error) = app.emit_to(PANEL, "cleaner-preview", json!({"id":id,"preview":payload})) {
+                    eprintln!("[richos] RichCleaner preview: {error}");
+                }
             }
         }
         "transcript" => {
             let app = app.clone();
             let id = id.clone();
             let note = payload["note"].as_str().unwrap_or_default().to_string();
+            let cleaned = payload["cleaned"] == true;
             std::thread::spawn(move || {
-                if let Err(e) = accept(&app, &id, note) {
+                if let Err(e) = accept(&app, &id, note, cleaned) {
                     error(&app, &id, e);
                 }
             });
@@ -558,6 +590,8 @@ fn begin_target(app: &AppHandle, id: &str, target: Value) -> Result<(), String> 
     if !identity.unchanged(&native.inspect(&path)?) {
         return Err("The selected file changed. Try again".into());
     }
+    let h = host(app);
+    let mutation = h.mutation.lock().map_err(|_| "File operations unavailable")?;
     let db = catalog(app)?;
     if let Some(mut entry) = db.by_identity(identity.volume, identity.object)? {
         if matches!(entry.phase, Phase::Draft | Phase::Filed) {
@@ -582,12 +616,13 @@ fn begin_target(app: &AppHandle, id: &str, target: Value) -> Result<(), String> 
             finish(
                 app,
                 id,
-                json!({"id":id,"stage":if entry.phase==Phase::Filed{"filed"}else{"draft"},"entry":entry,"noteSaved":true,"file":{"path":entry.path,"name":entry.path.file_name().map(|v|v.to_string_lossy())}}),
+                json!({"id":id,"stage":if entry.scheduled.is_some(){"scheduled"}else if entry.phase==Phase::Filed{"filed"}else{"draft"},"entry":entry,"noteSaved":true,"file":{"path":entry.path,"name":entry.path.file_name().map(|v|v.to_string_lossy())}}),
             );
             return Ok(());
         }
         return Err("This file has an operation to recover first".into());
     }
+    drop(mutation);
     start_target(app, id, target, json!({"file":{"name":path.file_name().map(|v|v.to_string_lossy()),"path":path}}))
 }
 fn start_target(app: &AppHandle, id: &str, target: Value, preview: Value) -> Result<(), String> {
@@ -604,7 +639,7 @@ fn start_target(app: &AppHandle, id: &str, target: Value, preview: Value) -> Res
     stage(app, id, "checking", preview);
     link(app, id, "record", json!({}))
 }
-fn accept(app: &AppHandle, id: &str, note: String) -> Result<(), String> {
+fn accept(app: &AppHandle, id: &str, note: String, cleaned: bool) -> Result<(), String> {
     let h = host(app);
     let mut active = h.active.lock().map_err(|_| "Capture state unavailable")?;
     let Some(a) = active
@@ -616,6 +651,7 @@ fn accept(app: &AppHandle, id: &str, note: String) -> Result<(), String> {
     if a.cancel.load(Ordering::Acquire) {
         return Ok(());
     }
+    a.cleaned = cleaned;
     let target = a.target.clone().ok_or("The recording has no target")?;
     if target.get("targets").is_some() {
         drop(active);
@@ -628,6 +664,7 @@ fn accept(app: &AppHandle, id: &str, note: String) -> Result<(), String> {
     db.save(&entry)?;
     a.entry = Some(entry.id.clone());
     a.stage = "choosing".into();
+    let move_time = a.move_time;
     let chooser = a.chooser.clone();
     let cancel = a.cancel.clone();
     drop(active);
@@ -638,7 +675,7 @@ fn accept(app: &AppHandle, id: &str, note: String) -> Result<(), String> {
         .lock()
         .map_err(|_| "Settings unavailable")?
         .cleaner_inbox_first();
-    if fast {
+    if fast && move_time == MoveTime::Now {
         let _mutation = h
             .mutation
             .lock()
@@ -746,7 +783,7 @@ fn file_saved(
     if cancel.load(Ordering::Acquire) {
         return settle_canceled(app, id, &mut db, entry_id);
     }
-    {
+    let (move_time, finished_at) = {
         let mut active = h.active.lock().map_err(|_| "Operation state unavailable")?;
         let a = active
             .as_mut()
@@ -757,14 +794,15 @@ fn file_saved(
             return settle_canceled(app, id, &mut db, entry_id);
         }
         a.stage = "filing".into();
-    }
+        (a.move_time, a.finished_at)
+    };
     stage(app, id, "filing", json!({"folder":choice.folder(),"noteSaved":true}));
-    match cleaner::file(&mut db, &native, entry_id, &root, &choice) {
+    match schedule::save_or_file(&mut db, &native, entry_id, &root, &choice, move_time, finished_at) {
         Ok(entry) => {
             if entry.inbox && !matches!(choice, FilingChoice::Inbox { .. }) {
                 crate::dictation::log::line(&format!("RichCleaner folder result {}", json!({"id":id,"decision":"destination_unavailable"})));
             }
-            finish(app, id, json!({"id":id,"stage":if entry.inbox{"inbox"}else{"filed"},
+            finish(app, id, json!({"id":id,"stage":if entry.scheduled.is_some(){"scheduled"}else if entry.inbox{"inbox"}else{"filed"},
                 "entry":entry,"noteSaved":true,"message":entry.problem}));
         }
         Err(error) => {
@@ -883,8 +921,12 @@ pub fn cleaner_choose_root(app: AppHandle) -> Result<Value, String> {
 }
 #[richos_command::command]
 pub fn cleaner_list(app: AppHandle, query: String, offset: u64) -> Result<Value, String> {
-    let page = catalog(&app)?.search(&query, offset, 512 * 1024)?;
-    serde_json::to_value(page).map_err(|e| e.to_string())
+    let db = catalog(&app)?;
+    let waiting = if query.trim().is_empty() && offset == 0 { db.waiting(None)? } else { vec![] };
+    let page = db.search(&query, offset, 512 * 1024)?;
+    let mut result = serde_json::to_value(page).map_err(|e| e.to_string())?;
+    result["waiting"] = json!(waiting);
+    Ok(result)
 }
 #[richos_command::command]
 pub fn cleaner_open_window(app: AppHandle) -> Result<(), String> {
@@ -919,8 +961,30 @@ pub fn cleaner_open_window(app: AppHandle) -> Result<(), String> {
     // Focusing the window alone leaves its initially unfocused webview without Escape.
     window.as_ref().set_focus().map_err(|e| e.to_string())
 }
+fn select_move_time(app: &AppHandle, id: &str, select: impl FnOnce(MoveTime) -> MoveTime) -> Result<(), String> {
+    let h = host(app);
+    let mut active = h.active.lock().map_err(|_| "Capture state unavailable")?;
+    if let Some(operation) = active.as_mut().filter(|a| a.id == id && a.stage == "listening") {
+        operation.move_time = select(operation.move_time);
+        let mut view = h.view.lock().map_err(|_| "Capture state unavailable")?;
+        view["moveTime"] = json!(operation.move_time);
+        view["moveAt"] = json!(schedule::deadline(operation.move_time, richos_core::util::now_millis()));
+        app.emit_to(PANEL, "cleaner-move-time", json!({"id":id,"choice":view["moveTime"],"dueAt":view["moveAt"]}))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn parse_move_time(value: &str) -> Result<MoveTime, String> {
+    serde_json::from_value(json!(value)).map_err(|_| "Unknown move time".into())
+}
+
 #[richos_command::command]
 pub fn cleaner_capture_control(app: AppHandle, id: String, action: String) -> Result<(), String> {
+    if let Some(choice) = action.strip_prefix("move-time:") {
+        let choice = parse_move_time(choice)?;
+        return select_move_time(&app, &id, |_| choice);
+    }
     if action == "cancel" {
         let h = host(&app);
         let active = h.active.lock().map_err(|_| "Capture state unavailable")?;
@@ -1016,6 +1080,14 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
         .map_err(|_| "File operations unavailable")?;
     let mut db = catalog(&app)?;
     let mut entry = db.get(&id)?;
+    if let Some(choice) = action.strip_prefix("move-time:") {
+        let result = schedule::change(&mut db, &native, entry, parse_move_time(choice)?);
+        if result.is_err() {
+            cleaner::recover_entry(&mut db, &native, &id)?;
+        }
+        schedule::changed(&app);
+        return serde_json::to_value(result?).map_err(|e| e.to_string());
+    }
     match action.as_str() {
         "locate" => {
             use tauri_plugin_dialog::DialogExt;
@@ -1132,6 +1204,7 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
             }
             located(&app, &mut entry, resolved);
             entry.identity = actual;
+            entry.scheduled = None;
             db.save(&entry)?;
             let request = cleaner::capture_id();
             let cancel = Arc::new(AtomicBool::new(false));
@@ -1145,6 +1218,9 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
                 cancel: cancel.clone(),
                 chooser: chooser.clone(),
                 timings: FilingTimings::default(),
+                move_time: MoveTime::Now,
+                finished_at: 0,
+                cleaned: false,
             });
             drop(active);
             let app = app.clone();
@@ -1334,14 +1410,15 @@ mod tests {
         let at = 1_798_784_000_000;
         std::fs::write(
             data.join("dictation.log"),
-            format!("{} RichCleaner filing {record}\n", richdoctor_core::util::utc_stamp(at)),
+            format!("{stamp} RichCleaner filing {record}\n{stamp} RichCleaner schedule {{\"outcome\":\"moved\",\"late_ms\":25}}\n", stamp = richdoctor_core::util::utc_stamp(at)),
         ).unwrap();
         let scope = Scope { home: home.clone(), window: Window::around(at), claude_bin: None, diagnostics: true };
         let items = collect(Category::Richscribe, &scope, &Context::default(), 0);
         std::fs::remove_dir_all(home).unwrap();
         assert_eq!(items[0].status, Status::Collected);
+        assert!(items[0].text.contains("RichCleaner schedule {\"outcome\":\"moved\",\"late_ms\":25}"));
         let raw = items[0].text.split_once("RichCleaner filing ").unwrap().1;
-        let actual: Value = serde_json::from_str(raw).unwrap();
+        let actual: Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
         assert_eq!(actual, json!({
             "id":"fixture-op", "build":"1.2.0", "outcome":"filed",
             "checking_to_listening_ms":150, "writing_to_note_saved_ms":200,

@@ -100,6 +100,8 @@ pub struct Entry {
     pub return_phase: Option<Phase>,
     #[serde(default)]
     pub pending_sort: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<ScheduledMove>,
 }
 impl Entry {
     pub fn new(path: PathBuf, identity: Identity, note: String) -> Result<Self> {
@@ -124,6 +126,7 @@ impl Entry {
             inbox: false,
             return_phase: None,
             pending_sort: false,
+            scheduled: None,
         })
     }
 
@@ -214,6 +217,38 @@ pub trait Files {
 }
 pub const DESTINATION_UNAVAILABLE: &str = "destination-folder-unavailable";
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledMove {
+    pub choice: MoveTime,
+    pub due_at: Option<u64>,
+    pub root: PathBuf,
+    pub destination: FilingChoice,
+    #[serde(default)]
+    pub failed: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MoveTime {
+    #[default]
+    Now,
+    Hours,
+    Day,
+    Week,
+    Month,
+    Never,
+}
+
+impl MoveTime {
+    pub fn step(self, backward: bool) -> Self {
+        let choices = [Self::Now, Self::Hours, Self::Day, Self::Week, Self::Month, Self::Never];
+        let index = choices.iter().position(|choice| *choice == self).unwrap_or(0);
+        choices[(index + if backward { 5 } else { 1 }) % choices.len()]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FilingChoice {
     Category {
         folder: String,
@@ -341,6 +376,7 @@ pub fn file(
     e.intended_folder = None;
     e.pending_sort = false;
     e.phase = Phase::Filed;
+    e.scheduled = None;
     e.intended = None;
     e.updated = crate::util::now_millis();
     db.save(&e)?;
@@ -563,6 +599,7 @@ fn recover_entries(
                         e.inbox = false;
                     } else {
                         e.phase = Phase::Filed;
+                        e.scheduled = None;
                         if let Some(folder) = e.intended_folder.take() {
                             e.inbox = folder == "Inbox";
                             e.folder = folder;
@@ -707,6 +744,33 @@ mod tests {
         }
         assert_eq!(db.search("cash or card", 0, 65536).unwrap().total, 1);
         assert_eq!(db.search("nonexistent OR", 0, 65536).unwrap().total, 0);
+    }
+    #[test]
+    fn deadlines_survive_reopen_and_never_is_not_due() {
+        let f = Fixture::new();
+        let mut db = f.db();
+        for (i, choice, due_at, failed) in [
+            (1, MoveTime::Never, None, false),
+            (2, MoveTime::Hours, Some(500), false),
+            (3, MoveTime::Day, Some(200), false),
+            (4, MoveTime::Hours, Some(100), true),
+        ] {
+            let mut e = entry(&format!("/Desktop/{i}.txt"), "board notes", i);
+            e.scheduled = Some(ScheduledMove {
+                choice, due_at, failed, root: "/Library".into(),
+                destination: FilingChoice::category("Board", vec![], false),
+            });
+            db.save(&e).unwrap();
+        }
+        drop(db);
+        let db = f.db();
+        let due = db.waiting(Some(200)).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].path, PathBuf::from("/Desktop/3.txt"));
+        assert_eq!(due[0].scheduled.as_ref().unwrap().destination.folder(), "Board");
+        let waiting = db.waiting(None).unwrap();
+        assert_eq!(waiting.len(), 4);
+        assert_eq!(waiting.last().unwrap().scheduled.as_ref().unwrap().choice, MoveTime::Never);
     }
     #[test]
     fn duplicate_identity_is_refused_and_search_changes_with_saved_note() {

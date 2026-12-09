@@ -8,7 +8,7 @@
   const root = document.getElementById("cleaner-root");
   const esc = value => String(value == null ? "" : value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
   const name = entry => String(entry.path || "").split("/").pop();
-  let status = {}, operation = {}, entries = [], selected = null, next = null, query = "", generation = 0, loading = false, reload = false, detailGeneration = 0;
+  let status = {}, operation = {}, entries = [], waiting = [], selected = null, next = null, query = "", generation = 0, loading = false, reload = false, detailGeneration = 0;
   const opening = new Set(), downloading = new Set();
   const button = (action, text, id, cls) => `<button type="button" class="${cls || "rf-quiet"}" data-action="${action}"${id ? ` data-id="${esc(id)}"` : ""}>${esc(text)}</button>`;
   const openButton = id => button("open", downloading.has(id) ? "Downloading from iCloud…" : "Open", id, "rf-open");
@@ -16,12 +16,43 @@
   function tell(error) {let target=document.getElementById("cleaner-error");if(!target){target=document.createElement("p");target.id="cleaner-error";target.className="rf-error";target.setAttribute("role","alert");root.prepend(target);}target.textContent=String(error);}
   function noteMode(e) {return e.projection.mode==="embedded" ? "Note inside the file: current" : e.projection.mode==="older" ? "Note saved in RichOS. The note inside the file is older" : `Note saved in RichOS only. ${e.projection.reason || ""}`;}
   function actions(e) {return openButton(e.id)+button("reveal","Show in Folder",e.id)+(e.undo ? button("undo","Undo filing",e.id) : "")+button("edit-focus","Edit note",e.id);}
+  const moveChoices = [
+    ["now", "Move now"], ["hours", "In 3 hours"], ["day", "In 1 day"],
+    ["week", "In 1 week"], ["month", "In 1 month"], ["never", "Never"],
+  ];
+  function when(dueAt) {
+    const date = new Date(dueAt), today = new Date(), day = new Date(date);
+    today.setHours(12, 0, 0, 0);
+    day.setHours(12, 0, 0, 0);
+    const days = Math.round((day - today) / 86400000);
+    if (days < 0 || days >= 7) {
+      return date.toLocaleDateString(undefined, {weekday:"long", month:"long", day:"numeric"});
+    }
+    const label = days === 0 ? "today" : days === 1 ? "tomorrow" : date.toLocaleDateString(undefined, {weekday:"long"});
+    return label + " at " + date.toLocaleTimeString(undefined, {hour:"numeric", minute:"2-digit"});
+  }
+  function moveButtons(choice, id) {
+    return `<div class="kd-seg" role="group" aria-label="When it moves out of sight">${moveChoices.map(([value, label]) =>
+      `<button type="button" class="${value === choice ? "is-gold" : ""}" aria-pressed="${value === choice}" data-action="move-time:${value}" data-id="${esc(id)}">${label}</button>`
+    ).join("")}</div>`;
+  }
+  function listeningLine(view) {
+    const next = view.moveTime === "never" ? "It stays on your Desktop."
+      : view.moveAt ? `It stays on your Desktop until ${when(view.moveAt)}.`
+      : "It moves out of sight right away.";
+    return `Tap F${view.key || status.key || 1} to finish. ${next}`;
+  }
+  function moveChip(scheduled) {
+    if (scheduled.failed) return "Move needs attention";
+    return scheduled.dueAt ? `Moves ${when(scheduled.dueAt)}` : "Stays on your Desktop";
+  }
   function batchSummary(result, folder) {
     const files = count => `${count} ${count === 1 ? "file" : "files"}`;
     return [
       result.filed && `${files(result.filed)} filed to ${folder}`,
       result.inbox && `${files(result.inbox)} in Inbox`,
       result.draft && `${files(result.draft)} left in place`,
+      result.scheduled && `${files(result.scheduled)} still on your Desktop`,
       result.skipped && `${files(result.skipped)} handled separately`,
       result.failed && `${files(result.failed)} ${result.failed === 1 ? "needs" : "need"} attention`,
     ].filter(Boolean).join(". ");
@@ -37,7 +68,8 @@
     operation=view;
     if(view.quiet)return;
     if (view.stage==="idle") { root.innerHTML="";return; }
-    const e=view.entry, f=e || view.file, k=`F${view.key || status.key || 1}`;
+    const e=view.entry, f=e || view.file;
+    const listening = view.stage === "listening";
     const batch = view.batch;
     const selection = batch?.names;
     const texts={busy:"Still sorting the previous file",checking:"Checking the file…",listening:"Listening",writing:"Writing it down…",saved:"Note saved",choosing:"Choosing a folder…",filing:`Filing to ${view.folder || "your folder"}…`,filed:`Filed to ${e ? e.folder : "your folder"}`,"inbox-pending":"Safely stored in Inbox",inbox:"Stored in Inbox",draft:"Note saved, not filed",canceled:"Canceled",error:"Couldn't complete it"};
@@ -47,14 +79,20 @@
       texts["inbox-pending"]=`${view.batchStored} of ${batch.total} files in Inbox`;
       if(view.batchResult)texts["batch-result"]=batchSummary(view.batchResult,view.folder);
     }
+    const schedule = e?.scheduled || (view.batchResult?.scheduled ? {dueAt:view.moveAt} : null);
+    if (schedule) texts[view.stage] = schedule.dueAt
+      ? `Note saved. On your Desktop until ${when(schedule.dueAt)}`
+      : "Note saved. It stays on your Desktop";
     let controls="";
     if(view.stage==="listening") controls=button("finish","Done",view.id,"dov-btn")+button("cancel","Cancel",view.id);
     else if(["checking","writing","choosing"].includes(view.stage)) controls=button("cancel","Cancel",view.id);
     else if(e && ["filed","inbox","inbox-pending","draft","error","busy"].includes(view.stage)) controls=actions(e)+button("library","Recent files");
     if(view.stage==="error" && (!e || view.needsFilingFolder)) controls=button("settings","RichCleaner settings")+button("library","Recent files");
     if(batch && ["inbox-pending","busy","batch-result"].includes(view.stage))controls=button("library","Recent files");
+    if (schedule) controls = button("library","Recent files");
     let sub=view.message || "";
-    if(view.stage==="listening") sub=`Tap ${k} to finish`;
+    if(listening) sub=listeningLine(view);
+    if(schedule?.dueAt) sub=`Then RichCleaner moves it to ${schedule.destination?.Inbox ? "Inbox" : schedule.destination?.Category?.folder || view.moveFolder || "your folder"}.`;
     if(view.stage==="choosing") sub=batch ? "Cancel keeps the note and leaves the files where they are." : "Cancel keeps the note and leaves the file where it is.";
     if(view.batchResult?.localNote) {
       const count = view.batchResult.localNote;
@@ -62,22 +100,32 @@
     }
     root.innerHTML=`<section class="rf-panel ${view.stage==="listening" ? "is-listen" : ""}" aria-label="RichCleaner capture">
       ${f || selection ? `<div class="rf-file"><span class="rf-thumb">${icon(f || {path:"FILES"})}</span><div class="rf-ident"><div class="rf-name">${esc(batch ? `${batch.total} Desktop files` : f.name || name(f))}</div><div class="rf-where" title="${esc(selection ? selection.join(", ") : f.path)}">${esc(selection ? selectedNames(selection) : f.path)}</div></div><span class="rf-mark"><img src="assets/app-icons/richcleaner-128.png" alt=""></span></div>` : ""}
-      <div class="rf-stage"><span class="dh-orb" aria-hidden="true">${view.stage==="listening" ? "●" : ["filed","saved","inbox-pending","inbox"].includes(view.stage) ? "✓" : ""}</span>
+      ${listening ? '<div class="dhx-top" aria-live="off"><span class="dhx-tag">Preview</span><span class="dhx-words"></span></div>' : ""}
+      <div class="rf-stage"><span class="dh-orb" aria-hidden="true">${view.stage==="listening" ? "●" : ["filed","saved","inbox-pending","inbox","scheduled"].includes(view.stage) ? "✓" : ""}</span>
       <strong class="dh-label" role="status">${esc(texts[view.stage] || view.stage)}</strong>${view.stage==="listening" ? '<span class="dh-meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>' : ""}
       ${sub ? `<p class="rf-sub">${esc(sub)}</p>` : ""}<div class="rf-acts is-row">${controls}</div></div>
-      ${view.noteSaved && (e || view.batchNote) ? `<div class="rf-note"><span class="rf-note-k">Your note</span>${esc(e?.note || view.batchNote)}</div>` : ""}
+      ${view.noteSaved && (e || view.batchNote) ? `<div class="rf-note"><span class="rf-note-k">${view.cleaned ? "Your note, cleaned up" : "Your note"}</span>${esc(e?.note || view.batchNote)}</div>` : ""}
       ${["filed","inbox","inbox-pending"].includes(view.stage) && e ? `<p class="rf-sub">${esc(noteMode(e))}</p>` : ""}
       ${["checking","writing","choosing","filing"].includes(view.stage) ? '<div class="rf-bar" aria-hidden="true"></div>' : ""}
+      ${listening ? `<div class="kd">${moveButtons(view.moveTime || "now", view.id)}<kbd class="dov-kcap">space</kbd></div>` : ""}
       </section>`;
   }
   function paintList(total) {
     const list=document.getElementById("cleaner-list");
-    list.innerHTML=`<div class="rf-list-head"><b>${query ? "Search results" : "Recent files"}</b><span>${total} ${total===1 ? "file" : "files"}</span></div>`;
-    // Off, the empty window says so and offers the switch, rather than steps that cannot work (round 58).
+    const pending = query.trim() ? [] : waiting;
+    const recent = query.trim() ? entries : entries.filter(entry => !entry.scheduled);
+    const heading = (label, count, second = false) => `<div class="rf-list-head${second ? " kd-second" : ""}"><b>${label}</b><span>${count} ${count===1 ? "file" : "files"}</span></div>`;
+    const row = e => {
+      const fileName = name(e);
+      return `<button type="button" role="option" aria-selected="${selected===e.id}" class="rf-row" data-select="${esc(e.id)}"><span class="rf-ico">${icon(e)}</span><span class="rf-row-text"><span class="rf-nm" title="${esc(fileName)}"><span class="h">${esc(fileName.slice(0,-15))}</span><span class="t">${esc(fileName.slice(-15))}</span></span><span class="rf-row-note">${esc(e.note)}</span><span class="rf-row-meta">${e.scheduled ? `<span class="rf-chip">${esc(moveChip(e.scheduled))}</span>` : `${esc(e.folder || "Not filed")} · ${esc(new Date(e.updated).toLocaleString())}${e.pendingSort ? '<span class="rf-chip">In Inbox · sorting</span>' : e.phase==="draft" ? '<span class="rf-chip">Not filed</span>' : e.inbox ? '<span class="rf-chip">Inbox</span>' : ""}`}</span></span></button>`;
+    };
+    list.innerHTML = (pending.length ? heading("Still on your Desktop", pending.length) + pending.map(row).join("") : "")
+      + heading(query.trim() ? "Search results" : "Recent files", Math.max(0,total-pending.length), pending.length > 0)
+      + recent.map(row).join("");
+    // Off, the empty window says so and offers the switch.
     if(!entries.length && !query && status.enabled===false) {list.innerHTML+=`<div class="rf-empty"><img src="assets/app-icons/richcleaner-128.png" alt=""><h3>RichCleaner is off</h3><p>Turn it on to file the Desktop files you describe. Your files stay where they are until you do.</p>${button("settings","Turn on RichCleaner",null,"rf-open")}</div>`;selected=null;paintDetails();return;}
     if(!entries.length) {list.innerHTML+=`<div class="rf-empty"><img src="assets/app-icons/richcleaner-128.png" alt=""><h3>${query ? "No matching files" : "A clear Desktop starts here"}</h3><p>${query ? "Try a different filename or words from your note." : `Select the Desktop files, tap F${status.key || 1}, describe your selection and tap the same key again.`}</p></div>`;selected=null;paintDetails();return;}
-    for(const e of entries) { const fileName=name(e); list.insertAdjacentHTML("beforeend",`<button type="button" role="option" aria-selected="${selected===e.id}" class="rf-row" data-select="${esc(e.id)}"><span class="rf-ico">${icon(e)}</span><span class="rf-row-text"><span class="rf-nm" title="${esc(fileName)}"><span class="h">${esc(fileName.slice(0,-15))}</span><span class="t">${esc(fileName.slice(-15))}</span></span><span class="rf-row-note">${esc(e.note)}</span><span class="rf-row-meta">${esc(e.folder || "Not filed")} · ${esc(new Date(e.updated).toLocaleString())}${e.pendingSort ? '<span class="rf-chip">In Inbox · sorting</span>' : e.phase==="draft" ? '<span class="rf-chip">Not filed</span>' : e.inbox ? '<span class="rf-chip">Inbox</span>' : ""}</span></span></button>`); }
-    if(!selected || !entries.some(e=>e.id===selected)) selected=entries[0].id;
+    if(!selected || !entries.some(e=>e.id===selected)) selected=(pending[0] || entries[0]).id;
     for(const row of list.querySelectorAll("[data-select]")) row.setAttribute("aria-selected",String(row.dataset.select===selected));paintDetails();
   }
   function paintDetails(verified) {
@@ -85,6 +133,7 @@
     detail.hidden=!e;if(!e)return;
     detail.innerHTML=`<div class="rf-det-top"><span class="rf-det-thumb">${icon(e)}</span><div><h2 class="rf-det-name">${esc(name(e))}</h2><div class="rf-det-kind">${esc(e.identity.size.toLocaleString())} bytes</div></div></div>
       <div class="rf-det-acts">${verified?.available ? openButton(e.id)+button("reveal","Show in Folder",e.id) : button("locate","Locate original",e.id)}</div>
+      ${e.scheduled ? `<section class="rf-sec"><p class="kd-when">${esc(moveChip(e.scheduled))}</p>${moveButtons(e.scheduled.choice, e.id)}</section>` : ""}
       <section class="rf-sec"><h3 class="rf-sec-t">Where it is</h3><p class="rf-path">${esc(e.path)}</p><p>${esc(noteMode(e))}</p>${e.problem ? `<p class="rf-error">${esc(e.problem)}</p>` : ""}</section>
       <section class="rf-sec"><div class="rf-sec-h"><label class="rf-sec-t" for="cleaner-note">Your note</label><span class="rf-sec-s" id="cleaner-save-state" role="status">Saved</span></div><textarea id="cleaner-note" class="rf-edit" data-id="${esc(e.id)}">${esc(e.note)}</textarea><p>Type or click in the box and tap F${status.key || 1} to say it.</p></section>
       <section class="rf-sec"><h3 class="rf-sec-t">Filing</h3><p>Changing the note does not move the file. File again asks RichCleaner to choose a folder using this note.</p><div class="rf-det-acts">${button("file-again","File again",e.id)}${e.undo ? button("undo","Undo filing",e.id) : ""}</div></section>
@@ -94,7 +143,7 @@
   }
   async function load(more) {
     if(loading){if(!more)reload=true;return;}loading=true;const id=generation;
-    try{const [answer,view]=await Promise.all([call("cleaner_list",{query,offset:more ? next || 0 : 0}),more ? null : call("cleaner_status").catch(()=>null)]);if(view)status=view;if(id!==generation)return;if(saveBusy || dirty()){deferredRefresh=true;return;}entries=more ? entries.concat(answer.entries) : answer.entries;next=answer.next;paintList(answer.total);}catch(e){tell(e);}finally{loading=false;if(reload){reload=false;load(false);}}
+    try{const [answer,view]=await Promise.all([call("cleaner_list",{query,offset:more ? next || 0 : 0}),more ? null : call("cleaner_status").catch(()=>null)]);if(view)status=view;if(id!==generation)return;if(saveBusy || dirty()){deferredRefresh=true;return;}if(!more)waiting=answer.waiting || [];const seen=new Set(more ? entries.map(e=>e.id) : waiting.map(e=>e.id));entries=(more ? entries : waiting).concat(answer.entries.filter(e=>!seen.has(e.id)));next=answer.next;paintList(answer.total);}catch(e){tell(e);}finally{loading=false;if(reload){reload=false;load(false);}}
   }
   function paintLibrary() {
     root.innerHTML=`<section class="rf-win"><header class="rf-win-bar"><div class="app-title app-title--bar"><img class="app-title-icon" src="assets/app-icons/richcleaner-128.png" alt=""><span class="app-title-name">RichCleaner</span></div><label class="rf-search"><input id="cleaner-search" type="search" placeholder="Search filed Desktop files" aria-label="Search filed Desktop files"></label></header><div class="rf-win-body"><div class="rf-list" id="cleaner-list" role="listbox" aria-label="RichCleaner files"></div><aside class="rf-det" id="cleaner-details" aria-label="Selected file"></aside></div></section>`;
@@ -109,7 +158,7 @@
       opening.add(id);
     }
     try{
-      if(["finish","cancel"].includes(action)){await call("cleaner_capture_control",{id,action});return;}
+      if(panel && (["finish","cancel"].includes(action) || action.startsWith("move-time:"))){await call("cleaner_capture_control",{id,action});return;}
       if(action==="settings"){await call("cleaner_open_main",{surface:"cleaner"});return;}
       if(action==="library" || action==="edit-focus"){await call("cleaner_open_window");if(!panel){document.getElementById("cleaner-note")?.focus();}return;}
       if(!panel)await flushEdits();
@@ -145,7 +194,7 @@
   }
   function flushEdits(){clearTimeout(saveTimer);const field=document.getElementById("cleaner-note");return field ? saveNote(field) : saveChain;}
   root.addEventListener("input",event=>{if(event.target.id!=="cleaner-note")return;clearTimeout(saveTimer);const field=event.target;const hint=document.getElementById("cleaner-save-state");if(hint)hint.textContent="Unsaved changes";saveTimer=setTimeout(()=>saveNote(field).catch(tell),600);});
-  root.addEventListener("focusout",event=>{if(event.target.id!=="cleaner-note")return;clearTimeout(saveTimer);if(dirty())saveNote(event.target).catch(tell);});
+  root.addEventListener("focusout",event=>{if(event.target.id!=="cleaner-note")return;clearTimeout(saveTimer);if(dirty())saveNote(event.target).catch(tell);else if(deferredRefresh && !saveBusy){deferredRefresh=false;load(false);}});
   if(!panel && native.window?.getCurrentWindow){const win=native.window.getCurrentWindow();let closing=false;win.onCloseRequested(async event=>{if(closing || !dirty() && !saveBusy)return;event.preventDefault();try{await flushEdits();closing=true;await win.close();}catch(e){tell(e);}}).catch(tell);
     // Escape closes the window as its red button does (same save-first path), unless a popup in it is open: that Escape is the popup's.
     window.addEventListener("keydown",event=>{if(event.key!=="Escape" || event.isComposing || [...document.querySelectorAll('[role="dialog"]')].some(n=>n.getClientRects().length))return;event.preventDefault();win.close().catch(tell);},true);}
@@ -154,7 +203,7 @@
   if(!panel){const back=()=>{if(document.hidden || !document.getElementById("cleaner-list") || saveBusy || dirty() || document.activeElement?.id==="cleaner-note")return;load(false);};window.addEventListener("focus",back);document.addEventListener("visibilitychange",back);}
   document.body.className=panel ? "cleaner-panel" : "cleaner-library";
   document.documentElement.classList.toggle("cleaner-panel",panel);
-  native.event.listen("rich://cleaner",event=>{const view=event.payload;if(panel){if(view.stage!=="library-changed")paintPanel(view);}else if(!saveBusy && !dirty() && !document.getElementById("cleaner-note")?.matches(":focus"))load(false);}).catch(tell);
+  native.event.listen("rich://cleaner",event=>{const view=event.payload;if(panel){if(view.stage!=="library-changed")paintPanel(view);}else if(!saveBusy && !dirty() && !document.getElementById("cleaner-note")?.matches(":focus"))load(false);else deferredRefresh=true;}).catch(tell);
   native.event.listen("rich://cleaner-download",event=>{
     const {id}=event.payload;
     if(!opening.has(id))return;
@@ -163,7 +212,29 @@
       if(control.dataset.id===id)control.textContent="Downloading from iCloud…";
     }
   }).catch(tell);
+  if (panel) {
+    native.event.listen("cleaner-move-time", ({payload}) => {
+      if (operation.id !== payload.id || operation.stage !== "listening") return;
+      operation.moveTime = payload.choice;
+      operation.moveAt = payload.dueAt;
+      root.querySelector(".rf-sub").textContent = listeningLine(operation);
+      for (const control of root.querySelectorAll(".kd-seg button")) {
+        const picked = control.dataset.action === "move-time:" + payload.choice;
+        control.classList.toggle("is-gold", picked);
+        control.setAttribute("aria-pressed", String(picked));
+      }
+    }).catch(tell);
+    native.event.listen("cleaner-preview", ({payload}) => {
+      if (operation.id !== payload.id || operation.stage !== "listening") return;
+      const line = root.querySelector(".dhx-top");
+      const tag = line.firstElementChild;
+      tag.className = payload.preview.paused ? "dhx-paused" : "dhx-tag";
+      tag.textContent = payload.preview.paused ? "Preview paused" : "Preview";
+      line.lastElementChild.textContent = payload.preview.text || "";
+      line.style.minHeight = Math.max(line.getBoundingClientRect().height, parseFloat(line.style.minHeight) || 0) + "px";
+    }).catch(tell);
+  }
   native.event.listen("cleaner-level",event=>{const level=Math.max(0,Math.min(1,event.payload/100));const pill=root.querySelector(".rf-panel");if(pill)pill.style.setProperty("--lvl",level);root.querySelectorAll(".dh-meter i").forEach((bar,i)=>bar.style.transform=`scaleY(${Math.max(.08,level*[.5,.8,1,.8,.5][i])})`);}).catch(tell);
-  if(panel){let last="";new ResizeObserver(()=>{const pill=root.querySelector(".rf-panel");if(!pill)return;const w=630,h=Math.ceil(pill.getBoundingClientRect().height+48),key=`${w}:${h}`;if(key!==last){last=key;call("cleaner_panel_size",{w,h}).catch(tell);}}).observe(root);}
+  if(panel){let last="";new ResizeObserver(()=>{const pill=root.querySelector(".rf-panel");if(!pill)return;const w=728,h=Math.ceil(pill.getBoundingClientRect().height+48),key=`${w}:${h}`;if(key!==last){last=key;call("cleaner_panel_size",{w,h}).catch(tell);}}).observe(root);}
   call("cleaner_status").then(view=>{status=view;if(!panel && window.RichSettings){window.RichSettings.registerCleaner({open:()=>call("cleaner_open_main",{surface:"cleaner"}),paint:()=>{}});window.RichSettings.registerBugReport({open:kind=>call("cleaner_open_main",{surface:kind==="idea" ? "idea" : "bug"}).catch(tell)});window.RichSettings.registerDurable({saveTheme:theme=>call("set_theme",{theme}),saveScale:scale=>call("set_font_scale",{scale})});}if(window.RichTheme)window.RichTheme.sync({theme:view.theme,font_scale:view.fontScale});if(panel)paintPanel(view.operation);else paintLibrary();}).catch(tell);
 })();

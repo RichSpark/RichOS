@@ -251,6 +251,7 @@ impl Catalog {
                 None => Entry::new(path, identity, shared_note.into())?,
             };
             entry.batch_id = Some(batch_id.into());
+            entry.scheduled = None;
             entry.updated = now;
             save_record(&tx, &entry)?;
             tx.execute(
@@ -417,6 +418,22 @@ impl Catalog {
             .map_err(|e| e.to_string())?;
         rows.map(|row| row.map(PathBuf::from).map_err(|e| e.to_string())).collect()
     }
+    pub fn waiting(&self, due_by: Option<u64>) -> Result<Vec<Entry>> {
+        let mut query = self.db.prepare(
+            "SELECT record FROM files
+             WHERE json_type(record, '$.scheduled') = 'object'
+               AND (?1 IS NULL OR (json_extract(record, '$.scheduled.failed') = 0
+                    AND json_extract(record, '$.scheduled.dueAt') <= ?1))
+             ORDER BY json_extract(record, '$.scheduled.dueAt') IS NULL,
+                      json_extract(record, '$.scheduled.dueAt'), id"
+        ).map_err(|e| e.to_string())?;
+        let rows = query.query_map([due_by], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.map(|row| {
+            serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        }).collect()
+    }
+
     pub fn search(&self, text: &str, offset: u64, byte_limit: usize) -> Result<Page> {
         if text.len() > 4096 || offset > i64::MAX as u64 {
             return Err("Search is too long".into());
