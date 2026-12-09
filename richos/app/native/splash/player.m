@@ -542,15 +542,25 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
         completion();
         return;
     }
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = FadeMs / 1000.0;
-        context.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-        self.cover.animator.alphaValue = 0;
-    } completionHandler:^{
+    // The cover hosts its layer directly, so AppKit's view animator does not
+    // interpolate its alpha. Animate the displayed layer and keep the model
+    // value transparent once the animation is removed.
+    CALayer *layer = self.cover.layer;
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @(layer.opacity);
+    fade.toValue = @0;
+    fade.duration = FadeMs / 1000.0;
+    fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [CATransaction setCompletionBlock:^{
         [self closeSurface];
         fputs("[richos] native splash: fade complete\n", stderr);
         completion();
     }];
+    layer.opacity = 0;
+    [layer addAnimation:fade forKey:@"opacity"];
+    [CATransaction commit];
 }
 
 @end
