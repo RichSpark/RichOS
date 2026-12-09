@@ -522,7 +522,7 @@ enum BrowserTransferJob {
             // so Undo can restore the original hierarchy before putting the children back.
             for source in request.combinedFolders.reversed() {
                 do {
-                    result.emptiedFolders.append(try FileOperations.trashEmptyFolder(source))
+                    result.emptiedFolders.append(try FileOperations.trashEmptyFolder(source, allowingFinderMetadata: true))
                 } catch FileOperationError.folderNotEmpty {
                     continue
                 } catch {

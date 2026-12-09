@@ -777,7 +777,7 @@ final class BrowserActions: ObservableObject {
             message: message,
             issues: errors,
             changed: succeeded > 0 || !result.partialReplacements.isEmpty,
-            undo: emptied.reversed().filter(\.canRestore).map(HistoryStep.restoreEmpty) +
+            undo: emptied.reversed().filter(\.canRestore).map(HistoryStep.restoreCombinedFolder) +
                 Array(replacementSteps.reversed()) + history.undo +
                 (request.reviewName != nil ? result.copies.reversed().map(HistoryStep.trash) :
                     duplicates.reversed().map(HistoryStep.trash)),
@@ -1138,7 +1138,7 @@ final class BrowserActions: ObservableObject {
                 undoHistory = undoHistory.compactMap { group in
                     let remaining = group.steps.filter { step in
                         switch step {
-                        case .restore(let item), .restoreEmpty(let item), .replacement(_, let item), .crossVolumeMove(_, let item):
+                        case .restore(let item), .restoreEmpty(let item), .restoreCombinedFolder(let item), .replacement(_, let item), .crossVolumeMove(_, let item):
                             return !restoredIDs.contains(item.id)
                         case .undoCrossVolumeReplacement(_, let source, let previous):
                             return !restoredIDs.contains(source.id) && !restoredIDs.contains(previous.id)
@@ -1341,6 +1341,8 @@ private enum HistoryStep: Codable, Sendable {
     case trash(FileReference)
     case trashEmpty(FileReference)
     case restoreEmpty(BrowserTrashItem)
+    case restoreCombinedFolder(BrowserTrashItem)
+    case trashCombinedFolder(FileReference)
     case replacement(ReviewedFile, BrowserTrashItem)
     case undoMoveReplacement(FileReference, ReviewedFile, BrowserTrashItem)
     case redoMoveReplacement(ReviewedFile, ReviewedFile)
@@ -1362,7 +1364,7 @@ private enum HistoryStep: Codable, Sendable {
         case .redoCrossVolumeReplacement(let receipt, _):
             return [receipt.source.reference, receipt.destination.reference]
         case .undoMove(let receipt, _): return [receipt.moved]
-        case .trashEmpty(let restored): return [restored]
+        case .trashEmpty(let restored), .trashCombinedFolder(let restored): return [restored]
         default: return []
         }
     }
@@ -1381,6 +1383,12 @@ private enum HistoryStep: Codable, Sendable {
         case .trash(let source):
             let item = BrowserTrashItem(receipt: try FileOperations.trash(source))
             return (item.canRestore ? .restore(item) : nil, [.add(item)])
+        case .trashCombinedFolder(let source):
+            let item = BrowserTrashItem(receipt: try FileOperations.trashEmptyFolder(source, allowingFinderMetadata: true))
+            return (item.canRestore ? .restoreCombinedFolder(item) : nil, [.add(item)])
+        case .restoreCombinedFolder(let item):
+            let restored = try FileOperations.restore(item.receipt)
+            return (.trashCombinedFolder(restored), [.remove(item.id)])
         case .trashEmpty(let source):
             let item = BrowserTrashItem(receipt: try FileOperations.trashEmptyFolder(source))
             return (item.canRestore ? .restoreEmpty(item) : nil, [.add(item)])

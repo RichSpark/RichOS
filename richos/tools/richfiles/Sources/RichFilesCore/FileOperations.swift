@@ -1267,15 +1267,16 @@ public enum FileOperations {
         )
     }
 
-    public static func trashEmptyFolder(_ source: FileReference) throws -> TrashReceipt {
+    public static func trashEmptyFolder(_ source: FileReference, allowingFinderMetadata: Bool = false) throws -> TrashReceipt {
         let parent = try OpenFolder(source.parent)
         let before = try parent.verifiedStatus(of: source)
         guard before.st_mode & S_IFMT == S_IFDIR else { throw FileOperationError.sourceChanged(source.url) }
         let folder = try OpenFolder(source.url)
         try folder.requireIdentity(source.identity)
-        guard try FileManager.default.contentsOfDirectory(atPath: folder.url.path).isEmpty else {
-            throw FileOperationError.folderNotEmpty(source.url)
-        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.url.path)
+        let onlyFinderMetadata = try allowingFinderMetadata && names == [".DS_Store"]
+            && ((folder.existingStatus(named: ".DS_Store"))?.st_mode ?? 0) & S_IFMT == S_IFREG
+        guard names.isEmpty || onlyFinderMetadata else { throw FileOperationError.folderNotEmpty(source.url) }
         return try trash(source, expected: FileVersion(before))
     }
 

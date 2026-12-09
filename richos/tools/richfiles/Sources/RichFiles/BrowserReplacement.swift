@@ -98,6 +98,10 @@ struct BrowserFolderCombination: Sendable {
         let children = try FileManager.default.contentsOfDirectory(at: reference.url, includingPropertiesForKeys: nil)
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
         for url in children {
+            if url.lastPathComponent == ".DS_Store",
+               (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                continue
+            }
             let child = BrowserReplacementItem(input: .captured(try FileReference(url: url)), destination: destination)
                 .refreshed(move: move, followsEdits: false)
             if child.folders {
