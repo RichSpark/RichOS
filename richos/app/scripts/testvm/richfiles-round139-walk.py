@@ -58,7 +58,8 @@ class ReplacementWalk(previous.Walk):
         return next(iter(nodes), None)
 
     def visible(self, text):
-        return self.find(text, "AXStaticText", value=True, contains=True) or self.find(text, contains=True)
+        return next(iter(self.nodes("--title", text, "--contains")), None) or \
+            next(iter(self.nodes("--value", text, "--contains")), None)
 
     def click_button(self, title):
         button = self.wait(lambda: self.find(title, contains=True), title)

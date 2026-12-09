@@ -43,7 +43,7 @@ struct BrowserReplacementSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             if combining {
                 ProgressView("Checking the folders…")
             } else if let first = clashes.first, live.isEmpty {
@@ -56,7 +56,7 @@ struct BrowserReplacementSheet: View {
                 batch
             }
         }
-        .padding(20)
+        .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
         .frame(maxWidth: 648)
         .background {
             RoundedRectangle(cornerRadius: 14).fill(panel)
@@ -370,7 +370,6 @@ struct BrowserReplacementSheet: View {
         }
     }
 
-
     private func comparison(_ item: BrowserReplacementItem, incomingGone: Bool = false, compact: Bool = false) -> some View {
         let incoming = item.incoming ?? item.previousIncoming
         let existing = item.existing ?? item.previousExisting
@@ -547,7 +546,12 @@ private struct ReplacementThumbnail: View {
     var body: some View {
         Group {
             if let bitmap {
-                Image(decorative: bitmap, scale: 1).resizable().scaledToFill()
+                GeometryReader { geometry in
+                    Image(decorative: bitmap, scale: 1)
+                        .resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                }
             } else {
                 Image(systemName: entry?.kind == .directory ? "folder.fill" : "doc")
                     .font(.system(size: 24)).foregroundStyle(.secondary)
@@ -584,7 +588,7 @@ struct BrowserReplacementOverlay: View {
                 ScrollView { sheet }
             }
             .padding(.top, max(58, toolbarHeight + 8))
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.bottom, 16)
         }
     }

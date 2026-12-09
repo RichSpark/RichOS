@@ -173,7 +173,7 @@ struct BrowserView: View {
         .onChange(of: model.tabs.map(\.folder)) { _ in sessionChanged() }
         .onChange(of: model.currentTabID) { _ in sessionChanged() }
         .onReceive(actions.$replacementReview) { review in
-            if review?.request.reviewVisit == model.transferVisit {
+            if review != nil {
                 quickInfo.hide()
                 toolbarTooltip.hide()
             }
@@ -227,8 +227,8 @@ struct BrowserView: View {
         quickInfo.showHidden = model.showHidden
         let model = model
         let renaming = renaming
-        quickInfo.describe = { url in
-            guard renaming.item == nil, let entry = model.entries.first(where: { $0.url == url }) else { return nil }
+        quickInfo.describe = { [weak actions] url in
+            guard actions?.replacementReview == nil, renaming.item == nil, let entry = model.entries.first(where: { $0.url == url }) else { return nil }
             let directory = entry.kind == .directory
             var lines = [QuickInfo.Line(label: "Kind", value: entry.typeDescription ?? (directory ? "Folder" : "Document"))]
             if !directory, let size = entry.size { lines.append(.init(label: "Size", value: formattedBytes(size))) }
