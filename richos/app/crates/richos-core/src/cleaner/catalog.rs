@@ -430,6 +430,17 @@ impl Catalog {
         }).collect()
     }
 
+    /// Files moved before their contents were on this Mac, whose note is still to be written.
+    pub fn note_later(&self) -> Result<Vec<Entry>> {
+        let mut query = self.db.prepare(
+            "SELECT record FROM files WHERE json_extract(record, '$.noteLater') = 1 ORDER BY updated, id"
+        ).map_err(|e| e.to_string())?;
+        let rows = query.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        rows.map(|row| {
+            serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        }).collect()
+    }
+
     pub fn waiting(&self, due_by: Option<u64>) -> Result<Vec<Entry>> {
         let mut query = self.db.prepare(
             "SELECT record FROM files
@@ -440,7 +451,8 @@ impl Catalog {
                         'The file is downloading from iCloud. Try again when it is available',
                         'The original has changed. Locate it before trying again',
                         'Locate the original file',
-                        'No such file or directory'))
+                        'No such file or directory')
+                     OR json_extract(record, '$.notMoved') = 'missing')
                     AND json_extract(record, '$.scheduled.dueAt') <= ?1
                     AND coalesce(json_extract(record, '$.scheduled.retryAt'), 0) <= ?1))
              ORDER BY json_extract(record, '$.scheduled.dueAt') IS NULL,

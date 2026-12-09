@@ -69,7 +69,7 @@ pub(super) fn change(
         .as_mut()
         .ok_or("This file has no scheduled move")?;
     if choice == MoveTime::Now {
-        return move_file(db, native, entry, true);
+        return move_file(db, native, entry);
     }
     if scheduled.choice != choice || scheduled.failed {
         scheduled.choice = choice;
@@ -77,6 +77,7 @@ pub(super) fn change(
         scheduled.failed = false;
         scheduled.retry_at = None;
         entry.problem = None;
+        entry.not_moved = None;
         db.save(&entry)?;
         crate::dictation::log::line(&format!(
             "RichCleaner schedule {}",
@@ -86,55 +87,60 @@ pub(super) fn change(
     Ok(entry)
 }
 
-const DIFFERENT_FILE: &str =
-    "A different file has this name. The timer was canceled and your note is saved in RichOS.";
+/// Why a waiting file was not moved (`Entry::not_moved`). The window and the panel turn these
+/// into round 140.1's sentences; a system error string is never what the user reads (rule 7).
+pub(super) const MISSING: &str = "missing";
+pub(super) const DIFFERENT_FILE: &str = "different-file";
+/// A missing original is looked for again now and then, so one put back still moves.
+const LOOK_AGAIN_MS: u64 = 60_000;
 
-fn move_file(
-    db: &mut Catalog,
-    native: &Native,
-    mut entry: Entry,
-    immediately: bool,
-) -> Result<Entry, String> {
+/// Records that a waiting file was not moved and why. A different file under the name ends the
+/// wait (RichCleaner never moves a file it does not recognize); a missing one keeps its time.
+fn not_moved(db: &mut Catalog, mut entry: Entry, why: &str) -> Result<Entry, String> {
+    entry.problem = None;
+    entry.not_moved = Some(why.into());
+    if why == DIFFERENT_FILE {
+        entry.scheduled = None;
+        if entry.projection.mode == "embedded" {
+            entry.projection.mode = "older".into();
+        }
+    } else if let Some(scheduled) = entry.scheduled.as_mut() {
+        scheduled.failed = true;
+        scheduled.retry_at = Some(richos_core::util::now_millis() + LOOK_AGAIN_MS);
+    }
+    db.save(&entry)?;
+    Ok(entry)
+}
+
+/// Moves a waiting file now, by rename, whether or not its contents are on this Mac (round
+/// 140.1 rule 1). A file that is gone or replaced comes back `Ok` with `not_moved` set.
+fn move_file(db: &mut Catalog, native: &Native, mut entry: Entry) -> Result<Entry, String> {
     let mut scheduled = entry
         .scheduled
         .clone()
         .ok_or("This file has no scheduled move")?;
-    let original = native.request(json!({
+    let original = match native.request(json!({
         "action":"scheduled-original", "path":entry.path, "identity":entry.identity
-    }))?;
+    })) {
+        Ok(original) => original,
+        Err(_) => return not_moved(db, entry, MISSING),
+    };
     if original["differentFile"] == true {
-        entry.scheduled = None;
-        entry.problem = Some(DIFFERENT_FILE.into());
-        if entry.projection.mode == "embedded" {
-            entry.projection.mode = "older".into();
-        }
-        db.save(&entry)?;
-        return Err(DIFFERENT_FILE.into());
-    }
-    if original["download"] == true {
-        let now = richos_core::util::now_millis();
-        if immediately {
-            scheduled.due_at = Some(now);
-        }
-        scheduled.failed = false;
-        scheduled.retry_at = Some(now + 30_000);
-        entry.scheduled = Some(scheduled);
-        entry.problem = Some(
-            "RichCleaner will move this file when it finishes downloading from iCloud.".into(),
-        );
-        db.save(&entry)?;
-        return Ok(entry);
+        return not_moved(db, entry, DIFFERENT_FILE);
     }
     let current: cleaner::Identity =
         serde_json::from_value(original["identity"].clone()).map_err(|e| e.to_string())?;
     if !entry.identity.same_object(&current) && original["replacement"] != true {
-        return Err("The original is no longer on your Desktop".into());
+        return not_moved(db, entry, MISSING);
     }
     entry.path = original["path"]
         .as_str()
         .ok_or("Locate the original file")?
         .into();
-    if !entry.identity.unchanged(&current) {
+    // Taking the contents off this Mac changes only the status time; the note written inside
+    // the file when it was described is still there.
+    let remote = original["download"] == true;
+    if !entry.identity.still(&current, remote) {
         scheduled.note_prepared = false;
         if entry.projection.mode == "embedded" {
             entry.projection.mode = "older".into();
@@ -191,37 +197,70 @@ fn run_due(app: &AppHandle) -> Result<(), String> {
             .and_then(|()| db.get(&entry.id))
             .and_then(|current| {
                 if current.scheduled.is_some() {
-                    move_file(&mut db, &native, current, false)
-                        .map(|saved| saved.scheduled.is_some())
+                    move_file(&mut db, &native, current).map(|saved| saved.not_moved)
                 } else {
-                    Ok(false)
+                    Ok(None)
                 }
             });
+        let mut outcome = match &result {
+            Ok(None) => "moved",
+            Ok(Some(why)) if why == DIFFERENT_FILE => "canceled-different-file",
+            Ok(Some(_)) => "missing",
+            Err(_) => "needs-attention",
+        };
         if let Err(problem) = &result {
             cleaner::recover_entry(&mut db, &native, &entry.id)?;
             let mut current = db.get(&entry.id)?;
-            if let Some(scheduled) = current.scheduled.as_mut() {
-                let retry = problem.contains("downloading from iCloud")
-                    || problem == "The selected file changed. Nothing was replaced"
-                    || problem == "The file changed. Your saved note is still here";
-                scheduled.failed = !retry;
-                scheduled.retry_at = retry.then(|| richos_core::util::now_millis() + 30_000);
-                current.problem = Some(problem.clone());
-                db.save(&current)?;
+            // A file changed while it was being moved is simply tried again shortly, unseen.
+            // Anything else is told as "couldn't move", never in the system's own words.
+            let retry = problem == "The selected file changed. Nothing was replaced"
+                || problem == "The file changed. Your saved note is still here";
+            if retry {
+                if let Some(scheduled) = current.scheduled.as_mut() {
+                    scheduled.failed = false;
+                    scheduled.retry_at = Some(richos_core::util::now_millis() + 30_000);
+                    current.problem = None;
+                    db.save(&current)?;
+                    outcome = "retry";
+                }
+            } else if current.scheduled.is_some() {
+                not_moved(&mut db, current, MISSING)?;
             }
         }
         crate::dictation::log::line(&format!(
             "RichCleaner schedule {}",
             json!({
-                "outcome": match &result {
-                    Ok(false) => "moved",
-                    Ok(true) => "waiting-for-download",
-                    Err(problem) if problem == DIFFERENT_FILE => "canceled-different-file",
-                    Err(_) => "needs-attention",
-                },
+                "outcome": outcome,
                 "late_ms": richos_core::util::now_millis().saturating_sub(entry.scheduled.and_then(|move_| move_.due_at).unwrap_or(0))
             })
         ));
+        changed(app);
+    }
+    Ok(())
+}
+
+/// Writes notes into files that were moved before their contents were on this Mac, once macOS
+/// has them (round 140.1 rule 1). Runs on the timers' pass, under the same lock.
+fn write_later_notes(app: &AppHandle) -> Result<(), String> {
+    if !settings(app)?.0
+        || !app.state::<AppState>().data_dir.join("RichCleaner/library.sqlite").is_file()
+    {
+        return Ok(());
+    }
+    let h = host(app);
+    let Ok(_mutation) = h.mutation.try_lock() else {
+        return Ok(());
+    };
+    if h.active.lock().map_err(|_| "Operation state unavailable")?.is_some() {
+        return Ok(());
+    }
+    let mut db = catalog(app)?;
+    if db.note_later()?.is_empty() {
+        return Ok(());
+    }
+    let written = cleaner::write_later_notes(&mut db, &Native::bundled()?)?;
+    if written > 0 {
+        crate::dictation::log::line(&format!("RichCleaner later notes {}", json!({"written":written})));
         changed(app);
     }
     Ok(())
@@ -231,7 +270,7 @@ pub(super) fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut reported = false;
         loop {
-            let failed = run_due(&app).is_err();
+            let failed = run_due(&app).and_then(|()| write_later_notes(&app)).is_err();
             if failed && !reported {
                 crate::dictation::log::line("RichCleaner schedule scan unavailable");
             }

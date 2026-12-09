@@ -4939,6 +4939,14 @@ fn main() {
             #[cfg(target_os = "macos")]
             cleaner_host::cleaner_details,
             #[cfg(target_os = "macos")]
+            cleaner_host::cleaner_panel_leave,
+            #[cfg(target_os = "macos")]
+            cleaner_host::cleaner_panel_dismiss,
+            #[cfg(target_os = "macos")]
+            cleaner_host::cleaner_prefetch,
+            #[cfg(target_os = "macos")]
+            cleaner_host::cleaner_open_sound,
+            #[cfg(target_os = "macos")]
             cleaner_host::cleaner_set_inbox_first,
             #[cfg(target_os = "macos")]
             cleaner_host::cleaner_set_enabled,
