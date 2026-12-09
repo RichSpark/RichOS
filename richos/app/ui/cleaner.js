@@ -18,6 +18,16 @@
   function tell(error) {let target=document.getElementById("cleaner-error");if(!target){target=document.createElement("p");target.id="cleaner-error";target.className="rf-error";target.setAttribute("role","alert");root.prepend(target);}target.textContent=String(error);}
   function noteMode(e) {return e.projection.mode==="embedded" ? "Note inside the file: current" : e.projection.mode==="older" ? "Note saved in RichOS. The note inside the file is older" : `Note saved in RichOS only. ${e.projection.reason || ""}`;}
   function actions(e) {return openButton(e.id)+button("reveal","Show in Folder",e.id)+(e.undo ? button("undo","Undo filing",e.id) : "")+button("edit-focus","Edit note",e.id);}
+  const captureProblems = new Map([
+    ["no-sound", "I can't hear anything. Check that your microphone is on."],
+    ["did-not-catch", "I didn't catch anything. Say the note again."],
+    ["no-microphone", "I need the microphone to hear you."],
+    ["model-missing", "I'm still downloading the voice AI. Try again in a few minutes."],
+    ["no-text-box", "RichCleaner couldn't write down the note. Try again."],
+    ["could-not-write", "RichCleaner couldn't write down the note. Try again."],
+    ["no-accessibility", "Allow RichScribe in Accessibility settings, then try again."],
+    ["voice-still-listening", "Voice mode is still listening. Try again when it stops."],
+  ]);
   const moveChoices = [
     ["now", "Move now"], ["hours", "In 3 hours"], ["day", "In 1 day"],
     ["week", "In 1 week"], ["month", "In 1 month"], ["never", "Never"],
@@ -82,7 +92,9 @@
       texts["inbox-pending"]=`${view.batchStored} of ${batch.total} files in Inbox`;
       if(view.batchResult)texts["batch-result"]=batchSummary(view.batchResult,view.folder);
     }
-    const schedule = e?.scheduled || (view.batchResult?.scheduled ? {dueAt:view.moveAt} : null);
+    const batchWaiting = view.batchResult?.scheduled;
+    const sameBatchTime = batchWaiting > 0 && batchWaiting === batch?.total && (view.moveAt || view.moveTime === "never");
+    const schedule = e?.scheduled || (sameBatchTime ? {dueAt:view.moveAt} : null);
     if (schedule) texts[view.stage] = schedule.dueAt
       ? `Note saved. On your Desktop until ${when(schedule.dueAt)}`
       : "Note saved. It stays on your Desktop";
@@ -92,12 +104,13 @@
     else if(e && ["filed","inbox","inbox-pending","draft","error","busy"].includes(view.stage)) controls=actions(e)+button("library","Recent files");
     if(view.stage==="error" && (!e || view.needsFilingFolder)) controls=button("settings","RichCleaner settings")+button("library","Recent files");
     if(batch && ["inbox-pending","busy","batch-result"].includes(view.stage))controls=button("library","Recent files");
-    if (schedule) {
+    if (schedule || batchWaiting) {
       controls = e ? openButton(e.id) + button("move-it-now","Move it now",e.id)
         + button("edit-focus","Edit note",e.id) : button("move-batch-now","Move it now",view.id);
       controls += button("library","Recent files");
     }
-    let sub=view.message || "";
+    let sub = view.message || "";
+    if (view.stage === "error") sub = captureProblems.get(sub) || sub;
     if(listening) sub=listeningLine(view);
     if(schedule?.retryAt) sub=e.problem || "RichCleaner is waiting to move this file.";
     else if(schedule?.dueAt) sub=`Then RichCleaner moves it to ${schedule.destination?.Inbox ? "Inbox" : schedule.destination?.Category?.folder || view.moveFolder || "your folder"}.`;
@@ -117,6 +130,49 @@
       ${["checking","writing","choosing","filing"].includes(view.stage) ? '<div class="rf-bar" aria-hidden="true"></div>' : ""}
       ${listening ? `<div class="kd">${moveButtons(view.moveTime || "now", view.id)}<kbd class="dov-kcap">space</kbd></div>` : ""}
       </section>`;
+  }
+  function refreshBatchResult(shown, entries) {
+    const batchResult = {filed:0, inbox:0, draft:0, skipped:Math.max(0, shown.batch.total - entries.length),
+      failed:0, localNote:0, scheduled:0};
+    const times = new Set();
+    let deferred = false, downloading = false;
+    for (const entry of entries) {
+      if (entry.scheduled) {
+        batchResult.scheduled++;
+        times.add(entry.scheduled.dueAt ?? null);
+        if (entry.scheduled.failed || entry.scheduled.retryAt) deferred = true;
+        if (entry.problem?.includes("downloading from iCloud")) downloading = true;
+      } else if (entry.phase === "filed") {
+        batchResult[entry.inbox ? "inbox" : "filed"]++;
+        if (entry.projection.mode !== "embedded") batchResult.localNote++;
+      } else {
+        batchResult[entry.problem ? "failed" : "draft"]++;
+      }
+    }
+    const sameTime = !deferred && times.size === 1;
+    const moveAt = sameTime ? times.values().next().value : null;
+    paintPanel({...shown, batchResult, moveAt, folder:shown.moveFolder,
+      moveTime:sameTime && moveAt === null ? "never" : null,
+      message:downloading ? "RichCleaner is waiting for the iCloud download." : null});
+  }
+
+  let panelRefresh = 0;
+  async function refreshScheduledCapture() {
+    const shown = operation;
+    const batch = shown.batchResult?.scheduled > 0;
+    if (!batch && !shown.entry?.scheduled) return;
+    const revision = ++panelRefresh;
+    const detail = await call("cleaner_details", batch ? {id:shown.id,batch:true} : {id:shown.entry.id});
+    if (revision !== panelRefresh || shown !== operation) return;
+    if (batch) {
+      refreshBatchResult(shown, detail.entries);
+      return;
+    }
+    const {entry} = detail;
+    if (!entry) return;
+    let stage = "scheduled";
+    if (!entry.scheduled) stage = entry.phase === "filed" ? (entry.inbox ? "inbox" : "filed") : "draft";
+    paintPanel({...shown, stage, entry, message: entry.problem});
   }
   function paintList(total, detail) {
     const list=document.getElementById("cleaner-list");
@@ -230,8 +286,7 @@
         return;
       }
       if(panel && action==="move-batch-now"){
-        paintPanel({...capture,batchResult:result,folder:capture.moveFolder,moveAt:null,
-          message:result.scheduled ? "RichCleaner is waiting for the iCloud download." : ""});
+        await refreshScheduledCapture();
         return;
       }
       if(panel && result.id) paintPanel({id:operation.id,stage:action==="undo" ? "draft" : operation.stage,entry:result,noteSaved:true,message:action==="undo" ? "Filing undone. Your note is kept." : ""});
@@ -274,7 +329,16 @@
   if(!panel){const back=()=>{if(document.hidden || !document.getElementById("cleaner-list") || saveBusy || dirty() || document.activeElement?.id==="cleaner-note")return;load(false);};window.addEventListener("focus",back);document.addEventListener("visibilitychange",back);}
   document.body.className=panel ? "cleaner-panel" : "cleaner-library";
   document.documentElement.classList.toggle("cleaner-panel",panel);
-  native.event.listen("rich://cleaner",event=>{const view=event.payload;if(panel){if(view.stage!=="library-changed")paintPanel(view);}else if(!saveBusy && !dirty() && !document.getElementById("cleaner-note")?.matches(":focus"))load(false);else deferredRefresh=true;}).catch(tell);
+  native.event.listen("rich://cleaner", ({payload: view}) => {
+    if (panel) {
+      if (view.stage === "library-changed") refreshScheduledCapture().catch(tell);
+      else paintPanel(view);
+    } else if (!saveBusy && !dirty() && !document.getElementById("cleaner-note")?.matches(":focus")) {
+      load(false);
+    } else {
+      deferredRefresh = true;
+    }
+  }).catch(tell);
   native.event.listen("rich://cleaner-download",event=>{
     const {id}=event.payload;
     if(!opening.has(id))return;

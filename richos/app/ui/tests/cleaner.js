@@ -25,6 +25,13 @@ async function main(){
    await page.close();
  });
  await run.check("a refused capture offers Settings and Recent without inventing a saved file",async()=>{const page=await open(true);await page.evaluate(()=>window.__say({id:'refused',stage:'error',message:'Choose your filing folder in RichCleaner settings'}));assertEqual(await page.locator('.rf-name').count(),0,"no invented target");await page.getByRole('button',{name:'RichCleaner settings',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_open_main' && args.surface==='cleaner'),"settings route");assertEqual(await page.getByRole('button',{name:'Recent files',exact:true}).count(),1,"saved notes remain reachable");await page.close();});
+ await run.check("capture problems are explained in words", async () => {
+   const page = await open(true);
+   await page.evaluate(() => window.__say({id:"capture-1",stage:"error",message:"no-sound"}));
+   await page.getByText("I can't hear anything. Check that your microphone is on.", {exact:true}).waitFor();
+   assertEqual(await page.getByText("no-sound", {exact:true}).count(), 0, "the panel keeps the wire code out of the UI");
+   await page.close();
+ });
  await run.check("Done and Cancel name their capture and reuse the configured key",async()=>{const page=await open(true);await page.evaluate(()=>window.__say({id:'capture-1',stage:'listening',key:7,file:{path:'/Desktop/quote.png',name:'quote.png'}}));await assertCleanerIcon(page, ".rf-mark img", "capture panel icon");assert((await page.locator('body').innerText()).includes('Tap F7 to finish'),"configured key");await page.getByRole('button',{name:'Done',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_capture_control' && args.id==='capture-1' && args.action==='finish'),"scoped finish");await page.evaluate(()=>window.__say({id:'capture-1',stage:'choosing',noteSaved:true,entry:window.__entry}));assert((await page.locator('body').innerText()).includes("Builder's quote"),"saved note");await page.getByRole('button',{name:'Cancel',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_capture_control' && args.action==='cancel'),"cancel routed");await page.close();});
  await run.check("atomic Filing has no Cancel; Filed names its actual folder and Undo",async()=>{const page=await open(true);await page.evaluate(()=>window.__say({id:'c',stage:'filing',folder:'Home/Kitchen',entry:window.__entry,noteSaved:true}));assertEqual(await page.locator('[data-action=cancel]').count(),0,"no cancellation promise");await page.evaluate(()=>window.__say({id:'c',stage:'filed',entry:window.__entry,noteSaved:true}));assertEqual(await page.getByRole('button',{name:'Undo filing',exact:true}).count(),1,"Undo visible");assert((await page.locator('body').innerText()).includes('/Documents/RichCleaner/Home/Kitchen/quote.png'),"actual final path");await page.close();});
  await run.check("a batch uses one capture and reports actual mixed outcomes",async()=>{
@@ -72,6 +79,46 @@ async function main(){
    await library.waitForFunction(()=>document.activeElement?.dataset.id==="file-2");
    assertEqual(await library.getByRole("textbox",{name:"Your note"}).inputValue(),"Board review","a new library opens the same focused editor");
    await library.close();
+ });
+ await run.check("filing a waiting entry elsewhere refreshes the same completion panel", async () => {
+   const panel = await open(true);
+   await panel.evaluate(() => {
+     const scheduled = {dueAt: Date.now() + 10800000};
+     window.__say({id:"capture-1",stage:"scheduled",entry:{...window.__entry,path:"/Desktop/quote.png",scheduled},noteSaved:true});
+   });
+   await panel.getByRole("button", {name:"Move it now",exact:true}).waitFor();
+   await panel.evaluate(() => window.__say({stage:"library-changed"}));
+   await panel.getByText("Filed to Home/Kitchen", {exact:true}).waitFor();
+   assertEqual(await panel.getByRole("button", {name:"Move it now",exact:true}).count(), 0, "the filed file has no pending move");
+   assertEqual(await panel.locator(".rf-where").innerText(), "/Documents/RichCleaner/Home/Kitchen/quote.png", "the panel shows the filed path");
+   await panel.close();
+ });
+ await run.check("a batch panel keeps only its remaining moves", async () => {
+   const page = await open(true);
+   await page.evaluate(() => {
+     const dueAt = Date.now() + 10800000;
+     window.__batchEntries = [
+       window.__entry,
+       {...window.__other, phase:"draft", scheduled:{dueAt}},
+     ];
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => name === "cleaner_details" && args.batch
+       ? Promise.resolve({entries:window.__batchEntries}) : invoke(name, args);
+     window.__say({id:"batch-1",stage:"batch-result",batch:{total:2},noteSaved:true,batchNote:"Board notes",
+       batchResult:{scheduled:2},moveAt:dueAt,moveTime:"hours",moveFolder:"Board"});
+   });
+   const move = page.getByRole("button", {name:"Move it now",exact:true});
+   await move.waitFor();
+   await page.evaluate(() => window.__say({stage:"library-changed"}));
+   await page.getByText("1 file filed to Board. 1 file still on your Desktop", {exact:true}).waitFor();
+   assertEqual(await move.count(), 1, "the other original can still move");
+   await page.evaluate(() => {
+     window.__batchEntries[1] = window.__other;
+     window.__say({stage:"library-changed"});
+   });
+   await page.getByText("2 files filed to Board", {exact:true}).waitFor();
+   assertEqual(await move.count(), 0, "the completed batch has no pending move");
+   await page.close();
  });
  await run.check("spoken markup remains literal text",async()=>{const page=await open(true);await page.evaluate(()=>{window.__entry.note='<img src=x onerror=alert(1)> & private';window.__say({id:'c',stage:'saved',entry:window.__entry,noteSaved:true});});assertEqual(await page.locator('.rf-note img').count(),0,"no injected image");assert((await page.locator('.rf-note').innerText()).includes('<img'),"exact text");await page.close();});
 

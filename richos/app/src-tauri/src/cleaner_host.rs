@@ -1305,10 +1305,13 @@ pub fn cleaner_panel_size(app: AppHandle, w: f64, h: f64) -> Result<(), String> 
     Ok(())
 }
 #[richos_command::command]
-pub fn cleaner_details(app: AppHandle, id: String) -> Result<Value, String> {
+pub fn cleaner_details(app: AppHandle, id: String, batch: Option<bool>) -> Result<Value, String> {
     let h = host(&app);
     let _mutation = h.mutation.lock().map_err(|_| "File operations unavailable")?;
     let mut db = catalog(&app)?;
+    if batch == Some(true) {
+        return Ok(json!({"entries": db.batch_entries(&id)?}));
+    }
     let mut e = db.get(&id)?;
     let native = Native::bundled()?;
     match native.resolve(&e.path, &e.identity) {
