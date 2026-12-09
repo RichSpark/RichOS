@@ -142,7 +142,6 @@
   // hold is; 4000 at the default, unchanged.
   var CEILING_GRACE_MS = 1000;
   // The native cover has a matching last-resort release in player.m.
-  var NATIVE_HOME_GRACE_MS = 3000;
 
   // =====================================================================================
   //                          THE ONE NUMBER: THREE SECONDS
@@ -1296,16 +1295,10 @@
 
     if (state.native) {
       if (reason === "app-ready") homeReady = true;
-      if (reason === "native-finished") {
-        nativeFinished = true;
-        if (!homeReady && ceiling === null) {
-          ceiling = setTimeout(function () { yieldNow("ceiling"); }, NATIVE_HOME_GRACE_MS);
-        }
-      }
-      // Both sides can finish first. Reveal the painted Home or restored view
-      // only after the movie reaches its authored end and app startup is ready.
-      if (!nativeFinished || (!homeReady && reason !== "ceiling")) return;
-      if (reason !== "ceiling") reason = "native-finished";
+      if (reason === "native-finished") nativeFinished = true;
+      // Keep the last frame until the usable Home or restored view is ready.
+      if (!nativeFinished || !homeReady) return;
+      reason = "native-finished";
     }
 
     // THE HOLD, AND THE ONE CALLER IT APPLIES TO.

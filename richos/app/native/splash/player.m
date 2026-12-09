@@ -322,6 +322,8 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     atomic_store(&_status, VideoFailed);
     [self stopFeeding];
     [self.clock setRate:0 time:self.clock.currentTime];
+    __weak RichSplashPlayer *weak = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ weak.video.hidden = YES; });
     self.phase(reason, self.anchorMs);
 }
 
@@ -395,13 +397,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     }
     self.phase(VideoPlaying, self.anchorMs);
 
-    // If the page never painted, the final frame may stay briefly while it loads.
-    // A failed WebView cannot leave the native cover permanently in the window.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((_frameCount / FPS + 3) * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        RichSplashPlayer *player = weak;
-        if (player && !player->_removing) [player removeAnimated:NO completion:^{}];
-    });
+    // The renderer retains the final frame until the ready Home page asks to fade.
 }
 
 - (void)rendererReady {
@@ -455,6 +451,19 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     surface.masksToBounds = YES;
     self.cover.layer = surface;
     self.cover.wantsLayer = YES;
+    // The native cover is visible before the first video frame and while a
+    // failed renderer waits for the page to install its fallback.
+    CATextLayer *loading = [CATextLayer layer];
+    loading.string = @"Starting RichOS…";
+    loading.fontSize = 16;
+    loading.alignmentMode = kCAAlignmentCenter;
+    loading.foregroundColor = NSColor.whiteColor.CGColor;
+    loading.contentsScale = view.window.backingScaleFactor;
+    loading.frame = CGRectMake(CGRectGetMidX(surface.bounds) - 140,
+                               CGRectGetMidY(surface.bounds) - 12, 280, 24);
+    loading.autoresizingMask = kCALayerMinXMargin | kCALayerMaxXMargin |
+                               kCALayerMinYMargin | kCALayerMaxYMargin;
+    [surface addSublayer:loading];
     self.video = [AVSampleBufferDisplayLayer layer];
     self.video.frame = self.cover.bounds;
     self.video.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;

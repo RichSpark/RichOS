@@ -3371,6 +3371,11 @@ async function main() {
       return { dismissing: window.__native.calls.includes("splash_native_dismiss"), covered: window.loroCovered() };
     });
     assertEqual(atEndpoint, { dismissing: false, covered: true }, "a finished movie must not fade into a loading view");
+    await page.clock.runFor(10000);
+    assertEqual(await page.evaluate(() => ({
+      dismissing: window.__native.calls.includes("splash_native_dismiss"),
+      covered: window.loroCovered(),
+    })), { dismissing: false, covered: true }, "the final frame stays while Home is still starting");
     const fading = await page.evaluate(() => {
       window.__native.ready();
       const style = document.querySelector(".ro-handover")?.style;
