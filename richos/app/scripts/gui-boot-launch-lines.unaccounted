@@ -160,12 +160,15 @@
 [richos] RichCleaner close: {}
 [richos] RichCleaner folder answer no longer has a receiver
 [richos] RichCleaner folder helper failed while stopping
+[richos] RichCleaner library refresh: {}
 [richos] RichCleaner meter: {}
 [richos] RichCleaner mode: {}
 [richos] RichCleaner panel: the main thread did not answer in time; it is built when first shown
 [richos] RichCleaner panel: {}
+[richos] RichCleaner preview: {}
 [richos] RichCleaner release: {}
 [richos] RichCleaner state: {}
+[richos] RichCleaner timing selection: {}
 [richos] RichCleaner window close: {}
 [richos] RichFinder Service notification failed: {}
 [richos] RichFinder Service: {}
