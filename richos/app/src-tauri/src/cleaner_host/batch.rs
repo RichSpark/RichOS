@@ -2,7 +2,7 @@
 //! Each member uses the existing recoverable single-file move and Undo.
 use super::{catalog, finish, host, stage, start_target, Host};
 use crate::{cleaner_native::Native, AppState};
-use richos_core::cleaner::{self, Catalog, Files, FilingChoice, Identity, Phase};
+use richos_core::cleaner::{self, Catalog, Files, FilingChoice, Identity, MoveTime, Phase};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -89,6 +89,7 @@ struct Outcome {
     skipped: usize,
     draft: usize,
     local_note: usize,
+    scheduled: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -98,6 +99,7 @@ enum ResultKind {
     Failed,
     Skipped,
     Draft,
+    Scheduled,
 }
 
 impl Outcome {
@@ -108,6 +110,7 @@ impl Outcome {
             ResultKind::Failed => self.failed += 1,
             ResultKind::Skipped => self.skipped += 1,
             ResultKind::Draft => self.draft += 1,
+            ResultKind::Scheduled => self.scheduled += 1,
         }
     }
 }
@@ -149,6 +152,7 @@ pub(super) fn accept(
         pending: entry_ids.iter().cloned().collect(),
     });
     current.stage = "choosing".into();
+    let (move_time, finished_at) = (current.move_time, current.finished_at);
     let chooser = current.chooser.clone();
     let cancel = current.cancel.clone();
     drop(active);
@@ -159,7 +163,7 @@ pub(super) fn accept(
         .config
         .lock()
         .map_err(|_| "Settings unavailable")?
-        .cleaner_inbox_first();
+        .cleaner_inbox_first() && move_time == MoveTime::Now;
     let mut record = json!({"id":id,"build":app.package_info().version.to_string(),"count":total,"inbox_first":fast});
     let outcome = (|| {
         stage(app, id, "saved", json!({"noteSaved":true,"batchNote":note}));
@@ -268,13 +272,16 @@ pub(super) fn accept(
                     result
                 }
                 Some(result) => result,
-                None => match cleaner::file(
+                None => match super::schedule::save_or_file(
                     &mut db,
                     &native,
                     &entry.id,
                     &root,
                     &choice,
+                    move_time,
+                    finished_at,
                 ) {
+                    Ok(saved) if saved.scheduled.is_some() => ResultKind::Scheduled,
                     Ok(saved) => {
                         if saved.projection.mode != "embedded" {
                             outcomes.local_note += 1;
@@ -325,9 +332,9 @@ pub(super) fn accept(
         app,
         id,
         json!({"id":id,"stage":"batch-result","noteSaved":true,
-        "batch":{"total":total},"batchNote":note,"folder":(result.filed > 0).then_some(folder),
+        "batch":{"total":total},"batchNote":note,"folder":(result.filed > 0).then_some(&folder),
         "force":result.inbox > 0 || result.failed > 0 || result.draft > 0 || result.skipped > 0 || result.local_note > 0,
-        "batchResult":result}),
+        "batchResult":result,"moveTime":move_time,"moveAt":super::schedule::deadline(move_time, finished_at),"moveFolder":folder}),
     );
     Ok(())
 }
@@ -447,6 +454,9 @@ mod tests {
             cancel: cancel.clone(),
             chooser: None,
             timings: Default::default(),
+            move_time: MoveTime::Now,
+            finished_at: 0,
+            cleaned: false,
         });
         assert!(skip(&host, "one"));
         assert!(matches!(

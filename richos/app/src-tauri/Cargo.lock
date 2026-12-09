@@ -5528,6 +5528,7 @@ dependencies = [
  "block2",
  "bytes",
  "cc",
+ "chrono",
  "core-foundation 0.10.1",
  "flate2",
  "futures-util",

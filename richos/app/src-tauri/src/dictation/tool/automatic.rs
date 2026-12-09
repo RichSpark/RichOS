@@ -96,14 +96,14 @@ impl Cleanup<'_> {
     pub fn revise_before(&self, original: &str, data_dir: &Path, stop: &AtomicBool,
         destination: &insert::Destination, deadline: Instant) -> Result<Revision, Failure> {
         writing::validate(Mode::Cleanup, original, "")?;
-        self.request(original, None, data_dir, stop, destination, deadline)
+        self.request(original, None, data_dir, stop, Some(destination), deadline)
     }
 
     pub fn confirm(
         &self, original: &str, mut revision: Revision, data_dir: &Path,
         stop: &AtomicBool, destination: &insert::Destination,
     ) -> Option<Revision> {
-        let confirmed = self.request(original, Some(&revision), data_dir, stop, destination, Instant::now() + Duration::from_millis(250)).ok()?;
+        let confirmed = self.request(original, Some(&revision), data_dir, stop, Some(destination), Instant::now() + Duration::from_millis(250)).ok()?;
         revision.text = confirmed.text;
         revision.locally_corrected |= confirmed.locally_corrected;
         revision.memory_ready |= confirmed.memory_ready;
@@ -114,15 +114,20 @@ impl Cleanup<'_> {
         Some(revision)
     }
 
+    pub fn revise_note(&self, original: &str, data_dir: &Path, stop: &AtomicBool) -> Result<Revision, Failure> {
+        writing::validate(Mode::Cleanup, original, "")?;
+        self.request(original, None, data_dir, stop, None, Instant::now() + writing::DEADLINE)
+    }
+
     fn request(&self, original: &str, prepared: Option<&Revision>, data_dir: &Path, stop: &AtomicBool,
-        destination: &insert::Destination, deadline: Instant) -> Result<Revision, Failure> {
+        destination: Option<&insert::Destination>, deadline: Instant) -> Result<Revision, Failure> {
         if Instant::now() >= deadline { return Err(Failure::Timeout); }
         let client = self.client.ok_or(Failure::Unavailable)?;
         if stop.load(Ordering::Acquire) || !self.still_allowed(data_dir) {
             return Err(Failure::Canceled);
         }
         let id = richos_core::cleaner::capture_id();
-        let document = if !self.richos_target && self.company.is_none() { destination.local_document() } else { None };
+        let document = if !self.richos_target && self.company.is_none() { destination.and_then(insert::Destination::local_document) } else { None };
         let (answer, response) = mpsc::channel();
         *self.replies.lock().unwrap_or_else(|p| p.into_inner()) = Some(Pending {
             client,

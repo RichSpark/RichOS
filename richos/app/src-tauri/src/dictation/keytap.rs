@@ -100,6 +100,7 @@ pub fn accessibility_allowed() -> bool {
 pub enum TapEvent {
     RestoreOriginal,
     WritingEscape,
+    CleanerStep { backward: bool },
     /// His key went down: start or finish a dictation.
     Toggle,
     /// macOS disabled the tap; it has already been re-enabled.
@@ -120,6 +121,7 @@ fn now_ms() -> u64 {
 
 struct Context {
     writing_escape: AtomicBool,
+    cleaner_choices: AtomicBool,
     tracking_destination: AtomicBool,
     navigated: Arc<AtomicBool>,
     /// Cleared by `KeyTap::drop`. The tap thread runs its loop in slices while this is set, so a
@@ -182,6 +184,18 @@ extern "C" fn callback(_proxy: *mut c_void, etype: u32, event: CGEventRef, user:
             if matches!(read,KeyEvent::Key {down:true,repeat:false,..}) {ctx.tx.send(TapEvent::WritingEscape).ok();}
             return true;
         }
+        if ctx.cleaner_choices.load(Ordering::Relaxed) {
+            if let KeyEvent::Key { code: code @ (49 | 123 | 124), down, repeat } = read {
+                let modifiers = unsafe { CGEventGetFlags(event) } & (0xf << 17);
+                let shift = modifiers == 1 << 17;
+                if modifiers == 0 || (code == 49 && shift) {
+                    if down && !repeat {
+                        ctx.tx.send(TapEvent::CleanerStep { backward: code == 123 || shift }).ok();
+                    }
+                    return true;
+                }
+            }
+        }
         if ctx.tracking_destination.load(Ordering::Relaxed)
             && matches!(read, KeyEvent::Key { code: 48, down: true, .. })
         {
@@ -231,6 +245,7 @@ impl KeyTap {
     pub fn start(key: u8, tx: Sender<TapEvent>) -> Result<KeyTap, String> {
         let ctx = Arc::new(Context {
             writing_escape: AtomicBool::new(false),
+            cleaner_choices: AtomicBool::new(false),
             tracking_destination: AtomicBool::new(false),
             navigated: Arc::new(AtomicBool::new(false)),
             running: AtomicBool::new(true),
@@ -290,6 +305,10 @@ impl KeyTap {
         if on { self.ctx.navigated.store(false, Ordering::Release); }
         self.ctx.tracking_destination.store(on, Ordering::Release);
         self.ctx.navigated.clone()
+    }
+
+    pub fn cleaner_choices(&self, on: bool) {
+        self.ctx.cleaner_choices.store(on, Ordering::Release);
     }
 
     pub fn writing_escape(&self,on:bool) {self.ctx.writing_escape.store(on,Ordering::Release);}

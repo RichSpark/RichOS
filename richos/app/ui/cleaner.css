@@ -32,7 +32,7 @@
 /* =============================================================================================
    THE CAPTURE PANEL: RichScribe's bar, grown a file row. One surface, every state by data-state.
    ============================================================================================= */
-.rf-panel { --lvl: 0; position: absolute; left: 50%; bottom: 118px; transform: translateX(-50%); width: min(580px, calc(100vw - 48px)); border-radius: 18px;
+.rf-panel { --lvl: 0; position: absolute; left: 50%; bottom: 118px; transform: translateX(-50%); width: min(680px, calc(100vw - 48px)); border-radius: 18px;
   background: var(--hud-bg); outline: 1px solid var(--hud-line); color: var(--ink);
   box-shadow: 0 30px 60px -24px rgba(0,0,0,.6), 0 10px 24px -12px rgba(0,0,0,.45);
   -webkit-backdrop-filter: blur(24px) saturate(1.3); backdrop-filter: blur(24px) saturate(1.3);
@@ -207,3 +207,27 @@ body.cleaner-library { display: block; padding: 0; background:var(--surface-rais
 .cleaner-library .rf-win-bar {padding-right:4rem;}
 html.cleaner-panel {background:transparent;}
 .cleaner-panel #settings {display:none;}
+.rf-panel .dhx-top { width: auto; padding: .75rem 1rem 0; }
+.rf-panel .dhx-words { min-height: 2.8em; }
+
+/* The slim bar at the bottom of the capture panel while it listens: six choices in one row, all visible,
+   one gold, and the key that moves the gold at the end of the row, as on RichGlance's bar. 58px in all.
+   Nothing changes size or place when the gold moves. */
+.kd { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px 16px 12px; border-top: 1px solid var(--line-soft); }
+.kd .dov-kcap { font-family: var(--font); background: transparent; padding: .125rem .5rem; }
+.kd-seg { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; padding: 2px; border: 1px solid var(--line-control); border-radius: 10px; background: var(--surface-sunk); }
+.kd-seg button { font: 600 1rem/1.25 var(--font); color: var(--ink); background: transparent; border: 0; border-radius: 7px; padding: .3125rem 0; cursor: pointer; white-space: nowrap; }
+.kd-seg button:hover { background: var(--tint-soft); }
+.kd-seg button.is-gold { background: var(--gold); color: var(--on-gold); }
+.kd-seg button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+/* The RichCleaner window: the time a waiting file moves, in the details. */
+.rf-sec p.kd-when { font: 400 1.5rem/1.2 var(--font-serif); color: var(--ink); }
+/* In the details the same six sit in two rows of three: the pane is narrower than the panel. */
+.rf-sec .kd-seg { margin-top: 4px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rf-sec .kd-seg button { padding: .5625rem 0; }
+.rf-list-head.kd-second { margin-top: 10px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
+
+
+/* Reserve enough room for the longest listening message as the choice changes. */
+.rf-panel.is-listen .rf-sub { min-height: 2.7em; }
