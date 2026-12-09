@@ -12548,6 +12548,9 @@ async function init() {
   // written, with nothing for its author to remember. Measured empty at boot on the ordinary
   // launch, so the composer is still focused for every CEO who is not being asked anything.
   if (!openPopups().length) inputEl.focus();
+}
+
+async function afterStartup() {
   openNotificationChat();
   // The Mac resources square starts reading the sampler only now (round 47, `resources.js`),
   // so that read is never on the launch path. A square whose script has not run yet starts
@@ -12609,6 +12612,7 @@ const initialized = init();
 window.RichSplash?.watchInitialization?.(initialized);
 void initialized.then(() => {
   if (window.RichSplash) window.RichSplash.yieldNow("app-ready");
+  return afterStartup();
 }, () => { /* The native loading screen offers a restart if initialization fails. */ });
 
 if (IS_MAC && !Bridge.isMock) {
