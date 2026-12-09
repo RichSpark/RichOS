@@ -148,6 +148,10 @@ pub(super) fn accept(
         &note,
     )?;
     let entry_ids: Vec<_> = entries.iter().map(|entry| entry.id.clone()).collect();
+    // The finished panel keeps the selection's file row (round 140.1: "3 Desktop files" and names).
+    let names: Vec<String> = entries.iter()
+        .map(|entry| entry.path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        .collect();
     current.batch = Some(ActiveBatch {
         pending: entry_ids.iter().cloned().collect(),
     });
@@ -332,7 +336,7 @@ pub(super) fn accept(
         app,
         id,
         json!({"id":id,"stage":"batch-result","noteSaved":true,
-        "batch":{"total":total},"batchNote":note,"folder":(result.filed > 0).then_some(&folder),
+        "batch":{"total":total,"names":names},"batchNote":note,"folder":(result.filed > 0).then_some(&folder),
         "force":result.inbox > 0 || result.failed > 0 || result.draft > 0 || result.skipped > 0 || result.local_note > 0,
         "batchResult":result,"moveTime":move_time,"moveAt":super::schedule::deadline(move_time, finished_at),"moveFolder":folder}),
     );
