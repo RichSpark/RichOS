@@ -8,6 +8,9 @@
 #import <stdatomic.h>
 
 enum { Width = 2800, Height = 1704, FPS = 60, FadeMs = 180, PrerollFrames = 4 };
+// Frame zero is the authored dark fade-in. Use the first legible title still
+// while the player runs up to that same point on its authored clock.
+static const int StillFrame = 48;
 static const int VideoFailed = -1;
 static const int VideoSurfaceLost = -2;
 static const int VideoLateFrames = -3;
@@ -207,6 +210,8 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     int _frameCount;
     atomic_int _queuedFrames;
     id _endObserver;
+    id _stillObserver;
+    id _stillImage;
     id _readyObserver;
     id _failedObserver;
     BOOL _watchingStatus;
@@ -216,6 +221,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 }
 @property(nonatomic, strong) RichSplashCover *cover;
 @property(nonatomic, strong) CATextLayer *loading;
+@property(nonatomic, strong) CALayer *still;
 - (void)showRestart;
 @property(nonatomic, strong) NSButton *restartButton;
 @property(nonatomic) void (*restartApp)(void);
@@ -249,6 +255,13 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     if (!format || CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264) return nil;
     CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format);
     if (dimensions.width != Width || dimensions.height != Height) return nil;
+
+    AVAssetImageGenerator *images = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+    images.maximumSize = CGSizeMake(1400, 852);
+    images.requestedTimeToleranceBefore = kCMTimeZero;
+    images.requestedTimeToleranceAfter = kCMTimeZero;
+    _stillImage = CFBridgingRelease([images copyCGImageAtTime:CMTimeMake(StillFrame, FPS)
+                                                 actualTime:NULL error:NULL]);
 
     _reader = [[AVAssetReader alloc] initWithAsset:asset error:nil];
     // The packs have no reordered frames. Send their H.264 samples directly to
@@ -330,6 +343,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     dispatch_async(dispatch_get_main_queue(), ^{
         RichSplashPlayer *player = weak;
         player.video.hidden = YES;
+        player.still.hidden = YES;
         player.loading.hidden = NO;
     });
     self.phase(reason, self.anchorMs);
@@ -368,6 +382,14 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     CMTime time = CMClockGetTime(CMClockGetHostTimeClock());
     self.anchorMs = NSDate.date.timeIntervalSince1970 * 1000;
     __weak RichSplashPlayer *weak = self;
+    _stillObserver = [self.clock addBoundaryTimeObserverForTimes:@[[NSValue valueWithCMTime:CMTimeMake(StillFrame, FPS)]]
+                                                      queue:self.timeline usingBlock:^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RichSplashPlayer *player = weak;
+            player.still.hidden = YES;
+            if (player.status == VideoPlaying && !player.restartButton) player.loading.hidden = YES;
+        });
+    }];
     _endObserver = [self.clock addBoundaryTimeObserverForTimes:@[[NSValue valueWithCMTime:CMTimeMake(_frameCount, FPS)]]
                                                     queue:self.timeline usingBlock:^{
         RichSplashPlayer *player = weak;
@@ -462,7 +484,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     // Show this label only after the renderer fails or Home takes too long.
     CATextLayer *loading = [CATextLayer layer];
     self.loading = loading;
-    loading.hidden = YES;
+    loading.hidden = _stillImage != nil;
     loading.string = @"Starting RichOS…";
     loading.fontSize = 16;
     loading.alignmentMode = kCAAlignmentCenter;
@@ -478,6 +500,12 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     self.video.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
     self.video.videoGravity = AVLayerVideoGravityResizeAspectFill;
     [surface addSublayer:self.video];
+    self.still = [CALayer layer];
+    self.still.frame = self.cover.bounds;
+    self.still.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    self.still.contentsGravity = kCAGravityResizeAspectFill;
+    self.still.contents = _stillImage;
+    [surface addSublayer:self.still];
     self.timeline = dispatch_queue_create("com.richos.splash.timeline",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     if (@available(macOS 14.0, *)) self.renderer = self.video.sampleBufferRenderer;
@@ -538,6 +566,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.video.hidden = YES;
+    self.still.hidden = YES;
     self.loading.string = @"RichOS is taking longer to start.";
     self.loading.hidden = NO;
     [CATransaction commit];
@@ -576,6 +605,10 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     self.cover.lostWindow = nil;
     [self unwatch];
     dispatch_async(self.timeline, ^{
+        if (self->_stillObserver) {
+            [self.clock removeTimeObserver:self->_stillObserver];
+            self->_stillObserver = nil;
+        }
         if (self->_endObserver) {
             [self.clock removeTimeObserver:self->_endObserver];
             self->_endObserver = nil;

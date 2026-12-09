@@ -11247,13 +11247,14 @@ fn start_native_window(
         .min_inner_size(placement.min_width, placement.min_height)
         .background_color(background)
         .focused(true)
-        .visible(true);
+        .visible(false);
     if let Some((x, y)) = placement.position {
         builder = builder.position(x, y);
     }
     let window = builder.build()?;
     launch_timing::mark_window();
     let playing = splash_player::show_on_window(&window, worker);
+    window.show()?;
     if let Err(error) = window.set_focus() {
         eprintln!("[richos] window did not come to the front: {error}");
     }
