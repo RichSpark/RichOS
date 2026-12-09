@@ -142,7 +142,6 @@
   // hold is; 4000 at the default, unchanged.
   var CEILING_GRACE_MS = 1000;
   // The native cover has a matching last-resort release in player.m.
-  var NATIVE_HOME_GRACE_MS = 3000;
 
   // =====================================================================================
   //                          THE ONE NUMBER: THREE SECONDS
@@ -1181,6 +1180,7 @@
   var yielded = false;
   var nativeRecovering = false;
   var nativeFinished = false;
+  var pendingNativeRecovery = null;
   var homeReady = false;
   var ceiling = null;
   var holdTimer = null;
@@ -1289,23 +1289,33 @@
     for (var i = 0; i < QUIET.length; i++) f.call(window, QUIET[i], quiet, true);
   }
 
+  function watchInitialization(initialized) {
+    if (!state.native) return;
+    // Retry from the resolved initialization promise if the main handoff was lost.
+    initialized.then(function () {
+      setTimeout(function () { yieldNow("app-ready"); }, 500);
+    }, function () { /* Keep the native recovery control available. */ });
+  }
+
   /// Get out of the way. Called by `main.js` when the app is usable and by the ceiling -
   /// whichever happens first, and only once. ROUND 85: never by the user's hand.
   function yieldNow(reason) {
     if (yielded || nativeRecovering) return;
 
     if (state.native) {
-      if (reason === "app-ready") homeReady = true;
-      if (reason === "native-finished") {
-        nativeFinished = true;
-        if (!homeReady && ceiling === null) {
-          ceiling = setTimeout(function () { yieldNow("ceiling"); }, NATIVE_HOME_GRACE_MS);
+      if (reason === "app-ready") {
+        homeReady = true;
+        if (pendingNativeRecovery) {
+          var resumeNativeRecovery = pendingNativeRecovery;
+          pendingNativeRecovery = null;
+          resumeNativeRecovery();
+          return;
         }
       }
-      // Both sides can finish first. Reveal the painted Home or restored view
-      // only after the movie reaches its authored end and app startup is ready.
-      if (!nativeFinished || (!homeReady && reason !== "ceiling")) return;
-      if (reason !== "ceiling") reason = "native-finished";
+      if (reason === "native-finished") nativeFinished = true;
+      // Keep the last frame until the usable Home or restored view is ready.
+      if (!nativeFinished || !homeReady) return;
+      reason = "native-finished";
     }
 
     // THE HOLD, AND THE ONE CALLER IT APPLIES TO.
@@ -1485,6 +1495,10 @@
     }, function () { recover(0); });
 
     function recover(elapsed, nativeCue, startedAtMs) {
+      if (!homeReady) {
+        pendingNativeRecovery = function () { recover(elapsed, nativeCue, startedAtMs); };
+        return;
+      }
       function nativeMoment() {
         if (!Number.isFinite(startedAtMs) || startedAtMs <= 0) return elapsed;
         var wallTime = window.performance && Number.isFinite(window.performance.timeOrigin)
@@ -1629,6 +1643,7 @@
 
   window.RichSplash = {
     yieldNow: yieldNow,
+    watchInitialization: watchInitialization,
     state: state,
     /// Every entry the library offers that this renderer would actually draw. `main.js`
     /// does not use it; the acceptance suite does, to prove the pool it draws from is the

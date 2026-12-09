@@ -24,7 +24,12 @@ extern "C" {
         audio_outcome: extern "C" fn(i32),
     ) -> *mut c_void;
     fn richos_splash_discard_prepared(player: *mut c_void);
-    fn richos_splash_attach(window: *mut c_void, player: *mut c_void) -> bool;
+    fn richos_splash_attach(
+        window: *mut c_void,
+        player: *mut c_void,
+        restart: extern "C" fn(),
+    ) -> bool;
+    fn richos_splash_raise_cover(player: *mut c_void);
     fn richos_splash_window_visible(player: *mut c_void);
     fn richos_splash_remove(
         player: *mut c_void,
@@ -191,17 +196,34 @@ pub fn prepare(pack: Pack) -> Option<JoinHandle<Option<Prepared>>> {
     }).ok()
 }
 
+static RESTART_APP: OnceLock<AppHandle> = OnceLock::new();
+
+extern "C" fn restart() {
+    if let Some(app) = RESTART_APP.get() {
+        app.request_restart();
+    }
+}
+
 pub fn show_on_window(window: &Window, worker: JoinHandle<Option<Prepared>>) -> bool {
+    let _registered = RESTART_APP.set(window.app_handle().clone());
     let Ok(window) = window.ns_window() else { return false };
     let Ok(Some(prepared)) = worker.join() else { return false };
     let player = prepared.0.as_ptr();
     // SAFETY: called on the AppKit thread with this window and the prepared player.
-    if !unsafe { richos_splash_attach(window, player) } {
+    if !unsafe { richos_splash_attach(window, player, restart) } {
         return false;
     }
     std::mem::forget(prepared);
     PLAYER.set(player);
     true
+}
+
+pub fn raise_cover() {
+    let player = PLAYER.get();
+    if !player.is_null() {
+        // SAFETY: the AppKit thread owns this handle through the window handoff.
+        unsafe { richos_splash_raise_cover(player) };
+    }
 }
 
 pub fn window_visible() {

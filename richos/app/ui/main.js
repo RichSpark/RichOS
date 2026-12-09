@@ -12548,18 +12548,9 @@ async function init() {
   // written, with nothing for its author to remember. Measured empty at boot on the ordinary
   // launch, so the composer is still focused for every CEO who is not being asked anything.
   if (!openPopups().length) inputEl.focus();
-  // THE OPENING SCREEN GETS OUT OF THE WAY, HERE AND NOWHERE ELSE.
-  //
-  // This is the line below which the CEO can work: the rail is drawn, the thread is open,
-  // the composer is armed and focused. Everything after it - the correction badge, the
-  // splash's own durable bookkeeping - happens with the app already usable, which is why
-  // the comment three lines down says so about the desk. The curtain leaves at exactly
-  // that point, mid-ceremony if the launch was quick, because a doorway that holds him
-  // back from his work has inverted the product.
-  //
-  // ONE CALL, NOT AWAITED. `yieldNow` starts a fade on an inert, click-through layer and
-  // returns; nothing in this boot path ever waits on the splash.
-  if (window.RichSplash) window.RichSplash.yieldNow("app-ready");
+}
+
+async function afterStartup() {
   openNotificationChat();
   // The Mac resources square starts reading the sampler only now (round 47, `resources.js`),
   // so that read is never on the launch path. A square whose script has not run yet starts
@@ -12617,6 +12608,12 @@ window.RichProfile.init({
 });
 
 const initialized = init();
+// Both handoff paths wait for the setup answer and the rest of initialization.
+window.RichSplash?.watchInitialization?.(initialized);
+void initialized.then(() => {
+  if (window.RichSplash) window.RichSplash.yieldNow("app-ready");
+  return afterStartup();
+}, () => { /* The native loading screen offers a restart if initialization fails. */ });
 
 if (IS_MAC && !Bridge.isMock) {
   async function consumeFinderServiceQuery() {
