@@ -25,6 +25,7 @@ extern "C" {
     ) -> *mut c_void;
     fn richos_splash_discard_prepared(player: *mut c_void);
     fn richos_splash_attach(window: *mut c_void, player: *mut c_void) -> bool;
+    fn richos_splash_raise_cover(player: *mut c_void);
     fn richos_splash_window_visible(player: *mut c_void);
     fn richos_splash_remove(
         player: *mut c_void,
@@ -202,6 +203,14 @@ pub fn show_on_window(window: &Window, worker: JoinHandle<Option<Prepared>>) -> 
     std::mem::forget(prepared);
     PLAYER.set(player);
     true
+}
+
+pub fn raise_cover() {
+    let player = PLAYER.get();
+    if !player.is_null() {
+        // SAFETY: the AppKit thread owns this handle through the window handoff.
+        unsafe { richos_splash_raise_cover(player) };
+    }
 }
 
 pub fn window_visible() {

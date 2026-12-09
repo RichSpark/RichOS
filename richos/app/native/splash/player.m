@@ -198,19 +198,6 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 - (void)scrollWheel:(NSEvent *)event {}
 @end
 
-// The cover is its own compositor surface, owned by the app's one main window.
-@interface RichSplashPanel : NSPanel
-@end
-
-@implementation RichSplashPanel
-- (BOOL)canBecomeKeyWindow { return NO; }
-- (BOOL)canBecomeMainWindow { return NO; }
-@end
-
-static NSRect contentOnScreen(NSView *view) {
-    return [view.window convertRectToScreen:[view convertRect:view.bounds toView:nil]];
-}
-
 @interface RichSplashPlayer : NSObject {
     atomic_int _status;
     AVAssetReader *_reader;
@@ -222,14 +209,12 @@ static NSRect contentOnScreen(NSView *view) {
     id _endObserver;
     id _readyObserver;
     id _failedObserver;
-    id _sizeObserver;
     BOOL _watchingStatus;
     BOOL _removing;                 // main thread
     BOOL _visible;                  // timeline queue
     BOOL _ready;                    // timeline queue
 }
 @property(nonatomic, strong) RichSplashCover *cover;
-@property(nonatomic, strong) RichSplashPanel *panel;
 @property(nonatomic, strong) AVSampleBufferDisplayLayer *video;
 @property(nonatomic, strong) id<AVQueuedSampleBufferRendering> renderer;
 @property(nonatomic, strong) dispatch_queue_t timeline;
@@ -312,10 +297,6 @@ static NSRect contentOnScreen(NSView *view) {
 - (int)status { return atomic_load(&_status); }
 
 - (void)unwatch {
-    if (_sizeObserver) {
-        [NSNotificationCenter.defaultCenter removeObserver:_sizeObserver];
-        _sizeObserver = nil;
-    }
     if (_readyObserver) {
         [NSNotificationCenter.defaultCenter removeObserver:_readyObserver];
         _readyObserver = nil;
@@ -465,21 +446,12 @@ static NSRect contentOnScreen(NSView *view) {
 }
 
 - (void)attach:(NSView *)view {
-    NSWindow *parent = view.window;
-    self.panel = [[RichSplashPanel alloc] initWithContentRect:contentOnScreen(view)
-        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-        backing:NSBackingStoreBuffered defer:NO];
-    self.panel.releasedWhenClosed = NO;
-    self.panel.opaque = YES;
-    self.panel.hasShadow = NO;
-    self.panel.excludedFromWindowsMenu = YES;
-    self.panel.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
-    self.panel.backgroundColor = parent.backgroundColor;
-    self.cover = [[RichSplashCover alloc] initWithFrame:self.panel.contentView.bounds];
+    self.cover = [[RichSplashCover alloc] initWithFrame:view.bounds];
     self.cover.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     CALayer *surface = [CALayer layer];
     surface.frame = self.cover.bounds;
     surface.zPosition = 1;
+    surface.backgroundColor = view.window.backgroundColor.CGColor;
     surface.masksToBounds = YES;
     self.cover.layer = surface;
     self.cover.wantsLayer = YES;
@@ -523,15 +495,7 @@ static NSRect contentOnScreen(NSView *view) {
         _watchingStatus = YES;
         [self.video addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew context:NULL];
     }
-    self.panel.contentView = self.cover;
-    [parent addChildWindow:self.panel ordered:NSWindowAbove];
-    __weak NSView *hostView = view;
-    _sizeObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResizeNotification
-        object:parent queue:nil usingBlock:^(NSNotification *note) {
-            (void)note;
-            NSView *host = hostView;
-            if (host) [weak.panel setFrame:contentOnScreen(host) display:NO];
-        }];
+    [view addSubview:self.cover positioned:NSWindowAbove relativeTo:nil];
     self.cover.lostWindow = ^{
         RichSplashPlayer *player = weak;
         if (player) dispatch_async(player.timeline, ^{ [player fail:VideoSurfaceLost]; });
@@ -542,9 +506,7 @@ static NSRect contentOnScreen(NSView *view) {
 }
 
 - (void)closeSurface {
-    [self.panel.parentWindow removeChildWindow:self.panel];
-    [self.panel close];
-    self.panel = nil;
+    [self.cover removeFromSuperview];
     self.cover = nil;
 }
 
@@ -574,7 +536,7 @@ static NSRect contentOnScreen(NSView *view) {
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
         context.duration = FadeMs / 1000.0;
         context.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-        self.panel.animator.alphaValue = 0;
+        self.cover.animator.alphaValue = 0;
     } completionHandler:^{
         [self closeSurface];
         fputs("[richos] native splash: fade complete\n", stderr);
@@ -620,6 +582,13 @@ bool richos_splash_attach(void *window, void *handle) {
     if (!view || !view.window) return false;
     [(__bridge RichSplashPlayer *)handle attach:view];
     return true;
+}
+
+void richos_splash_raise_cover(void *handle) {
+    // Wry just added the Home webview to the same content view. Keep the cover
+    // above it for drawing and hit testing until the normal handoff.
+    RichSplashCover *cover = [(__bridge RichSplashPlayer *)handle cover];
+    [cover.superview addSubview:cover positioned:NSWindowAbove relativeTo:nil];
 }
 
 void richos_splash_window_visible(void *handle) {

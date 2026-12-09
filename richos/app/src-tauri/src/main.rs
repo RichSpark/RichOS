@@ -11282,6 +11282,7 @@ fn start_native_window(
                     .background_color(background)
                     .auto_resize();
                 window.add_child(webview, tauri::LogicalPosition::new(0.0, 0.0), window.inner_size()?)?;
+                splash_player::raise_cover();
                 let page = main.get_webview_window(window.label()).ok_or(tauri::Error::WindowNotFound)?;
                 remember_window_geometry(&page, geometry_path);
                 mac_attachments::listen_for_drops(&page);
