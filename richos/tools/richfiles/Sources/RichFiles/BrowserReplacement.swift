@@ -44,6 +44,9 @@ struct BrowserReplacementItem: Identifiable, Sendable {
         var status = stat()
         item.locked = lstat(target.path, &status) == 0 &&
             status.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) != 0
+        if item.locked == locked, sameVersion(item.incoming, incoming), sameVersion(item.existing, existing) {
+            return item
+        }
         item.replacement = nil
         if let current, let existing = item.existing, !item.locked, !item.folders,
            !item.mixed || !move || current.identity.device == existing.identity.device {
@@ -51,6 +54,10 @@ struct BrowserReplacementItem: Identifiable, Sendable {
                 .captured(current), existing: existing.url, move: move, includingFolder: item.mixed)?.reviewed
         }
         return item
+    }
+
+    private func sameVersion(_ lhs: FileEntry?, _ rhs: FileEntry?) -> Bool {
+        lhs?.identity == rhs?.identity && lhs?.modified == rhs?.modified && lhs?.size == rhs?.size
     }
 }
 

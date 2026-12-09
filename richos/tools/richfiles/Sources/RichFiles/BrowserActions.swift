@@ -582,7 +582,7 @@ final class BrowserActions: ObservableObject {
             if !gone.isEmpty { generation = consumeCut(generation, originals: gone) }
         }
         let selected = items.filter { $0.incoming != nil && decisions[$0.id] != .skip }
-        if selected.isEmpty && (combined.isEmpty || !request.move) {
+        if selected.isEmpty && (combined.isEmpty || !request.move || !items.isEmpty) {
             if let first = missing.first {
                 let name = first.input.url.lastPathComponent
                 let folder = first.input.url.deletingLastPathComponent().lastPathComponent
@@ -601,8 +601,8 @@ final class BrowserActions: ObservableObject {
                 postReplacementFeedback("Nothing to paste. “\(name)” is no longer in “\(folder)”. It was moved or deleted after you \(action) it.",
                                         undo: false, visit: request.reviewVisit)
             }
-            if let folder = combined.first?.url.lastPathComponent, missing.isEmpty {
-                postReplacementFeedback("Combined the two “\(folder)” folders.", undo: false, visit: request.reviewVisit)
+            if !combined.isEmpty, missing.isEmpty {
+                postReplacementFeedback("Nothing was \(request.move ? "moved" : "copied").", undo: false, visit: request.reviewVisit)
             }
             startNextQueuedTransfer()
             return

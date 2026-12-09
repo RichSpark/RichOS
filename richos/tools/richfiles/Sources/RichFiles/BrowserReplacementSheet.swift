@@ -12,12 +12,14 @@ struct BrowserReplacementSheet: View {
     @Environment(\.colorScheme) private var scheme
     @State private var items: [BrowserReplacementItem] = []
     @State private var inner: [BrowserReplacementItem]?
-    @State private var combinedParent: BrowserReplacementItem?
+    @State private var combiningParents: [BrowserReplacementItem] = []
+    @State private var outsideDecisions: [URL: BrowserReplacementChoice] = [:]
     @State private var combinedFolders: [FileReference] = []
     @State private var combining = false
     @State private var choosingEach = false
     @State private var decisions: [URL: BrowserReplacementChoice] = [:]
     @State private var highlighted = 0
+    @State private var visibleItems: Set<URL> = []
 
     private var all: [BrowserReplacementItem] { inner ?? items }
     private var clashes: [BrowserReplacementItem] {
@@ -25,7 +27,7 @@ struct BrowserReplacementSheet: View {
     }
     private var live: [BrowserReplacementItem] { clashes.filter { $0.incoming != nil } }
     private var clean: Int { all.count { $0.incoming != nil } - live.count }
-    private var folder: String { quoted(combinedParent?.input.url.lastPathComponent ?? review.folderName) }
+    private var folder: String { quoted(combiningParents.count == 1 ? combiningParents[0].input.url.lastPathComponent : review.folderName) }
     private var verb: String { review.verb }
     private var gerund: String { review.gerund }
     private var dark: Bool { scheme == .dark }
@@ -81,16 +83,20 @@ struct BrowserReplacementSheet: View {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(450)) }
                 catch { return }
-                let prior = items
-                let priorInner = inner
+                let stage = inner != nil
+                var visible = visibleItems
+                if let first = live.first ?? clashes.first, live.count <= 1 { visible.insert(first.id) }
+                let shown = all.filter { visible.contains($0.id) }
+                guard !shown.isEmpty else { continue }
                 let request = review.request
-                let updated = await Task.detached(priority: .utility) {
-                    (prior.map { $0.refreshed(move: request.move, followsEdits: request.fromClipboard) },
-                     priorInner?.map { $0.refreshed(move: request.move, followsEdits: false) })
+                let refreshed = await Task.detached(priority: .utility) {
+                    shown.map { $0.refreshed(move: request.move, followsEdits: !stage && request.fromClipboard) }
                 }.value
-                if Task.isCancelled { return }
-                items = updated.0
-                if priorInner != nil { inner = updated.1 }
+                guard !Task.isCancelled else { return }
+                if stage != (inner != nil) { continue }
+                let updates = Dictionary(uniqueKeysWithValues: refreshed.map { ($0.id, $0) })
+                if stage { inner = inner?.map { updates[$0.id] ?? $0 } }
+                else { items = items.map { updates[$0.id] ?? $0 } }
             }
         }
     }
@@ -155,11 +161,24 @@ struct BrowserReplacementSheet: View {
             Label("Same size and date. These are probably the same file.", systemImage: "equal.circle")
                 .foregroundStyle(palette.hint)
         }
+        if clean > 0 {
+            Text("The other \(clean) \(clean == 1 ? "item goes" : "items go") into \(folder) as usual.")
+                .foregroundStyle(palette.hint)
+        }
         choiceRows(singleOptions(item))
+        if clean > 0 {
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).buttonStyle(SheetButtonStyle())
+            }
+        }
     }
 
     private func singleOptions(_ item: BrowserReplacementItem) -> [Choice] {
         let cancelChoice = Choice(label: "Don’t \(verb) it", details: cancellation, icon: "xmark", run: cancel)
+        let alternate = clean > 0 && item.existing != nil ?
+            Choice(label: "Skip this item", details: "Only the other \(clean) \(clean == 1 ? "item goes" : "items go") in.",
+                   icon: "forward.end") { apply([item.id: .skip]) } : cancelChoice
         guard item.existing != nil else {
             return [Choice(label: review.request.move ? "Move it here" : "Copy it here",
                            details: "It goes into \(folder) with its own name.", icon: "arrow.right", run: apply), cancelChoice]
@@ -183,9 +202,9 @@ struct BrowserReplacementSheet: View {
             let combine = Choice(label: "Combine them into one folder",
                                  details: "Everything ends up in \(quoted(item.input.url.lastPathComponent)). Next you choose what happens to any files with the same name.",
                                  icon: "folder.badge.plus") { combineFolders(item) }
-            return [combine, keep, cancelChoice]
+            return [combine, keep, alternate]
         }
-        return (item.mixed ? [keep, replace] : [replace, keep]) + [cancelChoice]
+        return (item.mixed ? [keep, replace] : [replace, keep]) + [alternate]
     }
 
     private var cancellation: String {
@@ -205,7 +224,7 @@ struct BrowserReplacementSheet: View {
             apply(picks(.keepBoth))
         }
         let skip = clean > 0 ?
-            Choice(label: "Skip these \(count)", details: "Only the other \(clean) \(clean == 1 ? "file goes" : "files go") in.", icon: "forward.end") {
+            Choice(label: count == 1 ? "Skip this item" : "Skip these \(count)", details: "Only the other \(clean) \(clean == 1 ? "file goes" : "files go") in.", icon: "forward.end") {
                 apply(picks(.skip))
             } :
             Choice(label: "Don’t \(verb) them", details: cancellation, icon: "xmark", run: cancel)
@@ -216,10 +235,12 @@ struct BrowserReplacementSheet: View {
 
     private var batch: some View {
         VStack(alignment: .leading, spacing: 12) {
-            heading(inner == nil ? "\(live.count) files with these names are already in \(folder)" :
+            heading(inner == nil ? (live.count == 1 ? "An item with this name is already in \(folder)" :
+                    "\(live.count) items with these names are already in \(folder)") :
                 "\(live.count) files in \(folder) have the same names")
             if inner != nil {
-                Text("You’re combining the two \(folder) folders.").foregroundStyle(palette.hint)
+                Text(combiningParents.count == 1 ? "You’re combining the two \(folder) folders." :
+                    "You’re combining \(combiningParents.count) folder pairs.").foregroundStyle(palette.hint)
             }
             if clean > 0 {
                 Text("The other \(clean) \(clean == 1 ? "file goes" : "files go") in as usual.").foregroundStyle(palette.hint)
@@ -229,10 +250,13 @@ struct BrowserReplacementSheet: View {
                     ForEach(live) { item in
                         HStack(spacing: 10) {
                             thumbnail(item.incoming, width: 46, height: 32)
-                            Text(item.input.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                            Text(combiningParents.count > 1 ? "\(item.destination.url.lastPathComponent)/\(item.input.url.lastPathComponent)" :
+                                item.input.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
                             Spacer()
                             Text(hint(item)).foregroundStyle(palette.hint)
                         }.padding(8)
+                            .onAppear { visibleItems.insert(item.id) }
+                            .onDisappear { visibleItems.remove(item.id) }
                         if item.id != live.last?.id { Divider() }
                     }
                 }
@@ -264,6 +288,8 @@ struct BrowserReplacementSheet: View {
                 LazyVStack(spacing: 10) {
                     ForEach(live) { item in
                         eachRow(item)
+                            .onAppear { visibleItems.insert(item.id) }
+                            .onDisappear { visibleItems.remove(item.id) }
                     }
                 }.padding(2)
             }.frame(height: min(CGFloat(min(live.count, 4)) * 136, 470, max(110, maximumHeight - 175)))
@@ -274,21 +300,23 @@ struct BrowserReplacementSheet: View {
     private var eachFooter: some View {
         let counts = Dictionary(grouping: live, by: selection).mapValues(\.count)
         let count = clean + live.count - (counts[.skip] ?? 0)
-        let parts = [(BrowserReplacementChoice.replace, "replaced"), (.keepBoth, "kept as both"), (.skip, "skipped")]
+        let parts = [(BrowserReplacementChoice.replace, "replaced"), (.combine, "combined"),
+                     (.keepBoth, "kept as both"), (.skip, "skipped")]
         let summary = parts.compactMap { choice, label in counts[choice].map { "\($0) \(label)" } }
-        let title = inner != nil ? "Combine Folders" : count == 0 ? "Nothing to \(verb.capitalized)" :
+        let title = count == 0 ? "Nothing to \(verb.capitalized)" : inner != nil ? "Combine Folders" :
+            counts[.combine] != nil ? "Review Folders" :
             "\(verb.capitalized) \(count) \(count == 1 ? "File" : "Files")"
         return HStack {
             Button("Back") { choosingEach = false; highlighted = 0 }.buttonStyle(SheetButtonStyle())
             Spacer()
             Text(summary.joined(separator: " · ")).foregroundStyle(palette.hint)
             Button("Cancel", action: cancel).buttonStyle(SheetButtonStyle())
-            Button(title, action: apply).buttonStyle(SheetButtonStyle(primary: true)).disabled(count == 0 && inner == nil)
+            Button(title, action: apply).buttonStyle(SheetButtonStyle(primary: true)).disabled(count == 0)
         }
     }
 
     private func eachRow(_ item: BrowserReplacementItem) -> some View {
-        let options: [BrowserReplacementChoice] = item.folders ? [.keepBoth, .skip] : [.replace, .keepBoth, .skip]
+        let options: [BrowserReplacementChoice] = item.folders ? [.combine, .keepBoth, .skip] : [.replace, .keepBoth, .skip]
         return VStack(alignment: .leading, spacing: 8) {
             filename(item)
             comparison(item, compact: true)
@@ -504,37 +532,59 @@ struct BrowserReplacementSheet: View {
     }
 
     private func combineFolders(_ parent: BrowserReplacementItem) {
+        prepareCombinations([parent], outside: [:])
+    }
+
+    private func prepareCombinations(_ parents: [BrowserReplacementItem], outside: [URL: BrowserReplacementChoice]) {
         guard !combining else { return }
         combining = true
         let move = review.request.move
         Task {
-            let plan = await Task.detached(priority: .userInitiated) {
-                Result { try BrowserFolderCombination(parent: parent, move: move) }
+            let plans = await Task.detached(priority: .userInitiated) {
+                Result { try parents.map { try BrowserFolderCombination(parent: $0, move: move) } }
             }.value
             guard actions.replacementReview?.id == review.id else { return }
             combining = false
-            switch plan {
-            case .success(let plan):
-                combinedParent = parent
-                combinedFolders = plan.sources
-                inner = plan.items
+            switch plans {
+            case .success(let plans):
+                combiningParents = parents
+                outsideDecisions = outside
+                combinedFolders = plans.flatMap(\.sources)
+                let children = plans.flatMap(\.items)
+                inner = children
+                choosingEach = false
                 highlighted = 0
-                if plan.items.allSatisfy({ $0.existing == nil }) { apply() }
+                if children.allSatisfy({ $0.existing == nil }) { apply([:]) }
             case .failure:
-                actions.failReplacement(review, message: "Couldn’t check the two folders in \(folder). Nothing changed.")
+                actions.failReplacement(review, message: "Couldn’t check the folders in \(folder). Nothing changed.")
             }
         }
     }
 
     private func apply() {
-        if choosingEach, inner == nil, clean == 0, !live.isEmpty, live.allSatisfy({ selection($0) == .skip }) { return }
         let choices = choosingEach ? Dictionary(uniqueKeysWithValues: live.map { ($0.id, selection($0)) }) : [:]
+        if choosingEach, clean == 0, !live.isEmpty, live.allSatisfy({ choices[$0.id] == .skip }) { return }
+        if inner == nil {
+            let parents = live.filter { $0.folders && choices[$0.id] == .combine }
+            if !parents.isEmpty {
+                prepareCombinations(parents, outside: choices)
+                return
+            }
+        }
         apply(choices)
     }
 
     private func apply(_ choices: [URL: BrowserReplacementChoice]) {
-        let outside = inner == nil ? [] : items.filter { $0.id != combinedParent?.id }
-        actions.completeReplacement(review, items: all + outside, decisions: choices, combined: combinedFolders)
+        let parents = Set(combiningParents.map(\.id))
+        let outside = inner == nil ? [] : items.filter { !parents.contains($0.id) }
+        let combined = combinedFolders.filter { source in
+            guard let inner, !inner.isEmpty else { return true }
+            return inner.contains {
+                $0.id.path.hasPrefix(source.url.path + "/") && $0.incoming != nil && choices[$0.id] != .skip
+            }
+        }
+        actions.completeReplacement(review, items: all + outside,
+                                    decisions: choices.merging(outsideDecisions) { child, _ in child }, combined: combined)
     }
 
     private func cancel() { actions.cancelReplacement(review) }

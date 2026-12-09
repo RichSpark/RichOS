@@ -209,6 +209,15 @@ struct WindowBrowserView: View {
                 BrowserReplacementOverlay(review: review, toolbarHeight: toolbarHeight, actions: actions).id(review.id)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let review = actions.replacementReview, !hostsReplacementReview {
+                Text("Finish the replacement review for “\(review.folderName)” to continue file transfers.")
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(.regularMaterial)
+            }
+        }
         .onPreferenceChange(BrowserToolbarHeight.self) { toolbarHeight = $0 }
         .modifier(BrowserAppearance(setsWindowAppearance: true))
         .background { BrowserWindowReference(report: attachWindow) }
