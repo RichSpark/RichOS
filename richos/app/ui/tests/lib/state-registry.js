@@ -6441,6 +6441,7 @@ module.exports = [
   {"s":"Move needs attention","c":"INFORMATIONAL","why":"The library chip reports a failed scheduled move. The selected file details show the reason and available choices."},
   {"s":"Note saved. It stays on your Desktop","c":"INFORMATIONAL","why":"Confirms the capture saved a note and left the file in place."},
   {"s":"Note saved. On your Desktop until","c":"FRAGMENT","why":"The completion status adds the scheduled time."},
+  {"s":"downloading from iCloud","c":"NOT-RENDERED","why":"RichCleaner matches this substring in a file problem to select the batch's complete iCloud waiting message."},
   {"s":"RichCleaner is waiting for the iCloud download.","c":"INFORMATIONAL","why":"The batch completion panel reports that a requested move awaits an iCloud download."},
   {"s":"RichCleaner is waiting to move this file.","c":"INFORMATIONAL","why":"Fallback status while a scheduled move is waiting for a retry."},
   {"s":"RichCleaner will move this file when it finishes downloading from iCloud.","c":"INFORMATIONAL","why":"The saved move will retry automatically as the file becomes available."},
