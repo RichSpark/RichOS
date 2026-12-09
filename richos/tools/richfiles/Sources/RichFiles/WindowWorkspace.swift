@@ -145,6 +145,7 @@ struct WindowBrowserView: View {
     @SceneStorage("richfiles.windowPlacementSlot.v2") private var savedPlacementSlot = -1
     @State private var appeared = false
     @State private var nativeWindowNumber: Int?
+    @State private var hostsReplacementReview = false
     @State private var placementSlot: BrowserWindowPlacement.Slot?
     @State private var cleanLaunchDeadline: TimeInterval?
     @State private var switchError = ""
@@ -181,10 +182,7 @@ struct WindowBrowserView: View {
     }
 
     private var replacementReview: BrowserReplacementReview? {
-        guard let review = actions.replacementReview,
-              let visit = review.request.reviewVisit,
-              workspace.primary.transferVisit == visit || workspace.secondary?.transferVisit == visit else { return nil }
-        return review
+        hostsReplacementReview ? actions.replacementReview : nil
     }
 
     var body: some View {
@@ -219,6 +217,9 @@ struct WindowBrowserView: View {
                 attachWindow(window)
                 workspace.git.refreshOnWindowFocus()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeMainNotification)) { notice in
+            hostsReplacementReview = (notice.object as? NSWindow)?.windowNumber == nativeWindowNumber
         }
         .onReceive(Publishers.Merge3(
             NotificationCenter.default.publisher(for: NSWindow.didMoveNotification),
@@ -256,7 +257,6 @@ struct WindowBrowserView: View {
         .onChange(of: restoreSession) { _ in saveSession(rememberWindow: true) }
         .onChange(of: openRequests.requestID) { _ in receiveFolderOpen() }
         .onDisappear {
-            if let review = replacementReview { actions.cancelReplacement(review) }
             saveSession()
         }
     }
@@ -371,6 +371,7 @@ struct WindowBrowserView: View {
                 savedPlacementSlot = slot.index
             }
             nativeWindowNumber = window?.windowNumber
+            hostsReplacementReview = window?.isMainWindow == true
             updateTitle(of: window, folder: workspace.activeModel.folder)
         }
         if let window {
