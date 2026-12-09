@@ -356,9 +356,52 @@ class ReplacementWalk(previous.Walk):
             self.wait(lambda: self.read(self.existing) == "incoming" and not self.exists(self.incoming),
                       "other window resolved the original request")
 
+    def combination_regression(self, number):
+        if number in (22, 23):
+            self.batch_fixture(1)
+        source = self.source + "/Project"
+        target = self.target + "/Project"
+        self.checked(f"mkdir {q(source)} {q(target)}")
+        if number in (22, 23):
+            self.write(source + "/shared.txt", "incoming child")
+            self.write(target + "/shared.txt", "previous child")
+            self.select_source(all_items=True)
+            self.paste()
+            self.click_button("Choose for each file")
+            self.click_button("Combine")
+            self.click_button("Review Folders")
+            self.click_button("Choose for each file")
+            self.click_button("Skip all")
+            self.shot_state("outside-replacement-remains", "Move 1 File")
+            if number == 22:
+                self.click_button("Move 1 File")
+            else:
+                self.key(36)
+            self.assert_replaced()
+            assert self.read(source + "/shared.txt") == "incoming child"
+            assert self.read(target + "/shared.txt") == "previous child"
+        else:
+            self.name = "Project"
+            branch = "/Archive/Empty"
+            self.checked(f"mkdir -p {q(source + branch)} {q(target + branch)}")
+            self.write(source + "/incoming.txt", "incoming child")
+            self.select_source()
+            self.paste()
+            self.click_button("Combine them into one folder")
+            self.shot_state("empty-branches-combined", "Combined the two")
+            assert not self.exists(source), "Source folder still exists after Combine"
+            assert self.exists(target + branch), "Destination hierarchy was lost"
+            assert self.read(target + "/incoming.txt") == "incoming child"
+            self.click_button("Undo")
+            self.wait(lambda: self.exists(source + branch) and self.read(source + "/incoming.txt") == "incoming child",
+                      "Undo restored the file and empty source directories")
+            assert self.exists(target + branch) and not self.exists(target + "/incoming.txt")
+
     def state(self, number):
         self.start(number)
-        if number in range(15, 22):
+        if number in range(22, 25):
+            self.combination_regression(number)
+        elif number in range(15, 22):
             self.review_finding(number)
         elif number == 1:
             self.png_replacement()
