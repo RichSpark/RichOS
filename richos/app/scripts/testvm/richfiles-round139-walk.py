@@ -397,9 +397,24 @@ class ReplacementWalk(previous.Walk):
                       "Undo restored the file and empty source directories")
             assert self.exists(target + branch) and not self.exists(target + "/incoming.txt")
 
+    def replacement_layout(self):
+        self.checked(f"touch -t 202612060930 {q(self.existing)} && touch -t 202612091030 {q(self.incoming)}")
+        self.select_source()
+        self.open_folder(self.target, "destination-marker")
+        self.click_button("destination-marker")
+        self.capture("before-review")
+        self.keystroke("v", previous.COMMAND)
+        self.wait(lambda: self.visible("Newer") and self.visible("10:30"), "incoming date and Newer badge")
+        self.shot_state("review-open", "Replace the one in")
+        self.click_button("Replace the one in")
+        self.assert_replaced()
+        self.capture("review-closed")
+
     def state(self, number):
         self.start(number)
-        if number in range(22, 25):
+        if number == 25:
+            self.replacement_layout()
+        elif number in range(22, 25):
             self.combination_regression(number)
         elif number in range(15, 22):
             self.review_finding(number)
