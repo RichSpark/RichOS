@@ -35,8 +35,8 @@ def png_fixture(background, foreground, width):
 
 
 class ReplacementWalk(previous.Walk):
-    def checked(self, cmd):
-        code, text = self.guest(cmd)
+    def checked(self, cmd, timeout=120):
+        code, text = self.guest(cmd, timeout=timeout)
         if code != 0:
             raise RuntimeError(text or f"guest command exited {code}: {cmd}")
         return text
@@ -186,9 +186,171 @@ class ReplacementWalk(previous.Walk):
         check = " && ".join(f'test "$(cat {q(folder + "/" + name)})" = {q(contents)}' for name in self.names)
         return self.guest(check)[0] == 0
 
+    def review_finding(self, number):
+        if number == 15:
+            self.select_source()
+            self.paste()
+            self.click_button("Replace the one in")
+            self.assert_replaced()
+            toast = self.wait(lambda: self.find("Undo"), "replacement toast Undo")
+            self.hover(*self.center(toast))
+            rename = """tell application "System Events"
+                key code 125
+                key code 120
+                keystroke "a" using command down
+                keystroke "renamed-marker"
+                key code 36
+            end tell"""
+            self.checked("osascript -e " + q(rename))
+            renamed = self.target + "/renamed-marker"
+            self.wait(lambda: self.exists(renamed), "later rename")
+            toast = self.wait(lambda: self.find("Undo"), "replacement toast Undo")
+            self.capture("undo-after-rename")
+            self.click(*self.center(toast))
+            self.wait(lambda: self.read(self.existing) == "previous" and self.read(self.incoming) == "incoming",
+                      "replacement undone")
+            assert self.exists(renamed), "Toast Undo reverted the unrelated rename"
+        elif number == 16:
+            self.batch_fixture(1)
+            bulk = self.source + "/bulk-fixture"
+            self.checked(f"mkdir {q(bulk)} && dd if=/dev/zero of={q(bulk + '/payload')} bs=1m count=1536 2>/dev/null && "
+                         f"for i in {{1..24000}}; do : > {q(bulk)}/$i.txt; done", timeout=180)
+            self.open_folder(self.source, self.name)
+            self.click_button("bulk-fixture")
+            self.keystroke("c", previous.COMMAND)
+            self.open_folder(self.target, "destination-marker")
+            self.click_button("destination-marker")
+            self.keystroke("v", previous.COMMAND)
+            self.wait(lambda: self.visible("Transfers 0/1") or self.visible("Copying files"), "bulk copy running")
+            self.keystroke("v", previous.COMMAND)
+            self.wait(lambda: self.visible("Transfer queued") or self.visible("1 queued"), "the second paste was queued")
+            self.key(123, "option down")
+            self.wait(lambda: self.visible("Downloads — RichFiles"), "navigation before review")
+            self.shot_state("queued-review-after-navigation", "Combine them into one folder")
+            self.click_button("Don’t copy it")
+            self.wait(lambda: not self.visible("Combine them into one folder"), "queued review dismissed")
+            assert self.exists(self.target + "/bulk-fixture/payload")
+            assert not self.exists(self.target + "/bulk-fixture (2)")
+        elif number == 17:
+            self.batch_fixture(1)
+            for name in ("Project Alpha", "Project Beta"):
+                self.checked(f"mkdir {q(self.source + '/' + name)} {q(self.target + '/' + name)}")
+                self.write(f"{self.source}/{name}/shared.txt", "incoming child")
+                self.write(f"{self.target}/{name}/shared.txt", "previous child")
+            self.select_source(all_items=True)
+            self.paste()
+            self.click_button("Choose for each file")
+            for _ in range(2):
+                combine = self.wait(lambda: self.find("Combine"), "Combine for next folder pair")
+                self.click(*self.center(combine))
+            self.shot_state("batch-combine", "Review Folders")
+            self.click_button("Review Folders")
+            self.shot_state("review-combined-children", "Replace all 2")
+            self.click_button("Replace all 2")
+            self.wait(lambda: all(self.read(f"{self.target}/{name}/shared.txt") == "incoming child"
+                                  for name in ("Project Alpha", "Project Beta")) and self.read(self.existing) == "incoming",
+                      "both folder pairs and the outside file resolved")
+        elif number == 18:
+            self.batch_fixture(1, clean=1)
+            self.select_source(all_items=True)
+            self.paste()
+            self.shot_state("skip-only-clash", "The other 1 item goes")
+            self.click_button("Skip this item")
+            self.wait(lambda: self.read(self.target + "/new-0.txt") == "new", "clean item moved")
+            assert self.read(self.existing) == "previous" and self.read(self.incoming) == "incoming"
+        elif number == 19:
+            self.name = "Project"
+            self.incoming = self.source + "/" + self.name
+            self.existing = self.target + "/" + self.name
+            self.checked(f"mkdir {q(self.incoming)} {q(self.existing)}")
+            self.write(self.incoming + "/shared.txt", "incoming child")
+            self.write(self.existing + "/shared.txt", "previous child")
+            self.select_source(copy=True)
+            self.paste()
+            self.click_button("Combine them into one folder")
+            self.click_button("Choose for each file")
+            self.click_button("Skip all")
+            self.shot_state("all-children-skipped", "Nothing to Copy")
+            self.key(36)
+            assert self.visible("Nothing to Copy"), "Return submitted the disabled combination"
+            self.click_button("Cancel")
+            assert self.read(self.existing + "/shared.txt") == "previous child"
+            assert self.read(self.incoming + "/shared.txt") == "incoming child"
+
+        elif number == 20:
+            self.name = "Project"
+            self.incoming = self.source + "/" + self.name
+            self.existing = self.target + "/" + self.name
+            # Match the guest provisioning grant for System Events, scoped to Finder in this clone.
+            permission = """INSERT OR REPLACE INTO access
+                (service, client, client_type, auth_value, auth_reason, auth_version,
+                 indirect_object_identifier_type, indirect_object_identifier, flags, last_modified)
+                VALUES
+                ('kTCCServiceAppleEvents', '/usr/libexec/sshd-keygen-wrapper', 1, 2, 2, 1, 0, 'com.apple.finder', 0, strftime('%s','now')),
+                ('kTCCServiceAppleEvents', 'com.apple.sshd-session', 0, 2, 2, 1, 0, 'com.apple.finder', 0, strftime('%s','now'));"""
+            self.checked('test "$(sysctl -n kern.hv_vmm_present)" = 1 && '
+                         'sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" ' + q(permission) +
+                         ' && sudo -n sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" ' + q(permission) +
+                         ' && sudo -n killall tccd')
+            for directory in (self.source, self.target):
+                folder = directory + "/Project"
+                make = f'tell application "Finder" to make new folder at (POSIX file "{directory}" as alias) with properties {{name:"Project"}}'
+                self.checked("osascript -e " + q("with timeout of 10 seconds\n" + make + "\nend timeout"))
+                name = "incoming.txt" if directory == self.source else "previous.txt"
+                self.write(f"{folder}/{name}", name)
+                arrange = f"""with timeout of 10 seconds
+                    tell application "Finder"
+                        activate
+                        set fixtureWindow to make new Finder window to (POSIX file "{folder}" as alias)
+                        set bounds of fixtureWindow to {{100, 100, 700, 700}}
+                        set current view of fixtureWindow to icon view
+                        set arrangement of icon view options of fixtureWindow to not arranged
+                        set icon size of icon view options of fixtureWindow to {72 if directory == self.source else 104}
+                        set position of item "{name}" of (POSIX file "{folder}" as alias) to {{150, 180}}
+                        set comment of item "{name}" of (POSIX file "{folder}" as alias) to "Fixture {name}"
+                        delay 3
+                        close fixtureWindow
+                    end tell
+                end timeout"""
+                self.checked("osascript -e " + q(arrange))
+            # Finder flushes view settings asynchronously after the windows close.
+            for folder in (self.incoming, self.existing):
+                self.wait(lambda: self.exists(folder + "/.DS_Store"), "Finder wrote its metadata store", seconds=60)
+            previous_store = self.digest(self.existing + "/.DS_Store")
+            incoming_store = self.digest(self.incoming + "/.DS_Store")
+            assert previous_store != incoming_store, "Finder should have saved two different views"
+            self.select_source()
+            self.paste()
+            self.click_button("Combine them into one folder")
+            self.shot_state("finder-folders-combined", "Combined the two")
+            assert self.exists(self.existing + "/incoming.txt"), "Incoming child did not move"
+            assert self.exists(self.existing + "/previous.txt"), "Destination child was lost"
+            assert not self.exists(self.incoming), "Source folder still exists after the move"
+            assert self.digest(self.existing + "/.DS_Store") == previous_store, "Destination metadata changed"
+            self.click_button("Undo")
+            self.wait(lambda: self.digest(self.incoming + "/.DS_Store") == incoming_store, "source Finder metadata restored")
+            assert self.digest(self.existing + "/.DS_Store") == previous_store
+        elif number == 21:
+            self.select_source()
+            self.paste()
+            self.wait(lambda: self.visible("Replace the one in"), "original window review")
+            position = 'tell application "System Events" to tell process "RichFiles" to set position of window 1 to {10, 50}'
+            self.checked("osascript -e " + q(position))
+            self.keystroke("n", previous.COMMAND)
+            window_test = 'tell application "System Events" to tell process "RichFiles" to count windows'
+            self.wait(lambda: self.checked("osascript -e " + q(window_test)) == "2", "second RichFiles window")
+            position = 'tell application "System Events" to tell process "RichFiles" to set position of window 1 to {625, 80}'
+            self.checked("osascript -e " + q(position))
+            self.shot_state("review-in-second-window", "Finish the replacement review for")
+            self.click_button("Replace the one in")
+            self.wait(lambda: self.read(self.existing) == "incoming" and not self.exists(self.incoming),
+                      "other window resolved the original request")
+
     def state(self, number):
         self.start(number)
-        if number == 1:
+        if number in range(15, 22):
+            self.review_finding(number)
+        elif number == 1:
             self.png_replacement()
         elif number == 2:
             self.open_folder(self.source, self.name)
