@@ -93,6 +93,33 @@ async function main(){
    assertEqual(await panel.locator(".rf-where").innerText(), "/Documents/RichCleaner/Home/Kitchen/quote.png", "the panel shows the filed path");
    await panel.close();
  });
+ await run.check("a batch panel keeps only its remaining moves", async () => {
+   const page = await open(true);
+   await page.evaluate(() => {
+     const dueAt = Date.now() + 10800000;
+     window.__batchEntries = [
+       window.__entry,
+       {...window.__other, phase:"draft", scheduled:{dueAt}},
+     ];
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => name === "cleaner_details" && args.batch
+       ? Promise.resolve({entries:window.__batchEntries}) : invoke(name, args);
+     window.__say({id:"batch-1",stage:"batch-result",batch:{total:2},noteSaved:true,batchNote:"Board notes",
+       batchResult:{scheduled:2},moveAt:dueAt,moveTime:"hours",moveFolder:"Board"});
+   });
+   const move = page.getByRole("button", {name:"Move it now",exact:true});
+   await move.waitFor();
+   await page.evaluate(() => window.__say({stage:"library-changed"}));
+   await page.getByText("1 file filed to Board. 1 file still on your Desktop", {exact:true}).waitFor();
+   assertEqual(await move.count(), 1, "the other original can still move");
+   await page.evaluate(() => {
+     window.__batchEntries[1] = window.__other;
+     window.__say({stage:"library-changed"});
+   });
+   await page.getByText("2 files filed to Board", {exact:true}).waitFor();
+   assertEqual(await move.count(), 0, "the completed batch has no pending move");
+   await page.close();
+ });
  await run.check("spoken markup remains literal text",async()=>{const page=await open(true);await page.evaluate(()=>{window.__entry.note='<img src=x onerror=alert(1)> & private';window.__say({id:'c',stage:'saved',entry:window.__entry,noteSaved:true});});assertEqual(await page.locator('.rf-note img').count(),0,"no injected image");assert((await page.locator('.rf-note').innerText()).includes('<img'),"exact text");await page.close();});
 
  await run.check("a missing original has Locate rather than an unverified Open",async()=>{const page=await open(false);await page.evaluate(()=>{const invoke=window.__TAURI__.core.invoke;window.__TAURI__.core.invoke=(name,args)=>name==='cleaner_details' ? Promise.resolve({entry:window.__entry,available:false,message:'Locate the original'}) : invoke(name,args);window.__say({stage:'library-changed'});});await page.getByRole('button',{name:'Locate original',exact:true}).waitFor();assertEqual(await page.getByRole('button',{name:'Open',exact:true}).count(),0,"no guessed Open");await page.getByRole('button',{name:'Locate original',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_action' && args.action==='locate' && args.id==='file-1'),"Locate is id bound");await page.close();});

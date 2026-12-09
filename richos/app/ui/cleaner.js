@@ -92,7 +92,9 @@
       texts["inbox-pending"]=`${view.batchStored} of ${batch.total} files in Inbox`;
       if(view.batchResult)texts["batch-result"]=batchSummary(view.batchResult,view.folder);
     }
-    const schedule = e?.scheduled || (view.batchResult?.scheduled ? {dueAt:view.moveAt} : null);
+    const batchWaiting = view.batchResult?.scheduled;
+    const sameBatchTime = batchWaiting > 0 && batchWaiting === batch?.total && (view.moveAt || view.moveTime === "never");
+    const schedule = e?.scheduled || (sameBatchTime ? {dueAt:view.moveAt} : null);
     if (schedule) texts[view.stage] = schedule.dueAt
       ? `Note saved. On your Desktop until ${when(schedule.dueAt)}`
       : "Note saved. It stays on your Desktop";
@@ -102,7 +104,7 @@
     else if(e && ["filed","inbox","inbox-pending","draft","error","busy"].includes(view.stage)) controls=actions(e)+button("library","Recent files");
     if(view.stage==="error" && (!e || view.needsFilingFolder)) controls=button("settings","RichCleaner settings")+button("library","Recent files");
     if(batch && ["inbox-pending","busy","batch-result"].includes(view.stage))controls=button("library","Recent files");
-    if (schedule) {
+    if (schedule || batchWaiting) {
       controls = e ? openButton(e.id) + button("move-it-now","Move it now",e.id)
         + button("edit-focus","Edit note",e.id) : button("move-batch-now","Move it now",view.id);
       controls += button("library","Recent files");
@@ -129,13 +131,45 @@
       ${listening ? `<div class="kd">${moveButtons(view.moveTime || "now", view.id)}<kbd class="dov-kcap">space</kbd></div>` : ""}
       </section>`;
   }
+  function refreshBatchResult(shown, entries) {
+    const batchResult = {filed:0, inbox:0, draft:0, skipped:Math.max(0, shown.batch.total - entries.length),
+      failed:0, localNote:0, scheduled:0};
+    const times = new Set();
+    let deferred = false, downloading = false;
+    for (const entry of entries) {
+      if (entry.scheduled) {
+        batchResult.scheduled++;
+        times.add(entry.scheduled.dueAt ?? null);
+        if (entry.scheduled.failed || entry.scheduled.retryAt) deferred = true;
+        if (entry.problem?.includes("downloading from iCloud")) downloading = true;
+      } else if (entry.phase === "filed") {
+        batchResult[entry.inbox ? "inbox" : "filed"]++;
+        if (entry.projection.mode !== "embedded") batchResult.localNote++;
+      } else {
+        batchResult[entry.problem ? "failed" : "draft"]++;
+      }
+    }
+    const sameTime = !deferred && times.size === 1;
+    const moveAt = sameTime ? times.values().next().value : null;
+    paintPanel({...shown, batchResult, moveAt, folder:shown.moveFolder,
+      moveTime:sameTime && moveAt === null ? "never" : null,
+      message:downloading ? "RichCleaner is waiting for the iCloud download." : null});
+  }
+
   let panelRefresh = 0;
   async function refreshScheduledCapture() {
     const shown = operation;
-    if (!shown.entry?.scheduled) return;
+    const batch = shown.batchResult?.scheduled > 0;
+    if (!batch && !shown.entry?.scheduled) return;
     const revision = ++panelRefresh;
-    const {entry} = await call("cleaner_details", {id: shown.entry.id});
-    if (revision !== panelRefresh || shown !== operation || !entry) return;
+    const detail = await call("cleaner_details", batch ? {id:shown.id,batch:true} : {id:shown.entry.id});
+    if (revision !== panelRefresh || shown !== operation) return;
+    if (batch) {
+      refreshBatchResult(shown, detail.entries);
+      return;
+    }
+    const {entry} = detail;
+    if (!entry) return;
     let stage = "scheduled";
     if (!entry.scheduled) stage = entry.phase === "filed" ? (entry.inbox ? "inbox" : "filed") : "draft";
     paintPanel({...shown, stage, entry, message: entry.problem});
@@ -252,8 +286,7 @@
         return;
       }
       if(panel && action==="move-batch-now"){
-        paintPanel({...capture,batchResult:result,folder:capture.moveFolder,moveAt:null,
-          message:result.scheduled ? "RichCleaner is waiting for the iCloud download." : ""});
+        await refreshScheduledCapture();
         return;
       }
       if(panel && result.id) paintPanel({id:operation.id,stage:action==="undo" ? "draft" : operation.stage,entry:result,noteSaved:true,message:action==="undo" ? "Filing undone. Your note is kept." : ""});

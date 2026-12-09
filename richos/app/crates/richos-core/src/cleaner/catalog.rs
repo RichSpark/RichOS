@@ -418,6 +418,18 @@ impl Catalog {
             .map_err(|e| e.to_string())?;
         rows.map(|row| row.map(PathBuf::from).map_err(|e| e.to_string())).collect()
     }
+    pub fn batch_entries(&self, batch_id: &str) -> Result<Vec<Entry>> {
+        let mut query = self.db.prepare(
+            "SELECT files.record FROM cleaner_batch_members AS members
+             JOIN files ON files.id = members.file WHERE members.batch = ?1 ORDER BY files.id"
+        ).map_err(|e| e.to_string())?;
+        let rows = query.query_map([batch_id], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.map(|row| {
+            serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        }).collect()
+    }
+
     pub fn waiting(&self, due_by: Option<u64>) -> Result<Vec<Entry>> {
         let mut query = self.db.prepare(
             "SELECT record FROM files
