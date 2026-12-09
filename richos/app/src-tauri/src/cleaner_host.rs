@@ -303,6 +303,8 @@ fn located(app: &AppHandle, entry: &mut Entry, path: PathBuf) {
         if entry.path.parent() != path.parent() {
             entry.scheduled = None;
         }
+        // Found again, somewhere: it is no longer a file RichCleaner could not find.
+        entry.not_moved = None;
         if let Some(parent) = path.parent() {
             entry.folder = settings(app)
                 .ok()
