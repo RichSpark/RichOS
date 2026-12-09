@@ -313,7 +313,17 @@ class ReplacementWalk(previous.Walk):
                     end tell
                 end timeout"""
                 self.checked("osascript -e " + q(arrange))
-            # Finder flushes view settings asynchronously after the windows close.
+            # Reopen both folders in different views so Finder persists their view settings.
+            views = f"""with timeout of 10 seconds
+                tell application "Finder"
+                    activate
+                    set sourceWindow to make new Finder window to (POSIX file "{self.incoming}" as alias)
+                    set destinationWindow to make new Finder window to (POSIX file "{self.existing}" as alias)
+                    set current view of sourceWindow to list view
+                    set current view of destinationWindow to column view
+                end tell
+            end timeout"""
+            self.checked("osascript -e " + q(views))
             for folder in (self.incoming, self.existing):
                 self.wait(lambda: self.exists(folder + "/.DS_Store"), "Finder wrote its metadata store", seconds=60)
             previous_store = self.digest(self.existing + "/.DS_Store")
