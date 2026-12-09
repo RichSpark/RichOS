@@ -5014,6 +5014,11 @@ fn main() {
                 #[cfg(target_os = "macos")]
                 {
                     exit_code = code.unwrap_or_default();
+                    // The startup cover owns this Restart button. Its Home page
+                    // cannot show or answer the ordinary quit question yet.
+                    if exit_code == tauri::RESTART_EXIT_CODE {
+                        return;
+                    }
                 }
                 if let Some(state) = handle.try_state::<AppState>() {
                     let request = lifecycle::ExitRequest {
