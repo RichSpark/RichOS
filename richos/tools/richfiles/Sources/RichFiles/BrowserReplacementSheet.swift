@@ -478,10 +478,21 @@ struct BrowserReplacementSheet: View {
             Text("Folder").foregroundStyle(palette.hint)
         }
         if let date = entry?.modified {
-            HStack(spacing: 6) {
-                Text(date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(palette.hint)
-                if let otherDate = other?.modified, date > otherDate { tag("Newer") }
-            }.lineLimit(1)
+            let timestamp = Text(date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(palette.hint)
+            if let otherDate = other?.modified, date > otherDate {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        timestamp
+                        tag("Newer")
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        timestamp.fixedSize(horizontal: false, vertical: true)
+                        tag("Newer")
+                    }
+                }
+            } else {
+                timestamp.fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
