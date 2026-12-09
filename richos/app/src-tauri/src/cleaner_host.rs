@@ -1474,6 +1474,8 @@ pub fn cleaner_details(app: AppHandle, id: String, batch: Option<bool>) -> Resul
             if path != e.path {
                 located(&app, &mut e, path);
                 db.save(&e)?;
+                // The list beside these details shows the file where it was found too.
+                drop(app.emit(EVENT, json!({"stage":"library-changed"})));
             }
             Ok(json!({"entry":e,"available":true}))
         }
