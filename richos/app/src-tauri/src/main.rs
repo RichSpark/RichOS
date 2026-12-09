@@ -5197,6 +5197,16 @@ fn main() {
                     // with the worker threads once explicit application cleanup is complete.
                     handle.cleanup_before_exit();
                     eprintln!("[richos] quit: application and runtime cleanup complete (status {exit_code}).");
+                    // Tauri usually relaunches after the exit callback returns. On macOS
+                    // this callback ends the process itself, so start the replacement here.
+                    if exit_code == tauri::RESTART_EXIT_CODE {
+                        let relaunched = std::env::current_exe().and_then(|executable| {
+                            std::process::Command::new(executable)
+                                .args(std::env::args_os().skip(1))
+                                .spawn()
+                        });
+                        exit_code = if relaunched.is_ok() { 0 } else { 1 };
+                    }
                     // SAFETY: _exit takes only an exit status and runs no user-space destructors.
                     unsafe { libc::_exit(exit_code) }
                 }
