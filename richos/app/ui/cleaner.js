@@ -118,6 +118,17 @@
       ${listening ? `<div class="kd">${moveButtons(view.moveTime || "now", view.id)}<kbd class="dov-kcap">space</kbd></div>` : ""}
       </section>`;
   }
+  let panelRefresh = 0;
+  async function refreshScheduledCapture() {
+    const shown = operation;
+    if (!shown.entry?.scheduled) return;
+    const revision = ++panelRefresh;
+    const {entry} = await call("cleaner_details", {id: shown.entry.id});
+    if (revision !== panelRefresh || shown !== operation || !entry) return;
+    let stage = "scheduled";
+    if (!entry.scheduled) stage = entry.phase === "filed" ? (entry.inbox ? "inbox" : "filed") : "draft";
+    paintPanel({...shown, stage, entry, message: entry.problem});
+  }
   function paintList(total, detail) {
     const list=document.getElementById("cleaner-list");
     const pending = query.trim() ? [] : waiting;
@@ -274,7 +285,16 @@
   if(!panel){const back=()=>{if(document.hidden || !document.getElementById("cleaner-list") || saveBusy || dirty() || document.activeElement?.id==="cleaner-note")return;load(false);};window.addEventListener("focus",back);document.addEventListener("visibilitychange",back);}
   document.body.className=panel ? "cleaner-panel" : "cleaner-library";
   document.documentElement.classList.toggle("cleaner-panel",panel);
-  native.event.listen("rich://cleaner",event=>{const view=event.payload;if(panel){if(view.stage!=="library-changed")paintPanel(view);}else if(!saveBusy && !dirty() && !document.getElementById("cleaner-note")?.matches(":focus"))load(false);else deferredRefresh=true;}).catch(tell);
+  native.event.listen("rich://cleaner", ({payload: view}) => {
+    if (panel) {
+      if (view.stage === "library-changed") refreshScheduledCapture().catch(tell);
+      else paintPanel(view);
+    } else if (!saveBusy && !dirty() && !document.getElementById("cleaner-note")?.matches(":focus")) {
+      load(false);
+    } else {
+      deferredRefresh = true;
+    }
+  }).catch(tell);
   native.event.listen("rich://cleaner-download",event=>{
     const {id}=event.payload;
     if(!opening.has(id))return;

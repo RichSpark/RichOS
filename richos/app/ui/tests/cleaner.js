@@ -73,6 +73,19 @@ async function main(){
    assertEqual(await library.getByRole("textbox",{name:"Your note"}).inputValue(),"Board review","a new library opens the same focused editor");
    await library.close();
  });
+ await run.check("filing a waiting entry elsewhere refreshes the same completion panel", async () => {
+   const panel = await open(true);
+   await panel.evaluate(() => {
+     const scheduled = {dueAt: Date.now() + 10800000};
+     window.__say({id:"capture-1",stage:"scheduled",entry:{...window.__entry,path:"/Desktop/quote.png",scheduled},noteSaved:true});
+   });
+   await panel.getByRole("button", {name:"Move it now",exact:true}).waitFor();
+   await panel.evaluate(() => window.__say({stage:"library-changed"}));
+   await panel.getByText("Filed to Home/Kitchen", {exact:true}).waitFor();
+   assertEqual(await panel.getByRole("button", {name:"Move it now",exact:true}).count(), 0, "the filed file has no pending move");
+   assertEqual(await panel.locator(".rf-where").innerText(), "/Documents/RichCleaner/Home/Kitchen/quote.png", "the panel shows the filed path");
+   await panel.close();
+ });
  await run.check("spoken markup remains literal text",async()=>{const page=await open(true);await page.evaluate(()=>{window.__entry.note='<img src=x onerror=alert(1)> & private';window.__say({id:'c',stage:'saved',entry:window.__entry,noteSaved:true});});assertEqual(await page.locator('.rf-note img').count(),0,"no injected image");assert((await page.locator('.rf-note').innerText()).includes('<img'),"exact text");await page.close();});
 
  await run.check("a missing original has Locate rather than an unverified Open",async()=>{const page=await open(false);await page.evaluate(()=>{const invoke=window.__TAURI__.core.invoke;window.__TAURI__.core.invoke=(name,args)=>name==='cleaner_details' ? Promise.resolve({entry:window.__entry,available:false,message:'Locate the original'}) : invoke(name,args);window.__say({stage:'library-changed'});});await page.getByRole('button',{name:'Locate original',exact:true}).waitFor();assertEqual(await page.getByRole('button',{name:'Open',exact:true}).count(),0,"no guessed Open");await page.getByRole('button',{name:'Locate original',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_action' && args.action==='locate' && args.id==='file-1'),"Locate is id bound");await page.close();});
