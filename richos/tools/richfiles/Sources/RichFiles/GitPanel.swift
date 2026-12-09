@@ -16,14 +16,17 @@ extension FocusedValues {
 @MainActor
 struct GitBrowserSplit<Browser: View>: View {
     @ObservedObject var git: GitPanelModel
+    let accessibilityHidden: Bool
     @ViewBuilder let browser: () -> Browser
 
     var body: some View {
         VSplitView {
             browser().frame(minHeight: git.open ? 180 : 0)
+                .accessibilityHidden(accessibilityHidden)
             if git.open {
                 RichFilesGitPanel(model: git, dismiss: git.close)
                     .frame(minHeight: 190, idealHeight: 340)
+                    .accessibilityHidden(accessibilityHidden)
             }
         }
     }
