@@ -531,7 +531,7 @@
       const next = NEXT[n[0]];
       const left = n.length === 0 ? (scribeOn() && !status.voiceReady ? "RichScribe is still getting ready. You can turn on now." : "<b>Everything is ready.</b>")
         : n.length === 1 ? "<b>One thing left</b> before you start." : `<b>${["", "One", "Two", "Three", "Four"][n.length]} things left</b> before you start.`;
-      return `<div class="cs-sheet" role="dialog" aria-modal="true" aria-labelledby="cs-title" tabindex="-1">${head("Set up RichCleaner")}
+      return `<div class="cs-sheet" role="dialog" aria-labelledby="cs-title" tabindex="-1">${head("Set up RichCleaner")}
         <div class="cs-body">${steps()}
           <section class="cs-group" data-row="needs"><h3>Before you start</h3><ul class="cs-rows">${needRows(["scribe", "mic", "ax", "folder"], null)}</ul></section>
           ${toldRow}<p class="cs-note">Works while RichOS is running. The file stays on this Mac; its name and your note go to your RichOS model connection to choose a folder.</p></div>
@@ -541,7 +541,7 @@
     const keys = keysOpen ? `<div class="cs-keys" role="group" aria-label="Choose your key">${Array.from({length:19}, (_, i) => `<button type="button" data-action="key" data-k="${i + 1}" aria-pressed="${key() === i + 1}">F${i + 1}</button>`).join("")}<p>Changing it here changes it in RichScribe too.</p></div>` : "";
     const keyRow = `<li class="cs-row no-mark"><span class="cs-txt"><span class="cs-t">Your key</span><span class="cs-s">${kcap(key())} starts and finishes. RichScribe uses the same key.</span></span><span class="cs-ctl">${csButton("keys", keysOpen ? "Cancel" : "Change", false, ` aria-expanded="${keysOpen}"`)}</span>${keys}</li>`;
     const inboxRow = `<li class="cs-row no-mark is-switch"><span class="cs-txt"><span class="cs-t">Clear my Desktop right away</span><span class="cs-s">Files go to the Inbox folder at once, then into their own folder a moment later.</span></span><span class="cs-ctl"><button type="button" class="cs-switch" role="switch" aria-checked="${!!status.inboxFirst}" data-action="inbox" aria-label="Clear my Desktop right away"></button></span></li>`;
-    return `<div class="cs-sheet" role="dialog" aria-modal="true" aria-labelledby="cs-title" tabindex="-1">${head("RichCleaner settings")}
+    return `<div class="cs-sheet" role="dialog" aria-labelledby="cs-title" tabindex="-1">${head("RichCleaner settings")}
       <div class="cs-body">
         <div class="dict-card${on ? " is-on" : ""}"><span class="dict-spine"></span><div class="dict-card-main"><h3 class="dict-card-title">${on ? "RichCleaner is on" : "RichCleaner is off"}</h3><p class="dict-card-sub">${on ? `Select a file on your Desktop (or multiple files) and tap ${kcap(key())} to file it.` : "Nothing new is filed. Filed files stay where they are."}</p></div><button class="dict-switch" type="button" role="switch" data-action="toggle" aria-checked="${on}" aria-label="RichCleaner"></button></div>
         <section class="cs-group"><h3>How you use it</h3><ul class="cs-rows">${keyRow}${inboxRow}</ul></section>

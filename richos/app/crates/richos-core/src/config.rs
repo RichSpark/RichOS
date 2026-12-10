@@ -2029,8 +2029,12 @@ mod tests {
         assert!(reopened.cleaner_set_up(), "turned off stays set up");
         // An install from before the flag, on, turned off: still set up.
         let legacy = tmp_path("cleaner-set-up-legacy");
-        fs::write(&legacy, r#"{"cleaner_on":true}"#).unwrap();
+        ConfigStore::open(&legacy).unwrap().set_cleaner(true, None).unwrap();
+        let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
+        file.as_object_mut().unwrap().remove("cleaner_set_up");
+        fs::write(&legacy, file.to_string()).unwrap();
         let mut old = ConfigStore::open(&legacy).unwrap();
+        assert!(old.cleaner().0, "the upgraded file is on");
         old.set_cleaner(false, None).unwrap();
         assert!(ConfigStore::open(&legacy).unwrap().cleaner_set_up(), "an upgraded install turned off stays set up");
         fs::remove_file(legacy).unwrap();
