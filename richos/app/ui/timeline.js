@@ -2271,6 +2271,12 @@
     // §5.4's Markdown, and STILL no HTML path: `renderMarkdownInto` builds DOM nodes and
     // text nodes only. `item.text` is the model's text, unchanged and untrusted, and the
     // Copy keeps the original Markdown except for private meeting controls.
+    // ROUND 146: the filing line above a call's notes (where the call is filed and why, with
+    // Change). `call-filing.js` fills it for RichBrief's notes turns and leaves it empty for
+    // every other line.
+    if (item.phase === "proactive" && window.RichCallFiling?.filedSlot) {
+      art.appendChild(window.RichCallFiling.filedSlot(item.turnId));
+    }
     const body = elem("div", "tl-prose");
     body.id = "prose:" + item.id;
     const closed = completed || item.closed;

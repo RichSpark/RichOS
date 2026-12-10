@@ -876,12 +876,16 @@ function buildDraftRow(entityId) {
 function buildEntityGroup(group) {
   const entity = group.entity;
   const visible = group.threads.filter((t) => !t.archived && !t.pinned && !t.chat?.later_until);
-  const { section, list } = buildCompanyShell(entity, visible.length);
+  // Two of his companies in one call: the other company lists it, under the meeting's name
+  // (round 146). The row holds none of the call's content, and counts as one of its rows.
+  const links = window.RichCallFiling?.linkRows?.(entity.id) || [];
+  const { section, list } = buildCompanyShell(entity, visible.length + links.length);
 
   if (mainView === "entity" && viewEntityMode === "new" && viewEntityId === entity.id) {
     list.appendChild(buildDraftRow(entity.id));
   }
 
+  list.append(...links);
   for (const row of visible) list.appendChild(buildThreadRow(row));
   // Only when it truly has none: a company whose chats are all pinned or archived has chats.
   if (!list.children.length && !group.threads.length) {
@@ -1121,6 +1125,8 @@ window.addEventListener("keydown", (event) => {
   event.stopImmediatePropagation();
 }, true);
 
+document.addEventListener("richos-call-filing-changed", () => renderRail());
+
 function renderRail() {
   // A rename open in the rail is not torn down under his typing by a turn event's rebuild; the
   // rebuild runs the moment the rename closes (`finishRename`).
@@ -1138,7 +1144,16 @@ function renderRail() {
   const rows = allRows();
   const attention = rows.filter((row) => !row.archived && ["needs", "stopped", "back"].includes(statusFor(row)?.key))
     .sort((a, b) => chatWait(a) - chatWait(b));
-  if (attention.length) railNavEl.appendChild(buildChatShelf("needs", "Needs you", attention, "needsList"));
+  // A held call's company question waits here too (round 146): one row, "RichBrief · Which company?".
+  const callRows = window.RichCallFiling?.needsRows?.() || [];
+  if (attention.length || callRows.length) {
+    const shelf = buildChatShelf("needs", "Needs you", attention, "needsList");
+    const list = shelf.querySelector(".nav-threads");
+    if (list) list.prepend(...callRows);
+    const count = shelf.querySelector(".nav-group-count");
+    if (count) count.textContent = String(attention.length + callRows.length);
+    railNavEl.appendChild(shelf);
+  }
 
   const pinned = rows.filter((t) => t.pinned && !t.archived && !t.chat?.later_until);
   if (pinned.length) railNavEl.appendChild(buildPinnedGroup(pinned));
