@@ -12632,7 +12632,6 @@ if (IS_MAC && !Bridge.isMock) {
 Bridge.listen("rich://cleaner-download", ({ payload }) => window.RichFiles.downloading(payload.id));
 Bridge.listen("rich://cleaner-settings", ({payload}) => {
   if(payload.surface === "accounts") window.RichAccounts?.open();
-  else if(payload.surface === "cleaner") window.RichCleaner?.open();
   else if(payload.surface === "scribe") window.RichDictation?.open();
   else if(payload.surface === "bug" || payload.surface === "idea") {
     window.RichSettings.openMenu();

@@ -4002,9 +4002,10 @@
         case "richpass_permissions":
           throw new Error("Folder permissions are available in the installed RichOS app.");
         case "cleaner_status":
-          return {enabled:false,root:null,scribeOn:dictationView.on,key:dictationView.key,inboxFirst:false,operation:{stage:"idle"}};
-        // RichCleaner's own window (`cleaner_host.rs`), opened by the navigation rail (round 58).
-        // A browser preview has no second window to bring forward, so the call is answered.
+          return {enabled:false,setUp:false,root:null,folderName:"Documents/RichCleaner",folder:"ok",voiceReady:true,scribeOn:dictationView.on,key:dictationView.key,inboxFirst:false,operation:{stage:"idle"}};
+        // RichCleaner's own window (`cleaner_host.rs`), opened by the navigation rail (round 58) and,
+        // with `sheet`, by Settings (round 145). A browser preview has no second window to bring
+        // forward, so the call is answered.
         case "cleaner_open_window":
           return null;
         case "dictation_status":
