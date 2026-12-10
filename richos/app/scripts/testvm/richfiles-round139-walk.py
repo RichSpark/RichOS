@@ -398,7 +398,9 @@ class ReplacementWalk(previous.Walk):
             assert self.exists(target + branch) and not self.exists(target + "/incoming.txt")
 
     def window_frame(self):
-        script = 'tell application "System Events" to tell process "RichFiles" to get {position, size} of window 1'
+        # The browser window itself: "window 1" can be a row's hover tooltip, which is a window too.
+        script = ('tell application "System Events" to tell process "RichFiles" to get {position, size} of '
+                  '(first window whose subrole is "AXStandardWindow")')
         return self.checked("osascript -e " + q(script))
 
     def replacement_layout(self):
