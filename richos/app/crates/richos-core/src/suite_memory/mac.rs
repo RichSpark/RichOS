@@ -404,12 +404,37 @@ fn aggregate(
     }
 }
 
+/// One capture, as RichDoctor's minute history keeps it: while RichScribe's publication does not
+/// claim the WebKit services macOS charges to the RichOS that started it, RichOS's and
+/// RichScribe's figures are unknown (counted as unreadable), never guessed.
 pub(super) fn capture(scribe: Option<&ScribeWebKit>) -> io::Result<Capture> {
     let uid = unsafe { libc::geteuid() };
+    let (mut sample, unclaimed) = measure(inventory(uid)?, scribe, |identity| footprint(identity, uid));
+    if unclaimed > 0 {
+        sample.unreadable += unclaimed;
+        sample.readings[Kind::RichOs as usize].bytes = None;
+        sample.readings[Kind::RichScribe as usize].bytes = None;
+    }
+    Ok(sample)
+}
+
+/// The same capture for a live reading (My RichOS), with how many WebKit services RichScribe's
+/// publication did not claim. Those stay in RichOS's figure, where macOS charges them, so RichOS
+/// and RichScribe have their figures from the first reading after a start, before RichScribe
+/// has published which services are its own (it does as soon as its windows have web
+/// processes); the reader asks for the publication again at its next reading while any are
+/// unclaimed.
+pub(super) fn capture_live(scribe: Option<&ScribeWebKit>) -> io::Result<(Capture, usize)> {
+    let uid = unsafe { libc::geteuid() };
+    Ok(measure(inventory(uid)?, scribe, |identity| footprint(identity, uid)))
+}
+
+/// Every process of this user, with its role and its effective parent.
+fn inventory(uid: libc::uid_t) -> io::Result<BTreeMap<i32, Process>> {
     let pids = pids(uid)?;
     let mut path = [0; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let mut args = arg_buffer();
-    let mut inventory = pids
+    Ok(pids
         .into_iter()
         .filter_map(|pid| {
             let (identity, parent) = process_info(pid, uid)?;
@@ -430,18 +455,21 @@ pub(super) fn capture(scribe: Option<&ScribeWebKit>) -> io::Result<Capture> {
                 },
             ))
         })
-        .collect();
+        .collect())
+}
+
+/// One inventory's figures, RichScribe's WebKit services moved onto it when its publication
+/// claims them all, and the count of WebKit services charged to RichScribe's RichOS that it did
+/// not claim (zero when it claimed them, or when RichScribe is not running).
+fn measure(
+    mut inventory: BTreeMap<i32, Process>,
+    scribe: Option<&ScribeWebKit>,
+    footprint: impl FnMut(Identity) -> Option<i64>,
+) -> (Capture, usize) {
     let attributed = scribe.is_some_and(|scribe| attach_scribe_webkit(&mut inventory, scribe));
-    let mut sample = aggregate(&inventory, |identity| footprint(identity, uid));
-    if !attributed {
-        let ambiguous = unassigned_webkit(&inventory);
-        if ambiguous > 0 {
-            sample.unreadable += ambiguous;
-            sample.readings[Kind::RichOs as usize].bytes = None;
-            sample.readings[Kind::RichScribe as usize].bytes = None;
-        }
-    }
-    Ok(sample)
+    let sample = aggregate(&inventory, footprint);
+    let unclaimed = if attributed { 0 } else { unassigned_webkit(&inventory) };
+    (sample, unclaimed)
 }
 
 #[cfg(test)]
@@ -677,5 +705,46 @@ mod tests {
         assert_eq!(inventory[&12].parent, 10);
         assert_eq!(inventory[&14].parent, 10);
         assert_eq!(inventory[&15].parent, 1);
+    }
+
+    /// My RichOS right after a start (the CEO, 2026-12-10: "The dashes next to RichOS and
+    /// RichScribe only appear within the first 20 seconds or so"): RichScribe's publication is
+    /// still the previous run's, so it claims none of this run's WebKit services. The first live
+    /// reading still gives RichOS and RichScribe a figure (the unclaimed services in RichOS's, where
+    /// macOS charges them), and RichScribe's publication is read again at the very next reading,
+    /// not 20 seconds later.
+    #[test]
+    fn right_after_a_start_richos_and_richscribe_have_a_figure_and_the_publication_is_read_at_once() {
+        use super::super::{Live, LiveApp};
+        let gui = process(10, 1, Role::Suite(Kind::RichOs));
+        let client = process(11, 10, Role::Suite(Kind::RichScribe));
+        let gui_web = process(12, 10, Role::WebKit);
+        let scribe_web = process(13, 10, Role::WebKit);
+        let inventory: BTreeMap<i32, Process> = [gui, client, gui_web, scribe_web].into_iter().map(|p| (p.identity.pid, p)).collect();
+        let earlier = |id: Identity| Identity { start_usec: id.start_usec + 1, ..id }; // the same pid, another process
+        let previous_run = ScribeWebKit { client: earlier(client.identity), services: vec![earlier(scribe_web.identity)] };
+        let this_run = ScribeWebKit { client: client.identity, services: vec![scribe_web.identity] };
+        let kb = |id: Identity| Some(i64::from(id.pid) * 1_000);
+        let capture = |scribe: Option<&ScribeWebKit>| io::Result::Ok(measure(inventory.clone(), scribe, kb));
+        let figure = |apps: &[LiveApp], id: &str| apps.iter().find(|a| a.id == id).map(|a| (a.bytes, a.processes)).unwrap();
+
+        // RichDoctor's minute history still records these two as unknown while they are unclaimed.
+        assert_eq!(measure(inventory.clone(), Some(&previous_run), kb).1, 2);
+
+        let mut live = Live { state_root: std::path::PathBuf::new(), scribe: None };
+        let t0 = 1_800_000_000_000;
+        let first = live.sample_with(t0, &[], || Some(previous_run), capture, |_| None).unwrap();
+        assert_eq!(figure(&first, "richos"), (Some(10_000 + 12_000 + 13_000), 3), "RichOS has no figure in the first reading");
+        assert_eq!(figure(&first, "richscribe"), (Some(11_000), 1), "RichScribe has no figure in the first reading");
+
+        // RichScribe publishes; the next reading, one sampler interval later, moves its WebKit
+        // service onto it.
+        let second = live.sample_with(t0 + 2_000, &[], || Some(this_run), capture, |_| None).unwrap();
+        assert_eq!(figure(&second, "richos"), (Some(22_000), 2));
+        assert_eq!(figure(&second, "richscribe"), (Some(24_000), 2), "the publication was not read again at the next reading");
+
+        // A claim that holds is kept for its publisher's pace, not read every two seconds.
+        let third = live.sample_with(t0 + 4_000, &[], || -> Option<ScribeWebKit> { panic!("read again while its claim holds") }, capture, |_| None).unwrap();
+        assert_eq!(figure(&third, "richscribe"), (Some(24_000), 2));
     }
 }
