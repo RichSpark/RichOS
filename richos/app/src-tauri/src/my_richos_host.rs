@@ -20,9 +20,9 @@ pub fn set_richos_monitor(state: State<crate::AppState>, show: bool) -> Result<(
     write(&state.config, &state.data_dir.join("engine-state"), show)
 }
 
-/// What the square, and the card (`card`) and the details (`detail`) when open, show now (asked
-/// once a second while it is on and the window is visible). Answers `on: false` and nothing else
-/// while it is off.
+/// What the square and the memory, and the card's graph (`card`) and the details (`detail`) when
+/// open, show now (asked once a second while it is on and the window is visible). Answers
+/// `on: false` and nothing else while it is off.
 #[richos_command::command]
 pub fn richos_monitor(card: Option<bool>, detail: Option<Detail>) -> View {
     my_richos::view(card.unwrap_or(false), detail)
