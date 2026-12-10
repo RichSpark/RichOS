@@ -108,12 +108,26 @@ fn make_room(dir: &Path, bundled: u64, keep: &[&str], required: u64) -> std::io:
 }
 
 pub async fn prepare(app: &AppHandle, data: &Path, packs: &[String], keep: Option<&str>) -> Result<(), String> {
-    if packs.iter().all(|id| local(app, data, id).is_some()) { return Ok(()); }
-    let _lock = DOWNLOAD.lock().await;
-    let mut protected: Vec<&str> = keep.into_iter().collect();
-    for id in packs {
-        download(app, data, id, &protected).await?;
-        protected.push(id);
+    if !packs.iter().all(|id| local(app, data, id).is_some()) {
+        let _lock = DOWNLOAD.lock().await;
+        let mut protected: Vec<&str> = keep.into_iter().collect();
+        for id in packs {
+            download(app, data, id, &protected).await?;
+            protected.push(id);
+        }
+    }
+    // A pack downloaded before stills existed gets its still now, ahead of the launch that shows it.
+    let missing: Vec<PathBuf> = packs.iter()
+        .filter(|id| !is_bundled(id))
+        .filter_map(|id| local(app, data, id))
+        .filter(|movie| !still(movie).is_file())
+        .collect();
+    if !missing.is_empty() {
+        drop(tokio::task::spawn_blocking(move || {
+            for movie in missing {
+                crate::splash_player::write_still(&movie);
+            }
+        }).await);
     }
     Ok(())
 }
