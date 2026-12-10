@@ -486,11 +486,30 @@ pub fn main_window_closing(app: &AppHandle) {
             }
         }
     }
-    for label in [PANEL, "cleaner"] {
-        if let Some(feature) = app.get_webview_window(label) {
-            if let Err(e) = feature.destroy() {
-                eprintln!("[richos] RichCleaner window close: {e}");
+    if let Some(feature) = app.get_webview_window("cleaner") {
+        if let Err(e) = feature.destroy() {
+            eprintln!("[richos] RichCleaner window close: {e}");
+        }
+    }
+    // The panel is destroyed as the window it was built as (`Win::retire_panel`): destroyed as a
+    // panel, its webview's removal throws into the event loop and ends RichOS.
+    if let Some(panel) = app.get_webview_window(PANEL) {
+        let closing = panel.clone();
+        if let Err(e) = panel.run_on_main_thread(move || {
+            let retired = closing
+                .ns_window()
+                .map_err(|e| e.to_string())
+                .and_then(|ns| crate::dictation::appkit::Win(ns as *mut _).retire_panel());
+            match retired {
+                Ok(()) => {
+                    if let Err(e) = closing.destroy() {
+                        eprintln!("[richos] RichCleaner window close: {e}");
+                    }
+                }
+                Err(e) => eprintln!("[richos] RichCleaner panel stays, hidden: {e}"),
             }
+        }) {
+            eprintln!("[richos] RichCleaner window close: {e}");
         }
     }
 }
