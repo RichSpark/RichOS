@@ -33,6 +33,11 @@ TWO RULES, BOTH TAKEN BY THE SCHEDULED SWEEP (scratch-reaper.py scan_build_cache
      exist. The profile directory's Cargo lock is held for the deletion, so no build runs
      while its units are being removed, and a build that holds it keeps all of them.
 
+The Swift proof builds of RichFiles and RichDesktop (cache root's richfiles/proof and
+richdesktop/proof) and RichFiles' archive helper (richfiles-archive, in the Cargo tree) are keyed
+the same way; they were missing from these lists until 2026-12-10, when 129 GiB of them left
+/Volumes/E1TB with 32 MiB free.
+
 THE LANDER TAKES A WORKSPACE'S OWN FOLDERS AT THE MOMENT IT IS DELETED (owned_paths, used by
 mega-lander/workspaces.py), so rule 1 only catches what that missed: a crashed agent, a
 workspace removed some other way, and everything from before 2026-10-08.
@@ -89,6 +94,17 @@ KEYED_FAMILIES = (
     ("android", "richos-native-android", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
     # native-android-ui.test.sh: ui-shots/sha1(<checkout>/richos/mobile/native-android)[:10]
     ("android-shots", "richos-native-android/ui-shots", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+    # richfiles.test.sh, package-richfiles.sh: sha256(<checkout>)[:10]
+    ("richfiles-proof", "richfiles/proof", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+    # richdesktop.test.sh, package-richdesktop.sh: sha256(<checkout>)[:10]
+    ("richdesktop-proof", "richdesktop/proof", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+    # package-richfiles.sh with no CARGO_TARGET_DIR: <cache root>/richfiles-archive/<key>
+    ("richfiles-archive", "richfiles-archive", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+)
+# The same, in each declared Cargo tree (directory relative to the Cargo root).
+# package-richfiles.sh: ${CARGO_TARGET_DIR}/richfiles-archive/sha256(<checkout>)[:10]
+CARGO_KEYED_FAMILIES = (
+    ("richfiles-archive", "richfiles-archive", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
 )
 # lib/cargo_identity.py: <cache root>/workspaces/sha256(<Cargo workspace root>)[:24]. A
 # directory named `workspaces` anywhere in a declared Cargo tree, because a build given
@@ -165,9 +181,11 @@ def cargo_workspace_dirs(cargo_roots):
 
 def keyed_folders(cache_root, cargo_roots):
     """[(family, path, key)] for every folder a tool keyed to a checkout."""
-    out = []
-    for family, rel, pattern in KEYED_FAMILIES:
-        d = os.path.join(cache_root, rel)
+    out, seen = [], set()
+    families = [(cache_root, f) for f in KEYED_FAMILIES]
+    families += [(r, f) for r in cargo_roots for f in CARGO_KEYED_FAMILIES]
+    for base, (family, rel, pattern) in families:
+        d = os.path.join(base, rel)
         try:
             names = sorted(os.listdir(d))
         except OSError:
@@ -175,7 +193,9 @@ def keyed_folders(cache_root, cargo_roots):
         for name in names:
             m = pattern.match(name)
             path = os.path.join(d, name)
-            if m and os.path.isdir(path) and not os.path.islink(path):
+            # Once: a Cargo root may be the cache root itself.
+            if m and path not in seen and os.path.isdir(path) and not os.path.islink(path):
+                seen.add(path)
                 out.append((family, path, m.group("key")))
     for d in cargo_workspace_dirs(cargo_roots):
         try:
