@@ -854,3 +854,39 @@ assert payload["tool_input"]["questions"][0]["question"] == "When should the rel
     assert_eq!(asked[0].state, State::Open);
     assert_eq!(asked[0].asker, "stu");
 }
+
+/// The company question about a held call is in the same store as every other card (so the phone,
+/// its notification and Oldest open question reach it), in no conversation, five answers long
+/// with three companies and no description on a company's name, asked once however often the app
+/// asks, answered on either surface once, and taken by no delivery worker (it has no front desk
+/// and no conversation): the app records that it has the answer itself.
+#[test]
+fn a_held_calls_company_question_lives_in_the_store_with_no_conversation() {
+    let f = Fixture::new();
+    let input = || QuestionInput {
+        text: "Which company was the 2:00 PM call with Dana Li for?".into(),
+        options: ["Northwind Traders", "Lumen Labs", "Meridian Group", "Harbor", "Not a company call"].iter()
+            .map(|l| OptionInput { label: l.to_string(), description: String::new() }).collect(),
+        multiple: false, free_answer: false, recommended: None,
+    };
+    let q = f.store.ask_app("2026-12-10T14-00-00Z--system--call", input()).unwrap();
+    assert_eq!((q.entity_id.as_str(), q.thread_id.as_str(), q.asker.as_str()), (OWN_AREA, "call:2026-12-10T14-00-00Z--system--call", RICHBRIEF_ASKER));
+    assert_eq!(f.store.ask_app("2026-12-10T14-00-00Z--system--call", input()).unwrap().id, q.id, "asked once");
+    assert_eq!(f.store.app_questions().unwrap().len(), 1);
+    assert!(f.store.pending_for_residency().unwrap(), "an open card keeps the phone able to answer it");
+    let request = |client: &str| AnswerRequest { question_id: q.id.clone(), client_id: client.into(), option_ids: vec![q.options[1].id.clone()], text: String::new(), expected_revision: None };
+    let answered = f.store.answer(OWN_AREA, &q.thread_id, request("phone-1"), "phone_tap", "phone").unwrap();
+    assert_eq!(answered.question.as_ref().unwrap().state, State::Answered);
+    // Neither worker would ever take it: the front desk's takes only "front_desk", the team's
+    // only a conversation that exists. It stays answered until the app has filed the call.
+    assert!(f.store.pending_threads().unwrap().iter().all(|(_, _, asker)| asker == RICHBRIEF_ASKER));
+    f.store.app_taken(&q.id).unwrap();
+    assert!(f.store.app_questions().unwrap()[0].delivered);
+    assert!(!f.store.pending_for_residency().unwrap());
+    // Another call, filed another way before it was answered: withdrawn everywhere.
+    let other = f.store.ask_app("second-call", input()).unwrap();
+    f.store.app_settled("second-call", "The call was filed").unwrap();
+    assert_eq!(f.store.app_questions().unwrap().iter().find(|x| x.id == other.id).unwrap().state, State::Withdrawn);
+    assert_eq!(call_of(&other.thread_id), Some("second-call"));
+    std::fs::remove_dir_all(&f.root).ok();
+}
