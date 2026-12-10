@@ -36,6 +36,9 @@ import time
 
 STARTUP_IDLE_SECONDS = 25
 STARTUP_LOG_SECONDS = 50
+# How long a refused Quit press is pressed again before the app is ended with TERM (the press
+# during start-up, `quit_at`, has the same bound).
+MENU_QUIT_SECONDS = 20
 CRASH_REPORT_GRACE_SECONDS = 12
 # A failed plan is already over when this runs. Nightly 132 took up to 111 s
 # between a native crash and publication of its diagnostic report.
@@ -233,14 +236,26 @@ def wait_gone(pid, seconds):
     return not alive(pid)
 
 
-def quit_pid(pid, title):
+def quit_pid(pid, title, refused=None):
+    """Quit `pid` from its own menu. A press System Events refuses is pressed again, for
+    MENU_QUIT_SECONDS at most, and what refused it is added to `refused`. TERM is only for an app
+    whose Quit never landed: it leaves no clean quit behind, so that home's next start is a crash
+    restart with no splash to judge."""
     if not alive(pid):
         return 'already gone'
     if title:
-        try:
-            clicked = menu_quit(pid, title).returncode == 0
-        except subprocess.TimeoutExpired:
-            clicked = False
+        pressed_until = time.time() + MENU_QUIT_SECONDS
+        while True:
+            try:
+                press = menu_quit(pid, title)
+                clicked, why = press.returncode == 0, (press.stderr or '').strip()[:300]
+            except subprocess.TimeoutExpired:
+                clicked, why = False, 'osascript did not return within 30 s'
+            if not clicked and refused is not None:
+                refused.append(why)
+            if clicked or not alive(pid) or time.time() >= pressed_until:
+                break
+            time.sleep(0.3)
         if wait_gone(pid, 15 if clicked else 0):
             return 'quit from its own menu' if clicked else 'gone after menu attempt'
     try:
@@ -423,7 +438,8 @@ def launch(n, step, out, watch):
     follower.join()
     children = [r[0] for r in ps_rows() if pid is not None and r[1] == pid]
     title = '' if failure or report or dialog or watch.crash_signal else step.get('menu_quit', '')
-    how = quit_pid(pid, title) if pid is not None else 'no process found'
+    refused = []
+    how = quit_pid(pid, title, refused) if pid is not None else 'no process found'
     time.sleep(0.5)
     # Children the app left behind are stopped together, not one 8-second wait after another.
     left = [c for c in children if alive(c)]
@@ -460,6 +476,8 @@ def launch(n, step, out, watch):
               'expect_splash': step.get('expect_splash'), 'startup_cpu_samples': startup.samples,
               'lines': [{'t': t, 'text': text} for t, text in lines],
               'quit_lines': said[len(lines):]}
+    if refused:
+        result['quit_presses_refused'] = refused
     if failure:
         result['failure'] = failure
     print('launch %d %s pid %s: %s, all gone %s, %d log lines' % (n, step['label'], pid, how, gone, len(lines)),

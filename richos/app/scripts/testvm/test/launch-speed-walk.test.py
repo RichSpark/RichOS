@@ -277,6 +277,41 @@ def check_guest_failures():
           and 'within %d s' % guest.STARTUP_LOG_SECONDS in row['failure']['reason']
           and now[0] - row['t_open'] < step['settle'] and row['lines'] == [])
 
+    # One refused Quit press used to end the app with TERM at once, and that home's next start was
+    # a crash restart with no splash to judge.
+    now[0] = 2000
+    running = [True]
+    presses = [Mock(returncode=1, stderr='System Events got an error: menu not ready'), Mock(returncode=0, stderr='')]
+
+    def press(_pid, _title):
+        answer = presses.pop(0)
+        running[0] = answer.returncode != 0
+        return answer
+
+    refused = []
+    with (
+        patch.object(guest.time, 'time', side_effect=lambda: now[0]),
+        patch.object(guest.time, 'sleep', side_effect=sleep),
+        patch.object(guest, 'alive', side_effect=lambda _pid: running[0]),
+        patch.object(guest, 'menu_quit', side_effect=press),
+        patch.object(guest.os, 'kill') as kill,
+    ):
+        how = guest.quit_pid(42, 'Quit RichOS', refused)
+    check('a refused Quit press is pressed again, never answered with TERM, and what refused it is kept',
+          how == 'quit from its own menu' and not kill.called and not presses
+          and refused == ['System Events got an error: menu not ready'], (how, kill.call_args_list, refused))
+    now[0] = 3000
+    with (
+        patch.object(guest.time, 'time', side_effect=lambda: now[0]),
+        patch.object(guest.time, 'sleep', side_effect=sleep),
+        patch.object(guest, 'alive', side_effect=lambda _pid: not kill.called),
+        patch.object(guest, 'menu_quit', return_value=Mock(returncode=1, stderr='no menu')),
+        patch.object(guest.os, 'kill') as kill,
+    ):
+        how = guest.quit_pid(42, 'Quit RichOS')
+    check('an app whose Quit never lands is still ended, after %d s of presses' % guest.MENU_QUIT_SECONDS,
+          how == 'quit on TERM' and guest.MENU_QUIT_SECONDS <= now[0] - 3000 < guest.MENU_QUIT_SECONDS + 5, (how, now[0]))
+
 
 check_guest_failures()
 

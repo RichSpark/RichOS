@@ -121,6 +121,26 @@ pub fn today(launch: &LaunchStore, settings: &Settings, now_ms: u64) -> Option<(
     openings::daily(&mine, day, last).map(|id| (day, id.to_string()))
 }
 
+/// "A DIFFERENT ONE EACH DAY", WRITTEN DOWN: today's opening becomes the one a later day follows
+/// (`openings::daily`). Nothing when that is not how he starts, or when it is already written.
+///
+/// The start that shows the opening calls this itself. It used to be left to the page alone, as
+/// the last thing it did after it had loaded, so a quit in the first seconds of a start (or a
+/// kill, or a crash) lost it and the next day opened on the same one again.
+pub fn write_down_today(
+    config: &std::sync::Mutex<richos_core::config::ConfigStore>,
+    launch: &std::sync::Mutex<LaunchStore>,
+    now_ms: u64,
+) -> std::io::Result<()> {
+    // Read first, then written: the settings and the launch record are never held together.
+    let settings = Settings::of(&config.lock().unwrap_or_else(|p| p.into_inner()));
+    let today = today(&launch.lock().unwrap_or_else(|p| p.into_inner()), &settings, now_ms);
+    match today {
+        Some((day, opening)) => config.lock().unwrap_or_else(|p| p.into_inner()).set_opening_daily(day, &opening),
+        None => Ok(()),
+    }
+}
+
 /// Which local videos a choice needs before the next fresh launch.
 #[cfg(any(target_os = "macos", test))]
 pub fn playback_packs(launch: &LaunchStore, settings: &Settings, now_ms: u64) -> Vec<String> {
@@ -293,5 +313,37 @@ mod tests {
         let ids: Vec<String> = his.iter().map(|id| openings::key(id)).collect();
         assert_eq!(richos_core::launch::pick_splash(&ids, &facts), Some("opening/midnight-suede"));
         assert_eq!(playback_packs(&launch, &settings, FIRST), ["midnight-suede", "power-100"]);
+    }
+
+    #[test]
+    fn the_start_that_shows_the_days_opening_writes_it_down_without_the_page() {
+        use richos_core::config::ConfigStore;
+        use std::sync::Mutex;
+        let (dir, mut launch) = store("daily-start", FIRST);
+        sync(&mut launch, Some(150.0), "1.4.0", FIRST);
+        let launch = Mutex::new(launch);
+        let config = Mutex::new(ConfigStore::open(dir.join("config.json")).unwrap());
+        let day = openings::local_day(FIRST, local_offset_minutes(FIRST));
+        config.lock().unwrap().set_opening_pick(Some(openings::DAILY)).unwrap();
+        config.lock().unwrap().set_opening_daily(day - 1, "ruled-standard").unwrap();
+        let shows = |config: &ConfigStore, now: u64| {
+            let facts = splash_facts(&launch.lock().unwrap(), &Settings::of(config), Some(7), now);
+            crate::splash_pick::pick_for(&facts).map(|entry| entry.id)
+        };
+        // A new day: the one after yesterday's. The app is quit before its page has loaded, so
+        // the page never reports the opening; the start itself wrote it down.
+        assert_eq!(shows(&config.lock().unwrap(), FIRST).as_deref(), Some("opening/midnight-suede"));
+        write_down_today(&config, &launch, FIRST).unwrap();
+        let saved = ConfigStore::open(dir.join("config.json")).unwrap();
+        assert_eq!(saved.opening_daily(), Some((day, "midnight-suede")));
+        // The same day again opens on the same one, and the day after on the next: never
+        // yesterday's a second time.
+        assert_eq!(shows(&saved, FIRST + 1000).as_deref(), Some("opening/midnight-suede"));
+        assert_eq!(shows(&saved, FIRST + DAY).as_deref(), Some("opening/power-100"));
+        // Another way of starting writes nothing.
+        config.lock().unwrap().set_opening_pick(Some("power-100")).unwrap();
+        write_down_today(&config, &launch, FIRST + DAY).unwrap();
+        assert_eq!(config.lock().unwrap().opening_daily(), Some((day, "midnight-suede")));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
