@@ -430,6 +430,8 @@
           if(waitingIndex<0)waiting.unshift(entry);else waiting[waitingIndex]=entry;
         }else if(waitingIndex>=0)waiting.splice(waitingIndex,1);
         selected=target;
+        // Edit note opens the note itself, in a narrow window too (its details over the list).
+        showDetails(true);
         editTarget=null;
       }
       paintList(answer.total,found);
@@ -728,7 +730,7 @@
         if (prompted !== true) await call("dictation_open_settings", {pane:"accessibility"});
         watch();
       },
-      folder: async () => { const v = await call("cleaner_choose_root"); refused = v.refused || null; status = v; paintState(); if (refused) paintSheet("folder"); },
+      folder: async () => { const v = await call("cleaner_choose_root"); refused = v.refused || null; status = v; if (refused && !sheetOpen) { openSheet("folder"); return; } paintState(); if (refused) paintSheet("folder"); },
     }[action];
     if (!run) return false;
     if (b.dataset.busy) return true;

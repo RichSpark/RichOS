@@ -582,6 +582,11 @@ async function main(){
    assertEqual(await page.locator('.cs-row[data-row="folder"] .cs-s').innerText(), "Choose a folder on Macintosh HD, the disk your Desktop is on, so files are moved, never copied.", "in the row, naming the disk");
    assertEqual(JSON.stringify(await golds(page)), JSON.stringify(["Choose a folder"]), "its button is the gold one");
    await page.close();
+   page = await windowWith({enabled:true, setUp:true, files:3, folder:"missing", refuse:true});
+   await page.locator("#cleaner-need .cs-btn").click();
+   await page.getByText("Backup/Archive is on another disk", {exact:true}).waitFor();
+   assertEqual(await page.locator(".cs-sheet").count(), 1, "chosen from the notice row, the refusal is said in the sheet's folder row");
+   await page.close();
    page = await windowWith({enabled:true, setUp:true, files:3, folder:"missing"});
    assertEqual(await page.locator("#cleaner-need p").innerText(), "Your RichCleaner folder isn't there anymore, so new files stay on your Desktop.", "under the title bar");
    await page.locator("#cleaner-state").click();
@@ -621,6 +626,9 @@ async function main(){
    await page.getByRole("button", {name:"All files", exact:true}).waitFor();
    await page.keyboard.press("Escape");
    assertEqual(await page.locator("#cleaner-list").isVisible(), true, "Escape goes back too");
+   await page.evaluate(() => window.__listeners["rich://cleaner-edit"]({payload:"file-2"}));
+   await page.getByRole("textbox", {name:"Your note"}).waitFor();
+   assertEqual(await page.locator("#cleaner-list").isVisible(), false, "Edit note from the capture panel opens the note itself, over the list");
    await page.setViewportSize({width:900, height:580});
    assertEqual(await page.getByRole("button", {name:"All files", exact:true}).isVisible(), false, "a wide window shows both, with no way back to show");
    await page.close();

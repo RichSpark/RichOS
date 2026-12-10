@@ -1482,7 +1482,8 @@ impl ConfigStore {
     pub fn cleaner_set_up(&self)->bool {self.config.cleaner_set_up || self.config.cleaner_on}
     pub fn set_cleaner(&mut self,on:bool,root:Option<String>)->io::Result<()> {
         self.config.cleaner_on=on;
-        if on {self.config.cleaner_set_up=true;}
+        // On now, or on until now (an install from before the flag): either way it was set up.
+        if on || self.config.cleaner_on {self.config.cleaner_set_up=true;}
         if let Some(root)=root{self.config.cleaner_root=Some(root);}
         self.persist_choice(&["cleaner_on"])
     }
@@ -2026,6 +2027,13 @@ mod tests {
         store.set_cleaner(false, None).unwrap();
         let reopened = ConfigStore::open(&path).unwrap();
         assert!(reopened.cleaner_set_up(), "turned off stays set up");
+        // An install from before the flag, on, turned off: still set up.
+        let legacy = tmp_path("cleaner-set-up-legacy");
+        fs::write(&legacy, r#"{"cleaner_on":true}"#).unwrap();
+        let mut old = ConfigStore::open(&legacy).unwrap();
+        old.set_cleaner(false, None).unwrap();
+        assert!(ConfigStore::open(&legacy).unwrap().cleaner_set_up(), "an upgraded install turned off stays set up");
+        fs::remove_file(legacy).unwrap();
         assert_eq!(reopened.cleaner(), (false, Some("/Documents/Filed")));
         fs::remove_file(path).unwrap();
     }
