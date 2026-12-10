@@ -1040,6 +1040,17 @@ def shared_get_usage(a, now):
            "windows": windows, "used": None, "resets_at": None, "ended": False,
            "age": max(0, int(time.time()) - checked_at // 1000), "taken_at": checked_at // 1000,
            **schedule}
+    if not refusal:
+        # ONE SHARING INTERVAL OLD IS ON TIME (2026-12-10). The shared reader asks get_usage once
+        # per interval for every watcher of the account, so a watcher whose poll lands just after
+        # another one claimed the slot gets the saved answer, about one interval old; a poll is
+        # also one interval, so a few seconds of drift made that healthy answer QUOTA-STALE
+        # (10:40:42Z, weekly at 3%). While the latest attempt answered, the answer counts as
+        # current for one interval plus one in-flight read (initialize and get_usage, each
+        # bounded by the deadline). A recorded refusal keeps the ordinary bound, and an answer
+        # older than this is still stale.
+        deadline = _env_int("QUOTA_WATCH_GET_USAGE_SECONDS", GET_USAGE_SECONDS)
+        row["fresh_for"] = schedule["provider_interval_ms"] / 1000 + 2 * deadline
     previous = record.get("previousAnswer")
     if isinstance(previous, dict) and isinstance(previous.get("checkedAt"), int):
         gap = (checked_at - previous["checkedAt"]) / 1000
@@ -1091,6 +1102,8 @@ def read_source(a, now):
         status_windows = {w["id"]: w for w in f.get("windows", [])}
         f["provider_speeds"] = g.get("provider_speeds", {}).copy()
         f["taken_at"] = g.get("taken_at")
+        if "fresh_for" in g:
+            f["fresh_for"] = g["fresh_for"]
         # A newer status line can reveal a new cycle or a jump. Only an unchanged
         # window can safely reuse the projection from the two provider replies.
         for name, window in status_windows.items():
@@ -1108,10 +1121,17 @@ def read_source(a, now):
     return f
 
 
+def stale_limit(r, stale_after):
+    """The age past which this reading is stale: one poll, or longer for a shared get_usage
+    answer the schedule says is still current (shared_get_usage, "fresh_for")."""
+    return max(stale_after, r.get("fresh_for") or 0)
+
+
 def classify(r, threshold, stale_after):
     """('below' | 'at-or-above' | 'unknown', why)."""
     if r["state"] != "ok":
         return "unknown", r["why"]
+    stale_after = stale_limit(r, stale_after)
     if not has_five(r):
         # Nothing five-hour to cross. Old is still old: a stale reading proves nothing about the
         # week either. The watcher retries the live probe to check for the weekly threshold.
@@ -1372,7 +1392,7 @@ def _emit_threshold(a, r, now, w, point=None):
     if point != a.threshold:
         lead = "EARLY, AT HIGH SPEED: " if point < a.threshold else ""
         print("  %sMeasured pace and time to the next reading put the pause at %s%%." % (lead, fmt_pct(point)))
-    if r["age"] is not None and r["age"] > a.stale:
+    if r["age"] is not None and r["age"] > stale_limit(r, a.stale):
         print("  The reading is stale, so this is a FLOOR: usage is at least %s%% now (it only grows inside a"
               " window)." % fmt_pct(r["used"]))
     print("  minutes to reset: %d" % max(0, (r["resets_at"] - now) // 60))
@@ -1580,7 +1600,7 @@ def provider_pause_point(a, reading, window, now, measured_speed=None):
     speed = reading.get("provider_speeds", {}).get(window["id"])
     if (speed is None or taken is None or deadline is None or not window["resets_at"]
             or not taken <= now < min(window["resets_at"], deadline / 1000)
-            or now - taken > a.stale):
+            or now - taken > stale_limit(reading, a.stale)):
         return None
     resolution = 1.0 if float(window["used"]).is_integer() else 0.1
     # The next response is bounded by the control deadline. The previous
@@ -2065,7 +2085,7 @@ def _poll_loop(a, out, alive, health=None):
             # The saved weekly reading can also make an approved preflight due.
             previous = previous_reading or {}
             week = quota_weekly.weekly(previous)
-            at_limit = (week and previous.get("state") == "ok" and (previous.get("age") or 0) <= a.stale
+            at_limit = (week and previous.get("state") == "ok" and (previous.get("age") or 0) <= stale_limit(previous, a.stale)
                         and week["resets_at"] and week["resets_at"] > now and quota_weekly.held(previous, now))
             reset_status = quota_weekly.reset_tick(a.engine_root, previous, at_limit)
             r = read_source(a, now)
