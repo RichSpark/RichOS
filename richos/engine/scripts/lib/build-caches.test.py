@@ -415,6 +415,42 @@ class BuildCaches(unittest.TestCase):
             self.assertFalse(os.path.exists(f), f)
         for f in alive + mine:
             self.assertTrue(os.path.isdir(f), f)
+        # A checkout whose directory a removal took before Git cleared its registration is
+        # gone: its folders go, old units and all (rv-20261210T211829Z-910ef291-d406).
+        interrupted = os.path.join(self.parents, "interrupted")
+        subprocess.run(git + ["worktree", "add", "-qb", "interrupted", interrupted],
+                       check=True, stdout=subprocess.DEVNULL)
+        shutil.rmtree(interrupted)
+        stale = self.proof_folders_for(interrupted)
+        self.make(stale, 2 * DAY)
+        stale_dep = os.path.join(stale[2], "release", "deps", "libdep-00000000000000a0.rlib")
+        write(stale_dep)
+        age_tree(stale[2], 4 * DAY)
+        # A Codex checkout of a clone outside every checkout parent keeps its folders: the
+        # same sweep keeps the checkout (same review).
+        clone = os.path.join(self.tmp, "elsewhere", "clone")
+        os.makedirs(clone)
+        subprocess.run(["git", "init", "-q", clone], check=True)
+        other = [clone if a == self.live else a for a in git]
+        attached = os.path.join(codex, "attached-chat", "richos")
+        for args in (["symbolic-ref", "HEAD", "refs/heads/main"],
+                     ["commit", "-q", "--allow-empty", "-m", "fixture"],
+                     ["worktree", "add", "-qb", "codex/attached", attached]):
+            subprocess.run(other + args, check=True, stdout=subprocess.DEVNULL)
+        held = self.proof_folders_for(attached)
+        self.make(held, 2 * DAY)
+        self.cfg_extra = {"codex_worktree_roots": [codex]}
+        plan, r = self.plan()
+        for f in stale:
+            self.assertEqual(plan[f].action, reaper.DELETE, (f, plan[f].why))
+        for f in held:
+            self.assertEqual(plan[f].action, reaper.KEEP, (f, plan[f].why))
+        _deleted, _freed, failures = self.apply(r)
+        self.assertEqual(failures, [])
+        for f in stale:
+            self.assertFalse(os.path.exists(f), f)
+        for f in held + alive + mine:
+            self.assertTrue(os.path.isdir(f), f)
 
     def test_B8_an_unreadable_worktree_list_deletes_no_orphan(self):
         broken = os.path.join(self.parents, "broken")

@@ -267,14 +267,28 @@ def live_checkouts(parents, extra=()):
                 unreadable.append("%s: %s" % (repo, (r.stderr or "").strip()[:200]))
                 continue
             for line in r.stdout.splitlines():
-                if line.startswith("worktree "):
+                # Git keeps listing a worktree whose directory a removal took before it
+                # cleared the registration, until a prune: that checkout is gone too.
+                if line.startswith("worktree ") and present(line[len("worktree "):]):
                     found.add(line[len("worktree "):])
     # A registered path that no longer exists is history, not a checkout: the worktree
     # ledger keeps every workspace that ever was.
     for p in extra:
-        if p and os.path.isdir(p):
+        if p and present(p):
             found.add(p)
     return sorted(found), unreadable
+
+
+def present(path):
+    """Whether a checkout still exists. Only a path the system reports as missing is gone;
+    one whose storage cannot be inspected counts as present, so its caches are kept."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _blocks(st, seen):

@@ -3051,6 +3051,18 @@ class Reaper(object):
 
         checkouts, unreadable = bc.live_checkouts(self.cfg["checkout_parents"],
                                                   extra=walls.registered)
+        # A Codex checkout opened from a clone outside every checkout parent is found only
+        # under the declared Codex roots, and scan_codex_worktrees keeps it: so must its
+        # caches (review rv-20261210T211829Z-910ef291-d406).
+        for codex_root in self.cfg.get("codex_worktree_roots") or []:
+            if not os.path.isdir(codex_root):
+                continue
+            try:
+                os.listdir(codex_root)
+            except OSError as exc:
+                unreadable.append("%s: %s" % (codex_root, exc))
+                continue
+            checkouts = checkouts + codex_worktrees().checkouts([codex_root])[0]
         live = set()
         # Kept for scan_codex_worktrees: a checkout it closes takes these rows with it.
         self.build_cache_live = {"by_checkout": {}, "rows": [], "unreadable": unreadable}
