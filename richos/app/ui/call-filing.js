@@ -140,14 +140,18 @@
     fillSlot(slot);
     return slot;
   }
+  // What a line shows: it is drawn again only when this changes, so a refresh never replaces the
+  // line, or its open list, under a press (the walk of 2026-12-10 lost a press that way).
+  const shows = (c, extra) => JSON.stringify([c, menus.has(c.id), pending.get(c.id) || null, extra]);
   function fillSlot(slot) {
-    slot.replaceChildren();
-    if (!view.multi) return;
-    const c = view.calls.find((x) => (x.turns || []).includes(slot.dataset.ccTurn));
-    if (!c) return;
+    const c = view.multi && view.calls.find((x) => (x.turns || []).includes(slot.dataset.ccTurn));
+    if (!c) { slot.replaceChildren(); slot.dataset.ccShows = ""; return; }
     // The old week's notes in a series conversation keep their own line and their own Change.
     const newer = view.calls.some((x) => x !== c && x.thread && x.thread === c.thread && x.startsAt > c.startsAt);
-    slot.append(filedLine(c, newer));
+    const key = shows(c, newer);
+    if (slot.dataset.ccShows === key && slot.firstChild) return;
+    slot.dataset.ccShows = key;
+    slot.replaceChildren(filedLine(c, newer));
     // The line goes above the notes (round 146), whatever order the slot was appended in.
     const body = slot.parentElement?.querySelector(":scope > .tl-prose");
     if (body && slot.nextElementSibling !== body) body.before(slot);
@@ -200,6 +204,9 @@
       return;
     }
     if (!c || c.state === "filed") { closeSheet(); return; }
+    const key = shows(c, null);
+    if (sheet.dataset.ccShows === key && !sheet.hidden) return;
+    sheet.dataset.ccShows = key;
     page.classList.add("cc-on-sheet");
     sheet.hidden = false;
     sheet.replaceChildren();
@@ -236,6 +243,7 @@
     sheetCall = null;
     if (!sheet) return;
     sheet.hidden = true;
+    sheet.dataset.ccShows = "";
     sheet.replaceChildren();
     page.classList.remove("cc-on-sheet");
   }
