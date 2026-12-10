@@ -556,6 +556,29 @@
       </div>
       <footer class="cs-foot"><p>Changes are saved as you make them.</p>${csButton("close-sheet", "Done", !first)}</footer></div>`;
   }
+  // Repaints change the nodes already on screen instead of rebuilding them (rule 7: nothing waits on
+  // the voice download). The download announces itself up to 200 times a model and each announcement
+  // reads the state again; a button rebuilt between press and release never gets its click. An
+  // element whose tag is unchanged is kept, with only its attributes, text and children brought up to date.
+  function fill(node, html) {
+    const next = document.createElement("template");
+    next.innerHTML = html;
+    sync(node, next.content);
+  }
+  function sync(into, from) {
+    const want = [...from.childNodes];
+    want.forEach((n, i) => {
+      const have = into.childNodes[i];
+      if (!have) into.appendChild(n);
+      else if (have.nodeName !== n.nodeName) into.replaceChild(n, have);
+      else if (n.nodeType === Node.ELEMENT_NODE) {
+        for (const a of [...have.attributes]) if (!n.hasAttribute(a.name)) have.removeAttribute(a.name);
+        for (const a of n.attributes) if (have.getAttribute(a.name) !== a.value) have.setAttribute(a.name, a.value);
+        sync(have, n);
+      } else if (have.nodeValue !== n.nodeValue) have.nodeValue = n.nodeValue;
+    });
+    while (into.childNodes.length > want.length) into.lastChild.remove();
+  }
   function paintSheet(scrollTo) {
     const slot = document.getElementById("cleaner-sheet");
     if (!slot) return;
@@ -563,16 +586,14 @@
     const before = slot.querySelector(".cs-body"), top = before ? before.scrollTop : 0;
     const focused = document.activeElement && slot.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = focused ? [focused.dataset.action, focused.dataset.k].join(":") : null;
-    slot.innerHTML = `<div class="cs-veil${settledSheet ? " is-settled" : ""}" data-action="veil"></div>${sheetHtml()}`;
-    const sheet = slot.querySelector(".cs-sheet"), veil = slot.querySelector(".cs-veil"), body = sheet.querySelector(".cs-body");
-    if (settledSheet) sheet.classList.add("is-settled");
     // It hangs from the bottom of the window's title bar and is never taller than the window (rule 3).
-    const bar = root.querySelector(".rf-win-bar").offsetHeight;
-    sheet.style.top = veil.style.top = bar + "px";
-    sheet.style.maxHeight = `calc(100% - ${bar}px - 0.75rem)`;
-    body.scrollTop = top;
+    const bar = root.querySelector(".rf-win-bar").offsetHeight, settled = settledSheet ? " is-settled" : "";
+    fill(slot, `<div class="cs-veil${settled}" data-action="veil" style="top: ${bar}px;"></div>`
+      + sheetHtml().replace('<div class="cs-sheet"', `<div class="cs-sheet${settled}" style="top: ${bar}px; max-height: calc(100% - ${bar}px - 0.75rem);"`));
+    const sheet = slot.querySelector(".cs-sheet"), body = sheet.querySelector(".cs-body");
+    if (body !== before) body.scrollTop = top;
     if (scrollTo) { const target = sheet.querySelector(`[data-row="${scrollTo}"]`); if (target) body.scrollTop = target.offsetTop - body.offsetTop - 12; }
-    if (focusKey) { const again = [...sheet.querySelectorAll("[data-action]")].find(n => [n.dataset.action, n.dataset.k].join(":") === focusKey); (again || sheet).focus({preventScroll: true}); }
+    if (focusKey && !slot.contains(document.activeElement)) { const again = [...sheet.querySelectorAll("[data-action]")].find(n => [n.dataset.action, n.dataset.k].join(":") === focusKey); (again || sheet).focus({preventScroll: true}); }
     else if (!settledSheet) sheet.focus({preventScroll: true});
     settledSheet = true;
   }
@@ -598,7 +619,7 @@
     const state = now();
     const mark = state.kind === "warn" ? G.bang : state.kind === "busy" ? W.ring : "<i></i>";
     node.className = "cs-state" + (state.kind === "on" ? "" : " is-" + state.kind);
-    node.innerHTML = `${mark}<span>${state.label}</span>`;
+    fill(node, `${mark}<span>${state.label}</span>`);
     node.setAttribute("aria-label", `RichCleaner: ${state.label}. Open settings`);
     node.hidden = false;
     const row = document.getElementById("set-cleaner-state");
@@ -612,7 +633,7 @@
     const gold = !sheetOpen;
     const line = (warn, text, control) => {
       if (!row) { row = document.createElement("div"); row.id = "cleaner-need"; row.setAttribute("role", "status"); (document.getElementById("cleaner-notice") || root.querySelector(".rf-win-bar")).after(row); }
-      row.className = "kd-notice" + (warn ? " is-warn" : ""); row.innerHTML = `${warn ? G.bang : G.info}<p>${esc(text)}</p>${control || ""}`;
+      row.className = "kd-notice" + (warn ? " is-warn" : ""); fill(row, `${warn ? G.bang : G.info}<p>${esc(text)}</p>${control || ""}`);
     };
     const first = state.needs[0];
     if (status.enabled && first === "scribe") return line(true, "RichCleaner can't listen: RichScribe is off.", csButton("scribe-on", "Turn on RichScribe", gold));
@@ -637,7 +658,7 @@
   function paintState() {
     if (!document.getElementById("cleaner-list")) return;
     paintBar(); paintNeed();
-    if (!entries.length && !query.trim()) { const list = document.getElementById("cleaner-list"); list.innerHTML = emptyState(); list.closest(".rf-win-body").classList.add("is-alone"); }
+    if (!entries.length && !query.trim()) { const list = document.getElementById("cleaner-list"); fill(list, emptyState()); list.closest(".rf-win-body").classList.add("is-alone"); }
     searchReady();
     paintSheet();
   }
