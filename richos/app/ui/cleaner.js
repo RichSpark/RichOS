@@ -708,7 +708,10 @@
         await readState();
         if (closing && keyboard) document.getElementById("cleaner-state")?.focus({preventScroll: true});
       },
-      toggle: async () => { status = await call("cleaner_set_enabled", {enabled:!status.enabled}); await readState(); },
+      toggle: async () => {
+        if (!status.enabled && !scribeOn()) { const v = await call("dictation_set_on", {on:true}); if (v) scribe = v; }
+        status = await call("cleaner_set_enabled", {enabled:!status.enabled}); await readState();
+      },
       inbox: async () => { status = await call("cleaner_set_inbox_first", {on:!status.inboxFirst}); paintState(); },
       key: async () => {
         const v = await call("dictation_set_key", {key:Number(b.dataset.k)});

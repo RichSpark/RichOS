@@ -6395,6 +6395,7 @@ module.exports = [
   {"s": "RichCleaner: . Open settings", "c": "CONTROL", "why": "The status button's accessible name (round 145 rule 8), composed with its word (On, Off, Not set up, Getting ready, Needs you); it opens the sheet."},
   {"s": "RichCleaner, needs you", "c": "ACTIONABLE", "control": "#nr-cleaner", "why": "Round 145 rule 9: the rail item's accessible name while RichCleaner is on and needs the user (its gold dot). The item opens RichCleaner's window, whose row and status button fix it."},
   {"s": "RichCleaner · needs you", "c": "ACTIONABLE", "control": "#nr-cleaner", "why": "The same item's tooltip in that state; the item opens RichCleaner's window with the row that fixes it."},
+  {"s": "Type or click in the box and tap F to say it.", "c": "ACTIONABLE", "control": "#cleaner-note", "fixture": null, "why": "Round 145: the open note's line under its box, rewritten with the new key when the key is chosen in RichCleaner's settings; the box above it is the control."},
   {"s": "button, input, textarea", "c": "NOT-RENDERED", "why": "A CSS selector (cleaner.js, Tab staying in the open sheet), never shown."},
   // RichCleaner capture, ordinary-folder filing and metadata refusal states.
   {"s":"An archive entry was removed","c":"INFORMATIONAL","why":"RichCleaner reports the current operation or a declined file mutation. The saved note and original are retained; this sentence asks for no separate user action. Native-only conditions need packaged coverage; cleaner.js checks the ordinary rendered outcomes."},
