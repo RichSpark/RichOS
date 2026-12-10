@@ -45,6 +45,11 @@ every "it kept X" test:
   B9w  --floor-check, which the app's disk watcher asks every check, says exit 1 and names the
        drive when a Cargo tree's volume is below its target, exit 0 and nothing when it is not
        (review rv-20261112T112825Z-7f381427-61d2: the cache drive filled, the app's disk was fine).
+  B10  THE PROOF BUILDS (2026-12-10: 129 GiB of them left the drive with 32 MiB free): the
+       per-checkout folders under the cache root's richfiles/proof and richdesktop/proof and
+       under the Cargo tree's richfiles-archive (and the cache root's, when no Cargo tree is
+       set) are deleted by the sweep and found by the lander for a checkout that is gone, and
+       kept for one that lives (control).
 
 Everything lives in a temporary directory; nothing outside it is read or written except
 `git`, run against checkouts created here.
@@ -324,6 +329,41 @@ class BuildCaches(unittest.TestCase):
             self.assertFalse(os.path.exists(f), f)
         for f in theirs:
             self.assertTrue(os.path.exists(f), f)
+
+    def proof_folders_for(self, checkout):
+        import hashlib
+        key = hashlib.sha256(checkout.encode()).hexdigest()[:10]
+        return [
+            os.path.join(self.cache, "richfiles", "proof", key),
+            os.path.join(self.cache, "richdesktop", "proof", key),
+            os.path.join(self.cargo, "richfiles-archive", key),
+            os.path.join(self.cache, "richfiles-archive", key),
+        ]
+
+    def test_B10_proof_builds_of_a_gone_checkout_are_reclaimed_and_a_live_ones_kept(self):
+        gone = os.path.join(self.parents, "landed-and-deleted")
+        dead = self.proof_folders_for(gone)
+        alive = self.proof_folders_for(self.live)
+        self.make(dead + alive, 2 * DAY)
+        plan, r = self.plan()
+        for f in dead:
+            self.assertIn(f, plan, f)
+            self.assertEqual(plan[f].action, reaper.DELETE, (f, plan[f].why))
+        for f in alive:
+            self.assertIn(f, plan, f)
+            self.assertEqual(plan[f].action, reaper.KEEP, (f, plan[f].why))
+        _deleted, _freed, failures = self.apply(r)
+        self.assertEqual(failures, [])
+        for f in dead:
+            self.assertFalse(os.path.exists(f), f)
+        for f in alive:
+            self.assertTrue(os.path.isdir(f), f)
+        # The lander's half: a leaving checkout's own proof folders, never a neighbor's.
+        leaving = self.checkout("leaving")
+        mine = self.proof_folders_for(leaving)
+        self.make(mine, 0)
+        found = sorted(p for _f, p in bc.owned_paths(leaving, self.cache, [self.cargo]))
+        self.assertEqual(found, sorted(mine))
 
     def test_B8_an_unreadable_worktree_list_deletes_no_orphan(self):
         broken = os.path.join(self.parents, "broken")
