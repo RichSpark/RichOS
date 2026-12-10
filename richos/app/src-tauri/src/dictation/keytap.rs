@@ -100,6 +100,9 @@ pub fn accessibility_allowed() -> bool {
 pub enum TapEvent {
     RestoreOriginal,
     WritingEscape,
+    /// Escape while RichCleaner's finished panel is on screen: it closes the panel (round 140.1
+    /// rule 0). The panel never takes the keyboard, so the tap hears Escape for it.
+    CleanerEscape,
     CleanerStep { backward: bool },
     /// His key went down: start or finish a dictation.
     Toggle,
@@ -121,6 +124,7 @@ fn now_ms() -> u64 {
 
 struct Context {
     writing_escape: AtomicBool,
+    cleaner_escape: AtomicBool,
     cleaner_choices: AtomicBool,
     tracking_destination: AtomicBool,
     navigated: Arc<AtomicBool>,
@@ -184,6 +188,14 @@ extern "C" fn callback(_proxy: *mut c_void, etype: u32, event: CGEventRef, user:
             if matches!(read,KeyEvent::Key {down:true,repeat:false,..}) {ctx.tx.send(TapEvent::WritingEscape).ok();}
             return true;
         }
+        if ctx.cleaner_escape.load(Ordering::Relaxed) && matches!(read, KeyEvent::Key { code: 53, .. })
+            && unsafe { CGEventGetFlags(event) } & (0xf << 17) == 0
+        {
+            if matches!(read, KeyEvent::Key { down: true, repeat: false, .. }) {
+                ctx.tx.send(TapEvent::CleanerEscape).ok();
+            }
+            return true;
+        }
         if ctx.cleaner_choices.load(Ordering::Relaxed) {
             if let KeyEvent::Key { code: code @ (49 | 123 | 124), down, repeat } = read {
                 let modifiers = unsafe { CGEventGetFlags(event) } & (0xf << 17);
@@ -245,6 +257,7 @@ impl KeyTap {
     pub fn start(key: u8, tx: Sender<TapEvent>) -> Result<KeyTap, String> {
         let ctx = Arc::new(Context {
             writing_escape: AtomicBool::new(false),
+            cleaner_escape: AtomicBool::new(false),
             cleaner_choices: AtomicBool::new(false),
             tracking_destination: AtomicBool::new(false),
             navigated: Arc::new(AtomicBool::new(false)),
@@ -312,6 +325,11 @@ impl KeyTap {
     }
 
     pub fn writing_escape(&self,on:bool) {self.ctx.writing_escape.store(on,Ordering::Release);}
+
+    /// RichCleaner's finished panel is on screen (`on`) or gone: Escape closes it meanwhile.
+    pub fn cleaner_escape(&self, on: bool) {
+        self.ctx.cleaner_escape.store(on, Ordering::Release);
+    }
 
     /// Key capture: report the next F-key down as `Captured` (for [`CAPTURE_FOR_MS`] at most),
     /// or stop waiting.

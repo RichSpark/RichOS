@@ -1058,6 +1058,10 @@ impl Tool {
                 Control::Tap(TapEvent::RestoreOriginal) => self.restore_original(),
                 Control::Tap(TapEvent::Toggle) | Control::App(AppMessage::Finish) => self.toggle(matches!(control, Control::App(_))),
                 Control::App(AppMessage::Listen) => self.listen_from_app(),
+                Control::Tap(TapEvent::CleanerEscape)=>{
+                    if let Some(tap)=&self.tap {tap.cleaner_escape(false);}
+                    self.hub.broadcast(&ToolMessage::Cleaner{id:"panel".into(),action:"dismiss".into(),payload:serde_json::json!({})});
+                }
                 Control::Tap(TapEvent::WritingEscape)=>{
                     if self.instruction_recording() {self.cancel_recording();}
                     self.cancel_assistance();self.close_menu();self.publish();
@@ -1092,6 +1096,8 @@ impl Tool {
                 Control::App(AppMessage::Cleaner{id,action,payload})=>{
                     match action.as_str(){
                         "mode"=>self.cleaner_enabled=payload["enabled"]==true,
+                        // RichCleaner's finished panel came or went: Escape closes it meanwhile.
+                        "escape"=>{if let Some(tap)=&self.tap {tap.cleaner_escape(payload["on"]==true);}},
                         "release" if self.cleaner_target.as_ref().is_some_and(|(active,_)|active==&id)=>{self.reset_cleaner();},
                         "service-target" if !self.ending && self.settings.on && !matches!(self.session.phase(),Phase::Listening{..}|Phase::Writing) && self.cleaner_target.is_none() && self.cleaner_pending.is_none()=>{
                             self.cleaner_target=Some((id.clone(),payload.clone()));

@@ -18,7 +18,7 @@ func canonical(_ u:URL)throws->URL {
 }
 func startDownloadForInspection(_ target: URL) throws -> Never {
     try fm.startDownloadingUbiquitousItem(at: target)
-    try fail("The file is downloading from iCloud. Try again when it is available")
+    try fail("This file isn't ready on this Mac yet. Try again in a moment")
 }
 let safeSaveKeys: Set<URLResourceKey> = [.documentIdentifierKey, .creationDateKey]
 func identity(_ u:URL,local:Bool=true,makeBookmark:Bool=true)throws->[String:Any] {
@@ -106,13 +106,12 @@ func scheduledOriginal(_ request: [String: Any]) throws -> [String: Any] {
         replacement = true
     }
     guard onDesktop(target) else { try fail("The original is no longer on your Desktop") }
-    if try needsDownload(target) {
-        try? fm.startDownloadingUbiquitousItem(at: target)
-        return ["download":true]
-    }
+    // A move is a rename on one disk: it never waits for contents that are not on this Mac.
+    // macOS is asked for them now, for the note that is written inside the file afterward.
+    let remote = try requestContents(target)
     let current = try identity(target, local: false)
     try same(expected, current, version: false)
-    return ["path":target.path,"identity":current,"replacement":replacement]
+    return ["path":target.path,"identity":current,"replacement":replacement,"download":remote]
 }
 
 let cloudKeys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
@@ -122,19 +121,27 @@ func needsDownload(_ target: URL) throws -> Bool {
     return values.isUbiquitousItem == true && values.ubiquitousItemDownloadingStatus != .current
 }
 
+/// Asks macOS for a file's contents when they are not on this Mac, without waiting for them.
+/// `true` when they were not here.
+func requestContents(_ target: URL) throws -> Bool {
+    guard try needsDownload(target) else { return false }
+    try? fm.startDownloadingUbiquitousItem(at: target)
+    return true
+}
 func downloadOriginal(_ target: URL) throws {
     var target = target
     guard try needsDownload(target) else { return }
     try fm.startDownloadingUbiquitousItem(at: target)
     let start = DispatchTime.now().uptimeNanoseconds
-    while DispatchTime.now().uptimeNanoseconds - start < 20_000_000_000 {
+    // Open waits for as long as macOS needs (round 140.1 rule 3: the file opens by itself).
+    while DispatchTime.now().uptimeNanoseconds - start < 840_000_000_000 {
         target.removeAllCachedResourceValues()
         let values = try target.resourceValues(forKeys: cloudKeys)
         if values.ubiquitousItemDownloadingStatus == .current { return }
         if let error = values.ubiquitousItemDownloadingError { throw error }
         Thread.sleep(forTimeInterval: 0.25)
     }
-    try fail("Still downloading from iCloud. Open again when the download finishes")
+    try fail("macOS couldn't get this file ready to open. Try Open again")
 }
 func checked(_ r:[String:Any],_ u:URL)throws->[String:Any] {
     guard let expected=r["identity"] as? [String:Any] else {try fail("Missing file identity")}
@@ -192,11 +199,21 @@ func selectedItems(_ focused: AXUIElement) -> [AXUIElement] {
 }
 
 func selectedURL(_ item: AXUIElement) throws -> URL {
-    guard let raw = ax(item, kAXURLAttribute) else {
-        try fail("macOS did not provide the selected file URL. Use Services")
-    }
+    let raw = ax(item, kAXURLAttribute)
     if let target = raw as? URL, target.isFileURL { return target }
     if let text = raw as? String, let target = URL(string: text), target.isFileURL { return target }
+    // After RichCleaner writes a note inside a file (a PDF's note replaces the file object), Finder
+    // keeps that Desktop icon without a usable URL for a long while: measured in the round 140.1
+    // guest walk, still unavailable 20 seconds later, so the key on a described file failed. The
+    // icon still carries its file name, and a selection is only ever taken directly on the Desktop
+    // (selectionPayload checks that again), so the Desktop file of that name is the selected file.
+    if let name = axString(item, "AXFilename") ?? axString(item, kAXTitleAttribute),
+       !name.isEmpty, !name.contains("/"), name != ".", name != ".." {
+        let desktop = try fm.url(for: .desktopDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        let target = desktop.appendingPathComponent(name)
+        if fm.fileExists(atPath: target.path) { return target }
+    }
+    if raw == nil { try fail("macOS did not provide the selected file URL. Use Services") }
     try fail("The selected file URL is unavailable. Use Services")
 }
 
@@ -211,7 +228,10 @@ func selectionPayload(_ urls: [URL]) throws -> [String: Any] {
         guard target.deletingLastPathComponent() == desktop else {
             try fail("Select files directly on your Desktop")
         }
-        let id = try identity(target)
+        // Describing a file never needs its contents (round 140.1 rule 1); macOS is asked for them
+        // now, for the note written inside the file afterward.
+        _ = try? requestContents(target)
+        let id = try identity(target, local: false)
         guard let volume = id["volume"] as? UInt64, let object = id["object"] as? UInt64,
               objects.insert([volume, object]).inserted else {
             try fail("The selection includes two names for the same file")
@@ -286,6 +306,15 @@ func main(_ r:[String:Any])throws->[String:Any] {
         return ["path":root.path]
     case "inspect":return try identity(url(string(r,"path")))
     case "scheduled-original":return try scheduledOriginal(r)
+    case "resolve-move":
+        // Where the original is now, for a rename: its identity without needing its contents.
+        let (target, _) = try original(r)
+        let remote = try requestContents(target)
+        return ["path":target.path,"identity":try identity(target, local: false),"download":remote]
+    case "prefetch":
+        // RichCleaner shows this file: ask macOS for its contents so Open is usually instant.
+        let (target, _) = try original(r)
+        return ["download":try requestContents(target)]
     case "resolve", "resolve-local", "open-check", "open-location":
         var (target, actual) = try original(r)
         if r["action"] as? String == "resolve-local", try needsDownload(target) {
@@ -296,7 +325,7 @@ func main(_ r:[String:Any])throws->[String:Any] {
         }
         if r["action"] as? String == "open-location" {
             try downloadOriginal(target)
-            // The file may have moved or been replaced while iCloud was downloading.
+            // The file may have moved or been replaced while macOS fetched its contents.
             (target, actual) = try original(r)
             try same(actual, identity(target, makeBookmark: false), version: false)
         }
@@ -381,13 +410,16 @@ func main(_ r:[String:Any])throws->[String:Any] {
     case "rename":
         let source=try canonical(url(string(r,"path")));let destination=try canonical(url(string(r,"destination")))
         return try coordinate(source,destination) {a,b in
-            _=try checked(r,a);guard let b=b else {try fail("Missing destination")}
+            // A rename moves the name, never the contents: it is checked against the file as it
+            // is, whether or not its contents are on this Mac.
+            guard let described=r["identity"] as? [String:Any] else {try fail("Missing file identity")}
+            try same(described,identity(a,local:false));guard let b=b else {try fail("Missing destination")}
             var parent=stat();guard stat(b.deletingLastPathComponent().path,&parent)==0 else {try fail("Destination is unavailable")}
             let expected=r["identity"] as! [String:Any]
             guard (expected["volume"] as? NSNumber)?.uint32Value==UInt32(bitPattern:parent.st_dev) else {try fail("Choose a folder on the same disk as Desktop")}
             guard renameatx_np(AT_FDCWD,a.path,AT_FDCWD,b.path,UInt32(RENAME_EXCL))==0 else {if errno==EEXIST{try fail("destination-collision")};try fail(String(cString:strerror(errno)))}
             for parent in [a.deletingLastPathComponent(),b.deletingLastPathComponent()] {try flushFolder(parent)}
-            return try identity(b)
+            return try identity(b,local:false)
         }
     case "cleanup":
         let staged=try canonical(url(string(r,"path")))

@@ -9,10 +9,10 @@ use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
 mod batch;
@@ -92,6 +92,12 @@ pub struct Host {
     active: Mutex<Option<Active>>,
     view: Mutex<Value>,
     mutation: Mutex<()>,
+    /// Counts every panel view put on screen; a dismissal names the one it is for.
+    shown: AtomicU64,
+    /// Counts every request to let a finished panel leave, so only the latest timer acts.
+    leave: AtomicU64,
+    /// Whether RichScribe's key tap is listening for Escape on the panel's behalf.
+    escape: AtomicBool,
 }
 impl Default for Host {
     fn default() -> Self {
@@ -99,6 +105,9 @@ impl Default for Host {
             active: Mutex::new(None),
             view: Mutex::new(json!({"stage":"idle"})),
             mutation: Mutex::new(()),
+            shown: AtomicU64::new(0),
+            leave: AtomicU64::new(0),
+            escape: AtomicBool::new(false),
         }
     }
 }
@@ -134,6 +143,65 @@ fn link(app: &AppHandle, id: &str, action: &str, payload: Value) -> Result<(), S
 fn host(app: &AppHandle) -> Arc<Host> {
     app.state::<Arc<Host>>().inner().clone()
 }
+/// Round 140.1 rule 0: while a finished panel is on screen, Escape closes it even though the
+/// panel never takes the keyboard. RichScribe's key tap hears it, as it hears the RichScribe key.
+fn escape_watch(app: &AppHandle, h: &Host, on: bool) {
+    if h.escape.swap(on, Ordering::AcqRel) == on {
+        return;
+    }
+    if let Err(e) = link(app, "panel", "escape", json!({"on":on})) {
+        eprintln!("[richos] RichCleaner Escape: {e}");
+    }
+}
+/// The pointer is resting on the capture panel (it holds a finished panel on screen).
+fn pointer_on_panel(app: &AppHandle) -> bool {
+    let Some(panel) = app.get_webview_window(PANEL) else { return false };
+    let (Ok(pointer), Ok(at), Ok(size)) = (app.cursor_position(), panel.outer_position(), panel.outer_size()) else {
+        return false;
+    };
+    pointer.x >= at.x as f64
+        && pointer.y >= at.y as f64
+        && pointer.x < at.x as f64 + size.width as f64
+        && pointer.y < at.y as f64 + size.height as f64
+}
+/// Takes a finished panel off the screen. Nothing about the file changes. `shown` names the
+/// view the user dismissed; a newer view on screen by then stays.
+fn dismiss(app: &AppHandle, shown: u64) {
+    let h = host(app);
+    if h.shown.load(Ordering::Acquire) != shown {
+        return;
+    }
+    h.leave.fetch_add(1, Ordering::AcqRel);
+    escape_watch(app, &h, false);
+    drop(app.emit_to(PANEL, "cleaner-leave", json!({"shown":shown})));
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // The panel fades for 220 ms (`.kd-leaving`) before it is ordered out.
+        std::thread::sleep(Duration::from_millis(240));
+        let h = host(&app);
+        {
+            let mut view = h.view.lock().unwrap_or_else(|p| p.into_inner());
+            if h.shown.load(Ordering::Acquire) != shown {
+                return;
+            }
+            *view = json!({"stage":"idle","shown":shown});
+        }
+        let handle = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || {
+            if host(&handle).shown.load(Ordering::Acquire) != shown {
+                return;
+            }
+            if let Some(window) = handle.get_webview_window(PANEL) {
+                if let Ok(ns) = window.ns_window() {
+                    crate::dictation::appkit::Win(ns as *mut _).hide();
+                }
+            }
+            drop(handle.emit_to(PANEL, EVENT, json!({"stage":"idle","shown":shown})));
+        }) {
+            eprintln!("[richos] RichCleaner panel: {e}");
+        }
+    });
+}
 fn show(app: &AppHandle, mut value: Value) {
     let h = host(app);
     let previous = h.view.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -151,6 +219,9 @@ fn show(app: &AppHandle, mut value: Value) {
         && (matches!(value["stage"].as_str(), Some("choosing" | "filing"))
             || same && previous["quiet"] == true);
     value["quiet"] = json!(quiet);
+    value["shown"] = json!(h.shown.fetch_add(1, Ordering::AcqRel) + 1);
+    h.leave.fetch_add(1, Ordering::AcqRel);
+    escape_watch(app, &h, false);
     *h.view.lock().unwrap_or_else(|p| p.into_inner()) = value.clone();
     if let Err(e) = app.emit(EVENT, &value) {
         eprintln!("[richos] RichCleaner state: {e}");
@@ -232,6 +303,8 @@ fn located(app: &AppHandle, entry: &mut Entry, path: PathBuf) {
         if entry.path.parent() != path.parent() {
             entry.scheduled = None;
         }
+        // Found again, somewhere: it is no longer a file RichCleaner could not find.
+        entry.not_moved = None;
         if let Some(parent) = path.parent() {
             entry.folder = settings(app)
                 .ok()
@@ -564,6 +637,7 @@ pub fn on_message(app: &AppHandle, message: Option<&ToolMessage>) {
             }
         }
         "canceled" => canceled(app, id),
+        "dismiss" => dismiss(app, host(app).shown.load(Ordering::Acquire)),
         "error" => error(
             app,
             id,
@@ -587,7 +661,9 @@ fn begin_target(app: &AppHandle, id: &str, target: Value) -> Result<(), String> 
     let path = PathBuf::from(target["path"].as_str().ok_or("No file was selected")?);
     let identity: Identity =
         serde_json::from_value(target["identity"].clone()).map_err(|e| e.to_string())?;
-    if !identity.unchanged(&native.inspect(&path)?) {
+    // Describing a file never waits for its contents (round 140.1 rule 1).
+    let (_, current, remote) = native.resolve_move(&path, &identity)?;
+    if !identity.still(&current, remote) {
         return Err("The selected file changed. Try again".into());
     }
     let h = host(app);
@@ -613,10 +689,11 @@ fn begin_target(app: &AppHandle, id: &str, target: Value) -> Result<(), String> 
             }
             let mut db = db;
             db.save(&entry)?;
+            // Round 140.1 rule 10: the key on a file already described says so, with its time.
             finish(
                 app,
                 id,
-                json!({"id":id,"stage":if entry.scheduled.is_some(){"scheduled"}else if entry.phase==Phase::Filed{"filed"}else{"draft"},"entry":entry,"noteSaved":true,"file":{"path":entry.path,"name":entry.path.file_name().map(|v|v.to_string_lossy())}}),
+                json!({"id":id,"stage":if entry.scheduled.is_some(){"scheduled"}else if entry.phase==Phase::Filed{"filed"}else{"draft"},"entry":entry,"noteSaved":true,"already":entry.scheduled.is_some(),"file":{"path":entry.path,"name":entry.path.file_name().map(|v|v.to_string_lossy())}}),
             );
             return Ok(());
         }
@@ -1041,7 +1118,7 @@ fn open_original(app: &AppHandle, native: &Native, id: &str, reveal: bool) -> Re
     let path = native.open_location(&entry.path, &entry.identity, reveal, || {
         drop(app.emit("rich://cleaner-download", json!({"id":id})));
     })?;
-    // The native helper may have waited for iCloud. Recheck the catalog and path
+    // The native helper may have waited for macOS to fetch the contents. Recheck the catalog and path
     // under the same lock as file changes before handing the path to macOS.
     let h = host(app);
     let _guard = h.mutation.lock().map_err(|_| "File operations unavailable")?;
@@ -1097,6 +1174,7 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
         for entry in db.waiting(None)?.into_iter().filter(|entry| entry.batch_id.as_deref() == Some(id.as_str())) {
             let entry_id = entry.id.clone();
             match schedule::change(&mut db, &native, entry, MoveTime::Now) {
+                Ok(saved) if saved.not_moved.is_some() => failed += 1,
                 Ok(saved) if saved.scheduled.is_some() => waiting += 1,
                 Ok(saved) if saved.inbox => inbox += 1,
                 Ok(_) => filed += 1,
@@ -1119,6 +1197,20 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
         return serde_json::to_value(result?).map_err(|e| e.to_string());
     }
     match action.as_str() {
+        // Show on Desktop for a file RichCleaner left alone (a different file has its name now):
+        // its place on the Desktop, never a check that it is the file that was described.
+        "show-place" => {
+            let mut command = std::process::Command::new("/usr/bin/open");
+            if entry.path.exists() {
+                command.arg("-R").arg(&entry.path);
+            } else {
+                command.arg(entry.path.parent().ok_or("Desktop unavailable")?);
+            }
+            if !command.status().map_err(|e| e.to_string())?.success() {
+                return Err("macOS could not show the file".into());
+            }
+            return serde_json::to_value(entry).map_err(|e| e.to_string());
+        }
         "locate" => {
             use tauri_plugin_dialog::DialogExt;
             if let Some(path) = app
@@ -1135,6 +1227,7 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
                 located(&app, &mut entry, path);
                 entry.identity = actual;
                 entry.problem = None;
+                entry.not_moved = None;
                 db.save(&entry)?;
                 if batch::skip(&h, &id) {
                     entry = cleaner::cancel_sort(&mut db, &id)?;
@@ -1304,6 +1397,68 @@ pub fn cleaner_panel_size(app: AppHandle, w: f64, h: f64) -> Result<(), String> 
     }
     Ok(())
 }
+/// A finished panel was painted (`shown` names it): it leaves by itself after `seconds` (5, or
+/// 10 for a problem) unless the pointer rests on it, and Escape closes it (round 140.1 rule 0).
+#[richos_command::command]
+pub fn cleaner_panel_leave(app: AppHandle, shown: u64, seconds: u64) -> Result<(), String> {
+    let h = host(&app);
+    if h.shown.load(Ordering::Acquire) != shown {
+        return Ok(());
+    }
+    let token = h.leave.fetch_add(1, Ordering::AcqRel) + 1;
+    escape_watch(&app, &h, true);
+    let wait = Duration::from_secs(seconds.clamp(1, 30));
+    std::thread::spawn(move || {
+        let mut away = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(200));
+            let h = host(&app);
+            if h.leave.load(Ordering::Acquire) != token || h.shown.load(Ordering::Acquire) != shown {
+                return;
+            }
+            if pointer_on_panel(&app) {
+                away = Instant::now();
+            } else if away.elapsed() >= wait {
+                dismiss(&app, shown);
+                return;
+            }
+        }
+    });
+    Ok(())
+}
+/// The panel is at work again (Move it now shows Filing to … while the file moves): a finished
+/// panel's timer and Escape stop, so a slow move keeps its progress and then its result on screen.
+#[richos_command::command]
+pub fn cleaner_panel_busy(app: AppHandle, shown: u64) -> Result<(), String> {
+    let h = host(&app);
+    if h.shown.load(Ordering::Acquire) == shown {
+        h.leave.fetch_add(1, Ordering::AcqRel);
+        escape_watch(&app, &h, false);
+    }
+    Ok(())
+}
+/// The panel's close button (or Escape in the panel itself).
+#[richos_command::command]
+pub fn cleaner_panel_dismiss(app: AppHandle, shown: u64) -> Result<(), String> {
+    dismiss(&app, shown);
+    Ok(())
+}
+/// RichCleaner shows this file (a finished panel, a row selected in the window): ask macOS for
+/// its contents now, so Open is usually instant (round 140.1 rule 2). Never waits for them.
+#[richos_command::command]
+pub fn cleaner_prefetch(app: AppHandle, id: String) -> Result<(), String> {
+    let entry = catalog(&app)?.get(&id)?;
+    Native::bundled()?.prefetch(&entry.path, &entry.identity).map(|_| ())
+}
+/// Sound settings, on its Input tab: the one button that fixes "I can't hear anything".
+#[richos_command::command]
+pub fn cleaner_open_sound() -> Result<(), String> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.sound?input")
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err("Sound settings did not open".into()) }
+}
 #[richos_command::command]
 pub fn cleaner_details(app: AppHandle, id: String, batch: Option<bool>) -> Result<Value, String> {
     let h = host(&app);
@@ -1319,6 +1474,8 @@ pub fn cleaner_details(app: AppHandle, id: String, batch: Option<bool>) -> Resul
             if path != e.path {
                 located(&app, &mut e, path);
                 db.save(&e)?;
+                // The list beside these details shows the file where it was found too.
+                drop(app.emit(EVENT, json!({"stage":"library-changed"})));
             }
             Ok(json!({"entry":e,"available":true}))
         }

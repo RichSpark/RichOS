@@ -92,6 +92,10 @@ impl Native {
             .cloned()
             .ok_or("Native answer is missing".into())
     }
+    /// Ask macOS for an original's contents, without waiting, so opening it is usually instant.
+    pub fn prefetch(&self, path: &Path, identity: &Identity) -> Result<bool> {
+        Ok(self.request(json!({"action":"prefetch","path":path,"identity":identity}))?["download"] == true)
+    }
     pub fn request(&self, value: Value) -> Result<Value> {
         self.call(value, Duration::from_secs(30), &AtomicBool::new(false))
     }
@@ -105,7 +109,9 @@ impl Native {
         let mut answer = self.request(json!({"action":action,"path":path,"identity":identity}))?;
         if answer["download"] == true {
             downloading();
-            answer = self.request(json!({"action":"open-location","path":path,"identity":identity}))?;
+            // As long as macOS takes to fetch the contents (the helper gives up at 14 minutes).
+            answer = self.call(json!({"action":"open-location","path":path,"identity":identity}),
+                Duration::from_secs(900), &AtomicBool::new(false))?;
         }
         Ok(PathBuf::from(
             answer["path"].as_str().ok_or("Locate the original file")?,
@@ -144,6 +150,12 @@ impl Files for Native {
         let resolved = PathBuf::from(answer["path"].as_str().ok_or("Locate the original file")?);
         let actual = serde_json::from_value(answer["identity"].clone()).map_err(|e| e.to_string())?;
         Ok((resolved, actual))
+    }
+    fn resolve_move(&self, path: &Path, identity: &Identity) -> Result<(PathBuf, Identity, bool)> {
+        let answer = self.request(json!({"action":"resolve-move","path":path,"identity":identity}))?;
+        let resolved = PathBuf::from(answer["path"].as_str().ok_or("Locate the original file")?);
+        let actual = serde_json::from_value(answer["identity"].clone()).map_err(|e| e.to_string())?;
+        Ok((resolved, actual, answer["download"] == true))
     }
     fn destination(
         &self,
@@ -211,8 +223,13 @@ impl Files for Native {
         serde_json::from_value(self.request(json!({"action":"replace","path":e.path,"identity":e.identity,"staged":staged.path,"stagedIdentity":staged.identity}))?).map_err(|e|e.to_string())
     }
     fn rename(&self, source: &Path, destination: &Path, identity: &Identity) -> Result<Identity> {
-        serde_json::from_value(self.request(
+        // A rename on one disk is instant. If macOS ever holds one until a file's contents are
+        // here (round 140.1's "Filing to …" case), it is given the time it takes rather than
+        // being cut off at the ordinary 30 seconds.
+        serde_json::from_value(self.call(
             json!({"action":"rename","path":source,"destination":destination,"identity":identity}),
+            Duration::from_secs(600),
+            &AtomicBool::new(false),
         )?)
         .map_err(|e| e.to_string())
     }

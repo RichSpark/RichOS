@@ -36,6 +36,12 @@ impl Identity {
     pub fn unchanged(&self, b: &Self) -> bool {
         self.same_content(b) && self.changed == b.changed
     }
+    /// Still the file that was described. macOS taking its contents off this Mac (`remote`)
+    /// changes only the status time, so then the same object, size and modification time is
+    /// enough. Round 140.1 rule 1.
+    pub fn still(&self, b: &Self, remote: bool) -> bool {
+        self.unchanged(b) || (remote && self.same_content(b))
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,6 +108,15 @@ pub struct Entry {
     pub pending_sort: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled: Option<ScheduledMove>,
+    /// Why a waiting file was not moved, in two words the window turns into sentences:
+    /// `missing` (no longer on the Desktop) or `different-file` (another file has its name).
+    /// Round 140.1 rule 7: a raw system error is never what the user reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_moved: Option<String>,
+    /// The file was moved while its contents were not on this Mac (a rename never needs them),
+    /// so the note still has to be written inside it once macOS has them. Round 140.1 rule 1.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_later: bool,
 }
 impl Entry {
     pub fn new(path: PathBuf, identity: Identity, note: String) -> Result<Self> {
@@ -127,6 +142,8 @@ impl Entry {
             return_phase: None,
             pending_sort: false,
             scheduled: None,
+            not_moved: None,
+            note_later: false,
         })
     }
 
@@ -191,6 +208,12 @@ pub trait Files {
         let resolved = self.resolve(path, identity)?;
         let actual = self.inspect(&resolved)?;
         Ok((resolved, actual))
+    }
+    /// Where the original is now, for a move: a rename on one disk needs no contents, so this
+    /// never waits for a download. `true` when the contents are not on this Mac yet (macOS has
+    /// been asked for them).
+    fn resolve_move(&self, path: &Path, identity: &Identity) -> Result<(PathBuf, Identity, bool)> {
+        self.resolve_local(path, identity).map(|(path, actual)| (path, actual, false))
     }
     fn destination(&self, root: &Path, parts: &[String], name: &std::ffi::OsStr)
         -> Result<PathBuf>;
@@ -288,9 +311,15 @@ pub fn file(
     if !matches!(e.phase, Phase::Draft | Phase::Choosing | Phase::Filed) {
         return Err("This file has an operation to recover first".into());
     }
-    let (path, actual) = fs.resolve_local(&e.path, &e.identity)?;
-    if !e.identity.unchanged(&actual) {
+    // A move is a rename on one disk, so it never waits for contents that are not on this Mac.
+    // macOS taking the contents off the Mac changes only the status time: the same object, size
+    // and modification time is still the file that was described.
+    let (path, actual, remote) = fs.resolve_move(&e.path, &e.identity)?;
+    if !e.identity.still(&actual, remote) {
         return Err("The file changed. Your saved note is still here".into());
+    }
+    if remote {
+        e.identity = actual;
     }
     if e.scheduled.is_some() && path.parent() != e.path.parent() {
         return Err("The original is no longer on your Desktop".into());
@@ -338,8 +367,11 @@ pub fn file(
     // Keep the explanation in the same durable intent as the Inbox destination.
     e.problem = reason;
     e.phase = Phase::Prepared;
+    let prepared = e.scheduled.as_ref().is_some_and(|scheduled| scheduled.note_prepared);
+    // Writing the note needs the contents: without them it happens later, unseen.
+    e.note_later = remote && !prepared && has_note_field(&e.path);
     db.save(&e)?;
-    if !e.scheduled.as_ref().is_some_and(|scheduled| scheduled.note_prepared) {
+    if !prepared && !remote {
         match fs.stage(&e) {
             Ok(Some(staged)) => {
                 e.staged = Some(staged.clone());
@@ -384,10 +416,11 @@ pub fn file(
     e.pending_sort = false;
     e.phase = Phase::Filed;
     e.scheduled = None;
+    e.not_moved = None;
     e.intended = None;
     e.updated = crate::util::now_millis();
     db.save(&e)?;
-    let (resolved, actual) = fs.resolve_local(&e.path, &e.identity)?;
+    let (resolved, actual, _) = fs.resolve_move(&e.path, &e.identity)?;
     if resolved != e.path || !e.identity.same_content(&actual) {
         return Err("The moved file needs location recovery".into());
     }
@@ -397,6 +430,47 @@ pub fn file(
         db.save(&saved)?;
     }
     Ok(saved)
+}
+/// Whether RichCleaner writes notes inside this kind of file at all.
+pub fn has_note_field(path: &Path) -> bool {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+    EXTENSIONS.contains(&ext.as_str())
+}
+/// Writes the notes of files that were moved before their contents were on this Mac, once
+/// macOS has the contents. Asking where the file is asks macOS for its contents again, so a
+/// file still without them simply waits for the next pass. Nothing here is shown to the user
+/// beyond the note line becoming current. Returns how many notes were written.
+pub fn write_later_notes(db: &mut Catalog, fs: &impl Files) -> Result<usize> {
+    let mut written = 0;
+    for mut e in db.note_later()? {
+        if !matches!(e.phase, Phase::Draft | Phase::Filed) {
+            continue;
+        }
+        let Ok((path, actual, remote)) = fs.resolve_move(&e.path, &e.identity) else { continue };
+        if remote {
+            continue;
+        }
+        e.note_later = false;
+        if !e.identity.same_content(&actual) {
+            // Changed since it was described: the note stays in RichOS, as for any edit elsewhere.
+            if e.projection.mode == "embedded" {
+                e.projection.mode = "older".into();
+            }
+            db.save(&e)?;
+            continue;
+        }
+        e.path = path;
+        e.identity = actual;
+        db.save(&e)?;
+        let mut saved = project_note_in_place(db, fs, e)?;
+        // A file still waiting on the Desktop now carries its note, so its move needs no rewrite.
+        if let Some(scheduled) = saved.scheduled.as_mut() {
+            scheduled.note_prepared = saved.projection.mode == "embedded";
+            db.save(&saved)?;
+        }
+        written += 1;
+    }
+    Ok(written)
 }
 fn relocate(db: &mut Catalog, fs: &impl Files, e: &mut Entry) -> Result<()> {
     for _ in 0..16 {
@@ -426,8 +500,13 @@ pub fn store_inbox(db: &mut Catalog, fs: &impl Files, id: &str, root: &Path) -> 
     if e.phase != Phase::Draft {
         return Err("This file is already being handled".into());
     }
-    if !e.identity.unchanged(&fs.inspect(&e.path)?) {
+    let (_, current, remote) = fs.resolve_move(&e.path, &e.identity)?;
+    if !e.identity.still(&current, remote) {
         return Err("The selected file changed. Its note is saved".into());
+    }
+    if remote {
+        e.identity = current;
+        e.note_later = has_note_field(&e.path);
     }
     let destination = fs.destination(
         root,
@@ -495,6 +574,15 @@ pub fn edit(db: &mut Catalog, fs: &impl Files, id: &str, note: String) -> Result
             return Ok(e);
         }
     };
+    // Writing the corrected note needs the contents: without them it happens later, unseen.
+    if fs.resolve_move(&e.path, &e.identity).is_ok_and(|(_, _, remote)| remote) {
+        if let Some(scheduled) = e.scheduled.as_mut() {
+            scheduled.note_prepared = false;
+        }
+        e.note_later = true;
+        db.save(&e)?;
+        return Ok(e);
+    }
     project_note_in_place(db, fs, e)
 }
 
@@ -507,6 +595,13 @@ pub fn schedule_note(db: &mut Catalog, fs: &impl Files, mut entry: Entry, mut sc
     };
     entry.scheduled = Some(scheduled.clone());
     db.save(&entry)?;
+    // Without the contents on this Mac the note is written when the file moves (or later still),
+    // never waited for now.
+    if fs.resolve_move(&entry.path, &entry.identity).is_ok_and(|(_, _, remote)| remote) {
+        entry.note_later = has_note_field(&entry.path);
+        db.save(&entry)?;
+        return Ok(entry);
+    }
     let mut saved = project_note_in_place(db, fs, entry)?;
     scheduled.note_prepared = true;
     saved.scheduled = Some(scheduled);
@@ -568,8 +663,8 @@ pub fn undo(db: &mut Catalog, fs: &impl Files, id: &str) -> Result<Entry> {
         return Err("This filing has not completed".into());
     }
     let previous = e.undo.clone().ok_or("There is no filing to undo")?;
-    e.path = fs.resolve(&e.path, &e.identity)?;
-    let now = fs.inspect(&e.path)?;
+    let (path, now, _) = fs.resolve_move(&e.path, &e.identity)?;
+    e.path = path;
     if !e.identity.same_content(&now) {
         return Err("The filed object changed. Nothing was moved".into());
     }
@@ -1532,6 +1627,112 @@ mod tests {
             let db = Catalog::open(&path).unwrap();
             assert_eq!(db.search("Accepted",0,65536).unwrap().total,8);
         }
+    }
+
+    /// Round 140.1 rule 1: a file whose contents are not on this Mac moves at once, by rename,
+    /// and its note is written inside it later, once macOS has the contents.
+    struct Remote {
+        place: std::cell::RefCell<PathBuf>,
+        identity: std::cell::RefCell<Identity>,
+        remote: std::cell::Cell<bool>,
+        staged: std::cell::Cell<usize>,
+    }
+    impl Files for Remote {
+        fn inspect(&self, path: &Path) -> Result<Identity> {
+            if self.remote.get() {
+                return Err("The file is downloading. Try again when it is available".into());
+            }
+            if path == *self.place.borrow() { Ok(self.identity.borrow().clone()) } else { Err("Missing".into()) }
+        }
+        fn resolve(&self, path: &Path, _: &Identity) -> Result<PathBuf> {
+            if path == *self.place.borrow() { Ok(path.into()) } else { Err("Locate the original file".into()) }
+        }
+        fn resolve_move(&self, path: &Path, identity: &Identity) -> Result<(PathBuf, Identity, bool)> {
+            Ok((self.resolve(path, identity)?, self.identity.borrow().clone(), self.remote.get()))
+        }
+        fn destination(&self, root: &Path, parts: &[String], name: &std::ffi::OsStr) -> Result<PathBuf> {
+            Ok(parts.iter().fold(root.to_path_buf(), |p, n| p.join(n)).join(name))
+        }
+        fn stage(&self, entry: &Entry) -> Result<Option<Staged>> {
+            assert!(!self.remote.get(), "Writing the note must wait for the contents");
+            self.staged.set(self.staged.get() + 1);
+            Ok(Some(Staged { path: PathBuf::from("/tmp/staged"), identity: entry.identity.clone(), projection: entry.projection.clone() }))
+        }
+        fn annotate(&self, entry: &Entry, staged: &Staged) -> Result<Staged> {
+            Ok(Staged { projection: Projection { mode: "embedded".into(), reason: String::new(), previous: String::new(), written: entry.note.clone() }, ..staged.clone() })
+        }
+        fn replace(&self, _: &Entry, _: &Staged) -> Result<Identity> {
+            let mut identity = self.identity.borrow_mut();
+            identity.changed = "after-note".into();
+            Ok(identity.clone())
+        }
+        fn rename(&self, source: &Path, destination: &Path, identity: &Identity) -> Result<Identity> {
+            assert_eq!(source, *self.place.borrow());
+            assert!(identity.unchanged(&self.identity.borrow()), "The rename checks the file as it is now");
+            *self.place.borrow_mut() = destination.into();
+            Ok(self.identity.borrow().clone())
+        }
+        fn cleanup(&self, _: &Staged) -> Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn a_file_without_its_contents_moves_now_and_gets_its_note_later() {
+        let f = Fixture::new();
+        let mut db = f.db();
+        let e = entry("/Desktop/lease.pdf", "Signed lease renewal", 21);
+        db.save(&e).unwrap();
+        // Taking the contents off the Mac changed only the status time.
+        let mut evicted = e.identity.clone();
+        evicted.changed = "2".into();
+        let disk = Remote {
+            place: std::cell::RefCell::new(e.path.clone()),
+            identity: std::cell::RefCell::new(evicted),
+            remote: std::cell::Cell::new(true),
+            staged: std::cell::Cell::new(0),
+        };
+        let filed = file(&mut db, &disk, &e.id, Path::new("/Docs/RichCleaner"), &FilingChoice::category("Legal", vec![], false)).unwrap();
+        assert_eq!(filed.phase, Phase::Filed);
+        assert_eq!(filed.path, PathBuf::from("/Docs/RichCleaner/Legal/lease.pdf"));
+        assert_eq!(*disk.place.borrow(), filed.path, "moved by rename without the contents");
+        assert!(filed.note_later && disk.staged.get() == 0);
+        assert_eq!(write_later_notes(&mut db, &disk).unwrap(), 0, "still waiting for the contents");
+        disk.remote.set(false);
+        assert_eq!(write_later_notes(&mut db, &disk).unwrap(), 1);
+        let saved = db.get(&e.id).unwrap();
+        assert!(!saved.note_later);
+        assert_eq!(saved.projection.mode, "embedded");
+        assert_eq!(saved.phase, Phase::Filed);
+        assert_eq!(disk.staged.get(), 1);
+        assert!(db.note_later().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_waiting_file_without_its_contents_gets_its_note_while_it_waits() {
+        let f = Fixture::new();
+        let mut db = f.db();
+        let e = entry("/Desktop/lease.pdf", "Signed lease renewal", 22);
+        db.save(&e).unwrap();
+        let disk = Remote {
+            place: std::cell::RefCell::new(e.path.clone()),
+            identity: std::cell::RefCell::new(e.identity.clone()),
+            remote: std::cell::Cell::new(true),
+            staged: std::cell::Cell::new(0),
+        };
+        let never = ScheduledMove {
+            choice: MoveTime::Never, due_at: None, root: PathBuf::from("/Docs/RichCleaner"),
+            destination: FilingChoice::category("Legal", vec![], false), failed: false, retry_at: None,
+            note_prepared: false,
+        };
+        let current = db.get(&e.id).unwrap();
+        let saved = schedule_note(&mut db, &disk, current, never).unwrap();
+        assert!(saved.note_later && disk.staged.get() == 0, "nothing waits for the contents");
+        disk.remote.set(false);
+        assert_eq!(write_later_notes(&mut db, &disk).unwrap(), 1, "a file set to Never still gets its note");
+        let saved = db.get(&e.id).unwrap();
+        assert!(!saved.note_later);
+        assert_eq!(saved.projection.mode, "embedded");
+        assert!(saved.scheduled.as_ref().is_some_and(|scheduled| scheduled.note_prepared), "its move needs no rewrite");
+        assert_eq!(*disk.place.borrow(), e.path, "it stays on the Desktop");
     }
 
 }

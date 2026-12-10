@@ -203,7 +203,7 @@ async function main() {
       window.RichFiles.downloading("saved-note");
       el.closest(".tl-rfiles").replaceWith(window.__libraryRender());
     });
-    assertEqual(await card.locator(".tl-rfile-meta").textContent(), "Downloading from iCloud…");
+    assertEqual(await card.locator(".tl-rfile-meta").textContent(), "Opening…", "the wait never names where the contents come from");
     await card.locator(".tl-rfile-main").click();
     assertEqual(await page.evaluate(() => window.__libraryOpenCount), 1, "a rebuilt card must not open twice");
     await page.evaluate(() => window.__libraryReject("Locate the original file"));

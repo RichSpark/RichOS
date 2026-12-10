@@ -59,10 +59,12 @@
     }
   }
 
+  // macOS is still fetching a RichCleaner original's contents: the card keeps saying Opening…, never
+  // where the contents come from (RichCleaner round 140.1 rule 1).
   function downloading(id) {
     for (const [key, status] of libraryStatus) {
-      if (status.file === id && status.state === "opening" && status.text !== "Downloading from iCloud…") {
-        updateLibraryStatus(key, { ...status, text: "Downloading from iCloud…" });
+      if (status.file === id && status.state === "opening" && status.text !== "Opening…") {
+        updateLibraryStatus(key, { ...status, text: "Opening…" });
       }
     }
   }
