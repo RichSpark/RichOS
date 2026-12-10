@@ -1482,6 +1482,33 @@ await atest('two calendars and two accounts keep independent cursors and event e
     assert.equal(getSyncState('google', 'calendar', path.join(zone, '_sync_state.json'), adapters[1].sourceInstanceId), 'token-1');
   } finally { fs.rmSync(zone, { recursive: true, force: true }); }
 });
+await atest('his own calendar label reaches the item by name, read from his calendar only when an event has one', async () => {
+  // richos-hq docs/prds/2026-12-10-call-to-company.md rung 1: a label named after one of his
+  // companies files the call there. An event names only the label id; the name is the calendar's.
+  const seen = [];
+  const adapter = new GoogleCalendarAdapter({ accountId: 'account-a', calendarId: 'primary', now,
+    client: { async getJson(url) {
+      const u = new URL(url);
+      seen.push(u.pathname);
+      if (u.pathname.endsWith('/calendars/primary')) {
+        assert.equal(u.searchParams.get('eventLabelVersion'), '1');
+        return { labelProperties: { eventLabels: [{ id: 'l-1', name: 'Lumen Labs', backgroundColor: '#123456' }] } };
+      }
+      assert.equal(u.searchParams.get('eventLabelVersion'), '1', 'the events name their label');
+      return { items: [{ ...EVENT_ORG, id: 'with-label', eventLabelId: 'l-1' }, { ...EVENT_ORG, id: 'plain' }], nextSyncToken: 't' };
+    } },
+  });
+  const { items } = await adapter.listChangesForCalendar('primary', null);
+  assert.deepEqual(seen, ['/calendar/v3/calendars/primary/events', '/calendar/v3/calendars/primary']);
+  assert.equal(adapter.toSourceItem(items[0]).content.structured.label, 'Lumen Labs');
+  assert.equal(adapter.toSourceItem(items[1]).content.structured.label, null);
+  // A pass with no event carrying a label asks nothing more.
+  seen.length = 0;
+  const quiet = new GoogleCalendarAdapter({ accountId: 'account-a', calendarId: 'primary', now,
+    client: { async getJson(url) { seen.push(new URL(url).pathname); return { items: [{ ...EVENT_ORG, id: 'plain' }], nextSyncToken: 't' }; } } });
+  await quiet.listChangesForCalendar('primary', null);
+  assert.equal(seen.length, 1);
+});
 await atest('legacy unscoped cursors are retired explicitly before a full source sync', async () => {
   const zone = tmp();
   try {
@@ -4976,6 +5003,15 @@ const MS_EVENT_TOMBSTONE = { id: 'AAMkAD_gone', '@removed': { reason: 'deleted' 
 function msCalendar(opts = {}) {
   return new MicrosoftCalendarAdapter({ client: graphMock([]), accountId: MS_ACCOUNT, now, calendarId: 'primary', ...opts });
 }
+
+test('his own Outlook categories are selected from Graph and kept on the item', () => {
+  // richos-hq docs/prds/2026-12-10-call-to-company.md rung 1: a category named after one of his
+  // companies files the call there. Graph returns categories only when they are selected.
+  assert.ok(EVENT_SELECT.includes('categories'));
+  const item = msCalendar().toSourceItem({ ...MS_EVENT_ORG, categories: ['Lumen Labs', ' ', 3] });
+  assert.deepEqual(item.content.structured.categories, ['Lumen Labs']);
+  assert.deepEqual(msCalendar().toSourceItem({ ...MS_EVENT_ORG }).content.structured.categories, []);
+});
 
 // =================================================================================================
 group('Microsoft transport (§4.3) — one choke point, and the redirect Google never had');

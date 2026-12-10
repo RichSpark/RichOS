@@ -100,7 +100,7 @@ export const DEFAULT_FORWARD_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 export const EVENT_SELECT = [
   'id', 'iCalUId', 'subject', 'body', 'bodyPreview', 'start', 'end', 'location', 'organizer', 'attendees',
   'isCancelled', 'isAllDay', 'isOrganizer', 'seriesMasterId', 'type', 'webLink', 'changeKey',
-  'lastModifiedDateTime', 'createdDateTime', 'sensitivity', 'showAs',
+  'lastModifiedDateTime', 'createdDateTime', 'sensitivity', 'showAs', 'categories',
 ];
 
 export class MicrosoftCalendarAdapter {
@@ -395,6 +395,9 @@ export class MicrosoftCalendarAdapter {
           seriesMasterId: raw.seriesMasterId || null,
           sensitivity: raw.sensitivity || null,
           showAs: raw.showAs || null,
+          // His own categories on his copy of the meeting: one named after a company of his
+          // files the call there (richos-hq docs/prds/2026-12-10-call-to-company.md, rung 1).
+          categories: Array.isArray(raw.categories) ? raw.categories.filter((c) => typeof c === 'string' && c.trim()).map((c) => c.trim()) : [],
           // The timezone Graph says it answered in, kept so a later reader can tell a correctly
           // converted time from one that was parsed as an unmarked local string.
           startTimeZone: raw.start && raw.start.timeZone ? String(raw.start.timeZone) : null,

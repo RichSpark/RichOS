@@ -265,7 +265,37 @@ export class GoogleCalendarAdapter {
       nextSyncToken = page.nextSyncToken || token || null;
       break;
     }
+    // HIS OWN LABEL on a meeting (Google's custom event labels): an event names only the label's
+    // id, and the name lives on his calendar (`labelProperties.eventLabels`). Read once per pass,
+    // only when an event in it carries a label. A label whose name is one of his companies files
+    // the call there (richos-hq docs/prds/2026-12-10-call-to-company.md, rung 1); reading his own
+    // label exposes nothing to anyone. A failed read leaves the events unlabeled, never unsynced.
+    if (items.some((ev) => ev && ev.eventLabelId)) {
+      const names = await this.labelNames(calendarId);
+      for (const ev of items) {
+        if (ev && ev.eventLabelId && names[ev.eventLabelId]) ev.eventLabelName = names[ev.eventLabelId];
+      }
+    }
     return { items, nextSyncState: { syncToken: nextSyncToken } };
+  }
+
+  /**
+   * The names of the custom labels defined on one of his calendars, by label id.
+   * @param {string} calendarId
+   * @returns {Promise<Record<string, string>>}
+   */
+  async labelNames(calendarId) {
+    try {
+      const u = new URL(`${API_BASE}/calendars/${encodeURIComponent(calendarId || this.calendarId)}`);
+      u.searchParams.set('eventLabelVersion', '1');
+      const calendar = await this.client.getJson(u.toString());
+      const labels = (calendar && calendar.labelProperties && calendar.labelProperties.eventLabels) || [];
+      const out = {};
+      for (const l of labels) if (l && typeof l.id === 'string' && typeof l.name === 'string' && l.name.trim()) out[l.id] = l.name.trim();
+      return out;
+    } catch {
+      return {};
+    }
   }
 
   /** Build the events.list URL. Full sync (no token) uses a bounded timeMin window; delta uses syncToken. */
@@ -274,6 +304,7 @@ export class GoogleCalendarAdapter {
     u.searchParams.set('maxResults', String(this.maxResults));
     u.searchParams.set('singleEvents', 'true'); // expand recurrence so each instance is its own item
     u.searchParams.set('showDeleted', 'true'); // cancellations arrive as deletions → supersede/removal
+    u.searchParams.set('eventLabelVersion', '1'); // each event names his own label, if he gave it one
     if (syncToken) {
       u.searchParams.set('syncToken', syncToken);
     } else {
@@ -349,6 +380,8 @@ export class GoogleCalendarAdapter {
           start: ev.start || null,
           end: ev.end || null,
           recurringEventId: ev.recurringEventId || null,
+          // His own label's name, when he put one on it (see `labelNames`).
+          label: typeof ev.eventLabelName === 'string' && ev.eventLabelName ? ev.eventLabelName : null,
           meetingLinks: conferenceLinks(ev),
           cancelled,
         },
