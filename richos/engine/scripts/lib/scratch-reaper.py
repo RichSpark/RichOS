@@ -3049,28 +3049,9 @@ class Reaper(object):
             self.add(path, "build-cache-trash", size, DELETE,
                      "moved aside by a land; its detached deletion did not finish")
 
-        checkouts, unreadable = bc.live_checkouts(self.cfg["checkout_parents"],
-                                                  extra=walls.registered)
-        # A Codex checkout opened from a clone outside every checkout parent is found only
-        # under the declared Codex roots, and scan_codex_worktrees keeps it: so must its
-        # caches (review rv-20261210T211829Z-910ef291-d406).
-        for codex_root in self.cfg.get("codex_worktree_roots") or []:
-            if not os.path.isdir(codex_root):
-                continue
-            try:
-                os.listdir(codex_root)
-            except OSError as exc:
-                unreadable.append("%s: %s" % (codex_root, exc))
-                continue
-            checkouts = checkouts + codex_worktrees().checkouts([codex_root])[0]
-        live = set()
+        by_checkout, live, unreadable = self.live_cache_keys(bc, walls)
         # Kept for scan_codex_worktrees: a checkout it closes takes these rows with it.
-        self.build_cache_live = {"by_checkout": {}, "rows": [], "unreadable": unreadable}
-        for c in checkouts:
-            check_deadline()
-            keys = bc.keys_for(bc.anchors(c))
-            self.build_cache_live["by_checkout"][os.path.realpath(c)] = keys
-            live |= keys
+        self.build_cache_live = {"by_checkout": by_checkout, "rows": [], "unreadable": unreadable}
         for family, path, key in bc.keyed_folders(root, cargo_roots):
             check_deadline()
             if key in live:
@@ -3107,18 +3088,66 @@ class Reaper(object):
             planned.append(path)
 
         if cargo_roots:
-            self.plan_cargo_units(bc, cargo_roots, planned, walls, idle_s, usual=True)
+            self.plan_cargo_units(bc, cargo_roots, planned, walls, idle_s, usual=True,
+                                  live=live, unreadable=unreadable)
 
-    def plan_cargo_units(self, bc, cargo_roots, planned, walls, idle_s, usual):
+    def live_cache_keys(self, bc, walls):
+        """({checkout: keys}, every live key, [unreadable]) for the cache rows: every checkout
+        under the declared parents with its worktrees, every registered workspace, and every
+        Codex checkout under the declared Codex roots. One opened from a clone outside every
+        checkout parent is found only there, and scan_codex_worktrees keeps it: so must its
+        caches (review rv-20261210T211829Z-910ef291-d406)."""
+        checkouts, unreadable = bc.live_checkouts(self.cfg.get("checkout_parents") or [],
+                                                  extra=walls.registered)
+        for codex_root in self.cfg.get("codex_worktree_roots") or []:
+            if not os.path.isdir(codex_root):
+                continue
+            try:
+                os.listdir(codex_root)
+            except OSError as exc:
+                unreadable.append("%s: %s" % (codex_root, exc))
+                continue
+            checkouts = checkouts + codex_worktrees().checkouts([codex_root])[0]
+        by_checkout, live = {}, set()
+        for c in checkouts:
+            check_deadline()
+            keys = bc.keys_for(bc.anchors(c))
+            by_checkout[os.path.realpath(c)] = keys
+            live |= keys
+        return by_checkout, live, unreadable
+
+    @staticmethod
+    def owned_archives(bc, cargo_roots, live, unreadable):
+        """The RichFiles proof archives in the Cargo trees whose checkout lives or cannot be
+        ruled out. An archive is one checkout's own Cargo tree: it goes whole with its checkout
+        (keyed_folders) and no rule prunes its units while that checkout lives (review
+        rv-20261210T204322Z-c2a54c72-e440). A confirmed orphan's units stay eligible, so the
+        app's low-disk sweep can take them (review rv-20261210T212402Z-910ef291-dff5)."""
+        pattern = bc.CARGO_KEYED_FAMILIES["richfiles-archive"][1]
+        out = []
+        for name, d in bc.cargo_family_dirs(cargo_roots):
+            if name != "richfiles-archive":
+                continue
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                names = None
+            if unreadable or names is None:
+                out.append(d)
+                continue
+            for n in names:
+                m = pattern.match(n)
+                if not m or m.group("key") in live:
+                    out.append(os.path.join(d, n))
+        return out
+
+    def plan_cargo_units(self, bc, cargo_roots, planned, walls, idle_s, usual, live,
+                         unreadable):
         """The cargo-units rows: rule 2 (`usual`, the scheduled sweep only) and rule 3, the
         volume's floor (every sweep, the app's included). Every profile no build holds is
         measured once and both rules decide from that one reading."""
         free_profiles = []
-        # A RichFiles proof archive is one checkout's own Cargo tree: it goes whole with its
-        # checkout (keyed_folders) and no rule prunes its units while that checkout lives
-        # (review rv-20261210T204322Z-c2a54c72-e440).
-        archives = [d for name, d in bc.cargo_family_dirs(cargo_roots)
-                    if name == "richfiles-archive"]
+        archives = self.owned_archives(bc, cargo_roots, live, unreadable)
         for profile in bc.profile_dirs(cargo_roots, skip=list(planned) + archives):
             check_deadline()
             if self.app_spent(getattr(self, "app_until", None)):
@@ -4051,8 +4080,15 @@ class Reaper(object):
             bc = build_caches()
             if self.cargo_floor_short(bc, cargo_roots):
                 self.roots.extend(cargo_roots)
-                self.plan_cargo_units(bc, cargo_roots, [], Walls(cargo_roots),
-                                      self.cfg["build_cache_idle_hours"] * 3600, usual=False)
+                walls = Walls(cargo_roots)
+                live, unreadable = set(), []
+                # Only an archive needs the checkout inventory (owned_archives).
+                if any(name == "richfiles-archive"
+                       for name, _d in bc.cargo_family_dirs(cargo_roots)):
+                    _by_checkout, live, unreadable = self.live_cache_keys(bc, walls)
+                self.plan_cargo_units(bc, cargo_roots, [], walls,
+                                      self.cfg["build_cache_idle_hours"] * 3600, usual=False,
+                                      live=live, unreadable=unreadable)
         self.entries.sort(key=Entry.key)
         return self.entries
 

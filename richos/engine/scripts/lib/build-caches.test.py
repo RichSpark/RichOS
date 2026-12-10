@@ -451,6 +451,31 @@ class BuildCaches(unittest.TestCase):
             self.assertFalse(os.path.exists(f), f)
         for f in held + alive + mine:
             self.assertTrue(os.path.isdir(f), f)
+        # The app's low-disk sweep takes a confirmed orphan archive's idle units and never a
+        # live one's (rv-20261210T212402Z-910ef291-dff5).
+        removed = os.path.join(self.parents, "removed")
+        subprocess.run(git + ["worktree", "add", "-qb", "removed", removed],
+                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(git + ["worktree", "remove", removed], check=True)
+        orphan = os.path.join(self.proof_folders_for(removed)[2], "release")
+        orphan_dep = os.path.join(orphan, "deps", "libdep-00000000000000b0.rlib")
+        write(orphan_dep, b"x" * 65536)
+        write(os.path.join(orphan, ".fingerprint", "dep-00000000000000b0", "lib-dep"))
+        write(os.path.join(orphan, ".cargo-lock"), b"")
+        age_tree(os.path.dirname(orphan), 4 * DAY)
+        self.cfg_extra = {"codex_worktree_roots": [codex]}
+        with self.under_target(bc.units(orphan)[("unit", "00000000000000b0")]["bytes"]):
+            r = self.app_sweep()
+            plan = {e.path: e for e in r.entries}
+            self.assertEqual(plan[orphan].action, reaper.DELETE, plan[orphan].why)
+            for profile, _dep in old_units:
+                self.assertNotIn(profile, plan, profile)
+            with contextlib.redirect_stdout(io.StringIO()):
+                _d, _f, failures = self.apply(r)
+        self.assertEqual(failures, [])
+        self.assertFalse(os.path.exists(orphan_dep))
+        for _profile, dep in old_units:
+            self.assertTrue(os.path.isfile(dep), dep)
 
     def test_B8_an_unreadable_worktree_list_deletes_no_orphan(self):
         broken = os.path.join(self.parents, "broken")
@@ -602,7 +627,8 @@ class BuildCaches(unittest.TestCase):
         os.makedirs(data, exist_ok=True)
         r = object.__new__(reaper.Reaper)
         r.cfg = {"claude_roots": [], "build_cache_root": self.cache,
-                 "cargo_target_roots": [self.cargo], "build_cache_idle_hours": 72,
+                 "cargo_target_roots": [self.cargo], "checkout_parents": [self.parents],
+                 "build_cache_idle_hours": 72,
                  "build_cache_min_idle_hours": 2, "disk_primary_volume": "",
                  "disk_scale_extra_volumes": True}
         r.cfg.update(self.cfg_extra)
