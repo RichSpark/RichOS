@@ -32,6 +32,10 @@ THE STEPS, in one guest:
   idle       the rail says Idle within 25 s of the reply (ACTIVE_MS is 10 s after the last request)
   light      Settings > Light theme, then the rail, the card and both details again (*-light.png)
   measure    no turn open, the switch on, off, on, off, --idle seconds each (the card closed)
+  first-seconds  the switch on and RichScribe running, the app started, quit and started again;
+             the card opened as soon as the square is in the rail and its memory read about
+             twice a second for 30 s: RichOS, RichScribe and all apps together always have a
+             figure, never "-" (the CEO, 2026-12-10, added with that fix)
   off        the switch off: the square leaves the rail
   quit       the app is quit by its recorded pid and no richos-tauri process is left in the guest
 
@@ -57,7 +61,7 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-STEPS = ['identity', 'setup', 'off-turn', 'on', 'on-turn', 'details', 'idle', 'light', 'measure', 'off', 'quit']
+STEPS = ['identity', 'setup', 'off-turn', 'on', 'on-turn', 'details', 'idle', 'light', 'measure', 'first-seconds', 'off', 'quit']
 PROMPT = 'Write a plain paragraph of about 250 words on the history of tea. No tools, no headings.'
 
 # The guest's `ps`, once: every richos-tauri and WebKit process with its CPU time (seconds) and
@@ -349,6 +353,53 @@ def main():
             fact ={'rail_light': self.shot_name('rail-light.png'), 'square_said': self.square()}
             fact.update(self.card('light'))
             fact.update(self.details('light'))
+            return fact
+
+        def memory_words(self):
+            """The card's memory half's own words (its accessible name, which paintCard writes with
+            every figure: "Memory, all RichOS apps: 412 MB now, ... RichOS 301 MB, RichScribe 88 MB,
+            ..."), or None while the card is closed or has no memory reading yet."""
+            found = [n for n in self.ax('find', '--title', 'Memory, all RichOS apps', '--contains', '--role', 'AXButton', '--first')
+                     if n.get('role')]
+            return ' '.join(str(found[0].get(k) or '') for k in ('title', 'desc')).strip() if found else None
+
+        def step_first_seconds(self):
+            """The CEO, 2026-12-10: "The dashes next to RichOS and RichScribe only appear within the
+            first 20 seconds or so." With the switch on and RichScribe running (its test switch), the
+            app is started once so RichScribe publishes its WebKit services, then quit and started
+            again, as he restarts it: the second start reads the first start's publication first.
+            From that start, the card is opened by the pointer as soon as the square is in the rail
+            and its memory half's words are read about once a second until 30 s after the launch.
+            Pass: every reading names RichOS and RichScribe with a figure, and all apps together has
+            one; never "-"."""
+            self.settings_switch(True)
+            relaunch.relaunch(self.vm, environment={'RICHOS_DICTATION_TEST_ON': '1'})
+            self.until('RichScribe running', lambda: guest(self.vm, 'pgrep -f -- --richos-dictation || true', 30).strip(), 60, every=2)
+            time.sleep(25)  # RichScribe publishes within its 3 s retry once its windows have web processes
+            began = time.monotonic()
+            launched = relaunch.relaunch(self.vm)
+            rom = self.until('the My RichOS square after the start', lambda: self.present_id('rom-square') and self.node('rom-square'), 60, every=0.25)
+            square_at = round(time.monotonic() - began, 1)
+            self.hover(rom['x'] + rom['w'] / 2, rom['y'] + rom['h'] / 2)
+            readings = []
+            while time.monotonic() - began < 30:
+                words = self.memory_words()
+                readings.append({'t': round(time.monotonic() - began, 1), 'said': words})
+                if len(readings) == 1:
+                    self.shot('first-seconds-card.png')
+                time.sleep(0.5)
+            scribe_pids = guest(self.vm, 'pgrep -f -- --richos-dictation || true', 30).split()
+            said = [r for r in readings if r['said']]
+            if not said:
+                raise StepFailed('the card never showed its memory half within 30 s of the start: %s' % json.dumps(readings))
+            dashed = [r for r in said if ': - now' in r['said'] or 'RichOS -,' in r['said'] or 'RichScribe -,' in r['said']
+                      or 'RichScribe not open' in r['said']]
+            fact = {'app_pid': launched['pid'], 'square_in_rail_after_s': square_at, 'first_memory_words_after_s': said[0]['t'],
+                    'richscribe_pids': scribe_pids, 'readings': readings, 'card': 'first-seconds-card.png'}
+            if not scribe_pids:
+                raise StepFailed('RichScribe was not running after the second start: %s' % json.dumps(fact)[:1500])
+            if dashed:
+                raise StepFailed('"-" or "not open" for RichOS or RichScribe after the start: %s' % json.dumps(dashed)[:1500])
             return fact
 
         def step_off(self):
