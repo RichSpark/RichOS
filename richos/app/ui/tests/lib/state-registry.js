@@ -6993,4 +6993,5 @@ module.exports = [
   {"s": "· calendar ending", "c": "FRAGMENT", "why": "Part of a composed evidence label, selection summary or save receipt."},
   {"s": "” · Live text can still change.", "c": "FRAGMENT", "why": "Part of a composed evidence label, selection summary or save receipt."},
   {"s": "”. Check the recipient, terms, approved prices, tax and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me. The invitation lists", "c": "FRAGMENT", "why": "Part of the editable quote request inserted into the composer."},
+  {"s": "the panel has been observed since it became a panel, so its class was left as it is", "c": "NOT-RENDERED", "why": "The reason the RichCleaner panel is kept hidden instead of closed. It goes to the native log only and no window displays it."},
 ];

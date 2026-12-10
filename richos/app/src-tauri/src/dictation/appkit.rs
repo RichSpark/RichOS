@@ -188,7 +188,7 @@ impl Win {
         // `focusable`) stay where they are and are no longer read, because the new class answers
         // `canBecomeKeyWindow` itself. Main thread.
         unsafe {
-            object_setClass(self.0 as *mut c_void, class as *const AnyClass as *const c_void);
+            give_class(self.0, class);
             let mask: usize = msg_send![self.0, styleMask];
             let _: () = msg_send![self.0, setStyleMask: mask | NONACTIVATING_PANEL];
             let _: () = msg_send![self.0, setFloatingPanel: true];
@@ -207,10 +207,59 @@ impl Win {
             }
         }
     }
+
+    /// **Before a panel's window is destroyed: give it back the class it was built with.**
+    ///
+    /// WebKit and AppKit key-value observe a window from the moment its webview is in it
+    /// (`WKWindowVisibilityObserver` on "contentLayoutRect", AppKit on "_windowLayerContext"),
+    /// and each observer is registered under the class the window had then. [`Win::make_panel`]
+    /// changes that class afterwards, so when the window is destroyed as a panel, the webview's
+    /// removal throws NSRangeException ("Cannot remove an observer ... because it is not
+    /// registered as an observer") into the event loop, which ends the app. With its first class
+    /// back, the window is destroyed as any other window is. `Err` means it must not be
+    /// destroyed. Main thread.
+    pub fn retire_panel(self) -> Result<(), String> {
+        // SAFETY: a live NSWindow, on the main thread.
+        unsafe { restore(self.0) }
+    }
+}
+
+/// Every object [`give_class`] gave a class, with the class it had before and the one it was given.
+static BECAME: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
+
+/// Give `object` the class `class`, remembering the one it had, for [`restore`].
+///
+/// # Safety
+/// `object` is a live Objective-C object and `class` a class its memory fits.
+unsafe fn give_class(object: *mut AnyObject, class: &AnyClass) {
+    let given = class as *const AnyClass as *const c_void;
+    let had = object_setClass(object as *mut c_void, given);
+    let mut became = BECAME.lock().unwrap_or_else(|p| p.into_inner());
+    became.retain(|row| row.0 != object as usize);
+    became.push((object as usize, had as usize, given as usize));
+}
+
+/// Give `object` back the class it had before [`give_class`]. Nothing for an object that was never
+/// changed. Refused when its class is no longer the one it was given: something has observed it
+/// since, and then neither class can remove every observer.
+///
+/// # Safety
+/// `object` is a live Objective-C object.
+unsafe fn restore(object: *mut AnyObject) -> Result<(), String> {
+    let mut became = BECAME.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(at) = became.iter().position(|row| row.0 == object as usize) else { return Ok(()) };
+    let (_, had, given) = became[at];
+    if object_getClass(object as *const c_void) as usize != given {
+        return Err("the panel has been observed since it became a panel, so its class was left as it is".into());
+    }
+    object_setClass(object as *mut c_void, had as *const c_void);
+    became.remove(at);
+    Ok(())
 }
 
 extern "C" {
     fn object_setClass(obj: *mut c_void, cls: *const c_void) -> *const c_void;
+    fn object_getClass(obj: *const c_void) -> *const c_void;
 }
 
 extern "C-unwind" fn answer_yes(_: *mut AnyObject, _: Sel) -> Bool {
@@ -604,6 +653,45 @@ mod tests {
         }
         assert_eq!(key.name().to_str().unwrap(), "RichOSDictationKeyPanel");
         assert_eq!(never.name().to_str().unwrap(), "RichOSDictationPanel");
+    }
+
+    /// INVARIANT: an object that was being key-value observed when it was given another class has
+    /// its first class back before its observer is removed, so the removal finds the observer.
+    /// A panel's window is observed by WebKit before it becomes a panel, and destroyed as a panel
+    /// its webview's removal threw NSRangeException and ended RichOS. Without `restore`, the
+    /// removal here throws the same exception and ends this test process.
+    #[test]
+    fn an_observed_object_gets_its_first_class_back_before_its_observer_is_removed() {
+        let plain = AnyClass::get(c"NSObject").unwrap();
+        let other = ClassBuilder::new(c"RichOSClassChangeTest", plain).unwrap().register();
+        // SAFETY: plain NSObjects, key-value observed and released here; the class given is a
+        // subclass of NSObject with nothing of its own.
+        unsafe {
+            let observed: *mut AnyObject = msg_send![plain, new];
+            let observer: *mut AnyObject = msg_send![plain, new];
+            let path: *mut AnyObject =
+                msg_send![AnyClass::get(c"NSString").unwrap(), stringWithUTF8String: c"hash".as_ptr()];
+            let _: () = msg_send![observed, addObserver: observer, forKeyPath: path, options: 0usize, context: std::ptr::null_mut::<c_void>()];
+            let observing = object_getClass(observed as *const c_void);
+            assert_ne!(observing, plain as *const AnyClass as *const c_void, "observing gave it a class of its own");
+            give_class(observed, other);
+            assert_eq!(object_getClass(observed as *const c_void), other as *const AnyClass as *const c_void);
+            assert_eq!(restore(observed), Ok(()));
+            assert_eq!(object_getClass(observed as *const c_void), observing, "the observing class is back");
+            let _: () = msg_send![observed, removeObserver: observer, forKeyPath: path];
+            assert_eq!(object_getClass(observed as *const c_void), plain as *const AnyClass as *const c_void);
+            assert_eq!(restore(observed), Ok(()), "nothing to give back twice");
+
+            // Observed again AFTER it was given the class: neither class can remove both
+            // observers, so the class is left and the caller is told not to destroy it.
+            give_class(observed, other);
+            let _: () = msg_send![observed, addObserver: observer, forKeyPath: path, options: 0usize, context: std::ptr::null_mut::<c_void>()];
+            assert!(restore(observed).is_err());
+            let _: () = msg_send![observed, removeObserver: observer, forKeyPath: path];
+            assert_eq!(restore(observed), Ok(()));
+            let _: () = msg_send![observed, release];
+            let _: () = msg_send![observer, release];
+        }
     }
 
     /// INVARIANT: Secure Event Input is read without failing, on or off, in a test process.

@@ -165,6 +165,7 @@
 [richos] RichCleaner meter: {}
 [richos] RichCleaner mode: {}
 [richos] RichCleaner panel: the main thread did not answer in time; it is built when first shown
+[richos] RichCleaner panel stays, hidden: {}
 [richos] RichCleaner panel: {}
 [richos] RichCleaner preview: {}
 [richos] RichCleaner release: {}
