@@ -346,11 +346,10 @@ html.cleaner-panel {background:transparent;}
 .rf-win .cs-sheet:focus { outline: none; }
 @keyframes cs-drop { from { transform: translate(-50%, -24px); opacity: 0; } to { transform: translateX(-50%); opacity: 1; } }
 @keyframes cs-fade { from { opacity: 0; } to { opacity: 1; } }
-.cs-sheet :is(h2, h3, h4, p), .cs-empty :is(h3, p) { margin: 0; }
+.cs-sheet :is(h3, h4, p), .cs-empty :is(h3, p) { margin: 0; }
 .cs-sheet :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .cs-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 18px 16px 14px 24px; border-bottom: 1px solid var(--line-soft); }
-.cs-head img { width: 32px; height: 32px; flex: none; }
-.cs-head h2 { flex: 1; min-width: 0; margin: 0; font: 400 1.625rem/1.15 var(--font-serif); color: var(--ink); }
+.cs-head > .app-title { flex: 1; min-width: 0; }
 .cs-x { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 9px; border: 1px solid var(--line-control); background: transparent; color: var(--ink-soft); cursor: pointer; }
 .cs-x svg { width: 14px; height: 14px; }
 .cs-x:hover { border-color: var(--gold); color: var(--ink); background: var(--gold-soft); }

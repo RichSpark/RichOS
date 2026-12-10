@@ -521,7 +521,7 @@
   // The sheet: setup the first time, settings afterwards (rules 3 to 7).
   function sheetHtml() {
     const state = now(), n = state.needs;
-    const head = title => `<header class="cs-head"><img src="${ICON}" alt=""><h2 id="cs-title">${title}</h2><button type="button" class="cs-x" data-action="close-sheet" aria-label="Close">${W.x}</button></header>`;
+    const head = title => `<header class="cs-head"><h2 id="cs-title" class="app-title app-title--window-sheet"><img class="app-title-icon" src="${ICON}" alt=""><span class="app-title-name">${title}</span></h2><button type="button" class="cs-x" data-action="close-sheet" aria-label="Close">${W.x}</button></header>`;
     const toldRow = told ? `<p class="cs-told" role="status">${G.bang}<span>${esc(told)}</span></p>` : "";
     if (sheetMode === "setup") {
       // One gold button that always does the next thing: RichScribe, microphone, Accessibility,
