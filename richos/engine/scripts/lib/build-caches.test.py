@@ -49,7 +49,11 @@ every "it kept X" test:
        per-checkout folders under the cache root's richfiles/proof and richdesktop/proof and
        under the Cargo tree's richfiles-archive (and the cache root's, when no Cargo tree is
        set) are deleted by the sweep and found by the lander for a checkout that is gone, and
-       kept for one that lives (control).
+       kept for one that lives (control). Also one level down, under Codex's Cargo target
+       (cargo-target/codex/richfiles-archive: 110 were missed on E1TB); a live checkout's
+       archive keeps every Cargo unit, however old (review rv-20261210T204322Z-c2a54c72-e440);
+       and a Codex checkout the sweep itself closes has its own folders removed in that same
+       sweep, not six hours later (review rv-20261210T203601Z-c2a54c72-dbc2).
 
 Everything lives in a temporary directory; nothing outside it is read or written except
 `git`, run against checkouts created here.
@@ -338,6 +342,8 @@ class BuildCaches(unittest.TestCase):
             os.path.join(self.cache, "richdesktop", "proof", key),
             os.path.join(self.cargo, "richfiles-archive", key),
             os.path.join(self.cache, "richfiles-archive", key),
+            # Codex builds with CARGO_TARGET_DIR=<Cargo tree>/codex.
+            os.path.join(self.cargo, "codex", "richfiles-archive", key),
         ]
 
     def test_B10_proof_builds_of_a_gone_checkout_are_reclaimed_and_a_live_ones_kept(self):
@@ -345,6 +351,15 @@ class BuildCaches(unittest.TestCase):
         dead = self.proof_folders_for(gone)
         alive = self.proof_folders_for(self.live)
         self.make(dead + alive, 2 * DAY)
+        # A live checkout's archives hold a release profile with a four-day-old unit.
+        old_units = []
+        for archive in (alive[2], alive[4]):
+            profile = os.path.join(archive, "release")
+            dep = os.path.join(profile, "deps", "libdep-00000000000000a0.rlib")
+            write(dep)
+            write(os.path.join(profile, ".fingerprint", "dep-00000000000000a0", "lib-dep"))
+            age_tree(archive, 4 * DAY)
+            old_units.append((profile, dep))
         plan, r = self.plan()
         for f in dead:
             self.assertIn(f, plan, f)
@@ -352,18 +367,54 @@ class BuildCaches(unittest.TestCase):
         for f in alive:
             self.assertIn(f, plan, f)
             self.assertEqual(plan[f].action, reaper.KEEP, (f, plan[f].why))
+        for profile, _dep in old_units:
+            self.assertNotIn(profile, plan, profile)
         _deleted, _freed, failures = self.apply(r)
         self.assertEqual(failures, [])
         for f in dead:
             self.assertFalse(os.path.exists(f), f)
         for f in alive:
             self.assertTrue(os.path.isdir(f), f)
+        for _profile, dep in old_units:
+            self.assertTrue(os.path.isfile(dep), dep)
         # The lander's half: a leaving checkout's own proof folders, never a neighbor's.
         leaving = self.checkout("leaving")
         mine = self.proof_folders_for(leaving)
         self.make(mine, 0)
         found = sorted(p for _f, p in bc.owned_paths(leaving, self.cache, [self.cargo]))
         self.assertEqual(found, sorted(mine))
+        # A finished Codex checkout this sweep closes takes its own folders in the same sweep.
+        codex = os.path.join(self.tmp, "codex-worktrees")
+        os.makedirs(codex)
+        finished = os.path.join(codex, "finished")
+        git = ["git", "-C", self.live, "-c", "user.name=Fixture",
+               "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+               "-c", "core.hooksPath=/dev/null"]
+        for args in (["symbolic-ref", "HEAD", "refs/heads/main"], ["commit", "-qm", "fixture"],
+                     ["worktree", "add", "-qb", "codex/finished", finished]):
+            subprocess.run(git + args, check=True, stdout=subprocess.DEVNULL)
+        closing = self.proof_folders_for(finished)
+        self.make(closing, 2 * DAY)
+        plan, r = self.plan()
+        for f in closing:
+            self.assertEqual(plan[f].action, reaper.KEEP, (f, plan[f].why))
+        r.cfg["codex_worktree_roots"] = [codex]
+        r.skip_codex = False
+        r.ws = reaper.load_workspaces()
+        r.codex_app_root = lambda: codex
+        r.codex_attachments = lambda: ({"live": set(), "archived": set()}, "")
+        with patch.object(r.ws, "_process_cwds", return_value={}), \
+                patch.object(reaper.codex_worktrees(), "open_paths", return_value=set()):
+            r.scan_codex_worktrees(NoWalls())
+            row = next(e for e in r.entries if e.path == finished)
+            self.assertEqual(row.action, reaper.DELETE, row.why)
+            _deleted, _freed, failures = self.apply(r)
+        self.assertEqual(failures, [])
+        self.assertFalse(os.path.exists(finished))
+        for f in closing:
+            self.assertFalse(os.path.exists(f), f)
+        for f in alive + mine:
+            self.assertTrue(os.path.isdir(f), f)
 
     def test_B8_an_unreadable_worktree_list_deletes_no_orphan(self):
         broken = os.path.join(self.parents, "broken")

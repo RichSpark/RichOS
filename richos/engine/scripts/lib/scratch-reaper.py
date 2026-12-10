@@ -3052,14 +3052,19 @@ class Reaper(object):
         checkouts, unreadable = bc.live_checkouts(self.cfg["checkout_parents"],
                                                   extra=walls.registered)
         live = set()
+        # Kept for scan_codex_worktrees: a checkout it closes takes these rows with it.
+        self.build_cache_live = {"by_checkout": {}, "rows": [], "unreadable": unreadable}
         for c in checkouts:
             check_deadline()
-            live |= bc.keys_for(bc.anchors(c))
+            keys = bc.keys_for(bc.anchors(c))
+            self.build_cache_live["by_checkout"][os.path.realpath(c)] = keys
+            live |= keys
         for family, path, key in bc.keyed_folders(root, cargo_roots):
             check_deadline()
             if key in live:
                 self.add(path, "build-cache", 0, KEEP,
                          "%s cache of a checkout that exists" % family)
+                self.build_cache_live["rows"].append((self.entries[-1], family, key))
                 continue
             if unreadable:
                 self.add(path, "build-cache", 0, INDETERMINATE,
@@ -3097,7 +3102,12 @@ class Reaper(object):
         volume's floor (every sweep, the app's included). Every profile no build holds is
         measured once and both rules decide from that one reading."""
         free_profiles = []
-        for profile in bc.profile_dirs(cargo_roots, skip=planned):
+        # A RichFiles proof archive is one checkout's own Cargo tree: it goes whole with its
+        # checkout (keyed_folders) and no rule prunes its units while that checkout lives
+        # (review rv-20261210T204322Z-c2a54c72-e440).
+        archives = [d for name, d in bc.cargo_family_dirs(cargo_roots)
+                    if name == "richfiles-archive"]
+        for profile in bc.profile_dirs(cargo_roots, skip=list(planned) + archives):
             check_deadline()
             if self.app_spent(getattr(self, "app_until", None)):
                 continue
@@ -3246,6 +3256,8 @@ class Reaper(object):
                       action, why, condition=(info or {}).get("condition")
                       if action == cw.UNDECIDED else None)
             e.close_info = info
+            if action == DELETE:
+                e.closing_caches = self.closing_checkout_caches(path, walls)
             self.entries.append(e)
         for husk in husks:
             real = os.path.realpath(husk)
@@ -3266,6 +3278,40 @@ class Reaper(object):
                     self.add(husk, "codex-husk", 0, DELETE,
                              "a worktree parent holding nothing but the Codex app's "
                              "marker, and no live attachment names anything in it")
+
+    def closing_checkout_caches(self, checkout, walls):
+        """[(path, size)]: the build-cache folders keyed to this checkout alone, which
+        scan_build_caches kept because the checkout existed. apply() removes them right after
+        it closes the checkout, as the lander does at a land (2026-12-10: the next sweep, six
+        hours later, was the first to see them as orphans). None while a worktree list could
+        not be read: a checkout it hides might share a key."""
+        known = getattr(self, "build_cache_live", None)
+        if not known or known["unreadable"]:
+            return []
+        bc = build_caches()
+        real = os.path.realpath(checkout)
+        mine = known["by_checkout"].get(real)
+        if mine is None:
+            mine = bc.keys_for(bc.anchors(checkout))
+        others = set()
+        for c, keys in known["by_checkout"].items():
+            if c != real:
+                others |= keys
+        out = []
+        for entry, family, key in known["rows"]:
+            if key not in mine or key in others or entry.action != KEEP:
+                continue
+            check_deadline()
+            size, _newest, has_git = bc.walk(entry.path)
+            refused = walls.check(entry.path, has_git)
+            if refused:
+                entry.why = "%s cache of a Codex checkout this sweep closes, kept: %s" \
+                    % (family, refused)
+                continue
+            entry.why = ("%s cache of a Codex checkout this sweep closes; removed right after "
+                         "the checkout is" % family)
+            out.append((entry.path, size))
+        return out
 
     # --- running it ------------------------------------------------------
 
@@ -4853,6 +4899,33 @@ class Reaper(object):
                 freed += e.size
                 lines.append("%s DELETED %s bytes=%d class=%s why=%s"
                              % (stamp, e.path, e.size, e.klass, e.why))
+                # ITS OWN BUILD CACHES GO WITH IT, now that it is gone
+                # (closing_checkout_caches), unless a Cargo build holds one.
+                for path, size in getattr(e, "closing_caches", ()):
+                    busy = build_caches().busy_profiles(path)
+                    if busy:
+                        lines.append("%s KEPT %s class=build-cache why=a running Cargo build "
+                                     "holds %s/.cargo-lock" % (stamp, path, busy[0]))
+                        continue
+                    try:
+                        shutil.rmtree(path)
+                    except FileNotFoundError:
+                        if os.path.lexists(path):
+                            shutil.rmtree(path, ignore_errors=True)
+                    except OSError as exc:
+                        failures.append("%s: %s" % (path, exc))
+                        lines.append("%s FAILED %s class=build-cache error=%s"
+                                     % (stamp, path, exc))
+                        continue
+                    if os.path.lexists(path):
+                        failures.append("%s: still present after removal" % path)
+                        lines.append("%s FAILED %s class=build-cache error=still present"
+                                     % (stamp, path))
+                        continue
+                    deleted += 1
+                    freed += size
+                    lines.append("%s DELETED %s bytes=%d class=build-cache why=the build cache "
+                                 "of %s, closed above" % (stamp, path, size, e.path))
                 continue
             if e.klass == "cargo-units" and getattr(e, "idle_seconds", None) is not None \
                     and e.idle_seconds < self.cfg["build_cache_idle_hours"] * 3600:

@@ -40,7 +40,8 @@ the same way; they were missing from these lists until 2026-12-10, when 129 GiB 
 
 THE LANDER TAKES A WORKSPACE'S OWN FOLDERS AT THE MOMENT IT IS DELETED (owned_paths, used by
 mega-lander/workspaces.py), so rule 1 only catches what that missed: a crashed agent, a
-workspace removed some other way, and everything from before 2026-10-08.
+workspace removed some other way, and everything from before 2026-10-08. The scheduled sweep
+does the same for a Codex checkout it closes itself (scratch-reaper.py closing_checkout_caches).
 
 THE FLOOR (2026-11-12). The two rules above let /Volumes/E1TB fall to 1.1 GB free while builds
 were running. Measured at 09:30Z: the 536 GB under cargo-target/ held NO unit older than 72 hours
@@ -101,15 +102,17 @@ KEYED_FAMILIES = (
     # package-richfiles.sh with no CARGO_TARGET_DIR: <cache root>/richfiles-archive/<key>
     ("richfiles-archive", "richfiles-archive", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
 )
-# The same, in each declared Cargo tree (directory relative to the Cargo root).
-# package-richfiles.sh: ${CARGO_TARGET_DIR}/richfiles-archive/sha256(<checkout>)[:10]
-CARGO_KEYED_FAMILIES = (
-    ("richfiles-archive", "richfiles-archive", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
-)
-# lib/cargo_identity.py: <cache root>/workspaces/sha256(<Cargo workspace root>)[:24]. A
-# directory named `workspaces` anywhere in a declared Cargo tree, because a build given
-# --target-dir <tree>/codex makes <tree>/codex/workspaces/<key>.
+# In a declared Cargo tree, a directory with one of these names ANYWHERE down to
+# CARGO_SEARCH_DEPTH: a build given --target-dir <tree>/codex (Codex's CARGO_TARGET_DIR)
+# makes them one level down, <tree>/codex/workspaces/<key> and
+# <tree>/codex/richfiles-archive/<key> (110 of the latter were missed on E1TB, 2026-12-10).
+#   lib/cargo_identity.py: workspaces/sha256(<Cargo workspace root>)[:24]
+#   package-richfiles.sh:  ${CARGO_TARGET_DIR}/richfiles-archive/sha256(<checkout>)[:10]
 CARGO_KEY = re.compile(r"^(?P<key>[0-9a-f]{24})$")
+CARGO_KEYED_FAMILIES = {
+    "workspaces": ("cargo", CARGO_KEY),
+    "richfiles-archive": ("richfiles-archive", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+}
 CARGO_SEARCH_DEPTH = 4
 
 # Inside a profile directory: the unit directories and the unit files.
@@ -157,9 +160,10 @@ def keys_for(paths):
     return keys
 
 
-def cargo_workspace_dirs(cargo_roots):
-    """Every `workspaces` directory in the declared Cargo trees."""
-    found = []
+def cargo_family_dirs(cargo_roots):
+    """[(name, directory)] for every CARGO_KEYED_FAMILIES directory in the declared Cargo
+    trees. Never descends into one: what is inside a keyed folder goes with it."""
+    found = set()
     for root in cargo_roots:
         stack = [(root, 0)]
         while stack:
@@ -171,21 +175,28 @@ def cargo_workspace_dirs(cargo_roots):
             for e in entries:
                 if not e.is_dir(follow_symlinks=False):
                     continue
-                if e.name == "workspaces":
-                    found.append(e.path)
+                if e.name in CARGO_KEYED_FAMILIES:
+                    found.add((e.name, e.path))
                 elif depth + 1 < CARGO_SEARCH_DEPTH and e.name not in PROFILE_SKIP \
                         and not CARGO_KEY.match(e.name):
                     stack.append((e.path, depth + 1))
-    return sorted(set(found))
+    return sorted(found, key=lambda found_dir: found_dir[1])
+
+
+def cargo_workspace_dirs(cargo_roots):
+    """Every `workspaces` directory in the declared Cargo trees."""
+    return [d for name, d in cargo_family_dirs(cargo_roots) if name == "workspaces"]
 
 
 def keyed_folders(cache_root, cargo_roots):
     """[(family, path, key)] for every folder a tool keyed to a checkout."""
     out, seen = [], set()
-    families = [(cache_root, f) for f in KEYED_FAMILIES]
-    families += [(r, f) for r in cargo_roots for f in CARGO_KEYED_FAMILIES]
-    for base, (family, rel, pattern) in families:
-        d = os.path.join(base, rel)
+    dirs = [(family, os.path.join(cache_root, rel), pattern)
+            for family, rel, pattern in KEYED_FAMILIES]
+    for name, d in cargo_family_dirs(cargo_roots):
+        family, pattern = CARGO_KEYED_FAMILIES[name]
+        dirs.append((family, d, pattern))
+    for family, d, pattern in dirs:
         try:
             names = sorted(os.listdir(d))
         except OSError:
@@ -197,16 +208,6 @@ def keyed_folders(cache_root, cargo_roots):
             if m and path not in seen and os.path.isdir(path) and not os.path.islink(path):
                 seen.add(path)
                 out.append((family, path, m.group("key")))
-    for d in cargo_workspace_dirs(cargo_roots):
-        try:
-            names = sorted(os.listdir(d))
-        except OSError:
-            continue
-        for name in names:
-            m = CARGO_KEY.match(name)
-            path = os.path.join(d, name)
-            if m and os.path.isdir(path) and not os.path.islink(path):
-                out.append(("cargo", path, m.group("key")))
     return out
 
 
