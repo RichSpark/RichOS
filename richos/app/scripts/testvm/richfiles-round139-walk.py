@@ -57,6 +57,12 @@ class ReplacementWalk(previous.Walk):
         nodes = self.nodes(*match)
         return next(iter(nodes), None)
 
+    def absent(self, text):
+        """True only when an exhaustive read of RichFiles' tree matched nothing; a failed read is not absence."""
+        code, out = previous.run([HERE / "ax.sh", self.vm, "find", "--title", text, "--contains",
+                                  "--app", previous.APP, "--json"], 90)
+        return code == 1 and '"exhaustive": true' in out and '"matches": 0' in out
+
     def visible(self, text):
         return next(iter(self.nodes("--title", text, "--contains")), None) or \
             next(iter(self.nodes("--value", text, "--contains")), None)
@@ -411,7 +417,8 @@ class ReplacementWalk(previous.Walk):
         self.capture("before-review")
         before = self.window_frame()
         self.keystroke("v", previous.COMMAND)
-        self.wait(lambda: self.visible("Newer") and self.visible("10:30"), "incoming date and Newer badge")
+        self.wait(lambda: self.visible("Newer") and self.visible("Dec 9, 2026 at 10:30"),
+                  "the incoming date in full and the Newer badge")
         self.shot_state("review-open", "Replace the one in")
         during = self.window_frame()
         # The window's position and size, read from System Events, before and with the sheet open.
@@ -434,15 +441,18 @@ class ReplacementWalk(previous.Walk):
             kept = self.target + "/cover-notes (2).txt"
             self.wait(lambda: self.read(kept) == "incoming" and self.read(self.existing) == "previous"
                       and not self.exists(self.incoming), "both versions in the destination")
-            self.wait(lambda: not self.find("Keep both", contains=True), "review closed")
+            self.wait(lambda: self.absent("Keep both"), "review closed")
             self.capture("kept-both")
         elif number == 27:
             # One clash, Don't move it: nothing changes on disk and the review closes.
+            listing = f"ls -A {q(self.source)} {q(self.target)}"
+            before = self.checked(listing)
             self.select_source()
             self.paste()
             self.shot_state("dont-move-review", "move it")
             self.click_button("Don’t move it")
-            self.wait(lambda: not self.find("Replace the one in", contains=True), "review closed")
+            self.wait(lambda: self.absent("Replace the one in"), "review closed")
+            assert self.checked(listing) == before, "a folder's entries changed"
             assert self.read(self.existing) == "previous", "the destination file changed"
             assert self.read(self.incoming) == "incoming", "the cut file left its folder"
             self.capture("not-moved")
