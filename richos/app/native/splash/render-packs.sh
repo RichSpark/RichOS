@@ -15,7 +15,7 @@ trap 'rm -rf "$scratch"' EXIT
 swiftc -parse-as-library -O "$here/render.swift" -o "$scratch/render"
 xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -Wno-deprecated-declarations \
     -framework AppKit -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
-    -framework CoreMedia -framework CoreVideo -framework ImageIO -framework QuartzCore \
+    -framework CoreMedia -framework CoreVideo -framework ImageIO -framework QuartzCore -framework VideoToolbox \
     -I "$here" -o "$scratch/write-still" "$here/write-still.m"
 if [ "$#" -eq 0 ]; then
     catalog_ids="$(node -e 'global.window={}; require(process.argv[1]); for (const o of window.RichOpeningsCatalog.openings) console.log(o.id)' "$ui/openings-catalog.js")"

@@ -50,7 +50,7 @@ if [ "$(uname -s)" = Darwin ]; then
     trap 'rm -rf "$scratch"' EXIT
     xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -Wno-deprecated-declarations \
         -framework AppKit -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
-        -framework CoreMedia -framework CoreVideo -framework ImageIO -framework QuartzCore \
+        -framework CoreMedia -framework CoreVideo -framework ImageIO -framework QuartzCore -framework VideoToolbox \
         -I "$app/native/splash" -x objective-c -o "$scratch/prepare" - <<'C'
 #import "player.m"
 #include <assert.h>

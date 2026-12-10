@@ -6,6 +6,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
+#import <VideoToolbox/VideoToolbox.h>
 #import <stdatomic.h>
 
 enum { Width = 2800, Height = 1704, FPS = 60, FadeMs = 180, PrerollFrames = 4 };
@@ -37,6 +38,22 @@ static CGImageRef copyStillFromFile(NSString *path) CF_RETURNS_RETAINED {
         return NULL;
     }
     return image;
+}
+
+// Decode the movie's keyframe once in this process and throw it away. What the
+// display layer would otherwise load after the window shows (the decoder itself)
+// is then loaded already.
+static void warmDecoder(CMSampleBufferRef keyframe) {
+    VTDecompressionSessionRef session = NULL;
+    if (VTDecompressionSessionCreate(NULL, CMSampleBufferGetFormatDescription(keyframe), NULL, NULL, NULL,
+                                     &session) != noErr) return;
+    VTDecompressionSessionDecodeFrameWithOutputHandler(session, keyframe, 0, NULL,
+        ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime time, CMTime duration) {
+            (void)status; (void)flags; (void)image; (void)time; (void)duration;
+        });
+    VTDecompressionSessionWaitForAsynchronousFrames(session);
+    VTDecompressionSessionInvalidate(session);
+    CFRelease(session);
 }
 
 static BOOL writeStill(CGImageRef image, NSString *path) {
@@ -278,8 +295,8 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 @property(nonatomic) RichSplashPhase phase;
 @property(nonatomic) RichSplashMetrics metrics;
 @property(nonatomic) RichSplashAudio audioOutcome;
-- (instancetype)initWithPack:(NSString *)path frames:(int)count still:(NSString *)stillPath keepStill:(BOOL)keep;
-- (BOOL)prepare;
+- (instancetype)initWithPack:(NSString *)path frames:(int)count;
+- (BOOL)prepareWithStill:(NSString *)stillPath keepStill:(BOOL)keep;
 - (void)attach:(NSView *)view;
 - (void)visible;
 - (int)status;
@@ -288,7 +305,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 
 @implementation RichSplashPlayer
 
-- (instancetype)initWithPack:(NSString *)path frames:(int)count still:(NSString *)stillPath keepStill:(BOOL)keep {
+- (instancetype)initWithPack:(NSString *)path frames:(int)count {
     self = [super init];
     if (!self || (count != 3 * FPS && count != 5 * FPS)) return nil;
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil];
@@ -298,19 +315,6 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     if (!format || CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264) return nil;
     CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format);
     if (dimensions.width != Width || dimensions.height != Height) return nil;
-
-    _stillImage = CFBridgingRelease(copyStillFromFile(stillPath));
-    if (!_stillImage) {
-        // A pack downloaded before stills existed pays the decode once and keeps
-        // the result beside itself. A bundled pack is never written to.
-        _stillImage = CFBridgingRelease(copyStillFromMovie(asset));
-        id image = _stillImage;
-        if (image && keep && stillPath) {
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                writeStill((__bridge CGImageRef)image, stillPath);
-            });
-        }
-    }
 
     _reader = [[AVAssetReader alloc] initWithAsset:asset error:nil];
     // The packs have no reordered frames. Send their H.264 samples directly to
@@ -512,11 +516,32 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     });
 }
 
-- (BOOL)prepare {
+- (BOOL)prepareWithStill:(NSString *)stillPath keepStill:(BOOL)keep {
     for (int i = 0; i < PrerollFrames; i++) {
         _preroll[i] = [self nextSample];
         if (!_preroll[i]) return NO;
     }
+    // Load the decoder while the still is read, not after the window shows: a cold
+    // decoder held the movie's clock about 90 ms (median) behind the window in the
+    // test VM, a warm one about 20 ms (launch-speed walks of nightlies 149 and 151).
+    dispatch_group_t warming = dispatch_group_create();
+    CMSampleBufferRef first = _preroll[0];
+    dispatch_group_async(warming, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        warmDecoder(first);
+    });
+    _stillImage = CFBridgingRelease(copyStillFromFile(stillPath));
+    if (!_stillImage) {
+        // A pack downloaded before stills existed pays the decode once and keeps
+        // the result beside itself. A bundled pack is never written to.
+        _stillImage = CFBridgingRelease(copyStillFromMovie(_reader.asset));
+        id image = _stillImage;
+        if (image && keep && stillPath) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                writeStill((__bridge CGImageRef)image, stillPath);
+            });
+        }
+    }
+    dispatch_group_wait(warming, DISPATCH_TIME_FOREVER);
     return YES;
 }
 
@@ -707,8 +732,7 @@ void *richos_splash_prepare(const char *file, int frames, const char *still, boo
         NSString *soundPath = sound ? [NSFileManager.defaultManager
             stringWithFileSystemRepresentation:sound length:strlen(sound)] : nil;
         RichSplashCue *cue = soundPath ? [[RichSplashCue alloc] initWithPath:soundPath report:audioOutcome] : nil;
-        RichSplashPlayer *player = [[RichSplashPlayer alloc] initWithPack:path frames:frames
-                                                                    still:stillPath keepStill:keep_still];
+        RichSplashPlayer *player = [[RichSplashPlayer alloc] initWithPack:path frames:frames];
         if (!player) {
             [cue cancel];
             return NULL;
@@ -717,7 +741,7 @@ void *richos_splash_prepare(const char *file, int frames, const char *still, boo
         player.phase = phase;
         player.metrics = metrics;
         player.audioOutcome = audioOutcome;
-        if (![player prepare]) return NULL;
+        if (![player prepareWithStill:stillPath keepStill:keep_still]) return NULL;
         return (__bridge_retained void *)player;
     }
 }
