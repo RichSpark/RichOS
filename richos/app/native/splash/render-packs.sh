@@ -47,7 +47,7 @@ assert all(p == {'pts': n * 1000, 'duration': 1000} for n, p in enumerate(media[
 PY
     mv "$scratch/render.mp4" "$out/$id.mp4"
     cp "$scratch/frames/bar.json" "$out/$id.bar.json"
-    "$scratch/write-still" "$out/$id.mp4" "$out/$id.still.png"
+    "$scratch/write-still" "$out/$id.mp4" "$out/$id.frame0.png"
     rm -rf "$scratch/frames" "$scratch/render.mp4"
     shasum -a 256 "$out/$id.mp4"
 done
