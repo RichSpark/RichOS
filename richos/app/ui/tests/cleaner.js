@@ -546,9 +546,11 @@ async function main(){
    await page.getByRole("button", {name:"Change", exact:true}).first().click();
    await page.locator('.cs-keys button[data-k="9"]').click();
    assert(await called(page, "dictation_set_key", {key:9}), "the key is chosen in place");
+   await page.waitForFunction(() => document.getElementById("cleaner-note")?.nextElementSibling?.textContent.includes("tap F9"));
    await page.waitForFunction(() => document.querySelector(".dict-card-sub kbd")?.textContent === "F9");
    await page.getByRole("switch", {name:"Clear my Desktop right away"}).click();
    assert(await called(page, "cleaner_set_inbox_first", {on:true}), "Clear my Desktop right away is saved");
+   await page.evaluate(() => { window.__S.scribeOn = false; });
    await page.getByRole("switch", {name:"RichCleaner", exact:true}).click();
    assert(await called(page, "cleaner_set_enabled", {enabled:false}), "the switch turns it off");
    await page.waitForFunction(() => document.querySelector(".dict-card-title")?.textContent === "RichCleaner is off");
@@ -556,7 +558,8 @@ async function main(){
    assertEqual(await page.locator(".cs-sheet").count(), 0, "then Escape closes the sheet");
    assertEqual(await page.locator("#cleaner-need").innerText().then(t => t.startsWith("RichCleaner is off. Nothing new is filed")), true, "turned off with files: one row says so");
    await page.locator("#cleaner-need").getByRole("button", {name:"Turn on", exact:true}).click();
-   assert(await called(page, "cleaner_set_enabled", {enabled:true}), "and turns it back on");
+   assert(await called(page, "dictation_set_on", {on:true}), "RichScribe off: Turn on turns it on first");
+   assert(await called(page, "cleaner_set_enabled", {enabled:true}), "and turns RichCleaner back on");
    await page.close();
  });
  await run.check("Needs you: the status button and one row fix it, and settings opened from it shows that row with the only gold button (round 145 rules 8, 9)", async () => {

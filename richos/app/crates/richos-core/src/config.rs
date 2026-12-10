@@ -1481,11 +1481,11 @@ impl ConfigStore {
     pub fn cleaner(&self)->(bool,Option<&str>){(self.config.cleaner_on,self.config.cleaner_root.as_deref())}
     pub fn cleaner_set_up(&self)->bool {self.config.cleaner_set_up || self.config.cleaner_on}
     pub fn set_cleaner(&mut self,on:bool,root:Option<String>)->io::Result<()> {
-        self.config.cleaner_on=on;
         // On now, or on until now (an install from before the flag): either way it was set up.
         if on || self.config.cleaner_on {self.config.cleaner_set_up=true;}
+        self.config.cleaner_on=on;
         if let Some(root)=root{self.config.cleaner_root=Some(root);}
-        self.persist_choice(&["cleaner_on"])
+        if self.config.cleaner_set_up {self.persist_choice(&["cleaner_on","cleaner_set_up"])} else {self.persist_choice(&["cleaner_on"])}
     }
 
     pub fn resources_view(&self) -> &'static str {

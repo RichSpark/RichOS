@@ -700,6 +700,8 @@
     const run = {
       // Turns RichCleaner on; from setup the sheet then closes on the window that shows how to use it.
       "turn-on": async () => {
+        // RichCleaner hears through RichScribe: Turn on turns RichScribe on first when it is off.
+        if (!scribeOn()) { const v = await call("dictation_set_on", {on:true}); if (v) scribe = v; }
         status = await call("cleaner_set_enabled", {enabled:true});
         const closing = sheetOpen && sheetMode === "setup";
         if (closing) { sheetOpen = false; told = null; refused = null; }
@@ -708,7 +710,11 @@
       },
       toggle: async () => { status = await call("cleaner_set_enabled", {enabled:!status.enabled}); await readState(); },
       inbox: async () => { status = await call("cleaner_set_inbox_first", {on:!status.inboxFirst}); paintState(); },
-      key: async () => { const v = await call("dictation_set_key", {key:Number(b.dataset.k)}); if (v) { scribe = v; status.key = v.key; } keysOpen = false; paintState(); },
+      key: async () => {
+        const v = await call("dictation_set_key", {key:Number(b.dataset.k)});
+        if (v) { scribe = v; status.key = v.key; const hint = document.getElementById("cleaner-note")?.nextElementSibling; if (hint) hint.textContent = `Type or click in the box and tap F${v.key} to say it.`; }
+        keysOpen = false; paintState();
+      },
       // RichScribe turns on in place, with the call its own switch makes (rule 5).
       "scribe-on": async () => { const v = await call("dictation_set_on", {on:true}); if (v) scribe = v; await readState(); },
       "allow-mic": async () => {
