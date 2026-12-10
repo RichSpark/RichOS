@@ -359,20 +359,23 @@ def main():
         def memory_words(self):
             """The card's memory half's own words (its accessible name, which paintCard writes with
             every figure: "Memory, all RichOS apps: 412 MB now, ... RichOS 301 MB, RichScribe 88 MB,
-            ..."), or None while the card is closed or has no memory reading yet."""
-            found = [n for n in self.ax('find', '--title', 'Memory, all RichOS apps', '--contains', '--role', 'AXButton', '--first')
+            ..."; "Memory, open the details" while it holds no figures), or None while the card is
+            closed."""
+            found = [n for n in self.ax('find', '--title', 'Memory, ', '--contains', '--role', 'AXButton', '--first')
                      if n.get('role')]
             return ' '.join(str(found[0].get(k) or '') for k in ('title', 'desc')).strip() if found else None
 
         def step_first_seconds(self):
             """The CEO, 2026-12-10: "The dashes next to RichOS and RichScribe only appear within the
-            first 20 seconds or so." With the switch on and RichScribe running (its test switch), the
-            app is started once so RichScribe publishes its WebKit services, then quit and started
-            again, as he restarts it: the second start reads the first start's publication first.
-            From that start, the card is opened by the pointer as soon as the square is in the rail
-            and its memory half's words are read about once a second until 30 s after the launch.
-            Pass: every reading names RichOS and RichScribe with a figure, and all apps together has
-            one; never "-"."""
+            first 20 seconds or so." and "Is this gonna get fixed or not". With the switch on and
+            RichScribe running (its test switch), the app is started once so RichScribe publishes
+            its WebKit services, then quit and started again, as he restarts it: the second start
+            reads the first start's publication first. From that start, the card is opened by the
+            pointer as soon as the square is in the rail and its memory half is read as fast as the
+            guest answers for the first 5 s after the hover, then about twice a second until 30 s
+            after the launch. Pass: the FIRST reading with the card open (its first paint) and
+            every one after it name all apps together, RichOS and RichScribe with a figure; never a
+            blank, "-", "measuring" or "not open"."""
             self.settings_switch(True)
             relaunch.relaunch(self.vm, environment={'RICHOS_DICTATION_TEST_ON': '1'})
             self.until('RichScribe running', lambda: guest(self.vm, 'pgrep -f -- --richos-dictation || true', 30).strip(), 60, every=2)
@@ -389,25 +392,29 @@ def main():
             rom = self.until('the My RichOS square after the start', lambda: self.present_id('rom-square') and self.node('rom-square'), 60, every=0.25)
             square_at = round(time.monotonic() - began, 1)
             self.hover(rom['x'] + rom['w'] / 2, rom['y'] + rom['h'] / 2)
+            hovered_at = round(time.monotonic() - began, 1)
             readings = []
+            shot = None
             while time.monotonic() - began < 30:
                 words = self.memory_words()
                 readings.append({'t': round(time.monotonic() - began, 1), 'said': words})
-                if len(readings) == 1:
-                    self.shot('first-seconds-card.png')
-                time.sleep(0.5)
+                if words and not shot:
+                    shot = 'first-seconds-card.png'
+                    self.shot(shot)
+                time.sleep(0 if time.monotonic() - began < hovered_at + 5 else 0.5)
             scribe_pids = guest(self.vm, 'pgrep -f -- --richos-dictation || true', 30).split()
             said = [r for r in readings if r['said']]
             if not said:
-                raise StepFailed('the card never showed its memory half within 30 s of the start: %s' % json.dumps(readings))
-            dashed = [r for r in said if ': - now' in r['said'] or 'RichOS -,' in r['said'] or 'RichScribe -,' in r['said']
-                      or 'RichScribe not open' in r['said']]
-            fact = {'app_pid': launched['pid'], 'entered_after_s': entered, 'square_in_rail_after_s': square_at, 'first_memory_words_after_s': said[0]['t'],
-                    'richscribe_pids': scribe_pids, 'readings': readings, 'card': 'first-seconds-card.png'}
+                raise StepFailed('the card never opened within 30 s of the start: %s' % json.dumps(readings))
+            faults = [dict(r, fault=memory_fault(r['said'])) for r in said if memory_fault(r['said'])]
+            fact = {'app_pid': launched['pid'], 'entered_after_s': entered, 'square_in_rail_after_s': square_at, 'hovered_after_s': hovered_at,
+                    'first_paint_after_s': said[0]['t'], 'first_paint': said[0]['said'],
+                    'richscribe_pids': scribe_pids, 'readings': readings, 'card': shot}
             if not scribe_pids:
                 raise StepFailed('RichScribe was not running after the second start: %s' % json.dumps(fact)[:1500])
-            if dashed:
-                raise StepFailed('"-" or "not open" for RichOS or RichScribe after the start: %s' % json.dumps(dashed)[:1500])
+            if faults:
+                which = 'its first paint' if faults[0]['t'] == said[0]['t'] else 'a later reading'
+                raise StepFailed('the card has no figure at %s after the start: %s' % (which, json.dumps(faults)[:1500]))
             return fact
 
         def step_off(self):
@@ -449,6 +456,20 @@ def main():
             print('pull failed: %s' % str(exc)[:300], file=sys.stderr)
         (a.out / 'report.json').write_text(json.dumps(walk.report, indent=2) + '\n')
     return 0 if ok else 1
+
+
+def memory_fault(words):
+    """What is missing from one reading of the card's memory half (its accessible name): a figure
+    for all apps together, for RichOS or for RichScribe ("-", "measuring", "not open" or the label
+    of a card with no figures yet), or None when all three have one."""
+    import re
+    figure = r'\d+(?:\.\d+)? (?:MB|GB)'
+    if not re.search(r'Memory, all RichOS apps: %s now' % figure, words):
+        return 'no total'
+    for app in ('RichOS', 'RichScribe'):
+        if not re.search(r'(?:\. |, )%s %s(?:,|\.)' % (app, figure), words):
+            return 'no figure for ' + app
+    return None
 
 
 def repr_sh(text):
