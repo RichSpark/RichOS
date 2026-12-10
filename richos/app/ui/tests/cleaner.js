@@ -431,7 +431,7 @@ async function main(){
        case "cleaner_set_enabled": if (args.enabled && !S.scribeOn) throw "Turn on RichScribe first"; S.enabled = args.enabled; if (args.enabled) S.setUp = true; return status();
        case "cleaner_set_inbox_first": S.inboxFirst = args.on; return status();
        case "cleaner_choose_root": { const v = status(); if (S.refuse) v.refused = {folderName:"Backup/Archive", disk:"Macintosh HD"}; else S.folder = "ok"; return v; }
-       case "dictation_set_on": S.scribeOn = args.on; S.voiceReady = false; setTimeout(() => { S.voiceReady = true; }, 300); return scribe();
+       case "dictation_set_on": S.scribeOn = args.on; S.voiceReady = false; if (!S.downloading) setTimeout(() => { S.voiceReady = true; }, 300); return scribe();
        case "dictation_set_key": S.key = args.key; return scribe();
        case "dictation_ask_microphone": S.mic = "asking"; setTimeout(() => { S.mic = "allowed"; }, 400); return scribe();
        case "dictation_ask_accessibility": return false;
@@ -527,6 +527,57 @@ async function main(){
    await page.locator("#cleaner-state.is-busy").waitFor();
    assertEqual(await page.locator("#cleaner-state").innerText(), "Getting ready", "Getting ready beside the name");
    assertEqual(await page.locator("#cleaner-need").innerText(), "RichScribe is getting its voice ready. RichCleaner starts listening when it's done.", "and one quiet row under the title bar");
+   await page.close();
+ });
+ // During the voice download every press of the gold button used to do nothing. Each progress
+ // announcement read the state again and rebuilt the sheet, so press and release fell on two copies of
+ // the button. Here the download announces itself every 4 ms and every press is held 120 ms, as a hand does.
+ await run.check("every button in the window and its sheet works while the voice download announces its progress (round 145 rule 7)", async () => {
+   const storm = page => page.evaluate(() => { let received = 0; window.__storm = setInterval(() => window.__listeners["rich://voice-model"]({payload:{phase:"downloading", modelId:"small.en", received:received += 2438071, total:487614201}}), 4); });
+   async function press(page, selector, then) {
+     // Found, scrolled to and measured in one go: on main the node is replaced every few milliseconds.
+     const box = await page.evaluate(selector => { const node = document.querySelector(selector); node.scrollIntoView({block:"nearest"}); const r = node.getBoundingClientRect(); return {x:r.x, y:r.y, width:r.width, height:r.height}; }, selector);
+     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+     await page.mouse.down(); await page.waitForTimeout(120); await page.mouse.up();
+     await page.waitForFunction(then.fn || (([name, test]) => window.__calls.some(([n, a]) => n === name && Object.entries(test || {}).every(([k, v]) => a[k] === v))), then.fn ? undefined : [then.call, then.args])
+       .catch(() => { throw new Error(`${selector} pressed during the download did nothing (${then.call || then.fn})`); });
+   }
+   const gold = text => ({fn: new Function(`return document.querySelector(".cs-foot .is-gold")?.textContent === ${JSON.stringify(text)}`)});
+   const shown = selector => ({fn: new Function(`return !!document.querySelector(${JSON.stringify(selector)})`)});
+   const gone = selector => ({fn: new Function(`return !document.querySelector(${JSON.stringify(selector)})`)});
+   let page = await windowWith({scribeOn:false, mic:"unknown", ax:"unknown", voiceReady:false, downloading:true});
+   await page.getByRole("dialog", {name:"Set up RichCleaner"}).waitFor();
+   await storm(page);
+   const before = await page.evaluate(() => window.__calls.filter(([n]) => n === "cleaner_status").length);
+   await press(page, ".cs-foot .cs-btn.is-gold", {call:"dictation_set_on", args:{on:true}});
+   assert(await page.evaluate(n => window.__calls.filter(([c]) => c === "cleaner_status").length > n + 5, before), "the window read its state again and again while the button was held");
+   await page.waitForFunction(gold("Allow microphone").fn);
+   await press(page, ".cs-foot .cs-btn.is-gold", {call:"dictation_ask_microphone"});
+   await page.waitForFunction(gold("Open System Settings").fn);
+   await press(page, ".cs-foot .cs-btn.is-gold", {call:"dictation_open_settings", args:{pane:"accessibility"}});
+   await page.waitForFunction(gold("Turn on RichCleaner").fn);
+   assertEqual(await page.locator(".cs-row.is-busy .cs-t").first().innerText(), "RichScribe is getting its voice ready", "the download still shows in its row");
+   await press(page, ".cs-foot .cs-btn.is-gold", {call:"cleaner_set_enabled", args:{enabled:true}});
+   await page.waitForFunction(gone(".cs-sheet").fn);
+   await press(page, "#cleaner-state", shown('[role="dialog"][aria-labelledby="cs-title"]'));
+   await press(page, '.cs-sheet [data-action="keys"]', shown(".cs-keys"));
+   await press(page, '.cs-keys [data-k="9"]', {call:"dictation_set_key", args:{key:9}});
+   await press(page, '.cs-sheet [data-action="inbox"]', {call:"cleaner_set_inbox_first", args:{on:true}});
+   await press(page, '.cs-sheet [data-row="folder"] .cs-btn', {call:"cleaner_choose_root"});
+   await press(page, '.cs-sheet [data-action="toggle"]', {call:"cleaner_set_enabled", args:{enabled:false}});
+   await press(page, '.cs-foot [data-action="close-sheet"]', gone(".cs-sheet"));
+   await press(page, '.cs-empty [data-action="turn-on"]', {fn: () => window.__calls.filter(([n, a]) => n === "cleaner_set_enabled" && a.enabled === true).length === 2});
+   await press(page, "#cleaner-state", shown(".cs-sheet"));
+   await press(page, ".cs-sheet .cs-x", gone(".cs-sheet"));
+   await page.evaluate(() => { window.__S.mic = "denied"; });
+   await page.waitForFunction(shown('#cleaner-need [data-action="allow-mic"]').fn);
+   await press(page, '#cleaner-need [data-action="allow-mic"]', {call:"dictation_open_settings", args:{pane:"microphone"}});
+   await page.close();
+   page = await windowWith({voiceReady:false, downloading:true});
+   await page.getByRole("dialog", {name:"Set up RichCleaner"}).waitFor();
+   await storm(page);
+   await press(page, ".cs-sheet .cs-x", gone(".cs-sheet"));
+   await press(page, '.cs-empty [data-action="setup"]', shown(".cs-sheet"));
    await page.close();
  });
  await run.check("settings: the switch, the key chosen in place, Clear my Desktop right away, and Escape closing from the top (round 145 rules 5, 14)", async () => {
