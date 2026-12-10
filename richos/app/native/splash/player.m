@@ -10,20 +10,17 @@
 #import <stdatomic.h>
 
 enum { Width = 2800, Height = 1704, FPS = 60, FadeMs = 180, PrerollFrames = 4 };
-// Frame zero is the authored dark fade-in. Use the first legible title still
-// while the player runs up to that same point on its authored clock.
-static const int StillFrame = 48;
 enum { StillWidth = 1400, StillHeight = 852 };
 
-// Frame 48 decodes only after every frame from the keyframe before it, about
-// 300 ms in the test VM's software decoder. So each pack carries its still in a
-// file beside the movie, and a launch reads that small picture instead.
+// The still is the movie's own frame zero, the window's first picture. Each pack
+// carries it in a file beside the movie, so a launch reads that small picture
+// instead of decoding it.
 static CGImageRef copyStillFromMovie(AVAsset *asset) CF_RETURNS_RETAINED {
     AVAssetImageGenerator *images = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
     images.maximumSize = CGSizeMake(StillWidth, StillHeight);
     images.requestedTimeToleranceBefore = kCMTimeZero;
     images.requestedTimeToleranceAfter = kCMTimeZero;
-    return [images copyCGImageAtTime:CMTimeMake(StillFrame, FPS) actualTime:NULL error:NULL];
+    return [images copyCGImageAtTime:kCMTimeZero actualTime:NULL error:NULL];
 }
 
 static CGImageRef copyStillFromFile(NSString *path) CF_RETURNS_RETAINED {
@@ -270,7 +267,6 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     int _frameCount;
     atomic_int _queuedFrames;
     id _endObserver;
-    id _stillObserver;
     id _stillImage;
     id _readyObserver;
     id _failedObserver;
@@ -435,14 +431,17 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     CMTime time = CMClockGetTime(CMClockGetHostTimeClock());
     self.anchorMs = NSDate.date.timeIntervalSince1970 * 1000;
     __weak RichSplashPlayer *weak = self;
-    _stillObserver = [self.clock addBoundaryTimeObserverForTimes:@[[NSValue valueWithCMTime:CMTimeMake(StillFrame, FPS)]]
-                                                      queue:self.timeline usingBlock:^{
-        dispatch_async(dispatch_get_main_queue(), ^{
-            RichSplashPlayer *player = weak;
-            player.still.hidden = YES;
-            if (player.status == VideoPlaying && !player.restartButton) player.loading.hidden = YES;
-        });
-    }];
+    // The display layer below already holds frame zero, the same picture as the
+    // still, so the movie takes over from frame zero without a jump. No implicit
+    // fade: the still must not linger over the movie's first frames.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        RichSplashPlayer *player = weak;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        player.still.hidden = YES;
+        if (player.status == VideoPlaying && !player.restartButton) player.loading.hidden = YES;
+        [CATransaction commit];
+    });
     _endObserver = [self.clock addBoundaryTimeObserverForTimes:@[[NSValue valueWithCMTime:CMTimeMake(_frameCount, FPS)]]
                                                     queue:self.timeline usingBlock:^{
         RichSplashPlayer *player = weak;
@@ -531,7 +530,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     });
     _stillImage = CFBridgingRelease(copyStillFromFile(stillPath));
     if (!_stillImage) {
-        // A pack downloaded before stills existed pays the decode once and keeps
+        // A downloaded pack without its still decodes the keyframe once and keeps
         // the result beside itself. A bundled pack is never written to.
         _stillImage = CFBridgingRelease(copyStillFromMovie(_reader.asset));
         id image = _stillImage;
@@ -679,10 +678,6 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     self.cover.lostWindow = nil;
     [self unwatch];
     dispatch_async(self.timeline, ^{
-        if (self->_stillObserver) {
-            [self.clock removeTimeObserver:self->_stillObserver];
-            self->_stillObserver = nil;
-        }
         if (self->_endObserver) {
             [self.clock removeTimeObserver:self->_endObserver];
             self->_endObserver = nil;

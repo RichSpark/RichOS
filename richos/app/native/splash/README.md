@@ -16,11 +16,12 @@ Pass opening IDs after the version to export a subset. Each export renders the
 timeline. The recorded gold bar bounds keep the Home transition aligned when
 the video scales to fill a resized window.
 
-Each pack carries `<id>.still.png`, its frame 48 at 1400 by 852, which the window
-shows from its first moment until the movie reaches that frame. Decoding that
-frame at launch costs every frame from the keyframe before it (about 300 ms in the
-test VM), so the export writes the still with `write-still.m`, the launch's own
-decoder settings. A downloaded pack gets its still right after the download.
+Each pack carries `<id>.frame0.png`, its frame zero at 1400 by 852, which the window
+shows from its first moment until the movie starts; the movie then plays from that
+same frame zero. The export writes the still with `write-still.m`, the launch's own
+decoder settings, so the launch reads a small picture instead of decoding one. A
+downloaded pack gets its still right after the download. Earlier builds kept frame
+48 as `<id>.still.png`; it is removed and never shown.
 
 The two standard packs, their stills and both sound cues are bundled. Packaging
 renders the update edition and its still for the bundle's version. The other packs live as GitHub release

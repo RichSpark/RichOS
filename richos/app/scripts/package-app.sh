@@ -1552,7 +1552,7 @@ fi
 splash_edition_cache="$(cargo_target_dir "$src_tauri")/splash-editions/$source_sha/$target_version"
 splash_edition="$splash_edition_cache/edition-update.mp4"
 splash_edition_bar="$splash_edition_cache/edition-update.bar.json"
-splash_edition_still="$splash_edition_cache/edition-update.still.png"
+splash_edition_still="$splash_edition_cache/edition-update.frame0.png"
 if [ ! -f "$splash_edition" ] || [ ! -f "$splash_edition_bar" ] || [ ! -f "$splash_edition_still" ]; then
   RICHOS_SPLASH_RENDER_TMP="${TMPDIR:-$splash_edition_cache}" bash "$here/../native/splash/render-packs.sh" \
     "$splash_edition_cache" "$target_version" edition-update >&2 || exit 4
@@ -1563,7 +1563,7 @@ video, bar, still, version = sys.argv[1:]
 print(json.dumps({"bundle": {"resources": {
     video: f"Splash/edition-update-{version}.mp4",
     bar: f"Splash/edition-update-{version}.bar.json",
-    still: f"Splash/edition-update-{version}.still.png",
+    still: f"Splash/edition-update-{version}.frame0.png",
 }}}))
 PYCONFIG
 )" || exit 4
