@@ -99,6 +99,22 @@ pub fn domains_in_text(text: &str) -> BTreeSet<String> {
     out
 }
 
+/// **The domains a company OWNS**, from its notes (mid-job review rv-20261210T224654Z-a585d693-c84e
+/// P1 #3: every link in the notes was taken, so a customer portal mentioned there made that customer's
+/// people look like the company's own). Only two things count: a domain on a line that names the
+/// company's website (onboarding asks for "Your company's website (or websites)"), and the domain of
+/// one of his own addresses when the notes name it anywhere (his address there is the company's).
+pub fn company_domains(notes: &str, mine: &BTreeSet<String>) -> BTreeSet<String> {
+    const WEBSITE: &[&str] = &["website", "web site", "homepage", "home page", "site:", "url:", "domain"];
+    let mut out: BTreeSet<String> = notes.lines()
+        .filter(|l| { let l = l.to_lowercase(); WEBSITE.iter().any(|w| l.contains(w)) })
+        .flat_map(domains_in_text)
+        .collect();
+    let text = notes.to_lowercase();
+    out.extend(mine.iter().filter_map(|a| domain_of(a)).filter(|d| company_domain(d) && text.contains(d.as_str())));
+    out
+}
+
 /// One of his companies, as the ladder knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Company {
@@ -383,8 +399,11 @@ pub fn decide(meeting: &Meeting, facts: &Facts) -> Decision {
             return d;
         }
     }
-    // 5. Outside people he knows. A person known for two companies decides nothing alone.
+    // 5. Outside people he knows. A person known for two of his companies (an advisor to both)
+    // stops deciding on that person alone: someone known for one company decides; with nobody
+    // else, that person names both and it is a two-company call (design, "How he sees it").
     let mut known: Vec<(String, String)> = Vec::new();
+    let mut shared: Vec<(Vec<String>, String)> = Vec::new();
     let mut personal: Option<String> = None;
     for p in &others {
         let Some(ties) = facts.learned.people.get(&p.email) else { continue };
@@ -394,11 +413,17 @@ pub fn decide(meeting: &Meeting, facts: &Facts) -> Decision {
             [] if ties.homes.contains(&Home::Personal) => {
                 personal.get_or_insert_with(|| p.said());
             }
-            _ => {}
+            [] => {}
+            many => shared.push((many.iter().map(|s| s.to_string()).collect(), p.said())),
         }
     }
     if let Some((_, name)) = known.first().cloned() {
         if let Some(d) = named(known.iter().map(|(id, _)| id.clone()).collect(), Rung::KnownPerson { name }) {
+            return d;
+        }
+    }
+    if let Some((ids, name)) = shared.first().cloned() {
+        if let Some(d) = named(ids, Rung::KnownPerson { name }) {
             return d;
         }
     }
@@ -701,9 +726,13 @@ pub fn move_recordings(sessions: &[PathBuf], to: &Path) -> Result<Vec<PathBuf>, 
     if let (Some(from_zone), true) = (sessions.first().and_then(|s| s.parent()), !moved.is_empty()) {
         let ids: Vec<String> = moved.iter().filter_map(|(_, t)| session_id(t)).collect();
         if let Err(e) = move_ingest_lines(from_zone, to, &ids) {
-            // The recordings are where they should be; only the pipeline's record of having
-            // transcribed them lags. Said, and the move stands.
-            eprintln!("[richos] call filing: the ingest record did not move with the call: {e}");
+            // All or none: the recordings go back with their record.
+            for (back_from, back_to) in moved.iter().rev() {
+                if let Err(again) = std::fs::rename(back_to, back_from) {
+                    return Err(format!("the ingest record could not move ({e}); and putting a recording back failed: {again}"));
+                }
+            }
+            return Err(format!("the ingest record could not move: {e}"));
         }
     }
     Ok(moved.into_iter().map(|(_, t)| t).collect())
@@ -738,19 +767,34 @@ fn move_ingest_lines(from: &Path, to: &Path, ids: &[String]) -> std::io::Result<
     if moving.is_empty() {
         return Ok(());
     }
-    use std::io::Write;
-    let mut target = std::fs::OpenOptions::new().create(true).append(true).open(to.join(INGEST))?;
+    // Both files are written beside themselves first, then renamed; the destination's old text is
+    // put back if the source cannot be rewritten, so the record is in one place or the other.
+    let target_path = to.join(INGEST);
+    let before = std::fs::read_to_string(&target_path).ok();
+    let mut target_body = before.clone().unwrap_or_default();
+    if !target_body.is_empty() && !target_body.ends_with('\n') {
+        target_body.push('\n');
+    }
     for line in &moving {
-        writeln!(target, "{line}")?;
+        target_body.push_str(line);
+        target_body.push('\n');
     }
-    target.sync_all()?;
-    let pending = from.join(".ingest.jsonl.pending");
-    let mut body = staying.join("\n");
-    if !body.is_empty() {
-        body.push('\n');
+    let mut source_body = staying.join("\n");
+    if !source_body.is_empty() {
+        source_body.push('\n');
     }
-    std::fs::write(&pending, body)?;
-    std::fs::rename(pending, from.join(INGEST))
+    let (target_pending, source_pending) = (to.join(".ingest.jsonl.pending"), from.join(".ingest.jsonl.pending"));
+    std::fs::write(&target_pending, target_body)?;
+    std::fs::write(&source_pending, source_body)?;
+    std::fs::rename(&target_pending, &target_path)?;
+    if let Err(e) = std::fs::rename(&source_pending, from.join(INGEST)) {
+        match before {
+            Some(text) => std::fs::write(&target_path, text)?,
+            None => std::fs::remove_file(&target_path)?,
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Every call, and the conversation each meeting series keeps in each company.
@@ -1041,7 +1085,15 @@ mod tests {
         teach(&mut learned, &m, &mine, &Home::Company("northwind".into()), None);
         assert_eq!(decide_with(&m, &learned), filed("northwind", Rung::KnownPerson { name: "Sam".into() }));
         teach(&mut learned, &m, &mine, &Home::Company("lumen".into()), None);
-        assert_eq!(decide_with(&m, &learned), Decision::Held, "known to both: rung 5 decides nothing on Sam alone");
+        // Known to both: Sam names both companies, so a weaker rung (a title naming one) never
+        // files it outright; it is asked as a two-company call.
+        let mut titled = m.clone();
+        titled.title = "Lumen planning".into();
+        assert!(matches!(decide_with(&titled, &learned), Decision::Two { .. }), "{:?}", decide_with(&titled, &learned));
+        // Someone known for one company still decides when Sam is in it too.
+        learned.people.insert("priya@customer.example".into(), Ties { name: "Priya".into(), homes: [Home::Company("meridian".into())].into() });
+        let both = meeting("alex.b@gmail.com", &[("sam@advisor.example", "Sam"), ("priya@customer.example", "Priya")], "Catch-up");
+        assert_eq!(decide_with(&both, &learned), filed("meridian", Rung::KnownPerson { name: "Priya".into() }));
     }
 
     #[test]
@@ -1193,5 +1245,35 @@ mod tests {
         let md = "# Lumen Labs\n\nLumen Labs builds seat-based analytics for retailers. Founded 2019.\n\nWebsite: https://www.lumenlabs.example/about\nLinkedIn: https://linkedin.com/company/lumen\nNotes in brief.md";
         assert_eq!(one_line(md), "Lumen Labs builds seat-based analytics for retailers.");
         assert_eq!(domains_in_text(md), ["lumenlabs.example".to_string()].into());
+        assert_eq!(company_domains(md, &BTreeSet::new()), ["lumenlabs.example".to_string()].into());
+    }
+
+    /// Only a domain the company owns: its website line, or one of his own addresses the notes
+    /// name. A customer's portal mentioned in the notes is the customer's (review P1 #3).
+    #[test]
+    fn a_customers_link_in_the_notes_never_makes_its_people_the_companys_own() {
+        let md = "# Acme\n\nWebsite: https://acme.example\nBiggest customer: Globex, portal at https://portal.globex.example\nAlex runs it from alex@acme-hq.example.";
+        let mine: BTreeSet<String> = ["alex@acme-hq.example".to_string(), "alex@gmail.com".to_string()].into();
+        assert_eq!(company_domains(md, &mine), ["acme-hq.example".to_string(), "acme.example".to_string()].into());
+        let cs = vec![Company { id: "acme".into(), name: "Acme".into(), domains: company_domains(md, &mine) }, companies().remove(1)];
+        let m = meeting("alex@gmail.com", &[("dana@portal.globex.example", "Dana")], "Quarterly check-in");
+        assert_eq!(decide(&m, &Facts { companies: &cs, learned: &Learned::default(), mine: &mine }), Decision::Held);
+    }
+
+    /// The ingest record moves with the recordings or not at all.
+    #[test]
+    fn a_move_whose_ingest_record_cannot_move_leaves_the_call_where_it_was() {
+        let base = std::env::temp_dir().join(format!("richos-call-ingest-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&base));
+        let (from, to) = (base.join("from"), base.join("to"));
+        let dir = from.join("01-call");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("session.json"), "{\"sessionId\":\"s1\"}").unwrap();
+        std::fs::write(from.join(INGEST), "{\"sessionId\":\"s1\"}\n").unwrap();
+        std::fs::create_dir_all(to.join(INGEST)).unwrap();   // the destination's record cannot be written
+        assert!(move_recordings(std::slice::from_ref(&dir), &to).is_err());
+        assert!(dir.join("session.json").is_file() && !to.join("01-call").exists());
+        assert_eq!(std::fs::read_to_string(from.join(INGEST)).unwrap(), "{\"sessionId\":\"s1\"}\n");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

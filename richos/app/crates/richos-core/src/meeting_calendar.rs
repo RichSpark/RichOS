@@ -199,8 +199,11 @@ pub fn invitation_facts(zone: &Path) -> (BTreeMap<String, crate::call_filing::Me
         for key in ["labels", "categories"] {
             labels.extend(s[key].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
         }
-        let series = item["identityKey"].as_str().and_then(|k| k.splitn(4, ':').nth(3))
-            .and_then(|k| k.rsplit_once('|')).map(|(uid, _)| uid.to_string()).filter(|u| !u.is_empty());
+        // The series every week shares: Outlook's series master when it names one (each Outlook
+        // occurrence has its own iCalUId), else the iCalUID Google gives every week alike.
+        let series = s["seriesMasterId"].as_str().filter(|m| !m.is_empty()).map(|m| format!("outlook-series:{m}"))
+            .or_else(|| item["identityKey"].as_str().and_then(|k| k.splitn(4, ':').nth(3))
+                .and_then(|k| k.rsplit_once('|')).map(|(uid, _)| uid.to_string()).filter(|u| !u.is_empty()));
         out.insert(m.event_id.clone(), Meeting {
             series,
             title: m.title.clone(),
@@ -503,6 +506,19 @@ mod tests {
         assert_eq!(w.organizer.as_ref().map(|p| p.name.as_str()), Some("Maya Chen"));
         let m = &meetings["microsoft:calendar:z:m"];
         assert_eq!((m.invited_as.as_deref(), m.series.as_deref(), m.labels.clone()), (Some("alex@lumenlabs.example"), Some("uid-intro"), vec!["Lumen Labs".to_string()]));
+        // Two Outlook weeks of one series: one key, however their iCalUIds differ.
+        for (key, uid) in [("w1", "ical-week-1"), ("w2", "ical-week-2")] {
+            z.revision("microsoft", key, "rev-1", json!({
+                "sourceItemId": format!("microsoft:calendar:z:{key}"), "vendor": "microsoft", "source": "calendar",
+                "provenance": {"fetchedAt": 1}, "identityKey": format!("microsoft:calendar:z:{uid}|1"),
+                "actors": {"author": {"email": "dana@newco.example"}, "attendees": [{"email": "alex@lumenlabs.example"}]},
+                "temporal": {"occurredAt": 9_000_000u64, "validUntil": 9_900_000u64},
+                "content": {"title": format!("Sync {key}"), "text": "", "structured": {"isAllDay": false, "withdrawn": false, "seriesMasterId": "master-1"}}
+            }));
+        }
+        let (meetings, _) = invitation_facts(&z.0);
+        assert_eq!(meetings["microsoft:calendar:z:w1"].series, meetings["microsoft:calendar:z:w2"].series);
+        assert_eq!(meetings["microsoft:calendar:z:w1"].series.as_deref(), Some("outlook-series:master-1"));
     }
 
     #[test]

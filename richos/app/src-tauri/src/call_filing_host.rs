@@ -96,6 +96,7 @@ impl CallFiling {
 
     /// His companies, each with the domains its notes name (its website from onboarding).
     pub fn companies(&self) -> Vec<Company> {
+        let mine = self.upcoming.lock().unwrap().mine.clone();
         let state = self.app.state::<AppState>();
         let view = state.reader.snapshot();
         let central = richos_core::company::install_central_root();
@@ -105,7 +106,7 @@ impl CallFiling {
                 let notes = central.as_ref()
                     .and_then(|c| std::fs::read_to_string(richos_core::company::company_file(c, &e.id)).ok())
                     .unwrap_or_default();
-                Company { id: e.id.to_string(), name: e.display_name.clone(), domains: cf::domains_in_text(&notes) }
+                Company { id: e.id.to_string(), name: e.display_name.clone(), domains: cf::company_domains(&notes, &mine) }
             })
             .collect()
     }
@@ -131,6 +132,8 @@ impl CallFiling {
     /// certain fact decides.
     pub fn refresh(&self, zone: &Path) {
         let (meetings, mine) = richos_core::meeting_calendar::invitation_facts(zone);
+        // His own addresses first: a company's notes naming one of them makes its domain the company's.
+        self.upcoming.lock().unwrap().mine = mine.clone();
         let companies = self.companies();
         let corpus = self.corpus();
         let mut decided = BTreeMap::new();
