@@ -88,9 +88,10 @@ function installFixture({ scene, failSave, holdFirst }) {
         card: args.card ? { bars: bars(60, 320000), bar_ms: 15000, ends_at_ms: fresh ? edge(15000) : now + 1000 } : null,
         detail,
       },
-      // with every answer, as `my_richos::view` gives it, also while the card is closed
-      memory: { status: "available", detail: "", at_ms: now, mac_total_bytes: 36 * 1024 * MB, apps, all,
-        series: args.detail ? { span_s: args.detail.memory_span_s, list: Array.from({ length: args.detail.memory_points }, (_, i) => (fresh && i < args.detail.memory_points - 1 ? null : all.hist[i % 60])) } : null },
+      // with every answer, as `my_richos::view` gives it, also while the card is closed; a check
+      // can change it (`window.fixture.memory`: what the app answers now, given the request)
+      memory: (window.fixture.memory || ((m) => m))({ status: "available", detail: "", at_ms: now, mac_total_bytes: 36 * 1024 * MB, apps, all,
+        series: args.detail ? { span_s: args.detail.memory_span_s, list: Array.from({ length: args.detail.memory_points }, (_, i) => (fresh && i < args.detail.memory_points - 1 ? null : all.hist[i % 60])) } : null }, args),
     };
   };
   Object.defineProperty(window, "RichBridge", {
@@ -656,6 +657,70 @@ async function main() {
       assertEqual(fresh.errors, [], "page errors");
       return "first paint: " + first.memNow + ", " + first.apps.slice(0, 4).join(" ");
     } finally { await fresh.close(); }
+  });
+
+  /// What the card shows at the moment it opens (the paint that goes with opening it), into
+  /// `window.firstPaint`, for the next open.
+  const watchFirstPaint = (p) => p.evaluate(() => {
+    const card = document.getElementById("rom-card");
+    window.firstPaint = null;
+    new MutationObserver(() => {
+      if (window.firstPaint || !card.classList.contains("is-open")) return;
+      window.firstPaint = {
+        memNow: card.querySelector('[data-k="mem-now"]').textContent,
+        apps: Array.from(card.querySelectorAll('[data-k="apps"] > *'), (n) => n.textContent).filter(Boolean),
+      };
+    }).observe(card, { attributes: true, attributeFilter: ["class"] });
+  });
+
+  // The review at 282cfe1a7: right after a start the rail can hold a reading from before
+  // RichScribe started; the card painted that one ("RichScribe not open") before asking.
+  await run.check("the card's first paint is the app's reading of now, never what the rail held from a moment before", async () => {
+    const p = await openApp(context);
+    try {
+      // the rail's reads see RichScribe not yet started; the app's next read has it running
+      await p.evaluate(() => {
+        window.fixture.memory = (m, args) => {
+          if (args.card) return m;
+          const apps = m.apps.map((a) => (a.id === "richscribe" ? Object.assign({}, a, { processes: 0, now: 0, avg: 0, peak: 0, hist: [] }) : a));
+          return Object.assign({}, m, { apps, all: Object.assign({}, m.all, { now: m.all.now - 604 * 1048576 }) });
+        };
+      });
+      await p.waitForFunction((n) => (window.__richosMonitorReads || 0) >= n, (await reads(p)) + 2);
+      await watchFirstPaint(p);
+      await p.hover("#rom-square");
+      await p.waitForFunction(() => window.firstPaint);
+      const first = await p.evaluate(() => window.firstPaint);
+      assertEqual(first.memNow, "3.8 GB", "the memory total at the card's first paint");
+      assertEqual(first.apps.slice(0, 4), ["RichOS", "1.3 GB", "RichScribe", "612 MB"], "RichScribe at the card's first paint");
+      assertEqual(p.errors, [], "page errors");
+      return "first paint: " + first.memNow + ", " + first.apps.slice(0, 4).join(" ");
+    } finally { await p.close(); }
+  });
+
+  // The review at 282cfe1a7: a first reading that failed answers "unavailable" with no
+  // processes; the card said "-" and every app "Not open".
+  await run.check("a first reading that failed: the card says Unavailable, never a dash or Not open for a running app", async () => {
+    const p = await openApp(context);
+    try {
+      await p.evaluate(() => {
+        window.fixture.memory = (m) => Object.assign({}, m, {
+          status: "unavailable", detail: "fixture capture failed", at_ms: null,
+          apps: m.apps.map((a) => Object.assign({}, a, { processes: 0, now: null, avg: null, peak: null, hist: [] })),
+          all: { now: null, avg: null, peak: null, hist: [] },
+        });
+      });
+      await p.waitForFunction((n) => (window.__richosMonitorReads || 0) >= n, (await reads(p)) + 2);
+      await watchFirstPaint(p);
+      await p.hover("#rom-square");
+      await p.waitForFunction(() => window.firstPaint);
+      const first = await p.evaluate(() => window.firstPaint);
+      assertEqual(first.memNow, "Unavailable", "the memory total at the card's first paint");
+      assert(!first.apps.includes("-") && !first.apps.includes("Not open"), "a dash or Not open with no reading: " + first.apps.join(" | "));
+      assertEqual(first.apps.slice(0, 4), ["RichOS", "Unavailable", "RichScribe", "Unavailable"], "RichOS and RichScribe with no reading");
+      assertEqual(p.errors, [], "page errors");
+      return "first paint: " + first.memNow + ", " + first.apps.slice(0, 4).join(" ");
+    } finally { await p.close(); }
   });
 
   await run.check("idle: the rail says Idle, the card says when tokens were last used", async () => {
