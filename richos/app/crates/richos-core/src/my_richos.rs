@@ -47,6 +47,10 @@ const SEEN_MS: u64 = 60 * 60_000;
 const MEMORY_KEEP_MS: u64 = 60 * 60_000;
 /// The 2-minute figures (average, highest, the small graphs).
 const MEMORY_WINDOW_MS: u64 = 2 * 60_000;
+/// How long the window's first read after the switch goes on waits for the sampler's first
+/// reading, which it starts taking at once. Only a reader that cannot read at all lets this run
+/// out; the card then says it is measuring.
+const FIRST_READING_WAIT_MS: u64 = if cfg!(test) { 120_000 } else { 5_000 };
 
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -106,6 +110,8 @@ struct Shared {
     /// The sampler's generation: a thread whose generation is no longer this one ends.
     sampler: Mutex<u64>,
     wake: Condvar,
+    /// Told when a memory reading is kept, and when the switch moves (on `memory`).
+    read: Condvar,
 }
 
 fn shared() -> &'static Shared {
@@ -115,6 +121,7 @@ fn shared() -> &'static Shared {
         memory: Mutex::new(Memory::default()),
         sampler: Mutex::new(0),
         wake: Condvar::new(),
+        read: Condvar::new(),
     })
 }
 
@@ -137,6 +144,7 @@ pub fn set_on(next: bool, state_root: &Path) {
     *lock(&s.tokens) = Tokens { since: now, ..Tokens::default() };
     *lock(&s.memory) = Memory::default();
     s.wake.notify_all();
+    s.read.notify_all();
     if next {
         start_sampler(*generation, state_root.to_path_buf());
     }
@@ -178,6 +186,7 @@ fn start_sampler(generation: u64, state_root: PathBuf) {
                     return;
                 }
                 lock(&s.memory).push(now, reading, total);
+                s.read.notify_all();
             }
             let current = lock(&s.sampler);
             let (current, _) = s
@@ -192,6 +201,9 @@ fn start_sampler(generation: u64, state_root: PathBuf) {
     if let Err(error) = spawned {
         SAMPLERS.fetch_sub(1, Ordering::SeqCst);
         eprintln!("[richos] My RichOS could not start its memory reader: {error}");
+        // no reading will come: the window's reads stop waiting for one and say so
+        lock(&shared().memory).failure = Some(format!("The memory reader could not start: {error}"));
+        shared().read.notify_all();
     }
 }
 
@@ -217,18 +229,34 @@ pub struct View {
 }
 
 /// Everything the window shows, read once (the window asks once a second while the monitor is on
-/// and the window is visible): the rail's figures always, the card's graph and the memory only
-/// while the card (`card`) or the details (`detail`) are open. Off answers `on: false` and
-/// nothing else.
+/// and the window is visible): the rail's figures and the memory always, the card's graph only
+/// while the card (`card`) is open, the details' graphs while they are (`detail`). Off answers
+/// `on: false` and nothing else.
+///
+/// The memory comes with every read, also while the card is closed, so the window already holds
+/// it when the card opens and the card's first paint shows it. The first read after the switch
+/// goes on waits for the sampler's first reading (at most [`FIRST_READING_WAIT_MS`]): never a
+/// "measuring" answer that the card would show as a dash and every app as not open. (Alex,
+/// 2026-12-10, on the dashes in the card: "Is this gonna get fixed or not".)
 pub fn view(card: bool, detail: Option<Detail>) -> View {
-    let now = crate::util::now_millis();
+    let off = || View { on: false, now_ms: crate::util::now_millis(), tokens: None, memory: None };
     if !on() {
-        return View { on: false, now_ms: now, tokens: None, memory: None };
+        return off();
     }
     let s = shared();
+    let held = lock(&s.memory);
+    let (held, _) = s
+        .read
+        .wait_timeout_while(held, Duration::from_millis(FIRST_READING_WAIT_MS), |m| on() && m.readings.is_empty() && m.failure.is_none())
+        .unwrap_or_else(|poison| poison.into_inner());
+    if !on() {
+        return off();
+    }
+    let now = crate::util::now_millis();
+    let memory = held.view(now, detail.as_ref());
+    drop(held);
     let tokens = lock(&s.tokens).view(now, card, detail.as_ref());
-    let memory = (card || detail.is_some()).then(|| lock(&s.memory).view(now, detail.as_ref()));
-    View { on: true, now_ms: now, tokens: Some(tokens), memory }
+    View { on: true, now_ms: now, tokens: Some(tokens), memory: Some(memory) }
 }
 
 // ---- tokens ------------------------------------------------------------------------------------
@@ -988,6 +1016,11 @@ mod tests {
         };
 
         set_on(true, &root);
+        // The rail's first read, with the card closed, already carries the memory, measured: the
+        // card's first paint has it (the handover review at e20100aa5, finding 1).
+        let first = view(false, None).memory.expect("the rail's read carries no memory");
+        assert_ne!(first.status, "measuring", "the first read after the switch went on did not wait for the first reading");
+        assert!(first.at_ms.is_some() || first.status == "unavailable");
         record(&source, None, false, &[use_of("on_1", "claude-fable-5-1", 100, 0, 0)]);
         let v = view(true, None);
         assert!(v.on);
