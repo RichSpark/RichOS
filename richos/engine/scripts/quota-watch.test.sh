@@ -120,6 +120,10 @@
 #   N06      a stale status-line reading: QUOTA-STALE once, polling goes on
 #   N07      a weekly-only account recovers after one timeout with no wake
 #   N08      a sustained weekly-only outage wakes once while retries continue
+#   N09      a shared get_usage answer one sharing interval old, with another
+#            watcher's read in flight, is current (2026-12-10 10:40:42Z, the
+#            week at 3%: QUOTA-STALE); after a refusal, or older than one
+#            interval plus an in-flight read, it is still stale
 #   M01      --monitor prints each wake-up once and no poll line, keeps
 #            running, --watch stands down to it, --alive names it, and it ends
 #            with its session, poller and all
@@ -944,6 +948,12 @@ if wants "P5-101"; then
     replay local-deadline
     check "P5-101  a local quota deadline takes priority over a later provider slot or reset retry" \
         "$?" "$(cat "$SB/local-deadline.report")"
+fi
+
+if wants "N09"; then
+    replay shared-interval
+    check "N09  a shared answer one sharing interval old is current; refused or really old is still stale" \
+        "$?" "$(cat "$SB/shared-interval.report")"
 fi
 
 if wants "R01"; then

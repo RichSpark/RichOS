@@ -68,6 +68,58 @@ def replay_local_deadline(work):
         provider.assert_not_called()
 
 
+def replay_shared_interval(work):
+    """A shared answer one sharing interval old is current; a refused or a really old one is not.
+
+    2026-12-10, 10:40:42Z: another watcher of the account had just claimed the shared slot, so this
+    one got the saved answer, 5 min and a few seconds old with the week at 3%, and woke the lead
+    with QUOTA-STALE. Each case reads through the real read_source, Store.claim and classify."""
+    os.environ.pop("QUOTA_WATCH_GET_USAGE_SECONDS", None)
+    now = 1_800_000_000
+    week = {"id": "seven_day", "label": "Weekly", "used": 3, "resets_at": now + 86_400}
+    five = {"id": "five_hour", "label": "Five-hour", "used": 50, "resets_at": now + 3_600}
+    args = SimpleNamespace(threshold=93, threshold_problem="", config="fixture", poll=300, stale=300,
+                           payload=str(work / "no-status-line.json"), engine_root="fixture",
+                           usage_root=str(work), fast_poll=60, hold=60)
+    results = {}
+    for name, windows, age, refused, expected in (
+        # Another watcher's read is in flight; the saved answer is just over one poll old.
+        ("weekly-only, one interval old", [week], 303, False, "below"),
+        ("five-hour, one interval old", [week, five], 303, False, "below"),
+        ("five-hour, one interval and an in-flight read old", [week, five], 340, False, "below"),
+        # The latest attempt failed: get_usage is not answering, so the ordinary bound applies.
+        ("five-hour, one interval old after a refusal", [week, five], 303, True, "unknown"),
+        # Older than one interval plus an in-flight read: really old.
+        ("five-hour, over one interval and an in-flight read old", [week, five], 341, False, "unknown"),
+        ("weekly-only, over three intervals old", [week], 1000, False, "unknown"),
+    ):
+        store = watch.quota_usage_store.Store(work / name.replace(" ", "-").replace(",", ""), "fixture")
+        store.folder.mkdir(parents=True)
+        checked = (now - age) * 1000
+        record = {"answer": watch.quota_usage_store.answer(checked, windows), "finishedAt": checked,
+                  "requestedAt": (now - 2) * 1000, "refusal": None}
+        if refused:
+            record["refusal"] = {"at": (now - 2) * 1000, "error": "failed", "explicitRefusal": False}
+        store.write(store.record, record)
+        with patch.object(watch, "time", SimpleNamespace(time=lambda: now)), \
+                patch.object(watch, "app_state", return_value=None), \
+                patch.object(watch, "claude_binary", return_value="fixture"), \
+                patch.object(type(store), "for_account", return_value=store), \
+                patch.object(watch, "read_get_usage") as provider:
+            reading = watch.read_source(args, now)
+            verdict, why = watch.rule_verdict(reading, 93, args.stale, now)
+            printed = io.StringIO()
+            with patch("sys.stdout", printed):
+                rc = watch.mode_once(args, now)
+        provider.assert_not_called()  # the claim was not granted: no request of its own
+        assert reading["age"] == age, (name, reading)
+        assert verdict == expected, (name, verdict, why)
+        assert rc == (0 if expected == "below" else 2), (name, rc, printed.getvalue())
+        assert ("stale" in why) == (expected == "unknown"), (name, why)
+        results[name] = verdict
+    return results
+
+
 def replay_fable_notice_retry(work, engine):
     work.mkdir(parents=True, exist_ok=True)
     journal = work / "events.jsonl"
@@ -487,6 +539,9 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if case == "local-deadline":
         replay_local_deadline(Path(work))
+        raise SystemExit(0)
+    if case == "shared-interval":
+        print(json.dumps(replay_shared_interval(Path(work))))
         raise SystemExit(0)
     if case in ("n02", "n03", "n04", "n05", "n07", "n08"):
         print(json.dumps(replay_outage(case, Path(payload), Path(work), Path(engine), Path(fake))))

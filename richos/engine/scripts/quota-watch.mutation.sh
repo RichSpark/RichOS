@@ -67,6 +67,22 @@ mutant stale-bound-three-polls "Q16" "$L" \
     'a.stale = _env_int("QUOTA_WATCH_STALE_SECONDS", 3 * a.poll)' \
     "A reading two polls old would pass as current, which is how the 93% crossing went unseen."
 
+# A SHARED ANSWER ONE SHARING INTERVAL OLD IS ON TIME (2026-12-10), and only that.
+mutant shared-interval-read-as-stale "N09" "$L" \
+    '    stale_after = stale_limit(r, stale_after)' \
+    '    pass' \
+    "A healthy shared answer a few seconds past one poll would wake the lead with QUOTA-STALE (10:40:42Z)."
+
+mutant shared-fresh-after-refusal "N09" "$L" \
+    '    if not refusal:{NL}        # ONE SHARING' \
+    '    if True:{NL}        # ONE SHARING' \
+    "A saved answer would count as current while get_usage keeps failing."
+
+mutant shared-fresh-unbounded "N09" "$L" \
+    '+ 2 * deadline' \
+    '+ 2 * deadline + 600' \
+    "A shared answer three intervals old would pass as current."
+
 # 4. HIS "every 5 minutes".
 mutant poll-not-five-minutes "W09" "$L" \
     'POLL_SECONDS = 300' \

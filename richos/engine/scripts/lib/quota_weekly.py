@@ -48,7 +48,7 @@ def held(reading, now, point=THRESHOLD):
 def fresh_below(reading, now, stale, point=THRESHOLD):
     w = weekly(reading)
     return bool(w and w["used"] < point and w["resets_at"] and w["resets_at"] > now
-                and reading.get("state") == "ok" and (reading.get("age") or 0) <= stale
+                and reading.get("state") == "ok" and (reading.get("age") or 0) <= max(stale, reading.get("fresh_for") or 0)
                 and not reading.get("provider_refused"))
 
 
