@@ -267,6 +267,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     int _frameCount;
     atomic_int _queuedFrames;
     id _endObserver;
+    id _stillObserver;
     id _stillImage;
     id _readyObserver;
     id _failedObserver;
@@ -431,17 +432,22 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     CMTime time = CMClockGetTime(CMClockGetHostTimeClock());
     self.anchorMs = NSDate.date.timeIntervalSince1970 * 1000;
     __weak RichSplashPlayer *weak = self;
-    // The display layer below already holds frame zero, the same picture as the
-    // still, so the movie takes over from frame zero without a jump. No implicit
-    // fade: the still must not linger over the movie's first frames.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        RichSplashPlayer *player = weak;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        player.still.hidden = YES;
-        if (player.status == VideoPlaying && !player.restartButton) player.loading.hidden = YES;
-        [CATransaction commit];
-    });
+    // The still is the movie's frame zero. It stays until the clock passes frame one,
+    // so the movie is on screen below it whatever the renderer's ready signal meant
+    // (before macOS 14.4 it only says a sample was queued), and the hand-off is one
+    // frame (1/60 s) between two nearly identical pictures. No implicit fade: the
+    // still must not linger over the movie.
+    _stillObserver = [self.clock addBoundaryTimeObserverForTimes:@[[NSValue valueWithCMTime:CMTimeMake(1, FPS)]]
+                                                      queue:self.timeline usingBlock:^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RichSplashPlayer *player = weak;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            player.still.hidden = YES;
+            if (player.status == VideoPlaying && !player.restartButton) player.loading.hidden = YES;
+            [CATransaction commit];
+        });
+    }];
     _endObserver = [self.clock addBoundaryTimeObserverForTimes:@[[NSValue valueWithCMTime:CMTimeMake(_frameCount, FPS)]]
                                                     queue:self.timeline usingBlock:^{
         RichSplashPlayer *player = weak;
@@ -678,6 +684,10 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     self.cover.lostWindow = nil;
     [self unwatch];
     dispatch_async(self.timeline, ^{
+        if (self->_stillObserver) {
+            [self.clock removeTimeObserver:self->_stillObserver];
+            self->_stillObserver = nil;
+        }
         if (self->_endObserver) {
             [self.clock removeTimeObserver:self->_endObserver];
             self->_endObserver = nil;
