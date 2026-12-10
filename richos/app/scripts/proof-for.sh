@@ -496,12 +496,46 @@ $(git -C "$ROOT" merge-base HEAD origin/main < /dev/null 2>/dev/null) ${PROOF_FO
   return 1
 }
 
+# A RELEASE VERSION BUMP SELECTS NOTHING (2026-12-10). After every stable the next-version job
+# moves richos-tauri's own `version` in src-tauri/Cargo.toml and Cargo.lock, and the lockfile's
+# sha256 row in the dependency inventory. Those paths select every suite that reads the shell's
+# manifest: 24 checks and over 25 minutes for a change that alters no behavior. The next nightly
+# builds and proves the app at that version, and the bump brief runs `cargo metadata --locked`.
+# lib/version_bump.py decides from the file contents, strictly (its header says how): any other
+# change to those files keeps today's selection. `--paths` names no contents, so it never
+# qualifies.
+BUMP="$WORK/bump"; : > "$BUMP"
+if grep -qxE "$APP_REL/src-tauri/Cargo\.(toml|lock)" "$CHANGED"; then
+  BUMP_BASE=""; BUMP_HEAD=""
+  case "${MODE:-working}" in
+    ref)
+      case "$REF" in
+        *...*) BUMP_HEAD="${REF##*...}"; BUMP_HEAD="${BUMP_HEAD:-HEAD}"; BUMP_BASE="${REF%%...*}"
+               BUMP_BASE="$(git -C "$ROOT" merge-base "${BUMP_BASE:-HEAD}" "$BUMP_HEAD" 2>/dev/null || true)" ;;
+        *..*)  BUMP_BASE="${REF%%..*}"; BUMP_BASE="${BUMP_BASE:-HEAD}"
+               BUMP_HEAD="${REF##*..}"; BUMP_HEAD="${BUMP_HEAD:-HEAD}" ;;
+        *)     BUMP_BASE="$REF^1"; BUMP_HEAD="$REF" ;;
+      esac ;;
+    staged)  BUMP_BASE="HEAD"; BUMP_HEAD=":index" ;;
+    paths)   ;;
+    *)       BUMP_BASE="${BASE:-HEAD}"; BUMP_HEAD=":worktree" ;;
+  esac
+  if [ -n "$BUMP_BASE" ]; then
+    python3 "$DIR/lib/version_bump.py" "$ROOT" "$BUMP_BASE" "$BUMP_HEAD" > "$BUMP" \
+      || die "could not read the change to richos-tauri's manifest and lockfile"
+  fi
+fi
+
 # --- the mapping ---------------------------------------------------------------------------
 N_CHANGED=0
 while IFS= read -r p; do
   [ -n "$p" ] || continue
   N_CHANGED=$((N_CHANGED + 1))
   [ "$EXPLAIN" -eq 1 ] && printf '  %s\n' "$p" >&2
+  if grep -qxF -- "$p" "$BUMP"; then
+    note "richos-tauri version bump only: the next nightly proves the app at this version"
+    continue
+  fi
   MATCHED=0
   BASE_NAME="${p##*/}"
 
@@ -893,6 +927,12 @@ if [ "${N_UNCOV:-0}" -eq 0 ] && { [ "${N_UI:-0}" -gt 0 ] || [ "${N_SCRIPT:-0}" -
   # command, and proof-for.test.sh I1 parses each of them as one.
   say "TO RUN ALL OF IT AT ONCE (admitted by CPU, one log per check, one summary): from $APP_REL,"
   say "scripts/proof-run.py with the same arguments you gave this script."
+  say ""
+fi
+
+if [ -s "$BUMP" ]; then
+  say "VERSION BUMP ONLY — $(grep -c . "$BUMP") (richos-tauri's own version; the next nightly proves the app at it)"
+  [ "$QUIET" -eq 1 ] || sed 's/^/  /' "$BUMP"
   say ""
 fi
 

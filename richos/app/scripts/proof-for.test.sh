@@ -24,8 +24,8 @@
 # would be worse than none, so the assertion is that it says 55 AND names the one file that
 # caused it.
 #
-# run-tests: inputs richos/app/scripts/lib/ios_ui_scope.py richos/app/scripts/proof-for.test.sh richos/app/scripts/proof-for.sh richos/app/scripts/battery-check.py richos/app/scripts/proof-for.ui-inputs richos/app/ui/tests/docs-claims.js richos/app/ui/tests/lib/ui-sources.js richos/app/ui/index.html richos/app/ui/cleaner.html richos/app/scripts/lib/proof_declarations.py richos/app/scripts/proof-for-declarations.test.py richos/app/scripts/proof-for-engine.test.py richos/engine docs/development/verification-input-qualifications.json richos/mobile richos/app/scripts/mobile-headless.test.sh
-# run-tests: covers richos/app/scripts/proof-for.sh richos/app/scripts/lib/proof_declarations.py richos/app/scripts/proof-for-declarations.test.py richos/app/scripts/proof-for-engine.test.py
+# run-tests: inputs richos/app/scripts/lib/ios_ui_scope.py richos/app/scripts/lib/version_bump.py richos/app/scripts/proof-for.test.sh richos/app/scripts/proof-for.sh richos/app/scripts/battery-check.py richos/app/scripts/proof-for.ui-inputs richos/app/ui/tests/docs-claims.js richos/app/ui/tests/lib/ui-sources.js richos/app/ui/index.html richos/app/ui/cleaner.html richos/app/scripts/lib/proof_declarations.py richos/app/scripts/proof-for-declarations.test.py richos/app/scripts/proof-for-engine.test.py richos/engine docs/development/verification-input-qualifications.json richos/mobile richos/app/scripts/mobile-headless.test.sh
+# run-tests: covers richos/app/scripts/proof-for.sh richos/app/scripts/lib/version_bump.py richos/app/scripts/lib/proof_declarations.py richos/app/scripts/proof-for-declarations.test.py richos/app/scripts/proof-for-engine.test.py
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -823,6 +823,79 @@ else
   else
     bad "R49 each app-title stylesheet selects the alignment suite" "exit $RC, missing: $R49_MISSED"
   fi
+fi
+
+# -----------------------------------------------------------------------------------------
+# V. A RELEASE VERSION BUMP SELECTS NOTHING (2026-12-10: the next-version job after v1.3.13
+#    made a three-line commit in 5 minutes, then its proof run selected 24 checks and ran for
+#    over 25 minutes). bea4c0479 is the real bump after v1.3.12; d35bee29b and 91f808bce are
+#    real dependency changes in the same files, which must keep their cargo checks.
+# -----------------------------------------------------------------------------------------
+if have_commit bea4c0479; then
+  run_pf "$WORK/v1.out" bea4c0479
+  if [ "$RC" -eq 0 ] && grep -q '^NOTHING TO RUN' "$WORK/v1.out" \
+     && grep -q '^VERSION BUMP ONLY — 3' "$WORK/v1.out" && ! grep -q '^  cd ' "$WORK/v1.out"; then
+    ok "V1 the v1.3.13 bump (manifest, lockfile entry, inventory hash) selects nothing and says why"
+  else
+    bad "V1 the v1.3.13 bump selects nothing" "exit $RC: $(tr '\n' ' ' < "$WORK/v1.out" | cut -c1-400)"
+  fi
+else
+  bad "V1 bea4c0479 is not in this clone — the version-bump fixture could not run"
+fi
+if have_commit d35bee29b && have_commit 91f808bce; then
+  run_pf "$WORK/v2.out" d35bee29b
+  run_pf "$WORK/v3.out" 91f808bce; V2_LOCK_RC=$RC
+  if grep -q 'cargo test --bin richos-tauri$' "$WORK/v2.out" && grep -q 'package-app.test.sh' "$WORK/v2.out" \
+     && [ "$V2_LOCK_RC" -eq 0 ] && grep -q 'dependency-license-inventory.test.sh' "$WORK/v3.out" \
+     && ! grep -q 'VERSION BUMP ONLY' "$WORK/v2.out" "$WORK/v3.out"; then
+    ok "V2 a dependency change in the same manifest and lockfile keeps its cargo and packaging checks"
+  else
+    bad "V2 a dependency change keeps its checks" "$(grep -c '^  cd ' "$WORK/v2.out" "$WORK/v3.out" | tr '\n' ' ')"
+  fi
+else
+  bad "V2 d35bee29b or 91f808bce is not in this clone — the dependency fixtures could not run"
+fi
+# The strict edges, on a scratch repository: the helper reads only the three files.
+VB="$WORK/vbump"; mkdir -p "$VB/richos/app/src-tauri" "$VB/docs/legal"
+git -C "$VB" init -q
+vb_write() {  # $1 toml version, $2 lock version, $3 extra lock dep line ('' for none)
+  printf '[package]\nname = "richos-tauri"\nversion = "%s"\n\n[dependencies]\nserde = "1"\n' "$1" \
+    > "$VB/richos/app/src-tauri/Cargo.toml"
+  printf '[[package]]\nname = "richos-tauri"\nversion = "%s"\ndependencies = [\n "serde",%s\n]\n' "$2" "$3" \
+    > "$VB/richos/app/src-tauri/Cargo.lock"
+}
+vb_inventory() {
+  h="$(shasum -a 256 "$VB/richos/app/src-tauri/Cargo.lock" | cut -d' ' -f1)"
+  # shellcheck disable=SC2016 # the backticks are the inventory's Markdown, not a command
+  printf '| Lockfile | Workspace | sha256 |\n| `richos/app/src-tauri/Cargo.lock` | `richos/app/src-tauri` | `%s` |\n' "$h" \
+    > "$VB/docs/legal/THIRD-PARTY-RUST-DEPENDENCIES.md"
+}
+vb() { python3 "$DIR/lib/version_bump.py" "$VB" "$@" 2>&1 | tr '\n' ' '; }
+# A plumbing commit: `git commit` runs this machine's hooks, which refuse a scratch identity.
+vb_write 1.0.0 1.0.0 ''; vb_inventory; git -C "$VB" add -A
+VB_BASE="$(GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t \
+  git -C "$VB" commit-tree -m base "$(git -C "$VB" write-tree)")"
+vb_write 1.0.1 1.0.1 ''; vb_inventory
+V_WORK="$(vb "$VB_BASE" :worktree)"
+git -C "$VB" add -A; V_INDEX="$(vb "$VB_BASE" :index)"
+vb_write 1.0.1 1.0.1 ''
+# shellcheck disable=SC2016 # the backticks are the inventory's Markdown, not a command
+printf '| `richos/app/src-tauri/Cargo.lock` | `richos/app/src-tauri` | `%064d` |\n' 0 \
+  > "$VB/docs/legal/THIRD-PARTY-RUST-DEPENDENCIES.md"; V_STALE="$(vb "$VB_BASE" :worktree)"
+vb_write 1.0.1 1.0.2 ''; vb_inventory; V_MISMATCH="$(vb "$VB_BASE" :worktree)"
+vb_write 1.0.1 1.0.1 '
+ "tokio",'; vb_inventory; V_DEP="$(vb "$VB_BASE" :worktree)"
+vb_write 1.0.1 1.0.1 ''; vb_inventory
+printf '# note\n' >> "$VB/richos/app/src-tauri/Cargo.toml"; V_EXTRA="$(vb "$VB_BASE" :worktree)"
+case "$V_WORK|$V_INDEX" in
+  *Cargo.toml*Cargo.lock*THIRD-PARTY*\|*Cargo.toml*Cargo.lock*THIRD-PARTY*)
+    ok "V3 a clean bump qualifies on disk and in the index" ;;
+  *) bad "V3 a clean bump qualifies on disk and in the index" "worktree '$V_WORK' index '$V_INDEX'" ;;
+esac
+if [ -z "$V_STALE$V_MISMATCH$V_DEP$V_EXTRA" ]; then
+  ok "V4 a stale inventory hash, disagreeing versions, an added dependency or any other line never qualifies"
+else
+  bad "V4 only an exact bump qualifies" "stale '$V_STALE' mismatch '$V_MISMATCH' dep '$V_DEP' extra '$V_EXTRA'"
 fi
 
 echo
