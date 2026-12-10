@@ -1,0 +1,925 @@
+//! **Every call filed under the right company, automatically** (richos-hq
+//! `docs/prds/2026-12-10-call-to-company.md`, the CEO's chosen screens in design round 146).
+//!
+//! The pure half: one fact sheet per company, one ladder that walks a meeting down from the
+//! strongest fact to the weakest, the one-line reason each rung gives, and the rule for what a
+//! decision teaches. The app's half (the calendar sync, the recording, the move, the question)
+//! is `src-tauri/src/call_filing_host.rs`.
+//!
+//! # The ladder (design, "The signals, and how they decide")
+//!
+//! The first rung that names exactly one company decides. A rung that names nothing is skipped.
+//! A rung that names two of his companies makes it a two-company call (asked once, with the
+//! higher rung's company recommended). Rungs 1 and 7-8 are acts (his choice, Rich's reading of
+//! what was said, his answer) and are given to the host as such; rungs 1-6 that read the
+//! invitation are [`decide`].
+//!
+//! 1. He chose: one company, or his own calendar label naming a company ([`Rung::Label`]).
+//! 2. Same meeting as before: an earlier meeting of the series filed with certainty or by him.
+//! 3. His own address: the invitation went to an address of his that belongs to one company.
+//! 4. The company's own people: an organizer or attendee at a company's own domain.
+//! 5. Outside people he knows: an attendee who has only ever been in one company's meetings.
+//! 6. Named in the invitation: the title or text names exactly one company.
+//!
+//! Three rules keep it honest, each enforced here: **it is a ladder, not a score** (no weights;
+//! every decision has its one-line reason); **only certainty teaches** ([`teaches`]: rungs 1 to 4
+//! and his own answers, confirmations and moves, never a guess); **a public mail provider never
+//! counts as a domain** ([`PUBLIC_MAIL`]).
+//!
+//! # His files, never built in for him
+//!
+//! What the ladder learns lives in his own record, `<corpus>/ceo/call-filing/` ([`FACTS_FILE`],
+//! [`CALLS_FILE`]), readable and editable like the rest of it. Logs name the rung that decided,
+//! never a title, a name or an address (design, "Privacy").
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+/// The folder in the corpus that holds what call filing knows.
+pub fn folder(corpus: &Path) -> PathBuf {
+    corpus.join("ceo").join("call-filing")
+}
+/// The learned people and meeting series.
+pub const FACTS_FILE: &str = "facts.json";
+/// Every call RichBrief recorded since this existed: where it is, and why.
+pub const CALLS_FILE: &str = "calls.json";
+
+/// Public mail providers: an address there says nothing about a company (Attio, HubSpot). Such
+/// an address is matched as a person or not at all.
+pub const PUBLIC_MAIL: &[&str] = &[
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "icloud.com",
+    "me.com", "mac.com", "yahoo.com", "ymail.com", "aol.com", "proton.me", "protonmail.com", "pm.me",
+    "gmx.com", "gmx.net", "gmx.de", "web.de", "yandex.com", "yandex.ru", "zoho.com", "fastmail.com",
+    "hey.com", "mail.com", "qq.com", "163.com",
+];
+
+/// The domain part of an address, lowercased.
+pub fn domain_of(address: &str) -> Option<String> {
+    let (_, domain) = address.trim().rsplit_once('@')?;
+    let domain = domain.trim().trim_end_matches('.').to_lowercase();
+    (!domain.is_empty() && domain.contains('.')).then_some(domain)
+}
+
+/// A domain that can say which company someone belongs to: not a public mail provider, and not a
+/// calendar's own container (`group.calendar.google.com`, `resource.calendar.google.com`).
+pub fn company_domain(domain: &str) -> bool {
+    !PUBLIC_MAIL.contains(&domain) && !domain.ends_with("calendar.google.com")
+}
+
+/// The domains a company's notes name: every web address or bare domain in `companies/<id>/
+/// company.md`, which is where onboarding puts the website he gave ("Your company's website (or
+/// websites)", `bootstrap-interview/SKILL.md`). `www.` is dropped; public mail and well-known
+/// social sites are not a company's own domain.
+pub fn domains_in_text(text: &str) -> BTreeSet<String> {
+    const SOCIAL: &[&str] = &[
+        "linkedin.com", "twitter.com", "x.com", "facebook.com", "instagram.com", "youtube.com", "github.com",
+        "medium.com", "crunchbase.com", "tiktok.com", "google.com", "wikipedia.org", "bit.ly",
+    ];
+    let mut out = BTreeSet::new();
+    for raw in text.split(|c: char| c.is_whitespace() || "()<>[]\"'`,;|*".contains(c)) {
+        let word = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let word = word.split_once("://").map_or(word, |(_, rest)| rest);
+        if word.contains('@') {
+            continue;
+        }
+        let host = word.split(['/', '?', '#', ':']).next().unwrap_or("").to_lowercase();
+        let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+        let labels: Vec<&str> = host.split('.').collect();
+        let tld_ok = labels.last().is_some_and(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphabetic()));
+        let ok = labels.len() >= 2
+            && tld_ok
+            && labels.iter().all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+            // A file name ("company.md", "brief.md") is not a website.
+            && !matches!(labels.last(), Some(&("md" | "json" | "txt" | "pdf" | "png" | "jpg" | "html" | "rs" | "js")));
+        if ok && company_domain(&host) && !SOCIAL.iter().any(|s| host == *s || host.ends_with(&format!(".{s}"))) {
+            out.insert(host);
+        }
+    }
+    out
+}
+
+/// One of his companies, as the ladder knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Company {
+    pub id: String,
+    pub name: String,
+    /// The company's own domains (its website from onboarding).
+    #[serde(default)]
+    pub domains: BTreeSet<String>,
+}
+
+impl Company {
+    /// How he says it in a sentence about one of his addresses: "your Northwind address". The
+    /// first word of the name, or the whole name when that word is a filler.
+    pub fn short(&self) -> String {
+        let mut words = self.name.split_whitespace();
+        match words.next() {
+            Some(first) if !["the", "a", "an"].contains(&first.to_lowercase().as_str()) => first.to_string(),
+            _ => self.name.clone(),
+        }
+    }
+
+    fn owns(&self, domain: &str) -> bool {
+        self.domains.iter().any(|d| domain == d || domain.ends_with(&format!(".{d}")))
+    }
+
+    /// The title or invitation text names this company: its whole name, or (three letters or
+    /// more) its first word, as a word of its own.
+    fn named_in(&self, text: &str) -> bool {
+        let text = format!(" {} ", text.to_lowercase().replace(|c: char| !c.is_alphanumeric(), " "));
+        let name = self.name.to_lowercase().replace(|c: char| !c.is_alphanumeric(), " ");
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let short = self.short().to_lowercase();
+        (!name.is_empty() && text.contains(&format!(" {name} ")))
+            || (short.chars().count() >= 3 && text.contains(&format!(" {short} ")))
+    }
+}
+
+/// Someone in a meeting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Person {
+    pub email: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl Person {
+    pub fn new(email: &str, name: &str) -> Person {
+        Person { email: email.trim().to_lowercase(), name: name.trim().to_string() }
+    }
+    /// The name to say: their own name, else the part of the address before the `@`.
+    pub fn said(&self) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        self.email.split('@').next().unwrap_or(&self.email).to_string()
+    }
+}
+
+/// What an invitation says, as the calendar reader found it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Meeting {
+    /// The series key: an event's iCalUID, the same for every week of a recurring meeting.
+    #[serde(default)]
+    pub series: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub organizer: Option<Person>,
+    #[serde(default)]
+    pub attendees: Vec<Person>,
+    /// His address the invitation went to (the attendee the vendor marks as this calendar's own).
+    #[serde(default)]
+    pub invited_as: Option<String>,
+    /// His own calendar label or category on the meeting.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub starts_at: u64,
+}
+
+impl Meeting {
+    /// Everyone but him: the organizer and every attendee whose address is not one of his.
+    pub fn others(&self, mine: &BTreeSet<String>) -> Vec<Person> {
+        let mut seen = BTreeSet::new();
+        self.organizer.iter().chain(&self.attendees)
+            .filter(|p| p.email.contains('@') && !mine.contains(&p.email) && self.invited_as.as_deref() != Some(p.email.as_str()))
+            .filter(|p| seen.insert(p.email.clone()))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Where a call lives: one company, or his own area under no company ("Not a company call", a
+/// normal final state).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "id")]
+pub enum Home {
+    Company(String),
+    Personal,
+}
+
+impl Home {
+    pub fn company(&self) -> Option<&str> {
+        match self {
+            Home::Company(id) => Some(id),
+            Home::Personal => None,
+        }
+    }
+}
+
+/// What one person is known by.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Ties {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub homes: BTreeSet<Home>,
+}
+
+/// What the ladder has learned: people and meeting series, each from a certain fact or from him.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Learned {
+    #[serde(default)]
+    pub people: BTreeMap<String, Ties>,
+    #[serde(default)]
+    pub series: BTreeMap<String, SeriesHome>,
+}
+
+/// A meeting series' home and when it last met.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeriesHome {
+    pub home: Home,
+    #[serde(default)]
+    pub last: u64,
+}
+
+/// Which rung (or act) decided, with what the reason line needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "rung")]
+pub enum Rung {
+    /// He has one company: nothing about filing is ever shown.
+    OneCompany,
+    /// He chose on the prompt or the recording panel.
+    Chose,
+    /// He started the notes himself inside a company's conversation.
+    StartedHere,
+    /// His own calendar label or category names the company.
+    Label,
+    /// An earlier meeting of the same series. `weekly`: it met about a week ago.
+    SameMeeting { weekly: bool },
+    /// The invitation went to his address at that company.
+    OwnAddress,
+    /// Someone at the company's own domain is in it.
+    OwnPeople { name: String },
+    /// An outside person he has only met for that company.
+    KnownPerson { name: String },
+    /// The invitation names the company.
+    Named,
+    /// Rich read the notes: plainly about one company. Always a guess.
+    Said { clause: String },
+    /// He answered the question. `phone`: on his phone.
+    Answered { phone: bool },
+    /// He pressed That's right on a guess.
+    Confirmed,
+    /// He moved it here from another company (`from`: its name, or "RichBrief").
+    Moved { from: String },
+    /// Someone in it he has said is not a company call.
+    PersonalPeople { name: String },
+}
+
+impl Rung {
+    /// The log's word for the rung: never a title, a name or an address.
+    pub fn log(&self) -> &'static str {
+        match self {
+            Rung::OneCompany => "one_company",
+            Rung::Chose => "chose",
+            Rung::StartedHere => "started_here",
+            Rung::Label => "label",
+            Rung::SameMeeting { .. } => "same_meeting",
+            Rung::OwnAddress => "own_address",
+            Rung::OwnPeople { .. } => "own_people",
+            Rung::KnownPerson { .. } => "known_person",
+            Rung::Named => "named",
+            Rung::Said { .. } => "said",
+            Rung::Answered { .. } => "answered",
+            Rung::Confirmed => "confirmed",
+            Rung::Moved { .. } => "moved",
+            Rung::PersonalPeople { .. } => "personal_people",
+        }
+    }
+
+    /// Rich's guess from what was said: the one rung shown with the guess mark.
+    pub fn guess(&self) -> bool {
+        matches!(self, Rung::Said { .. })
+    }
+}
+
+/// What the ladder answered for a meeting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub enum Decision {
+    /// Filed under `home` because of `rung`.
+    Filed { home: Home, rung: Rung },
+    /// Two of his companies: asked once, `first` (the stronger fact's) recommended.
+    Two { first: String, second: String, rung: Rung },
+    /// Nothing decided: recorded and held, settled after the call.
+    Held,
+}
+
+/// What the ladder reads besides the meeting.
+pub struct Facts<'a> {
+    pub companies: &'a [Company],
+    pub learned: &'a Learned,
+    /// His own addresses (his connected accounts and every address a calendar marked as his).
+    pub mine: &'a BTreeSet<String>,
+}
+
+const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Walk the ladder for one invitation (rungs 1 to 6 that read it). A call on no calendar never
+/// reaches this: it has nothing to read, and goes to what was said, then the question.
+pub fn decide(meeting: &Meeting, facts: &Facts) -> Decision {
+    let companies = facts.companies;
+    if companies.len() == 1 {
+        return Decision::Filed { home: Home::Company(companies[0].id.clone()), rung: Rung::OneCompany };
+    }
+    if companies.is_empty() {
+        return Decision::Filed { home: Home::Personal, rung: Rung::OneCompany };
+    }
+    let by_id = |id: &str| companies.iter().find(|c| c.id == id);
+    // Every rung answers with the companies it names (in its own order), or Personal.
+    let named = |ids: Vec<String>, rung: Rung| -> Option<Decision> {
+        let mut unique: Vec<String> = Vec::new();
+        for id in ids {
+            if by_id(&id).is_some() && !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        match unique.len() {
+            0 => None,
+            1 => Some(Decision::Filed { home: Home::Company(unique.remove(0)), rung }),
+            _ => Some(Decision::Two { first: unique[0].clone(), second: unique[1].clone(), rung }),
+        }
+    };
+
+    // 1. His own calendar label.
+    let by_label: Vec<String> = companies.iter()
+        .filter(|c| meeting.labels.iter().any(|l| l.trim().eq_ignore_ascii_case(c.name.trim())))
+        .map(|c| c.id.clone()).collect();
+    if let Some(d) = named(by_label, Rung::Label) {
+        return d;
+    }
+    // 2. Same meeting as before.
+    if let Some(home) = meeting.series.as_ref().and_then(|s| facts.learned.series.get(s)) {
+        let still = home.home.company().is_none_or(|id| by_id(id).is_some());
+        if still {
+            let gap = meeting.starts_at.saturating_sub(home.last);
+            let weekly = home.last > 0 && gap > WEEK_MS - WEEK_MS / 7 && gap < WEEK_MS + WEEK_MS / 7;
+            return Decision::Filed { home: home.home.clone(), rung: Rung::SameMeeting { weekly } };
+        }
+    }
+    // 3. His own address.
+    if let Some(domain) = meeting.invited_as.as_deref().and_then(domain_of).filter(|d| company_domain(d)) {
+        let owners: Vec<String> = companies.iter().filter(|c| c.owns(&domain)).map(|c| c.id.clone()).collect();
+        if let Some(d) = named(owners, Rung::OwnAddress) {
+            return d;
+        }
+    }
+    let others = meeting.others(facts.mine);
+    // 4. The company's own people (the organizer first: the sender picked who they were).
+    let mut colleagues: Vec<(String, String)> = Vec::new();
+    for p in &others {
+        let Some(domain) = domain_of(&p.email).filter(|d| company_domain(d)) else { continue };
+        for c in companies.iter().filter(|c| c.owns(&domain)) {
+            colleagues.push((c.id.clone(), p.said()));
+        }
+    }
+    if let Some((_, name)) = colleagues.first().cloned() {
+        if let Some(d) = named(colleagues.iter().map(|(id, _)| id.clone()).collect(), Rung::OwnPeople { name }) {
+            return d;
+        }
+    }
+    // 5. Outside people he knows. A person known for two companies decides nothing alone.
+    let mut known: Vec<(String, String)> = Vec::new();
+    let mut personal: Option<String> = None;
+    for p in &others {
+        let Some(ties) = facts.learned.people.get(&p.email) else { continue };
+        let companies_of: Vec<&str> = ties.homes.iter().filter_map(Home::company).filter(|id| by_id(id).is_some()).collect();
+        match companies_of.as_slice() {
+            [one] => known.push((one.to_string(), p.said())),
+            [] if ties.homes.contains(&Home::Personal) => {
+                personal.get_or_insert_with(|| p.said());
+            }
+            _ => {}
+        }
+    }
+    if let Some((_, name)) = known.first().cloned() {
+        if let Some(d) = named(known.iter().map(|(id, _)| id.clone()).collect(), Rung::KnownPerson { name }) {
+            return d;
+        }
+    }
+    if let Some(name) = personal {
+        return Decision::Filed { home: Home::Personal, rung: Rung::PersonalPeople { name } };
+    }
+    // 6. Named in the invitation.
+    let text = format!("{}\n{}", meeting.title, meeting.text);
+    let in_text: Vec<String> = companies.iter().filter(|c| c.named_in(&text)).map(|c| c.id.clone()).collect();
+    if let Some(d) = named(in_text, Rung::Named) {
+        return d;
+    }
+    Decision::Held
+}
+
+/// Only certainty teaches: rungs 1 to 4 and his own answers, confirmations and moves. A guess
+/// (rungs 5 to 7) never becomes evidence for the next guess.
+pub fn teaches(rung: &Rung) -> bool {
+    matches!(
+        rung,
+        Rung::Chose | Rung::StartedHere | Rung::Label | Rung::SameMeeting { .. } | Rung::OwnAddress
+            | Rung::OwnPeople { .. } | Rung::Answered { .. } | Rung::Confirmed | Rung::Moved { .. }
+    )
+}
+
+/// What a decision teaches the fact sheets: the meeting's series now lives at `home`, and so do
+/// the outside people in it. A person already tied to another company keeps that tie as well (an
+/// advisor to two companies ends up known to both, and rung 5 then stops deciding on them alone).
+/// `from`, on his move, is the home the call left: a person tied ONLY to it is re-tied, so the
+/// next call with them goes where he said.
+pub fn teach(learned: &mut Learned, meeting: &Meeting, mine: &BTreeSet<String>, home: &Home, from: Option<&Home>) {
+    if let Some(series) = &meeting.series {
+        let last = learned.series.get(series).map_or(0, |s| s.last).max(meeting.starts_at);
+        learned.series.insert(series.clone(), SeriesHome { home: home.clone(), last });
+    }
+    for p in meeting.others(mine) {
+        let ties = learned.people.entry(p.email.clone()).or_default();
+        if ties.name.is_empty() {
+            ties.name = p.name.clone();
+        }
+        if let Some(from) = from {
+            if ties.homes.len() == 1 && ties.homes.contains(from) {
+                ties.homes.clear();
+            }
+        }
+        if *home == Home::Personal && ties.homes.iter().any(|h| h.company().is_some()) {
+            // Someone already known for a company stays theirs: one personal call with a
+            // colleague does not make every call with them personal.
+            continue;
+        }
+        if home.company().is_some() {
+            ties.homes.remove(&Home::Personal);
+        }
+        ties.homes.insert(home.clone());
+    }
+}
+
+/// A series that met before is remembered as having met again (so "Same meeting as last week"
+/// stays true week after week) without changing its home.
+pub fn met_again(learned: &mut Learned, meeting: &Meeting) {
+    if let Some(s) = meeting.series.as_ref().and_then(|s| learned.series.get_mut(s)) {
+        s.last = s.last.max(meeting.starts_at);
+    }
+}
+
+/// The one-line reason the filing line and *Your calls* show (round 146 README, "The reason").
+pub fn reason(rung: &Rung, home: &Home, companies: &[Company]) -> String {
+    let company = home.company().and_then(|id| companies.iter().find(|c| c.id == id));
+    let name = company.map_or_else(|| "RichBrief".to_string(), |c| c.name.clone());
+    match rung {
+        Rung::OneCompany => String::new(),
+        Rung::Chose => "You chose it.".into(),
+        Rung::StartedHere => "You started it in this company.".into(),
+        Rung::Label => format!("Your calendar label says {name}."),
+        Rung::SameMeeting { weekly: true } => "Same meeting as last week.".into(),
+        Rung::SameMeeting { weekly: false } => "Same meeting as before.".into(),
+        Rung::OwnAddress => format!("The invitation went to your {} address.", company.map_or(name.clone(), Company::short)),
+        Rung::OwnPeople { name: person } => format!("{person} from {name} is in it."),
+        Rung::KnownPerson { name: person } => format!("You have only met {person} for {name}."),
+        Rung::Named => format!("The invitation names {name}."),
+        Rung::Said { clause } => format!("From what was said: {}.", clause.trim().trim_end_matches('.')),
+        Rung::Answered { phone: false } => "You answered Rich's question.".into(),
+        Rung::Answered { phone: true } => "You answered Rich's question on your phone.".into(),
+        Rung::Confirmed => "You confirmed Rich's guess.".into(),
+        Rung::Moved { from } => format!("You moved it here from {from}."),
+        Rung::PersonalPeople { name: person } => format!("You said calls with {person} are not company calls."),
+    }
+}
+
+/// The second line after his own answer, confirmation or move: what Rich will do from now on.
+pub fn from_now_on(meeting: &Meeting, mine: &BTreeSet<String>, home: &Home, companies: &[Company]) -> String {
+    let whom = meeting.others(mine).into_iter().map(|p| p.said()).collect::<Vec<_>>();
+    let who = match whom.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        [one, two] => Some(format!("{one} and {two}")),
+        [one, ..] => Some(format!("{one} and the others in it")),
+    };
+    let place = home.company().and_then(|id| companies.iter().find(|c| c.id == id)).map(|c| c.name.clone());
+    match (who, place) {
+        (Some(who), Some(place)) => format!("From now on, calls with {who} go to {place}."),
+        (Some(who), None) => format!("From now on, calls with {who} stay in RichBrief, in no company."),
+        (None, Some(place)) => format!("From now on, this meeting goes to {place}."),
+        (None, None) => "From now on, this meeting stays in RichBrief, in no company.".into(),
+    }
+}
+
+// ---- Rich's reading of what was said (rung 7) ----------------------------------------------------
+
+/// Rich's answer to "which company was this call about": a company id from the list, or
+/// nothing when it was not plainly about one. One line of JSON, `{"company": "<id>" | null,
+/// "clause": "..."}`; anything else is nothing (the call is asked about instead).
+pub fn read_guess(answer: &str, companies: &[Company]) -> Option<(String, String)> {
+    let text = answer.trim();
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    let value: serde_json::Value = serde_json::from_str(text.get(start..=end)?).ok()?;
+    let id = value["company"].as_str()?.trim();
+    let clause = value["clause"].as_str().unwrap_or("").trim().trim_end_matches('.').to_string();
+    let company = companies.iter().find(|c| c.id == id)?;
+    let clause = if clause.is_empty() { format!("the call was about {}", company.name) } else { clause };
+    Some((company.id.clone(), first_lower(&clause)))
+}
+
+fn first_lower(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if chars.clone().next().is_some_and(char::is_lowercase) => c.to_lowercase().chain(chars).collect(),
+        Some(c) => std::iter::once(c).chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The prompt Rich reads for rung 7: his instruction file, each candidate company's name and
+/// one-line description (never another company's memory), and the notes as quoted source.
+pub fn guess_prompt(instructions: &str, companies: &[(Company, String)], notes: &str) -> String {
+    let list: Vec<serde_json::Value> = companies.iter()
+        .map(|(c, about)| serde_json::json!({"id": c.id, "name": c.name, "about": about}))
+        .collect();
+    format!(
+        "{}\n\n<companies>\n{}\n</companies>\n\n<notes>\n{}\n</notes>\n",
+        instructions.trim_end(),
+        serde_json::Value::Array(list),
+        notes.trim_end()
+    )
+}
+
+/// A company's one-line description for that prompt: the first sentence of its notes that is
+/// not a heading, at most 200 characters.
+pub fn one_line(company_md: &str) -> String {
+    let line = company_md.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("---") && !l.starts_with('>'))
+        .unwrap_or("");
+    let sentence = line.split_inclusive(". ").next().unwrap_or(line).trim();
+    sentence.chars().take(200).collect()
+}
+
+// ---- every call, where it is and why ---------------------------------------------------------
+
+/// Where a recorded call stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum CallState {
+    /// In `home` because of `rung`.
+    Filed { home: Home, rung: Rung },
+    /// Not filed yet: nothing from it is in any company. `two`: the two companies in it, the
+    /// recommended first.
+    Held {
+        #[serde(default)]
+        two: Option<(String, String)>,
+    },
+}
+
+/// One recorded call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call {
+    /// The first recording's session folder name: stable for the call's life.
+    pub id: String,
+    pub title: String,
+    pub starts_at: u64,
+    /// The people in it besides him, as the invitation names them.
+    #[serde(default)]
+    pub people: Vec<Person>,
+    /// The invitation, when it was on a calendar.
+    #[serde(default)]
+    pub meeting: Option<Meeting>,
+    /// The meetings folder the call's recordings are in now.
+    pub zone: PathBuf,
+    pub state: CallState,
+    /// Where its notes were said: the meeting's conversation in its company, and the turn.
+    #[serde(default)]
+    pub thread: Option<String>,
+    #[serde(default)]
+    pub turn: Option<String>,
+    /// Two of his companies were in it: the other one's id keeps a pointer, never a copy.
+    #[serde(default)]
+    pub link: Option<String>,
+    /// The open company question, while one is.
+    #[serde(default)]
+    pub question: Option<String>,
+    /// The second line after his own answer or move ("Nothing from this call is left in ...
+    /// From now on, ...").
+    #[serde(default)]
+    pub learned: Option<String>,
+    /// The notes exist (`brief.md`), so a held call's page can show them and the question may be
+    /// asked.
+    #[serde(default)]
+    pub notes_ready: bool,
+    /// Something went wrong moving it: the whole call is still where it was.
+    #[serde(default)]
+    pub move_failed: Option<String>,
+}
+
+impl Call {
+    pub fn home(&self) -> Option<&Home> {
+        match &self.state {
+            CallState::Filed { home, .. } => Some(home),
+            CallState::Held { .. } => None,
+        }
+    }
+    pub fn held(&self) -> bool {
+        matches!(self.state, CallState::Held { .. })
+    }
+    /// Who, for the list: "Maya Chen", "Maya Chen and Tom Okafor", "Maya Chen and 2 others".
+    pub fn who(&self) -> String {
+        let names: Vec<String> = self.people.iter().map(Person::said).collect();
+        match names.as_slice() {
+            [] => String::new(),
+            [one] => one.clone(),
+            [one, two] => format!("{one} and {two}"),
+            [one, rest @ ..] => format!("{one} and {} others", rest.len()),
+        }
+    }
+}
+
+/// Every call, and the conversation each meeting series keeps in each company.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Calls {
+    #[serde(default)]
+    pub calls: Vec<Call>,
+    /// `"<company>|<series>"` to the conversation that collects that meeting's notes (the CEO's
+    /// decision 2: one conversation per meeting inside the company, a recurring series keeping one).
+    #[serde(default)]
+    pub series_threads: BTreeMap<String, String>,
+}
+
+impl Calls {
+    pub fn get(&self, id: &str) -> Option<&Call> {
+        self.calls.iter().find(|c| c.id == id)
+    }
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut Call> {
+        self.calls.iter_mut().find(|c| c.id == id)
+    }
+    pub fn upsert(&mut self, call: Call) {
+        match self.get_mut(&call.id) {
+            Some(existing) => *existing = call,
+            None => self.calls.push(call),
+        }
+    }
+    pub fn series_key(company: &str, series: &str) -> String {
+        format!("{company}|{series}")
+    }
+    /// The call whose notes are this turn.
+    pub fn by_turn(&self, turn: &str) -> Option<&Call> {
+        self.calls.iter().find(|c| c.turn.as_deref() == Some(turn))
+    }
+    /// Newest first, for *Your calls*: an open question first of all.
+    pub fn listed(&self) -> Vec<&Call> {
+        let mut out: Vec<&Call> = self.calls.iter().collect();
+        out.sort_by_key(|c| (c.question.is_none(), std::cmp::Reverse(c.starts_at)));
+        out
+    }
+}
+
+fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
+    std::fs::create_dir_all(dir)?;
+    let pending = dir.join(format!(".{}.pending", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
+    std::fs::write(&pending, serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?)?;
+    std::fs::rename(pending, path)
+}
+
+pub fn read_learned(corpus: &Path) -> Learned {
+    read_json(&folder(corpus).join(FACTS_FILE))
+}
+pub fn write_learned(corpus: &Path, learned: &Learned) -> std::io::Result<()> {
+    write_json(&folder(corpus).join(FACTS_FILE), learned)
+}
+pub fn read_calls(corpus: &Path) -> Calls {
+    read_json(&folder(corpus).join(CALLS_FILE))
+}
+pub fn write_calls(corpus: &Path, calls: &Calls) -> std::io::Result<()> {
+    write_json(&folder(corpus).join(CALLS_FILE), calls)
+}
+
+/// The company question for a held call (round 146, "The question"): the text, and the options
+/// in order with the recommended one's index. Every company then *Not a company call*; with two
+/// of his companies in it, only those two, the stronger fact's first and recommended.
+pub fn question(call: &Call, companies: &[Company], at_line: &str) -> (String, Vec<(String, String)>, Option<usize>) {
+    let who = call.who();
+    let text = if who.is_empty() {
+        format!("Which company was the {at_line} call for?")
+    } else {
+        format!("Which company was the {at_line} call with {who} for?")
+    };
+    let mut options: Vec<(String, String)> = Vec::new();
+    let mut recommended = None;
+    match &call.state {
+        CallState::Held { two: Some((first, second)) } => {
+            for id in [first, second] {
+                if let Some(c) = companies.iter().find(|c| &c.id == id) {
+                    options.push((c.name.clone(), String::new()));
+                }
+            }
+            recommended = (!options.is_empty()).then_some(0);
+        }
+        _ => options.extend(companies.iter().map(|c| (c.name.clone(), String::new()))),
+    }
+    options.push((NOT_A_COMPANY.to_string(), "It stays in RichBrief, in no company.".to_string()));
+    (text, options, recommended)
+}
+
+/// The answer that keeps a call in his own area.
+pub const NOT_A_COMPANY: &str = "Not a company call";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn companies() -> Vec<Company> {
+        let c = |id: &str, name: &str, d: &[&str]| Company { id: id.into(), name: name.into(), domains: d.iter().map(|s| s.to_string()).collect() };
+        vec![
+            c("northwind", "Northwind Traders", &["northwind.example"]),
+            c("lumen", "Lumen Labs", &["lumenlabs.example"]),
+            c("meridian", "Meridian Group", &["meridian.example"]),
+        ]
+    }
+    fn mine() -> BTreeSet<String> {
+        ["alex@northwind.example", "alex@lumenlabs.example", "alex.b@gmail.com"].iter().map(|s| s.to_string()).collect()
+    }
+    fn meeting(invited: &str, people: &[(&str, &str)], title: &str) -> Meeting {
+        Meeting {
+            series: None,
+            title: title.into(),
+            invited_as: Some(invited.into()),
+            organizer: people.first().map(|(e, n)| Person::new(e, n)),
+            attendees: std::iter::once(Person::new(invited, "Alex"))
+                .chain(people.iter().map(|(e, n)| Person::new(e, n))).collect(),
+            ..Default::default()
+        }
+    }
+    fn decide_with(m: &Meeting, learned: &Learned) -> Decision {
+        let cs = companies();
+        let mine = mine();
+        decide(m, &Facts { companies: &cs, learned, mine: &mine })
+    }
+    fn filed(id: &str, rung: Rung) -> Decision {
+        Decision::Filed { home: Home::Company(id.into()), rung }
+    }
+
+    /// The design's table "What you would see", row for row.
+    #[test]
+    fn the_ladder_files_each_row_of_the_design_table() {
+        let none = Learned::default();
+        // Weekly sync, invited at the Northwind address, Northwind colleagues in it: rung 3.
+        let weekly = meeting("alex@northwind.example", &[("maya@northwind.example", "Maya Chen")], "Weekly sync");
+        assert_eq!(decide_with(&weekly, &none), filed("northwind", Rung::OwnAddress));
+        // A customer of Lumen he met twice before, invited at an address for everything: rung 5.
+        let mut learned = Learned::default();
+        learned.people.insert("priya@customer.example".into(), Ties { name: "Priya Shah".into(), homes: [Home::Company("lumen".into())].into() });
+        let pilot = meeting("alex.b@gmail.com", &[("priya@customer.example", "Priya Shah")], "Pilot pricing");
+        assert_eq!(decide_with(&pilot, &learned), filed("lumen", Rung::KnownPerson { name: "Priya Shah".into() }));
+        // A new outside person at an address for everything, "Intro call": held.
+        let intro = meeting("alex.b@gmail.com", &[("dana@newco.example", "Dana Li")], "Intro call");
+        assert_eq!(decide_with(&intro, &none), Decision::Held);
+        // People from two of his companies: one question, the stronger fact's company first.
+        let both = meeting("alex.b@gmail.com", &[("maya@northwind.example", "Maya Chen"), ("tom@lumenlabs.example", "Tom Okafor")], "Pricing review");
+        assert_eq!(decide_with(&both, &none), Decision::Two { first: "northwind".into(), second: "lumen".into(), rung: Rung::OwnPeople { name: "Maya Chen".into() } });
+        // His dentist, after he once said "Not a company call" for them: stays in his own area.
+        learned.people.insert("desk@dentist.example".into(), Ties { name: "Dr. Ruiz".into(), homes: [Home::Personal].into() });
+        let dentist = meeting("alex.b@gmail.com", &[("desk@dentist.example", "Dr. Ruiz")], "Checkup");
+        assert_eq!(decide_with(&dentist, &learned), Decision::Filed { home: Home::Personal, rung: Rung::PersonalPeople { name: "Dr. Ruiz".into() } });
+        // One company: that company, always.
+        let one = vec![companies().remove(0)];
+        let mine = mine();
+        assert_eq!(decide(&intro, &Facts { companies: &one, learned: &none, mine: &mine }), filed("northwind", Rung::OneCompany));
+    }
+
+    #[test]
+    fn each_rung_decides_in_its_order_and_a_label_beats_everything() {
+        let mut learned = Learned::default();
+        // Rung 1: his label names Meridian, though every other fact says Northwind.
+        let mut m = meeting("alex@northwind.example", &[("maya@northwind.example", "Maya Chen")], "Northwind sync");
+        m.labels = vec!["Meridian Group".into()];
+        assert_eq!(decide_with(&m, &learned), filed("meridian", Rung::Label));
+        // Rung 2: the series met under Lumen last week; it beats his Northwind address.
+        m.labels.clear();
+        m.series = Some("uid-weekly".into());
+        m.starts_at = 10 * WEEK_MS;
+        learned.series.insert("uid-weekly".into(), SeriesHome { home: Home::Company("lumen".into()), last: 9 * WEEK_MS });
+        assert_eq!(decide_with(&m, &learned), filed("lumen", Rung::SameMeeting { weekly: true }));
+        learned.series.get_mut("uid-weekly").unwrap().last = 5 * WEEK_MS;
+        assert_eq!(decide_with(&m, &learned), filed("lumen", Rung::SameMeeting { weekly: false }));
+        // Rung 4: no address of his at a company, the organizer is at Meridian's domain.
+        let m4 = meeting("alex.b@gmail.com", &[("ceo@meridian.example", "Ana Ortiz"), ("x@gmail.com", "")], "Board prep");
+        assert_eq!(decide_with(&m4, &Learned::default()), filed("meridian", Rung::OwnPeople { name: "Ana Ortiz".into() }));
+        // Rung 6: only the title says which.
+        let m6 = meeting("alex.b@gmail.com", &[("new@agency.example", "Kim")], "Lumen launch plan");
+        assert_eq!(decide_with(&m6, &Learned::default()), filed("lumen", Rung::Named));
+        // "Lumen" inside another word is not the company's name.
+        let m6b = meeting("alex.b@gmail.com", &[("new@agency.example", "Kim")], "Illumenation review");
+        assert_eq!(decide_with(&m6b, &Learned::default()), Decision::Held);
+    }
+
+    #[test]
+    fn a_public_mail_address_never_counts_as_a_company_domain() {
+        let mut cs = companies();
+        cs[0].domains.insert("gmail.com".into());
+        let m = meeting("alex.b@gmail.com", &[("someone@gmail.com", "Someone")], "Chat");
+        let mine = mine();
+        assert_eq!(decide(&m, &Facts { companies: &cs, learned: &Learned::default(), mine: &mine }), Decision::Held);
+        assert!(domains_in_text("Website: https://www.gmail.com and lumenlabs.example").contains("lumenlabs.example"));
+        assert!(!domains_in_text("Website: https://www.gmail.com").contains("gmail.com"));
+    }
+
+    #[test]
+    fn an_advisor_to_two_companies_stops_deciding_on_them_alone() {
+        let mut learned = Learned::default();
+        let mine = mine();
+        let m = meeting("alex.b@gmail.com", &[("sam@advisor.example", "Sam")], "Catch-up");
+        teach(&mut learned, &m, &mine, &Home::Company("northwind".into()), None);
+        assert_eq!(decide_with(&m, &learned), filed("northwind", Rung::KnownPerson { name: "Sam".into() }));
+        teach(&mut learned, &m, &mine, &Home::Company("lumen".into()), None);
+        assert_eq!(decide_with(&m, &learned), Decision::Held, "known to both: rung 5 decides nothing on Sam alone");
+    }
+
+    #[test]
+    fn only_certainty_teaches_and_a_move_re_ties_the_people_it_moved() {
+        for guess in [Rung::KnownPerson { name: "x".into() }, Rung::Named, Rung::Said { clause: "x".into() }, Rung::OneCompany, Rung::PersonalPeople { name: "x".into() }] {
+            assert!(!teaches(&guess), "{guess:?} is a guess and teaches nothing");
+        }
+        for sure in [Rung::Chose, Rung::Label, Rung::OwnAddress, Rung::OwnPeople { name: "x".into() }, Rung::Answered { phone: true }, Rung::Confirmed, Rung::Moved { from: "x".into() }] {
+            assert!(teaches(&sure));
+        }
+        let mine = mine();
+        let mut learned = Learned::default();
+        let mut m = meeting("alex.b@gmail.com", &[("dana@newco.example", "Dana Li")], "Intro call");
+        m.series = Some("uid-intro".into());
+        // He answered Lumen, then moved the call to Northwind.
+        teach(&mut learned, &m, &mine, &Home::Company("lumen".into()), None);
+        teach(&mut learned, &m, &mine, &Home::Company("northwind".into()), Some(&Home::Company("lumen".into())));
+        assert_eq!(learned.people["dana@newco.example"].homes, [Home::Company("northwind".into())].into());
+        assert_eq!(learned.series["uid-intro"].home, Home::Company("northwind".into()));
+        assert_eq!(decide_with(&m, &learned), filed("northwind", Rung::SameMeeting { weekly: false }));
+        // His own address is never learned as a person.
+        assert!(!learned.people.contains_key("alex.b@gmail.com"));
+        // Not a company call: remembered as personal, but a colleague stays a colleague.
+        let colleague = meeting("alex.b@gmail.com", &[("dana@newco.example", "Dana Li"), ("dr@clinic.example", "Dr. Ruiz")], "Lunch");
+        teach(&mut learned, &colleague, &mine, &Home::Personal, None);
+        assert_eq!(learned.people["dana@newco.example"].homes, [Home::Company("northwind".into())].into());
+        assert_eq!(learned.people["dr@clinic.example"].homes, [Home::Personal].into());
+    }
+
+    #[test]
+    fn every_reason_reads_as_the_round_says_it() {
+        let cs = companies();
+        let nw = Home::Company("northwind".into());
+        let r = |rung: Rung| reason(&rung, &nw, &cs);
+        assert_eq!(r(Rung::Chose), "You chose it.");
+        assert_eq!(r(Rung::StartedHere), "You started it in this company.");
+        assert_eq!(r(Rung::Label), "Your calendar label says Northwind Traders.");
+        assert_eq!(r(Rung::SameMeeting { weekly: true }), "Same meeting as last week.");
+        assert_eq!(r(Rung::OwnAddress), "The invitation went to your Northwind address.");
+        assert_eq!(r(Rung::OwnPeople { name: "Maya Chen".into() }), "Maya Chen from Northwind Traders is in it.");
+        assert_eq!(r(Rung::KnownPerson { name: "Priya Shah".into() }), "You have only met Priya Shah for Northwind Traders.");
+        assert_eq!(r(Rung::Named), "The invitation names Northwind Traders.");
+        assert_eq!(r(Rung::Said { clause: "the call was about a pilot and its price per seat.".into() }), "From what was said: the call was about a pilot and its price per seat.");
+        assert_eq!(r(Rung::Answered { phone: true }), "You answered Rich's question on your phone.");
+        assert_eq!(r(Rung::Confirmed), "You confirmed Rich's guess.");
+        assert_eq!(r(Rung::Moved { from: "Lumen Labs".into() }), "You moved it here from Lumen Labs.");
+        let m = meeting("alex.b@gmail.com", &[("dana@newco.example", "Dana Li")], "Intro call");
+        assert_eq!(from_now_on(&m, &mine(), &nw, &cs), "From now on, calls with Dana Li go to Northwind Traders.");
+    }
+
+    #[test]
+    fn rich_files_from_what_was_said_only_when_he_names_one_of_the_companies() {
+        let cs = companies();
+        assert_eq!(read_guess("{\"company\":\"lumen\",\"clause\":\"The call was about a pilot and its price per seat.\"}", &cs),
+            Some(("lumen".into(), "the call was about a pilot and its price per seat".into())));
+        assert_eq!(read_guess("{\"company\": null, \"clause\": \"\"}", &cs), None);
+        assert_eq!(read_guess("{\"company\":\"globex\"}", &cs), None, "a company he does not have is no answer");
+        assert_eq!(read_guess("I think Lumen", &cs), None);
+    }
+
+    #[test]
+    fn the_question_offers_every_company_or_only_the_two_in_it() {
+        let cs = companies();
+        let mut call = Call {
+            id: "s".into(), title: "Intro call".into(), starts_at: 0, people: vec![Person::new("dana@newco.example", "Dana Li")],
+            meeting: None, zone: PathBuf::new(), state: CallState::Held { two: None }, thread: None, turn: None, link: None,
+            question: None, learned: None, notes_ready: true, move_failed: None,
+        };
+        let (text, options, rec) = question(&call, &cs, "2:00 PM");
+        assert_eq!(text, "Which company was the 2:00 PM call with Dana Li for?");
+        assert_eq!(options.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Northwind Traders", "Lumen Labs", "Meridian Group", NOT_A_COMPANY]);
+        assert_eq!(rec, None, "no answer is recommended when Rich has no recommendation");
+        call.state = CallState::Held { two: Some(("lumen".into(), "northwind".into())) };
+        let (_, options, rec) = question(&call, &cs, "2:00 PM");
+        assert_eq!(options.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Lumen Labs", "Northwind Traders", NOT_A_COMPANY]);
+        assert_eq!(rec, Some(0));
+    }
+
+    #[test]
+    fn a_companys_one_line_and_its_domains_come_from_its_notes() {
+        let md = "# Lumen Labs\n\nLumen Labs builds seat-based analytics for retailers. Founded 2019.\n\nWebsite: https://www.lumenlabs.example/about\nLinkedIn: https://linkedin.com/company/lumen\nNotes in brief.md";
+        assert_eq!(one_line(md), "Lumen Labs builds seat-based analytics for retailers.");
+        assert_eq!(domains_in_text(md), ["lumenlabs.example".to_string()].into());
+    }
+}

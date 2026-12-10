@@ -70,6 +70,7 @@ pub mod belief;
 pub mod bug_report;
 /// The context meter and "Keep chat alive" (CEO, 2026-11-16, round 83): each chat's context
 /// size and cache clock, read off its two sessions' own streams.
+pub mod call_filing;
 pub mod chat_cache;
 pub mod claude_accounts;
 pub mod cognition;
