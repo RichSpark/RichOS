@@ -87,6 +87,10 @@ GUI_APP_DIR="$APP_DIR"; export GUI_APP_DIR
 . "$APP_DIR/scripts/lib/gui-launch.sh"
 read -r IDENTIFIER VERSION < <(gui_identity "$EXE")
 gui_bundle "$STAGE/RichOS.app" "$EXE" "$IDENTIFIER" "$VERSION"
+# The app's own Info.plist keys, as the packaged app has them (tauri merges src-tauri/Info.plist):
+# without NSMicrophoneUsageDescription macOS ends the process the moment it asks for the
+# microphone (the round 145 walk, 2026-12-10: RichOS gone right after Allow microphone).
+/usr/libexec/PlistBuddy -c "Merge $APP_DIR/src-tauri/Info.plist" "$STAGE/RichOS.app/Contents/Info.plist" >/dev/null
 python3 "$APP_DIR/scripts/chat-sounds.py" --copy "$STAGE/RichOS.app/Contents/Resources"
 if [ "$RICHFILES" -eq 1 ]; then
   echo "branch-bundle.sh: building RichFiles from this checkout" >&2
