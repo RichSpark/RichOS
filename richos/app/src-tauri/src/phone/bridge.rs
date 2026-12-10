@@ -69,7 +69,7 @@ impl PhoneBridge {
     pub fn refresh(&self) {
         let state = self.app.state::<AppState>();
         let Ok(spine) = state.spine.try_lock() else { return };
-        let threads = titled(spine.threads(), state.nav.lock().unwrap().state());
+        let threads = with_held_calls(titled(spine.threads(), state.nav.lock().unwrap().state()));
         let active = spine.active_thread().map(|s| s.to_string()).or_else(|| threads.first().map(|t| t.0.clone()));
         let mut payloads = HashMap::new();
         if let Some(id) = active.as_deref() {
@@ -92,10 +92,18 @@ impl PhoneBridge {
     /// leave it stale; returned for [`super::PhoneRuntime::threads_changed`] to send.
     pub fn threads_changed(&self) -> Vec<(String, String)> {
         let state = self.app.state::<AppState>();
-        let threads = titled(state.reader.snapshot().threads(), state.nav.lock().unwrap().state());
+        let threads = with_held_calls(titled(state.reader.snapshot().threads(), state.nav.lock().unwrap().state()));
         self.cache.lock().unwrap().threads = threads.clone();
         threads
     }
+}
+
+/// The phone's list also holds each held call whose company question is open (`call:<id>`, its
+/// meeting's title): a held call is in no conversation, and the question must reach the phone
+/// like every other card (design round 146).
+fn with_held_calls(mut threads: Vec<(String, String)>) -> Vec<(String, String)> {
+    threads.extend(crate::call_filing_host::instance().map(|f| f.phone_threads()).unwrap_or_default());
+    threads
 }
 
 /// `(id, title)` per conversation, with the title the Mac's rail shows

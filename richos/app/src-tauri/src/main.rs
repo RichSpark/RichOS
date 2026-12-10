@@ -233,6 +233,9 @@ mod dictation_app;
 // `richos_core::meeting`'s one prompt/capture state. macOS only, like `dictation` (its windows).
 #[cfg(target_os = "macos")]
 mod meetings;
+// Every call filed under the right company (richos-hq docs/prds/2026-12-10-call-to-company.md):
+// the ladder's answer at each calendar sync, the move, the held call's question.
+mod call_filing_host;
 #[cfg(target_os = "macos")]
 mod writing_context;
 #[cfg(target_os = "macos")]
@@ -4434,6 +4437,7 @@ fn main() {
                 bug_report::spawn_retry(app.clone());
                 // MEETING NOTES (Granola PRD V4): the microphone watcher, the prompt and the capture.
                 // After AppState exists: a meeting's company is read from the active conversation.
+                call_filing_host::start(app);
                 #[cfg(target_os = "macos")]
                 meetings::start(app);
                 // DICTATION (plan slice 1): when dictation.json says on, the tool starts as this
@@ -4898,6 +4902,13 @@ fn main() {
             meetings::meeting_state,
             meetings::meeting_retry_saved,
             meetings::meeting_reconnect_calendar,
+            meetings::meeting_call_company,
+            meetings::meeting_question_done,
+            meetings::meeting_open_call,
+            call_filing_host::call_filing_state,
+            call_filing_host::call_filing_move,
+            call_filing_host::call_filing_confirm,
+            call_filing_host::call_filing_answer,
             // --- the user's own team on the home screen (product hunt 2026-10-15, finding 7)
             // — appended ---
             home_team,
