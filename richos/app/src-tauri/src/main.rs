@@ -3211,6 +3211,7 @@ fn main() {
             let splash = (launch_kind == LaunchKind::Fresh)
                 .then(|| openings::splash_facts(&launch_store, &opening_settings, start_ordinal, launch_now))
                 .and_then(|facts| splash_pick::pick_for(&facts));
+            let start_shows_opening = splash.is_some();
             #[cfg(target_os = "macos")]
             // A saved choice may predate downloaded packs. The page can play that same
             // opening in full while the launch is still independent of the network.
@@ -4542,6 +4543,13 @@ fn main() {
                 // rather than a rescue. The log keeps taking everything either way.
                 startup_alert::disarm();
                 launch_timing::mark_finished();
+                // "A different one each day": this start shows the day's opening, so it writes it
+                // down itself, now and off the launch path. Left to the page's last start-up step,
+                // a quit in the first seconds lost it and the next day repeated the opening.
+                if start_shows_opening {
+                    let app = app.clone();
+                    std::thread::spawn(move || write_down_days_opening(&app.state::<AppState>()));
+                }
                 // Every byte of the updated bundle and the engine, once more, late, at background
                 // priority, and only after the page has taken over (`late_check.rs`).
                 let late_engine = app.state::<AppState>().boot_engine.clone();
@@ -11403,17 +11411,17 @@ fn launch_state(state: State<AppState>, utc_offset_minutes: i32) -> LaunchStateV
 /// (`splash.js` has three such paths, and all three leave `state.shown` false).
 #[richos_command::command]
 fn launch_note_splash_shown(state: State<AppState>, id: String) -> Result<(), String> {
-    // "A DIFFERENT ONE EACH DAY": the day's opening has been shown, so it is written down as the
-    // one a later day follows (`openings::daily`). Read first, then written: the settings and the
-    // launch record are never held together.
-    let settings = openings::Settings::of(&state.config.lock().unwrap_or_else(|p| p.into_inner()));
-    let today = openings::today(&state.launch.lock().unwrap_or_else(|p| p.into_inner()), &settings, richos_core::util::now_millis());
-    if let Some((day, opening)) = today {
-        if let Err(e) = state.config.lock().unwrap_or_else(|p| p.into_inner()).set_opening_daily(day, &opening) {
-            eprintln!("[richos] openings: today's opening could not be written down ({e})");
-        }
-    }
+    write_down_days_opening(&state);
     state.launch.lock().unwrap().note_splash_shown(&id).map_err(|e| e.to_string())
+}
+
+/// "A DIFFERENT ONE EACH DAY": the opening this day opened on, written down as the one a later
+/// day follows (`openings::write_down_today`). The start that shows it calls this itself, off the
+/// launch path, as soon as start-up has finished; the page's own report above only repeats it.
+fn write_down_days_opening(state: &AppState) {
+    if let Err(e) = openings::write_down_today(&state.config, &state.launch, richos_core::util::now_millis()) {
+        eprintln!("[richos] openings: today's opening could not be written down ({e})");
+    }
 }
 
 // ---------------------------------------------------------------------------------------
