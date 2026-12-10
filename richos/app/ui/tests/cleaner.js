@@ -194,6 +194,7 @@ async function main(){
    assertEqual(await page.locator(".rf-sub").first().innerText(), "RichCleaner does not move it. Choose another time below or Edit note to change what you said.", "it stays until a time is picked");
    assertEqual(await page.locator(".kd-seg button").count(), 6, "round 140's six choices");
    assertEqual(await page.locator(".kd-seg button.is-gold").innerText(), "Never", "it stays on the Desktop: Never, in gold");
+   assertEqual(await page.locator(".dh-orb").innerText(), "✓", "the described file's check, as for one with a time");
    assertEqual(await page.getByText("Note saved, not filed", {exact:true}).count(), 0, "not the plain draft line");
    await page.getByRole("button", {name:"In 1 day", exact:true}).click();
    assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_action" && args.action === "move-time:day" && args.id === "file-1"), "the pick goes to the owner");

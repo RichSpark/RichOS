@@ -211,6 +211,7 @@
       // Round 140.1 rule 10: the key on a file already described. One back on the Desktop without
       // a time (after Undo filing) stays there until a choice is picked: that is Never, in gold.
       const time = single || {choice:"never", dueAt:null};
+      orb = "✓";
       label = "You already described this file";
       const folder = folderOf(time) || view.moveFolder || "your folder";
       sub = (time.dueAt ? `It moves to ${folder} ${when(time.dueAt)}.` : "RichCleaner does not move it.")
