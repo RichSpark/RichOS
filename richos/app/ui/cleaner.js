@@ -560,6 +560,7 @@
   // the voice download). The download announces itself up to 200 times a model and each announcement
   // reads the state again; a button rebuilt between press and release never gets its click. An
   // element whose tag is unchanged is kept, with only its attributes, text and children brought up to date.
+  // The markup here carries no style attribute: an inline style is set by code (the sheet's top, below) and kept.
   function fill(node, html) {
     const next = document.createElement("template");
     next.innerHTML = html;
@@ -572,7 +573,7 @@
       if (!have) into.appendChild(n);
       else if (have.nodeName !== n.nodeName) into.replaceChild(n, have);
       else if (n.nodeType === Node.ELEMENT_NODE) {
-        for (const a of [...have.attributes]) if (!n.hasAttribute(a.name)) have.removeAttribute(a.name);
+        for (const a of [...have.attributes]) if (a.name !== "style" && !n.hasAttribute(a.name)) have.removeAttribute(a.name);
         for (const a of n.attributes) if (have.getAttribute(a.name) !== a.value) have.setAttribute(a.name, a.value);
         sync(have, n);
       } else if (have.nodeValue !== n.nodeValue) have.nodeValue = n.nodeValue;
@@ -586,11 +587,13 @@
     const before = slot.querySelector(".cs-body"), top = before ? before.scrollTop : 0;
     const focused = document.activeElement && slot.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = focused ? [focused.dataset.action, focused.dataset.k].join(":") : null;
+    const settled = settledSheet ? " is-settled" : "";
+    fill(slot, `<div class="cs-veil${settled}" data-action="veil"></div>${sheetHtml().replace('class="cs-sheet"', `class="cs-sheet${settled}"`)}`);
+    const sheet = slot.querySelector(".cs-sheet"), veil = slot.querySelector(".cs-veil"), body = sheet.querySelector(".cs-body");
     // It hangs from the bottom of the window's title bar and is never taller than the window (rule 3).
-    const bar = root.querySelector(".rf-win-bar").offsetHeight, settled = settledSheet ? " is-settled" : "";
-    fill(slot, `<div class="cs-veil${settled}" data-action="veil" style="top: ${bar}px;"></div>`
-      + sheetHtml().replace('<div class="cs-sheet"', `<div class="cs-sheet${settled}" style="top: ${bar}px; max-height: calc(100% - ${bar}px - 0.75rem);"`));
-    const sheet = slot.querySelector(".cs-sheet"), body = sheet.querySelector(".cs-body");
+    const bar = root.querySelector(".rf-win-bar").offsetHeight;
+    sheet.style.top = veil.style.top = bar + "px";
+    sheet.style.maxHeight = `calc(100% - ${bar}px - 0.75rem)`;
     if (body !== before) body.scrollTop = top;
     if (scrollTo) { const target = sheet.querySelector(`[data-row="${scrollTo}"]`); if (target) body.scrollTop = target.offsetTop - body.offsetTop - 12; }
     if (focusKey && !slot.contains(document.activeElement)) { const again = [...sheet.querySelectorAll("[data-action]")].find(n => [n.dataset.action, n.dataset.k].join(":") === focusKey); (again || sheet).focus({preventScroll: true}); }
