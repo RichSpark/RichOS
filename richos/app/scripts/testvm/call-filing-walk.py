@@ -153,8 +153,40 @@ def build(folders, guest):
                     time.sleep(2)
             raise StepFailed(f'no "{title}" ({role}) to press: {last}')
 
+        def press_rightmost(self, title, seconds=30):
+            """Press the right-most button carrying `title`: the card's answer or the filing line's
+            list entry, never the sidebar's company row of the same name (the first walk's answer
+            went there). By the button's own action (`--nth`), else at its center."""
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                found = self.nodes('--title', title, '--role', 'AXButton', '--contains')
+                sized = [(i, n) for i, n in enumerate(found) if n.get('w') and n.get('h')]
+                if sized:
+                    i, n = max(sized, key=lambda p: p[1]['x'])
+                    try:
+                        self.ax('click', '--title', title, '--role', 'AXButton', '--contains', '--nth', str(i))
+                    except StepFailed:
+                        self.click_at(n['x'] + n['w'] / 2, n['y'] + n['h'] / 2)
+                    return n
+                loose = [n for n in self.nodes('--title', title, '--contains') + self.nodes('--value', title, '--contains')
+                         if n.get('w') and n.get('h') and n.get('w') < 400]
+                if loose:
+                    n = max(loose, key=lambda n: n['x'])
+                    self.click_at(n['x'] + n['w'] / 2, n['y'] + n['h'] / 2)
+                    return n
+                time.sleep(2)
+            raise StepFailed(f'no "{title}" button to press')
+
         def open_brief(self):
-            self.ax('click', '--id', 'nr-brief', '--first')
+            # The rail item's accessible name is "RichBrief" (nav-rail.js), and with a question
+            # waiting it reads "RichBrief, ..." too; the tree carries no element id for it. The
+            # home screen has no rail: Talk to Rich enters the conversation view first.
+            try:
+                self.click_text('RichBrief', contains=True, seconds=6)
+            except StepFailed:
+                self.click_text('Talk to Rich', seconds=20)
+                time.sleep(3)
+                self.click_text('RichBrief', contains=True)
             time.sleep(2)
 
         # ---- steps -----------------------------------------------------------------------------
@@ -317,7 +349,7 @@ def build(folders, guest):
             self.click_text('Which company?', contains=True)
             time.sleep(3)
             page = self.both('q-sheet', 'Not filed yet', panel=False)
-            self.click_text(sname, contains=True)
+            self.press_rightmost(sname)
             if not self.wait_log('the whole call moved (answered)', 120):
                 raise StepFailed('answering the card did not file the call: ' + self.tail('call filing', 5))
             time.sleep(4)
@@ -341,11 +373,16 @@ def build(folders, guest):
                 self.click_text(call['title'], contains=True)
                 time.sleep(3)
             target_id, target_name = (fid, fname) if was != fid else (SECOND[0], SECOND[1])
-            self.click_text('Change')
+            self.press_rightmost('Change')
             time.sleep(1)
             listed = self.both('a-pick', 'Move the whole call to', panel=False)
-            self.click_text(target_name, contains=True)
+            pressed = self.press_rightmost(target_name)
+            time.sleep(1)
+            self.shot('move-pressed.png')
             if not self.wait_log('the whole call moved (moved)', 120):
+                self.shot('move-not-finished.png')
+                self.facts['move_pressed'] = pressed
+                self.save()
                 raise StepFailed('the move did not finish: ' + self.tail('call filing', 5))
             time.sleep(4)
             moved = self.both('a-moved', 'You moved it here from', panel=False)
