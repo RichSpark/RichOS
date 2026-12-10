@@ -207,15 +207,17 @@
         sub = "It's no longer on your Desktop. If you moved or deleted it yourself, there's nothing to do.";
         controls = button("locate","Locate original",e.id) + button("library","Recent files");
       }
-    } else if (single && view.already) {
-      // Round 140.1 rule 10: the key on a file already described.
+    } else if (view.already && (single || e && stage === "draft")) {
+      // Round 140.1 rule 10: the key on a file already described. One back on the Desktop without
+      // a time (after Undo filing) stays there until a choice is picked: that is Never, in gold.
+      const time = single || {choice:"never", dueAt:null};
       label = "You already described this file";
-      const folder = folderOf(single) || view.moveFolder || "your folder";
-      sub = (single.dueAt ? `It moves to ${folder} ${when(single.dueAt)}.` : "RichCleaner does not move it.")
+      const folder = folderOf(time) || view.moveFolder || "your folder";
+      sub = (time.dueAt ? `It moves to ${folder} ${when(time.dueAt)}.` : "RichCleaner does not move it.")
         + " Choose another time below or Edit note to change what you said.";
       controls = openButton(e.id) + button("edit-focus","Edit note",e.id) + button("library","Recent files");
       noteLabel = "Your note";
-      kd = `<div class="kd">${moveButtons(single.choice, e.id, "set-time")}</div>`;
+      kd = `<div class="kd">${moveButtons(time.choice, e.id, "set-time")}</div>`;
     } else if (single) {
       label = single.dueAt ? `Note saved. On your Desktop until ${when(single.dueAt)}` : "Note saved. It stays on your Desktop";
       sub = single.dueAt ? `Then RichCleaner moves it to ${folderOf(single) || view.moveFolder || "your folder"}.` : "RichCleaner does not move it. You can change that in Recent files.";
@@ -481,9 +483,10 @@
       const choice = action.startsWith("set-time:") ? action.slice(9) : null;
       b.disabled=true;
       // Round 140.1: Move it now shows the app's own Filing to … for as long as the move takes.
-      if(panel && (action==="move-it-now" || choice==="now")) paintPanel({...capture, stage:"filing", folder:folderOf(capture.entry?.scheduled) || capture.moveFolder});
+      if(panel && (action==="move-it-now" || choice==="now") && capture.entry?.scheduled) paintPanel({...capture, stage:"filing", folder:folderOf(capture.entry.scheduled) || capture.moveFolder});
       const result=await call("cleaner_action",{id,action:action==="move-it-now" ? "move-time:now" : choice ? "move-time:"+choice : action,note:null});
-      if(panel && operation.id !== capture.id) return;
+      // A file without a time first has its folder chosen: the owner shows that operation itself.
+      if(panel && (operation.id !== capture.id || result?.started)) return;
       if(panel && (action==="move-it-now" || choice)){
         paintPanel({...capture, entry:result, stage:stageOf(result), already:!!choice && !!result.scheduled && !result.notMoved});
         return;
