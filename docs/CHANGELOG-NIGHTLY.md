@@ -2,6 +2,18 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.13-nightly.20261210.154
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261210.154)
+
+- Added a setup to RichCleaner's own window: the first time you open it, it shows how RichCleaner works and what it still needs (RichScribe, the microphone, Accessibility and a folder), with one button that does each next step and then turns RichCleaner on
+- Added a status button beside RichCleaner's name that says On, Off, Not set up, Getting ready or Needs you and opens its settings, with the same word on its row in Settings; while RichCleaner is on and missing something it needs, a line under its title bar offers the fix and its icon in the navigation rail shows a gold dot
+- Changed RichCleaner's settings to open in RichCleaner's own window, from Settings too, instead of over the RichOS window where they could run past its bottom edge; you can now change your key right there
+- Changed turning RichCleaner on to turn RichScribe on too when it is off, instead of telling you to turn on RichScribe first
+- Improved choosing a RichCleaner folder on another disk: it now names the disk your Desktop is on as the one to choose from; RichCleaner also tells you when its folder was moved or deleted, with Choose a folder
+- Fixed a narrow RichCleaner window showing one file's details with no way to see the list; the list now shows and a file opens over it, with All files to go back
+- Fixed RichOS sometimes repeating the same opening the next day when it starts with a different one each day and you had quit it in its first seconds
+
 ## 1.3.13-nightly.20261210.152
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261210.152)
