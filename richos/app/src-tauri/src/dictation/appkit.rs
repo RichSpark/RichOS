@@ -188,7 +188,24 @@ impl Win {
         // `focusable`) stay where they are and are no longer read, because the new class answers
         // `canBecomeKeyWindow` itself. Main thread.
         unsafe {
-            object_setClass(self.0 as *mut c_void, class as *const AnyClass as *const c_void);
+            // The webview is already in the window, and WebKit watches the window it is in by
+            // key-value observing (`WKWindowVisibilityObserver`, "contentLayoutRect"), which gives
+            // the window a class of its own. Changing the class under it loses that, and the
+            // webview's removal at close then throws NSRangeException ("Cannot remove an observer
+            // ... because it is not registered as an observer") into the event loop, which ends
+            // the app. So the content is out of the window while its
+            // class changes: WebKit stops watching, and watches the panel once it is back.
+            let content: *mut AnyObject = msg_send![self.0, contentView];
+            let focus: *mut AnyObject = msg_send![self.0, firstResponder];
+            let content: *mut AnyObject = msg_send![content, retain];
+            let _: () = msg_send![self.0, setContentView: std::ptr::null::<AnyObject>()];
+            let changed = change_class(self.0, class);
+            let _: () = msg_send![self.0, setContentView: content];
+            let _: () = msg_send![content, release];
+            if !focus.is_null() && focus != self.0 {
+                let _: bool = msg_send![self.0, makeFirstResponder: focus];
+            }
+            changed?;
             let mask: usize = msg_send![self.0, styleMask];
             let _: () = msg_send![self.0, setStyleMask: mask | NONACTIVATING_PANEL];
             let _: () = msg_send![self.0, setFloatingPanel: true];
@@ -209,8 +226,25 @@ impl Win {
     }
 }
 
+/// Give `object` the class `class`, unless something is key-value observing it. An observed
+/// object's real class is one the observing made for it (its `class` method still names the
+/// original); replacing that loses the observation, and removing the observer later throws.
+///
+/// # Safety
+/// `object` is a live Objective-C object and `class` a class its memory fits.
+unsafe fn change_class(object: *mut AnyObject, class: &AnyClass) -> Result<(), String> {
+    let real = object_getClass(object as *const c_void);
+    let named: *const AnyClass = msg_send![object, class];
+    if real != named as *const c_void {
+        return Err("the window is being observed, so its class was left as it is".into());
+    }
+    object_setClass(object as *mut c_void, class as *const AnyClass as *const c_void);
+    Ok(())
+}
+
 extern "C" {
     fn object_setClass(obj: *mut c_void, cls: *const c_void) -> *const c_void;
+    fn object_getClass(obj: *const c_void) -> *const c_void;
 }
 
 extern "C-unwind" fn answer_yes(_: *mut AnyObject, _: Sel) -> Bool {
@@ -604,6 +638,34 @@ mod tests {
         }
         assert_eq!(key.name().to_str().unwrap(), "RichOSDictationKeyPanel");
         assert_eq!(never.name().to_str().unwrap(), "RichOSDictationPanel");
+    }
+
+    /// INVARIANT: an object something is key-value observing keeps its class, so the observer can
+    /// still be removed; once nothing observes it, its class changes. A webview's window is
+    /// observed by WebKit, and a class changed under that observation threw at the window's close
+    /// and ended RichOS.
+    #[test]
+    fn an_observed_objects_class_is_left_alone() {
+        let plain = AnyClass::get(c"NSObject").unwrap();
+        let other = ClassBuilder::new(c"RichOSClassChangeTest", plain).unwrap().register();
+        // SAFETY: plain NSObjects, key-value observed and released here; the class given is a
+        // subclass of NSObject with nothing of its own.
+        unsafe {
+            let observed: *mut AnyObject = msg_send![plain, new];
+            let observer: *mut AnyObject = msg_send![plain, new];
+            let path: *mut AnyObject =
+                msg_send![AnyClass::get(c"NSString").unwrap(), stringWithUTF8String: c"hash".as_ptr()];
+            let _: () = msg_send![observed, addObserver: observer, forKeyPath: path, options: 0usize, context: std::ptr::null_mut::<c_void>()];
+            let observing = object_getClass(observed as *const c_void);
+            assert!(change_class(observed, other).is_err(), "refused while observed");
+            assert_eq!(object_getClass(observed as *const c_void), observing, "the observing class is kept");
+            // With the class replaced, this is the removal that threw NSRangeException.
+            let _: () = msg_send![observed, removeObserver: observer, forKeyPath: path];
+            assert!(change_class(observed, other).is_ok(), "changed once nothing observes it");
+            assert_eq!(object_getClass(observed as *const c_void), other as *const AnyClass as *const c_void);
+            let _: () = msg_send![observed, release];
+            let _: () = msg_send![observer, release];
+        }
     }
 
     /// INVARIANT: Secure Event Input is read without failing, on or off, in a test process.
