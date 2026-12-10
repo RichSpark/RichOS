@@ -172,6 +172,43 @@ async function main(){
    await page.waitForFunction(() => document.querySelector(".kd-seg button.is-gold")?.textContent === "In 1 week");
    await page.close();
  });
+ await run.check("after Undo filing, the key on the restored file offers the six choices and a pick schedules it (round 140.1 rule 10)", async () => {
+   const page = await open(true);
+   await page.evaluate(() => {
+     // Described with Move now and filed, then Undo filing: back on the Desktop with its note, no time.
+     window.__restored = {...window.__entry,path:"/Desktop/quote.png",phase:"draft",folder:"",undo:null,scheduled:null};
+     const invoke = window.__TAURI__.core.invoke;
+     window.__TAURI__.core.invoke = (name, args) => {
+       if (name === "cleaner_action" && args.action === "undo") { window.__calls.push([name, args]); return Promise.resolve(window.__restored); }
+       if (name === "cleaner_action" && args.action === "move-time:day") { window.__calls.push([name, args]); return Promise.resolve({started:true}); }
+       return invoke(name, args);
+     };
+     window.__say({id:"c1",stage:"filed",entry:window.__entry,noteSaved:true});
+   });
+   await page.getByRole("button", {name:"Undo filing", exact:true}).click();
+   await page.getByText("Filing undone. Your note is kept.", {exact:true}).waitFor();
+   // The file is selected again and the key pressed: the owner's view of a described Desktop file.
+   await page.evaluate(() => window.__say({id:"c2",stage:"draft",already:true,noteSaved:true,entry:window.__restored,
+     file:{path:window.__restored.path,name:"quote.png"}}));
+   await page.getByText("You already described this file", {exact:true}).waitFor();
+   assertEqual(await page.locator(".rf-sub").first().innerText(), "RichCleaner does not move it. Choose another time below or Edit note to change what you said.", "it stays until a time is picked");
+   assertEqual(await page.locator(".kd-seg button").count(), 6, "round 140's six choices");
+   assertEqual(await page.locator(".kd-seg button.is-gold").innerText(), "Never", "it stays on the Desktop: Never, in gold");
+   assertEqual(await page.locator(".dh-orb").innerText(), "✓", "the described file's check, as for one with a time");
+   assertEqual(await page.getByText("Note saved, not filed", {exact:true}).count(), 0, "not the plain draft line");
+   await page.getByRole("button", {name:"In 1 day", exact:true}).click();
+   assert((await page.evaluate(() => window.__calls)).some(([name, args]) => name === "cleaner_action" && args.action === "move-time:day" && args.id === "file-1"), "the pick goes to the owner");
+   await page.waitForFunction(() => !document.querySelector(".kd-seg button[disabled]"));
+   assertEqual(await page.locator(".dh-label").innerText(), "You already described this file", "the started reply paints nothing of its own");
+   const dueAt = Date.now() + 86400000;
+   await page.evaluate(() => window.__say({id:"r1",stage:"choosing",noteSaved:true,entry:window.__restored,file:{path:window.__restored.path,name:"quote.png"}}));
+   await page.getByText("Choosing a folder\u2026", {exact:true}).waitFor();
+   await page.evaluate(dueAt => window.__say({id:"r1",stage:"scheduled",noteSaved:true,
+     entry:{...window.__restored,scheduled:{dueAt,choice:"day",destination:{Category:{folder:"Home/Kitchen"}}}}}), dueAt);
+   assert((await page.locator(".dh-label").innerText()).startsWith("Note saved. On your Desktop until tomorrow at"), "scheduled");
+   assertEqual(await page.locator(".rf-sub").first().innerText(), "Then RichCleaner moves it to Home/Kitchen.", "where it goes");
+   await page.close();
+ });
  await run.check("several files count and use plural words; one not found is told file by file (round 140.1 rule 9)", async () => {
    const page = await open(true);
    await page.evaluate(() => {

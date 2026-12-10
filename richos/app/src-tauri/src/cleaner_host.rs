@@ -672,7 +672,7 @@ fn begin_target(app: &AppHandle, id: &str, target: Value) -> Result<(), String> 
     if let Some(mut entry) = db.by_identity(identity.volume, identity.object)? {
         if matches!(entry.phase, Phase::Draft | Phase::Filed) {
             entry.path = path.clone();
-            if path.parent()
+            let on_desktop = path.parent()
                 == Some(
                     PathBuf::from(
                         native.request(json!({"action":"directories"}))?["desktop"]
@@ -680,8 +680,8 @@ fn begin_target(app: &AppHandle, id: &str, target: Value) -> Result<(), String> 
                             .ok_or("Desktop unavailable")?,
                     )
                     .as_path(),
-                )
-            {
+                );
+            if on_desktop {
                 entry.phase = Phase::Draft;
                 entry.folder.clear();
                 entry.inbox = false;
@@ -689,18 +689,23 @@ fn begin_target(app: &AppHandle, id: &str, target: Value) -> Result<(), String> 
             }
             let mut db = db;
             db.save(&entry)?;
-            // Round 140.1 rule 10: the key on a file already described says so, with its time.
-            finish(
-                app,
-                id,
-                json!({"id":id,"stage":if entry.scheduled.is_some(){"scheduled"}else if entry.phase==Phase::Filed{"filed"}else{"draft"},"entry":entry,"noteSaved":true,"already":entry.scheduled.is_some(),"file":{"path":entry.path,"name":entry.path.file_name().map(|v|v.to_string_lossy())}}),
-            );
+            finish(app, id, key_view(id, &entry, on_desktop));
             return Ok(());
         }
         return Err("This file has an operation to recover first".into());
     }
     drop(mutation);
     start_target(app, id, target, json!({"file":{"name":path.file_name().map(|v|v.to_string_lossy()),"path":path}}))
+}
+/// Round 140.1 rule 10: the key on a file already described says so, with its time and the six
+/// choices. A note on the Desktop without a time (back there after Undo filing, or never filed)
+/// is a described file too: it stays on the Desktop until one of the six choices is picked.
+fn key_view(id: &str, entry: &Entry, on_desktop: bool) -> Value {
+    let waiting = entry.scheduled.is_some();
+    let stage = if waiting { "scheduled" } else if entry.phase == Phase::Filed { "filed" } else { "draft" };
+    json!({"id":id,"stage":stage,"entry":entry,"noteSaved":true,
+        "already":waiting || on_desktop && entry.phase == Phase::Draft,
+        "file":{"path":entry.path,"name":entry.path.file_name().map(|v|v.to_string_lossy())}})
 }
 fn start_target(app: &AppHandle, id: &str, target: Value, preview: Value) -> Result<(), String> {
     let h = host(app);
@@ -1189,7 +1194,19 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
     }
     let mut entry = db.get(&id)?;
     if let Some(choice) = action.strip_prefix("move-time:") {
-        let result = schedule::change(&mut db, &native, entry, parse_move_time(choice)?);
+        let choice = parse_move_time(choice)?;
+        if entry.phase == Phase::Draft && entry.scheduled.is_none() {
+            // A note on the Desktop without a time has no folder yet: one is chosen from the note,
+            // as when the file was first described, and the choice counts from this press.
+            let active = h.active.lock().map_err(|_| "Capture state unavailable")?;
+            if active.is_some() {
+                return Err("Finish the current RichCleaner operation first".into());
+            }
+            let file = json!({"path":entry.path,"name":entry.path.file_name().map(|v|v.to_string_lossy())});
+            let panel = json!({"entry":entry,"file":file,"noteSaved":true,"force":true});
+            return Ok(refile(&app, active, &id, choice, richos_core::util::now_millis(), Some(panel)));
+        }
+        let result = schedule::change(&mut db, &native, entry, choice);
         if result.is_err() {
             cleaner::recover_entry(&mut db, &native, &id)?;
         }
@@ -1283,7 +1300,7 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
             return Ok(json!({"removed":true}));
         }
         "file-again" => {
-            let mut active = h.active.lock().map_err(|_| "Capture state unavailable")?;
+            let active = h.active.lock().map_err(|_| "Capture state unavailable")?;
             if active.is_some() {
                 return Err("Finish the current RichCleaner operation first".into());
             }
@@ -1329,36 +1346,54 @@ fn run_action(app: AppHandle, id: String, action: String, note: Option<String>) 
             entry.identity = actual;
             entry.scheduled = None;
             db.save(&entry)?;
-            let request = cleaner::capture_id();
-            let cancel = Arc::new(AtomicBool::new(false));
-            let chooser = Some(start_chooser(&app, &request));
-            *active = Some(Active {
-                id: request.clone(),
-                target: None,
-                entry: Some(id.clone()),
-                batch: None,
-                stage: "choosing".into(),
-                cancel: cancel.clone(),
-                chooser: chooser.clone(),
-                timings: FilingTimings::default(),
-                move_time: MoveTime::Now,
-                finished_at: 0,
-                cleaned: false,
-            });
-            drop(active);
-            let app = app.clone();
-            std::thread::spawn(move || {
-                if let Err(e) = file_saved(&app, &request, &id, chooser, cancel) {
-                    error(&app, &request, e);
-                }
-            });
-            return Ok(json!({"started":true}));
+            return Ok(refile(&app, active, &id, MoveTime::Now, 0, None));
         }
         _ => return Err("Unknown file action".into()),
     }
     app.emit(EVENT, json!({"stage":"library-changed"}))
         .map_err(|e| e.to_string())?;
     serde_json::to_value(entry).map_err(|e| e.to_string())
+}
+
+/// Chooses a folder for a saved note, then files it or keeps it on the Desktop until `move_time`
+/// (counted from `finished_at`), as after describing it. The caller holds the mutation lock and
+/// passes the empty operation slot. `panel` puts the panel's own progress on screen at once.
+fn refile(
+    app: &AppHandle,
+    mut active: std::sync::MutexGuard<'_, Option<Active>>,
+    id: &str,
+    move_time: MoveTime,
+    finished_at: u64,
+    panel: Option<Value>,
+) -> Value {
+    let request = cleaner::capture_id();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let chooser = Some(start_chooser(app, &request));
+    *active = Some(Active {
+        id: request.clone(),
+        target: None,
+        entry: Some(id.to_owned()),
+        batch: None,
+        stage: "choosing".into(),
+        cancel: cancel.clone(),
+        chooser: chooser.clone(),
+        timings: FilingTimings::default(),
+        move_time,
+        finished_at,
+        cleaned: false,
+    });
+    drop(active);
+    if let Some(panel) = panel {
+        stage(app, &request, "choosing", panel);
+    }
+    let app = app.clone();
+    let id = id.to_owned();
+    std::thread::spawn(move || {
+        if let Err(e) = file_saved(&app, &request, &id, chooser, cancel) {
+            error(&app, &request, e);
+        }
+    });
+    json!({"started":true})
 }
 
 #[richos_command::command]
@@ -1615,6 +1650,34 @@ mod tests {
             "note_saved_to_inbox_ms":null, "choosing_to_filing_ms":200,
             "filing_to_result_ms":240, "writing_to_result_ms":650
         }));
+    }
+
+    #[test]
+    fn the_key_on_a_file_back_on_the_desktop_after_undo_filing_offers_the_six_choices() {
+        // Described with Move now and filed (filing clears any time), then Undo filing: the file is
+        // back on the Desktop as a draft with its note and no time.
+        let identity = Identity {
+            volume: 1, object: 2, size: 3,
+            modified: "4".into(), changed: "5".into(), bookmark: String::new(),
+        };
+        let restored = Entry::new("/Users/me/Desktop/quote.png".into(), identity, "Kitchen quote".into()).unwrap();
+        assert!(restored.scheduled.is_none());
+        let view = key_view("k", &restored, true);
+        assert_eq!(view["stage"], "draft");
+        assert_eq!(view["already"], true, "a described file on the Desktop offers the six choices");
+        // A draft somewhere other than the Desktop has nothing to move out of sight.
+        assert_eq!(key_view("k", &restored, false)["already"], false);
+        let mut filed = restored.clone();
+        filed.phase = Phase::Filed;
+        assert_eq!(key_view("k", &filed, false)["already"], false);
+        let mut waiting = restored;
+        waiting.scheduled = Some(cleaner::ScheduledMove {
+            choice: MoveTime::Never, due_at: None, root: "/Users/me/Documents".into(),
+            destination: FilingChoice::category("Home", vec![], true),
+            failed: false, retry_at: None, note_prepared: false,
+        });
+        let view = key_view("k", &waiting, true);
+        assert_eq!((view["stage"].as_str(), view["already"].as_bool()), (Some("scheduled"), Some(true)));
     }
 
     #[test]
