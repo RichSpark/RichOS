@@ -162,30 +162,54 @@ impl Live {
     pub fn sample(&mut self, now_ms: i64, hosted: &[Hosted]) -> Result<Vec<LiveApp>, String> {
         #[cfg(target_os = "macos")]
         {
-            let fresh = self.scribe.as_ref().is_some_and(|(at, _)| (0..Self::SCRIBE_EVERY_MS).contains(&(now_ms - at)));
-            if !fresh {
-                self.scribe = Some((now_ms, history::richscribe_webkit(&self.state_root)));
-            }
-            let scribe = self.scribe.as_ref().and_then(|(_, scribe)| scribe.as_ref());
-            let capture = mac::capture(scribe).map_err(|error| error.to_string())?;
-            let measured: Vec<LiveApp> = KINDS
-                .iter()
-                .zip(capture.readings.iter())
-                .map(|(kind, reading)| LiveApp {
-                    id: kind.id(),
-                    app: kind.label(),
-                    bytes: if reading.count == 0 { Some(0) } else { reading.bytes },
-                    processes: reading.count,
-                    within: None,
-                })
-                .collect();
-            Ok(arrange(measured, hosted, mac::footprint_of))
+            let state_root = self.state_root.clone();
+            self.sample_with(now_ms, hosted, || history::richscribe_webkit(&state_root), mac::capture_live, mac::footprint_of)
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (now_ms, hosted);
             Err("Live app memory is read on macOS.".into())
         }
+    }
+
+    /// [`Live::sample`] with its sources given: RichScribe's last publication (`published`), the
+    /// capture and a pid's footprint. Every app that is running has a figure from the first
+    /// reading: while RichScribe has not yet claimed its WebKit services (right after a start, its
+    /// publication is the previous run's or none), they stay in RichOS's figure, where macOS
+    /// charges them, and the publication is read again at the next reading rather than
+    /// [`Live::SCRIBE_EVERY_MS`] later. (The CEO, 2026-12-10, on RichOS and RichScribe showing
+    /// "-": "The dashes next to RichOS and RichScribe only appear within the first 20 seconds or
+    /// so.")
+    #[cfg(target_os = "macos")]
+    fn sample_with(
+        &mut self,
+        now_ms: i64,
+        hosted: &[Hosted],
+        published: impl FnOnce() -> Option<mac::ScribeWebKit>,
+        capture: impl FnOnce(Option<&mac::ScribeWebKit>) -> std::io::Result<(mac::Capture, usize)>,
+        footprint: impl Fn(i32) -> Option<i64>,
+    ) -> Result<Vec<LiveApp>, String> {
+        let fresh = self.scribe.as_ref().is_some_and(|(at, _)| (0..Self::SCRIBE_EVERY_MS).contains(&(now_ms - at)));
+        if !fresh {
+            self.scribe = Some((now_ms, published()));
+        }
+        let scribe = self.scribe.as_ref().and_then(|(_, scribe)| scribe.as_ref());
+        let (capture, unclaimed) = capture(scribe).map_err(|error| error.to_string())?;
+        if unclaimed > 0 {
+            self.scribe = None;
+        }
+        let measured: Vec<LiveApp> = KINDS
+            .iter()
+            .zip(capture.readings.iter())
+            .map(|(kind, reading)| LiveApp {
+                id: kind.id(),
+                app: kind.label(),
+                bytes: if reading.count == 0 { Some(0) } else { reading.bytes },
+                processes: reading.count,
+                within: None,
+            })
+            .collect();
+        Ok(arrange(measured, hosted, footprint))
     }
 }
 
