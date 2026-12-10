@@ -1,5 +1,5 @@
 // Write a pack's opening still with the launch's own decoder settings, so the
-// still a launch shows from the file is the frame its movie reaches at frame 48.
+// still a launch shows from the file is the movie's own frame zero.
 #import "player.m"
 
 int main(int argc, char **argv) {

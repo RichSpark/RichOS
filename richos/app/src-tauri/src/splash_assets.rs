@@ -44,8 +44,14 @@ pub fn is_bundled(id: &str) -> bool {
     STARTERS.contains(&id) || id == "edition-update"
 }
 
-/// The opening's still, a small picture beside its movie, so the launch never decodes it.
+/// The opening's still, its frame zero as a small picture beside its movie, so the launch
+/// never decodes it.
 pub fn still(movie: &Path) -> PathBuf {
+    movie.with_extension("frame0.png")
+}
+
+/// Earlier builds kept the movie's frame 48 here. It is never shown; it is removed.
+fn frame48_still(movie: &Path) -> PathBuf {
     movie.with_extension("still.png")
 }
 
@@ -98,6 +104,7 @@ fn make_room(dir: &Path, bundled: u64, keep: &[&str], required: u64) -> std::io:
         if !keep.contains(&id.as_str()) {
             fs::remove_file(&file)?;
             drop(fs::remove_file(still(&file)));
+            drop(fs::remove_file(frame48_still(&file)));
             total -= bytes;
         }
     }
@@ -116,12 +123,15 @@ pub async fn prepare(app: &AppHandle, data: &Path, packs: &[String], keep: Optio
             protected.push(id);
         }
     }
-    // A pack downloaded before stills existed gets its still now, ahead of the launch that shows it.
-    let missing: Vec<PathBuf> = packs.iter()
+    // A downloaded pack without its frame-zero still gets it now, ahead of the launch that shows it.
+    let downloaded: Vec<PathBuf> = packs.iter()
         .filter(|id| !is_bundled(id))
         .filter_map(|id| local(app, data, id))
-        .filter(|movie| !still(movie).is_file())
         .collect();
+    for movie in &downloaded {
+        drop(fs::remove_file(frame48_still(movie)));
+    }
+    let missing: Vec<PathBuf> = downloaded.into_iter().filter(|movie| !still(movie).is_file()).collect();
     if !missing.is_empty() {
         drop(tokio::task::spawn_blocking(move || {
             for movie in missing {
@@ -169,6 +179,7 @@ async fn download(app: &AppHandle, data: &Path, id: &str, keep: &[&str]) -> Resu
         fs::remove_file(&destination).map_err(|e| e.to_string())?;
     }
     drop(fs::remove_file(still(&destination)));
+    drop(fs::remove_file(frame48_still(&destination)));
     make_room(&cache, bundle_bytes(app), keep, bytes)
         .map_err(|e| e.to_string())?;
     temporary.persist(&destination).map_err(|e| e.to_string())?;
@@ -192,5 +203,20 @@ mod tests {
         let stored = fs::read_dir(cache.path()).unwrap()
             .map(|entry| entry.unwrap().metadata().unwrap().len()).sum::<u64>();
         assert_eq!(stored, 60_000_000);
+    }
+
+    #[test]
+    fn a_pack_shows_its_frame_zero_still_and_a_removed_pack_takes_every_still_with_it() {
+        assert_eq!(still(Path::new("/packs/aurora.mp4")), Path::new("/packs/aurora.frame0.png"));
+        let cache = tempfile::tempdir().unwrap();
+        fs::File::create(cache.path().join(filename("active"))).unwrap().set_len(60_000_000).unwrap();
+        let older = cache.path().join(filename("older"));
+        fs::File::create(&older).unwrap().set_len(60_000_000).unwrap();
+        fs::write(still(&older), b"png").unwrap();
+        fs::write(frame48_still(&older), b"png").unwrap();
+        make_room(cache.path(), 0, &["active"], 60_000_000).unwrap();
+        let left: Vec<String> = fs::read_dir(cache.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(left, ["active.mp4"]);
     }
 }

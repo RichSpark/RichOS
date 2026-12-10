@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run-tests: inputs richos/app/native/splash richos/app/ui/openings-catalog.js richos/app/src-tauri/tauri.conf.json
-# run-tests: covers richos/app/native/splash/packs.json richos/app/native/splash/player.m richos/app/native/splash/render.swift richos/app/native/splash/render-packs.sh richos/app/native/splash/write-still.m richos/app/native/splash/starter/midnight-suede.bar.json richos/app/native/splash/starter/ruled-standard.bar.json richos/app/native/splash/starter/midnight-suede.still.png richos/app/native/splash/starter/ruled-standard.still.png
+# run-tests: covers richos/app/native/splash/packs.json richos/app/native/splash/player.m richos/app/native/splash/render.swift richos/app/native/splash/render-packs.sh richos/app/native/splash/write-still.m richos/app/native/splash/starter/midnight-suede.bar.json richos/app/native/splash/starter/ruled-standard.bar.json richos/app/native/splash/starter/midnight-suede.frame0.png richos/app/native/splash/starter/ruled-standard.frame0.png
 set -euo pipefail
 app="$(cd "$(dirname "$0")/.." && pwd)"
 python3 - "$app" <<'PY'
@@ -27,11 +27,11 @@ config = json.loads((app / "src-tauri/tauri.conf.json").read_text())["bundle"]["
 for name in starter:
     movie = native / "starter" / (name + ".mp4")
     bar = movie.with_suffix(".bar.json")
-    still = movie.with_suffix(".still.png")
+    still = movie.with_suffix(".frame0.png")
     with movie.open("rb") as pack:
         assert pack.read(8)[4:] == b"ftyp"
     assert bar_in_view(json.loads(bar.read_text()))
-    assert still.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"{still.name}: the launch reads this still instead of decoding"
+    assert still.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"{still.name}: the launch shows this frame zero instead of decoding it"
     for file in (movie, bar, still):
         assert config["../native/splash/starter/" + file.name] == "Splash/" + file.name
     if shutil.which("ffprobe"):
@@ -53,6 +53,7 @@ if [ "$(uname -s)" = Darwin ]; then
         -framework CoreMedia -framework CoreVideo -framework ImageIO -framework QuartzCore -framework VideoToolbox \
         -I "$app/native/splash" -x objective-c -o "$scratch/prepare" - <<'C'
 #import "player.m"
+#import <objc/runtime.h>
 #include <assert.h>
 #include <stddef.h>
 
@@ -100,16 +101,30 @@ static NSData *pixels(CGImageRef image) {
     return data;
 }
 
-// The shipped still is the frame the movie reaches when the still is hidden, so the
-// handoff from picture to movie cannot jump.
-static void stillMatchesFrame48(NSString *movie, NSString *still) {
-    CGImageRef shipped = copyStillFromFile(still);
-    CGImageRef decoded = copyStillFromMovie([AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:movie] options:nil]);
-    if (!shipped || !decoded) {
-        fprintf(stderr, "%s: no 1400 x 852 still, or no frame 48 to compare it with\n", still.UTF8String);
+// The movie's frame zero, decoded here independently of the player's own functions.
+static CGImageRef copyFrameZero(NSString *movie) CF_RETURNS_RETAINED {
+    AVAssetImageGenerator *images = [AVAssetImageGenerator assetImageGeneratorWithAsset:
+        [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:movie] options:nil]];
+    images.requestedTimeToleranceBefore = kCMTimeZero;
+    images.requestedTimeToleranceAfter = kCMTimeZero;
+    CMTime actual = kCMTimeInvalid;
+    CGImageRef image = [images copyCGImageAtTime:kCMTimeZero actualTime:&actual error:NULL];
+    if (!image || CMTimeCompare(actual, kCMTimeZero) != 0) {
+        fprintf(stderr, "%s: cannot decode its frame zero\n", movie.UTF8String);
         exit(1);
     }
-    NSData *a = pixels(shipped), *b = pixels(decoded);
+    return image;
+}
+
+// The window's first picture is the movie's frame zero, so a start begins where the
+// opening is authored to begin and the movie takes over from it without a jump.
+static void isFrameZero(CGImageRef image, NSString *movie, const char *what) {
+    if (!image) {
+        fprintf(stderr, "%s of %s: no 1400 x 852 picture\n", what, movie.UTF8String);
+        exit(1);
+    }
+    CGImageRef zero = copyFrameZero(movie);
+    NSData *a = pixels(image), *b = pixels(zero);
     const uint8_t *p = a.bytes, *q = b.bytes;
     uint64_t total = 0;
     int worst = 0;
@@ -120,25 +135,60 @@ static void stillMatchesFrame48(NSString *movie, NSString *still) {
     }
     double mean = (double)total / a.length;
     if (mean > 2.0 || worst > 32) {
-        fprintf(stderr, "%s differs from its movie's frame 48 (mean %.2f, worst %d): run write-still.m again\n",
-                still.UTF8String, mean, worst);
+        fprintf(stderr, "%s of %s is not its movie's frame zero (mean %.2f, worst %d): run write-still.m again\n",
+                what, movie.UTF8String, mean, worst);
         exit(1);
     }
+    CGImageRelease(zero);
+}
+
+static void stillIsFrameZero(NSString *movie, NSString *still, const char *what) {
+    CGImageRef shipped = copyStillFromFile(still);
+    isFrameZero(shipped, movie, what);
     CGImageRelease(shipped);
-    CGImageRelease(decoded);
 }
 
 static id preparedStill(void *player) {
     return [(__bridge RichSplashPlayer *)player valueForKey:@"stillImage"];
 }
 
+// The first sample the prepared player hands the display layer is the movie's frame zero,
+// and it is the same picture as the still the window shows before it.
+static void movieStartsAtFrameZero(void *handle, NSString *movie) {
+    RichSplashPlayer *player = (__bridge RichSplashPlayer *)handle;
+    Ivar preroll = class_getInstanceVariable(RichSplashPlayer.class, "_preroll");
+    CMSampleBufferRef first = ((CMSampleBufferRef *)((uint8_t *)(__bridge void *)player + ivar_getOffset(preroll)))[0];
+    if (!first || CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(first), kCMTimeZero) != 0) {
+        fprintf(stderr, "%s: the movie's first sample is not frame zero\n", movie.UTF8String);
+        exit(1);
+    }
+    __block CGImageRef decoded = NULL;
+    VTDecompressionSessionRef session = NULL;
+    NSDictionary *bgra = @{(__bridge id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)};
+    assert(VTDecompressionSessionCreate(NULL, CMSampleBufferGetFormatDescription(first), NULL,
+                                        (__bridge CFDictionaryRef)bgra, NULL, &session) == noErr);
+    VTDecompressionSessionDecodeFrameWithOutputHandler(session, first, 0, NULL,
+        ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime time, CMTime duration) {
+            (void)flags; (void)time; (void)duration;
+            if (status == noErr && image) VTCreateCGImageFromCVPixelBuffer(image, NULL, &decoded);
+        });
+    VTDecompressionSessionWaitForAsynchronousFrames(session);
+    VTDecompressionSessionInvalidate(session);
+    CFRelease(session);
+    isFrameZero(decoded, movie, "the movie's first sample");
+    isFrameZero((__bridge CGImageRef)preparedStill(handle), movie, "the prepared still");
+    CGImageRelease(decoded);
+}
+
 // A downloaded pack without a still decodes it once and keeps it; a bundled one is never written to.
 static void missingStillIsKeptOnlyWhenAllowed(const char *movie, NSString *scratch) {
     for (int keep = 1; keep >= 0; keep--) {
         NSString *still = [scratch stringByAppendingPathComponent:
-            [NSString stringWithFormat:@"pack-%d.still.png", keep]];
+            [NSString stringWithFormat:@"pack-%d.frame0.png", keep]];
         void *player = richos_splash_prepare(movie, 180, still.fileSystemRepresentation, keep, NULL, NULL, NULL, NULL);
         assert(player && preparedStill(player));
+        // A pack without its shipped still shows its frame zero too.
+        isFrameZero((__bridge CGImageRef)preparedStill(player), [NSString stringWithUTF8String:movie], "a decoded still");
         richos_splash_discard_prepared(player);
         BOOL written = NO;
         // The kept still lands within 5 s; the refused one gets a second to appear wrongly.
@@ -158,23 +208,27 @@ int main(int argc, char **argv) {
     NSString *scratch = [NSString stringWithUTF8String:argv[1]];
     for (int i = 2; i < argc; i++) {
         NSString *movie = [NSString stringWithUTF8String:argv[i]];
-        NSString *still = [movie.stringByDeletingPathExtension stringByAppendingPathExtension:@"still.png"];
-        stillMatchesFrame48(movie, still);
+        NSString *still = [movie.stringByDeletingPathExtension stringByAppendingPathExtension:@"frame0.png"];
+        // A bundled pack: the still shipped beside it.
+        stillIsFrameZero(movie, still, "the bundled still");
         void *player = richos_splash_prepare(argv[i], 180, still.fileSystemRepresentation, false, NULL, NULL, NULL, NULL);
         if (!player || !preparedStill(player)) {
             fprintf(stderr, "Cannot prepare the first video samples and the still of %s\n", argv[i]);
             return 1;
         }
+        movieStartsAtFrameZero(player, movie);
         richos_splash_discard_prepared(player);
-        NSString *written = [scratch stringByAppendingPathComponent:@"written.still.png"];
+        // The update edition (at packaging) and a downloaded pack (after its download)
+        // get their still from this writer.
+        NSString *written = [scratch stringByAppendingPathComponent:@"written.frame0.png"];
         if (!richos_splash_write_still(argv[i], written.fileSystemRepresentation)) {
             fprintf(stderr, "Cannot write the still of %s\n", argv[i]);
             return 1;
         }
-        stillMatchesFrame48(movie, written);
+        stillIsFrameZero(movie, written, "the written still");
     }
     missingStillIsKeptOnlyWhenAllowed(argv[2], scratch);
-    puts("Each bundled still is its movie's frame 48; a missing one is decoded, and kept only for a downloaded pack.");
+    puts("Every pack's first picture and its movie's first sample are its frame zero; a missing still is decoded, and kept only for a downloaded pack.");
 }
 C
     "$scratch/prepare" "$scratch" "$app/native/splash/starter/"{ruled-standard,midnight-suede}.mp4
