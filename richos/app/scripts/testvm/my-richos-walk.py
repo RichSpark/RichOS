@@ -33,9 +33,10 @@ THE STEPS, in one guest:
   light      Settings > Light theme, then the rail, the card and both details again (*-light.png)
   measure    no turn open, the switch on, off, on, off, --idle seconds each (the card closed)
   first-seconds  the switch on and RichScribe running, the app started, quit and started again;
-             the card opened as soon as the square is in the rail and its memory read about
-             twice a second for 30 s: RichOS, RichScribe and all apps together always have a
-             figure, never "-" (the CEO, 2026-12-10, added with that fix)
+             in from the home screen at once, the card opened as soon as the square is in the
+             rail and its memory read about twice a second for 30 s: RichOS, RichScribe and all
+             apps together always have a figure, never "-" (the CEO, 2026-12-10, added with that
+             fix)
   off        the switch off: the square leaves the rail
   quit       the app is quit by its recorded pid and no richos-tauri process is left in the guest
 
@@ -378,6 +379,13 @@ def main():
             time.sleep(25)  # RichScribe publishes within its 3 s retry once its windows have web processes
             began = time.monotonic()
             launched = relaunch.relaunch(self.vm)
+            # A start opens on the home screen, where the card does not open: in at once, as he
+            # goes in, by "Talk to Rich" (home.js `home-enter`, engine-update-walk.py's way).
+            self.until('the home screen after the start', lambda: self.present_id('home-enter') or self.present_id('rom-square'), 60, every=0.25)
+            entered = None
+            if self.present_id('home-enter'):
+                self.ax('click', '--id', 'home-enter', '--first')
+                entered = round(time.monotonic() - began, 1)
             rom = self.until('the My RichOS square after the start', lambda: self.present_id('rom-square') and self.node('rom-square'), 60, every=0.25)
             square_at = round(time.monotonic() - began, 1)
             self.hover(rom['x'] + rom['w'] / 2, rom['y'] + rom['h'] / 2)
@@ -394,7 +402,7 @@ def main():
                 raise StepFailed('the card never showed its memory half within 30 s of the start: %s' % json.dumps(readings))
             dashed = [r for r in said if ': - now' in r['said'] or 'RichOS -,' in r['said'] or 'RichScribe -,' in r['said']
                       or 'RichScribe not open' in r['said']]
-            fact = {'app_pid': launched['pid'], 'square_in_rail_after_s': square_at, 'first_memory_words_after_s': said[0]['t'],
+            fact = {'app_pid': launched['pid'], 'entered_after_s': entered, 'square_in_rail_after_s': square_at, 'first_memory_words_after_s': said[0]['t'],
                     'richscribe_pids': scribe_pids, 'readings': readings, 'card': 'first-seconds-card.png'}
             if not scribe_pids:
                 raise StepFailed('RichScribe was not running after the second start: %s' % json.dumps(fact)[:1500])
