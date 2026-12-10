@@ -40,10 +40,19 @@ fn edition(app: &AppHandle) -> String {
     format!("edition-update-{}", app.package_info().version)
 }
 
+pub fn is_bundled(id: &str) -> bool {
+    STARTERS.contains(&id) || id == "edition-update"
+}
+
+/// The opening's still, a small picture beside its movie, so the launch never decodes it.
+pub fn still(movie: &Path) -> PathBuf {
+    movie.with_extension("still.png")
+}
+
 pub fn local(app: &AppHandle, data: &Path, id: &str) -> Option<PathBuf> {
     let asset_id = if id == "edition-update" { edition(app) } else { id.to_string() };
     let file = filename(&asset_id);
-    if STARTERS.contains(&id) || id == "edition-update" {
+    if is_bundled(id) {
         let path = bundled(app)?.join(&file);
         return path.is_file().then_some(path);
     }
@@ -53,7 +62,7 @@ pub fn local(app: &AppHandle, data: &Path, id: &str) -> Option<PathBuf> {
 }
 
 pub fn bar(id: &str, path: &Path) -> Option<[f64; 4]> {
-    if STARTERS.contains(&id) || id == "edition-update" {
+    if is_bundled(id) {
         serde_json::from_slice(&fs::read(path.with_extension("bar.json")).ok()?).ok()
     } else {
         catalog().get(id).map(|asset| asset.bar)
@@ -87,7 +96,8 @@ fn make_room(dir: &Path, bundled: u64, keep: &[&str], required: u64) -> std::io:
     for (_, bytes, id, file) in files {
         if total <= BUDGET { break; }
         if !keep.contains(&id.as_str()) {
-            fs::remove_file(file)?;
+            fs::remove_file(&file)?;
+            drop(fs::remove_file(still(&file)));
             total -= bytes;
         }
     }
@@ -144,9 +154,12 @@ async fn download(app: &AppHandle, data: &Path, id: &str, keep: &[&str]) -> Resu
     if destination.exists() {
         fs::remove_file(&destination).map_err(|e| e.to_string())?;
     }
+    drop(fs::remove_file(still(&destination)));
     make_room(&cache, bundle_bytes(app), keep, bytes)
         .map_err(|e| e.to_string())?;
-    temporary.persist(destination).map_err(|e| e.to_string())?;
+    temporary.persist(&destination).map_err(|e| e.to_string())?;
+    // Done now, ahead of the launch that shows it. Without it that launch decodes it once.
+    drop(tokio::task::spawn_blocking(move || crate::splash_player::write_still(&destination)).await);
     Ok(())
 }
 

@@ -13,6 +13,10 @@ temporary="${RICHOS_SPLASH_RENDER_TMP:-${TMPDIR:?TMPDIR is required}}"
 scratch="$(mktemp -d "${temporary%/}/richos-splash-render.XXXXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 swiftc -parse-as-library -O "$here/render.swift" -o "$scratch/render"
+xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -Wno-deprecated-declarations \
+    -framework AppKit -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
+    -framework CoreMedia -framework CoreVideo -framework ImageIO -framework QuartzCore \
+    -I "$here" -o "$scratch/write-still" "$here/write-still.m"
 if [ "$#" -eq 0 ]; then
     catalog_ids="$(node -e 'global.window={}; require(process.argv[1]); for (const o of window.RichOpeningsCatalog.openings) console.log(o.id)' "$ui/openings-catalog.js")"
     while IFS= read -r id; do set -- "$@" "$id"; done <<< "$catalog_ids"
@@ -43,6 +47,7 @@ assert all(p == {'pts': n * 1000, 'duration': 1000} for n, p in enumerate(media[
 PY
     mv "$scratch/render.mp4" "$out/$id.mp4"
     cp "$scratch/frames/bar.json" "$out/$id.bar.json"
+    "$scratch/write-still" "$out/$id.mp4" "$out/$id.still.png"
     rm -rf "$scratch/frames" "$scratch/render.mp4"
     shasum -a 256 "$out/$id.mp4"
 done

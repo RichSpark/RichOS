@@ -18,11 +18,14 @@ extern "C" {
     fn richos_splash_prepare(
         path: *const c_char,
         frames: i32,
+        still: *const c_char,
+        keep_still: bool,
         sound: *const c_char,
         phase: extern "C" fn(i32, f64),
         metrics: extern "C" fn(u64, u64, u64),
         audio_outcome: extern "C" fn(i32),
     ) -> *mut c_void;
+    fn richos_splash_write_still(path: *const c_char, still: *const c_char) -> bool;
     fn richos_splash_discard_prepared(player: *mut c_void);
     fn richos_splash_attach(
         window: *mut c_void,
@@ -145,6 +148,8 @@ pub fn reduce_motion() -> bool {
 pub struct Pack {
     path: PathBuf,
     frames: i32,
+    still: PathBuf,
+    keep_still: bool,
     sound: Option<PathBuf>,
     pub bar: Option<[f64; 4]>,
 }
@@ -161,7 +166,22 @@ pub fn locate(app: &AppHandle, data: &Path, entry: &crate::splash_pick::Entry, s
     let numbered = crate::openings::catalog().get(id).is_some_and(|opening| opening.figure.is_some());
     let sound = sound.then(|| bundle.join(if numbered { "two-note-grand.wav" } else { "two-note.wav" }));
     let bar = crate::splash_assets::bar(id, &path);
-    Some(Pack { path, frames, sound, bar })
+    let still = crate::splash_assets::still(&path);
+    // The signed bundle is never written to; a downloaded pack may keep its still.
+    let keep_still = !crate::splash_assets::is_bundled(id);
+    Some(Pack { path, frames, still, keep_still, sound, bar })
+}
+
+/// Decode a pack's opening still once and keep it beside the movie (after a download).
+pub fn write_still(movie: &Path) -> bool {
+    let (Ok(path), Ok(still)) = (
+        CString::new(movie.as_os_str().as_bytes()),
+        CString::new(crate::splash_assets::still(movie).as_os_str().as_bytes()),
+    ) else {
+        return false;
+    };
+    // SAFETY: the native writer owns no AppKit state and reads both strings in this call.
+    unsafe { richos_splash_write_still(path.as_ptr(), still.as_ptr()) }
 }
 
 pub struct Prepared(NonNull<c_void>);
@@ -180,12 +200,15 @@ impl Drop for Prepared {
 pub fn prepare(pack: Pack) -> Option<JoinHandle<Option<Prepared>>> {
     std::thread::Builder::new().name("richos-splash-prepare".into()).spawn(move || {
         let path = CString::new(pack.path.as_os_str().as_bytes()).ok()?;
+        let still = CString::new(pack.still.as_os_str().as_bytes()).ok();
         let sound = pack.sound.as_ref().and_then(|path| CString::new(path.as_os_str().as_bytes()).ok());
-        // SAFETY: the native preparation owns no AppKit view and reads both strings in this call.
+        // SAFETY: the native preparation owns no AppKit view and reads every string in this call.
         let player = unsafe {
             richos_splash_prepare(
                 path.as_ptr(),
                 pack.frames,
+                still.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                pack.keep_still,
                 sound.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
                 on_phase,
                 on_metrics,

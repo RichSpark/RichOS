@@ -4,6 +4,7 @@
 #import <CoreAudio/HostTime.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
+#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <stdatomic.h>
 
@@ -11,6 +12,48 @@ enum { Width = 2800, Height = 1704, FPS = 60, FadeMs = 180, PrerollFrames = 4 };
 // Frame zero is the authored dark fade-in. Use the first legible title still
 // while the player runs up to that same point on its authored clock.
 static const int StillFrame = 48;
+enum { StillWidth = 1400, StillHeight = 852 };
+
+// Frame 48 decodes only after every frame from the keyframe before it, about
+// 300 ms in the test VM's software decoder. So each pack carries its still in a
+// file beside the movie, and a launch reads that small picture instead.
+static CGImageRef copyStillFromMovie(AVAsset *asset) CF_RETURNS_RETAINED {
+    AVAssetImageGenerator *images = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+    images.maximumSize = CGSizeMake(StillWidth, StillHeight);
+    images.requestedTimeToleranceBefore = kCMTimeZero;
+    images.requestedTimeToleranceAfter = kCMTimeZero;
+    return [images copyCGImageAtTime:CMTimeMake(StillFrame, FPS) actualTime:NULL error:NULL];
+}
+
+static CGImageRef copyStillFromFile(NSString *path) CF_RETURNS_RETAINED {
+    if (!path) return NULL;
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+    if (!source) return NULL;
+    NSDictionary *options = @{(__bridge id)kCGImageSourceShouldCacheImmediately: @YES};
+    CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+    CFRelease(source);
+    if (image && (CGImageGetWidth(image) != StillWidth || CGImageGetHeight(image) != StillHeight)) {
+        CGImageRelease(image);
+        return NULL;
+    }
+    return image;
+}
+
+static BOOL writeStill(CGImageRef image, NSString *path) {
+    if (CGImageGetWidth(image) != StillWidth || CGImageGetHeight(image) != StillHeight) return NO;
+    NSString *partial = [path stringByAppendingFormat:@".%d.partial", getpid()];
+    CGImageDestinationRef out = CGImageDestinationCreateWithURL(
+        (__bridge CFURLRef)[NSURL fileURLWithPath:partial], CFSTR("public.png"), 1, NULL);
+    if (!out) return NO;
+    CGImageDestinationAddImage(out, image, NULL);
+    BOOL written = CGImageDestinationFinalize(out);
+    CFRelease(out);
+    if (!written || rename(partial.fileSystemRepresentation, path.fileSystemRepresentation) != 0) {
+        unlink(partial.fileSystemRepresentation);
+        return NO;
+    }
+    return YES;
+}
 static const int VideoFailed = -1;
 static const int VideoSurfaceLost = -2;
 static const int VideoLateFrames = -3;
@@ -235,7 +278,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 @property(nonatomic) RichSplashPhase phase;
 @property(nonatomic) RichSplashMetrics metrics;
 @property(nonatomic) RichSplashAudio audioOutcome;
-- (instancetype)initWithPack:(NSString *)path frames:(int)count;
+- (instancetype)initWithPack:(NSString *)path frames:(int)count still:(NSString *)stillPath keepStill:(BOOL)keep;
 - (BOOL)prepare;
 - (void)attach:(NSView *)view;
 - (void)visible;
@@ -245,7 +288,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 
 @implementation RichSplashPlayer
 
-- (instancetype)initWithPack:(NSString *)path frames:(int)count {
+- (instancetype)initWithPack:(NSString *)path frames:(int)count still:(NSString *)stillPath keepStill:(BOOL)keep {
     self = [super init];
     if (!self || (count != 3 * FPS && count != 5 * FPS)) return nil;
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil];
@@ -256,12 +299,18 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format);
     if (dimensions.width != Width || dimensions.height != Height) return nil;
 
-    AVAssetImageGenerator *images = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
-    images.maximumSize = CGSizeMake(1400, 852);
-    images.requestedTimeToleranceBefore = kCMTimeZero;
-    images.requestedTimeToleranceAfter = kCMTimeZero;
-    _stillImage = CFBridgingRelease([images copyCGImageAtTime:CMTimeMake(StillFrame, FPS)
-                                                 actualTime:NULL error:NULL]);
+    _stillImage = CFBridgingRelease(copyStillFromFile(stillPath));
+    if (!_stillImage) {
+        // A pack downloaded before stills existed pays the decode once and keeps
+        // the result beside itself. A bundled pack is never written to.
+        _stillImage = CFBridgingRelease(copyStillFromMovie(asset));
+        id image = _stillImage;
+        if (image && keep && stillPath) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                writeStill((__bridge CGImageRef)image, stillPath);
+            });
+        }
+    }
 
     _reader = [[AVAssetReader alloc] initWithAsset:asset error:nil];
     // The packs have no reordered frames. Send their H.264 samples directly to
@@ -649,14 +698,17 @@ bool richos_splash_reduce_motion(void) {
 }
 
 // Read the first video samples while the main thread builds the window.
-void *richos_splash_prepare(const char *file, int frames, const char *sound,
+void *richos_splash_prepare(const char *file, int frames, const char *still, bool keep_still, const char *sound,
                             RichSplashPhase phase, RichSplashMetrics metrics, RichSplashAudio audioOutcome) {
     @autoreleasepool {
         NSString *path = [NSFileManager.defaultManager stringWithFileSystemRepresentation:file length:strlen(file)];
+        NSString *stillPath = still ? [NSFileManager.defaultManager
+            stringWithFileSystemRepresentation:still length:strlen(still)] : nil;
         NSString *soundPath = sound ? [NSFileManager.defaultManager
             stringWithFileSystemRepresentation:sound length:strlen(sound)] : nil;
         RichSplashCue *cue = soundPath ? [[RichSplashCue alloc] initWithPath:soundPath report:audioOutcome] : nil;
-        RichSplashPlayer *player = [[RichSplashPlayer alloc] initWithPack:path frames:frames];
+        RichSplashPlayer *player = [[RichSplashPlayer alloc] initWithPack:path frames:frames
+                                                                    still:stillPath keepStill:keep_still];
         if (!player) {
             [cue cancel];
             return NULL;
@@ -667,6 +719,21 @@ void *richos_splash_prepare(const char *file, int frames, const char *sound,
         player.audioOutcome = audioOutcome;
         if (![player prepare]) return NULL;
         return (__bridge_retained void *)player;
+    }
+}
+
+// Write a pack's opening still beside it: at packaging for the bundled packs and
+// after a download for the others, so no launch has to decode it.
+bool richos_splash_write_still(const char *file, const char *still) {
+    @autoreleasepool {
+        NSFileManager *files = NSFileManager.defaultManager;
+        NSString *path = [files stringWithFileSystemRepresentation:file length:strlen(file)];
+        NSString *stillPath = [files stringWithFileSystemRepresentation:still length:strlen(still)];
+        CGImageRef image = copyStillFromMovie([AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil]);
+        if (!image) return false;
+        BOOL written = writeStill(image, stillPath);
+        CGImageRelease(image);
+        return written;
     }
 }
 
