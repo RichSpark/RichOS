@@ -84,6 +84,7 @@ class InspectionCompleteness(unittest.TestCase):
                     age_floor_minutes=60, build_cache_orphan_hours=24, build_cache_idle_hours=72,
                     checkout_parents=[]), skip_build_caches=False, roots=[], now=now, floor=3600,
                     entries=[], add=lambda *args: added.append(args))
+                me.live_cache_keys = lambda bc, walls: reaper.Reaper.live_cache_keys(me, bc, walls)
                 walls = types.SimpleNamespace(registered=[], check=lambda path, protected:
                                               'tree is protected' if protected else '')
                 with patch.object(reaper, 'build_caches', return_value=B), \
