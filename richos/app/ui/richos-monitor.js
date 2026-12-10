@@ -76,8 +76,8 @@
   const clock = (ms, secs) => new Date(ms).toLocaleTimeString("en-US", secs ? { hour: "numeric", minute: "2-digit", second: "2-digit" } : { hour: "numeric", minute: "2-digit" });
 
   // ---- the reading ----------------------------------------------------------------------------
-  // The last answer of `richos_monitor`. `T` is its tokens, `M` its memory (held while the card
-  // and the details are closed, when the app is not asked for it).
+  // The last answer of `richos_monitor`. `T` is its tokens, `M` its memory, which comes with
+  // every answer, also while the card is closed, so the card opens with it already held.
   let V = null, T = null, M = null;
   const R = { active: false, m1: 0, m5: 0, m15: 0, idleFor: Infinity };
   function absorb(view) {
@@ -125,6 +125,8 @@
   let on = false, built = false;
   let btn, tileCanvas, speedEl, card, scrim, sheet, $, $s;
   let pinned = false, hovering = false, hideTimer = 0;
+  // The card is asked for (hover, focus or a click) but not yet open: no memory has come yet.
+  let wanted = false;
   // Escape (or closing the details) put focus back on the square: its card stays closed until
   // focus leaves the square and comes back.
   let focusDismissed = false;
@@ -311,8 +313,11 @@
       tokens(R.m5) + ", last 15 minutes " + tokens(R.m15) + ". Open the details");
     $("age").textContent = R.active ? "Updated just now" : ago(R.idleFor);
     if (!M) return;
-    $("mem-now").textContent = ram(M.all.now);
-    $("mem-avg").textContent = ram(M.all.avg);
+    // Before the first reading (only when the reader could not read at all within its wait):
+    // measuring, never a dash and never "Not open" for an app that may be running.
+    const measuring = M.status === "measuring";
+    $("mem-now").textContent = measuring ? "Measuring…" : ram(M.all.now);
+    $("mem-avg").textContent = measuring ? "" : ram(M.all.avg);
     paintLine($("mem-spark"), 84, 24, M.all.hist || [], P, false);
     const list = apps();
     const top = Math.max.apply(null, list.map((a) => a.now || 0).concat([1]));
@@ -320,13 +325,15 @@
       .map((a) =>
         a.within
           ? '<span>' + esc(a.name) + '</span><span></span><span class="is-off">' + within(a) + "</span>"
+          : measuring
+          ? "<span>" + esc(a.name) + '</span><span></span><span class="is-off">Measuring…</span>'
           : a.open
           ? "<span>" + esc(a.name) + '</span><span class="rom-bar"><i style="width:' + Math.max(2, ((a.now || 0) / top) * 100).toFixed(1) + '%"></i></span><b>' + ram(a.now) + "</b>"
           : '<span class="is-off">' + esc(a.name) + '</span><span></span><span class="is-off">Not open</span>'
       )
       .join("");
     if (html !== lastApps) { $("apps").innerHTML = html; lastApps = html; }
-    speak(card.querySelector('[data-go="memory"]'), "Memory, all RichOS apps: " + ram(M.all.now) + " now, 2-minute average " + ram(M.all.avg) + ". " +
+    speak(card.querySelector('[data-go="memory"]'), measuring ? "Memory, all RichOS apps: measuring. Open the details" : "Memory, all RichOS apps: " + ram(M.all.now) + " now, 2-minute average " + ram(M.all.avg) + ". " +
       list.map((a) => a.name + " " + (a.within ? within(a) : a.open ? ram(a.now) : "not open")).join(", ") + ". Open the details");
   }
   function speak(el, words) {
@@ -351,13 +358,19 @@
     if (!built) return;
     const home = document.body.classList.contains("home-open");
     if (home || !on) { pinned = false; hovering = false; }
-    const open = on && !home && sheet.hidden && (pinned || hovering || (btn.matches(":focus-visible") && !focusDismissed));
+    const want = on && !home && sheet.hidden && (pinned || hovering || (btn.matches(":focus-visible") && !focusDismissed));
+    // Opened only with the memory held, so its first paint shows it: asked for in the moment
+    // before the first answer (the square has just appeared), it opens when that answer lands.
+    const open = want && !!M;
+    const asked = want && !open && !wanted;
+    wanted = want && !open;
     const was = cardOpen();
     if (open) { card.hidden = false; place(); }
     card.classList.toggle("is-open", open);
     btn.setAttribute("aria-expanded", String(pinned && open));
-    // Opened: paint what is held at once, then ask for the card's graph and the memory.
+    // Opened: paint what is held at once (the memory with it), then ask for the card's graph.
     if (open && !was) { lastWins = lastApps = ""; paintCard(); tick(); }
+    else if (asked) tick();
   }
 
   // ---- the details sheet ----------------------------------------------------------------------
@@ -792,7 +805,7 @@
     asking = true;
     let answer = null;
     try {
-      answer = await bridge.invoke("richos_monitor", { card: cardOpen(), detail: detailRequest() });
+      answer = await bridge.invoke("richos_monitor", { card: cardOpen() || wanted, detail: detailRequest() });
     } catch (_e) {
       answer = null;
     }
@@ -800,6 +813,8 @@
     if (!on) return;
     if (answer && answer.on) absorb(answer);
     paintRail();
+    // a card asked for before the memory came opens now, painted with it
+    if (wanted) sync();
     if (cardOpen()) { paintCard(); place(); }
     if (sheetOpen()) paintSheet();
     if (again) { again = false; tick(); }

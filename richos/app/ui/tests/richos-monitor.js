@@ -20,11 +20,17 @@ const APP = "file://" + path.join(UI_DIR, "index.html");
 /// (nothing for 22 minutes) or fresh (idle, My RichOS turned on 30 seconds ago, every graph's
 /// bars on the clock edges `my_richos.rs` gives them), and memory for every app `suite_memory`
 /// measures, in its order.
-function installFixture({ scene, failSave }) {
+function installFixture({ scene, failSave, holdFirst }) {
   window.calls = [];
   // `since`: when the fresh scene's My RichOS was turned on, set by a check (30 seconds ago
   // when unset)
   window.fixture = { scene, failSave, since: null };
+  // `holdFirst`: the first `richos_monitor` answer waits until `window.releaseFirst()`, as the
+  // app's first read waits for the memory sampler's first reading right after a start.
+  let release = null;
+  const first = holdFirst ? new Promise((resolve) => { release = resolve; }) : null;
+  window.releaseFirst = () => release && release();
+  window.firstHeld = false;
   const MB = 1048576;
   const line = (mb, sway) => {
     const hist = Array.from({ length: 60 }, (_, i) => Math.round((mb + sway * Math.sin(i / 7)) * MB));
@@ -82,10 +88,9 @@ function installFixture({ scene, failSave }) {
         card: args.card ? { bars: bars(60, 320000), bar_ms: 15000, ends_at_ms: fresh ? edge(15000) : now + 1000 } : null,
         detail,
       },
-      memory: args.card || args.detail
-        ? { status: "available", detail: "", at_ms: now, mac_total_bytes: 36 * 1024 * MB, apps, all,
-            series: args.detail ? { span_s: args.detail.memory_span_s, list: Array.from({ length: args.detail.memory_points }, (_, i) => (fresh && i < args.detail.memory_points - 1 ? null : all.hist[i % 60])) } : null }
-        : null,
+      // with every answer, as `my_richos::view` gives it, also while the card is closed
+      memory: { status: "available", detail: "", at_ms: now, mac_total_bytes: 36 * 1024 * MB, apps, all,
+        series: args.detail ? { span_s: args.detail.memory_span_s, list: Array.from({ length: args.detail.memory_points }, (_, i) => (fresh && i < args.detail.memory_points - 1 ? null : all.hist[i % 60])) } : null },
     };
   };
   Object.defineProperty(window, "RichBridge", {
@@ -96,6 +101,10 @@ function installFixture({ scene, failSave }) {
         if (name === "set_richos_monitor") {
           window.calls.push([name, args]);
           if (window.fixture.failSave) throw Error("fixture disk refused write");
+        }
+        if (name === "richos_monitor" && first && !window.firstHeld) {
+          window.firstHeld = true;
+          await first;
         }
         return invoke(name, args);
       };
@@ -108,7 +117,7 @@ async function openApp(context, opts = {}) {
   const page = await context.newPage();
   page.errors = [];
   page.on("pageerror", (error) => page.errors.push(String(error)));
-  await page.addInitScript(installFixture, { scene: opts.scene || "burst", failSave: !!opts.failSave });
+  await page.addInitScript(installFixture, { scene: opts.scene || "burst", failSave: !!opts.failSave, holdFirst: !!opts.holdFirst });
   await page.goto(APP);
   await leaveHome(page);
   await bootSettled(page);
@@ -604,6 +613,49 @@ async function main() {
     await page.mouse.move(600, 300);
     await page.setViewportSize({ width: 1440, height: 900 });
     return JSON.stringify(box);
+  });
+
+  // Alex, 2026-12-10: "Is this gonna get fixed or not" ... "The dashes next to RichOS and
+  // RichScribe only appear within the first 20 seconds or so." The handover review at e20100aa5:
+  // the first hover painted the card before any memory had been asked for (blank total and rows),
+  // or, with the sampler still starting, a dash and "Not open" for running apps.
+  await run.check("the card's first paint shows the memory, also when hovered before the first answer after a start", async () => {
+    // the switch is on (saved by the walk above): this page starts with My RichOS on, and its
+    // first read is held, as the app's waits for the sampler's first reading
+    const fresh = await openApp(context, { holdFirst: true });
+    try {
+      await fresh.waitForFunction(() => window.RichosMonitor.state().rail && window.firstHeld);
+      // what the card shows at the moment it opens: the paint that goes with opening it
+      await fresh.evaluate(() => {
+        const card = document.getElementById("rom-card");
+        const read = () => ({
+          memNow: card.querySelector('[data-k="mem-now"]').textContent,
+          apps: Array.from(card.querySelectorAll('[data-k="apps"] > *'), (n) => n.textContent).filter(Boolean),
+        });
+        window.firstPaint = null;
+        new MutationObserver(() => { if (!window.firstPaint && card.classList.contains("is-open")) window.firstPaint = read(); })
+          .observe(card, { attributes: true, attributeFilter: ["class"] });
+      });
+      await fresh.hover("#rom-square");
+      await flushFrames(fresh);
+      await fresh.evaluate(() => window.releaseFirst());
+      await fresh.waitForFunction(() => window.firstPaint);
+      const first = await fresh.evaluate(() => window.firstPaint);
+      assertEqual(first.memNow, "3.8 GB", "the memory total at the card's first paint");
+      assertEqual(first.apps.slice(0, 4), ["RichOS", "1.3 GB", "RichScribe", "612 MB"], "RichOS and RichScribe at the card's first paint");
+      assert(!first.apps.includes("-"), "a dash at the card's first paint: " + first.apps.join(" | "));
+      // every open app has its figure: "Not open" only for RichCleaner, RichGlance Capture and Codex
+      assertEqual(first.apps.filter((t) => t === "Not open").length, 3, "apps called not open at the first paint: " + first.apps.join(" | "));
+      // the rail's own reads, with the card closed, carry the memory too: a later open paints it at once
+      await fresh.mouse.move(600, 300);
+      await fresh.waitForFunction(() => !window.RichosMonitor.state().card);
+      await fresh.evaluate(() => { window.firstPaint = null; });
+      await fresh.hover("#rom-square");
+      await fresh.waitForFunction(() => window.firstPaint);
+      assertEqual((await fresh.evaluate(() => window.firstPaint)).memNow, "3.8 GB", "the memory total at a later first paint");
+      assertEqual(fresh.errors, [], "page errors");
+      return "first paint: " + first.memNow + ", " + first.apps.slice(0, 4).join(" ");
+    } finally { await fresh.close(); }
   });
 
   await run.check("idle: the rail says Idle, the card says when tokens were last used", async () => {
