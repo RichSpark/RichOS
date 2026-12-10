@@ -594,6 +594,13 @@ pub struct Call {
     pub thread: Option<String>,
     #[serde(default)]
     pub turn: Option<String>,
+    /// Every turn the call's notes were said in, in that conversation (a rejoin says them
+    /// again): all of them leave it when the call moves.
+    #[serde(default)]
+    pub turns: Vec<String>,
+    /// Its notes could not be prepared while it was held: said, with Try again, once it is filed.
+    #[serde(default)]
+    pub failure_pending: bool,
     /// Two of his companies were in it: the other one's id keeps a pointer, never a copy.
     #[serde(default)]
     pub link: Option<String>,
@@ -633,6 +640,117 @@ impl Call {
             [one, rest @ ..] => format!("{one} and {} others", rest.len()),
         }
     }
+}
+
+/// Where a recording goes, frozen the moment it starts (design, "When it decides": after that only
+/// he can change it). Kept in the recording's `meeting.json`, so a relaunch files it the same way.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Filing {
+    /// `None`: held, settled after the call.
+    #[serde(default)]
+    pub home: Option<Home>,
+    #[serde(default)]
+    pub rung: Option<Rung>,
+    /// Two of his companies in it, the stronger fact's first.
+    #[serde(default)]
+    pub two: Option<(String, String)>,
+    /// The invitation, when the call was on a calendar.
+    #[serde(default)]
+    pub meeting: Option<Meeting>,
+}
+
+impl Filing {
+    pub fn held(two: Option<(String, String)>, meeting: Option<Meeting>) -> Filing {
+        Filing { home: None, rung: None, two, meeting }
+    }
+    pub fn of(decision: Decision, meeting: Option<Meeting>) -> Filing {
+        match decision {
+            Decision::Filed { home, rung } => Filing { home: Some(home), rung: Some(rung), two: None, meeting },
+            Decision::Two { first, second, .. } => Filing::held(Some((first, second)), meeting),
+            Decision::Held => Filing::held(None, meeting),
+        }
+    }
+}
+
+/// **Move a call's recordings to another meetings folder, all or none** (design piece 4). Each
+/// recording folder is renamed into `to` (one volume: a rename is atomic per folder); the first
+/// failure renames back every folder already moved, so a call is never in two places or in none.
+/// The pipeline's ingest lines for those recordings (`<zone>/_ingest.jsonl`, keyed by the
+/// recording's `sessionId`) move with them.
+pub fn move_recordings(sessions: &[PathBuf], to: &Path) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("the meetings folder could not be made: {e}"))?;
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for from in sessions {
+        let Some(name) = from.file_name() else { continue };
+        let target = to.join(name);
+        let done = if target.exists() {
+            Err(format!("{} is already there", name.to_string_lossy()))
+        } else {
+            std::fs::rename(from, &target).map_err(|e| e.to_string())
+        };
+        if let Err(why) = done {
+            for (back_from, back_to) in moved.iter().rev() {
+                if let Err(e) = std::fs::rename(back_to, back_from) {
+                    return Err(format!("{why}; and putting a recording back failed: {e}"));
+                }
+            }
+            return Err(why);
+        }
+        moved.push((from.clone(), target));
+    }
+    if let (Some(from_zone), true) = (sessions.first().and_then(|s| s.parent()), !moved.is_empty()) {
+        let ids: Vec<String> = moved.iter().filter_map(|(_, t)| session_id(t)).collect();
+        if let Err(e) = move_ingest_lines(from_zone, to, &ids) {
+            // The recordings are where they should be; only the pipeline's record of having
+            // transcribed them lags. Said, and the move stands.
+            eprintln!("[richos] call filing: the ingest record did not move with the call: {e}");
+        }
+    }
+    Ok(moved.into_iter().map(|(_, t)| t).collect())
+}
+
+/// Put moved recordings back where they were (a later step of the move failed).
+pub fn put_back(moved: &[PathBuf], to: &Path) -> Result<(), String> {
+    let mut paths = Vec::new();
+    for m in moved {
+        if let Some(name) = m.file_name() {
+            paths.push((m.clone(), to.join(name)));
+        }
+    }
+    let sessions: Vec<PathBuf> = paths.iter().map(|(m, _)| m.clone()).collect();
+    move_recordings(&sessions, to).map(|_| ())
+}
+
+fn session_id(session: &Path) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(session.join("session.json")).ok()?).ok()?;
+    v["sessionId"].as_str().or(v["id"].as_str()).map(str::to_string)
+}
+
+const INGEST: &str = "_ingest.jsonl";
+
+fn move_ingest_lines(from: &Path, to: &Path, ids: &[String]) -> std::io::Result<()> {
+    let Ok(text) = std::fs::read_to_string(from.join(INGEST)) else { return Ok(()) };
+    let (moving, staying): (Vec<&str>, Vec<&str>) = text.lines().filter(|l| !l.trim().is_empty()).partition(|l| {
+        serde_json::from_str::<serde_json::Value>(l).ok()
+            .and_then(|v| v["sessionId"].as_str().map(|s| ids.iter().any(|id| id == s)))
+            .unwrap_or(false)
+    });
+    if moving.is_empty() {
+        return Ok(());
+    }
+    use std::io::Write;
+    let mut target = std::fs::OpenOptions::new().create(true).append(true).open(to.join(INGEST))?;
+    for line in &moving {
+        writeln!(target, "{line}")?;
+    }
+    target.sync_all()?;
+    let pending = from.join(".ingest.jsonl.pending");
+    let mut body = staying.join("\n");
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    std::fs::write(&pending, body)?;
+    std::fs::rename(pending, from.join(INGEST))
 }
 
 /// Every call, and the conversation each meeting series keeps in each company.
@@ -728,6 +846,92 @@ pub fn question(call: &Call, companies: &[Company], at_line: &str) -> (String, V
 
 /// The answer that keeps a call in his own area.
 pub const NOT_A_COMPANY: &str = "Not a company call";
+
+// ---- Rich's two tools (design piece 5: "that call was for Borealis", "calls with Dana are
+// always Borealis"). The words that trigger them live in Rich's instruction files, never here. ----
+
+/// Move a call to the company he names.
+pub const FILE_CALL_TOOL: &str = "file_call";
+/// Remember which company calls with a person belong to.
+pub const CALL_RULE_TOOL: &str = "remember_call_rule";
+
+/// Where Rich's requests wait for the app (the status tools run in a process of their own).
+pub fn requests_dir(state_root: &Path) -> PathBuf {
+    state_root.join("call-filing").join("requests")
+}
+
+/// One request from Rich, scoped to the conversation he made it in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolRequest {
+    pub id: String,
+    pub tool: String,
+    pub entity_id: String,
+    pub thread_id: String,
+    pub arguments: serde_json::Value,
+}
+
+/// Leave Rich's request for the app and wait, at most `wait`, for what it did. The arguments are
+/// checked here; the app resolves the company and the call and refuses what it cannot.
+pub fn tool_request(state_root: &Path, entity: &str, thread: &str, tool: &str, arguments: serde_json::Value, wait: std::time::Duration) -> Result<serde_json::Value, String> {
+    let text = |key: &str, max: usize| arguments[key].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= max);
+    let allowed: &[&str] = if tool == FILE_CALL_TOOL { &["company", "call"] } else { &["company", "person"] };
+    if !arguments.is_object() || arguments.as_object().is_some_and(|o| o.keys().any(|k| !allowed.contains(&k.as_str()))) {
+        return Err(format!("{tool} takes only {}.", allowed.join(" and ")));
+    }
+    if text("company", 200).is_none() {
+        return Err("Name the company as he said it or \"Not a company call\".".into());
+    }
+    if tool == CALL_RULE_TOOL && text("person", 300).is_none() {
+        return Err("Name the person the rule is about.".into());
+    }
+    let dir = requests_dir(state_root);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let request = ToolRequest { id: uuid::Uuid::new_v4().to_string(), tool: tool.into(), entity_id: entity.into(), thread_id: thread.into(), arguments };
+    write_json(&dir.join(format!("{}.json", request.id)), &request).map_err(|e| e.to_string())?;
+    let done = dir.join(format!("{}.done.json", request.id));
+    let until = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < until {
+        if let Ok(bytes) = std::fs::read(&done) {
+            drop(std::fs::remove_file(&done));
+            return serde_json::from_slice(&bytes).map_err(|e| e.to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(serde_json::json!({"status": "in_progress", "say": "RichOS is doing it now. The call's filing line shows where it went when it is done."}))
+}
+
+/// Rich's requests the app has not answered yet, oldest first.
+pub fn pending_requests(state_root: &Path) -> Vec<ToolRequest> {
+    let mut out: Vec<(std::time::SystemTime, ToolRequest)> = std::fs::read_dir(requests_dir(state_root)).into_iter().flatten().flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".json") && !n.ends_with(".done.json") && !n.starts_with('.')))
+        .filter_map(|e| {
+            let at = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            serde_json::from_slice::<ToolRequest>(&std::fs::read(e.path()).ok()?).ok().map(|r| (at, r))
+        })
+        .collect();
+    out.sort_by_key(|(at, _)| *at);
+    out.into_iter().map(|(_, r)| r).collect()
+}
+
+/// What the app did with a request: the tool reads it and the request is gone.
+pub fn answer_request(state_root: &Path, id: &str, result: &serde_json::Value) -> std::io::Result<()> {
+    let dir = requests_dir(state_root);
+    write_json(&dir.join(format!("{id}.done.json")), result)?;
+    std::fs::remove_file(dir.join(format!("{id}.json")))
+}
+
+/// The company he named, or his own area for "Not a company call".
+pub fn named_home(said: &str, companies: &[Company]) -> Option<Home> {
+    let said = said.trim().to_lowercase();
+    if ["not a company call", "none", "no company", "personal"].contains(&said.as_str()) {
+        return Some(Home::Personal);
+    }
+    let exact = companies.iter().find(|c| c.name.to_lowercase() == said || c.id == said);
+    exact.or_else(|| {
+        let near: Vec<&Company> = companies.iter().filter(|c| c.name.to_lowercase().contains(&said) || said.contains(&c.short().to_lowercase())).collect();
+        (near.len() == 1).then(|| near[0])
+    }).map(|c| Home::Company(c.id.clone()))
+}
 
 #[cfg(test)]
 mod tests {
@@ -904,7 +1108,7 @@ mod tests {
         let mut call = Call {
             id: "s".into(), title: "Intro call".into(), starts_at: 0, people: vec![Person::new("dana@newco.example", "Dana Li")],
             meeting: None, zone: PathBuf::new(), state: CallState::Held { two: None }, thread: None, turn: None, link: None,
-            question: None, learned: None, notes_ready: true, move_failed: None,
+            question: None, learned: None, notes_ready: true, move_failed: None, turns: vec![], failure_pending: false,
         };
         let (text, options, rec) = question(&call, &cs, "2:00 PM");
         assert_eq!(text, "Which company was the 2:00 PM call with Dana Li for?");
@@ -914,6 +1118,74 @@ mod tests {
         let (_, options, rec) = question(&call, &cs, "2:00 PM");
         assert_eq!(options.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Lumen Labs", "Northwind Traders", NOT_A_COMPANY]);
         assert_eq!(rec, Some(0));
+    }
+
+    /// A move takes every recording of the call and its ingest lines, and a move that cannot
+    /// finish leaves all of it where it was: never in two places or in none.
+    #[test]
+    fn a_calls_recordings_move_all_or_none() {
+        let base = std::env::temp_dir().join(format!("richos-call-move-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&base));
+        let (lumen, northwind) = (base.join("lumen"), base.join("northwind"));
+        let session = |zone: &Path, name: &str, id: &str| {
+            let dir = zone.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("session.json"), format!("{{\"sessionId\":\"{id}\",\"status\":\"closed\"}}")).unwrap();
+            std::fs::write(dir.join("brief.md"), "notes").unwrap();
+            dir
+        };
+        let first = session(&lumen, "01-first", "s1");
+        let rejoin = session(&lumen, "02-rejoin", "s2");
+        let other = session(&lumen, "03-other", "s3");
+        std::fs::write(lumen.join(INGEST), "{\"sessionId\":\"s1\",\"runIndex\":0}\n{\"sessionId\":\"s3\",\"runIndex\":0}\n{\"sessionId\":\"s2\",\"runIndex\":0}\n").unwrap();
+        let moved = move_recordings(&[first.clone(), rejoin.clone()], &northwind).unwrap();
+        assert_eq!(moved, vec![northwind.join("01-first"), northwind.join("02-rejoin")]);
+        assert!(!first.exists() && !rejoin.exists() && other.exists());
+        assert_eq!(std::fs::read_to_string(northwind.join("01-first/brief.md")).unwrap(), "notes");
+        assert_eq!(std::fs::read_to_string(lumen.join(INGEST)).unwrap(), "{\"sessionId\":\"s3\",\"runIndex\":0}\n");
+        assert_eq!(std::fs::read_to_string(northwind.join(INGEST)).unwrap().lines().count(), 2);
+        // And back again: the companies are exactly as they were.
+        put_back(&moved, &lumen).unwrap();
+        assert!(first.exists() && rejoin.exists() && !northwind.join("01-first").exists());
+        assert_eq!(std::fs::read_to_string(lumen.join(INGEST)).unwrap().lines().count(), 3);
+        // The second recording cannot go (its name is taken there): the first comes back.
+        std::fs::create_dir_all(northwind.join("02-rejoin")).unwrap();
+        assert!(move_recordings(&[first.clone(), rejoin.clone()], &northwind).is_err());
+        assert!(first.exists() && rejoin.exists() && !northwind.join("01-first").exists(), "nothing half moved");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Rich's request waits for the app, carries only the arguments the tool takes, and comes
+    /// back with what the app did; the company he names resolves by name or the short name.
+    #[test]
+    fn richs_request_reaches_the_app_and_its_answer_comes_back() {
+        let root = std::env::temp_dir().join(format!("richos-call-tool-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&root));
+        assert!(tool_request(&root, "lumen", "thr_1", FILE_CALL_TOOL, serde_json::json!({"company": "Northwind", "path": "/x"}), std::time::Duration::ZERO).is_err());
+        assert!(tool_request(&root, "lumen", "thr_1", CALL_RULE_TOOL, serde_json::json!({"company": "Northwind"}), std::time::Duration::ZERO).is_err());
+        let app = {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    if let Some(r) = pending_requests(&root).pop() {
+                        assert_eq!((r.tool.as_str(), r.entity_id.as_str(), r.thread_id.as_str()), (FILE_CALL_TOOL, "lumen", "thr_1"));
+                        answer_request(&root, &r.id, &serde_json::json!({"status": "moved"})).unwrap();
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            })
+        };
+        let result = tool_request(&root, "lumen", "thr_1", FILE_CALL_TOOL, serde_json::json!({"company": "Northwind"}), std::time::Duration::from_secs(5)).unwrap();
+        app.join().unwrap();
+        assert_eq!(result["status"], "moved");
+        assert!(pending_requests(&root).is_empty());
+        let cs = companies();
+        assert_eq!(named_home("Northwind", &cs), Some(Home::Company("northwind".into())));
+        assert_eq!(named_home("lumen labs", &cs), Some(Home::Company("lumen".into())));
+        assert_eq!(named_home("Not a company call", &cs), Some(Home::Personal));
+        assert_eq!(named_home("Globex", &cs), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

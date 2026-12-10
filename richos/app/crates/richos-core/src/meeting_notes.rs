@@ -126,6 +126,11 @@ pub struct MeetingFacts {
     /// `brief.md` from every recording of the meeting so far ([`segments`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues: Option<String>,
+    /// Where the call goes, frozen when recording started (richos-hq
+    /// `docs/prds/2026-12-10-call-to-company.md`; `call_filing::Filing`). Absent on a recording
+    /// made before this existed: it stays where it is, as the design says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filing: Option<crate::call_filing::Filing>,
 }
 
 /// The one writer prompt. `transcript` is `transcript.md` as the pipeline wrote it, whole.
