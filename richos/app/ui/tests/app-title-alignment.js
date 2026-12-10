@@ -54,7 +54,7 @@ const GEOMETRY = ["font", "font-size", "font-family", "line-height", "height", "
   "--app-title-tracking"];
 const COMPONENT_SELECTORS = [".app-title", ".app-title > .app-title-icon", ".app-title > .app-title-mark",
   ".app-title > .app-title-mark > img", ".app-title > .app-title-name", ".app-title--page",
-  ".app-title--page-compact", ".app-title--sheet", ".app-title--bar"];
+  ".app-title--page-compact", ".app-title--sheet", ".app-title--window-sheet", ".app-title--bar"];
 
 // ---- where it runs ----------------------------------------------------------------------
 const args = process.argv.slice(2);
@@ -282,6 +282,8 @@ function describe(m) {
 // ---- the surfaces of the app ------------------------------------------------------------
 // Each entry opens one place a header with an app icon lives, the way the app opens it.
 const CLEANER_BRIDGE = `window.__TAURI__={core:{invoke:async(name)=>{if(name==='cleaner_status')return {enabled:true,key:7,theme:window.__r105theme,fontScale:window.__r105scale,operation:{stage:'idle'}};if(name==='cleaner_list')return {entries:[],total:0,next:null};return null;}},event:{listen:async()=>()=>{}}};`;
+// Not set up yet: the window opens with its setup sheet (round 145).
+const CLEANER_SETUP_BRIDGE = CLEANER_BRIDGE.replace("enabled:true,", "enabled:false,setUp:false,scribeOn:true,voiceReady:true,folder:'ok',");
 // RichGlance's settings sheet exists once the app says RichGlance's shortcut is available.
 const GLANCE_BRIDGE = `(()=>{let b;Object.defineProperty(window,"RichBridge",{configurable:true,get:()=>b,set(v){const inv=v.invoke.bind(v);b={...v,invoke:async(c,a)=>{if(c==="glance_capture_status")return {available:true,enabled:true,registered:true,shortcut:{code:"KeyC",control:true,shift:true,option:false,command:false}};if(c==="glance_workflow_status")return {opensEditor:false,keepsHistory:false};return inv(c,a);}};}});})();`;
 const APP_SURFACES = [
@@ -292,7 +294,9 @@ const APP_SURFACES = [
   { name: "RichDesktop page", file: "index.html", show: "#richdesktop-page", viewport: { width: 1680, height: 1050 } },
   { name: "RichDesktop page at 1280 × 800", file: "index.html", show: "#richdesktop-page", viewport: { width: 1280, height: 800 } },
   { name: "RichScribe sheet", file: "index.html", panel: "#dictation-sheet", open: "window.RichDictation && window.RichDictation.open()" },
-  { name: "RichCleaner settings sheet", file: "index.html", panel: "#cleaner-settings", open: "window.RichCleaner && window.RichCleaner.open()" },
+  // Round 145: RichCleaner's setup and settings are a sheet in its own window.
+  { name: "RichCleaner setup sheet", file: "cleaner.html", panel: ".cs-sheet", scope: ".cs-head", bridge: CLEANER_SETUP_BRIDGE },
+  { name: "RichCleaner settings sheet", file: "cleaner.html", panel: ".cs-sheet", scope: ".cs-head", bridge: CLEANER_BRIDGE, open: async (page) => { await page.click("#cleaner-state"); } },
   // The library also shows the app icon beside empty-state copy below the title bar.
   { name: "RichCleaner window", file: "cleaner.html", panel: ".rf-win", scope: ".rf-win-bar", bridge: CLEANER_BRIDGE },
   { name: "RichGlance settings sheet", file: "index.html", panel: "#richglance-capture-settings", bridge: GLANCE_BRIDGE,

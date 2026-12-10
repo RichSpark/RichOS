@@ -294,7 +294,12 @@ func main(_ r:[String:Any])throws->[String:Any] {
         payload["service"] = true
         return payload
     case "directories":
-        return ["desktop":try fm.url(for:.desktopDirectory,in:.userDomainMask,appropriateFor:nil,create:false).path,"documents":try fm.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:false).path]
+        let desktop=try fm.url(for:.desktopDirectory,in:.userDomainMask,appropriateFor:nil,create:false)
+        // The disk's name as Finder shows it, for "Choose a folder on <disk>" (round 145). On APFS the
+        // Desktop lives on the system's data volume, whose own name carries " - Data".
+        var disk=(try? desktop.resourceValues(forKeys:[.volumeLocalizedNameKey]).volumeLocalizedName) ?? ""
+        if disk.hasSuffix(" - Data") {disk=String(disk.dropLast(7))}
+        return ["desktop":desktop.path,"documents":try fm.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:false).path,"desktopDisk":disk]
     case "root", "validate-root":
         let root=try canonical(url(string(r,"path")))
         let desktop=try canonical(fm.url(for:.desktopDirectory,in:.userDomainMask,appropriateFor:nil,create:false))

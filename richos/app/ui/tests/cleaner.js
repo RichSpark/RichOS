@@ -10,7 +10,7 @@ async function assertCleanerIcon(page, selector, surface) {
   assertEqual(await image.getAttribute("src"), CLEANER_ICON, surface);
   await image.evaluate(img => img.decode());
 }
-const BRIDGE=`window.__calls=[];window.__listeners={};window.__entry={id:'file-1',path:'/Documents/RichCleaner/Home/Kitchen/quote.png',note:"Builder's quote for the kitchen",phase:'filed',folder:'Home/Kitchen',updated:1,inbox:false,pendingSort:false,undo:'/Desktop/quote.png',identity:{size:123},projection:{mode:'embedded',reason:''}};window.__other={...window.__entry,id:'file-2',path:'/Documents/RichCleaner/board.pdf',note:'Board review'};window.__TAURI__={core:{invoke:async(name,args)=>{window.__calls.push([name,args]);if(name==='cleaner_status')return {key:7,theme:'dark',fontScale:100,operation:{stage:'idle'}};if(name==='cleaner_list')return {entries:[window.__entry],total:1,next:null};if(name==='cleaner_details')return {entry:args.id==='file-2'?window.__other:window.__entry,available:true};if(name==='cleaner_action')return {...window.__entry,note:args.note||window.__entry.note};return null;}},event:{listen:async(name,fn)=>{window.__listeners[name]=fn;return ()=>{};}}};window.__say=payload=>window.__listeners['rich://cleaner']({payload});`;
+const BRIDGE=`window.__calls=[];window.__listeners={};window.__entry={id:'file-1',path:'/Documents/RichCleaner/Home/Kitchen/quote.png',note:"Builder's quote for the kitchen",phase:'filed',folder:'Home/Kitchen',updated:1,inbox:false,pendingSort:false,undo:'/Desktop/quote.png',identity:{size:123},projection:{mode:'embedded',reason:''}};window.__other={...window.__entry,id:'file-2',path:'/Documents/RichCleaner/board.pdf',note:'Board review'};window.__TAURI__={core:{invoke:async(name,args)=>{window.__calls.push([name,args]);if(name==='cleaner_status')return {enabled:true,setUp:true,scribeOn:true,voiceReady:true,folder:'ok',folderName:'Documents/RichCleaner',key:7,theme:'dark',fontScale:100,operation:{stage:'idle'}};if(name==='cleaner_list')return {entries:[window.__entry],total:1,next:null};if(name==='cleaner_details')return {entry:args.id==='file-2'?window.__other:window.__entry,available:true};if(name==='cleaner_action')return {...window.__entry,note:args.note||window.__entry.note};return null;}},event:{listen:async(name,fn)=>{window.__listeners[name]=fn;return ()=>{};}}};window.__say=payload=>window.__listeners['rich://cleaner']({payload});`;
 async function main(){
  const run=createRun("RichCleaner"),{webkit}=loadPlaywright(),browser=await webkit.launch({headless:true});
  async function open(panel){const page=await browser.newPage({viewport:{width:1000,height:700}});await page.addInitScript(BRIDGE);await page.goto("file://"+path.join(UI_DIR,"cleaner.html")+(panel?"?panel=1":""));await page.waitForFunction(()=>!!window.__listeners['rich://cleaner']);return page;}
@@ -21,10 +21,10 @@ async function main(){
      noteSaved:true,needsFilingFolder:true,message:"The configured filing folder is unavailable"}));
    assert((await page.locator(".rf-note").innerText()).includes("Builder's quote"),"the saved note stays visible");
    await page.getByRole("button",{name:"RichCleaner settings",exact:true}).click();
-   assert((await page.evaluate(()=>window.__calls)).some(([command,args])=>command==="cleaner_open_main" && args.surface==="cleaner"),"the existing folder settings open");
+   assert((await page.evaluate(()=>window.__calls)).some(([command,args])=>command==="cleaner_open_window" && args.sheet===true),"RichCleaner's own window opens with its settings (round 145 rule 1)");
    await page.close();
  });
- await run.check("a refused capture offers Settings and Recent without inventing a saved file",async()=>{const page=await open(true);await page.evaluate(()=>window.__say({id:'refused',stage:'error',message:'Choose your filing folder in RichCleaner settings'}));assertEqual(await page.locator('.rf-name').count(),0,"no invented target");await page.getByRole('button',{name:'RichCleaner settings',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_open_main' && args.surface==='cleaner'),"settings route");assertEqual(await page.getByRole('button',{name:'Recent files',exact:true}).count(),1,"saved notes remain reachable");await page.close();});
+ await run.check("a refused capture offers Settings and Recent without inventing a saved file",async()=>{const page=await open(true);await page.evaluate(()=>window.__say({id:'refused',stage:'error',message:'Choose your filing folder in RichCleaner settings'}));assertEqual(await page.locator('.rf-name').count(),0,"no invented target");await page.getByRole('button',{name:'RichCleaner settings',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_open_window' && args.sheet===true),"settings route: RichCleaner's own window with its sheet");assertEqual(await page.getByRole('button',{name:'Recent files',exact:true}).count(),1,"saved notes remain reachable");await page.close();});
  // Round 140.1 rule 4: what happened, then what to do with the key drawn as a key, only a button that
  // fixes it, and the line that nothing was saved.
  await run.check("capture problems say what happened, then what to do (round 140.1)", async () => {
@@ -413,10 +413,248 @@ async function main(){
 
  await run.check("a missing original has Locate rather than an unverified Open",async()=>{const page=await open(false);await page.evaluate(()=>{const invoke=window.__TAURI__.core.invoke;window.__TAURI__.core.invoke=(name,args)=>name==='cleaner_details' ? Promise.resolve({entry:window.__entry,available:false,message:'Locate the original'}) : invoke(name,args);window.__say({stage:'library-changed'});});await page.getByRole('button',{name:'Locate original',exact:true}).waitFor();assertEqual(await page.getByRole('button',{name:'Open',exact:true}).count(),0,"no guessed Open");await page.getByRole('button',{name:'Locate original',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_action' && args.action==='locate' && args.id==='file-1'),"Locate is id bound");await page.close();});
  await run.check("note edits are serialized and the newest text wins",async()=>{const page=await open(false);const field=page.getByRole('textbox',{name:'Your note'});await field.waitFor();await page.evaluate(()=>{const invoke=window.__TAURI__.core.invoke;window.__pendingSaves=[];window.__TAURI__.core.invoke=(name,args)=>{if(name==='cleaner_action' && args.action==='edit'){window.__calls.push([name,args]);return new Promise(resolve=>window.__pendingSaves.push(()=>resolve({...window.__entry,note:args.note})));}return invoke(name,args);};});await field.fill('First edit');await page.getByRole('searchbox').focus();await page.waitForFunction(()=>window.__pendingSaves.length===1);await field.fill('Latest edit');await page.getByRole('searchbox').focus();assertEqual(await page.evaluate(()=>window.__pendingSaves.length),1,"the second edit waits for the first");await page.evaluate(()=>window.__pendingSaves[0]());await page.waitForFunction(()=>window.__pendingSaves.length===2);await page.evaluate(()=>window.__pendingSaves[1]());await page.waitForFunction(()=>document.getElementById('cleaner-save-state').textContent==='Saved');assertEqual(await field.inputValue(),'Latest edit',"typed text kept");const calls=await page.evaluate(()=>window.__calls.filter(([name,args])=>name==='cleaner_action' && args.action==='edit').map(([,args])=>args.note));assertEqual(calls.join('|'),'First edit|Latest edit',"latest follows its predecessor");await page.close();});
- await run.check("global Escape uses Cleaner's own Close control when focus is outside its sheet",async()=>{const page=await browser.newPage({viewport:{width:1400,height:900}});await page.addInitScript(()=>{window.__RICHOS_MOCK_PRESET__={dictation:true,dictationView:{on:true,keyTap:true,owner:'self',mic:'allowed',ax:'allowed'}};});await page.goto('file://'+path.join(UI_DIR,'index.html'));await leaveHome(page);await page.locator('#set-btn').click();await page.locator('#set-cleaner-open').click();await page.locator('#cleaner-settings').waitFor({state:'visible'});await page.evaluate(()=>{document.body.tabIndex=-1;document.body.focus();});await page.keyboard.press('Escape');assertEqual(await page.locator('#cleaner-settings').isVisible(),false,"the actual popup owner closes");assertEqual(await page.evaluate(()=>document.activeElement.id),'set-btn',"Close restores Settings focus");await page.close();});
- await run.check("an existing first-run question keeps the window before Cleaner settings opens",async()=>{const page=await open(false);await page.evaluate(()=>{window.RichBridge={invoke:async name=>name==='cleaner_status'?{enabled:true,scribeOn:true,key:7}:name==='dictation_status'?{ready:true,keyTap:true}:null,listen:async()=>()=>{}};window.RichHome={hide:why=>window.__homeLeft=why};window.RichDismiss={question:()=>document.getElementById('pending-question')};const q=document.createElement('section');q.id='pending-question';q.setAttribute('role','dialog');q.innerHTML='<button>Not now</button>';document.body.append(q);});await page.addScriptTag({path:path.join(UI_DIR,'cleaner-settings.js')});await page.evaluate(()=>window.RichCleaner.open());assertEqual(await page.evaluate(()=>window.__homeLeft),'cleaner-settings',"the opening screen gives way");assertEqual(await page.locator('#cleaner-settings').count(),0,"no inaccessible overlay above the first-run question");await page.locator('#pending-question').evaluate(n=>n.remove());await page.evaluate(()=>window.RichCleaner.open());await page.getByRole('dialog',{name:'RichCleaner'}).waitFor();await page.close();});
- await run.check("Settings shares RichScribe's key and makes Inbox-first optional",async()=>{const page=await open(false);await page.evaluate(()=>{window.__settings={enabled:true,scribeOn:true,key:7,root:'/Documents/RichCleaner',inboxFirst:false};window.RichBridge={invoke:async(name,args)=>{window.__calls.push([name,args]);if(name==='cleaner_status')return window.__settings;if(name==='dictation_status')return {ready:true,keyTap:true};if(name==='cleaner_set_inbox_first'){window.__settings.inboxFirst=args.on;return window.__settings;}return null;},listen:async()=>()=>{}};});await page.addScriptTag({path:path.join(UI_DIR,'cleaner-settings.js')});await page.evaluate(()=>window.RichCleaner.open());await page.getByRole('dialog',{name:'RichCleaner'}).waitFor();await assertCleanerIcon(page, "#cleaner-settings-title img", "Settings sheet title icon");await assertCleanerIcon(page, ".rf-folder img", "Settings filing folder icon");assert((await page.locator('#cleaner-settings').innerText()).includes('F7'),"same configured key");assert((await page.locator(".rf-steps").innerText()).includes("Search in Recent files by filename or words from your note."),"settings explain how to find filed Desktop files");const toggle=page.getByRole('checkbox',{name:'Clear Desktop immediately'});assertEqual(await toggle.isChecked(),false,"optional default off");await toggle.check();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_set_inbox_first' && args.on===true),"setting persisted through owner");await page.close();});
- await run.check("off and empty, the window says RichCleaner is off and offers the switch; turned on elsewhere, coming back shows it on (round 58)",async()=>{const page=await browser.newPage({viewport:{width:1000,height:700}});await page.addInitScript(BRIDGE);await page.addInitScript(()=>{window.__on=false;const invoke=window.__TAURI__.core.invoke;window.__TAURI__.core.invoke=async(name,args)=>{if(name==='cleaner_status'){window.__calls.push([name,args]);return {enabled:window.__on,key:7,theme:'dark',fontScale:100,operation:{stage:'idle'}};}if(name==='cleaner_list'){window.__calls.push([name,args]);return {entries:[],total:0,next:null};}return invoke(name,args);};});await page.goto("file://"+path.join(UI_DIR,"cleaner.html"));await page.getByRole('heading',{name:'RichCleaner is off',exact:true}).waitFor();await assertCleanerIcon(page, ".rf-win-bar .app-title-icon", "window title icon");await assertCleanerIcon(page, ".rf-empty img", "off state icon");await page.getByRole('button',{name:'Turn on RichCleaner',exact:true}).click();assert((await page.evaluate(()=>window.__calls)).some(([name,args])=>name==='cleaner_open_main' && args.surface==='cleaner'),"the switch's sheet opens in the main window");await page.evaluate(()=>{window.__on=true;window.dispatchEvent(new Event('focus'));});await page.getByRole('heading',{name:'A clear Desktop starts here',exact:true}).waitFor();await assertCleanerIcon(page, ".rf-empty img", "empty library icon");await page.getByRole("searchbox").fill("missing file");await page.getByText("Search results",{exact:true}).waitFor();assertEqual(await page.locator(".rf-empty h3").innerText(),"No matching files","no-results heading");assertEqual(await page.locator(".rf-empty p").innerText(),"Try a different filename or words from your note.","no-results help");await assertCleanerIcon(page, ".rf-empty img", "no search matches icon");assertEqual(await page.getByRole('button',{name:'Turn on RichCleaner',exact:true}).count(),0,"the off offer is gone once it is on");await page.close();});
+ // ROUND 145 (richos-hq design/mockups/rounds/round-145): RichCleaner from the click on the rail. Its
+ // setup and settings are a sheet in its own window; the state is beside its name; one row says what
+ // is missing; the smallest window shows one pane at a time. `windowWith` is a stateful owner.
+ const WINDOW_BRIDGE = S => `(() => {
+   const S = Object.assign({enabled:false, setUp:false, scribeOn:true, mic:"allowed", ax:"allowed", owner:"self", folder:"ok", voiceReady:true, files:0, key:7, inboxFirst:false}, ${JSON.stringify(S)});
+   window.__S = S; window.__calls = []; window.__listeners = {};
+   const status = () => ({enabled:S.enabled, setUp:S.setUp, root:"/Users/dana/Documents/RichCleaner", folderName:"Documents/RichCleaner", folder:S.folder, voiceReady:S.voiceReady, scribeOn:S.scribeOn, key:S.key, theme:"dark", fontScale:100, inboxFirst:S.inboxFirst, operation:{stage:"idle"}});
+   const scribe = () => ({ready:true, on:S.scribeOn, key:S.key, mic:S.mic, ax:S.ax, owner:S.owner, keyTap:true});
+   const entry = i => ({id:"file-" + i, path:"/Users/dana/Documents/RichCleaner/Board/deck-" + i + ".pdf", note:"Board deck " + i, phase:"filed", folder:"Board", updated:1, inbox:false, pendingSort:false, undo:null, identity:{size:100 + i}, projection:{mode:"embedded", reason:""}});
+   window.__TAURI__ = {core:{invoke: async (name, args) => { window.__calls.push([name, args || {}]);
+     switch (name) {
+       case "cleaner_status": return status();
+       case "dictation_status": return scribe();
+       case "cleaner_list": { const all = Array.from({length:S.files}, (_, i) => entry(i + 1)); const q = (args.query || "").trim(); const found = q ? all.filter(e => e.note.includes(q)) : all; return {entries:found, total:found.length, next:null, waiting:[]}; }
+       case "cleaner_details": return {entry:entry(Number(args.id.split("-")[1])), available:true};
+       case "cleaner_set_enabled": if (args.enabled && !S.scribeOn) throw "Turn on RichScribe first"; S.enabled = args.enabled; if (args.enabled) S.setUp = true; return status();
+       case "cleaner_set_inbox_first": S.inboxFirst = args.on; return status();
+       case "cleaner_choose_root": { const v = status(); if (S.refuse) v.refused = {folderName:"Backup/Archive", disk:"Macintosh HD"}; else S.folder = "ok"; return v; }
+       case "dictation_set_on": S.scribeOn = args.on; S.voiceReady = false; setTimeout(() => { S.voiceReady = true; }, 300); return scribe();
+       case "dictation_set_key": S.key = args.key; return scribe();
+       case "dictation_ask_microphone": S.mic = "asking"; setTimeout(() => { S.mic = "allowed"; }, 400); return scribe();
+       case "dictation_ask_accessibility": return false;
+       case "dictation_open_settings": if (args.pane === "accessibility") setTimeout(() => { S.ax = "allowed"; }, 400); if (args.pane === "microphone") setTimeout(() => { S.mic = "allowed"; }, 400); return null;
+       default: return null;
+     } }},
+     event:{listen: async (name, fn) => { window.__listeners[name] = fn; return () => {}; }}};
+ })();`;
+ async function windowWith(S, {width = 900, height = 580, sheet = false} = {}) {
+   const page = await browser.newPage({viewport:{width, height}});
+   await page.addInitScript(WINDOW_BRIDGE(S));
+   await page.goto("file://" + path.join(UI_DIR, "cleaner.html") + (sheet ? "?sheet=1" : ""));
+   await page.locator("#cleaner-state:not([hidden])").waitFor();
+   return page;
+ }
+ const called = (page, name, test) => page.evaluate(([name, test]) => window.__calls.some(([n, a]) => n === name && Object.entries(test || {}).every(([k, v]) => a[k] === v)), [name, test]);
+ const golds = page => page.locator(".cs-btn.is-gold:visible").allInnerTexts();
+ await run.check("Settings in RichOS opens RichCleaner's own window with its sheet, and the rail icon carries the gold dot while RichCleaner needs the user (round 145 rules 1, 9)", async () => {
+   const page = await open(false);
+   await page.evaluate(() => {
+     window.__S = {enabled:true, setUp:true, scribeOn:true, voiceReady:true, folder:"ok"};
+     window.__rail = [];
+     window.RichNavRail = {setCleaner: state => window.__rail.push(state)};
+     window.RichSettings = {registerCleaner: host => { window.__host = host; }};
+     window.RichBridge = {invoke: async (name, args) => { window.__calls.push([name, args || {}]); if (name === "cleaner_status") return window.__S;
+       if (name === "dictation_status") return {ready:true, on:true, key:7, mic:"denied", ax:"allowed", owner:"self"}; return null; }, listen: async () => () => {}};
+   });
+   await page.addScriptTag({path:path.join(UI_DIR, "cleaner-settings.js")});
+   await page.waitForFunction(() => window.__rail.length > 0 && !!window.__host);
+   assertEqual(JSON.stringify(await page.evaluate(() => window.__rail.at(-1))), JSON.stringify({needs:true}), "on and missing the microphone: the dot");
+   await page.evaluate(() => window.__host.open());
+   assert(await called(page, "cleaner_open_window", {sheet:true}), "the Settings row opens RichCleaner's window with its sheet");
+   assert(!(await called(page, "cleaner_open_main")), "nothing opens in the RichOS window");
+   assertEqual(await page.locator("#cleaner-settings").count(), 0, "no RichCleaner sheet in the RichOS window");
+   await page.evaluate(() => { window.__S.enabled = false; window.dispatchEvent(new Event("focus")); });
+   await page.waitForFunction(() => window.__rail.at(-1).needs === false);
+   await page.close();
+   // The rail item itself, in the RichOS window.
+   const main = await browser.newPage({viewport:{width:1400, height:900}});
+   await main.goto("file://" + path.join(UI_DIR, "index.html"));
+   await leaveHome(main);
+   await main.evaluate(() => window.RichNavRail.setCleaner({needs:true}));
+   assertEqual(await main.locator("#nr-cleaner .nr-dot").isVisible(), true, "the gold dot RichScribe uses");
+   assertEqual(await main.locator("#nr-cleaner").getAttribute("aria-label"), "RichCleaner, needs you", "said, not only shown");
+   await main.evaluate(() => window.RichNavRail.setCleaner({needs:false}));
+   assertEqual(await main.locator("#nr-cleaner .nr-dot").isVisible(), false, "gone once nothing is missing");
+   assertEqual(await main.locator("#nr-cleaner").getAttribute("aria-label"), "RichCleaner", "its plain name again");
+   await main.close();
+ });
+ await run.check("the first click opens setup in the window, and its one gold button always does the next thing, in place (round 145 rules 2, 4, 5)", async () => {
+   const page = await windowWith({scribeOn:false, mic:"unknown", ax:"unknown"});
+   await page.getByRole("dialog", {name:"Set up RichCleaner"}).waitFor();
+   assertEqual(await page.locator("#cleaner-state").innerText(), "Not set up", "the state beside the name");
+   assertEqual((await page.locator(".cs-foot p").innerText()).trim(), "Three things left before you start.", "how much is left");
+   assertEqual(JSON.stringify(await golds(page)), JSON.stringify(["Turn on RichScribe"]), "one gold button: RichScribe first");
+   assertEqual(await page.locator(".cs-row.is-warn .cs-t").first().innerText(), "RichScribe is off", "the missing row says what it is");
+   await page.locator(".cs-foot .cs-btn.is-gold").click();
+   assert(await called(page, "dictation_set_on", {on:true}), "RichScribe turns on with its own switch's call, without leaving the window");
+   await page.waitForFunction(() => document.querySelector(".cs-foot .is-gold")?.textContent === "Allow microphone");
+   await page.locator(".cs-foot .cs-btn.is-gold").click();
+   assert(await called(page, "dictation_ask_microphone"), "Allow microphone asks macOS");
+   await page.getByText("Answer macOS", {exact:true}).waitFor();
+   await page.waitForFunction(() => document.querySelector(".cs-foot .is-gold")?.textContent === "Open System Settings");
+   assert(await called(page, "dictation_permissions_changed", {forward:false}), "macOS's answer is noticed with no second press, and the window stays where it is");
+   await page.locator(".cs-foot .cs-btn.is-gold").click();
+   assert(await called(page, "dictation_open_settings", {pane:"accessibility"}), "Open System Settings opens Privacy & Security, Accessibility");
+   await page.getByText("Turn on RichOS in System Settings", {exact:true}).waitFor();
+   await page.waitForFunction(() => document.querySelector(".cs-foot .is-gold")?.textContent === "Turn on RichCleaner");
+   assertEqual((await page.locator(".cs-foot p").innerText()).trim(), "Everything is ready.", "nothing left");
+   assertEqual(await page.locator(".cs-row.is-ok").count(), 3, "every ready item is one line with a check");
+   assertEqual(await page.locator(".cs-row.is-warn, .cs-row.is-busy").count(), 0, "nothing missing or waiting");
+   await page.locator(".cs-foot .cs-btn.is-gold").click();
+   assert(await called(page, "cleaner_set_enabled", {enabled:true}), "Turn on RichCleaner turns it on");
+   await page.getByRole("heading", {name:"A clear Desktop starts here", exact:true}).waitFor();
+   assertEqual(await page.locator(".cs-sheet").count(), 0, "the sheet closes on the window that shows how to use it");
+   assertEqual(await page.locator(".cs-empty .cs-steps").innerText().then(t => t.includes("Tap F7 again. RichCleaner will take care of it.")), true, "the steps carry the user's own key");
+   assertEqual(await page.locator("#cleaner-state").innerText(), "On", "On beside the name");
+   assertEqual(await page.locator("#cleaner-search").isDisabled(), true, "nothing to search yet");
+   await page.close();
+ });
+ await run.check("setup closed without turning on says so and offers it again; nothing waits on the voice download (round 145 rule 7)", async () => {
+   let page = await windowWith({});
+   await page.getByRole("button", {name:"Close", exact:true}).click();
+   await page.getByRole("heading", {name:"RichCleaner isn't set up yet", exact:true}).waitFor();
+   assertEqual(JSON.stringify(await golds(page)), JSON.stringify(["Set up RichCleaner"]), "the one gold button sets it up");
+   await page.getByRole("button", {name:"Set up RichCleaner", exact:true}).click();
+   await page.getByRole("dialog", {name:"Set up RichCleaner"}).waitFor();
+   await page.close();
+   page = await windowWith({voiceReady:false});
+   assertEqual(JSON.stringify(await golds(page)), JSON.stringify(["Turn on RichCleaner"]), "Turn on is still offered while the voice downloads");
+   assertEqual(await page.locator(".cs-row.is-busy .cs-t").innerText(), "RichScribe is getting its voice ready", "one quiet row says so");
+   await page.locator(".cs-foot .cs-btn.is-gold").click();
+   await page.locator("#cleaner-state.is-busy").waitFor();
+   assertEqual(await page.locator("#cleaner-state").innerText(), "Getting ready", "Getting ready beside the name");
+   assertEqual(await page.locator("#cleaner-need").innerText(), "RichScribe is getting its voice ready. RichCleaner starts listening when it's done.", "and one quiet row under the title bar");
+   await page.close();
+ });
+ await run.check("settings: the switch, the key chosen in place, Clear my Desktop right away, and Escape closing from the top (round 145 rules 5, 14)", async () => {
+   const page = await windowWith({enabled:true, setUp:true, files:3});
+   assertEqual(await page.locator(".cs-sheet").count(), 0, "set up: the window opens on the files");
+   await page.locator("#cleaner-state").click();
+   await page.getByRole("dialog", {name:"RichCleaner settings"}).waitFor();
+   assertEqual(JSON.stringify(await golds(page)), JSON.stringify(["Done"]), "nothing needs the user: Done is the gold one");
+   assertEqual(await page.locator(".dict-card-title").innerText(), "RichCleaner is on", "the switch card");
+   await page.getByRole("button", {name:"Change", exact:true}).first().click();
+   assertEqual(await page.locator(".cs-keys button").count(), 19, "F1 to F19, as RichScribe allows");
+   assertEqual(await page.locator('.cs-keys button[aria-pressed="true"]').innerText(), "F7", "the current key");
+   assertEqual(await page.locator(".cs-keys p").innerText(), "Changing it here changes it in RichScribe too.", "says it is RichScribe's key too");
+   await page.keyboard.press("Escape");
+   assertEqual(await page.locator(".cs-keys").count(), 0, "Escape closes the key chooser first");
+   assertEqual(await page.locator(".cs-sheet").count(), 1, "and leaves the sheet");
+   await page.getByRole("button", {name:"Change", exact:true}).first().click();
+   await page.locator('.cs-keys button[data-k="9"]').click();
+   assert(await called(page, "dictation_set_key", {key:9}), "the key is chosen in place");
+   await page.waitForFunction(() => document.getElementById("cleaner-note")?.nextElementSibling?.textContent.includes("tap F9"));
+   await page.waitForFunction(() => document.querySelector(".dict-card-sub kbd")?.textContent === "F9");
+   await page.getByRole("switch", {name:"Clear my Desktop right away"}).click();
+   assert(await called(page, "cleaner_set_inbox_first", {on:true}), "Clear my Desktop right away is saved");
+   await page.evaluate(() => { window.__S.scribeOn = false; });
+   await page.getByRole("switch", {name:"RichCleaner", exact:true}).click();
+   assert(await called(page, "cleaner_set_enabled", {enabled:false}), "the switch turns it off");
+   await page.waitForFunction(() => document.querySelector(".dict-card-title")?.textContent === "RichCleaner is off");
+   await page.keyboard.press("Escape");
+   assertEqual(await page.locator(".cs-sheet").count(), 0, "then Escape closes the sheet");
+   assertEqual(await page.locator("#cleaner-need").innerText().then(t => t.startsWith("RichCleaner is off. Nothing new is filed")), true, "turned off with files: one row says so");
+   await page.locator("#cleaner-need").getByRole("button", {name:"Turn on", exact:true}).click();
+   assert(await called(page, "dictation_set_on", {on:true}), "RichScribe off: Turn on turns it on first");
+   assert(await called(page, "cleaner_set_enabled", {enabled:true}), "and turns RichCleaner back on");
+   await page.close();
+ });
+ await run.check("Needs you: the status button and one row fix it, and settings opened from it shows that row with the only gold button (round 145 rules 8, 9)", async () => {
+   const page = await windowWith({enabled:true, setUp:true, files:3, mic:"denied"}, {width:650, height:480});
+   assertEqual(await page.locator("#cleaner-state").innerText(), "Needs you", "Needs you beside the name");
+   assertEqual(await page.locator("#cleaner-need p").innerText(), "RichCleaner can't hear you: the microphone isn't allowed.", "one row names the missing thing");
+   assertEqual(JSON.stringify(await golds(page)), JSON.stringify(["Allow microphone"]), "with the button that fixes it");
+   await page.locator("#cleaner-state").click();
+   await page.getByRole("dialog", {name:"RichCleaner settings"}).waitFor();
+   assertEqual(JSON.stringify(await golds(page)), JSON.stringify(["Allow microphone"]), "under the sheet the row's button is not gold; the sheet's row has the only gold one");
+   const inView = await page.evaluate(() => { const body = document.querySelector(".cs-body"), row = document.querySelector('.cs-sheet [data-row="needs"]'); const b = body.getBoundingClientRect(), r = row.getBoundingClientRect(); return r.top >= b.top - 1 && r.top < b.bottom - 40; });
+   assert(inView, "the sheet opens scrolled to What RichCleaner needs");
+   await page.locator(".cs-sheet .cs-btn.is-gold").click();
+   assert(await called(page, "dictation_open_settings", {pane:"microphone"}), "asked before and refused: System Settings, Microphone");
+   await page.waitForFunction(() => document.querySelector("#cleaner-state")?.textContent === "On");
+   await page.close();
+ });
+ await run.check("the folder: one on another disk is refused in its row, a gone one is said in its row and under the title bar (round 145 rule 10)", async () => {
+   let page = await windowWith({enabled:true, setUp:true, files:3, refuse:true});
+   await page.locator("#cleaner-state").click();
+   await page.locator('.cs-sheet [data-row="folder"] .cs-btn').click();
+   await page.getByText("Backup/Archive is on another disk", {exact:true}).waitFor();
+   assertEqual(await page.locator('.cs-row[data-row="folder"] .cs-s').innerText(), "Choose a folder on Macintosh HD, the disk your Desktop is on, so files are moved, never copied.", "in the row, naming the disk");
+   assertEqual(JSON.stringify(await golds(page)), JSON.stringify(["Choose a folder"]), "its button is the gold one");
+   await page.close();
+   page = await windowWith({enabled:true, setUp:true, files:3, folder:"missing", refuse:true});
+   await page.locator("#cleaner-need .cs-btn").click();
+   await page.getByText("Backup/Archive is on another disk", {exact:true}).waitFor();
+   assertEqual(await page.locator(".cs-sheet").count(), 1, "chosen from the notice row, the refusal is said in the sheet's folder row");
+   await page.close();
+   page = await windowWith({enabled:true, setUp:true, files:3, folder:"missing"});
+   assertEqual(await page.locator("#cleaner-need p").innerText(), "Your RichCleaner folder isn't there anymore, so new files stay on your Desktop.", "under the title bar");
+   await page.locator("#cleaner-state").click();
+   await page.getByText("Documents/RichCleaner isn't there anymore", {exact:true}).waitFor();
+   await page.close();
+ });
+ await run.check("the sheet never leaves the window, at the default and the smallest size: its foot shows and its last line scrolls into view (round 145 rules 3, 13)", async () => {
+   for (const [width, height] of [[900, 580], [650, 480]]) for (const S of [{scribeOn:false, mic:"unknown", ax:"unknown"}, {enabled:true, setUp:true, files:3, mic:"denied"}]) {
+     const page = await windowWith(S, {width, height, sheet:true});
+     await page.locator(".cs-sheet").waitFor();
+     const fit = await page.evaluate(() => {
+       const sheet = document.querySelector(".cs-sheet"), body = sheet.querySelector(".cs-body"), foot = sheet.querySelector(".cs-foot"), bar = document.querySelector(".rf-win-bar");
+       body.scrollTop = body.scrollHeight;
+       const s = sheet.getBoundingClientRect(), f = foot.getBoundingClientRect(), b = body.getBoundingClientRect(), last = body.lastElementChild.getBoundingClientRect();
+       return {top: Math.round(s.top - bar.getBoundingClientRect().bottom), bottom: Math.round(innerHeight - s.bottom), foot: f.bottom <= innerHeight && f.top >= 0, last: last.bottom <= b.bottom + 1,
+         art: [...sheet.querySelectorAll(".cs-steps svg")].filter(n => n.getClientRects().length).length};
+     });
+     assertEqual(fit.top, 0, `${width}×${height}: it hangs from the title bar`);
+     assert(fit.bottom >= 12, `${width}×${height}: never taller than the window minus 12 px (${fit.bottom} px left)`);
+     assert(fit.foot, `${width}×${height}: its foot is in view`);
+     assert(fit.last, `${width}×${height}: its last line scrolls into view`);
+     if (!S.setUp) assertEqual(fit.art, height < 540 ? 0 : 3, `${width}×${height}: ${height < 540 ? "a short window's steps are one numbered line" : "the steps drawn"}`);
+     await page.close();
+   }
+ });
+ await run.check("the smallest window shows one pane at a time: the list, then a row's details over it with All files (round 145 rule 11)", async () => {
+   const page = await windowWith({enabled:true, setUp:true, files:3}, {width:650, height:480});
+   await page.locator('[data-select="file-1"]').waitFor();
+   assertEqual(await page.locator("#cleaner-list").isVisible(), true, "the list first");
+   assertEqual(await page.locator("#cleaner-details").isVisible(), false, "no details beside it");
+   await page.locator('[data-select="file-2"]').click();
+   await page.getByRole("button", {name:"All files", exact:true}).waitFor();
+   assertEqual(await page.locator("#cleaner-list").isVisible(), false, "the details over the list");
+   await page.getByRole("button", {name:"All files", exact:true}).click();
+   assertEqual(await page.locator("#cleaner-list").isVisible(), true, "All files goes back");
+   await page.locator('[data-select="file-3"]').click();
+   await page.getByRole("button", {name:"All files", exact:true}).waitFor();
+   await page.keyboard.press("Escape");
+   assertEqual(await page.locator("#cleaner-list").isVisible(), true, "Escape goes back too");
+   await page.evaluate(() => window.__listeners["rich://cleaner-edit"]({payload:"file-2"}));
+   await page.getByRole("textbox", {name:"Your note"}).waitFor();
+   assertEqual(await page.locator("#cleaner-list").isVisible(), false, "Edit note from the capture panel opens the note itself, over the list");
+   await page.setViewportSize({width:900, height:580});
+   assertEqual(await page.getByRole("button", {name:"All files", exact:true}).isVisible(), false, "a wide window shows both, with no way back to show");
+   await page.close();
+ });
+ await run.check("off and empty, the window says so and turns it on in place; a search that finds nothing says so in the app's words (round 145)", async () => {
+   let page = await windowWith({enabled:false, setUp:true});
+   await page.getByRole("heading", {name:"RichCleaner is off", exact:true}).waitFor();
+   await assertCleanerIcon(page, ".rf-win-bar .app-title-icon", "window title icon");
+   await assertCleanerIcon(page, ".rf-empty img", "off state icon");
+   assertEqual(await page.locator("#cleaner-state").innerText(), "Off", "Off beside the name");
+   await page.getByRole("button", {name:"Turn on RichCleaner", exact:true}).click();
+   assert(await called(page, "cleaner_set_enabled", {enabled:true}), "Turn on RichCleaner turns it on, in the window");
+   assert(!(await called(page, "cleaner_open_main")), "never in the RichOS window");
+   await page.getByRole("heading", {name:"A clear Desktop starts here", exact:true}).waitFor();
+   await page.close();
+   page = await windowWith({enabled:true, setUp:true, files:3});
+   await page.getByRole("searchbox").fill("insurance");
+   await page.getByText("Search results", {exact:true}).waitFor();
+   assertEqual(await page.locator(".rf-empty h3").innerText(), "No matching files", "no-results heading");
+   assertEqual(await page.locator(".rf-empty p").innerText(), "Try a different filename or words from your note.", "no-results help");
+   await assertCleanerIcon(page, ".rf-empty img", "no search matches icon");
+   await page.close();
+ });
  await run.check("coming back to the window while a note is being edited keeps the editor, its focus and its text",async()=>{const page=await open(false);const field=page.getByRole('textbox',{name:'Your note'});await field.waitFor();await field.click();await page.keyboard.press('End');const before=await page.evaluate(()=>window.__calls.filter(([n])=>n==='cleaner_list').length);await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await page.evaluate(()=>new Promise(r=>setTimeout(r,0)));assertEqual(await page.evaluate(()=>document.activeElement && document.activeElement.id),'cleaner-note',"focus stays in the note");assertEqual(await page.evaluate(()=>window.__calls.filter(([n])=>n==='cleaner_list').length),before,"no reload replaced the editor");await page.keyboard.type(' typed');assert((await field.inputValue()).endsWith(' typed'),"typing still goes into the note");await page.close();});
  // The rail's RichCleaner window closes with its red close button and with Escape (CEO 2026-11-15:
  // "impossible to close that window by clicking the red button"). The window API below is Tauri

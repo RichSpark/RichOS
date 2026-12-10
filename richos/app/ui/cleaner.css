@@ -171,15 +171,6 @@
 .rf-remove:hover { color: var(--ink); text-decoration-color: var(--gold); }
 .rf-remove-why { font-size: 1rem; color: var(--ink-soft); margin: -8px 0 0; }
 
-.rf-folder { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 10px 14px; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--card); }
-.rf-folder-ic { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--gold-soft); color: var(--gold-text); }
-.rf-folder-ic svg { width: 20px; height: 20px; }
-.rf-folder-t { display: block; font-size: 1rem; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
-.rf-folder-s { display: block; font-size: 1rem; color: var(--ink-soft); }
-.rf-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; counter-reset: s; }
-.rf-steps li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; align-items: start; font-size: 1rem; line-height: 1.5; color: var(--ink); }
-.rf-steps li::before { counter-increment: s; content: counter(s); width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--gold); color: var(--on-gold); font-weight: 700; font-size: 1rem; }
-.rf-steps li b { font-weight: 600; }
 .rf-mini { display: block; margin: 4px 0 0; width: 100%; border-radius: 14px; background: var(--hud-bg); outline: 1px solid var(--hud-line); padding: 10px 12px; display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 10px; align-items: center; }
 :root { --hud-bg: rgba(18,27,47,.97); --hud-line: rgba(194,163,92,.42); }
 :root[data-theme="light"] { --hud-bg: rgba(253,252,248,.97); --hud-line: rgba(156,124,52,.55); }
@@ -192,18 +183,10 @@ body.cleaner-library { display: block; padding: 0; background:var(--surface-rais
 .rf-error { color:var(--ink); background:var(--surface-sunk); border-left:3px solid var(--attention); padding:.75rem; font-size:1rem; }
 .rf-det-name { word-break:break-word; }
 .rf-hint { font:1rem/1.45 var(--font); color:var(--ink-soft); }
-#cleaner-settings .dict-body { max-height:calc(100vh - 8rem); overflow-y:auto; }
-#cleaner-settings .dict-head img {width:2rem;height:2rem;}
-#cleaner-settings [role="alert"] {margin:.75rem 0;}
-.cleaner-setting-toggle {display:flex;align-items:flex-start;gap:1rem;font-size:1rem;line-height:1.45;}
-.cleaner-setting-toggle input {width:1.25rem;height:1.25rem;margin-top:.2rem;accent-color:var(--gold);flex:none;}
-@media (max-width:740px) {.rf-win-body{grid-template-columns:minmax(0,1fr);} .rf-det{border-left:0;border-top:1px solid var(--line-soft);} .rf-win-body:has(.rf-det:not([hidden])) .rf-list{display:none;}}
 @media (prefers-reduced-motion:reduce) {.rf-panel,.dh-orb::after,.rf-bar::after{animation:none!important;} .rf-bar::after{left:33%;}}
 
 .tl-rfile-note {display:block;font-family:var(--font-serif);font-size:1rem;line-height:1.45;color:var(--ink);margin-top:.25rem;}
 
-#cleaner-settings {z-index:220;}
-#cleaner-settings .dict-close {border:0;background:none;color:var(--ink);font-size:1.75rem;cursor:pointer;}
 .cleaner-library .rf-win-bar {padding-right:4rem;}
 html.cleaner-panel {background:transparent;}
 .cleaner-panel #settings {display:none;}
@@ -287,3 +270,172 @@ html.cleaner-panel {background:transparent;}
 .rf-sec p.kd-when.is-warn { color: var(--ink); }
 .rf-sec .kd-why { margin: 0; }
 .rf-sec .rf-det-acts { margin-top: 6px; }
+
+/* ROUND 145: RichCleaner, from the click on the navigation rail (richos-hq design/mockups/rounds/round-145,
+   build/mockup.css part 1). Its setup and settings are a sheet in this window; the window says its state
+   beside its name; the smallest window shows one pane at a time. */
+
+/* The window: the bar, a notice row when there is one, the body. */
+.cleaner-library .rf-win { display: flex; flex-direction: column; }
+.cleaner-library .rf-win > .rf-win-body { flex: 1 1 auto; min-height: 0; }
+.cleaner-library .rf-win > .rf-win-bar, .cleaner-library .rf-win > .kd-notice { flex: none; }
+/* The name and the status button take what they need and search takes the rest, up to 19rem, so the
+   status button never runs into search in a narrow window (rule 12). */
+.cleaner-library .rf-win > .rf-win-bar { grid-template-columns: max-content minmax(10rem, 1fr); }
+.cleaner-library .rf-win > .rf-win-bar > .rf-search { justify-self: end; width: 100%; max-width: 19rem; }
+.cleaner-library .rf-search input { padding-left: 12px; }
+.cs-bar-left { display: flex; align-items: center; gap: 12px; }
+.cs-state { display: inline-flex; align-items: center; gap: 8px; flex: none; font: 600 1rem/1 var(--font); color: var(--ink);
+  background: transparent; border: 1px solid var(--line-control); border-radius: 999px; padding: 5px 12px 5px 10px; cursor: pointer; white-space: nowrap; }
+.cs-state:hover { border-color: var(--gold); background: var(--gold-soft); }
+.cs-state:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.cs-state i { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--gold); }
+.cs-state.is-off i { background: transparent; box-shadow: inset 0 0 0 2px var(--line-control); }
+.cs-state.is-warn { border-color: var(--attention); }
+.cs-state.is-warn svg, .cs-state.is-busy svg { width: 16px; height: 16px; flex: none; }
+.cs-state.is-warn svg { color: var(--attention); }
+.cs-state.is-busy svg { color: var(--gold-text); animation: dovspin 1s linear infinite; }
+
+/* A notice row under the title bar (round 140.1's `.kd-notice`), here also for "something is missing". */
+.kd-notice.is-warn svg { color: var(--attention); }
+.kd-notice .cs-btn { flex: none; }
+
+/* A narrow window (the smallest RichCleaner window is 650 px): one pane at a time (rule 11). The list
+   first; a row opens its details over it, with a way back. */
+.cs-back { display: none; }
+@media (max-width: 759px) {
+  .cleaner-library .rf-win-body { grid-template-columns: minmax(0, 1fr); }
+  .cleaner-library .rf-det { display: none; border-left: 0; }
+  .cleaner-library .rf-win.cs-show-det .rf-det:not([hidden]) { display: flex; }
+  .cleaner-library .rf-win.cs-show-det .rf-list:has(~ .rf-det:not([hidden])) { display: none; }
+  .cleaner-library .cs-back { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; margin: -4px 0 0 -8px; padding: 4px 10px 4px 6px;
+    font: 600 1rem/1.3 var(--font); color: var(--gold-text); background: none; border: 0; border-radius: 8px; cursor: pointer; }
+  .cleaner-library .cs-back:hover { background: var(--gold-soft); }
+  .cleaner-library .cs-back svg { width: 16px; height: 16px; }
+}
+
+/* The window's empty states. */
+.cs-empty { max-width: 560px; gap: 12px; }
+.cs-empty .cs-steps { margin-top: 8px; width: 100%; }
+.cs-empty .cs-btn { margin-top: 6px; }
+
+/* Buttons. The one thing to do next is gold, and never more than one gold button is in view (rule 4). */
+.cs-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; font: 500 1rem/1.25 var(--font); white-space: nowrap; cursor: pointer;
+  padding: 7px 14px; border-radius: 9px; border: 1px solid var(--line-control); background: transparent; color: var(--ink); }
+.cs-btn:hover { border-color: var(--gold); background: var(--gold-soft); }
+.cs-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.cs-btn:disabled { cursor: default; }
+.cs-btn.is-gold { background: var(--gold); border-color: var(--gold); color: var(--on-gold); font-weight: 600; }
+.cs-btn.is-gold:hover { filter: brightness(1.06); background: var(--gold); }
+.cs-btn.is-big { padding: 10px 20px; font-size: 1.0625rem; border-radius: 10px; }
+.cs-btn svg { width: 16px; height: 16px; }
+
+/* The sheet: setup the first time, settings afterwards. It hangs from the window's title bar like a
+   macOS sheet and never leaves the window: never taller than the window minus the bar minus 12 px, its
+   head and foot stay put and only the middle scrolls, to the very bottom (rule 3). `top` and
+   `max-height` follow the bar's measured height (cleaner.js). */
+.cs-veil { position: absolute; inset: 0; z-index: 20; background: var(--scrim); animation: cs-fade .18s ease both; }
+.cs-sheet { position: absolute; z-index: 21; left: 50%; top: 0; transform: translateX(-50%);
+  width: min(38rem, calc(100% - 2rem)); max-height: calc(100% - 0.75rem);
+  display: flex; flex-direction: column; container: sheet / inline-size;
+  background: var(--surface-raised); color: var(--ink); border: 1px solid var(--line-control); border-top: 0; border-radius: 0 0 14px 14px;
+  box-shadow: 0 28px 60px -20px var(--shadow-strong), 0 10px 24px -14px var(--shadow-soft);
+  animation: cs-drop .28s var(--out-quint) both; }
+.cs-sheet.is-settled, .cs-veil.is-settled { animation: none; }
+/* The sheet takes focus as it opens so Tab starts inside it; it is not a control and draws no ring. */
+.rf-win .cs-sheet:focus { outline: none; }
+@keyframes cs-drop { from { transform: translate(-50%, -24px); opacity: 0; } to { transform: translateX(-50%); opacity: 1; } }
+@keyframes cs-fade { from { opacity: 0; } to { opacity: 1; } }
+.cs-sheet :is(h3, h4, p), .cs-empty :is(h3, p) { margin: 0; }
+.cs-sheet :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.cs-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 18px 16px 14px 24px; border-bottom: 1px solid var(--line-soft); }
+.cs-head > .app-title { flex: 1; min-width: 0; }
+.cs-x { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 9px; border: 1px solid var(--line-control); background: transparent; color: var(--ink-soft); cursor: pointer; }
+.cs-x svg { width: 14px; height: 14px; }
+.cs-x:hover { border-color: var(--gold); color: var(--ink); background: var(--gold-soft); }
+.cs-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 24px 22px; display: flex; flex-direction: column; gap: 16px; }
+.cs-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px 14px 24px; border-top: 1px solid var(--line-soft); background: var(--surface-raised); border-radius: 0 0 14px 14px; }
+.cs-foot p { margin: 0; font-size: 1rem; line-height: 1.4; color: var(--ink-soft); min-width: 0; }
+.cs-foot p b { color: var(--ink); font-weight: 600; }
+
+/* The three steps, drawn. Shared by the setup sheet and the empty window. */
+.cs-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.cs-steps li { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding: 10px; border-radius: 12px; background: var(--card); border: 1px solid var(--line-soft); font-size: 1rem; line-height: 1.35; color: var(--ink); }
+.cs-steps svg { width: 60px; height: 40px; color: var(--ink); }
+.cs-steps .g { color: var(--gold-text); }
+.cs-steps .dov-kcap { background: transparent; }
+/* A short window (the smallest is 480 px tall): the steps become one numbered line of three, so what
+   RichCleaner still needs is in view without scrolling (rule 13). */
+@media (max-height: 540px) {
+  .cs-sheet .cs-steps { gap: 6px; counter-reset: cs-step; }
+  .cs-sheet .cs-steps li { flex-direction: row; text-align: left; justify-content: flex-start; gap: 8px; padding: 7px 10px; counter-increment: cs-step; }
+  .cs-sheet .cs-steps svg { display: none; }
+  .cs-sheet .cs-steps li::before { content: counter(cs-step); flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--gold); color: var(--on-gold); font-weight: 700; font-size: 1rem; }
+  .cs-head { padding-top: 12px; padding-bottom: 10px; }
+  .cs-body { padding-top: 12px; gap: 12px; }
+  .cs-row { padding-top: 9px; padding-bottom: 9px; }
+  .cs-foot { padding-top: 10px; padding-bottom: 10px; }
+}
+@container sheet (max-width: 33rem) {
+  .cs-steps { grid-template-columns: minmax(0, 1fr); }
+  .cs-steps li { flex-direction: row; text-align: left; padding: 10px 14px; gap: 14px; }
+  .cs-steps svg { width: 54px; height: 36px; flex: none; }
+}
+
+/* A group of rows, as macOS System Settings draws them: one card, hairlines between. */
+.cs-group { display: flex; flex-direction: column; gap: 8px; }
+.cs-group > h3 { margin: 0; font: 600 1.0625rem/1.3 var(--font); color: var(--ink); }
+.cs-rows { list-style: none; margin: 0; padding: 0; border-radius: 12px; background: var(--card); border: 1px solid var(--line-soft); }
+.cs-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 4px 14px; padding: 12px 14px 12px 16px; }
+.cs-row + .cs-row { border-top: 1px solid var(--line-soft); }
+.cs-row.no-mark { grid-template-columns: minmax(0, 1fr) auto; }
+.cs-mark { width: 24px; height: 24px; display: grid; place-items: center; align-self: start; margin-top: 1px; }
+.cs-mark svg { width: 22px; height: 22px; }
+.cs-row.is-ok .cs-mark { color: var(--success); }
+.cs-row.is-warn .cs-mark { color: var(--attention); }
+.cs-row.is-busy .cs-mark { color: var(--gold-text); }
+.cs-row.is-busy .cs-mark svg { animation: dovspin 1s linear infinite; }
+.cs-row.is-folder .cs-mark img { width: 24px; height: 24px; }
+.cs-txt { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cs-t { font-size: 1rem; font-weight: 600; line-height: 1.35; color: var(--ink); overflow-wrap: anywhere; }
+.cs-s { font-size: 1rem; line-height: 1.4; color: var(--ink-soft); }
+.cs-s .dov-kcap { background: transparent; color: var(--ink); }
+.cs-ctl { display: flex; align-items: center; gap: 8px; justify-self: end; }
+/* Too narrow for the button beside the words: it goes under them. */
+@container sheet (max-width: 31rem) {
+  .cs-row { grid-template-columns: 24px minmax(0, 1fr); }
+  .cs-row.no-mark { grid-template-columns: minmax(0, 1fr); }
+  .cs-row .cs-ctl { grid-column: 2; justify-self: start; margin-top: 6px; }
+  .cs-row.no-mark .cs-ctl { grid-column: 1; }
+  .cs-row.is-switch .cs-ctl { grid-column: auto; grid-row: 1; justify-self: end; margin-top: 0; }
+  .cs-row.is-switch { grid-template-columns: minmax(0, 1fr) auto; }
+}
+
+/* The main switch, at the top of settings: the app's own card and switch (`.dict-card`, `.dict-switch`). */
+.cs-body .dict-card { padding: 14px 18px 14px 22px; box-shadow: none; }
+.cs-body .dict-card-title { font-size: 1.5rem; }
+.cs-body .dict-card-sub .dov-kcap { background: transparent; color: var(--ink); }
+
+/* A smaller switch for a row: the same colors as `.dict-switch` (each edge and knob 3:1 or more). */
+.cs-switch { position: relative; width: 48px; height: 28px; border-radius: 999px; background: var(--tint-gold-weak); border: 1px solid var(--line-control); flex: none; cursor: pointer; padding: 0; }
+.cs-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 50%; background: var(--ink-soft); transition: transform .25s cubic-bezier(.3, 1.4, .5, 1); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.cs-switch[aria-checked="true"] { background: var(--gold); border-color: var(--gold); }
+.cs-switch[aria-checked="true"]::after { transform: translateX(20px); background: var(--on-gold); }
+
+/* The key chooser: the function keys RichScribe accepts, F1 to F19 (dictation/store.rs), the current one
+   gold, right in the sheet (rule 5). */
+.cs-keys { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(3.25rem, 1fr)); gap: 6px; margin-top: 8px; padding: 10px; border-radius: 10px; background: var(--surface-sunk); border: 1px solid var(--line-control); }
+.cs-keys button { font: 600 1rem/1.2 var(--font); color: var(--ink); background: var(--card); border: 1px solid var(--line-control); border-bottom-width: 2px; border-radius: 7px; padding: 7px 0; cursor: pointer; }
+.cs-keys button:hover { border-color: var(--gold); }
+.cs-keys button[aria-pressed="true"] { background: var(--gold); border-color: var(--gold); color: var(--on-gold); }
+.cs-keys p { grid-column: 1 / -1; margin: 2px 0 0; font-size: 1rem; color: var(--ink-soft); }
+
+.cs-note { margin: 0; font-size: 1rem; line-height: 1.5; color: var(--ink-soft); }
+.cs-note b { color: var(--ink); font-weight: 600; }
+.cs-notes { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
+
+/* An answer from macOS that went wrong, said in the sheet, never in a box above it. */
+.cs-told { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--surface-sunk); border: 1px solid var(--line-soft); font-size: 1rem; line-height: 1.45; color: var(--ink); }
+.cs-told svg { width: 20px; height: 20px; flex: none; margin-top: 1px; color: var(--attention); }
+
+@media (prefers-reduced-motion: reduce) { .cs-sheet, .cs-veil { animation: none; } .cs-switch::after { transition: none; } .cs-row.is-busy .cs-mark svg, .cs-state.is-busy svg { animation: none; } }

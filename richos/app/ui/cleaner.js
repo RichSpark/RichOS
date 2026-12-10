@@ -353,9 +353,13 @@
     list.innerHTML = (pending.length ? heading("Still on your Desktop", pending.length) + pending.map(row).join("") : "")
       + heading(query.trim() ? "Search results" : "Recent files", Math.max(0,total-pending.length), pending.length > 0)
       + recent.map(row).join("");
-    // Off, the empty window says so and offers the switch.
-    if(!entries.length && !query && status.enabled===false) {list.innerHTML+=`<div class="rf-empty"><img src="assets/app-icons/richcleaner-128.png" alt=""><h3>RichCleaner is off</h3><p>Turn it on to file the Desktop files you describe. Your files stay where they are until you do.</p>${button("settings","Turn on RichCleaner",null,"rf-open")}</div>`;selected=null;paintDetails();return;}
-    if(!entries.length) {list.innerHTML+=`<div class="rf-empty"><img src="assets/app-icons/richcleaner-128.png" alt=""><h3>${query ? "No matching files" : "A clear Desktop starts here"}</h3><p>${query ? "Try a different filename or words from your note." : `Select the Desktop files, tap F${status.key || 1}, describe your selection and tap the same key again.`}</p></div>`;selected=null;paintDetails();return;}
+    const count=Number(total)||0;files=query.trim() ? Math.max(files,count) : count;
+    list.closest(".rf-win-body").classList.toggle("is-alone",!entries.length);
+    searchReady();
+    // Round 145: with nothing filed the window says where RichCleaner is (not set up, off, or on
+    // and waiting for the first file); a search that finds nothing says so in the app's own words.
+    if(!entries.length && !query.trim()) {list.innerHTML=emptyState();selected=null;paintDetails();return;}
+    if(!entries.length) {list.innerHTML+=`<div class="rf-empty"><img src="assets/app-icons/richcleaner-128.png" alt=""><h3>No matching files</h3><p>Try a different filename or words from your note.</p></div>`;selected=null;paintDetails();return;}
     if(!selected || !entries.some(e=>e.id===selected)) selected=(pending[0] || entries[0]).id;
     for(const row of list.querySelectorAll("[data-select]")) row.setAttribute("aria-selected",String(row.dataset.select===selected));paintDetails(detail);
   }
@@ -364,7 +368,7 @@
     detail.hidden=!e;if(!e)return;
     // Round 140.1 rule 2: a row selected in the window asks macOS for its contents.
     prefetch(e.id);
-    const top=`<div class="rf-det-top"><span class="rf-det-thumb">${icon(e)}</span><div><h2 class="rf-det-name">${esc(name(e))}</h2><div class="rf-det-kind">${esc(e.identity.size.toLocaleString())} bytes</div></div></div>`;
+    const top=`<button type="button" class="cs-back" data-action="back">${G.back}All files</button><div class="rf-det-top"><span class="rf-det-thumb">${icon(e)}</span><div><h2 class="rf-det-name">${esc(name(e))}</h2><div class="rf-det-kind">${esc(e.identity.size.toLocaleString())} bytes</div></div></div>`;
     const note=`<section class="rf-sec"><div class="rf-sec-h"><label class="rf-sec-t" for="cleaner-note">Your note</label><span class="rf-sec-s" id="cleaner-save-state" role="status">Saved</span></div><textarea id="cleaner-note" class="rf-edit" data-id="${esc(e.id)}">${esc(e.note)}</textarea><p>Type or click in the box and tap F${status.key || 1} to say it.</p></section>`;
     const remove=`${button("remove","Remove from RichCleaner",e.id,"rf-remove")}<p class="rf-remove-why">The file stays exactly where it is.</p>`;
     const why=notMovedOf(e);
@@ -394,13 +398,15 @@
     loading=true;
     const id=generation, target=more ? null : editTarget;
     try {
-      const [answer,view,detail]=await Promise.all([
+      const [answer,view,detail,scribeView]=await Promise.all([
         call("cleaner_list",{query,offset:more ? next || 0 : 0}),
         more ? null : call("cleaner_status").catch(()=>null),
         // Round 140.1 rule 11: a note that is no longer here opens the window with a quiet row.
         target ? call("cleaner_details",{id:target}).catch(()=>({gone:true})) : null,
+        more ? undefined : call("dictation_status").catch(()=>null),
       ]);
       if(view)status=view;
+      if(scribeView!==undefined)scribe=scribeView;
       if(id!==generation)return;
       if(saveBusy || dirty() || !target && document.activeElement?.id==="cleaner-note"){
         deferredRefresh=true;
@@ -424,10 +430,14 @@
           if(waitingIndex<0)waiting.unshift(entry);else waiting[waitingIndex]=entry;
         }else if(waitingIndex>=0)waiting.splice(waitingIndex,1);
         selected=target;
+        // Edit note opens the note itself, in a narrow window too (its details over the list).
+        showDetails(true);
         editTarget=null;
       }
       paintList(answer.total,found);
+      paintState();
       if(found)document.getElementById("cleaner-note")?.focus();
+      if(!booted){booted=true;if(params.has("sheet") || !now().ever)openSheet();}
     } catch(e) {
       if(id===generation){if(target)editTarget=null;tell(e);}
     } finally {
@@ -448,9 +458,323 @@
     generation++;
     await load(false);
   }
+  // ---- ROUND 145: the window from the click on the rail ------------------------------------------
+  // Everything about RichCleaner happens in this window (rule 1): its state beside its name, one row
+  // under the title bar while something needs the user, and its setup and settings as a sheet that
+  // hangs from the title bar. RichScribe's state comes from `dictation_status`.
+  let scribe=null, files=0, booted=false, sheetOpen=false, sheetMode="setup", keysOpen=false, told=null, refused=null;
+  let micWait=null, axWait=null, detailsShown=false, fromArrow=false, settledSheet=false;
+  const W = {
+    check: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 10.4l2.7 2.7 5.3-5.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    ring: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="2.2"/><path d="M10 2.5a7.5 7.5 0 0 1 7.5 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+    x: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9m0-9l-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  };
+  G.back = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const ICON = "assets/app-icons/richcleaner-128.png";
+  // The three steps, drawn (round 145), with the user's own key.
+  const STEP_ART = [
+    '<svg viewBox="0 0 72 48" aria-hidden="true"><rect x="4" y="5" width="64" height="38" rx="5" fill="none" stroke="currentColor" stroke-width="1.6"/><g class="g"><rect x="14" y="13" width="18" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><rect x="38" y="13" width="18" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></g><path d="M18 20h10M18 25h7M42 20h10M42 25h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+    '<svg viewBox="0 0 72 48" aria-hidden="true"><rect x="6" y="11" width="28" height="26" rx="5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 32h28M14 21h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><g class="g" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M44 20v8M50 15v18M56 18v12M62 22v4"/></g></svg>',
+    '<svg viewBox="0 0 72 48" aria-hidden="true"><path d="M8 14h16l4 4h36v24H8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><g class="g"><circle cx="46" cy="29" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M42.2 29.2l2.6 2.6 5-5.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>',
+  ];
+  const key = () => (scribe && scribe.key) || status.key || 1;
+  const steps = () => `<ol class="cs-steps" aria-label="How it works"><li>${STEP_ART[0]}<span>Select a file on your Desktop. (or multiple files)</span></li><li>${STEP_ART[1]}<span>Tap ${kcap(key())} and say what it is</span></li><li>${STEP_ART[2]}<span>Tap ${kcap(key())} again. RichCleaner will take care of it.</span></li></ol>`;
+  // `look` is "gold", "big" (the setup sheet's and the empty window's one button: gold and larger) or nothing.
+  const csButton = (action, text, look, extra) => `<button type="button" class="cs-btn${look === "big" ? " is-gold is-big" : look ? " is-gold" : ""}" data-action="${action}"${extra || ""}>${esc(text)}</button>`;
+  // The state everyone reads (cleaner-state.js), plus a folder this window was just refused.
+  function now() {
+    const state = window.RichCleanerState.of(status, scribe, files);
+    const needs = refused && !state.needs.includes("folder") ? state.needs.concat("folder") : state.needs;
+    return {...state, needs};
+  }
+  // RichScribe's permissions are this window's to show only when this copy of RichOS asks macOS.
+  const asksMac = () => !!scribe && scribe.owner !== "other";
+  const scribeOn = () => scribe ? !!scribe.on : !!status.scribeOn;
+  const NEXT = {scribe:["scribe-on","Turn on RichScribe"], mic:["allow-mic","Allow microphone"], ax:["allow-ax","Open System Settings"], folder:["folder","Choose a folder"]};
+
+  // One row per thing RichCleaner needs (rule 6): a ready one is one line with a check, a missing one
+  // says what it is for and has the button that fixes it. `gold` marks the one gold button in view.
+  function needRow(kind, gold) {
+    const row = (cls, mark, title, sub, control, extra) => `<li class="cs-row ${cls}"${extra || ""}><span class="cs-mark">${mark}</span><span class="cs-txt"><span class="cs-t">${title}</span>${sub ? `<span class="cs-s">${sub}</span>` : ""}</span>${control ? `<span class="cs-ctl">${control}</span>` : ""}</li>`;
+    if (kind === "scribe") {
+      if (!scribeOn()) return row("is-warn", G.bang, "RichScribe is off", "RichCleaner hears you through RichScribe.", csButton("scribe-on", "Turn on RichScribe", gold));
+      if (!status.voiceReady) return row("is-busy", W.ring, "RichScribe is getting its voice ready", "A one-time download. RichCleaner starts listening when it's done.");
+      return row("is-ok", W.check, "RichScribe is on", "");
+    }
+    if (kind === "mic") {
+      if (micWait && micWait.settings) return row("is-busy", W.ring, "Turn on RichOS in System Settings", "Privacy &amp; Security, then Microphone. RichCleaner notices by itself.");
+      if (scribe.mic === "asking" || micWait) return row("is-busy", W.ring, "Answer macOS", "macOS is asking if RichOS may use the microphone.");
+      if (scribe.mic !== "allowed") return row("is-warn", G.bang, "Microphone not allowed", "So RichCleaner can hear what you say.", csButton("allow-mic", "Allow microphone", gold));
+      return row("is-ok", W.check, "Microphone allowed", "");
+    }
+    if (kind === "ax") {
+      if (axWait) return row("is-busy", W.ring, "Turn on RichOS in System Settings", "Privacy &amp; Security, then Accessibility. RichCleaner notices by itself.");
+      if (scribe.ax !== "allowed") return row("is-warn", G.bang, "Accessibility not allowed", "So RichCleaner can see which Desktop files you selected.", csButton("allow-ax", "Open System Settings", gold));
+      return row("is-ok", W.check, "Accessibility allowed", "");
+    }
+    // The folder must be on the Desktop's disk (rule 10).
+    const name = esc(status.folderName || "Documents/RichCleaner");
+    if (refused) return row("is-warn", G.bang, `${esc(refused.folderName)} is on another disk`, refused.disk ? `Choose a folder on ${esc(refused.disk)}, the disk your Desktop is on, so files are moved, never copied.` : "Choose a folder on the disk your Desktop is on, so files are moved, never copied.", csButton("folder", "Choose a folder", gold), ' data-row="folder"');
+    if (status.folder === "missing") return row("is-warn", G.bang, `${name} isn't there anymore`, "It was moved, renamed or deleted. Choose where files go.", csButton("folder", "Choose a folder", gold), ' data-row="folder"');
+    return row("is-folder", `<img src="${ICON}" alt="">`, name, "Files are sorted into folders inside it. Moved, never copied.", csButton("folder", "Change", gold), ' data-row="folder"');
+  }
+  const needRows = (kinds, gold) => kinds.filter(kind => kind === "scribe" || kind === "folder" || asksMac()).map(kind => needRow(kind, gold === kind)).join("");
+
+  // The sheet: setup the first time, settings afterwards (rules 3 to 7).
+  function sheetHtml() {
+    const state = now(), n = state.needs;
+    const head = title => `<header class="cs-head"><h2 id="cs-title" class="app-title app-title--window-sheet"><img class="app-title-icon" src="${ICON}" alt=""><span class="app-title-name">${title}</span></h2><button type="button" class="cs-x" data-action="close-sheet" aria-label="Close">${W.x}</button></header>`;
+    const toldRow = told ? `<p class="cs-told" role="status">${G.bang}<span>${esc(told)}</span></p>` : "";
+    if (sheetMode === "setup") {
+      // One gold button that always does the next thing: RichScribe, microphone, Accessibility,
+      // folder, then Turn on RichCleaner (rule 4). Nothing waits on the voice download (rule 7).
+      const next = NEXT[n[0]];
+      const left = n.length === 0 ? (scribeOn() && !status.voiceReady ? "RichScribe is still getting ready. You can turn on now." : "<b>Everything is ready.</b>")
+        : n.length === 1 ? "<b>One thing left</b> before you start." : `<b>${["", "One", "Two", "Three", "Four"][n.length]} things left</b> before you start.`;
+      return `<div class="cs-sheet" role="dialog" aria-labelledby="cs-title" tabindex="-1">${head("Set up RichCleaner")}
+        <div class="cs-body">${steps()}
+          <section class="cs-group" data-row="needs"><h3>Before you start</h3><ul class="cs-rows">${needRows(["scribe", "mic", "ax", "folder"], null)}</ul></section>
+          ${toldRow}<p class="cs-note">Works while RichOS is running. The file stays on this Mac; its name and your note go to your RichOS model connection to choose a folder.</p></div>
+        <footer class="cs-foot"><p>${left}</p>${next ? csButton(next[0], next[1], "big") : csButton("turn-on", "Turn on RichCleaner", "big")}</footer></div>`;
+    }
+    const on = !!status.enabled, first = n[0];
+    const keys = keysOpen ? `<div class="cs-keys" role="group" aria-label="Choose your key">${Array.from({length:19}, (_, i) => `<button type="button" data-action="key" data-k="${i + 1}" aria-pressed="${key() === i + 1}">F${i + 1}</button>`).join("")}<p>Changing it here changes it in RichScribe too.</p></div>` : "";
+    const keyRow = `<li class="cs-row no-mark"><span class="cs-txt"><span class="cs-t">Your key</span><span class="cs-s">${kcap(key())} starts and finishes. RichScribe uses the same key.</span></span><span class="cs-ctl">${csButton("keys", keysOpen ? "Cancel" : "Change", false, ` aria-expanded="${keysOpen}"`)}</span>${keys}</li>`;
+    const inboxRow = `<li class="cs-row no-mark is-switch"><span class="cs-txt"><span class="cs-t">Clear my Desktop right away</span><span class="cs-s">Files go to the Inbox folder at once, then into their own folder a moment later.</span></span><span class="cs-ctl"><button type="button" class="cs-switch" role="switch" aria-checked="${!!status.inboxFirst}" data-action="inbox" aria-label="Clear my Desktop right away"></button></span></li>`;
+    return `<div class="cs-sheet" role="dialog" aria-labelledby="cs-title" tabindex="-1">${head("RichCleaner settings")}
+      <div class="cs-body">
+        <div class="dict-card${on ? " is-on" : ""}"><span class="dict-spine"></span><div class="dict-card-main"><h3 class="dict-card-title">${on ? "RichCleaner is on" : "RichCleaner is off"}</h3><p class="dict-card-sub">${on ? `Select a file on your Desktop (or multiple files) and tap ${kcap(key())} to file it.` : "Nothing new is filed. Filed files stay where they are."}</p></div><button class="dict-switch" type="button" role="switch" data-action="toggle" aria-checked="${on}" aria-label="RichCleaner"></button></div>
+        <section class="cs-group"><h3>How you use it</h3><ul class="cs-rows">${keyRow}${inboxRow}</ul></section>
+        <section class="cs-group" data-row="needs"><h3>What RichCleaner needs</h3><ul class="cs-rows">${needRows(["scribe", "mic", "ax"], first)}</ul></section>
+        <section class="cs-group" data-row="folder"><h3>Where files go</h3><ul class="cs-rows">${needRows(["folder"], first)}</ul></section>
+        ${toldRow}
+        <div class="cs-notes">
+          <p class="cs-note"><b>What leaves this Mac.</b> The file's name, your note and your folder names go to your RichOS model connection, to choose a folder. The file itself never leaves. RichScribe turns your voice into words on this Mac.</p>
+          <p class="cs-note"><b>Only while RichOS is running.</b> Quitting RichOS stops RichCleaner. Filed files stay in their folders.</p>
+          <p class="cs-note"><b>Without the key.</b> In Finder, choose Services, then Add spoken note with RichCleaner.</p>
+        </div>
+      </div>
+      <footer class="cs-foot"><p>Changes are saved as you make them.</p>${csButton("close-sheet", "Done", !first)}</footer></div>`;
+  }
+  function paintSheet(scrollTo) {
+    const slot = document.getElementById("cleaner-sheet");
+    if (!slot) return;
+    if (!sheetOpen) { slot.innerHTML = ""; settledSheet = false; return; }
+    const before = slot.querySelector(".cs-body"), top = before ? before.scrollTop : 0;
+    const focused = document.activeElement && slot.contains(document.activeElement) ? document.activeElement : null;
+    const focusKey = focused ? [focused.dataset.action, focused.dataset.k].join(":") : null;
+    slot.innerHTML = `<div class="cs-veil${settledSheet ? " is-settled" : ""}" data-action="veil"></div>${sheetHtml()}`;
+    const sheet = slot.querySelector(".cs-sheet"), veil = slot.querySelector(".cs-veil"), body = sheet.querySelector(".cs-body");
+    if (settledSheet) sheet.classList.add("is-settled");
+    // It hangs from the bottom of the window's title bar and is never taller than the window (rule 3).
+    const bar = root.querySelector(".rf-win-bar").offsetHeight;
+    sheet.style.top = veil.style.top = bar + "px";
+    sheet.style.maxHeight = `calc(100% - ${bar}px - 0.75rem)`;
+    body.scrollTop = top;
+    if (scrollTo) { const target = sheet.querySelector(`[data-row="${scrollTo}"]`); if (target) body.scrollTop = target.offsetTop - body.offsetTop - 12; }
+    if (focusKey) { const again = [...sheet.querySelectorAll("[data-action]")].find(n => [n.dataset.action, n.dataset.k].join(":") === focusKey); (again || sheet).focus({preventScroll: true}); }
+    else if (!settledSheet) sheet.focus({preventScroll: true});
+    settledSheet = true;
+  }
+  function openSheet(scroll) {
+    if (!document.getElementById("cleaner-sheet")) return;
+    const state = now();
+    if (!sheetOpen) { sheetMode = state.ever ? "settings" : "setup"; told = null; keysOpen = false; }
+    sheetOpen = true;
+    paintState();
+    paintSheet(scroll || (sheetMode === "settings" && state.needs.length ? "needs" : null));
+  }
+  // Closed with the keyboard, focus goes back to the status button that opens it again.
+  function closeSheet(keyboard) {
+    if (!sheetOpen) return;
+    sheetOpen = false; keysOpen = false; told = null; refused = null;
+    paintState();
+    if (keyboard) document.getElementById("cleaner-state")?.focus({preventScroll: true});
+  }
+  // The status button beside the name (rule 8) and the row under the title bar (rule 9).
+  function paintBar() {
+    const node = document.getElementById("cleaner-state");
+    if (!node) return;
+    const state = now();
+    const mark = state.kind === "warn" ? G.bang : state.kind === "busy" ? W.ring : "<i></i>";
+    node.className = "cs-state" + (state.kind === "on" ? "" : " is-" + state.kind);
+    node.innerHTML = `${mark}<span>${state.label}</span>`;
+    node.setAttribute("aria-label", `RichCleaner: ${state.label}. Open settings`);
+    node.hidden = false;
+    const row = document.getElementById("set-cleaner-state");
+    if (row) row.textContent = state.label;
+  }
+  function paintNeed() {
+    if (!document.getElementById("cleaner-list")) return;
+    let row = document.getElementById("cleaner-need");
+    const state = now();
+    // Under an open sheet the row's button is not gold: one gold button in view, and the sheet has it.
+    const gold = !sheetOpen;
+    const line = (warn, text, control) => {
+      if (!row) { row = document.createElement("div"); row.id = "cleaner-need"; row.setAttribute("role", "status"); (document.getElementById("cleaner-notice") || root.querySelector(".rf-win-bar")).after(row); }
+      row.className = "kd-notice" + (warn ? " is-warn" : ""); row.innerHTML = `${warn ? G.bang : G.info}<p>${esc(text)}</p>${control || ""}`;
+    };
+    const first = state.needs[0];
+    if (status.enabled && first === "scribe") return line(true, "RichCleaner can't listen: RichScribe is off.", csButton("scribe-on", "Turn on RichScribe", gold));
+    if (status.enabled && first === "mic") return line(true, "RichCleaner can't hear you: the microphone isn't allowed.", csButton("allow-mic", "Allow microphone", gold));
+    if (status.enabled && first === "ax") return line(true, "RichCleaner can't see your Desktop selection: Accessibility isn't allowed.", csButton("allow-ax", "Open System Settings", gold));
+    if (status.enabled && first === "folder" && status.folder === "missing") return line(true, "Your RichCleaner folder isn't there anymore, so new files stay on your Desktop.", csButton("folder", "Choose a folder", gold));
+    if (status.enabled && !state.needs.length && !status.voiceReady) return line(false, "RichScribe is getting its voice ready. RichCleaner starts listening when it's done.");
+    if (!status.enabled && state.ever && files > 0) return line(false, "RichCleaner is off. Nothing new is filed and everything below stays where it is.", csButton("turn-on", "Turn on"));
+    row?.remove();
+  }
+  // With nothing filed: not set up, off, or on and waiting for the first file.
+  function emptyState() {
+    const state = now();
+    if (!state.ever) return sheetOpen ? "" : `<div class="rf-empty cs-empty"><img src="${ICON}" alt=""><h3>RichCleaner isn't set up yet</h3><p>It takes a minute. Then select a file on your Desktop (or multiple files), say what it is and RichCleaner will take care of it.</p>${csButton("setup", "Set up RichCleaner", "big")}</div>`;
+    if (!status.enabled) return `<div class="rf-empty cs-empty"><img src="${ICON}" alt=""><h3>RichCleaner is off</h3><p>Turn it on to file the Desktop files you describe. Your files stay where they are until you do.</p>${csButton("turn-on", "Turn on RichCleaner", sheetOpen ? "" : "big")}</div>`;
+    return `<div class="rf-empty cs-empty"><h3>A clear Desktop starts here</h3>${steps()}<p>Then find them here by their name or by what you said.</p></div>`;
+  }
+  function searchReady() {
+    const search = document.getElementById("cleaner-search");
+    if (search) search.disabled = !files && !query.trim();
+  }
+  function paintState() {
+    if (!document.getElementById("cleaner-list")) return;
+    paintBar(); paintNeed();
+    if (!entries.length && !query.trim()) { const list = document.getElementById("cleaner-list"); list.innerHTML = emptyState(); list.closest(".rf-win-body").classList.add("is-alone"); }
+    searchReady();
+    paintSheet();
+  }
+  let stateReading = null, stateAgain = false;
+  async function readState() {
+    if (stateReading) { stateAgain = true; return stateReading; }
+    stateReading = (async () => {
+      const [view, scribeView] = await Promise.all([call("cleaner_status"), call("dictation_status").catch(() => null)]);
+      status = view; scribe = scribeView;
+    })();
+    try { await stateReading; paintState(); } catch (e) { tell(e); } finally { stateReading = null; }
+    if (stateAgain) { stateAgain = false; return readState(); }
+  }
+  // The narrow window's two panes (rule 11): a row opens its details over the list.
+  const narrow = () => window.matchMedia("(max-width: 759px)").matches;
+  function showDetails(on) {
+    detailsShown = !!on;
+    root.querySelector(".rf-win")?.classList.toggle("cs-show-det", detailsShown);
+  }
+  // macOS's answers are noticed without another press (rule 5): while a question is out, the window
+  // reads again once a second; coming back to the window with it still unanswered means no.
+  let watching = null;
+  function watch() {
+    if (watching) return;
+    watching = setInterval(async () => {
+      if (!micWait && !axWait) { clearInterval(watching); watching = null; return; }
+      await readState();
+      if (!scribe) return;
+      let changed = false;
+      if (axWait && scribe.ax === "allowed") { axWait = null; changed = true; }
+      if (micWait && scribe.mic === "allowed") { micWait = null; changed = true; }
+      if (micWait && micWait.asking && scribe.mic !== "asking") { micWait = null; changed = true; }
+      if (changed) { await call("dictation_permissions_changed", {forward:false}).catch(() => {}); paintState(); }
+    }, 1000);
+  }
+  if (!panel) {
+    window.addEventListener("blur", () => { if (axWait) axWait.blurred = true; if (micWait && micWait.settings) micWait.blurred = true; });
+    window.addEventListener("focus", () => {
+      if (!(axWait && axWait.blurred) && !(micWait && micWait.blurred)) return;
+      setTimeout(async () => {
+        await readState();
+        if (axWait && axWait.blurred && scribe && scribe.ax !== "allowed") axWait = null;
+        if (micWait && micWait.blurred && scribe && scribe.mic !== "allowed") micWait = null;
+        paintState();
+      }, 1500);
+    });
+  }
+  // A press that went wrong is said in the sheet when it is open, else as the quiet row.
+  function said(error) {
+    if (sheetOpen) { told = String(error); paintSheet(); } else tell(error);
+  }
+  // The window's own presses. Returns true when it took the press.
+  async function windowAction(action, b, keyboard) {
+    switch (action) {
+      case "state": case "setup": openSheet(); return true;
+      case "close-sheet": case "veil": closeSheet(keyboard); return true;
+      case "back": showDetails(false); if (keyboard) root.querySelector(`[data-select="${CSS.escape(selected || "")}"]`)?.focus(); return true;
+      case "keys": keysOpen = !keysOpen; paintSheet(); return true;
+    }
+    const run = {
+      // Turns RichCleaner on; from setup the sheet then closes on the window that shows how to use it.
+      "turn-on": async () => {
+        // RichCleaner hears through RichScribe: Turn on turns RichScribe on first when it is off.
+        if (!scribeOn()) { const v = await call("dictation_set_on", {on:true}); if (v) scribe = v; }
+        status = await call("cleaner_set_enabled", {enabled:true});
+        const closing = sheetOpen && sheetMode === "setup";
+        if (closing) { sheetOpen = false; told = null; refused = null; }
+        await readState();
+        if (closing && keyboard) document.getElementById("cleaner-state")?.focus({preventScroll: true});
+      },
+      toggle: async () => {
+        if (!status.enabled && !scribeOn()) { const v = await call("dictation_set_on", {on:true}); if (v) scribe = v; }
+        status = await call("cleaner_set_enabled", {enabled:!status.enabled}); await readState();
+      },
+      inbox: async () => { status = await call("cleaner_set_inbox_first", {on:!status.inboxFirst}); paintState(); },
+      key: async () => {
+        const v = await call("dictation_set_key", {key:Number(b.dataset.k)});
+        if (v) { scribe = v; status.key = v.key; const hint = document.getElementById("cleaner-note")?.nextElementSibling; if (hint) hint.textContent = `Type or click in the box and tap F${v.key} to say it.`; }
+        keysOpen = false; paintState();
+      },
+      // RichScribe turns on in place, with the call its own switch makes (rule 5).
+      "scribe-on": async () => { const v = await call("dictation_set_on", {on:true}); if (v) scribe = v; await readState(); },
+      "allow-mic": async () => {
+        if (micWait) return;
+        if (!scribe || scribe.mic === "unknown" || scribe.mic === "asking") {
+          micWait = {asking:true}; paintState();
+          const v = await call("dictation_ask_microphone"); if (v) scribe = v;
+        } else {
+          // Asked before and refused: only System Settings can allow it now.
+          micWait = {settings:true, blurred:false}; paintState();
+          await call("dictation_open_settings", {pane:"microphone"});
+        }
+        paintState(); watch();
+      },
+      "allow-ax": async () => {
+        if (axWait) return;
+        axWait = {blurred:false}; paintState();
+        const prompted = await call("dictation_ask_accessibility").catch(() => false);
+        if (prompted !== true) await call("dictation_open_settings", {pane:"accessibility"});
+        watch();
+      },
+      folder: async () => { const v = await call("cleaner_choose_root"); refused = v.refused || null; status = v; if (refused && !sheetOpen) { openSheet("folder"); return; } paintState(); if (refused) paintSheet("folder"); },
+    }[action];
+    if (!run) return false;
+    if (b.dataset.busy) return true;
+    b.dataset.busy = "1"; told = null;
+    try { await run(); }
+    catch (e) {
+      if (action === "allow-mic") micWait = null;
+      if (action === "allow-ax") axWait = null;
+      paintState(); said(e);
+    } finally { delete b.dataset.busy; }
+    return true;
+  }
+  // Escape closes from the top (rule 14): the key chooser, then the Settings menu (its own Escape),
+  // then the sheet, then a narrow window's details; only then the window, as on main (below).
+  if (!panel) window.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing) return;
+    if ([...document.querySelectorAll('.settings [role="dialog"]')].some(n => n.getClientRects().length)) return;
+    const took = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+    if (keysOpen) { took(); keysOpen = false; paintSheet(); root.querySelector('.cs-sheet [data-action="keys"]')?.focus(); return; }
+    if (sheetOpen) { took(); closeSheet(true); return; }
+    if (detailsShown && narrow()) { took(); showDetails(false); root.querySelector(`[data-select="${CSS.escape(selected || "")}"]`)?.focus(); }
+  }, true);
+  // Tab stays in the open sheet.
+  root.addEventListener("keydown", event => {
+    if (event.key !== "Tab" || !sheetOpen) return;
+    const sheet = root.querySelector(".cs-sheet");
+    const controls = sheet ? [...sheet.querySelectorAll("button, input, textarea")].filter(n => !n.disabled && n.getClientRects().length) : [];
+    if (!controls.length) return;
+    if (!sheet.contains(document.activeElement)) { event.preventDefault(); controls[0].focus(); return; }
+    if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls[controls.length - 1].focus(); }
+    else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) { event.preventDefault(); controls[0].focus(); }
+  });
   function paintLibrary() {
-    root.innerHTML=`<section class="rf-win"><header class="rf-win-bar"><div class="app-title app-title--bar"><img class="app-title-icon" src="assets/app-icons/richcleaner-128.png" alt=""><span class="app-title-name">RichCleaner</span></div><label class="rf-search"><input id="cleaner-search" type="search" placeholder="Search filed Desktop files" aria-label="Search filed Desktop files"></label></header><div class="rf-win-body"><div class="rf-list" id="cleaner-list" role="listbox" aria-label="RichCleaner files"></div><aside class="rf-det" id="cleaner-details" aria-label="Selected file"></aside></div></section>`;
-    let timer;document.getElementById("cleaner-search").addEventListener("input",event=>{query=event.target.value;generation++;clearTimeout(timer);timer=setTimeout(()=>load(false),100);});
+    root.innerHTML=`<section class="rf-win"><header class="rf-win-bar"><div class="cs-bar-left"><div class="app-title app-title--bar"><img class="app-title-icon" src="assets/app-icons/richcleaner-128.png" alt=""><span class="app-title-name">RichCleaner</span></div><button type="button" class="cs-state" id="cleaner-state" data-action="state" hidden></button></div><label class="rf-search"><input id="cleaner-search" type="search" placeholder="Search filed Desktop files" aria-label="Search filed Desktop files"></label></header><div class="rf-win-body"><div class="rf-list" id="cleaner-list" role="listbox" aria-label="RichCleaner files"></div><aside class="rf-det" id="cleaner-details" aria-label="Selected file"></aside></div><div id="cleaner-sheet"></div></section>`;
+    let timer;document.getElementById("cleaner-search").addEventListener("input",event=>{query=event.target.value;showDetails(false);generation++;clearTimeout(timer);timer=setTimeout(()=>load(false),100);});
     document.getElementById("cleaner-list").addEventListener("scroll",event=>{const list=event.target;if(next!==null && list.scrollTop+list.clientHeight>=list.scrollHeight-100)load(true);});load(false);
   }
   const dismiss = () => call("cleaner_panel_dismiss", {shown: shownId}).catch(tell);
@@ -462,8 +786,9 @@
     finally { if (operation.id === capture.id) { operation = capture; await refreshScheduledCapture(true); } }
   }
   root.addEventListener("click",async event=>{
-    const row=event.target.closest("[data-select]");if(row){try{await flushEdits();}catch(e){tell(e);return;}selected=row.dataset.select;for(const node of root.querySelectorAll("[data-select]"))node.setAttribute("aria-selected",String(node===row));paintDetails();return;}
+    const row=event.target.closest("[data-select]");if(row){const arrow=fromArrow;fromArrow=false;try{await flushEdits();}catch(e){tell(e);return;}selected=row.dataset.select;for(const node of root.querySelectorAll("[data-select]"))node.setAttribute("aria-selected",String(node===row));paintDetails();if(!arrow){showDetails(true);if(narrow())root.querySelector(".cs-back")?.focus();}return;}
     const b=event.target.closest("[data-action]");if(!b || b.getAttribute("aria-disabled")==="true")return;const action=b.dataset.action,id=b.dataset.id;
+    if(!panel && await windowAction(action,b,event.detail===0))return;
     if(action==="dismiss"){dismiss();return;}
     if(action==="notice-ok"){document.getElementById("cleaner-notice")?.remove();root.querySelector(".rf-win")?.classList.remove("has-notice");return;}
     if(action==="sound"){call("cleaner_open_sound").catch(tell);return;}
@@ -474,7 +799,7 @@
     }
     try{
       if(panel && (["finish","cancel"].includes(action) || action.startsWith("move-time:"))){await call("cleaner_capture_control",{id,action});return;}
-      if(action==="settings"){await call("cleaner_open_main",{surface:"cleaner"});return;}
+      if(action==="settings"){await call("cleaner_open_window",{sheet:true});return;}
       if(action==="library"){await call("cleaner_open_window");return;}
       if(action==="edit-focus"){if(panel)await call("cleaner_open_window",{id});else await openNote(id);return;}
       if(action==="show-place"){await call("cleaner_action",{id,action,note:null});return;}
@@ -516,7 +841,7 @@
       }
     }
   });
-  root.addEventListener("keydown",event=>{if(event.key==="Escape" && panel && ["checking","listening","writing","choosing"].includes(operation.stage)){event.preventDefault();call("cleaner_capture_control",{id:operation.id,action:"cancel"}).catch(tell);}else if(event.key==="Escape" && panel && operation.stage && operation.stage!=="idle" && closable(operation.stage)){event.preventDefault();dismiss();}const row=event.target.closest("[data-select]");if(row && ["ArrowDown","ArrowUp"].includes(event.key)){event.preventDefault();const rows=[...root.querySelectorAll("[data-select]")];const nextRow=rows[rows.indexOf(row)+(event.key==="ArrowDown" ? 1 : -1)];if(nextRow){nextRow.click();nextRow.focus();}}});
+  root.addEventListener("keydown",event=>{if(event.key==="Escape" && panel && ["checking","listening","writing","choosing"].includes(operation.stage)){event.preventDefault();call("cleaner_capture_control",{id:operation.id,action:"cancel"}).catch(tell);}else if(event.key==="Escape" && panel && operation.stage && operation.stage!=="idle" && closable(operation.stage)){event.preventDefault();dismiss();}const row=event.target.closest("[data-select]");if(row && ["ArrowDown","ArrowUp"].includes(event.key)){event.preventDefault();const rows=[...root.querySelectorAll("[data-select]")];const nextRow=rows[rows.indexOf(row)+(event.key==="ArrowDown" ? 1 : -1)];if(nextRow){fromArrow=true;nextRow.click();nextRow.focus();}}});
   // Save after editing stops or focus leaves. The owner commits locally before updating metadata.
   let saveTimer,saveChain=Promise.resolve(),saveBusy=0,deferredRefresh=false;
   function dirty(){const field=document.getElementById("cleaner-note");return field && entries.find(e=>e.id===field.dataset.id)?.note!==field.value;}
@@ -537,6 +862,7 @@
   root.addEventListener("focusout",event=>{if(event.target.id!=="cleaner-note")return;clearTimeout(saveTimer);if(dirty())saveNote(event.target).catch(tell);else if(deferredRefresh && !saveBusy){deferredRefresh=false;load(false);}});
   if(!panel && native.window?.getCurrentWindow){const win=native.window.getCurrentWindow();let closing=false;win.onCloseRequested(async event=>{if(closing || !dirty() && !saveBusy)return;event.preventDefault();try{await flushEdits();closing=true;await win.close();}catch(e){tell(e);}}).catch(tell);
     // Escape closes the window as its red button does (same save-first path), unless a popup in it is open: that Escape is the popup's.
+    // (The sheet, its key chooser and a narrow window's details take theirs first: round 145 rule 14, above.)
     window.addEventListener("keydown",event=>{if(event.key!=="Escape" || event.isComposing || [...document.querySelectorAll('[role="dialog"]')].some(n=>n.getClientRects().length))return;event.preventDefault();win.close().catch(tell);},true);}
   // Back in the window (after Turn on RichCleaner in the main window, say), read the switch and the list
   // again, so an off state that is no longer true never stays on screen (round 58); never while the note is being edited.
@@ -563,6 +889,12 @@
     }
   }).catch(tell);
   if (!panel) native.event.listen("rich://cleaner-edit", ({payload})=>openNote(payload).catch(tell)).catch(tell);
+  if (!panel) {
+    // Round 145: Settings in RichOS and the capture panel open the sheet in this window; RichCleaner,
+    // RichScribe and RichScribe's voice download changing anywhere are read again here.
+    native.event.listen("rich://cleaner-sheet", () => openSheet()).catch(tell);
+    for (const name of ["rich://cleaner-status", "rich://dictation", "rich://voice-model"]) native.event.listen(name, () => { if (document.getElementById("cleaner-list")) readState(); }).catch(tell);
+  }
   if (panel) {
     native.event.listen("cleaner-leave", () => root.querySelector(".rf-panel")?.classList.add("kd-leaving")).catch(tell);
     native.event.listen("cleaner-move-time", ({payload}) => {
@@ -590,5 +922,5 @@
   }
   native.event.listen("cleaner-level",event=>{const level=Math.max(0,Math.min(1,event.payload/100));const pill=root.querySelector(".rf-panel");if(pill)pill.style.setProperty("--lvl",level);root.querySelectorAll(".dh-meter i").forEach((bar,i)=>bar.style.transform=`scaleY(${Math.max(.08,level*[.5,.8,1,.8,.5][i])})`);}).catch(tell);
   if(panel){let last="";new ResizeObserver(()=>{const pill=root.querySelector(".rf-panel");if(!pill)return;const w=728,h=Math.ceil(pill.getBoundingClientRect().height+48),key=`${w}:${h}`;if(key!==last){last=key;call("cleaner_panel_size",{w,h}).catch(tell);}}).observe(root);}
-  call("cleaner_status").then(view=>{status=view;if(!panel && window.RichSettings){window.RichSettings.registerCleaner({open:()=>call("cleaner_open_main",{surface:"cleaner"}),paint:()=>{}});window.RichSettings.registerBugReport({open:kind=>call("cleaner_open_main",{surface:kind==="idea" ? "idea" : "bug"}).catch(tell)});window.RichSettings.registerDurable({saveTheme:theme=>call("set_theme",{theme}),saveScale:scale=>call("set_font_scale",{scale})});}if(window.RichTheme)window.RichTheme.sync({theme:view.theme,font_scale:view.fontScale});if(panel)paintPanel(view.operation);else paintLibrary();}).catch(tell);
+  call("cleaner_status").then(view=>{status=view;if(!panel && window.RichSettings){window.RichSettings.registerCleaner({open:()=>openSheet(),paint:()=>paintBar()});window.RichSettings.registerBugReport({open:kind=>call("cleaner_open_main",{surface:kind==="idea" ? "idea" : "bug"}).catch(tell)});window.RichSettings.registerDurable({saveTheme:theme=>call("set_theme",{theme}),saveScale:scale=>call("set_font_scale",{scale})});}if(window.RichTheme)window.RichTheme.sync({theme:view.theme,font_scale:view.fontScale});if(panel)paintPanel(view.operation);else paintLibrary();}).catch(tell);
 })();

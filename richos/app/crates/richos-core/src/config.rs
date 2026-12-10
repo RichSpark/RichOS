@@ -713,6 +713,10 @@ struct StoredConfig {
     cleaner_inbox_first: bool,
     #[serde(default)]
     cleaner_root: Option<String>,
+    /// RichCleaner was turned on at least once (round 145): its window opens on setup until then,
+    /// and on its files or "RichCleaner is off" afterwards.
+    #[serde(default)]
+    cleaner_set_up: bool,
     /// Decode this separately so an unknown scope written by a later version denies
     /// document access without disabling unrelated settings or rewriting the scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -775,6 +779,7 @@ impl Default for StoredConfig {
             cleaner_on: false,
             cleaner_inbox_first: false,
             cleaner_root: None,
+            cleaner_set_up: false,
             search_folders: None,
             idle_session_minutes: IDLE_SESSION_MINUTES_DEFAULT,
         }
@@ -1474,10 +1479,13 @@ impl ConfigStore {
     }
 
     pub fn cleaner(&self)->(bool,Option<&str>){(self.config.cleaner_on,self.config.cleaner_root.as_deref())}
+    pub fn cleaner_set_up(&self)->bool {self.config.cleaner_set_up || self.config.cleaner_on}
     pub fn set_cleaner(&mut self,on:bool,root:Option<String>)->io::Result<()> {
+        // On now, or on until now (an install from before the flag): either way it was set up.
+        if on || self.config.cleaner_on {self.config.cleaner_set_up=true;}
         self.config.cleaner_on=on;
         if let Some(root)=root{self.config.cleaner_root=Some(root);}
-        self.persist_choice(&["cleaner_on"])
+        if self.config.cleaner_set_up {self.persist_choice(&["cleaner_on","cleaner_set_up"])} else {self.persist_choice(&["cleaner_on"])}
     }
 
     pub fn resources_view(&self) -> &'static str {
@@ -2005,6 +2013,34 @@ fn refuse_unknown_model(model: ModelChoice) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::journal::RetentionLimit;
+
+    #[test]
+    fn richcleaner_counts_as_set_up_once_turned_on_and_stays_set_up_when_turned_off() {
+        // Round 145: the window opens on setup until RichCleaner was turned on once; a folder
+        // chosen during setup does not count.
+        let path = tmp_path("cleaner-set-up");
+        let mut store = ConfigStore::open(&path).unwrap();
+        assert!(!store.cleaner_set_up());
+        store.set_cleaner(false, Some("/Documents/Filed".into())).unwrap();
+        assert!(!ConfigStore::open(&path).unwrap().cleaner_set_up(), "choosing a folder is not setting up");
+        store.set_cleaner(true, None).unwrap();
+        store.set_cleaner(false, None).unwrap();
+        let reopened = ConfigStore::open(&path).unwrap();
+        assert!(reopened.cleaner_set_up(), "turned off stays set up");
+        // An install from before the flag, on, turned off: still set up.
+        let legacy = tmp_path("cleaner-set-up-legacy");
+        ConfigStore::open(&legacy).unwrap().set_cleaner(true, None).unwrap();
+        let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
+        file.as_object_mut().unwrap().remove("cleaner_set_up");
+        fs::write(&legacy, file.to_string()).unwrap();
+        let mut old = ConfigStore::open(&legacy).unwrap();
+        assert!(old.cleaner().0, "the upgraded file is on");
+        old.set_cleaner(false, None).unwrap();
+        assert!(ConfigStore::open(&legacy).unwrap().cleaner_set_up(), "an upgraded install turned off stays set up");
+        fs::remove_file(legacy).unwrap();
+        assert_eq!(reopened.cleaner(), (false, Some("/Documents/Filed")));
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn search_folder_preferences_distinguish_off_from_unset_and_deny_all_from_inherit() {

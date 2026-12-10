@@ -927,14 +927,49 @@ fn canceled(app: &AppHandle, id: &str) {
         );
     }
 }
+/// Where files go, as the user reads it: inside the home folder, without it ("Documents/RichCleaner").
+fn short_folder(root: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| root.strip_prefix(home).ok()) {
+        Some(rest) if !rest.as_os_str().is_empty() => rest.to_string_lossy().into_owned(),
+        _ => root.to_string_lossy().into_owned(),
+    }
+}
+/// The RichCleaner folder: `ok`, or `missing` once a chosen folder is no longer there (moved,
+/// renamed, deleted or on a disk that is not connected). Before the first turn-on there is no folder
+/// yet and nothing is missing: turning on makes Documents/RichCleaner.
+fn folder_state(root: Option<&Path>) -> &'static str {
+    match root {
+        Some(root) if !root.is_dir() => "missing",
+        _ => "ok",
+    }
+}
+/// RichScribe has a voice to listen with: one of its two models is on this Mac. While neither is,
+/// its one-time download is still running and RichCleaner starts listening when it is done
+/// (round 145 rule 7). A file check only; the tool verifies the model before it uses one.
+fn voice_ready() -> bool {
+    [richos_voice::dictation::MORE_ACCURATE, richos_voice::dictation::FASTER]
+        .iter()
+        .any(|id| richos_voice::stt::resolve_model(id).is_ok())
+}
+/// RichCleaner's own window and the RichOS window (its rail dot and Settings row) read the state
+/// again when it changes.
+fn changed(app: &AppHandle) {
+    drop(app.emit("rich://cleaner-status", json!({})));
+}
 #[richos_command::command]
 pub fn cleaner_status(app: AppHandle) -> Result<Value, String> {
     let (enabled, root) = settings(&app)?;
     let state = app.state::<AppState>();
     let look = crate::dictation::bar::look(&state.data_dir);
     let scribe = crate::dictation::store::read(&state.data_dir)?;
+    let (inbox_first, set_up) = {
+        let config = state.config.lock().map_err(|_| "Settings unavailable")?;
+        (config.cleaner_inbox_first(), config.cleaner_set_up())
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let folder = root.as_deref().map_or_else(|| "Documents/RichCleaner".into(), |root| short_folder(root, home.as_deref()));
     Ok(
-        json!({"enabled":enabled,"root":root,"scribeOn":scribe.on,"key":scribe.key(),"theme":look.theme,"fontScale":look.font_scale,"inboxFirst":state.config.lock().map_err(|_|"Settings unavailable")?.cleaner_inbox_first(),"operation":*host(&app).view.lock().map_err(|_|"Operation state unavailable")?}),
+        json!({"enabled":enabled,"root":root,"folderName":folder,"folder":folder_state(root.as_deref()),"setUp":set_up,"voiceReady":voice_ready(),"scribeOn":scribe.on,"key":scribe.key(),"theme":look.theme,"fontScale":look.font_scale,"inboxFirst":inbox_first,"operation":*host(&app).view.lock().map_err(|_|"Operation state unavailable")?}),
     )
 }
 #[richos_command::command]
@@ -979,6 +1014,7 @@ pub fn cleaner_set_enabled(app: AppHandle, enabled: bool) -> Result<Value, Strin
         .set_cleaner(enabled, root)
         .map_err(|e| e.to_string())?;
     link(&app, "settings", "mode", json!({"enabled":enabled}))?;
+    changed(&app);
     cleaner_status(app)
 }
 #[richos_command::command]
@@ -990,7 +1026,22 @@ pub fn cleaner_choose_root(app: AppHandle) -> Result<Value, String> {
         .set_title("Where RichCleaner files your originals")
         .blocking_pick_folder();
     if let Some(path) = chosen.and_then(|p| p.into_path().ok()) {
-        Native::bundled()?.request(json!({"action":"root","path":path}))?;
+        let native = Native::bundled()?;
+        if let Err(why) = native.request(json!({"action":"root","path":path})) {
+            // Round 145 rule 10: a folder on another disk would mean copying, so it is refused in the
+            // folder row itself, naming the disk the Desktop is on. The chosen folder stays as it was.
+            if !why.contains("same disk") {
+                return Err(why);
+            }
+            let disk = native
+                .request(json!({"action":"directories"}))
+                .ok()
+                .and_then(|d| d["desktopDisk"].as_str().filter(|name| !name.is_empty()).map(str::to_owned));
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let mut status = cleaner_status(app)?;
+            status["refused"] = json!({"folderName":short_folder(&path, home.as_deref()),"disk":disk});
+            return Ok(status);
+        }
         let (on, _) = settings(&app)?;
         app.state::<AppState>()
             .config
@@ -998,6 +1049,7 @@ pub fn cleaner_choose_root(app: AppHandle) -> Result<Value, String> {
             .map_err(|_| "Settings unavailable")?
             .set_cleaner(on, Some(path.to_string_lossy().to_string()))
             .map_err(|e| e.to_string())?;
+        changed(&app);
     }
     cleaner_status(app)
 }
@@ -1010,8 +1062,11 @@ pub fn cleaner_list(app: AppHandle, query: String, offset: u64) -> Result<Value,
     result["waiting"] = json!(waiting);
     Ok(result)
 }
+/// RichCleaner's own window, in front. `sheet` opens its setup or settings sheet in it (round 145
+/// rule 1: every way to RichCleaner's setup and settings leads here, never to the RichOS window).
 #[richos_command::command]
-pub fn cleaner_open_window(app: AppHandle, id: Option<String>) -> Result<(), String> {
+pub fn cleaner_open_window(app: AppHandle, id: Option<String>, sheet: Option<bool>) -> Result<(), String> {
+    let sheet = sheet.unwrap_or(false);
     let id = id.as_deref();
     if id.is_some_and(|id| id.len() != 36 || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')) {
         return Err("Invalid RichCleaner file ID".into());
@@ -1021,7 +1076,11 @@ pub fn cleaner_open_window(app: AppHandle, id: Option<String>) -> Result<(), Str
         window.show().map_err(|e| e.to_string())?;
         window.clone()
     } else {
-        let page = id.map_or_else(|| "cleaner.html".into(), |id| format!("cleaner.html?edit={id}"));
+        let page = match (id, sheet) {
+            (Some(id), _) => format!("cleaner.html?edit={id}"),
+            (None, true) => "cleaner.html?sheet=1".into(),
+            (None, false) => "cleaner.html".into(),
+        };
         let window = tauri::WebviewWindowBuilder::new(
             &app,
             "cleaner",
@@ -1048,8 +1107,11 @@ pub fn cleaner_open_window(app: AppHandle, id: Option<String>) -> Result<(), Str
     // The recording listener needs to be installed before the window gets focus.
     // Focusing the window alone leaves its initially unfocused webview without Escape.
     window.as_ref().set_focus().map_err(|e| e.to_string())?;
-    if let (Some(_), Some(id)) = (already_open, id) {
+    if let (Some(_), Some(id)) = (&already_open, id) {
         window.emit_to("cleaner", "rich://cleaner-edit", id).map_err(|e| e.to_string())?;
+    }
+    if already_open.is_some() && sheet && id.is_none() {
+        window.emit_to("cleaner", "rich://cleaner-sheet", json!({})).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1404,6 +1466,7 @@ pub fn cleaner_set_inbox_first(app: AppHandle, on: bool) -> Result<Value, String
         .map_err(|_| "Settings unavailable")?
         .set_cleaner_inbox_first(on)
         .map_err(|e| e.to_string())?;
+    changed(&app);
     cleaner_status(app)
 }
 #[richos_command::command]
@@ -1593,7 +1656,8 @@ pub fn cards(
 
 #[richos_command::command]
 pub fn cleaner_open_main(app: AppHandle, surface: String) -> Result<(), String> {
-    if !matches!(surface.as_str(), "cleaner" | "scribe" | "bug" | "idea") {
+    // RichCleaner's own settings are in its window (round 145 rule 1), never here.
+    if !matches!(surface.as_str(), "scribe" | "bug" | "idea") {
         return Err("Unknown Settings surface".into());
     }
     let main = app
@@ -1612,6 +1676,19 @@ pub fn cleaner_open_main(app: AppHandle, surface: String) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_is_named_inside_the_home_folder_and_a_gone_one_is_missing() {
+        let home = Path::new("/Users/dana");
+        assert_eq!(short_folder(Path::new("/Users/dana/Documents/RichCleaner"), Some(home)), "Documents/RichCleaner");
+        assert_eq!(short_folder(Path::new("/Volumes/Backup/Archive"), Some(home)), "/Volumes/Backup/Archive");
+        assert_eq!(short_folder(home, Some(home)), "/Users/dana", "the home folder itself keeps its path");
+        assert_eq!(short_folder(Path::new("/Users/dana/Filed"), None), "/Users/dana/Filed");
+        let present = std::env::temp_dir();
+        assert_eq!(folder_state(Some(&present)), "ok");
+        assert_eq!(folder_state(Some(&present.join(format!("gone-{}", cleaner::capture_id())))), "missing");
+        assert_eq!(folder_state(None), "ok", "before the first turn-on nothing is missing");
+    }
 
     #[test]
     fn richdoctor_collects_filing_milestones_and_preserves_unmeasured_spans() {

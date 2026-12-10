@@ -715,6 +715,8 @@ button {
        <span class="app-title-name">RichScribe</span>
      </h2>
      <div class="app-title app-title--bar">                     a window's title bar (17px)
+     <h2 class="app-title app-title--window-sheet">               a sheet in a tool's own window
+                                                                (26px name; RichCleaner, round 145)
 
    A screen never sets font, size, line height, margin, padding, top, transform or alignment
    on these three classes or their elements. Placement of the whole row in its container
@@ -781,6 +783,15 @@ button {
   --app-title-tracking: -0.01em;
   --app-title-icon: 2.25rem;
   --app-title-gap: 0.625rem;
+  --app-title-lift: 0.111em;
+}
+/* A sheet that hangs in a tool's own window (RichCleaner's setup and settings, round 145): the
+   sheet's serif, smaller, so the sheet fits the window's 480 px. */
+.app-title--window-sheet {
+  --app-title-font: 400 1.625rem/1.1 var(--font-serif);
+  --app-title-tracking: -0.01em;
+  --app-title-icon: 2rem;
+  --app-title-gap: 0.75rem;
   --app-title-lift: 0.111em;
 }
 .app-title--bar {

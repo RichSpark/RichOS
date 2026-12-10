@@ -13,7 +13,7 @@
 //                else on the rail is.
 //   RichFinder   the search palette ⌘K opens (`RichSearch.open`). Selected while it is open.
 //   RichCleaner  RichCleaner's own window (`cleaner_open_window`), in front. Never selected: it
-//                is another window.
+//                is another window. A gold dot while RichCleaner is on and needs the user (round 145).
 //   RichScribe   the RichScribe sheet Settings opens (`RichDictation.open`), with a gold dot
 //                while a Mac permission is missing. Shown only where RichScribe is (the app says
 //                so); selected while the sheet is open.
@@ -323,6 +323,20 @@
     schedule();
   }
 
+  // ---- RichCleaner's dot ---------------------------------------------------------------------
+  /// ROUND 145 rule 9: while RichCleaner is on and something it needs is missing, its item carries
+  /// the gold dot RichScribe's uses and says so (`cleaner-settings.js` reads the state).
+  function setCleaner(state) {
+    const b = item("cleaner");
+    if (!b) return;
+    const needs = !!(state && state.needs);
+    const dot = b.querySelector(".nr-dot");
+    if (dot) dot.hidden = !needs;
+    b.setAttribute("aria-label", needs ? "RichCleaner, needs you" : "RichCleaner");
+    b.dataset.tip = needs ? "RichCleaner · needs you" : "RichCleaner";
+    if (tipFor === b) showTip(b);
+  }
+
   // ---- your name -------------------------------------------------------------------------------
   /// `main.js` hands over the identity it reads (`get_user_identity`): initials in a filled
   /// circle, or with no name a plain person outline, never invented letters.
@@ -341,6 +355,7 @@
     paint: schedule,
     setScribe,
     setScribeTools,
+    setCleaner,
     setIdentity,
     showPage,
     registerToolPage(name, title, surface, { onShow, onHide } = {}) {
