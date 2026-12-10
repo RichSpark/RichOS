@@ -397,15 +397,24 @@ class ReplacementWalk(previous.Walk):
                       "Undo restored the file and empty source directories")
             assert self.exists(target + branch) and not self.exists(target + "/incoming.txt")
 
+    def window_frame(self):
+        script = 'tell application "System Events" to tell process "RichFiles" to get {position, size} of window 1'
+        return self.checked("osascript -e " + q(script))
+
     def replacement_layout(self):
         self.checked(f"touch -t 202612060930 {q(self.existing)} && touch -t 202612091030 {q(self.incoming)}")
         self.select_source()
         self.open_folder(self.target, "destination-marker")
         self.click_button("destination-marker")
         self.capture("before-review")
+        before = self.window_frame()
         self.keystroke("v", previous.COMMAND)
         self.wait(lambda: self.visible("Newer") and self.visible("10:30"), "incoming date and Newer badge")
         self.shot_state("review-open", "Replace the one in")
+        during = self.window_frame()
+        # The window's position and size, read from System Events, before and with the sheet open.
+        self.record(f"{self.theme} state 25 window stays put when the sheet opens", before == during,
+                    f"before {before}; with the sheet {during}")
         self.click_button("Replace the one in")
         self.assert_replaced()
         self.capture("review-closed")
@@ -414,6 +423,27 @@ class ReplacementWalk(previous.Walk):
         self.start(number)
         if number == 25:
             self.replacement_layout()
+        elif number == 26:
+            # One clash, Keep both: the incoming file arrives under a new name beside the old one.
+            self.select_source()
+            self.paste()
+            self.shot_state("keep-both-review", "Keep both")
+            self.click_button("Keep both")
+            kept = self.target + "/cover-notes (2).txt"
+            self.wait(lambda: self.read(kept) == "incoming" and self.read(self.existing) == "previous"
+                      and not self.exists(self.incoming), "both versions in the destination")
+            self.wait(lambda: not self.find("Keep both", contains=True), "review closed")
+            self.capture("kept-both")
+        elif number == 27:
+            # One clash, Don't move it: nothing changes on disk and the review closes.
+            self.select_source()
+            self.paste()
+            self.shot_state("dont-move-review", "move it")
+            self.click_button("Don’t move it")
+            self.wait(lambda: not self.find("Replace the one in", contains=True), "review closed")
+            assert self.read(self.existing) == "previous", "the destination file changed"
+            assert self.read(self.incoming) == "incoming", "the cut file left its folder"
+            self.capture("not-moved")
         elif number in range(22, 25):
             self.combination_regression(number)
         elif number in range(15, 22):
@@ -556,7 +586,10 @@ def main():
     parser.add_argument("--standalone-zip", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--themes", default="daybreak,sovereign")
-    parser.add_argument("--states", default=",".join(map(str, range(1, 15))))
+    parser.add_argument("--states", default=",".join(map(str, range(1, 15))),
+                        help="comma-separated state numbers; 25 also checks the window's frame does not "
+                             "change when the sheet opens, 26 is one clash with Keep both, 27 one clash "
+                             "with Don't move it")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     walk = ReplacementWalk(args.vm, args.out)
