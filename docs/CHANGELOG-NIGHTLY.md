@@ -2,6 +2,25 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.13-nightly.20261210.152
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261210.152)
+
+- Added choosing when a Desktop file you describe to RichCleaner moves out of sight: while you say the note, click Move now, In 3 hours, In 1 day, In 1 week, In 1 month or Never or step through them with the Space and arrow keys; the file stays on your Desktop until then and Move it now moves it at once
+- Added Still on your Desktop to RichCleaner's window, listing the files waiting to move with when each one moves, the same six choices to change it and, when a file could not move, why and what to do
+- Added tapping your RichScribe key on a Desktop file you already described in RichCleaner: it says so, shows when the file moves and lets you pick another time or edit the note
+- Added your words appearing in RichCleaner's panel while you say a note
+- Added a close button to RichCleaner's panel once it has finished; Escape closes it too, even with another app in front; it also leaves by itself after 5 seconds (10 when something went wrong) unless your pointer rests on it
+- Added a check before you paste or drag files into a RichFiles folder that already has items with the same names: it shows both versions with which is newer or larger and lets you replace, keep both or leave out each one or all of them, combine two folders of the same name and undo the result
+- Changed the splash screen to show its opening picture the moment the window appears and to stay until RichOS is ready to use; if starting takes longer than 30 seconds it says so and offers Restart RichOS
+- Improved the note you say for a file in RichCleaner: names are spelled the way your RichScribe vocabulary spells them and with Clean up automatically on it is tidied up first, marked Your note, cleaned up
+- Improved Open in RichCleaner for a file whose contents are in iCloud: RichCleaner starts getting them as soon as it shows the file and Open says Opening… and waits for them instead of asking you to open it again
+- Improved Edit note in RichCleaner's panel to open that file's note in RichCleaner's window, ready to type
+- Improved RichFiles to also take Command-X, C, V and Z for Cut, Copy, Paste and Undo when you use Windows keys and Control-X, C, V and Z when you use Mac keys
+- Fixed RichCleaner's panel showing a code such as "no-sound" when it could not take your note; it now says what happened in plain words, such as I can't hear anything, then what to do, with a button like Sound settings where one helps
+- Fixed Rich's profile showing a sideways scrollbar
+- [technical] Added to RichDoctor's reports how long RichFiles took to check a paste or drop for items with the same names and how each check ended (without file names), plus when RichCleaner saved, changed or carried out a file's move time and how late
+
 ## 1.3.13-nightly.20261208.149
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.13-nightly.20261208.149)
