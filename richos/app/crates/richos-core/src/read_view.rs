@@ -174,6 +174,8 @@ impl SpineReader {
             | Event::TurnReplayed { turn_id, .. } | Event::UpstreamFailure { turn_id, .. }
             | Event::ProactiveMessage { turn_id, .. } => Some(SearchTurnChange::Turn(turn_id.clone())),
             Event::ThreadEntityBound { thread_id, .. } => Some(SearchTurnChange::ThreadBindingChanged(thread_id.clone())),
+            // A call moved away: its notes leave this conversation's search results too.
+            Event::MessagesWithdrawn { thread_id, .. } => Some(SearchTurnChange::ThreadBindingChanged(thread_id.clone())),
             _ => None,
         };
         Arc::make_mut(&mut self.view.write().unwrap()).ledger.apply_read_event(event);
