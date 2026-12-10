@@ -4,13 +4,73 @@
 #import <CoreAudio/HostTime.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
+#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
+#import <VideoToolbox/VideoToolbox.h>
 #import <stdatomic.h>
 
 enum { Width = 2800, Height = 1704, FPS = 60, FadeMs = 180, PrerollFrames = 4 };
 // Frame zero is the authored dark fade-in. Use the first legible title still
 // while the player runs up to that same point on its authored clock.
 static const int StillFrame = 48;
+enum { StillWidth = 1400, StillHeight = 852 };
+
+// Frame 48 decodes only after every frame from the keyframe before it, about
+// 300 ms in the test VM's software decoder. So each pack carries its still in a
+// file beside the movie, and a launch reads that small picture instead.
+static CGImageRef copyStillFromMovie(AVAsset *asset) CF_RETURNS_RETAINED {
+    AVAssetImageGenerator *images = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+    images.maximumSize = CGSizeMake(StillWidth, StillHeight);
+    images.requestedTimeToleranceBefore = kCMTimeZero;
+    images.requestedTimeToleranceAfter = kCMTimeZero;
+    return [images copyCGImageAtTime:CMTimeMake(StillFrame, FPS) actualTime:NULL error:NULL];
+}
+
+static CGImageRef copyStillFromFile(NSString *path) CF_RETURNS_RETAINED {
+    if (!path) return NULL;
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+    if (!source) return NULL;
+    NSDictionary *options = @{(__bridge id)kCGImageSourceShouldCacheImmediately: @YES};
+    CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+    CFRelease(source);
+    if (image && (CGImageGetWidth(image) != StillWidth || CGImageGetHeight(image) != StillHeight)) {
+        CGImageRelease(image);
+        return NULL;
+    }
+    return image;
+}
+
+// Decode the movie's keyframe once in this process and throw it away. What the
+// display layer would otherwise load after the window shows (the decoder itself)
+// is then loaded already.
+static void warmDecoder(CMSampleBufferRef keyframe) {
+    VTDecompressionSessionRef session = NULL;
+    if (VTDecompressionSessionCreate(NULL, CMSampleBufferGetFormatDescription(keyframe), NULL, NULL, NULL,
+                                     &session) != noErr) return;
+    VTDecompressionSessionDecodeFrameWithOutputHandler(session, keyframe, 0, NULL,
+        ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime time, CMTime duration) {
+            (void)status; (void)flags; (void)image; (void)time; (void)duration;
+        });
+    VTDecompressionSessionWaitForAsynchronousFrames(session);
+    VTDecompressionSessionInvalidate(session);
+    CFRelease(session);
+}
+
+static BOOL writeStill(CGImageRef image, NSString *path) {
+    if (CGImageGetWidth(image) != StillWidth || CGImageGetHeight(image) != StillHeight) return NO;
+    NSString *partial = [path stringByAppendingFormat:@".%d.partial", getpid()];
+    CGImageDestinationRef out = CGImageDestinationCreateWithURL(
+        (__bridge CFURLRef)[NSURL fileURLWithPath:partial], CFSTR("public.png"), 1, NULL);
+    if (!out) return NO;
+    CGImageDestinationAddImage(out, image, NULL);
+    BOOL written = CGImageDestinationFinalize(out);
+    CFRelease(out);
+    if (!written || rename(partial.fileSystemRepresentation, path.fileSystemRepresentation) != 0) {
+        unlink(partial.fileSystemRepresentation);
+        return NO;
+    }
+    return YES;
+}
 static const int VideoFailed = -1;
 static const int VideoSurfaceLost = -2;
 static const int VideoLateFrames = -3;
@@ -236,7 +296,7 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
 @property(nonatomic) RichSplashMetrics metrics;
 @property(nonatomic) RichSplashAudio audioOutcome;
 - (instancetype)initWithPack:(NSString *)path frames:(int)count;
-- (BOOL)prepare;
+- (BOOL)prepareWithStill:(NSString *)stillPath keepStill:(BOOL)keep;
 - (void)attach:(NSView *)view;
 - (void)visible;
 - (int)status;
@@ -255,13 +315,6 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     if (!format || CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264) return nil;
     CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format);
     if (dimensions.width != Width || dimensions.height != Height) return nil;
-
-    AVAssetImageGenerator *images = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
-    images.maximumSize = CGSizeMake(1400, 852);
-    images.requestedTimeToleranceBefore = kCMTimeZero;
-    images.requestedTimeToleranceAfter = kCMTimeZero;
-    _stillImage = CFBridgingRelease([images copyCGImageAtTime:CMTimeMake(StillFrame, FPS)
-                                                 actualTime:NULL error:NULL]);
 
     _reader = [[AVAssetReader alloc] initWithAsset:asset error:nil];
     // The packs have no reordered frames. Send their H.264 samples directly to
@@ -463,11 +516,32 @@ static OSStatus renderCue(void *context, AudioUnitRenderActionFlags *flags, cons
     });
 }
 
-- (BOOL)prepare {
+- (BOOL)prepareWithStill:(NSString *)stillPath keepStill:(BOOL)keep {
     for (int i = 0; i < PrerollFrames; i++) {
         _preroll[i] = [self nextSample];
         if (!_preroll[i]) return NO;
     }
+    // Load the decoder while the still is read, not after the window shows: a cold
+    // decoder held the movie's clock about 90 ms (median) behind the window in the
+    // test VM, a warm one about 20 ms (launch-speed walks of nightlies 149 and 151).
+    dispatch_group_t warming = dispatch_group_create();
+    CMSampleBufferRef first = _preroll[0];
+    dispatch_group_async(warming, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        warmDecoder(first);
+    });
+    _stillImage = CFBridgingRelease(copyStillFromFile(stillPath));
+    if (!_stillImage) {
+        // A pack downloaded before stills existed pays the decode once and keeps
+        // the result beside itself. A bundled pack is never written to.
+        _stillImage = CFBridgingRelease(copyStillFromMovie(_reader.asset));
+        id image = _stillImage;
+        if (image && keep && stillPath) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                writeStill((__bridge CGImageRef)image, stillPath);
+            });
+        }
+    }
+    dispatch_group_wait(warming, DISPATCH_TIME_FOREVER);
     return YES;
 }
 
@@ -649,10 +723,12 @@ bool richos_splash_reduce_motion(void) {
 }
 
 // Read the first video samples while the main thread builds the window.
-void *richos_splash_prepare(const char *file, int frames, const char *sound,
+void *richos_splash_prepare(const char *file, int frames, const char *still, bool keep_still, const char *sound,
                             RichSplashPhase phase, RichSplashMetrics metrics, RichSplashAudio audioOutcome) {
     @autoreleasepool {
         NSString *path = [NSFileManager.defaultManager stringWithFileSystemRepresentation:file length:strlen(file)];
+        NSString *stillPath = still ? [NSFileManager.defaultManager
+            stringWithFileSystemRepresentation:still length:strlen(still)] : nil;
         NSString *soundPath = sound ? [NSFileManager.defaultManager
             stringWithFileSystemRepresentation:sound length:strlen(sound)] : nil;
         RichSplashCue *cue = soundPath ? [[RichSplashCue alloc] initWithPath:soundPath report:audioOutcome] : nil;
@@ -665,8 +741,23 @@ void *richos_splash_prepare(const char *file, int frames, const char *sound,
         player.phase = phase;
         player.metrics = metrics;
         player.audioOutcome = audioOutcome;
-        if (![player prepare]) return NULL;
+        if (![player prepareWithStill:stillPath keepStill:keep_still]) return NULL;
         return (__bridge_retained void *)player;
+    }
+}
+
+// Write a pack's opening still beside it: at packaging for the bundled packs and
+// after a download for the others, so no launch has to decode it.
+bool richos_splash_write_still(const char *file, const char *still) {
+    @autoreleasepool {
+        NSFileManager *files = NSFileManager.defaultManager;
+        NSString *path = [files stringWithFileSystemRepresentation:file length:strlen(file)];
+        NSString *stillPath = [files stringWithFileSystemRepresentation:still length:strlen(still)];
+        CGImageRef image = copyStillFromMovie([AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil]);
+        if (!image) return false;
+        BOOL written = writeStill(image, stillPath);
+        CGImageRelease(image);
+        return written;
     }
 }
 
