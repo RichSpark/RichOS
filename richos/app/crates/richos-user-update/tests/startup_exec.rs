@@ -17,6 +17,10 @@ fn build_fixture(work: &Path, version: &str) -> PathBuf {
     let project = work.join("fixture");
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(project.join("Cargo.toml"), format!("[package]\nname=\"richos-update-fixture\"\nversion={version:?}\nedition=\"2021\"\n[workspace]\n[dependencies]\nrichos-user-update={{path={:?}}}\nserde_json=\"1\"\n", manifest)).unwrap();
+    // Seed the fixture with the crate's own lockfile so it resolves exactly the versions the
+    // app ships, never whatever the offline cache holds (a fresh resolve broke when crates.io
+    // yanked serde 1.0.229 while every committed lockfile still pinned it).
+    fs::copy(manifest.join("Cargo.lock"), project.join("Cargo.lock")).unwrap();
     fs::write(project.join("src/main.rs"), format!(r#"
 #[path={activation:?}] mod activation;
 #[path={startup:?}] mod update_startup;
