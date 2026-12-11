@@ -33,9 +33,15 @@ TWO RULES, BOTH TAKEN BY THE SCHEDULED SWEEP (scratch-reaper.py scan_build_cache
      exist. The profile directory's Cargo lock is held for the deletion, so no build runs
      while its units are being removed, and a build that holds it keeps all of them.
 
+The Swift proof builds of RichFiles and RichDesktop (cache root's richfiles/proof and
+richdesktop/proof) and RichFiles' archive helper (richfiles-archive, in the Cargo tree) are keyed
+the same way; they were missing from these lists until 2026-12-10, when 129 GiB of them left
+/Volumes/E1TB with 32 MiB free.
+
 THE LANDER TAKES A WORKSPACE'S OWN FOLDERS AT THE MOMENT IT IS DELETED (owned_paths, used by
 mega-lander/workspaces.py), so rule 1 only catches what that missed: a crashed agent, a
-workspace removed some other way, and everything from before 2026-10-08.
+workspace removed some other way, and everything from before 2026-10-08. The scheduled sweep
+does the same for a Codex checkout it closes itself (scratch-reaper.py closing_checkout_caches).
 
 THE FLOOR (2026-11-12). The two rules above let /Volumes/E1TB fall to 1.1 GB free while builds
 were running. Measured at 09:30Z: the 536 GB under cargo-target/ held NO unit older than 72 hours
@@ -89,11 +95,24 @@ KEYED_FAMILIES = (
     ("android", "richos-native-android", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
     # native-android-ui.test.sh: ui-shots/sha1(<checkout>/richos/mobile/native-android)[:10]
     ("android-shots", "richos-native-android/ui-shots", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+    # richfiles.test.sh, package-richfiles.sh: sha256(<checkout>)[:10]
+    ("richfiles-proof", "richfiles/proof", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+    # richdesktop.test.sh, package-richdesktop.sh: sha256(<checkout>)[:10]
+    ("richdesktop-proof", "richdesktop/proof", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+    # package-richfiles.sh with no CARGO_TARGET_DIR: <cache root>/richfiles-archive/<key>
+    ("richfiles-archive", "richfiles-archive", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
 )
-# lib/cargo_identity.py: <cache root>/workspaces/sha256(<Cargo workspace root>)[:24]. A
-# directory named `workspaces` anywhere in a declared Cargo tree, because a build given
-# --target-dir <tree>/codex makes <tree>/codex/workspaces/<key>.
+# In a declared Cargo tree, a directory with one of these names ANYWHERE down to
+# CARGO_SEARCH_DEPTH: a build given --target-dir <tree>/codex (Codex's CARGO_TARGET_DIR)
+# makes them one level down, <tree>/codex/workspaces/<key> and
+# <tree>/codex/richfiles-archive/<key> (110 of the latter were missed on E1TB, 2026-12-10).
+#   lib/cargo_identity.py: workspaces/sha256(<Cargo workspace root>)[:24]
+#   package-richfiles.sh:  ${CARGO_TARGET_DIR}/richfiles-archive/sha256(<checkout>)[:10]
 CARGO_KEY = re.compile(r"^(?P<key>[0-9a-f]{24})$")
+CARGO_KEYED_FAMILIES = {
+    "workspaces": ("cargo", CARGO_KEY),
+    "richfiles-archive": ("richfiles-archive", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+}
 CARGO_SEARCH_DEPTH = 4
 
 # Inside a profile directory: the unit directories and the unit files.
@@ -141,9 +160,10 @@ def keys_for(paths):
     return keys
 
 
-def cargo_workspace_dirs(cargo_roots):
-    """Every `workspaces` directory in the declared Cargo trees."""
-    found = []
+def cargo_family_dirs(cargo_roots):
+    """[(name, directory)] for every CARGO_KEYED_FAMILIES directory in the declared Cargo
+    trees. Never descends into one: what is inside a keyed folder goes with it."""
+    found = set()
     for root in cargo_roots:
         stack = [(root, 0)]
         while stack:
@@ -155,19 +175,28 @@ def cargo_workspace_dirs(cargo_roots):
             for e in entries:
                 if not e.is_dir(follow_symlinks=False):
                     continue
-                if e.name == "workspaces":
-                    found.append(e.path)
+                if e.name in CARGO_KEYED_FAMILIES:
+                    found.add((e.name, e.path))
                 elif depth + 1 < CARGO_SEARCH_DEPTH and e.name not in PROFILE_SKIP \
                         and not CARGO_KEY.match(e.name):
                     stack.append((e.path, depth + 1))
-    return sorted(set(found))
+    return sorted(found, key=lambda found_dir: found_dir[1])
+
+
+def cargo_workspace_dirs(cargo_roots):
+    """Every `workspaces` directory in the declared Cargo trees."""
+    return [d for name, d in cargo_family_dirs(cargo_roots) if name == "workspaces"]
 
 
 def keyed_folders(cache_root, cargo_roots):
     """[(family, path, key)] for every folder a tool keyed to a checkout."""
-    out = []
-    for family, rel, pattern in KEYED_FAMILIES:
-        d = os.path.join(cache_root, rel)
+    out, seen = [], set()
+    dirs = [(family, os.path.join(cache_root, rel), pattern)
+            for family, rel, pattern in KEYED_FAMILIES]
+    for name, d in cargo_family_dirs(cargo_roots):
+        family, pattern = CARGO_KEYED_FAMILIES[name]
+        dirs.append((family, d, pattern))
+    for family, d, pattern in dirs:
         try:
             names = sorted(os.listdir(d))
         except OSError:
@@ -175,18 +204,10 @@ def keyed_folders(cache_root, cargo_roots):
         for name in names:
             m = pattern.match(name)
             path = os.path.join(d, name)
-            if m and os.path.isdir(path) and not os.path.islink(path):
+            # Once: a Cargo root may be the cache root itself.
+            if m and path not in seen and os.path.isdir(path) and not os.path.islink(path):
+                seen.add(path)
                 out.append((family, path, m.group("key")))
-    for d in cargo_workspace_dirs(cargo_roots):
-        try:
-            names = sorted(os.listdir(d))
-        except OSError:
-            continue
-        for name in names:
-            m = CARGO_KEY.match(name)
-            path = os.path.join(d, name)
-            if m and os.path.isdir(path) and not os.path.islink(path):
-                out.append(("cargo", path, m.group("key")))
     return out
 
 
@@ -246,14 +267,28 @@ def live_checkouts(parents, extra=()):
                 unreadable.append("%s: %s" % (repo, (r.stderr or "").strip()[:200]))
                 continue
             for line in r.stdout.splitlines():
-                if line.startswith("worktree "):
+                # Git keeps listing a worktree whose directory a removal took before it
+                # cleared the registration, until a prune: that checkout is gone too.
+                if line.startswith("worktree ") and present(line[len("worktree "):]):
                     found.add(line[len("worktree "):])
     # A registered path that no longer exists is history, not a checkout: the worktree
     # ledger keeps every workspace that ever was.
     for p in extra:
-        if p and os.path.isdir(p):
+        if p and present(p):
             found.add(p)
     return sorted(found), unreadable
+
+
+def present(path):
+    """Whether a checkout still exists. Only a path the system reports as missing is gone;
+    one whose storage cannot be inspected counts as present, so its caches are kept."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _blocks(st, seen):
