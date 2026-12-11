@@ -288,12 +288,24 @@ pub struct Learned {
     pub series: BTreeMap<String, SeriesHome>,
 }
 
-/// A meeting series' home and when it last met.
+/// A meeting series' home, from which meeting on, and when it last met.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeriesHome {
     pub home: Home,
     #[serde(default)]
     pub last: u64,
+    /// The start of the meeting that settled the home: it holds for that meeting and every one
+    /// after it, and never reaches back to an earlier one. `last` only says when the series met
+    /// (later weeks already in the calendar move it forward, so it is never the bound: review
+    /// rv-20261210T234739Z-4587586f-cbc1 #1). Absent in what was saved before: `last` stands in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+impl SeriesHome {
+    fn holds_for(&self, starts_at: u64) -> bool {
+        self.since.unwrap_or(self.last) <= starts_at
+    }
 }
 
 /// Which rung (or act) decided, with what the reason line needs.
@@ -414,7 +426,7 @@ pub fn decide(meeting: &Meeting, facts: &Facts) -> Decision {
     }
     // 2. Same meeting as before: an EARLIER meeting of the series (or this one) settled it, so a
     // later week never reaches back and refiles an earlier one.
-    if let Some(home) = meeting.series.as_ref().and_then(|s| facts.learned.series.get(s)).filter(|h| h.last <= meeting.starts_at) {
+    if let Some(home) = meeting.series.as_ref().and_then(|s| facts.learned.series.get(s)).filter(|h| h.holds_for(meeting.starts_at)) {
         let still = home.home.company().is_none_or(|id| by_id(id).is_some());
         if still {
             let gap = meeting.starts_at.saturating_sub(home.last);
@@ -501,7 +513,7 @@ pub fn teaches(rung: &Rung) -> bool {
 pub fn teach(learned: &mut Learned, meeting: &Meeting, mine: &BTreeSet<String>, home: &Home, from: Option<&Home>) {
     if let Some(series) = &meeting.series {
         let last = learned.series.get(series).map_or(0, |s| s.last).max(meeting.starts_at);
-        learned.series.insert(series.clone(), SeriesHome { home: home.clone(), last });
+        learned.series.insert(series.clone(), SeriesHome { home: home.clone(), last, since: Some(meeting.starts_at) });
     }
     for p in meeting.others(mine) {
         let ties = learned.people.entry(p.email.clone()).or_default();
@@ -532,7 +544,7 @@ pub fn teach(learned: &mut Learned, meeting: &Meeting, mine: &BTreeSet<String>, 
 /// confirmations, moves and rules are the only things that change them.
 pub fn teach_new(learned: &mut Learned, meeting: &Meeting, mine: &BTreeSet<String>, home: &Home) {
     if let Some(series) = &meeting.series {
-        learned.series.entry(series.clone()).or_insert(SeriesHome { home: home.clone(), last: meeting.starts_at });
+        learned.series.entry(series.clone()).or_insert(SeriesHome { home: home.clone(), last: meeting.starts_at, since: Some(meeting.starts_at) });
     }
     for p in meeting.others(mine) {
         let ties = learned.people.entry(p.email.clone()).or_default();
@@ -1172,7 +1184,7 @@ mod tests {
         m.labels.clear();
         m.series = Some("uid-weekly".into());
         m.starts_at = 10 * WEEK_MS;
-        learned.series.insert("uid-weekly".into(), SeriesHome { home: Home::Company("lumen".into()), last: 9 * WEEK_MS });
+        learned.series.insert("uid-weekly".into(), SeriesHome { home: Home::Company("lumen".into()), last: 9 * WEEK_MS, since: None });
         assert_eq!(decide_with(&m, &learned), filed("lumen", Rung::SameMeeting { weekly: true }));
         learned.series.get_mut("uid-weekly").unwrap().last = 5 * WEEK_MS;
         assert_eq!(decide_with(&m, &learned), filed("lumen", Rung::SameMeeting { weekly: false }));
@@ -1208,7 +1220,7 @@ mod tests {
         assert_eq!(decide_with(&next, &learned), filed("lumen", Rung::SameMeeting { weekly: true }));
         // A series first known from a later week does not reach back to an earlier one.
         let mut fresh = Learned::default();
-        fresh.series.insert("uid-other".into(), SeriesHome { home: Home::Company("lumen".into()), last: 20 * WEEK_MS });
+        fresh.series.insert("uid-other".into(), SeriesHome { home: Home::Company("lumen".into()), last: 20 * WEEK_MS, since: None });
         let mut earlier = meeting("alex.b@gmail.com", &[("kim@agency.example", "Kim")], "Sync");
         earlier.series = Some("uid-other".into());
         earlier.starts_at = 19 * WEEK_MS;
@@ -1281,6 +1293,73 @@ mod tests {
         teach(&mut learned, &colleague, &mine, &Home::Personal, None);
         assert_eq!(learned.people["dana@newco.example"].homes, [Home::Company("northwind".into())].into());
         assert_eq!(learned.people["dr@clinic.example"].homes, [Home::Personal].into());
+    }
+
+    /// Review rv-20261210T234739Z-4587586f-cbc1 #1: with later weeks already in the calendar's
+    /// cache, his correction of one week of a recurring series still files every week after it
+    /// where he said, sync after sync; the sync's meeting-again record never undoes it.
+    #[test]
+    fn a_series_correction_survives_every_later_sync_with_future_weeks_cached() {
+        let cs = companies();
+        let mine = mine();
+        let (northwind, lumen) = (Home::Company("northwind".into()), Home::Company("lumen".into()));
+        let weeks: BTreeMap<String, Meeting> = (1..=3).map(|w| {
+            let mut m = meeting("alex@northwind.example", &[("dana@newco.example", "Dana Li")], "Weekly");
+            m.series = Some("uid-weekly".into());
+            m.starts_at = w * WEEK_MS;
+            if w == 1 {
+                m.labels = vec!["Northwind Traders".into()];
+            }
+            (format!("week{w}"), m)
+        }).collect();
+        let mut learned = Learned::default();
+        let first = decide_calendar(&weeks, &cs, &mine, &mut learned);
+        assert!(matches!(&first["week2"], Decision::Filed { home, rung: Rung::SameMeeting { .. } } if *home == northwind), "{:?}", first["week2"]);
+        // He moves week 1 to Lumen.
+        teach(&mut learned, &weeks["week1"], &mine, &lumen, Some(&northwind));
+        for sync in 1..=2 {
+            let next = decide_calendar(&weeks, &cs, &mine, &mut learned);
+            for week in ["week2", "week3"] {
+                assert!(matches!(&next[week], Decision::Filed { home, rung: Rung::SameMeeting { .. } } if *home == lumen),
+                    "sync {sync}: {week} = {:?}", next[week]);
+            }
+        }
+        // A label on a later week still never reaches back to an earlier one, sync after sync.
+        let later: BTreeMap<String, Meeting> = (1..=3).map(|w| {
+            let mut m = meeting("alex.b@gmail.com", &[("kim@agency.example", "Kim")], "Sync");
+            m.series = Some("uid-later".into());
+            m.starts_at = w * WEEK_MS;
+            if w == 3 {
+                m.labels = vec!["Lumen Labs".into()];
+            }
+            (format!("week{w}"), m)
+        }).collect();
+        let mut learned = Learned::default();
+        for _ in 0..2 {
+            let decided = decide_calendar(&later, &cs, &mine, &mut learned);
+            for week in ["week1", "week2"] {
+                assert!(!matches!(decided[week], Decision::Filed { rung: Rung::SameMeeting { .. }, .. }), "{week} = {:?}", decided[week]);
+            }
+        }
+        // Review rv-20261211T030127Z-9101bd54-076b #2: next week in the cache never displaces the
+        // series' decision for this week (an earlier Northwind-labeled week, a Lumen attendee now).
+        let series: BTreeMap<String, Meeting> = (1..=3).map(|w| {
+            let mut m = meeting("alex.b@gmail.com", &[("pat@lumenlabs.example", "Pat")], "Sync");
+            m.series = Some("uid-this-week".into());
+            m.starts_at = w * WEEK_MS;
+            if w == 1 {
+                m.labels = vec!["Northwind Traders".into()];
+                m.attendees.clear();
+                m.organizer = None;
+            }
+            (format!("week{w}"), m)
+        }).collect();
+        let mut learned = Learned::default();
+        for sync in 1..=2 {
+            let decided = decide_calendar(&series, &cs, &mine, &mut learned);
+            assert!(matches!(&decided["week2"], Decision::Filed { home, rung: Rung::SameMeeting { .. } } if *home == northwind),
+                "sync {sync}: this week = {:?}", decided["week2"]);
+        }
     }
 
     #[test]
