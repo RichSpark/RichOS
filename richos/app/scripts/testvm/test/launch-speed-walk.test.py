@@ -562,6 +562,56 @@ check('the day-change route: two starts to set it up, then every judged start a 
       and all('c["opening_daily"][0]-=1' in s['before'] and '/h/config.json' in s['before'] for s in judged), steps)
 check('each judged start must show the other opening than the one before it',
       [s['expect_splash'] for s in judged] == ['opening/midnight-suede', 'opening/ruled-standard'] * 2, judged)
+
+# A home's first start quit before its page wrote the settings file,
+# so setting the home to "a different one each day" failed on a missing file, unseen, and every
+# judged start played the default opening. The set-up is run here as the guest runs it.
+def day_change_settings_from(config_text):
+    import json
+    import subprocess
+    with tempfile.TemporaryDirectory() as root:
+        config = os.path.join(root, 'Library', 'Application Support', 'com.richos.app', 'config.json')
+        if config_text is not None:
+            os.makedirs(os.path.dirname(config))
+            Path(config).write_text(config_text)
+        plan = walk.day_change_plan(lambda label, home, owns, **extra: dict(label=label, **extra),
+                                    root, [], 2, config)
+        exits = [subprocess.run(['/bin/sh', '-c', s['before']], capture_output=True).returncode
+                 for s in plan if s.get('before')]
+        return exits, json.loads(Path(config).read_text()) if os.path.exists(config) else None
+
+
+exits, saved = day_change_settings_from(None)
+check('a home whose first start wrote no settings file is still set to a different one each day',
+      exits == [0, 0, 0] and saved == {'opening_pick': 'daily', 'opening_daily': [-2, 'midnight-suede']},
+      (exits, saved))
+exits, saved = day_change_settings_from('{"theme": "dark", "schema_version": 3}')
+check('a home with a settings file keeps the rest of it',
+      exits == [0, 0, 0] and saved == {'theme': 'dark', 'schema_version': 3, 'opening_pick': 'daily',
+                                       'opening_daily': [-2, 'midnight-suede']}, (exits, saved))
+
+
+def set_up_failure_row():
+    import json
+    from unittest.mock import patch
+    guest_spec = importlib.util.spec_from_file_location('launch_speed_guest', HERE.parent / 'launch-speed-guest.py')
+    guest = importlib.util.module_from_spec(guest_spec)
+    guest_spec.loader.exec_module(guest)
+    with tempfile.TemporaryDirectory() as root:
+        plan = os.path.join(root, 'plan.json')
+        Path(plan).write_text(json.dumps([{'label': 'day-change:judged', 'app': '/Applications/RichOS.app',
+                                           'before': 'echo "no settings file" >&2; exit 1'}]))
+        with patch.object(sys, 'argv', ['probe', '--plan', plan, '--out', root]), \
+                patch.object(guest, 'launch') as launch:
+            code = guest.main()
+        return code, launch.called, json.loads(Path(root, 'probe.json').read_text())['results']
+
+
+code, launched, rows = set_up_failure_row()
+check('a launch whose set-up failed is not launched and the probe says why',
+      code == 1 and not launched and len(rows) == 1 and rows[0]['failure']['kind'] == 'set-up'
+      and 'no settings file' in rows[0]['failure']['reason'], (code, launched, rows))
+
 day = [{'label': 'day-change:judged', 'splash': 300, 'splash_id': 'opening/midnight-suede'} for _ in range(20)]
 check('a day-change start that drew its splash in the page refuses the route on its own',
       walk.verdict(fast + day[:19] + [{'label': 'day-change:judged', 'splash': 1726}] * 2,

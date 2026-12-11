@@ -374,10 +374,16 @@ def day_change_plan(richos, home, owns, runs, config, start=0):
     judged launch: the last such day made a day older, the start, which must show the OTHER
     opening than the launch before it, and the quit, which draws the two again. With `start`, the
     route is taken on from its `start`-th judged launch in the same home: no set-up, the turn
-    continuing."""
+    continuing.
+
+    The settings file may not exist yet when the second start is set up: a new home's first start
+    writes it only at its page's last start-up step, and the walk quits 1.5 s after the launch line,
+    which can come first. The change then starts from an empty file, as
+    the Settings press that picks this way of starting does."""
     def settings(change):
         return ('python3 -c ' + shlex.quote(
-            'import json,sys; p=sys.argv[1]; c=json.load(open(p)); ' + change + '; json.dump(c, open(p, "w"))')
+            'import json,os,sys; p=sys.argv[1]; c=json.load(open(p)) if os.path.exists(p) else {}; ' + change
+            + '; os.makedirs(os.path.dirname(p), exist_ok=True); json.dump(c, open(p, "w"))')
             + ' ' + shlex.quote(config))
     start_daily = settings('c["opening_pick"]="daily"; c["opening_daily"]=[0, "%s"]' % DAILY_TURN[1].split('/')[1])
     a_night = settings('c["opening_daily"][0]-=1')
