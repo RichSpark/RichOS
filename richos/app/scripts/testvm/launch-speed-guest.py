@@ -509,7 +509,16 @@ def main():
     results = []
     for n, step in enumerate(plan, 1):
         if step.get('before'):
-            subprocess.run(['/bin/sh', '-c', step['before']], capture_output=True, timeout=600)
+            # A set-up that failed is said, and nothing is launched on it: launched anyway, the
+            # start was judged on settings it never had.
+            done = subprocess.run(['/bin/sh', '-c', step['before']], capture_output=True, text=True, timeout=600)
+            if done.returncode:
+                reason = 'the set-up before this launch failed (exit %d): %s' % (
+                    done.returncode, (done.stderr.strip().splitlines() or ['no output'])[-1][:300])
+                results.append({'n': n, 'label': step['label'], 'app': step['app'], 'pid': None, 't_open': None,
+                                'quit': 'not launched', 'all_gone': True, 'events': [], 'lines': [],
+                                'failure': {'kind': 'set-up', 'reason': reason, 'crash_report': None}})
+                break
         with closing(select.kqueue()) as queue:
             watch = CrashWatch(step, queue)
             try:
