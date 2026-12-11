@@ -31,6 +31,9 @@ STEPS (in the guest, never on the host's screen):
             Take Notes; the recording panel says "Recording for" it (pictured); the near end speaks;
             Stop; the notes arrive in that meeting's own conversation in that company with the line
             "Filed under ... The invitation went to your ... address." (pictured)
+  dismiss   another app takes the microphone with nothing due; he picks the second company on the
+            prompt and presses Not this one (review rv-20261211T024857Z-9101bd54-ce8e #1: that pick
+            must not reach the next, unrelated call, which the held step then is)
   held      another app takes the microphone with nothing due: "Rich files it after the call."
             (pictured); recorded ("No company yet", pictured); the notes stay in RichBrief and Rich
             asks which company (the panel's question pictured), or files it from what was said
@@ -40,6 +43,24 @@ STEPS (in the guest, never on the host's screen):
   move      Change on that line, the list (pictured), the first company: the whole call moves
             (pictured), its recording folder is in the first company's meetings folder and in no
             other, and the ledger withdrew its notes from the conversation it left
+  series    the recorded Weekly sync, one week of a series whose next two weeks are in the calendar
+            copy, moved to the second company; RichOS quit, the first week gone from the copy and
+            next week's occurrence underway; relaunched, the calendar sync runs and next week
+            prompts "Notes go to <second company>" (review rv-20261210T234739Z-4587586f-cbc1 #1,
+            rv-20261211T030127Z-9101bd54-076b #2), dismissed with Not this one
+  twins     RichOS quit; two separately booked "Board sync" invitations at one start, one at his
+            first company's address, the other at the second company's labeled with its name;
+            relaunched, the prompt (the first invitation) says "Notes go to <first company>", never
+            the other invitation's label (review rv-20261211T024857Z-9101bd54-ce8e #2), dismissed
+  copies    RichOS quit; ONE invitation on two of his calendars, his label on each copy naming a
+            different company of his; relaunched, the prompt asks after the call between the two
+            ("... or .... Rich asks after the call."), whichever copy comes first (review
+            rv-20261211T030127Z-9101bd54-076b #3), dismissed
+  heldquit  RichOS quit with a held call whose notes were made and whose filing never finished (the
+            state a quit leaves between the notes and Rich filing or asking: its recording, notes
+            and delivered brief state written as the app writes them, no call record); relaunched,
+            the app takes it up: "taking up a held call" in its log, then the question or Rich's
+            filing, and the call in calls.json (review rv-20261211T014840Z-aec07559-0fae #2)
   calls     RichBrief's page lists every call with its company and the reason (pictured)
   quit      the app quit in the guest; `pgrep` finds no richos-tauri there
 Exit 0 when every step passes.
@@ -60,7 +81,8 @@ _spec.loader.exec_module(looks)
 meeting = looks.meeting
 LABDIR = meeting.LABDIR
 
-STEPS = ['identity', 'companion', 'audio', 'first-run', 'seed', 'decided', 'filed', 'held', 'answer', 'move', 'calls', 'quit']
+STEPS = ['identity', 'companion', 'audio', 'first-run', 'seed', 'decided', 'filed', 'dismiss', 'held', 'answer', 'move',
+         'series', 'twins', 'copies', 'heldquit', 'calls', 'quit']
 SECOND = ('lumen-labs', 'Lumen Labs', 'lumenlabs.example')
 INSTANCE = 'callco-fixture'
 STANDIN = r"""#!/usr/bin/env node
@@ -203,6 +225,64 @@ def build(folders, guest):
                 self.click_text('RichBrief', contains=True)
             time.sleep(2)
 
+        def event(self, key, title, start, invited, others, uid=None, label=None, rev=1, fetched=None):
+            """One meeting of his calendar copy, as the calendar sync stores a revision of it."""
+            now = int(self.g('date +%s')) * 1000
+            attendees = [{'name': 'Alex', 'email': invited, 'orgRelation': 'self'}] + [{'name': n, 'email': e, 'orgRelation': 'unknown'} for e, n in others]
+            stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start / 1000))
+            structured = {'start': {'dateTime': stamp}, 'meetingLinks': ['https://meet.google.com/abc-defg-hij']}
+            if label:
+                structured['label'] = label
+            item = {'vendor': 'google', 'source': 'calendar', 'kind': 'event',
+                    'sourceItemId': f'google:calendar:{INSTANCE}:{key}',
+                    'identityKey': f'google:calendar:{INSTANCE}:{uid or "uid-" + key}|{stamp}',
+                    'provenance': {'fetchedAt': fetched or now, 'vendorEtag': f'"{key}-{rev}"'},
+                    'actors': {'author': {'name': others[0][1], 'email': others[0][0], 'orgRelation': 'unknown'}, 'attendees': attendees},
+                    'temporal': {'occurredAt': start, 'validUntil': start + 3600 * 1000},
+                    'content': {'title': title, 'text': '', 'structured': structured}}
+            self.put(f'{self.zone}/google/calendar/fixture-{key}/rev-{rev}/item.json', json.dumps(item))
+
+        def forget_event(self, key):
+            self.g('rm -rf ' + shlex.quote(f'{self.zone}/google/calendar/fixture-{key}'))
+
+        def relaunch_app(self):
+            """Quit RichOS, then open it again with the sync stand-in; wait for its first calendar
+            sync to decide the copy. Returns the new app log."""
+            launched = relaunch(self.vm, None, self.env)
+            self.applog = self.g('ls -t ' + shlex.quote(self.payload) + '/relaunch-*.log | head -1').strip()
+            if not self.wait_log('call filing: synced meetings decided', 180):
+                raise StepFailed('the relaunched app never decided its calendar: ' + self.tail('call filing', 5))
+            self.measure()
+            return {'launched': launched, 'app_log': self.applog,
+                    'decided': self.g("grep 'synced meetings decided' " + shlex.quote(self.applog) + " | tail -1").strip()}
+
+        def prompt_names(self, state, expected, other, seconds=180):
+            """The calendar prompt's company line names `expected` and never `other` (both themes)."""
+            if not self.panel_says('Notes go to', seconds):
+                self.shot(state + '-no-prompt.png')
+                raise StepFailed('no calendar prompt with "Notes go to": ' + self.tail())
+            seen = self.both(state, expected)
+            wrong = self.text_on_screen(other)
+            return seen, wrong
+
+        def panel_click(self, title, seconds=30):
+            """Press a control on the meeting panel whatever its role: the company line's button opens
+            a list (a pop-up button) whose entries are options, not buttons (meeting-panel.js)."""
+            end = time.monotonic() + seconds
+            last = None
+            while time.monotonic() < end:
+                try:
+                    self.ax('click', '--title', title, '--contains', '--first', '--in', 'window', 'RichOS meeting notes')
+                    return
+                except StepFailed as exc:
+                    last = exc
+                    time.sleep(2)
+            raise StepFailed(f'no "{title}" on the meeting panel: {last}')
+
+        def dismiss_prompt(self):
+            self.panel_press('Not this one')
+            self.wait_hidden(30)
+
         # ---- steps -----------------------------------------------------------------------------
         def seed(self):
             entities = self.read_json(self.app_data() + '/entities.json')
@@ -227,22 +307,15 @@ def build(folders, guest):
             now = int(self.g('date +%s')) * 1000
             hour = 3600 * 1000
 
-            def event(key, title, start, invited, others):
-                attendees = [{'name': 'Alex', 'email': invited, 'orgRelation': 'self'}] + [{'name': n, 'email': e, 'orgRelation': 'unknown'} for e, n in others]
-                stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start / 1000))
-                item = {'vendor': 'google', 'source': 'calendar', 'kind': 'event',
-                        'sourceItemId': f'google:calendar:{INSTANCE}:{key}',
-                        'identityKey': f'google:calendar:{INSTANCE}:uid-{key}|{stamp}',
-                        'provenance': {'fetchedAt': now, 'vendorEtag': f'"{key}-1"'},
-                        'actors': {'author': {'name': others[0][1], 'email': others[0][0], 'orgRelation': 'unknown'}, 'attendees': attendees},
-                        'temporal': {'occurredAt': start, 'validUntil': start + hour},
-                        'content': {'title': title, 'text': '', 'structured': {'start': {'dateTime': stamp},
-                                                                                'meetingLinks': ['https://meet.google.com/abc-defg-hij']}}}
-                self.put(f'{zone}/google/calendar/fixture-{key}/rev-1/item.json', json.dumps(item))
-
+            self.zone, self.me = zone, (me_first, me_second, me_any)
             # Underway now: it prompts as soon as the calendar is read (an app opened late in a
-            # meeting still offers notes, meeting_calendar.rs `due`).
-            event('weekly', 'Weekly sync', now - 60 * 1000, me_first, [(f'maya@{domain}', 'Maya Chen')])
+            # meeting still offers notes, meeting_calendar.rs `due`). Its next two weeks are in the
+            # copy too, as a calendar sync stores a recurring series (the series step).
+            event = self.event
+            week = 7 * 24 * hour
+            self.weekly_start = now - 60 * 1000
+            for n, key in enumerate(('weekly', 'weekly-2', 'weekly-3')):
+                event(key, 'Weekly sync', self.weekly_start + n * week, me_first, [(f'maya@{domain}', 'Maya Chen')], uid='uid-weekly')
             event('pilot', 'Pilot review', now + 2 * hour, me_any, [('priya@customer.example', 'Priya Shah')])
             event('pricing', 'Pricing review', now + 3 * hour, me_any, [(f'maya@{domain}', 'Maya Chen'), (f'tom@{sdomain}', 'Tom Okafor')])
             event('intro', 'Intro call', now + 4 * hour, me_any, [('dana@newco.example', 'Dana Li')])
@@ -258,7 +331,8 @@ def build(folders, guest):
                 raise StepFailed('the engine in the guest has no richos-service.js')
             standin = LABDIR + '/sync-standin.cjs'
             self.put(standin, STANDIN)
-            launched = relaunch(self.vm, None, {'RICHOS_SERVICE_BIN': standin, 'CALLCO_REAL_SERVICE': real, 'CALLCO_INSTANCE': INSTANCE})
+            self.env = {'RICHOS_SERVICE_BIN': standin, 'CALLCO_REAL_SERVICE': real, 'CALLCO_INSTANCE': INSTANCE}
+            launched = relaunch(self.vm, None, self.env)
             self.applog = self.g('ls -t ' + shlex.quote(self.payload) + '/relaunch-*.log | head -1').strip()
             if not self.wait_log('meeting notes: companion', 60):
                 raise StepFailed('the relaunched app has no meeting notes: ' + self.applog)
@@ -312,6 +386,30 @@ def build(folders, guest):
             self.save()
             if not all(line.values()) or 'No such file' in folder:
                 raise StepFailed('the filing line or the folder is missing: ' + json.dumps(ev)[:2000])
+            return ev
+
+        def dismiss(self):
+            """A company picked on a no-calendar prompt that then goes away (Not this one)."""
+            sid, sname, _ = SECOND
+            self.wait_hidden(60)
+            self.start_mic()
+            if not self.panel_says('Rich files it after the call', 90):
+                self.shot('dismiss-no-line.png')
+                raise StepFailed('a call on no calendar did not prompt: ' + self.tail())
+            self.panel_click('Choose now')
+            time.sleep(1)
+            self.panel_click(sname)
+            if not self.panel_says('Notes go to', 20):
+                self.shot('dismiss-not-chosen.png')
+                raise StepFailed('picking ' + sname + ' on the prompt did not say "Notes go to"')
+            chose = self.both('b-nocal-chose', sname)
+            self.dismiss_prompt()
+            self.stop_mic()
+            ev = {'chose_on_prompt': chose, 'chosen_logged': self.log_has('chosen on the prompt (chose)')}
+            self.facts['dismiss'] = ev
+            self.save()
+            if not ev['chosen_logged']:
+                raise StepFailed('the pick on the prompt was never recorded: ' + self.tail('call filing', 5))
             return ev
 
         def held(self):
@@ -411,6 +509,127 @@ def build(folders, guest):
             if after.get('state', {}).get('home', {}).get('id') != target_id or 'No such file' in here \
                     or (was and 'No such file' not in there) or withdrawn in ('', '0') or not all(moved.values()):
                 raise StepFailed('the whole call did not move: ' + json.dumps(ev)[:2000])
+            return ev
+
+        def series(self):
+            """His correction of a recurring series holds for next week through the next sync."""
+            fid, fname, _ = self.first
+            sid, sname, _ = SECOND
+            weekly = next((c for c in self.calls_json() if c.get('title') == 'Weekly sync'), None)
+            if not weekly:
+                raise StepFailed('no recorded Weekly sync to correct')
+            self.open_brief()
+            self.click_text('Weekly sync', contains=True)
+            time.sleep(3)
+            before = self.log_has('the whole call moved (moved)')
+            self.press_rightmost('Change')
+            time.sleep(1)
+            self.press_option(sname)
+            if not self.wait_log('the whole call moved (moved)', 120, more_than=before):
+                self.shot('series-not-moved.png')
+                raise StepFailed('moving the Weekly sync did not finish: ' + self.tail('call filing', 5))
+            facts_after_move = self.read_json(self.corpus() + '/ceo/call-filing/facts.json').get('series', {}).get('uid-weekly')
+            # Quit; next week is underway now, the recorded week gone from the copy (it would prompt
+            # again first), the week after still cached; open RichOS again: the sync runs at launch.
+            quit_app(self.vm)
+            self.forget_event('weekly')
+            now = int(self.g('date +%s')) * 1000
+            self.event('weekly-2', 'Weekly sync', now - 60 * 1000, self.me[0], [(f'maya@{self.first[2]}', 'Maya Chen')],
+                       uid='uid-weekly', rev=2, fetched=now + 1)
+            ev = self.relaunch_app()
+            seen, wrong = self.prompt_names('s-next-week', sname, fname)
+            self.dismiss_prompt()
+            ev.update({'series_after_move': facts_after_move, 'prompt_named_second': seen, 'prompt_named_first': wrong,
+                       'series_after_sync': self.read_json(self.corpus() + '/ceo/call-filing/facts.json').get('series', {}).get('uid-weekly')})
+            self.facts['series'] = ev
+            self.save()
+            if not all(seen.values()) or wrong:
+                raise StepFailed('next week did not prompt for ' + sname + ' after the sync: ' + json.dumps(ev)[:2000])
+            return ev
+
+        def twins(self):
+            """Two invitations with one title and one start, booked by two companies."""
+            fid, fname, fdomain = self.first
+            sid, sname, sdomain = SECOND
+            quit_app(self.vm)
+            self.forget_event('weekly-2')
+            now = int(self.g('date +%s')) * 1000
+            start = now - 60 * 1000
+            # Sorted by start, then event id, the prompt keeps twin-a (meeting_calendar.rs `meetings`).
+            self.event('twin-a', 'Board sync', start, self.me[0], [(f'ana@{fdomain}', 'Ana Ortiz')])
+            self.event('twin-b', 'Board sync', start, self.me[1], [(f'tom@{sdomain}', 'Tom Okafor')], label=sname)
+            ev = self.relaunch_app()
+            seen, wrong = self.prompt_names('t-twins', fname, sname)
+            self.dismiss_prompt()
+            ev.update({'prompt_named_first': seen, 'prompt_named_second': wrong})
+            self.facts['twins'] = ev
+            self.save()
+            if not all(seen.values()) or wrong:
+                raise StepFailed("the first invitation's prompt took the other invitation's label: " + json.dumps(ev)[:2000])
+            return ev
+
+        def copies(self):
+            """One invitation on two calendars whose labels name two of his companies."""
+            fid, fname, fdomain = self.first
+            sid, sname, _ = SECOND
+            quit_app(self.vm)
+            self.forget_event('twin-a')
+            self.forget_event('twin-b')
+            now = int(self.g('date +%s')) * 1000
+            start = now - 60 * 1000
+            self.event('copy-a', 'Supplier check-in', start, self.me[0], [('pat@supplier.example', 'Pat Lee')], uid='uid-copies', label=fname)
+            self.event('copy-b', 'Supplier check-in', start, self.me[1], [('pat@supplier.example', 'Pat Lee')], uid='uid-copies', label=sname)
+            ev = self.relaunch_app()
+            if not self.panel_says('Rich asks after the call', 180):
+                self.shot('c-copies-no-question.png')
+                ev['prompt'] = 'no "Rich asks after the call" line'
+                self.facts['copies'] = ev
+                self.save()
+                raise StepFailed('copies labeled for two companies did not prompt as a two-company call: ' + self.tail())
+            seen = self.both('c-copies', 'Rich asks after the call')
+            names = {'first': self.text_on_screen(fname), 'second': self.text_on_screen(sname)}
+            self.dismiss_prompt()
+            ev.update({'two_company_line': seen, 'names_on_prompt': names})
+            self.facts['copies'] = ev
+            self.save()
+            if not all(seen.values()) or not all(names.values()):
+                raise StepFailed('the two-company prompt does not name both companies: ' + json.dumps(ev)[:2000])
+            return ev
+
+        def heldquit(self):
+            """A held call whose filing a quit cut short is taken up at the next launch."""
+            quit_app(self.vm)
+            self.forget_event('copy-a')
+            self.forget_event('copy-b')
+            now = int(self.g('date +%s')) * 1000
+            name = time.strftime('%Y-%m-%dT%H-%M-%SZ', time.gmtime(now / 1000 - 1800)) + '--system--call'
+            folder = self.corpus() + '/ceo/evidence/unfiled/meetings/' + name
+            self.put(folder + '/meeting.json', json.dumps({
+                'title': None, 'eventId': None, 'dateLine': time.strftime('%-d %B %Y', time.gmtime(now / 1000)),
+                'startedAt': now - 1800 * 1000, 'endedAt': now - 1200 * 1000, 'stoppedEarly': True, 'manual': False,
+                'entity': None, 'thread': None, 'warnings': [], 'filing': {'home': None, 'rung': None, 'two': None, 'meeting': None}}))
+            self.put(folder + '/brief.md', '**Supplier terms · ' + time.strftime('%-d %B %Y', time.gmtime(now / 1000)) + '**\n\n'
+                     '**Decisions:** None recorded.\n\n**Discussion:** Delivery dates for the spring order.\n')
+            self.put(folder + '/brief-state.json', json.dumps({'attempts': 1, 'delivered': True, 'failure_said': False}))
+            ev = self.relaunch_app()
+            if not self.wait_log('taking up a held call a previous launch left unfiled', 60):
+                raise StepFailed('the held call was not taken up at launch: ' + self.tail('call filing', 8))
+            end = time.monotonic() + 600
+            call = None
+            while time.monotonic() < end:
+                call = next((c for c in self.calls_json() if c['id'] == name), None)
+                if call and (call.get('question') or call.get('state', {}).get('state') == 'filed'):
+                    break
+                time.sleep(3)
+            ev.update({'call': call, 'log': self.tail('call filing', 8)})
+            self.facts['heldquit'] = ev
+            self.save()
+            if not call or not (call.get('question') or call.get('state', {}).get('state') == 'filed'):
+                raise StepFailed('the held call was neither asked about nor filed after the relaunch: ' + json.dumps(ev)[:2000])
+            if call.get('question'):
+                ev['asked_on_panel'] = self.both('h-relaunch-q', 'Which company')
+                self.click_text('Later', seconds=20)
+                self.wait_hidden(30)
             return ev
 
         def calls(self):
