@@ -147,7 +147,7 @@ impl CallFiling {
                 let decision = cf::decide(meeting, &cf::Facts { companies: &companies, learned: &learned, mine: &mine });
                 if let Decision::Filed { home, rung } = &decision {
                     if matches!(rung, Rung::Label | Rung::OwnAddress | Rung::OwnPeople { .. }) {
-                        cf::teach(&mut learned, meeting, &mine, home, None);
+                        cf::teach_new(&mut learned, meeting, &mine, home);
                     } else if matches!(rung, Rung::SameMeeting { .. }) {
                         cf::met_again(&mut learned, meeting);
                     }
@@ -156,6 +156,18 @@ impl CallFiling {
             }
             if learned != before {
                 logged("saving what call filing learned", cf::write_learned(&corpus, &learned));
+            }
+            // One invitation on two of his calendars: every copy carries the copies' one decision,
+            // whichever copy the prompt kept.
+            let mut groups: BTreeMap<(u64, String), Vec<String>> = BTreeMap::new();
+            for (id, m) in &meetings {
+                groups.entry((m.starts_at, m.title.clone())).or_default().push(id.clone());
+            }
+            for ids in groups.values().filter(|ids| ids.len() > 1) {
+                let merged = cf::merge_copies(&ids.iter().filter_map(|id| decided.get(id)).collect::<Vec<_>>());
+                for id in ids {
+                    decided.insert(id.clone(), merged.clone());
+                }
             }
         }
         // One line per sync: how many synced meetings each rung decided. Never a title, a name or
@@ -603,6 +615,8 @@ impl CallFiling {
         }
         let link = match (&call.state, to) {
             (CallState::Held { two: Some((a, b)) }, Home::Company(home)) => [a, b].into_iter().find(|c| *c != home).cloned(),
+            // Move it here, from the other company's link: the company it left keeps the link now.
+            _ if call.link.is_some() && call.link.as_deref() == to.company() => call.home().and_then(Home::company).map(str::to_string),
             _ => call.link.clone().filter(|l| Some(l.as_str()) != to.company()),
         };
         let question = call.question.clone();
@@ -618,6 +632,9 @@ impl CallFiling {
             c.move_failed = None;
             c.failure_pending = c.failure_pending && said.is_none();
         });
+        // A rejoin of this meeting later in the launch continues it where it is now.
+        #[cfg(target_os = "macos")]
+        crate::meetings::call_moved(&self.app, &first, &new_first, to.company(), said.as_ref().map(|(t, _)| t.as_str()), rung);
         if question.is_some() {
             let store = crate::question_host::store(&self.app.state::<AppState>());
             logged("closing the company question", store.app_settled(&call.id, "The call was filed"));

@@ -2200,6 +2200,22 @@ pub fn meeting_call_company(app: AppHandle, choice: String) -> Result<(), String
     Ok(())
 }
 
+/// A call was moved (call_filing_host.rs): a rejoin of its meeting later in this launch continues
+/// it in its new place, company and conversation, never the one it left (mid-job review
+/// rv-20261210T234739Z-4587586f-cbc1).
+pub fn call_moved(app: &AppHandle, old_first: &Path, new_first: &Path, entity: Option<&str>, thread: Option<&str>, rung: &call_filing::Rung) {
+    let Ok(m) = meetings(app) else { return };
+    let mut inner = m.inner.lock().unwrap();
+    for known in inner.continued.values_mut().filter(|k| k.first == old_first) {
+        known.first = new_first.to_path_buf();
+        known.zone = new_first.parent().map(Path::to_path_buf).unwrap_or_default();
+        known.entity = entity.map(str::to_string);
+        known.thread = thread.map(str::to_string);
+        known.filing.home = Some(entity.map_or(Home::Personal, |e| Home::Company(e.to_string())));
+        known.filing.rung = Some(rung.clone());
+    }
+}
+
 /// The call's question was answered somewhere else (the call's page, his phone) or the call was
 /// filed another way: the panel's card for it goes.
 pub fn question_settled(app: &AppHandle, call: &str) {

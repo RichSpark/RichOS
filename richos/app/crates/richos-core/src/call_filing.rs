@@ -369,8 +369,9 @@ pub fn decide(meeting: &Meeting, facts: &Facts) -> Decision {
     if let Some(d) = named(by_label, Rung::Label) {
         return d;
     }
-    // 2. Same meeting as before.
-    if let Some(home) = meeting.series.as_ref().and_then(|s| facts.learned.series.get(s)) {
+    // 2. Same meeting as before: an EARLIER meeting of the series (or this one) settled it, so a
+    // later week never reaches back and refiles an earlier one.
+    if let Some(home) = meeting.series.as_ref().and_then(|s| facts.learned.series.get(s)).filter(|h| h.last <= meeting.starts_at) {
         let still = home.home.company().is_none_or(|id| by_id(id).is_some());
         if still {
             let gap = meeting.starts_at.saturating_sub(home.last);
@@ -479,6 +480,49 @@ pub fn teach(learned: &mut Learned, meeting: &Meeting, mine: &BTreeSet<String>, 
         }
         ties.homes.insert(home.clone());
     }
+}
+
+/// **What the calendar's own history teaches: only what nothing has said yet** (mid-job review
+/// rv-20261210T234739Z-4587586f-cbc1 P1: every sync retaught a series from an older labeled week and
+/// overwrote his correction, and replayed an old invitation over his own rule about a person). A
+/// series already known keeps its home and a person already known keeps their ties; his answers,
+/// confirmations, moves and rules are the only things that change them.
+pub fn teach_new(learned: &mut Learned, meeting: &Meeting, mine: &BTreeSet<String>, home: &Home) {
+    if let Some(series) = &meeting.series {
+        learned.series.entry(series.clone()).or_insert(SeriesHome { home: home.clone(), last: meeting.starts_at });
+    }
+    for p in meeting.others(mine) {
+        let ties = learned.people.entry(p.email.clone()).or_default();
+        if ties.homes.is_empty() {
+            if ties.name.is_empty() {
+                ties.name = p.name.clone();
+            }
+            ties.homes.insert(home.clone());
+        }
+    }
+}
+
+/// **One invitation on two of his calendars is one meeting** (review P1 #2: the prompt kept the
+/// first copy and its decision, and dropped the label on the other copy). The copies' decisions
+/// make one: his label on any copy wins; copies that agree keep their answer; copies naming two
+/// different companies (invited at two of his company addresses) are a two-company call.
+pub fn merge_copies(decisions: &[&Decision]) -> Decision {
+    if let Some(label) = decisions.iter().find(|d| matches!(d, Decision::Filed { rung: Rung::Label, .. })) {
+        return (*label).clone();
+    }
+    let mut companies: Vec<String> = Vec::new();
+    for d in decisions {
+        if let Decision::Filed { home: Home::Company(id), .. } = d {
+            if !companies.contains(id) {
+                companies.push(id.clone());
+            }
+        }
+    }
+    if companies.len() >= 2 {
+        let rung = decisions.iter().find_map(|d| match d { Decision::Filed { rung, .. } => Some(rung.clone()), _ => None }).unwrap_or(Rung::Named);
+        return Decision::Two { first: companies[0].clone(), second: companies[1].clone(), rung };
+    }
+    decisions.iter().find(|d| matches!(d, Decision::Filed { .. })).or_else(|| decisions.first()).map(|d| (*d).clone()).unwrap_or(Decision::Held)
 }
 
 /// A series that met before is remembered as having met again (so "Same meeting as last week"
@@ -1064,6 +1108,45 @@ mod tests {
         // "Lumen" inside another word is not the company's name.
         let m6b = meeting("alex.b@gmail.com", &[("new@agency.example", "Kim")], "Illumenation review");
         assert_eq!(decide_with(&m6b, &Learned::default()), Decision::Held);
+    }
+
+    /// His correction survives the calendar replaying older weeks, his rule about a person
+    /// survives an old invitation, and a later labeled week never refiles an earlier one.
+    #[test]
+    fn the_calendars_history_never_overrides_what_he_said() {
+        let mine = mine();
+        let mut learned = Learned::default();
+        let mut week = meeting("alex.b@gmail.com", &[("dana@newco.example", "Dana Li")], "Weekly");
+        week.series = Some("uid-weekly".into());
+        week.starts_at = 10 * WEEK_MS;
+        // He moved this week's call to Lumen; the cached older week carries an Acme label.
+        teach(&mut learned, &week, &mine, &Home::Company("lumen".into()), Some(&Home::Company("northwind".into())));
+        let mut older = week.clone();
+        older.starts_at = 9 * WEEK_MS;
+        teach_new(&mut learned, &older, &mine, &Home::Company("northwind".into()));
+        assert_eq!(learned.series["uid-weekly"].home, Home::Company("lumen".into()));
+        assert_eq!(learned.people["dana@newco.example"].homes, [Home::Company("lumen".into())].into());
+        let mut next = week.clone();
+        next.starts_at = 11 * WEEK_MS;
+        assert_eq!(decide_with(&next, &learned), filed("lumen", Rung::SameMeeting { weekly: true }));
+        // A series first known from a later week does not reach back to an earlier one.
+        let mut fresh = Learned::default();
+        fresh.series.insert("uid-other".into(), SeriesHome { home: Home::Company("lumen".into()), last: 20 * WEEK_MS });
+        let mut earlier = meeting("alex.b@gmail.com", &[("kim@agency.example", "Kim")], "Sync");
+        earlier.series = Some("uid-other".into());
+        earlier.starts_at = 19 * WEEK_MS;
+        assert_eq!(decide_with(&earlier, &fresh), Decision::Held);
+    }
+
+    #[test]
+    fn copies_of_one_invitation_keep_his_label_and_name_two_companies_when_they_differ() {
+        let acme = Decision::Filed { home: Home::Company("northwind".into()), rung: Rung::OwnAddress };
+        let label = Decision::Filed { home: Home::Company("lumen".into()), rung: Rung::Label };
+        let lumen = Decision::Filed { home: Home::Company("lumen".into()), rung: Rung::OwnAddress };
+        assert_eq!(merge_copies(&[&acme, &label]), label);
+        assert!(matches!(merge_copies(&[&acme, &lumen]), Decision::Two { .. }));
+        assert_eq!(merge_copies(&[&acme, &acme]), acme);
+        assert_eq!(merge_copies(&[&Decision::Held, &acme]), acme);
     }
 
     #[test]

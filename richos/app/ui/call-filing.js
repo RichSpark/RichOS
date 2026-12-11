@@ -172,9 +172,10 @@
     sheet.hidden = true;
     page.appendChild(sheet);
     calls.addEventListener("click", (e) => { const row = e.target.closest("[data-cc-row]"); if (row) openWhereItLives(row.dataset.ccRow); });
+    // The filing line on the page is handled by the document's own listener, like every line:
+    // handling it here too opened and closed Change in one press (review P2).
     sheet.addEventListener("click", (e) => {
-      if (e.target.closest("[data-cc-back]")) { closeSheet(); return; }
-      onLine(e);
+      if (e.target.closest("[data-cc-back]")) closeSheet();
     });
   }
 
