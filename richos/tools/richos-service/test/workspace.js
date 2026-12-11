@@ -1509,6 +1509,29 @@ await atest('his own calendar label reaches the item by name, read from his cale
   await quiet.listChangesForCalendar('primary', null);
   assert.equal(seen.length, 1);
 });
+await atest('his label on the copy of an invitation that sync drops still reaches the copy it keeps', async () => {
+  // Review rv-20261211T030127Z-9101bd54-076b #1: one invitation on two of his calendars lands
+  // once; his label on the second calendar's copy is the top rung of call filing
+  // (richos-hq docs/prds/2026-12-10-call-to-company.md), so it must survive that de-dup.
+  const event = { iCalUID: 'one-invitation@example.test', summary: 'Supplier check-in',
+    start: { dateTime: '2026-12-11T10:00:00Z' }, end: { dateTime: '2026-12-11T10:30:00Z' },
+    organizer: { email: 'pat@acme.example' }, attendees: [{ email: 'owner@acme.example', self: true }] };
+  const adapter = new GoogleCalendarAdapter({ accountId: 'owner@acme.example', calendarIds: ['primary', 'secondary'], now,
+    client: { async getJson(url) {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith('/primary/events')) return { items: [{ ...event, id: 'primary-copy', etag: 'p-v1' }], nextSyncToken: 'p1' };
+      if (pathname.endsWith('/secondary/events')) return { items: [{ ...event, id: 'secondary-copy', etag: 's-v1', eventLabelId: 'b' }], nextSyncToken: 's1' };
+      if (pathname.endsWith('/secondary')) return { labelProperties: { eventLabels: [{ id: 'b', name: 'Borealis' }] } };
+      throw new Error(`unexpected ${pathname}`);
+    } },
+  });
+  const { items } = await adapter.listChanges(null);
+  assert.deepEqual(items.map((ev) => ev.id), ['primary-copy'], 'one invitation lands once');
+  const kept = adapter.toSourceItem(items[0]).content.structured;
+  assert.equal(kept.label, 'Borealis');
+  assert.deepEqual(kept.labels, ['Borealis']);
+  assert.notEqual(items[0].etag, 'p-v1', 'the kept copy is a new revision once it carries the label');
+});
 await atest('legacy unscoped cursors are retired explicitly before a full source sync', async () => {
   const zone = tmp();
   try {
