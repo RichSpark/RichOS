@@ -136,40 +136,16 @@ impl CallFiling {
         self.upcoming.lock().unwrap().mine = mine.clone();
         let companies = self.companies();
         let corpus = self.corpus();
-        let mut decided = BTreeMap::new();
-        {
+        let decided = {
             let _one = self.write.lock().unwrap();
             let mut learned = cf::read_learned(&corpus);
             let before = learned.clone();
-            let mut ordered: Vec<(&String, &Meeting)> = meetings.iter().collect();
-            ordered.sort_by_key(|(_, m)| m.starts_at);
-            for (id, meeting) in ordered {
-                let decision = cf::decide(meeting, &cf::Facts { companies: &companies, learned: &learned, mine: &mine });
-                if let Decision::Filed { home, rung } = &decision {
-                    if matches!(rung, Rung::Label | Rung::OwnAddress | Rung::OwnPeople { .. }) {
-                        cf::teach_new(&mut learned, meeting, &mine, home);
-                    } else if matches!(rung, Rung::SameMeeting { .. }) {
-                        cf::met_again(&mut learned, meeting);
-                    }
-                }
-                decided.insert(id.clone(), decision);
-            }
+            let decided = cf::decide_calendar(&meetings, &companies, &mine, &mut learned);
             if learned != before {
                 logged("saving what call filing learned", cf::write_learned(&corpus, &learned));
             }
-            // One invitation on two of his calendars: every copy carries the copies' one decision,
-            // whichever copy the prompt kept.
-            let mut groups: BTreeMap<(u64, String), Vec<String>> = BTreeMap::new();
-            for (id, m) in &meetings {
-                groups.entry((m.starts_at, m.title.clone())).or_default().push(id.clone());
-            }
-            for ids in groups.values().filter(|ids| ids.len() > 1) {
-                let merged = cf::merge_copies(&ids.iter().filter_map(|id| decided.get(id)).collect::<Vec<_>>());
-                for id in ids {
-                    decided.insert(id.clone(), merged.clone());
-                }
-            }
-        }
+            decided
+        };
         // One line per sync: how many synced meetings each rung decided. Never a title, a name or
         // an address (design, "Privacy").
         let mut by_rung: BTreeMap<&str, usize> = BTreeMap::new();

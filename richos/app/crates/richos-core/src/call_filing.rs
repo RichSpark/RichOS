@@ -568,6 +568,40 @@ pub fn merge_copies(decisions: &[&Decision]) -> Decision {
     decisions.iter().find(|d| matches!(d, Decision::Filed { .. })).or_else(|| decisions.first()).map(|d| (*d).clone()).unwrap_or(Decision::Held)
 }
 
+/// **One calendar sync's decisions** (`call_filing_host.rs` `refresh`): every synced meeting is
+/// decided, earliest first, and every one a certain fact decides teaches what nothing has said yet
+/// ([`teach_new`]); a meeting the series decided only records that it met again. Copies of one
+/// invitation on two of his calendars then carry the copies' one decision.
+pub fn decide_calendar(meetings: &BTreeMap<String, Meeting>, companies: &[Company], mine: &BTreeSet<String>, learned: &mut Learned) -> BTreeMap<String, Decision> {
+    let mut decided = BTreeMap::new();
+    let mut ordered: Vec<(&String, &Meeting)> = meetings.iter().collect();
+    ordered.sort_by_key(|(_, m)| m.starts_at);
+    for (id, meeting) in ordered {
+        let decision = decide(meeting, &Facts { companies, learned, mine });
+        if let Decision::Filed { home, rung } = &decision {
+            if matches!(rung, Rung::Label | Rung::OwnAddress | Rung::OwnPeople { .. }) {
+                teach_new(learned, meeting, mine, home);
+            } else if matches!(rung, Rung::SameMeeting { .. }) {
+                met_again(learned, meeting);
+            }
+        }
+        decided.insert(id.clone(), decision);
+    }
+    // One invitation on two of his calendars: every copy carries the copies' one decision,
+    // whichever copy the prompt kept.
+    let mut groups: BTreeMap<(u64, String), Vec<String>> = BTreeMap::new();
+    for (id, m) in meetings {
+        groups.entry((m.starts_at, m.title.clone())).or_default().push(id.clone());
+    }
+    for ids in groups.values().filter(|ids| ids.len() > 1) {
+        let merged = merge_copies(&ids.iter().filter_map(|id| decided.get(id)).collect::<Vec<_>>());
+        for id in ids {
+            decided.insert(id.clone(), merged.clone());
+        }
+    }
+    decided
+}
+
 /// A series that met before is remembered as having met again (so "Same meeting as last week"
 /// stays true week after week) without changing its home.
 pub fn met_again(learned: &mut Learned, meeting: &Meeting) {
