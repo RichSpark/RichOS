@@ -1029,6 +1029,35 @@ pub fn write_calls(corpus: &Path, calls: &Calls) -> std::io::Result<()> {
     write_json(&folder(corpus).join(CALLS_FILE), calls)
 }
 
+/// **Held calls a previous launch never finished filing** (review rv-20261211T014840Z-aec07559-0fae
+/// #2): the notes were made, or could not be, and RichOS closed before Rich read them and filed the
+/// call or asked the question. Each is its first recording in his own area and whether its notes
+/// failed; the next launch takes up the filing exactly where the notes left it. A call whose
+/// recordings still need notes is not one: finishing those notes files it.
+pub fn unfinished_filing(corpus: &Path) -> Vec<(PathBuf, bool)> {
+    use crate::meeting_notes::{meeting_zone, read_facts, read_state, segments, MEETING_FILE};
+    let calls = read_calls(corpus);
+    let Ok(entries) = std::fs::read_dir(meeting_zone(corpus, None)) else { return Vec::new() };
+    let mut firsts: Vec<PathBuf> = entries.flatten().map(|e| e.path())
+        .filter(|s| !s.is_symlink() && s.join(MEETING_FILE).is_file()).collect();
+    // Session folders are named by their UTC start time, so the name orders them.
+    firsts.sort();
+    firsts.into_iter().filter_map(|first| {
+        let facts = read_facts(&first)?;
+        let filing = facts.filing.as_ref()?;
+        if facts.continues.is_some() || facts.ended_at == 0 || filing.home.as_ref().is_some_and(|h| h.company().is_some()) {
+            return None;
+        }
+        let states: Vec<_> = segments(&first).iter().map(|s| read_state(s)).collect();
+        if states.iter().any(|s| !s.finished()) {
+            return None;
+        }
+        let id = first.file_name()?.to_string_lossy().into_owned();
+        let open = calls.get(&id).is_none_or(|c| c.held() && c.question.is_none());
+        open.then(|| (first, !states.iter().any(|s| s.delivered)))
+    }).collect()
+}
+
 /// The company question for a held call (round 146, "The question"): the text, and the options
 /// in order with the recommended one's index. Every company then *Not a company call*; with two
 /// of his companies in it, only those two, the stronger fact's first and recommended.
@@ -1564,6 +1593,47 @@ mod tests {
         let cs = vec![Company { id: "acme".into(), name: "Acme".into(), domains: got }, companies().remove(1)];
         let m = meeting("alex@gmail.com", &[("dana@customer.example", "Dana")], "Quarterly check-in");
         assert_eq!(decide(&m, &Facts { companies: &cs, learned: &Learned::default(), mine: &mine }), Decision::Held);
+    }
+
+    /// Review rv-20261211T014840Z-aec07559-0fae #2: RichOS closed after a held call's notes were
+    /// made and before it was filed or asked about; the next launch takes up its filing. A call
+    /// already asked about, filed, or still waiting for its notes is left alone.
+    #[test]
+    fn a_held_call_cut_short_by_a_quit_is_filed_at_the_next_launch() {
+        use crate::meeting_notes::{meeting_zone, write_facts, write_state, BriefState, MeetingFacts};
+        let corpus = std::env::temp_dir().join(format!("richos-call-resume-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&corpus));
+        let zone = meeting_zone(&corpus, None);
+        let recording = |name: &str, filing: Filing, state: BriefState| {
+            let dir = zone.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            write_facts(&dir, &MeetingFacts { started_at: 1, ended_at: 2, filing: Some(filing), ..Default::default() }).unwrap();
+            write_state(&dir, &state).unwrap();
+            dir
+        };
+        let delivered = BriefState { delivered: true, ..Default::default() };
+        let failed = BriefState { failure_said: true, ..Default::default() };
+        // Notes made, RichOS closed before the call reached the record or before its question.
+        let unrecorded = recording("2026-12-11T09-00-00Z--a", Filing::held(None, None), delivered.clone());
+        let unasked = recording("2026-12-11T10-00-00Z--b", Filing::held(Some(("lumen".into(), "northwind".into())), None), delivered.clone());
+        let no_notes = recording("2026-12-11T11-00-00Z--c", Filing::held(None, None), failed);
+        // Asked already; filed already; notes still to make; filed under a company from the start.
+        let asked = recording("2026-12-11T12-00-00Z--d", Filing::held(None, None), delivered.clone());
+        let filed = recording("2026-12-11T13-00-00Z--e", Filing::held(None, None), delivered.clone());
+        recording("2026-12-11T14-00-00Z--f", Filing::held(None, None), BriefState::default());
+        let call = |dir: &Path, state: CallState, question: Option<&str>| Call {
+            id: dir.file_name().unwrap().to_string_lossy().into_owned(), title: "Call".into(), starts_at: 1,
+            people: vec![], meeting: None, zone: zone.clone(), state, thread: None, turn: None, turns: vec![],
+            failure_pending: false, link: None, question: question.map(str::to_string), learned: None,
+            notes_ready: true, move_failed: None,
+        };
+        let mut calls = Calls::default();
+        calls.upsert(call(&unasked, CallState::Held { two: Some(("lumen".into(), "northwind".into())) }, None));
+        calls.upsert(call(&asked, CallState::Held { two: None }, Some("q-1")));
+        calls.upsert(call(&filed, CallState::Filed { home: Home::Personal, rung: Rung::Answered { phone: false } }, None));
+        write_calls(&corpus, &calls).unwrap();
+        assert_eq!(unfinished_filing(&corpus), vec![(unrecorded, false), (unasked, false), (no_notes, true)]);
+        std::fs::remove_dir_all(&corpus).unwrap();
     }
 
     /// The ingest record moves with the recordings or not at all.

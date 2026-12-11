@@ -482,12 +482,17 @@ pub fn start(app: &AppHandle) {
     // written at its start and must never be taken for a previous launch's), and finished one at
     // a time on a thread of their own (handover review rv-20261013T141401Z-390d6bea-2e23 #2).
     let unfinished = meeting_notes::unfinished_sessions(&meetings.corpus_root());
+    // Held calls whose notes were made and whose filing RichOS never finished (review
+    // rv-20261211T014840Z-aec07559-0fae #2): found at the same moment, so a call the notes above
+    // finish is filed by finishing them, never taken up twice.
+    let unfiled = call_filing::unfinished_filing(&meetings.corpus_root());
     let resume = meetings.clone();
     std::thread::Builder::new().name("meeting-resume".into()).spawn(move || {
         let retries = meeting_notes::saved_retries(&resume.corpus_root());
         resume.inner.lock().unwrap().retry_turns.extend(retries);
         resume.publish_state();
         resume.resume_unfinished(unfinished);
+        resume.resume_filing(unfiled);
     }).ok();
     let watcher = meetings.clone();
     std::thread::Builder::new().name("meeting-watcher".into()).spawn(move || watcher.run_watcher()).ok();
@@ -1302,6 +1307,17 @@ impl Meetings {
             }
             wait_for_orphaned_transcription(&dir);
             self.prepare_notes(&dir, &zone, facts);
+        }
+    }
+
+    /// Every held call a previous launch left unfiled ([`call_filing::unfinished_filing`]): Rich
+    /// reads its notes and files it, or asks the question, exactly as when its notes were made.
+    fn resume_filing(&self, calls: Vec<(PathBuf, bool)>) {
+        let Some(filing) = crate::call_filing_host::get(&self.app) else { return };
+        for (first, failed) in calls {
+            let Some(facts) = meeting_notes::read_facts(&first) else { continue };
+            eprintln!("[richos] call filing: taking up a held call a previous launch left unfiled");
+            filing.held_notes_ready(&first, &facts, failed);
         }
     }
 
