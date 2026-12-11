@@ -61,6 +61,10 @@
 .fl-actions .fl-later { color: var(--ink-soft); }
 
 /* ---- 1b. the filing line on the notes ---- */
+/* Every line Rich sends unprompted gets a slot and only a call's notes fill it. An empty one takes
+   no room: its row gap left a conversation 324px short of the bottom when he reached out (measured
+   on contrast.js's suite-card-on surface, thread top -31px with it against -355px without). */
+.cc-slot:empty { display: none; }
 .cc-filed { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; width: fit-content; max-width: min(46rem, 100%); box-sizing: border-box; margin: 4px 0 14px; padding: 9px 10px 9px 13px;
   border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-raised); font-size: 1rem; line-height: 1.45; color: var(--ink-soft); }
 .cc-filed > .cc-ico { width: 18px; height: 18px; }
