@@ -100,19 +100,62 @@ pub fn domains_in_text(text: &str) -> BTreeSet<String> {
 }
 
 /// **The domains a company OWNS**, from its notes (mid-job review rv-20261210T224654Z-a585d693-c84e
-/// P1 #3: every link in the notes was taken, so a customer portal mentioned there made that customer's
-/// people look like the company's own). Only two things count: a domain on a line that names the
-/// company's website (onboarding asks for "Your company's website (or websites)"), and the domain of
-/// one of his own addresses when the notes name it anywhere (his address there is the company's).
-pub fn company_domains(notes: &str, mine: &BTreeSet<String>) -> BTreeSet<String> {
-    const WEBSITE: &[&str] = &["website", "web site", "homepage", "home page", "site:", "url:", "domain"];
-    let mut out: BTreeSet<String> = notes.lines()
-        .filter(|l| { let l = l.to_lowercase(); WEBSITE.iter().any(|w| l.contains(w)) })
-        .flat_map(domains_in_text)
-        .collect();
+/// P1 #3: a customer's link in the notes made that customer's people look like the company's own).
+/// Only two things count. A domain under a label that names THIS company's own website: a line
+/// `Website: acme.example` (onboarding asks for "Your company's website (or websites)" and saves one
+/// headed section per part, `bootstrap-interview/SKILL.md`), `Acme website:`, `Our site:`, or the
+/// lines under a `## Website` heading; a label with anyone else in it (`Customer website:`, `Globex
+/// domain:`) is that other party's. And the domain of one of his own addresses when the notes name it
+/// anywhere: his address there is the company's.
+pub fn company_domains(notes: &str, company_name: &str, mine: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut under_website_heading = false;
+    for line in notes.lines() {
+        let bare = line.trim_start();
+        if bare.starts_with('#') {
+            under_website_heading = own_website_label(bare, company_name);
+            continue;
+        }
+        // The label's colon, never the one in a link's `https://`.
+        let colon = bare.char_indices().find(|&(i, c)| c == ':' && !bare[i + 1..].starts_with("//")).map(|(i, _)| i);
+        match colon {
+            Some(i) if own_website_label(&bare[..i], company_name) => out.extend(domains_in_text(&bare[i + 1..])),
+            None if under_website_heading => out.extend(domains_in_text(bare)),
+            _ => {}
+        }
+    }
     let text = notes.to_lowercase();
     out.extend(mine.iter().filter_map(|a| domain_of(a)).filter(|d| company_domain(d) && text.contains(d.as_str())));
     out
+}
+
+/// A label naming the company's own website: the word website (site, homepage, URL, domain), with
+/// nothing before it but the company's own name or a word that points at the company itself.
+fn own_website_label(label: &str, company_name: &str) -> bool {
+    const KINDS: &[&str] = &["website", "websites", "site", "sites", "homepage", "homepages", "url", "urls", "domain", "domains"];
+    const OWNERS: &[&str] = &[
+        "company", "company's", "companys", "our", "their", "the", "its", "his", "her", "your", "own",
+        "official", "main", "primary", "web", "home", "page", "pages", "and", "or",
+    ];
+    let without_asides: String = {
+        let mut depth = 0usize;
+        label.chars().filter(|c| match c {
+            '(' => { depth += 1; false }
+            ')' => { depth = depth.saturating_sub(1); false }
+            _ => depth == 0,
+        }).collect()
+    };
+    let words: Vec<String> = without_asides
+        .split(|c: char| c.is_whitespace() || "#*_`>-/".contains(c))
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase().replace('\u{2019}', "'"))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let name: Vec<String> = company_name.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
+    let mentions_kind = words.iter().any(|w| KINDS.contains(&w.as_str()))
+        || words.windows(2).any(|p| matches!((p[0].as_str(), p[1].as_str()), ("web", "site" | "sites") | ("home", "page" | "pages")));
+    mentions_kind && words.iter().all(|w| {
+        KINDS.contains(&w.as_str()) || OWNERS.contains(&w.as_str()) || name.iter().any(|n| !n.is_empty() && (w == n || w.strip_suffix("'s") == Some(n.as_str())))
+    })
 }
 
 /// One of his companies, as the ladder knows it.
@@ -1328,7 +1371,7 @@ mod tests {
         let md = "# Lumen Labs\n\nLumen Labs builds seat-based analytics for retailers. Founded 2019.\n\nWebsite: https://www.lumenlabs.example/about\nLinkedIn: https://linkedin.com/company/lumen\nNotes in brief.md";
         assert_eq!(one_line(md), "Lumen Labs builds seat-based analytics for retailers.");
         assert_eq!(domains_in_text(md), ["lumenlabs.example".to_string()].into());
-        assert_eq!(company_domains(md, &BTreeSet::new()), ["lumenlabs.example".to_string()].into());
+        assert_eq!(company_domains(md, "Lumen Labs", &BTreeSet::new()), ["lumenlabs.example".to_string()].into());
     }
 
     /// Only a domain the company owns: its website line, or one of his own addresses the notes
@@ -1337,9 +1380,23 @@ mod tests {
     fn a_customers_link_in_the_notes_never_makes_its_people_the_companys_own() {
         let md = "# Acme\n\nWebsite: https://acme.example\nBiggest customer: Globex, portal at https://portal.globex.example\nAlex runs it from alex@acme-hq.example.";
         let mine: BTreeSet<String> = ["alex@acme-hq.example".to_string(), "alex@gmail.com".to_string()].into();
-        assert_eq!(company_domains(md, &mine), ["acme-hq.example".to_string(), "acme.example".to_string()].into());
-        let cs = vec![Company { id: "acme".into(), name: "Acme".into(), domains: company_domains(md, &mine) }, companies().remove(1)];
+        assert_eq!(company_domains(md, "Acme", &mine), ["acme-hq.example".to_string(), "acme.example".to_string()].into());
+        let cs = vec![Company { id: "acme".into(), name: "Acme".into(), domains: company_domains(md, "Acme", &mine) }, companies().remove(1)];
         let m = meeting("alex@gmail.com", &[("dana@portal.globex.example", "Dana")], "Quarterly check-in");
+        assert_eq!(decide(&m, &Facts { companies: &cs, learned: &Learned::default(), mine: &mine }), Decision::Held);
+    }
+
+    /// The recheck's own case (`Customer website: customer.example`), and the shapes onboarding's
+    /// free-form notes take for the company's own site, each read the way a person would.
+    #[test]
+    fn only_a_label_naming_the_companys_own_website_gives_it_a_domain() {
+        let md = "# Acme\n\n**Website:** https://acme.example\nCustomer website: customer.example\nGlobex domain: globex.example\nPartner site - https://partner.example\nAcme's homepage: acme.io\nOur site (since 2021): acme.co\nThe customer list mentions shop.example as a domain they bought.\n\n## Websites\n\n- acme-store.example\n- Reseller: reseller.example\n\n## Customers\n\n- bigco.example\n";
+        let got = company_domains(md, "Acme", &BTreeSet::new());
+        let want: BTreeSet<String> = ["acme.example", "acme.io", "acme.co", "acme-store.example"].iter().map(|d| d.to_string()).collect();
+        assert_eq!(got, want);
+        let mine: BTreeSet<String> = ["alex@gmail.com".to_string()].into();
+        let cs = vec![Company { id: "acme".into(), name: "Acme".into(), domains: got }, companies().remove(1)];
+        let m = meeting("alex@gmail.com", &[("dana@customer.example", "Dana")], "Quarterly check-in");
         assert_eq!(decide(&m, &Facts { companies: &cs, learned: &Learned::default(), mine: &mine }), Decision::Held);
     }
 

@@ -106,7 +106,7 @@ impl CallFiling {
                 let notes = central.as_ref()
                     .and_then(|c| std::fs::read_to_string(richos_core::company::company_file(c, &e.id)).ok())
                     .unwrap_or_default();
-                Company { id: e.id.to_string(), name: e.display_name.clone(), domains: cf::company_domains(&notes, &mine) }
+                Company { id: e.id.to_string(), name: e.display_name.clone(), domains: cf::company_domains(&notes, &e.display_name, &mine) }
             })
             .collect()
     }
