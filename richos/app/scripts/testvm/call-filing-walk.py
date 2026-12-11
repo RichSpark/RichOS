@@ -156,17 +156,16 @@ def build(folders, guest):
         def press_rightmost(self, title, seconds=30):
             """Press the right-most button carrying `title`: the card's answer or the filing line's
             list entry, never the sidebar's company row of the same name (the first walk's answer
-            went there). By the button's own action (`--nth`), else at its center."""
+            went there)."""
             end = time.monotonic() + seconds
             while time.monotonic() < end:
                 found = self.nodes('--title', title, '--role', 'AXButton', '--contains')
                 sized = [(i, n) for i, n in enumerate(found) if n.get('w') and n.get('h')]
                 if sized:
-                    i, n = max(sized, key=lambda p: p[1]['x'])
-                    try:
-                        self.ax('click', '--title', title, '--role', 'AXButton', '--contains', '--nth', str(i))
-                    except StepFailed:
-                        self.click_at(n['x'] + n['w'] / 2, n['y'] + n['h'] / 2)
+                    # At its center: an index into the tree's matches is not this list's order
+                    # (a run pressed the sidebar's company row that way).
+                    _, n = max(sized, key=lambda p: p[1]['x'])
+                    self.click_at(n['x'] + n['w'] / 2, n['y'] + n['h'] / 2)
                     return n
                 loose = [n for n in self.nodes('--title', title, '--contains') + self.nodes('--value', title, '--contains')
                          if n.get('w') and n.get('h') and n.get('w') < 400]
