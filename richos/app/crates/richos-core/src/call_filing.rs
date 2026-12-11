@@ -238,6 +238,11 @@ pub struct Meeting {
     pub labels: Vec<String>,
     #[serde(default)]
     pub starts_at: u64,
+    /// The invitation itself, the same on every copy of it on any of his calendars (the iCalUID
+    /// the service keys a meeting on), so two invitations that share a title and a start time are
+    /// never one meeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<String>,
 }
 
 impl Meeting {
@@ -559,23 +564,50 @@ pub fn teach_new(learned: &mut Learned, meeting: &Meeting, mine: &BTreeSet<Strin
 
 /// **One invitation on two of his calendars is one meeting** (review P1 #2: the prompt kept the
 /// first copy and its decision, and dropped the label on the other copy). The copies' decisions
-/// make one: his label on any copy wins; copies that agree keep their answer; copies naming two
-/// different companies (invited at two of his company addresses) are a two-company call.
+/// make one: his label on any copy wins; labels naming two different companies, copies naming
+/// two different companies (invited at two of his company addresses), or one copy that already
+/// names two, are a two-company call, asked once, whatever the copies' order (review
+/// rv-20261211T030127Z-9101bd54-076b #3); copies that agree keep their answer.
 pub fn merge_copies(decisions: &[&Decision]) -> Decision {
-    if let Some(label) = decisions.iter().find(|d| matches!(d, Decision::Filed { rung: Rung::Label, .. })) {
-        return (*label).clone();
-    }
-    let mut companies: Vec<String> = Vec::new();
-    for d in decisions {
-        if let Decision::Filed { home: Home::Company(id), .. } = d {
-            if !companies.contains(id) {
-                companies.push(id.clone());
+    let named = |only_labels: bool| -> (Vec<String>, Option<Rung>) {
+        let mut companies: Vec<String> = Vec::new();
+        let mut rung = None;
+        for d in decisions {
+            let ids: Vec<&String> = match d {
+                Decision::Filed { home: Home::Company(id), rung: r } if !only_labels || *r == Rung::Label => {
+                    rung.get_or_insert_with(|| r.clone());
+                    vec![id]
+                }
+                Decision::Two { first, second, rung: r } if !only_labels || *r == Rung::Label => {
+                    rung.get_or_insert_with(|| r.clone());
+                    vec![first, second]
+                }
+                _ => vec![],
+            };
+            for id in ids {
+                if !companies.contains(id) {
+                    companies.push(id.clone());
+                }
             }
         }
+        (companies, rung)
+    };
+    let (mut labeled, _) = named(true);
+    // Two labels name two companies: neither copy's order recommends one first.
+    labeled.sort();
+    match labeled.as_slice() {
+        [one] => return Decision::Filed { home: Home::Company(one.clone()), rung: Rung::Label },
+        [first, second, ..] => return Decision::Two { first: first.clone(), second: second.clone(), rung: Rung::Label },
+        [] => {}
     }
-    if companies.len() >= 2 {
-        let rung = decisions.iter().find_map(|d| match d { Decision::Filed { rung, .. } => Some(rung.clone()), _ => None }).unwrap_or(Rung::Named);
-        return Decision::Two { first: companies[0].clone(), second: companies[1].clone(), rung };
+    if let Some(two) = decisions.iter().find(|d| matches!(d, Decision::Two { .. })) {
+        // A copy that already names two companies: another copy's weaker fact for one of them
+        // never settles it.
+        return (*two).clone();
+    }
+    let (companies, rung) = named(false);
+    if let [first, second, ..] = companies.as_slice() {
+        return Decision::Two { first: first.clone(), second: second.clone(), rung: rung.unwrap_or(Rung::Named) };
     }
     decisions.iter().find(|d| matches!(d, Decision::Filed { .. })).or_else(|| decisions.first()).map(|d| (*d).clone()).unwrap_or(Decision::Held)
 }
@@ -600,10 +632,13 @@ pub fn decide_calendar(meetings: &BTreeMap<String, Meeting>, companies: &[Compan
         decided.insert(id.clone(), decision);
     }
     // One invitation on two of his calendars: every copy carries the copies' one decision,
-    // whichever copy the prompt kept.
+    // whichever copy the prompt kept. Copies are one invitation by its identity at one start,
+    // never by a shared title (review rv-20261211T024857Z-9101bd54-ce8e #2: two companies' own
+    // 9:00 "Weekly sync" are two meetings, each decided by itself).
     let mut groups: BTreeMap<(u64, String), Vec<String>> = BTreeMap::new();
     for (id, m) in meetings {
-        groups.entry((m.starts_at, m.title.clone())).or_default().push(id.clone());
+        let invitation = m.invitation.clone().unwrap_or_else(|| id.clone());
+        groups.entry((m.starts_at, invitation)).or_default().push(id.clone());
     }
     for ids in groups.values().filter(|ids| ids.len() > 1) {
         let merged = merge_copies(&ids.iter().filter_map(|id| decided.get(id)).collect::<Vec<_>>());
@@ -1236,6 +1271,24 @@ mod tests {
         assert!(matches!(merge_copies(&[&acme, &lumen]), Decision::Two { .. }));
         assert_eq!(merge_copies(&[&acme, &acme]), acme);
         assert_eq!(merge_copies(&[&Decision::Held, &acme]), acme);
+    }
+
+    /// Review rv-20261211T030127Z-9101bd54-076b #3: copies of one invitation whose labels name two
+    /// of his companies, in either order, are a two-company call, and a copy that already names two
+    /// companies stays one when another copy only has a weaker fact for one of them.
+    #[test]
+    fn copies_naming_two_companies_stay_a_two_company_call_whatever_their_order() {
+        let northwind = Decision::Filed { home: Home::Company("northwind".into()), rung: Rung::Label };
+        let lumen = Decision::Filed { home: Home::Company("lumen".into()), rung: Rung::Label };
+        for copies in [[&northwind, &lumen], [&lumen, &northwind]] {
+            let merged = merge_copies(&copies);
+            assert!(matches!(&merged, Decision::Two { rung: Rung::Label, first, second }
+                if [first.as_str(), second.as_str()].contains(&"northwind") && [first.as_str(), second.as_str()].contains(&"lumen")), "{merged:?}");
+        }
+        let two = Decision::Two { first: "northwind".into(), second: "lumen".into(), rung: Rung::OwnPeople { name: "Pat".into() } };
+        let weak = Decision::Filed { home: Home::Company("lumen".into()), rung: Rung::Named };
+        assert_eq!(merge_copies(&[&two, &weak]), two);
+        assert_eq!(merge_copies(&[&weak, &two]), two);
     }
 
     #[test]

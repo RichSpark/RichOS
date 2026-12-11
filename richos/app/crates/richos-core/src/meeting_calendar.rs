@@ -201,9 +201,11 @@ pub fn invitation_facts(zone: &Path) -> (BTreeMap<String, crate::call_filing::Me
         }
         // The series every week shares: Outlook's series master when it names one (each Outlook
         // occurrence has its own iCalUId), else the iCalUID Google gives every week alike.
+        // The invitation itself: the iCalUID every copy on any of his calendars shares.
+        let invitation = item["identityKey"].as_str().and_then(|k| k.splitn(4, ':').nth(3))
+            .and_then(|k| k.rsplit_once('|')).map(|(uid, _)| uid.to_string()).filter(|u| !u.is_empty());
         let series = s["seriesMasterId"].as_str().filter(|m| !m.is_empty()).map(|m| format!("outlook-series:{m}"))
-            .or_else(|| item["identityKey"].as_str().and_then(|k| k.splitn(4, ':').nth(3))
-                .and_then(|k| k.rsplit_once('|')).map(|(uid, _)| uid.to_string()).filter(|u| !u.is_empty()));
+            .or_else(|| invitation.clone());
         out.insert(m.event_id.clone(), Meeting {
             series,
             title: m.title.clone(),
@@ -213,6 +215,7 @@ pub fn invitation_facts(zone: &Path) -> (BTreeMap<String, crate::call_filing::Me
             invited_as: selves.first().cloned(),
             labels,
             starts_at: m.starts_at,
+            invitation,
         });
     }
     // A vendor that marks no attendee as the calendar's own (Microsoft): the invitation went to
@@ -519,6 +522,42 @@ mod tests {
         let (meetings, _) = invitation_facts(&z.0);
         assert_eq!(meetings["microsoft:calendar:z:w1"].series, meetings["microsoft:calendar:z:w2"].series);
         assert_eq!(meetings["microsoft:calendar:z:w1"].series.as_deref(), Some("outlook-series:master-1"));
+    }
+
+    /// Review rv-20261211T024857Z-9101bd54-ce8e #2: two companies' own 9:00 "Weekly sync"
+    /// invitations share a title and a start but are two invitations, each decided by itself;
+    /// one invitation on two of his calendars is still one meeting, his label on either copy
+    /// deciding both.
+    #[test]
+    fn two_invitations_with_one_title_and_start_are_decided_apart_and_copies_of_one_together() {
+        use crate::call_filing::{decide_calendar, Company, Decision, Home, Learned, Rung};
+        let z = Zone::new("two-invitations");
+        std::fs::write(z.0.join("_oauth_client.json"), r#"{"accounts":[{"accountId":"owner@acme.example"},{"accountId":"owner@borealis.example"}]}"#).unwrap();
+        let invite = |event: &str, account: &str, uid: &str, at: u64, own: &str, label: &str| {
+            let mut item = google(&format!("google:calendar:{account}:{event}"), "Weekly sync", at, 1, false, &["dana@outside.example"]);
+            item["identityKey"] = json!(format!("google:calendar:{account}:{uid}|{at}"));
+            item["actors"]["author"] = json!({"email": "dana@outside.example"});
+            item["actors"]["attendees"] = json!([{"email": own, "orgRelation": "self"}, {"email": "dana@outside.example"}]);
+            item["content"]["structured"]["label"] = json!(label);
+            z.revision("google", event, "rev-1", item);
+        };
+        // Two separately booked meetings: Acme's at the Acme address, Borealis's labeled Borealis.
+        invite("acme-sync", "active", "acme-uid", 9_000_000, "owner@acme.example", "");
+        invite("borealis-sync", "second", "borealis-uid", 9_000_000, "owner@borealis.example", "Borealis");
+        // One invitation on two calendars: the copy on the second calendar carries his label.
+        invite("shared-a", "active", "shared-uid", 20_000_000, "owner@acme.example", "");
+        invite("shared-b", "second", "shared-uid", 20_000_000, "owner@borealis.example", "Borealis");
+        let companies = vec![
+            Company { id: "acme".into(), name: "Acme".into(), domains: ["acme.example".into()].into() },
+            Company { id: "borealis".into(), name: "Borealis".into(), domains: ["borealis.example".into()].into() },
+        ];
+        let (meetings, mine) = invitation_facts(&z.0);
+        let decided = decide_calendar(&meetings, &companies, &mine, &mut Learned::default());
+        let filed = |id: &str, rung: Rung| Decision::Filed { home: Home::Company(id.into()), rung };
+        assert_eq!(decided["google:calendar:active:acme-sync"], filed("acme", Rung::OwnAddress));
+        assert_eq!(decided["google:calendar:second:borealis-sync"], filed("borealis", Rung::Label));
+        assert_eq!(decided["google:calendar:active:shared-a"], filed("borealis", Rung::Label));
+        assert_eq!(decided["google:calendar:second:shared-b"], filed("borealis", Rung::Label));
     }
 
     #[test]
