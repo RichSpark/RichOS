@@ -32,7 +32,7 @@ STEPS (in the guest, never on the host's screen):
             Stop; the notes arrive in that meeting's own conversation in that company with the line
             "Filed under ... The invitation went to your ... address." (pictured)
   dismiss   another app takes the microphone with nothing due; he picks the second company on the
-            prompt and presses Not this one (review rv-20261211T024857Z-9101bd54-ce8e #1: that pick
+            prompt and dismisses it, Not this one then the voice bar's x (review rv-20261211T024857Z-9101bd54-ce8e #1: that pick
             must not reach the next, unrelated call, which the held step then is)
   held      another app takes the microphone with nothing due: "Rich files it after the call."
             (pictured); recorded ("No company yet", pictured); the notes stay in RichBrief and Rich
@@ -256,14 +256,20 @@ def build(folders, guest):
             return {'launched': launched, 'app_log': self.applog,
                     'decided': self.g("grep 'synced meetings decided' " + shlex.quote(self.applog) + " | tail -1").strip()}
 
+        def panel_has(self, words):
+            """`words` on the meeting panel itself, never the main window behind it (its sidebar
+            names every company: the first run of these steps read a company there as the prompt's)."""
+            inside = ('--in', 'window', 'RichOS meeting notes')
+            return bool(self.nodes('--value', words, '--contains', *inside) or self.nodes('--title', words, '--contains', *inside))
+
         def prompt_names(self, state, expected, other, seconds=180):
-            """The calendar prompt's company line names `expected` and never `other` (both themes)."""
+            """The calendar prompt's company line names `expected` and never `other`, read on the
+            panel; pictured in both themes."""
             if not self.panel_says('Notes go to', seconds):
                 self.shot(state + '-no-prompt.png')
                 raise StepFailed('no calendar prompt with "Notes go to": ' + self.tail())
-            seen = self.both(state, expected)
-            wrong = self.text_on_screen(other)
-            return seen, wrong
+            self.both(state, 'Notes go to')
+            return self.panel_has(expected), self.panel_has(other)
 
         def panel_click(self, title, seconds=30):
             """Press a control on the meeting panel whatever its role: the company line's button opens
@@ -280,8 +286,13 @@ def build(folders, guest):
             raise StepFailed(f'no "{title}" on the meeting panel: {last}')
 
         def dismiss_prompt(self):
+            """Not this one sets the prompt aside as the voice bar; its x closes it for good, the
+            app's not-this-one answer (meeting-panel.js)."""
             self.panel_press('Not this one')
-            self.wait_hidden(30)
+            time.sleep(1)
+            self.panel_click('Close this prompt for good')
+            if not self.wait_hidden(30):
+                raise StepFailed('the prompt did not go away after its x was pressed')
 
         # ---- steps -----------------------------------------------------------------------------
         def seed(self):
@@ -389,7 +400,7 @@ def build(folders, guest):
             return ev
 
         def dismiss(self):
-            """A company picked on a no-calendar prompt that then goes away (Not this one)."""
+            """A company picked on a no-calendar prompt that he then dismisses."""
             sid, sname, _ = SECOND
             self.wait_hidden(60)
             self.start_mic()
@@ -543,7 +554,7 @@ def build(folders, guest):
                        'series_after_sync': self.read_json(self.corpus() + '/ceo/call-filing/facts.json').get('series', {}).get('uid-weekly')})
             self.facts['series'] = ev
             self.save()
-            if not all(seen.values()) or wrong:
+            if not seen or wrong:
                 raise StepFailed('next week did not prompt for ' + sname + ' after the sync: ' + json.dumps(ev)[:2000])
             return ev
 
@@ -564,7 +575,7 @@ def build(folders, guest):
             ev.update({'prompt_named_first': seen, 'prompt_named_second': wrong})
             self.facts['twins'] = ev
             self.save()
-            if not all(seen.values()) or wrong:
+            if not seen or wrong:
                 raise StepFailed("the first invitation's prompt took the other invitation's label: " + json.dumps(ev)[:2000])
             return ev
 
@@ -587,7 +598,7 @@ def build(folders, guest):
                 self.save()
                 raise StepFailed('copies labeled for two companies did not prompt as a two-company call: ' + self.tail())
             seen = self.both('c-copies', 'Rich asks after the call')
-            names = {'first': self.text_on_screen(fname), 'second': self.text_on_screen(sname)}
+            names = {'first': self.panel_has(fname), 'second': self.panel_has(sname)}
             self.dismiss_prompt()
             ev.update({'two_company_line': seen, 'names_on_prompt': names})
             self.facts['copies'] = ev
