@@ -61,6 +61,34 @@ struct Upcoming {
     mine: BTreeSet<String>,
 }
 
+impl Upcoming {
+    /// Where an upcoming call would go now: his choice on its prompt, else the ladder's answer.
+    fn planned(&self, event_id: Option<&str>) -> (Filing, bool) {
+        let key = event_id.unwrap_or(UNSCHEDULED);
+        let meeting = event_id.and_then(|e| self.meetings.get(e)).cloned();
+        if let Some(choice) = self.chosen.get(key) {
+            let filing = match choice {
+                Some(home) => Filing { home: Some(home.clone()), rung: Some(Rung::Chose), two: None, meeting },
+                None => Filing::held(None, meeting),
+            };
+            return (filing, true);
+        }
+        match event_id.and_then(|e| self.decided.get(e)) {
+            Some(d) => (Filing::of(d.clone(), meeting), false),
+            None => (Filing::held(None, meeting), false),
+        }
+    }
+
+    /// **A choice belongs to its prompt** (review rv-20261211T024857Z-9101bd54-ce8e #1). Take Notes
+    /// keeps it for the recording starting now; any other end of the prompt (Not this one, the
+    /// call ending, the meeting withdrawn) forgets it, so it never files another call.
+    fn prompt_closed(&mut self, event_id: Option<&str>, notes_taken: bool) {
+        if !notes_taken {
+            self.chosen.remove(event_id.unwrap_or(UNSCHEDULED));
+        }
+    }
+}
+
 /// The one instance of this launch: the question host answers a held call's question with it,
 /// and holds no app handle of its own.
 static INSTANCE: std::sync::OnceLock<Arc<CallFiling>> = std::sync::OnceLock::new();
@@ -168,20 +196,12 @@ impl CallFiling {
 
     /// Where an upcoming call would go now: his choice, else the ladder's answer.
     fn planned(&self, event_id: Option<&str>) -> (Filing, bool) {
-        let up = self.upcoming.lock().unwrap();
-        let key = event_id.unwrap_or(UNSCHEDULED);
-        let meeting = event_id.and_then(|e| up.meetings.get(e)).cloned();
-        if let Some(choice) = up.chosen.get(key) {
-            let filing = match choice {
-                Some(home) => Filing { home: Some(home.clone()), rung: Some(Rung::Chose), two: None, meeting },
-                None => Filing::held(None, meeting),
-            };
-            return (filing, true);
-        }
-        match event_id.and_then(|e| up.decided.get(e)) {
-            Some(d) => (Filing::of(d.clone(), meeting), false),
-            None => (Filing::held(None, meeting), false),
-        }
+        self.upcoming.lock().unwrap().planned(event_id)
+    }
+
+    /// The prompt for `event_id` went away; `notes_taken`: by Take Notes, recording it now.
+    pub fn prompt_closed(&self, event_id: Option<&str>, notes_taken: bool) {
+        self.upcoming.lock().unwrap().prompt_closed(event_id, notes_taken);
     }
 
     /// The prompt's company line (round 146, "Before the call"), or nothing with one company.
@@ -956,6 +976,23 @@ mod tests {
         std::fs::write(dir.path().join(meeting_notes::BRIEF_FILE), "**Supplier terms · 7 December 2026**\n\n**Decisions:** None recorded.\n").unwrap();
         assert_eq!(brief_title(dir.path()).as_deref(), Some("Supplier terms"));
         assert_eq!(call_id(&dir.path().join("2026-12-07T09-30-00Z--system--call")), "2026-12-07T09-30-00Z--system--call");
+    }
+
+    /// Review rv-20261211T024857Z-9101bd54-ce8e #1: a company chosen on a no-calendar prompt that
+    /// went away without notes never files the next, unrelated call; Take Notes keeps it.
+    #[test]
+    fn a_choice_on_a_prompt_that_went_away_never_files_the_next_call() {
+        let borealis = Home::Company("borealis".into());
+        let mut up = Upcoming::default();
+        up.chosen.insert(UNSCHEDULED.into(), Some(borealis.clone()));
+        up.prompt_closed(None, false);
+        assert_eq!(up.planned(None), (Filing::held(None, None), false));
+        up.chosen.insert("event-1".into(), Some(borealis.clone()));
+        up.prompt_closed(Some("event-1"), false);
+        assert_eq!(up.planned(Some("event-1")).0.home, None);
+        up.chosen.insert(UNSCHEDULED.into(), Some(borealis.clone()));
+        up.prompt_closed(None, true);
+        assert_eq!(up.planned(None), (Filing { home: Some(borealis), rung: Some(Rung::Chose), two: None, meeting: None }, true));
     }
 
     #[test]

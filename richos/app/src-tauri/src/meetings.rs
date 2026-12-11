@@ -743,6 +743,7 @@ impl Meetings {
     // ---- what the monitor decided ------------------------------------------------------------
 
     fn apply(&self, actions: Vec<Action>) {
+        let notes_taken = takes_notes(&actions);
         for action in actions {
             // One line per decision, so a walk's app log says what the monitor did and when.
             eprintln!("[richos] meeting notes: {action:?}");
@@ -763,6 +764,7 @@ impl Meetings {
                 }
                 Action::HidePrompt => {
                     let prompting = matches!(self.inner.lock().unwrap().view, PanelView::Prompt { .. } | PanelView::Problem { .. });
+                    self.prompt_closed(notes_taken);
                     if prompting {
                         self.show(PanelView::Hidden);
                     }
@@ -779,6 +781,18 @@ impl Meetings {
             }
         }
         self.publish_state();
+    }
+
+    /// The prompt on the panel goes away: a company he chose on it goes with it unless Take
+    /// Notes is recording that call now (`call_filing_host.rs` `Upcoming::prompt_closed`).
+    fn prompt_closed(&self, notes_taken: bool) {
+        let event = {
+            let mut inner = self.inner.lock().unwrap();
+            if matches!(inner.view, PanelView::Prompt { .. }) { inner.prompt_event.take() } else { None }
+        };
+        if let (Some(event), Some(filing)) = (event, crate::call_filing_host::get(&self.app)) {
+            filing.prompt_closed(event.as_deref(), notes_taken);
+        }
     }
 
     fn show(&self, view: PanelView) {
@@ -2161,6 +2175,12 @@ impl Inner {
 
 /// Is a call filed nowhere (held, or not a company call)? Only a recording made since call
 /// filing existed: an older one keeps the old path.
+/// One batch of the monitor's decisions takes notes from the prompt it hides: Take Notes (and a
+/// manual start or a retry) hides the prompt and starts the recording together.
+fn takes_notes(actions: &[Action]) -> bool {
+    actions.iter().any(|action| matches!(action, Action::StartCapture { .. }))
+}
+
 fn held(facts: &MeetingFacts) -> bool {
     facts.filing.as_ref().is_some_and(|f| f.home.as_ref().and_then(Home::company).is_none())
 }
@@ -2315,6 +2335,7 @@ pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -
     // The panel is closed by `show`, the one place that emits the page's transition, and never
     // by writing the view behind its back (second review rv-20261013T100322Z-8bfcf4fe-37ac #2).
     if hides_panel(&answer, &view, &actions) {
+        m.prompt_closed(false);
         m.show(PanelView::Hidden);
     }
     m.apply(actions);
@@ -2409,6 +2430,30 @@ pub fn meeting_state(app: AppHandle) -> MeetingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review rv-20261211T024857Z-9101bd54-ce8e #1: only the batch that records the prompt's call
+    /// keeps the company chosen on it; Not this one and the call ending forget it.
+    #[test]
+    fn only_take_notes_keeps_the_company_chosen_on_the_prompt() {
+        let started = WatchLine::Started { pid: 10, family: "us.zoom.xos".into(), app: Some("zoom.us".into()), at: 0 };
+        let stopped = WatchLine::Stopped { pid: 10, family: "us.zoom.xos".into(), exited: false, at: 30_000 };
+        // Not this one.
+        let mut monitor = MeetingMonitor::new();
+        assert!(monitor.watch(&started, 0).iter().any(|a| matches!(a, Action::ShowPrompt(_))));
+        let dismissed = monitor.input(Input::NotThisOne);
+        assert!(dismissed.contains(&Action::HidePrompt) && !takes_notes(&dismissed), "{dismissed:?}");
+        // The call ends with the prompt still up.
+        let mut monitor = MeetingMonitor::new();
+        monitor.watch(&started, 0);
+        monitor.watch(&stopped, 30_000);
+        let ended = monitor.tick(30_000 + richos_core::meeting::END_GRACE_MS);
+        assert!(ended.contains(&Action::HidePrompt) && !takes_notes(&ended), "{ended:?}");
+        // Take Notes.
+        let mut monitor = MeetingMonitor::new();
+        monitor.watch(&started, 0);
+        let taken = monitor.input(Input::TakeNotes);
+        assert!(taken.contains(&Action::HidePrompt) && takes_notes(&taken), "{taken:?}");
+    }
 
     #[test]
     fn a_failed_attempt_checkpoint_ends_the_run_before_backoff() {
