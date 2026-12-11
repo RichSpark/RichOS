@@ -400,7 +400,6 @@ impl Store {
             validate(input)?;
         }
         crate::question_engine::check(scope, &inputs, budget)?;
-        let remaining = inputs.len();
         self.transaction(true, |d| {
             if d.deleted.contains(&scope.thread_id) {
                 return Err("This conversation was deleted.".into());
@@ -411,58 +410,61 @@ impl Store {
                     return Err("The user stopped this assignment.".into());
                 }
             }
-            let set_id = id();
-            let questions: Vec<_> = inputs
-                .into_iter()
-                .enumerate()
-                .map(|(index, input)| {
-                    let options: Vec<_> = input
-                        .options
-                        .into_iter()
-                        .map(|o| AnswerOption {
-                            id: id(),
-                            label: o.label,
-                            description: o.description,
-                        })
-                        .collect();
-                    Question {
-                        id: id(),
-                        set_id: set_id.clone(),
-                        entity_id: scope.entity_id.clone(),
-                        thread_id: scope.thread_id.clone(),
-                        turn_id: scope.turn_id.clone(),
-                        asker: scope.asker.clone(),
-                        obligation_id: scope.obligation_id.clone(),
-                        session_id: scope.session_id.clone(),
-                        text: input.text,
-                        recommended: input.recommended.map(|i| options[i].id.clone()),
-                        options,
-                        multiple: input.multiple,
-                        free_answer: input.free_answer,
-                        state: State::Open,
-                        answer: None,
-                        revision: 0,
-                        delivered: false,
-                        awaiting_taker: false,
-                        ended_before_taken: false,
-                        handoff_started: false,
-                        waiting_for_turn: false,
-                        remaining,
-                        set_index: index + 1,
-                        set_count: remaining,
-                        withdrawal_reason: None,
-                        order: None,
-                        created_at: now(),
-                        updated_at: now(),
-                        shown: None,
-                    }
-                })
-                .collect();
-            d.scopes.insert(set_id, scope.clone());
-            d.questions.extend(questions.clone());
-            Ok(questions)
+            Ok(insert(d, scope, inputs))
         })
     }
+    /// **A question the app itself asks and answers, in no conversation** (richos-hq
+    /// `docs/prds/2026-12-10-call-to-company.md`, "The question"; design round 146): which
+    /// company a held call was for. A held call is in no company, so there is no conversation to
+    /// put the card in and no Rich session to hand the answer to. It is kept HERE all the same,
+    /// so it reaches the phone, its notification and Oldest open question like every other card:
+    /// scoped to his own area ([`OWN_AREA`]) and to the call (`call:<id>`, [`call_thread`]),
+    /// asked by [`RICHBRIEF_ASKER`]. Neither delivery worker takes it (one takes only the front
+    /// desk's answers, the other only answers in a conversation that exists); the app files the
+    /// call from the answer and records that it has it ([`Self::app_taken`]).
+    pub fn ask_app(&self, call_id: &str, input: QuestionInput) -> Result<Question> {
+        validate_app(&input)?;
+        let thread = call_thread(call_id);
+        let scope = AskScope {
+            root: self.directory.clone(), entity_id: OWN_AREA.into(), thread_id: thread.clone(),
+            turn_id: call_id.into(), asker: RICHBRIEF_ASKER.into(), obligation_id: None,
+            session_id: RICHBRIEF_ASKER.into(), engine: None, entity_root: None, app_run: None,
+        };
+        self.transaction(true, |d| {
+            if let Some(open) = d.questions.iter().find(|q| q.thread_id == thread && q.state == State::Open) {
+                return Ok(open.clone());
+            }
+            Ok(insert(d, &scope, vec![input]).remove(0))
+        })
+    }
+
+    /// Every app-owned question, newest first.
+    pub fn app_questions(&self) -> Result<Vec<Question>> {
+        let mut out = self.transaction(false, |d| Ok(d.questions.iter()
+            .filter(|q| is_app_owned(&q.thread_id)).cloned().collect::<Vec<_>>()))?;
+        out.sort_by_key(|q| std::cmp::Reverse(q.created_at));
+        Ok(out)
+    }
+
+    /// The app filed the call from this answer: it has it, so the card says so on every surface.
+    pub fn app_taken(&self, question: &str) -> Result<()> {
+        self.transaction(true, |d| {
+            for q in d.questions.iter_mut().filter(|q| q.id == question && is_app_owned(&q.thread_id)) {
+                if q.state == State::Answered && !q.delivered {
+                    q.delivered = true;
+                    q.updated_at = now();
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The call was filed another way (a press on the panel, a move, Rich told to): the open
+    /// question is withdrawn everywhere at once.
+    pub fn app_settled(&self, call_id: &str, reason: &str) -> Result<()> {
+        self.close(OWN_AREA, &call_thread(call_id), Some(RICHBRIEF_ASKER), reason, false)
+    }
+
     /// The highest input order saved with an answer. A restarted app advances past it, so no
     /// new input is given the order of an answer that has not reached Rich yet.
     pub fn highest_order(&self) -> Result<Option<u64>> {
@@ -1151,6 +1153,93 @@ impl Question {
             "visibility":"ceo","createdAt":self.created_at,"sequence":self.created_at,"text":self.render(),"question":self.public_value()})
     }
 }
+/// Mint ids for the options and the questions of one set, and keep them with their scope.
+fn insert(d: &mut Data, scope: &AskScope, inputs: Vec<QuestionInput>) -> Vec<Question> {
+    let remaining = inputs.len();
+    let set_id = id();
+    let questions: Vec<_> = inputs
+        .into_iter()
+        .enumerate()
+        .map(|(index, input)| {
+            let options: Vec<_> = input
+                .options
+                .into_iter()
+                .map(|o| AnswerOption {
+                    id: id(),
+                    label: o.label,
+                    description: o.description,
+                })
+                .collect();
+            Question {
+                id: id(),
+                set_id: set_id.clone(),
+                entity_id: scope.entity_id.clone(),
+                thread_id: scope.thread_id.clone(),
+                turn_id: scope.turn_id.clone(),
+                asker: scope.asker.clone(),
+                obligation_id: scope.obligation_id.clone(),
+                session_id: scope.session_id.clone(),
+                text: input.text,
+                recommended: input.recommended.map(|i| options[i].id.clone()),
+                options,
+                multiple: input.multiple,
+                free_answer: input.free_answer,
+                state: State::Open,
+                answer: None,
+                revision: 0,
+                delivered: false,
+                awaiting_taker: false,
+                ended_before_taken: false,
+                handoff_started: false,
+                waiting_for_turn: false,
+                remaining,
+                set_index: index + 1,
+                set_count: remaining,
+                withdrawal_reason: None,
+                order: None,
+                created_at: now(),
+                updated_at: now(),
+                shown: None,
+            }
+        })
+        .collect();
+    d.scopes.insert(set_id, scope.clone());
+    d.questions.extend(questions.clone());
+    questions
+}
+
+/// The asker of an app-owned question ([`Store::ask_app`]).
+pub const RICHBRIEF_ASKER: &str = "RichBrief";
+/// The scope of an app-owned question: his own area, under no company. Not an entity id shape
+/// a company can have (it is refused nowhere because nothing resolves it as a company).
+pub const OWN_AREA: &str = "own-area";
+/// A held call's question scope. A conversation id is never shaped like this.
+pub fn call_thread(call_id: &str) -> String {
+    format!("call:{call_id}")
+}
+/// The call an app-owned question is about.
+pub fn call_of(thread: &str) -> Option<&str> {
+    thread.strip_prefix("call:").filter(|id| !id.is_empty())
+}
+pub fn is_app_owned(thread: &str) -> bool {
+    call_of(thread).is_some()
+}
+/// An app-owned question lists every company, so it may hold more than four answers, and a
+/// company's name is its own description.
+fn validate_app(q: &QuestionInput) -> Result<()> {
+    if q.text.trim().is_empty() || q.text.len() > 4096 {
+        return Err("Write a question of at most 4096 bytes.".into());
+    }
+    if !(2..=16).contains(&q.options.len()) || q.recommended.is_some_and(|i| i >= q.options.len()) {
+        return Err("Provide two to sixteen answers.".into());
+    }
+    let mut labels = std::collections::BTreeSet::new();
+    if q.options.iter().any(|o| o.label.trim().is_empty() || o.label.len() > 256 || !labels.insert(o.label.trim().to_lowercase())) {
+        return Err("Use distinct, short answers.".into());
+    }
+    Ok(())
+}
+
 fn validate(q: &QuestionInput) -> Result<()> {
     if q.text.trim().is_empty() || q.text.len() > 4096 {
         return Err("Write a question of at most 4096 bytes.".into());

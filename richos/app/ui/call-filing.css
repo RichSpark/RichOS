@@ -1,0 +1,133 @@
+/* CALL FILING: which company a call belongs to (the CEO's chosen design, richos-hq
+   design/mockups/rounds/round-146, `build/mockup.css` part 1, ported as drawn). The company on
+   RichBrief's prompt and recording panel, the filing line above a call's notes, the list it opens,
+   the list of calls and the call's own page in RichBrief, and the link in the other company.
+   Every color is one of the app's own tokens. Nothing readable is under 16px. Contrast in both
+   themes was measured by the round (`audit/contrast.json`): every text pair at or above 4.5:1,
+   every indicator at or above 3:1.
+   Declared, not readable text: the filing line's buttons while a move runs are inactive and drawn
+   at 55% (WCAG 1.4.3 exempts an inactive control), as the round's README declares. */
+
+@keyframes cc-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes cc-breathe { 0%, 100% { opacity: .35; transform: scale(.85); } 50% { opacity: 1; transform: scale(1); } }
+
+/* ---- 1a. the floating panel ---- */
+#fl { --line-control: #6b7ea8; }
+:root[data-theme="light"] #fl { --line-control: #767c8d; }
+
+/* THE COMPANY LINE on the prompt: what the notes will be filed under, and the one control that
+   changes it. It is the card's last line of text, above Take Notes. */
+.fl-co { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin: 9px 0 0; font-size: 1rem; line-height: 1.4; color: var(--ink-soft); }
+.fl-co-k { color: var(--ink-soft); }
+.fl-co-b, .fl-rec-co, .cc-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line-control); border-radius: 7px; background: none;
+  padding: 3px 7px 3px 8px; font: inherit; font-size: 1rem; font-weight: 600; line-height: 1.35; color: var(--ink); cursor: pointer; white-space: nowrap; }
+.fl-co-b > span, .fl-rec-co > span { overflow: hidden; text-overflow: ellipsis; }
+.fl-co-b:hover, .fl-rec-co:hover { border-color: var(--gold); background: var(--gold-soft); }
+.fl-co-b:focus-visible, .fl-rec-co:focus-visible, .fl-pick-o:focus-visible, .fl-ask-o:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.cc-ico { flex: none; width: 16px; height: 16px; color: var(--gold-text); }
+.cc-chev { flex: none; width: 12px; height: 12px; color: var(--ink-soft); transition: transform .2s ease; }
+[aria-expanded="true"] > .cc-chev { transform: rotate(180deg); }
+.fl-co-b.is-open, .fl-rec-co.is-open { border-color: var(--gold); }
+
+/* THE LIST inside the panel. The panel is its own small window, so the list opens in the panel
+   and the panel grows downward; nothing above it moves. */
+.fl-pick { margin: 12px -4px -3px; padding-top: 8px; border-top: 1px solid var(--line); animation: cc-in .28s cubic-bezier(.22,.61,.36,1) both; }
+.fl-pick-h { margin: 0 4px 4px; font-size: 1rem; color: var(--ink-soft); }
+.fl-pick-o, .cc-menu-o { display: grid; grid-template-columns: 16px 1fr 16px; align-items: center; column-gap: 10px; width: 100%; box-sizing: border-box; min-height: 38px; padding: 6px 8px; border: 0; border-radius: 7px;
+  background: none; font: inherit; font-size: 1rem; line-height: 1.35; color: var(--ink); text-align: left; cursor: pointer; }
+.fl-pick-o:hover, .cc-menu-o:hover { background: var(--gold-soft); }
+.fl-pick-o b, .cc-menu-o b { font-weight: 600; }
+.fl-pick-o small, .cc-menu-o small { display: block; font-size: 1rem; color: var(--ink-soft); }
+.cc-check { width: 16px; height: 16px; color: var(--gold-text); visibility: hidden; }
+[aria-selected="true"] > .cc-check { visibility: visible; }
+.fl-pick-sep, .cc-menu-sep { height: 1px; margin: 5px 4px; background: var(--line); }
+.cc-ico--none { color: var(--ink-soft); }
+
+/* the recording panel: the company sits with the label, in the part that folds away, so Stop, the
+   time and Ask Rich never move (the app's rule) */
+.fl-rec-fold > .fl-rec-lead { display: flex; align-items: center; gap: 9px; }
+#fl.is-rec.has-pick { border-radius: 14px; padding-bottom: 9px; }
+#fl.is-rec .fl-pick { margin: 9px 0 0 -7px; }
+#fl.is-rec .fl-pick-h { margin-left: 8px; }
+#fl.is-rec .fl-note { white-space: normal; }
+
+/* THE QUESTION on the panel, after the call: the companies are the answers, one press each */
+.fl-ask-list { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.fl-ask-o { display: grid; grid-template-columns: 16px 1fr; align-items: center; column-gap: 10px; width: 100%; box-sizing: border-box; min-height: 40px; padding: 7px 12px; border: 1px solid var(--line-control); border-radius: 8px;
+  background: none; font: inherit; font-size: 1rem; font-weight: 600; line-height: 1.35; color: var(--ink); text-align: left; cursor: pointer; }
+.fl-ask-o:hover { border-color: var(--gold); background: var(--gold-soft); }
+.fl-ask-o em { display: block; font-style: normal; font-weight: 500; color: var(--gold-text); }
+.fl-ask-o.is-none { font-weight: 500; }
+.fl-actions .fl-later { color: var(--ink-soft); }
+
+/* ---- 1b. the filing line on the notes ---- */
+/* Every line Rich sends unprompted gets a slot and only a call's notes fill it. An empty one takes
+   no room: its row gap left a conversation 324px short of the bottom when he reached out (measured
+   on contrast.js's suite-card-on surface, thread top -31px with it against -355px without). */
+.cc-slot:empty { display: none; }
+.cc-filed { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; width: fit-content; max-width: min(46rem, 100%); box-sizing: border-box; margin: 4px 0 14px; padding: 9px 10px 9px 13px;
+  border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-raised); font-size: 1rem; line-height: 1.45; color: var(--ink-soft); }
+.cc-filed > .cc-ico { width: 18px; height: 18px; }
+.cc-filed-t { flex: 1 1 14rem; min-width: 0; margin: 0; }
+.cc-filed-t b { font-weight: 600; color: var(--ink); }
+.cc-filed-acts { display: flex; gap: 8px; margin-left: auto; }
+.cc-filed .desk-btn { padding: 5px 12px; color: var(--ink); white-space: nowrap; }
+.cc-filed .desk-btn:hover { color: var(--ink); border-color: var(--gold); background: var(--gold-soft); }
+.cc-filed .desk-btn[disabled] { cursor: default; opacity: .55; }   /* an inactive control while the move runs (WCAG 1.4.3 exempts it; declared above) */
+.cc-filed .desk-btn:focus-visible, .cc-menu-o:focus-visible, .cc-call:focus-visible, .cc-back:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+/* A GUESS IS MARKED: a dashed gold edge and the words "Rich's guess" in front. Never color alone. */
+.cc-filed.is-guess { border: 1px dashed var(--gold); }
+.cc-tag { display: inline-block; margin-right: 6px; padding: 0 7px; border: 1px solid var(--gold); border-radius: 999px; font-weight: 600; color: var(--gold-text); white-space: nowrap; }
+.cc-filed.is-held { border-left: 3px solid var(--gold); }
+.cc-filed.is-failed .cc-filed-t b { color: var(--danger); }
+.cc-filed.is-old { background: none; border-color: var(--line-soft); }
+.cc-pulse { flex: none; width: 9px; height: 9px; margin: 0 4px; border-radius: 50%; background: var(--gold); animation: cc-breathe 1.4s ease-in-out infinite; }
+.cc-learn { flex: 1 1 100%; margin: 0; padding-left: 30px; color: var(--ink-soft); }
+
+/* the list in the main window: a menu under Change */
+.cc-menu { position: absolute; right: 8px; top: calc(100% + 6px); z-index: 30; width: 22.5rem; max-width: calc(100vw - 40px); box-sizing: border-box; padding: 8px; border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--surface-raised); box-shadow: 0 18px 44px -18px rgba(0, 0, 0, .55); color: var(--ink); animation: cc-in .2s ease both; }
+.cc-menu-h { margin: 2px 8px 6px; font-size: 1rem; font-weight: 600; color: var(--ink); }
+.cc-menu-f { margin: 6px 8px 2px; font-size: 1rem; line-height: 1.45; color: var(--ink-soft); }
+
+/* ---- 1c. RichBrief: your calls ---- */
+.cc-calls { display: flex; flex-direction: column; margin: 0 0 20px; }
+.cc-calls[hidden] { display: none; }
+.cc-calls-h { display: flex; align-items: baseline; gap: 12px; margin: 0 0 4px; font-size: 1.0625rem; font-weight: 650; color: var(--ink); }
+.cc-calls-h span { font-weight: 400; font-size: 1rem; color: var(--ink-soft); }
+.cc-call { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr) minmax(0, 17.5rem); align-items: start; column-gap: 16px; width: 100%; box-sizing: border-box; padding: 11px 10px; border: 0; border-top: 1px solid var(--line-soft);
+  border-radius: 0; background: none; font: inherit; font-size: 1rem; line-height: 1.45; color: var(--ink-soft); text-align: left; cursor: pointer; }
+.cc-call:hover { background: var(--tint-weak); }
+.cc-call b { display: block; font-weight: 600; color: var(--ink); }
+.cc-call-w { font-variant-numeric: tabular-nums; }
+.cc-call-co { display: flex; flex-direction: column; gap: 2px; }
+.cc-call-co b { display: flex; align-items: center; gap: 7px; }
+.cc-call.is-held { border: 1px solid var(--gold); border-radius: 10px; background: var(--gold-soft); margin-bottom: 6px; }
+.cc-call.is-held + .cc-call { border-top-color: transparent; }
+.cc-call.is-held .cc-call-co b { color: var(--ink); }
+.cc-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--gold-text); }
+
+/* the call's own page in RichBrief: a call that is in no company (waiting, or not a company call) */
+.cc-sheet { max-width: 46rem; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.cc-sheet[hidden] { display: none; }
+.cc-back { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px 4px 2px; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 1rem; color: var(--ink-soft); cursor: pointer; }
+.cc-back:hover { color: var(--ink); }
+.cc-back svg { width: 16px; height: 16px; }
+.cc-sheet h2 { margin: 0; font-family: var(--font-serif); font-weight: 400; font-size: 2rem; line-height: 1.2; color: var(--ink); }
+.cc-sheet-meta { margin: -8px 0 0; font-size: 1rem; color: var(--ink-soft); }
+.cc-sheet .cc-filed, .cc-sheet .question-card { margin: 0; }
+.cc-sheet .question-card { max-width: none; animation: none; }
+.cc-sheet .tl-prose { font-size: 1.125rem; line-height: 1.6; color: var(--ink); }
+.cc-sheet .ask-hint { display: none; }
+.cc-sheet .ask-q { margin: 0; }
+.cc-sheet .question-row > .tl-rich-meta { display: none; }
+#brief-page.cc-on-sheet .bp-col { display: none; }
+
+/* the link in the other company (two companies in one call) */
+#cc-pointer[hidden] { display: none; }
+body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc-pointer-open #jump-latest { display: none; }
+#cc-pointer .cc-acts { display: flex; gap: 10px; flex-wrap: wrap; }
+#cc-pointer .desk-btn { padding: 7px 14px; color: var(--ink); }
+#cc-pointer .desk-btn--primary { border-color: var(--gold); background: var(--gold); color: var(--on-gold); font-weight: 600; }
+.nav-thread .cc-rail-sub { display: block; }
+.cc-needs-row .cc-rail-sub { display: block; font-size: 1rem; color: var(--ink-soft); }

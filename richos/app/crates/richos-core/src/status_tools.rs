@@ -134,6 +134,12 @@ pub fn tools() -> Value {
         ,{"name":crate::codex_bridge::TOOL,
           "description":"Coordinate Codex work for this company and conversation. connect: save a fresh task with original text and provenance, then run the returned dispatch_command from the work's directory. Use the existing locator for follow-ups. send: reply on that locator with a stable message_id and optional reply_to. read: inspect one pair including sent history before an uncertain retry. quota: read the active Codex CLI account’s usage windows, banked resets and credit balance.",
           "inputSchema":{"type":"object","required":["action"],"properties":{"action":{"enum":["connect","send","read","quota"]},"locator":{"type":"string"},"message_id":{"type":"string"},"text":{"type":"string"},"provenance":{"type":"string"},"reply_to":{"type":"string"},"direction":{"enum":["to-rich","to-codex"]},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}}
+        ,{"name":crate::call_filing::FILE_CALL_TOOL,
+          "description":"Move a recorded call to the company the CEO names or out of every company with \"Not a company call\". The whole call moves: recording, transcript, notes and what was learned from it; its notes leave the conversation they were in and arrive in the meeting's conversation in that company. Without call, it is the call whose notes are in this conversation; with call, a recent call of this company (or one not filed yet) by its title. Use only for a call he named and a company he said. Returns the line that says where it is now.",
+          "inputSchema":{"type":"object","required":["company"],"properties":{"company":{"type":"string"},"call":{"type":"string"}},"additionalProperties":false}}
+        ,{"name":crate::call_filing::CALL_RULE_TOOL,
+          "description":"Remember which of the CEO's companies calls with a person belong to (or \"Not a company call\"), as he stated it. Upcoming calls with that person are filed there from the next calendar sync. Does not move a call already filed; use file_call for that.",
+          "inputSchema":{"type":"object","required":["person","company"],"properties":{"person":{"type":"string"},"company":{"type":"string"}},"additionalProperties":false}}
         ,{"name":"sessions","description":"List recorded native Rich and Stu sessions in this company and conversation.",
           "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}
         ,{"name":"transcript","description":"Read original native session JSONL directly, including live messages, tool calls and results. No peer request or turn lock. Defaults to the latest 64 KiB; use byte offsets to page earlier content. Optional worker selects a native subagent transcript within that session.",
@@ -208,6 +214,10 @@ pub fn call(
             .map_err(|error| error.to_string());
     }
     if name == crate::codex_bridge::TOOL {return crate::codex_bridge::call(scope_path,&read_scope(scope_path)?,arguments)}
+    if name == crate::call_filing::FILE_CALL_TOOL || name == crate::call_filing::CALL_RULE_TOOL {
+        let scope = read_scope(scope_path)?;
+        return crate::call_filing::tool_request(&scope.state_root, &scope.entity_id, &scope.thread_id, name, arguments, std::time::Duration::from_secs(20));
+    }
     if name == "delegate" {return crate::session_tools::delegate(scope_path, &read_scope(scope_path)?, arguments)}
     if name == "send" {return crate::session_tools::send(scope_path, &read_scope(scope_path)?, arguments)}
     if name == "transcript" || name == "sessions" {
@@ -814,7 +824,17 @@ mod tests {
         let listed = listed["tools"].as_array().unwrap();
         let read_only = [crate::system_resources::TOOL, crate::suite_memory::TOOL, LOOK_TOOL_NAME, LIVE_MEETING_TOOL, "sessions", "transcript"];
         let peer_tools = ["send", "delegate", crate::codex_bridge::TOOL];
-        assert_eq!(listed.len(), read_only.len() + peer_tools.len());
+        // Rich's two call-filing tools act through the app; the company and conversation they
+        // act in are the host's, never an argument.
+        let call_tools = [crate::call_filing::FILE_CALL_TOOL, crate::call_filing::CALL_RULE_TOOL];
+        assert_eq!(listed.len(), read_only.len() + peer_tools.len() + call_tools.len());
+        for name in call_tools {
+            let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{name}");
+            for identity in ["entity_id", "thread_id", "state_root"] {
+                assert!(tool["inputSchema"]["properties"].get(identity).is_none(), "{name}: {identity} must remain host-owned");
+            }
+        }
         for name in read_only {
             let tool=listed.iter().find(|tool|tool["name"]==name).unwrap();
             assert_eq!(tool["annotations"]["readOnlyHint"],true,"{name}");

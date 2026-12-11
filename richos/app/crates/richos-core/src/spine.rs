@@ -3847,6 +3847,14 @@ impl Spine {
 
 
 
+    /// Withdraw a moved call's notes from the conversation it left ([`Ledger::withdraw_messages`],
+    /// richos-hq `docs/prds/2026-12-10-call-to-company.md` piece 4).
+    pub fn withdraw_messages(&mut self, thread_id: &str, turn_ids: &[String], hide_thread: bool) -> Result<(), SpineError> {
+        let binding = self.ledger.thread_binding(thread_id)?;
+        self.ledger.withdraw_messages(&binding, turn_ids, hide_thread)?;
+        Ok(())
+    }
+
     pub fn raise_proactive(
         &mut self,
         thread_id: Option<&str>,

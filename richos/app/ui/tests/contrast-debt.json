@@ -13,6 +13,7 @@
     }
   ],
   "unwalkedPanels": [
+    {"id": "cc-pointer", "why": "The link page of a call two of his companies were in (round 146, t-pointer) is built only when such a call is filed under the other company, which no shell fixture holds. It is made of the app's own pane pieces (pane-title, pane-line, desk-btn, the gold primary desk-btn) that this walk measures on every other pane, and round 146's audit (design/mockups/rounds/round-146/audit/contrast.json, state t-pointer) measured this page in both themes: every text pair at or above 4.5:1 and every edge at or above 3:1."},
     {
       "id": "nr-richos",
       "why": "My RichOS's place under the Mac square (round 109) is empty and hidden until Show My RichOS is switched on (off by default), and only then is the square, its card and its details built. Their text and indicators are measured in both themes by tests/richos-monitor.js, from the rendered colors: the rail's speed and Idle, the card's rows, app names, Not open and foot, the details' lines at 4.5:1, the bars and the idle ring at 3:1."

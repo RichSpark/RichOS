@@ -154,7 +154,9 @@
       }
     }
     const refresh=()=>{showRecovery();const cards=[...document.querySelectorAll('.question-card[data-state="open"]')];control.textContent=`${cards.length} question${cards.length===1?"":"s"} open`;control.hidden=!cards.length||cards.every(c=>{const r=c.getBoundingClientRect();return r.top>=0&&r.bottom<=zone.getBoundingClientRect().top;});};
-    const jump=()=>{const card=document.querySelector('.question-card[data-state="open"]');card?.scrollIntoView({block:"center"});card?.querySelector("button")?.focus();if(card){card.classList.remove("flash");void card.offsetWidth;card.classList.add("flash");}};
+    // A held call's company question is in no conversation (round 146): with no open card on
+    // screen, Oldest open question opens that call's page in RichBrief.
+    const jump=()=>{const card=document.querySelector('.question-card[data-state="open"]');if(!card&&window.RichCallFiling?.openQuestion?.())return;card?.scrollIntoView({block:"center"});card?.querySelector("button")?.focus();if(card){card.classList.remove("flash");void card.offsetWidth;card.classList.add("flash");}};
     control.onclick=jump;
     const rail=document.getElementById("rail-actions");
     if(rail){const jumpButton=node("button","Oldest open question","rail-action");jumpButton.id="nav-oldest-question";jumpButton.type="button";jumpButton.append(node("kbd","⌘J","rail-kbd"));jumpButton.onclick=jump;rail.append(jumpButton);}

@@ -11,6 +11,12 @@ pub fn store(state: &AppState) -> Store {
     Store::new(state.data_dir.join("engine-state")).with_swearmeter(state.swearmeter.cards())
 }
 pub fn payload(state: &AppState, thread: &str) -> Result<Value, String> {
+    // A held call's company question is in no conversation: the phone opens it as the call.
+    if richos_core::questions::is_app_owned(thread) {
+        return crate::call_filing_host::instance()
+            .ok_or_else(|| "Call filing is not available in this build.".to_string())?
+            .phone_payload(thread);
+    }
     let view = state.reader.snapshot();
     payload_in(&*view, &store(state), &crate::rich_files_host::root(state), thread)
 }
@@ -54,6 +60,20 @@ pub fn answer(
 ) -> Result<AnswerResult, String> {
     let view = state.reader.snapshot();
     let store = store(state);
+    // A held call's company question: the app takes the answer itself and files the call
+    // (richos-hq `docs/prds/2026-12-10-call-to-company.md`; questions.rs `ask_app`).
+    if let Some(call) = richos_core::questions::call_of(thread) {
+        let result = store.answer_from(richos_core::questions::OWN_AREA, thread, request, method, surface, (None, AnswerOrigin::Direct))?;
+        if let Some(q) = result.question.as_ref().filter(|q| q.state == State::Answered && !q.delivered) {
+            let label = q.answer.as_ref().and_then(|a| a.option_ids.first())
+                .and_then(|id| q.options.iter().find(|o| &o.id == id)).map(|o| o.label.clone()).unwrap_or_default();
+            let filing = crate::call_filing_host::instance().ok_or("Call filing is not available in this build.")?;
+            filing.answered(call, &label, surface == "phone")?;
+            store.app_taken(&q.id)?;
+        }
+        let fresh = store.app_questions()?.into_iter().find(|x| result.question.as_ref().is_some_and(|q| q.id == x.id));
+        return Ok(AnswerResult { outcome: result.outcome, question: fresh.or(result.question) });
+    }
     let binding = match view.ledger().thread_binding(thread) {
         Ok(binding) => binding,
         Err(error) => {
@@ -107,6 +127,9 @@ pub fn answer(
     Ok(result)
 }
 pub fn shown(state: &AppState, thread: &str, question: &str, surface: &str) -> Result<(), String> {
+    if richos_core::questions::is_app_owned(thread) {
+        return store(state).acknowledge(richos_core::questions::OWN_AREA, thread, question, surface);
+    }
     let view = state.reader.snapshot();
     let binding = view
         .ledger()
@@ -245,16 +268,16 @@ pub fn start(app: AppHandle) {
                     let mut witness_pending = false;
                     for q in questions {
                         witness_pending |= q.shown.as_ref().is_some_and(|s| !s.witness_written);
-                        let Ok(binding) = view.ledger().thread_binding(&q.thread_id) else {
-                            continue;
-                        };
-                        if binding.entity_id().as_str() != q.entity_id {
+                        // A held call's question has no conversation and no binding revision.
+                        let app_owned = richos_core::questions::is_app_owned(&q.thread_id) && q.entity_id == richos_core::questions::OWN_AREA;
+                        let binding = view.ledger().thread_binding(&q.thread_id).ok();
+                        if !app_owned && binding.as_ref().is_none_or(|b| b.entity_id().as_str() != q.entity_id) {
                             continue;
                         }
-                        let revision = view
+                        let revision = binding.map_or(0, |binding| view
                             .active_binding()
                             .filter(|b| b.thread_id() == q.thread_id)
-                            .map_or(binding.binding_revision(), |b| b.binding_revision());
+                            .map_or(binding.binding_revision(), |b| b.binding_revision()));
                         let signature = json!([
                             q.state,
                             q.revision,

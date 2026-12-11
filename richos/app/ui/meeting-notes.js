@@ -132,7 +132,8 @@
     if (!page) return;
     const recording = !!st?.recording;
     icon.hidden = !st?.available;
-    $("nr-brief-dot").hidden = !recording;
+    // The dot also says a held call's company question is waiting (round 146).
+    $("nr-brief-dot").hidden = !recording && !window.RichCallFiling?.asking?.();
     icon.setAttribute("aria-label", recording ? "RichBrief, recording a meeting" : "RichBrief");
     icon.dataset.tip = recording ? "RichBrief · recording" : "RichBrief";
 

@@ -167,6 +167,81 @@ pub fn invitations(zone: &Path) -> Vec<Invite> {
     out
 }
 
+/// **What each synced invitation says, for filing the call under the right company** (richos-hq
+/// `docs/prds/2026-12-10-call-to-company.md`: "every synced event has its organizer's address,
+/// every attendee's address, which of your connected accounts it came from, its title and its
+/// series"), by the event id the prompt carries, for every meeting that could prompt; and his own
+/// addresses: each connected account's address and every attendee a vendor marked as this
+/// calendar's own (`orgRelation: self`).
+pub fn invitation_facts(zone: &Path) -> (BTreeMap<String, crate::call_filing::Meeting>, BTreeSet<String>) {
+    use crate::call_filing::{Meeting, Person};
+    let vendors = connected_vendors(zone);
+    let mut mine = account_addresses(zone);
+    let mut out = BTreeMap::new();
+    let person = |p: &serde_json::Value| -> Option<Person> {
+        let email = p["email"].as_str().map(str::trim).filter(|e| e.contains('@'))?;
+        Some(Person::new(email, p["name"].as_str().unwrap_or("")))
+    };
+    for (_, item, dir) in revisions(zone, |vendor, _| vendors.contains(&vendor)).into_values() {
+        let text = stored_text(&item, &dir);
+        let Some(m) = meeting_of(&item, &text) else { continue };
+        let actors = &item["actors"];
+        let raw: Vec<&serde_json::Value> = actors["attendees"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+        let selves: Vec<String> = raw.iter().filter(|a| a["orgRelation"] == "self").filter_map(|a| person(a)).map(|p| p.email).collect();
+        mine.extend(selves.iter().cloned());
+        let s = &item["content"]["structured"];
+        let mut labels: Vec<String> = Vec::new();
+        for key in ["label", "eventLabel"] {
+            if let Some(l) = s[key].as_str().filter(|l| !l.trim().is_empty()) {
+                labels.push(l.trim().to_string());
+            }
+        }
+        for key in ["labels", "categories"] {
+            labels.extend(s[key].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
+        }
+        // The series every week shares: Outlook's series master when it names one (each Outlook
+        // occurrence has its own iCalUId), else the iCalUID Google gives every week alike.
+        // The invitation itself: the iCalUID every copy on any of his calendars shares.
+        let invitation = item["identityKey"].as_str().and_then(|k| k.splitn(4, ':').nth(3))
+            .and_then(|k| k.rsplit_once('|')).map(|(uid, _)| uid.to_string()).filter(|u| !u.is_empty());
+        let series = s["seriesMasterId"].as_str().filter(|m| !m.is_empty()).map(|m| format!("outlook-series:{m}"))
+            .or_else(|| invitation.clone());
+        out.insert(m.event_id.clone(), Meeting {
+            series,
+            title: m.title.clone(),
+            text,
+            organizer: person(&actors["author"]),
+            attendees: raw.iter().filter_map(|a| person(a)).collect(),
+            invited_as: selves.first().cloned(),
+            labels,
+            starts_at: m.starts_at,
+            invitation,
+        });
+    }
+    // A vendor that marks no attendee as the calendar's own (Microsoft): the invitation went to
+    // whichever of his addresses is in it.
+    for meeting in out.values_mut() {
+        if meeting.invited_as.is_none() {
+            meeting.invited_as = meeting.attendees.iter().map(|p| p.email.clone()).find(|e| mine.contains(e));
+        }
+    }
+    (out, mine)
+}
+
+/// The address each connected calendar account was connected with (`accounts[].accountId` in
+/// the zone's client files; `client-config.js`).
+fn account_addresses(zone: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (_, file) in VENDORS {
+        let Ok(text) = std::fs::read_to_string(zone.join(file)) else { continue };
+        let Ok(config) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let top = config["accountId"].as_str().into_iter();
+        let listed = config["accounts"].as_array().into_iter().flatten().filter_map(|a| a["accountId"].as_str());
+        out.extend(top.chain(listed).map(|a| a.trim().to_lowercase()).filter(|a| a.contains('@')));
+    }
+    out
+}
+
 /// A revision's invite text: `content.text`, or, as the service stores it (`evidence.js`
 /// `writeEvidence` moves the text out of the JSON), the file `content.textFile` names beside
 /// `item.json` (rv-20261014T114658Z-04417671-85c4 #3: a Google invite's Zoom link only in its
@@ -405,6 +480,84 @@ mod tests {
         std::fs::write(dir.join("content.txt"), "<a href=\"https://us02web.zoom.us/j/123\">Join Zoom</a>").unwrap();
         let found = meetings(&z.0, |_, _| true);
         assert_eq!(found.iter().map(|m| (m.title.as_str(), m.app)).collect::<Vec<_>>(), vec![("Google HTML Zoom invite", Some(MeetingApp::Zoom))]);
+    }
+
+    /// What the filing ladder reads off a synced invitation: who organized it, who is in it,
+    /// which of his addresses it went to (Google marks it; a Microsoft copy names one of his
+    /// connected accounts), his own label, and the series every week of it shares.
+    #[test]
+    fn an_invitation_says_who_is_in_it_and_which_of_his_addresses_it_went_to() {
+        let z = Zone::new("filing");
+        std::fs::write(z.0.join("_oauth_client.json"), r#"{"accounts":[{"accountId":"Alex@Northwind.example"}]}"#).unwrap();
+        std::fs::write(z.0.join("_oauth_client_microsoft.json"), r#"{"accounts":[{"accountId":"alex@lumenlabs.example"}]}"#).unwrap();
+        let mut weekly = google("google:calendar:x:w", "Weekly sync", 1_000_000, 1, false, &["maya@northwind.example"]);
+        weekly["identityKey"] = json!("google:calendar:x:uid-weekly|1000");
+        weekly["actors"]["author"] = json!({"name": "Maya Chen", "email": "maya@northwind.example"});
+        weekly["content"]["structured"]["label"] = json!("Northwind Traders");
+        z.revision("google", "w", "rev-1", weekly);
+        z.revision("microsoft", "m", "rev-1", json!({
+            "sourceItemId": "microsoft:calendar:z:m", "vendor": "microsoft", "source": "calendar",
+            "provenance": {"fetchedAt": 1}, "identityKey": "microsoft:calendar:z:uid-intro|2000",
+            "actors": {"author": {"name": "Dana Li", "email": "dana@newco.example"}, "attendees": [{"email": "alex@lumenlabs.example"}]},
+            "temporal": {"occurredAt": 2_000_000u64, "validUntil": 3_800_000u64},
+            "content": {"title": "Intro call", "text": "", "structured": {"isAllDay": false, "withdrawn": false, "categories": ["Lumen Labs"]}}
+        }));
+        let (meetings, mine) = invitation_facts(&z.0);
+        assert!(mine.contains("alex@northwind.example") && mine.contains("alex@lumenlabs.example") && mine.contains("me@example.com"));
+        let w = &meetings["google:calendar:x:w"];
+        assert_eq!((w.series.as_deref(), w.invited_as.as_deref(), w.labels.clone()), (Some("uid-weekly"), Some("me@example.com"), vec!["Northwind Traders".to_string()]));
+        assert_eq!(w.organizer.as_ref().map(|p| p.name.as_str()), Some("Maya Chen"));
+        let m = &meetings["microsoft:calendar:z:m"];
+        assert_eq!((m.invited_as.as_deref(), m.series.as_deref(), m.labels.clone()), (Some("alex@lumenlabs.example"), Some("uid-intro"), vec!["Lumen Labs".to_string()]));
+        // Two Outlook weeks of one series: one key, however their iCalUIds differ.
+        for (key, uid) in [("w1", "ical-week-1"), ("w2", "ical-week-2")] {
+            z.revision("microsoft", key, "rev-1", json!({
+                "sourceItemId": format!("microsoft:calendar:z:{key}"), "vendor": "microsoft", "source": "calendar",
+                "provenance": {"fetchedAt": 1}, "identityKey": format!("microsoft:calendar:z:{uid}|1"),
+                "actors": {"author": {"email": "dana@newco.example"}, "attendees": [{"email": "alex@lumenlabs.example"}]},
+                "temporal": {"occurredAt": 9_000_000u64, "validUntil": 9_900_000u64},
+                "content": {"title": format!("Sync {key}"), "text": "", "structured": {"isAllDay": false, "withdrawn": false, "seriesMasterId": "master-1"}}
+            }));
+        }
+        let (meetings, _) = invitation_facts(&z.0);
+        assert_eq!(meetings["microsoft:calendar:z:w1"].series, meetings["microsoft:calendar:z:w2"].series);
+        assert_eq!(meetings["microsoft:calendar:z:w1"].series.as_deref(), Some("outlook-series:master-1"));
+    }
+
+    /// Review rv-20261211T024857Z-9101bd54-ce8e #2: two companies' own 9:00 "Weekly sync"
+    /// invitations share a title and a start but are two invitations, each decided by itself;
+    /// one invitation on two of his calendars is still one meeting, his label on either copy
+    /// deciding both.
+    #[test]
+    fn two_invitations_with_one_title_and_start_are_decided_apart_and_copies_of_one_together() {
+        use crate::call_filing::{decide_calendar, Company, Decision, Home, Learned, Rung};
+        let z = Zone::new("two-invitations");
+        std::fs::write(z.0.join("_oauth_client.json"), r#"{"accounts":[{"accountId":"owner@acme.example"},{"accountId":"owner@borealis.example"}]}"#).unwrap();
+        let invite = |event: &str, account: &str, uid: &str, at: u64, own: &str, label: &str| {
+            let mut item = google(&format!("google:calendar:{account}:{event}"), "Weekly sync", at, 1, false, &["dana@outside.example"]);
+            item["identityKey"] = json!(format!("google:calendar:{account}:{uid}|{at}"));
+            item["actors"]["author"] = json!({"email": "dana@outside.example"});
+            item["actors"]["attendees"] = json!([{"email": own, "orgRelation": "self"}, {"email": "dana@outside.example"}]);
+            item["content"]["structured"]["label"] = json!(label);
+            z.revision("google", event, "rev-1", item);
+        };
+        // Two separately booked meetings: Acme's at the Acme address, Borealis's labeled Borealis.
+        invite("acme-sync", "active", "acme-uid", 9_000_000, "owner@acme.example", "");
+        invite("borealis-sync", "second", "borealis-uid", 9_000_000, "owner@borealis.example", "Borealis");
+        // One invitation on two calendars: the copy on the second calendar carries his label.
+        invite("shared-a", "active", "shared-uid", 20_000_000, "owner@acme.example", "");
+        invite("shared-b", "second", "shared-uid", 20_000_000, "owner@borealis.example", "Borealis");
+        let companies = vec![
+            Company { id: "acme".into(), name: "Acme".into(), domains: ["acme.example".into()].into() },
+            Company { id: "borealis".into(), name: "Borealis".into(), domains: ["borealis.example".into()].into() },
+        ];
+        let (meetings, mine) = invitation_facts(&z.0);
+        let decided = decide_calendar(&meetings, &companies, &mine, &mut Learned::default());
+        let filed = |id: &str, rung: Rung| Decision::Filed { home: Home::Company(id.into()), rung };
+        assert_eq!(decided["google:calendar:active:acme-sync"], filed("acme", Rung::OwnAddress));
+        assert_eq!(decided["google:calendar:second:borealis-sync"], filed("borealis", Rung::Label));
+        assert_eq!(decided["google:calendar:active:shared-a"], filed("borealis", Rung::Label));
+        assert_eq!(decided["google:calendar:second:shared-b"], filed("borealis", Rung::Label));
     }
 
     #[test]

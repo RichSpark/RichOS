@@ -44,7 +44,7 @@ pub fn summaries(ledger: &Ledger) -> Vec<ThreadSummary> {
 impl GroupedThreadHistory<'_> {
     /// Build summaries using the same grouping used for scoped sidebar turn facts.
     pub fn summaries(&self) -> Vec<ThreadSummary> {
-        self.records.iter().map(|thread| {
+        self.records.iter().filter(|thread| !thread.withdrawn).map(|thread| {
             let history = &self.threads[thread.id.as_str()];
             let message_count = history.turns.iter().map(|turn| {
                 let (user, assistant) = turn.message_roles();

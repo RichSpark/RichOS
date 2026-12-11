@@ -42,6 +42,37 @@ window.RichMeetingPanel = (function () {
   }
   function fmt(s) { var m = Math.floor(s / 60), r = s % 60; return m + ":" + (r < 10 ? "0" : "") + r; }
 
+  // ---- which company the call goes to (round 146) ----
+  function svg(cls, d) { return '<svg class="' + cls + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + "</svg>"; }
+  var ICO = {
+    co: svg("cc-ico", '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'),
+    none: svg("cc-ico cc-ico--none", '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'),
+    held: svg("cc-ico", '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+    chev: svg("cc-chev", '<path d="m6 9 6 6 6-6"/>'),
+    check: svg("cc-check", '<path d="M20 6 9 17l-5-5"/>'),
+  };
+  function icon(id) { return id === "none" ? ICO.none : id === "held" ? ICO.held : ICO.co; }
+  var picking = false;
+  function coButton(cls, f) {
+    return '<button type="button" class="' + cls + (picking ? " is-open" : "") + '" data-act="pick" aria-haspopup="listbox" aria-expanded="' + picking + '">' +
+      icon(f.current) + "<span>" + esc(f.button) + "</span>" + ICO.chev + "</button>";
+  }
+  function pickList(f) {
+    if (!picking) return "";
+    var o = function (id, label, sub) {
+      return '<button type="button" role="option" class="fl-pick-o" data-pick="' + esc(id) + '" aria-selected="' + (id === f.current) + '">' + icon(id) +
+        "<span><b>" + esc(label) + "</b>" + (sub ? "<small>" + esc(sub) + "</small>" : "") + "</span>" + ICO.check + "</button>";
+    };
+    return '<div class="fl-pick" role="listbox" aria-label="File this call under"><p class="fl-pick-h">File this call under</p>' +
+      f.companies.map(function (c) { return o(c.id, c.name); }).join("") + '<div class="fl-pick-sep" role="presentation"></div>' +
+      o("none", "Not a company call", "Stays in RichBrief, in no company") +
+      (f.held ? o("held", "Decide after the call", "Rich files it or asks you once") : "") + "</div>";
+  }
+  function companyLine(f) {
+    return f ? '<div class="fl-co"><span class="fl-co-k">' + esc(f.key) + "</span> " + coButton("fl-co-b", f) + "</div>" + pickList(f) : "";
+  }
+  function same(a, b) { return JSON.stringify(a || null) === JSON.stringify(b || null); }
+
   /// Tell Rust the window this panel needs, after layout (and again after a fold settles).
   /// SYNCHRONOUS, never in an animation frame: the window is hidden until this report shows it,
   /// and WebKit runs no animation frame for a window that has never been on screen, so a report
@@ -76,11 +107,12 @@ window.RichMeetingPanel = (function () {
       return '<button type="button" class="desk-btn' + (a.primary ? " desk-btn--primary" : "") + '" data-act="' + esc(a.act) + '">' + esc(a.label) + "</button>";
     }).join("") + "</div>";
   }
-  function card(title, sub, actions, life) {
+  function card(title, sub, actions, life, extra) {
     // Round 124: the RichBrief icon in its own column, the name on the text column's first line.
+    // Round 146: the company line (or the question's answers) is the last thing above the buttons.
     panel("", '<div class="fl-body fl-body--icon"><img class="fl-appicon" src="assets/app-icons/richbrief-128.png" width="50" height="50" alt="">' +
       '<div class="fl-text"><p class="fl-app-name">RichBrief</p>' +
-      '<p class="fl-title">' + esc(title) + "</p>" + (sub ? '<p class="fl-sub">' + esc(sub) + "</p>" : "") + btns(actions) + "</div></div>" +
+      '<p class="fl-title">' + esc(title) + "</p>" + (sub ? '<p class="fl-sub">' + esc(sub) + "</p>" : "") + (extra || "") + btns(actions) + "</div></div>" +
       (life ? '<span class="fl-life" aria-hidden="true"><i></i></span>' : ""), "RichBrief: " + title);
   }
   // Change the existing Stop button in place. Even during the fold a second
@@ -94,7 +126,7 @@ window.RichMeetingPanel = (function () {
     if (on) openFold();
     fl.classList.toggle("is-confirm", on);
     fl.querySelector(".fl-rec-label").textContent = on ? "Stop recording?" :
-      state.view === "starting" ? "Starting…" : "Recording meeting";
+      state.view === "starting" ? "Starting…" : recLabel();
     var yes = fl.querySelector(".fl-stop-yes");
     if (!on && document.activeElement === yes) stop.focus();
     yes.hidden = !on;
@@ -104,19 +136,24 @@ window.RichMeetingPanel = (function () {
     else armFold(5000);
     report();
   }
+  function recLabel() { return state.filing && state.filing.key ? state.filing.key : "Recording meeting"; }
   function recPanel(starting, note) {
     clearTimeout(confirmTimer);
     confirmTimer = null;
-    panel("is-rec" + (starting ? " is-starting" : "") + (note && !starting ? " has-note" : ""),
+    // Round 146: "Recording for" and the company sit in the part that folds away, so Stop, the
+    // time and Ask Rich keep their size and place, folded, sliding and open.
+    var f = !starting && state.filing;
+    panel("is-rec" + (starting ? " is-starting" : "") + (note && !starting && !picking ? " has-note" : "") + (f && picking ? " has-pick" : ""),
       '<div class="fl-rec"><span class="fl-rec-dot" aria-hidden="true"></span>' +
-      '<span class="fl-rec-fold"><span class="fl-rec-label">' + (starting ? "Starting…" : "Recording meeting") + "</span></span>" +
+      '<span class="fl-rec-fold">' + (f ? '<span class="fl-rec-lead"><span class="fl-rec-label">' + esc(recLabel()) + "</span> " + coButton("fl-rec-co", f) + "</span>"
+        : '<span class="fl-rec-label">' + (starting ? "Starting…" : "Recording meeting") + "</span>") + "</span>" +
       '<button type="button" class="desk-btn fl-stop-yes" data-act="confirm-stop" hidden>Stop recording</button>' +
       '<button type="button" class="desk-btn fl-stop" data-act="stop">Stop</button>' +
       (starting ? "" : '<span class="fl-rec-time" id="flTime">0:00</span>' +
         '<button type="button" class="desk-btn desk-btn--primary fl-ask" data-act="ask">Ask Rich</button>') + '</div>' +
-      (note && !starting ? '<div class="fl-note-fold"><div><p class="fl-note">' + esc(note) + "</p></div></div>" : "") +
+      (f && picking ? pickList(f) : note && !starting ? '<div class="fl-note-fold"><div><p class="fl-note">' + esc(note) + "</p></div></div>" : "") +
       '<p class="fl-error" role="status" hidden></p>',
-      starting ? "RichBrief: starting meeting notes" : "RichBrief: recording meeting");
+      starting ? "RichBrief: starting meeting notes" : "RichBrief: recording meeting" + (f ? ", " + f.button : ""));
   }
 
   // ---- the recording's clock and fold ----
@@ -131,7 +168,7 @@ window.RichMeetingPanel = (function () {
     stopFold(); if (state.view !== "recording") return;
     foldTimer = setTimeout(function () {
       foldTimer = null;
-      if (confirmTimer || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
+      if (confirmTimer || picking || state.view !== "recording" || fl.matches(":hover") || fl.matches(":focus-within")) return;
       fl.classList.add("is-compact"); report();
     }, ms);
   }
@@ -227,14 +264,42 @@ window.RichMeetingPanel = (function () {
     }
     report();
   }
+  // ---- the company question after a call (round 146) ----
+  var doneTimer = null;
+  function askCard(q) {
+    var list = '<div class="fl-ask-list">' + q.options.map(function (o) {
+      return '<button type="button" class="fl-ask-o' + (o.id === "none" ? " is-none" : "") + '" data-ans="' + esc(o.id) + '">' + icon(o.id) +
+        "<span>" + esc(o.label) + (o.rec ? "<em>Rich recommends</em>" : "") + "</span></button>";
+    }).join("") + "</div>";
+    card(q.title, q.sub, [{ label: "Later", act: "later" }], false, list);
+    var later = fl.querySelector('[data-act="later"]'); if (later) later.classList.add("fl-later");
+  }
+  function answered(q, view) {
+    var c = view && view.calls && view.calls.find(function (x) { return x.id === q.call; });
+    var where = c && c.company ? c.company.name : null;
+    card(where ? "Filed under " + where + "." : "Kept as not a company call.", c && c.learned ? c.learned : null,
+      [{ label: "Open the notes", act: "open-call", primary: true }, { label: "Close", act: "done" }], false);
+    clearTimeout(doneTimer);
+    doneTimer = setTimeout(function () { invoke("meeting_question_done"); }, 6000);   // it leaves by itself
+  }
+  function promptCard() {
+    card(state.title, state.sub, [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }], true, companyLine(state.filing));
+  }
   function render(next) {
     var prev = state; state = next || { view: "hidden" };
     if (state.view !== "recording") stopClock();
+    if (prev.view !== state.view) picking = false;
+    if (state.view !== "ask") clearTimeout(doneTimer);
     switch (state.view) {
       case "prompt":
-        if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub && prev.finding === state.finding) return;   // the same prompt: keep the bar
-        card(state.title, state.sub, [{ label: "Take Notes", act: "take", primary: true }, { label: "Not this one", act: "aside" }], true);
+        if (prev.view === "prompt" && prev.title === state.title && prev.sub === state.sub && prev.finding === state.finding && same(prev.filing, state.filing)) return;   // the same prompt: keep the bar
+        picking = false;
+        promptCard();
         if (state.finding) findingLine();
+        break;
+      case "ask":
+        if (prev.view === "ask" && same(prev.question, state.question)) return;
+        askCard(state.question);
         break;
       case "finding":
         card("RichBrief has a finding.", null, [
@@ -245,7 +310,7 @@ window.RichMeetingPanel = (function () {
         recPanel(true, null);
         break;
       case "recording":
-        if (prev.view !== "recording" || prev.note !== state.note || prev.startedAt !== state.startedAt) { recPanel(false, state.note); armFold(5000); }
+        if (prev.view !== "recording" || prev.note !== state.note || prev.startedAt !== state.startedAt || !same(prev.filing, state.filing)) { picking = false; recPanel(false, state.note); armFold(5000); }
         if (prev.finding !== state.finding || (!!state.finding !== !!fl.querySelector(".fl-finding"))) findingLine();
         startClock(state.startedAt);
         break;
@@ -260,9 +325,37 @@ window.RichMeetingPanel = (function () {
     }
   }
 
+  function redraw() {
+    if (state.view === "prompt") promptCard();
+    else if (state.view === "recording") { recPanel(false, state.note); startClock(state.startedAt); }
+    var current = fl.querySelector('.fl-pick-o[aria-selected="true"]'); if (current) current.focus();
+  }
   fl.addEventListener("click", function (e) {
+    var pick = e.target.closest("[data-pick]");
+    if (pick) {
+      var f = state.filing; picking = false;
+      if (!f || pick.dataset.pick === f.current) { redraw(); return; }   // a press on the current choice only closes it
+      invoke("meeting_call_company", { choice: pick.dataset.pick });
+      return;
+    }
+    var ans = e.target.closest("[data-ans]");
+    if (ans && state.view === "ask") {
+      var q = state.question;
+      fl.querySelectorAll(".fl-ask-o").forEach(function (x) { x.disabled = true; });
+      if (tauri) tauri.core.invoke("call_filing_answer", { call: q.call, choice: ans.dataset.ans })
+        .then(function (view) { answered(q, view); })
+        .catch(function (why) { fl.querySelectorAll(".fl-ask-o").forEach(function (x) { x.disabled = false; }); panelError(why); });
+      return;
+    }
     var b = e.target.closest("[data-act]"); if (!b) return;
     var act = b.dataset.act;
+    if (act === "pick") { picking = !picking; openFold(); redraw(); return; }
+    if (act === "later" || act === "done") { clearTimeout(doneTimer); return invoke("meeting_question_done"); }
+    if (act === "open-call") {
+      clearTimeout(doneTimer);
+      invoke("meeting_open_call", { call: state.question && state.question.call });
+      return invoke("meeting_question_done");
+    }
     if (act === "review" || act === "dismiss") {
       return tauri?.core.invoke("meeting_finding", {id:state.finding, dismiss:act === "dismiss"}).catch(panelError);
     }
@@ -284,7 +377,12 @@ window.RichMeetingPanel = (function () {
     if (act === "close") return invoke("meeting_answer", { answer: "not-this-one" });
     invoke("meeting_answer", { answer: act });   // take, stop, retry, settings, enable
   });
+  // Escape or a press outside closes the list (round 146).
+  document.addEventListener("pointerdown", function (e) {
+    if (picking && !e.target.closest(".fl-pick") && !e.target.closest("[data-act='pick']")) { picking = false; redraw(); }
+  });
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && picking) { picking = false; redraw(); return; }
     if (e.key === "Escape" && confirmTimer) { confirmStop(false); return; }
     // Escape does what Not this one does (round 25.1): the bar, never a dismissal.
     if (e.key === "Escape" && fl.contains(document.activeElement)) putAside();

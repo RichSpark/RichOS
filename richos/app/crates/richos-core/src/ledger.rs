@@ -562,6 +562,21 @@ pub enum Event {
     TurnSuperseded { turn_id: String, by_turn_id: String, at: u64 },
     /// One durable record creates a continuation and supersedes the uncertain attempt.
     TurnReplayed { turn_id: String, by_turn_id: String, at: u64 },
+    /// **A call's notes left this conversation** (richos-hq
+    /// `docs/prds/2026-12-10-call-to-company.md`, "What a correction does"): the call was moved
+    /// to another company or out of every company. The withdrawn turns leave the projection (the
+    /// timeline, the re-prime tail, search), so nothing of the call stays in the company it left;
+    /// their bytes stay in this append-only file, as every record's do. `hide_thread`: the
+    /// conversation was that meeting's own and is left with nothing, so it leaves the conversation
+    /// list too. An older build that cannot read this record skips it and says so ("written by a
+    /// newer version of RichOS"), which is the ledger's rule for every newer record.
+    MessagesWithdrawn {
+        thread_id: String,
+        turn_ids: Vec<String>,
+        #[serde(default)]
+        hide_thread: bool,
+        at: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -574,6 +589,10 @@ pub struct Thread {
     /// legal transition is `Unbound -> Bound` via `Ledger::adopt_unbound_thread`, applied
     /// inside this module and refused if the thread is already bound.
     entity: ThreadEntity,
+    /// Its meeting's call moved away and left it with nothing ([`Event::MessagesWithdrawn`]):
+    /// kept for every reference to it, never listed.
+    #[serde(skip_serializing_if = "is_false")]
+    pub withdrawn: bool,
 }
 
 impl Thread {
@@ -838,6 +857,7 @@ pub const KNOWN_EVENT_TAGS: &[&str] = &[
     "HandoffSummaryUpdated",
     "TurnSuperseded",
     "TurnReplayed",
+    "MessagesWithdrawn",
 ];
 
 /// The vocabulary for a record this build could not read — SHARED with `steering.rs`'s
@@ -1165,7 +1185,7 @@ impl Ledger {
                     // Pre-entity record. NOT migrated by a heuristic — quarantined.
                     None => ThreadEntity::Unbound,
                 };
-                self.threads.push(Thread { id: thread_id, title, created_at: at, entity });
+                self.threads.push(Thread { id: thread_id, title, created_at: at, entity, withdrawn: false });
             }
             Event::ThreadEntityBound { thread_id, entity_id, person_id, binding_revision, at: _, adopted_by: _ } => {
                 self.observe_revision(binding_revision);
@@ -1396,6 +1416,14 @@ impl Ledger {
             Event::TurnSuperseded { turn_id, by_turn_id, .. } => {
                 if let Some(t) = self.turn_mut(&turn_id) {
                     t.superseded_by = Some(by_turn_id);
+                }
+            }
+            Event::MessagesWithdrawn { thread_id, turn_ids, hide_thread, .. } => {
+                self.turns.retain(|t| !(t.thread_id == thread_id && turn_ids.contains(&t.id)));
+                if hide_thread {
+                    if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
+                        t.withdrawn = true;
+                    }
                 }
             }
         }
@@ -1790,6 +1818,25 @@ impl Ledger {
             false,
         )?;
         Ok(id)
+    }
+
+    /// **Withdraw a call's notes from a conversation** ([`Event::MessagesWithdrawn`]). Only
+    /// proactive turns of this thread may be withdrawn (the notes RichBrief said there), never
+    /// his own words or a reply Rich gave him; anything else is refused and nothing is written.
+    /// `hide_thread` is refused unless nothing visible would be left in the conversation.
+    pub fn withdraw_messages(&mut self, binding: &ThreadBinding, turn_ids: &[String], hide_thread: bool) -> Result<(), LedgerError> {
+        let thread = binding.thread_id().to_string();
+        self.thread_binding(&thread)?;
+        let mine: Vec<&Turn> = self.turns.iter().filter(|t| t.thread_id == thread).collect();
+        for id in turn_ids {
+            if !mine.iter().any(|t| &t.id == id && t.source == Source::Proactive) {
+                return Err(LedgerError::Io(std::io::Error::other(format!("turn {id} is not a RichBrief message in this conversation"))));
+            }
+        }
+        if hide_thread && mine.iter().any(|t| !turn_ids.contains(&t.id)) {
+            return Err(LedgerError::Io(std::io::Error::other("this conversation holds more than the call's notes")));
+        }
+        self.append(Event::MessagesWithdrawn { thread_id: thread, turn_ids: turn_ids.to_vec(), hide_thread, at: now_millis() }, true)
     }
 
     /// Threads with no entity home — i.e. written before entity scoping existed. Listing
@@ -2571,6 +2618,43 @@ impl Ledger {
 mod tests {
     use super::*;
 
+    /// A call moved to another company takes its notes out of the conversation it left: gone
+    /// from the timeline and the re-prime tail at once and after a reopen, the meeting's own
+    /// conversation leaves the list, and his own words can never be withdrawn this way.
+    #[test]
+    fn a_moved_calls_notes_leave_its_old_conversation_and_survive_a_reopen() {
+        let path = std::env::temp_dir().join(new_id("ledger-withdraw"));
+        let company = EntityId::parse("lumen").unwrap();
+        let mut ledger = Ledger::open(&path).unwrap();
+        let series = ledger.create_thread("Weekly sync", &company).unwrap();
+        let one_off = ledger.create_thread("Intro call", &company).unwrap();
+        let weekly = ledger.thread_binding(&series).unwrap();
+        let intro = ledger.thread_binding(&one_off).unwrap();
+        let last_week = ledger.record_proactive_message(&weekly, AttentionTier::Digest, "Notes of Dec 3").unwrap();
+        let this_week = ledger.record_proactive_message(&weekly, AttentionTier::Digest, "Notes of Dec 10").unwrap();
+        let notes = ledger.record_proactive_message(&intro, AttentionTier::Digest, "Intro notes").unwrap();
+        let words = ledger.record_prompt_received(&weekly, "Thanks", Source::Text).unwrap();
+
+        assert!(ledger.withdraw_messages(&weekly, std::slice::from_ref(&words), false).is_err(), "his own words are never withdrawn");
+        assert!(ledger.withdraw_messages(&weekly, std::slice::from_ref(&this_week), true).is_err(), "a series keeps its other weeks");
+        assert!(ledger.withdraw_messages(&weekly, std::slice::from_ref(&notes), false).is_err(), "another conversation's turn");
+        ledger.withdraw_messages(&weekly, std::slice::from_ref(&this_week), false).unwrap();
+        ledger.withdraw_messages(&intro, std::slice::from_ref(&notes), true).unwrap();
+        let check = |ledger: &Ledger| {
+            let texts: Vec<String> = ledger.messages(&series).unwrap().into_iter().map(|m| m.text).collect();
+            assert!(texts.iter().any(|t| t == "Notes of Dec 3") && !texts.iter().any(|t| t == "Notes of Dec 10"), "{texts:?}");
+            assert!(ledger.turns().iter().all(|t| t.id != notes && t.id != this_week));
+            assert!(ledger.turns().iter().any(|t| t.id == last_week));
+            let listed: Vec<String> = crate::thread::summaries(ledger).into_iter().map(|t| t.id).collect();
+            assert_eq!(listed, vec![series.clone()], "the emptied meeting conversation leaves the list");
+            assert!(ledger.thread_binding(&one_off).is_ok(), "and is still a thread every reference can resolve");
+        };
+        check(&ledger);
+        drop(ledger);
+        check(&Ledger::open(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn grouped_summaries_walk_history_once_and_preserve_counts_and_activity() {
         let path = std::env::temp_dir().join(new_id("ledger-summary"));
@@ -2601,7 +2685,7 @@ mod tests {
         ledger.turns[6].assistant_text = "Button answer".into();
 
         ledger.threads.push(Thread {
-            id: "unbound".into(), title: "Legacy".into(), created_at: 50, entity: ThreadEntity::Unbound,
+            id: "unbound".into(), title: "Legacy".into(), created_at: 50, entity: ThreadEntity::Unbound, withdrawn: false,
         });
         let mut legacy = ledger.turns[0].clone();
         legacy.thread_id = "unbound".into();

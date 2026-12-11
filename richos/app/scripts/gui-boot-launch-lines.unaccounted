@@ -639,3 +639,29 @@
 
 # The bundled RichDesktop could not start. A healthy boot must flag this.
 [richos] RichDesktop background launch unavailable
+#
+# CALL FILING (round 146, call_filing_host.rs and its half in meetings.rs): what a call's filing did
+# or could not do. Printed only when a call is recorded, moved, asked about or decided from a
+# synced calendar, or when the engine state cannot hold Rich's requests; a healthy boot with no
+# calendar and no call prints none of them.
+[richos] call filing: Rich's requests cannot be received: {}
+[richos] call filing: Rich's requests cannot be watched: {}
+[richos] call filing: a guess confirmed (confirmed)
+[richos] call filing: a rule from him recorded (answered)
+[richos] call filing: chosen during the call (chose)
+[richos] call filing: chosen on the prompt (chose)
+[richos] call filing: filed from what was said (said)
+[richos] call filing: filing from what was said failed: {}
+[richos] call filing: notes filed ({})
+[richos] call filing: reading what was said did not finish: {}
+[richos] call filing: recording starts {}
+[richos] call filing: synced meetings decided {}
+[richos] call filing: the company question could not be asked: {}
+[richos] call filing: the company question is asked
+[richos] call filing: the move did not finish, the call is where it was: {}
+[richos] call filing: the whole call moved ({})
+[richos] call filing: {} failed: {}
+[richos] meeting notes: the meeting's conversation could not be made: {}
+[richos] meeting notes: the recording stays where it started: {}
+[richos] meeting notes: the recording went to the company he chose during the call
+[richos] call filing: taking up a held call a previous launch left unfiled
