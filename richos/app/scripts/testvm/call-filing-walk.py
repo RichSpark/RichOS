@@ -176,6 +176,21 @@ def build(folders, guest):
                 time.sleep(2)
             raise StepFailed(f'no "{title}" button to press')
 
+        def press_option(self, title, seconds=30):
+            """Press the filing line's list entry named exactly `title`: the list's entries are
+            options, not buttons, to the accessibility tree, and the sidebar carries the same name
+            (walk 7 pressed its hidden "New chat in Acme"). The right-most exact match in the main pane."""
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                found = [n for n in self.nodes('--title', title) + self.nodes('--value', title)
+                         if n.get('w') and n.get('h') and n.get('x', 0) > 480 and not n.get('role') == 'AXWindow']
+                if found:
+                    n = max(found, key=lambda n: n['x'])
+                    self.click_at(n['x'] + n['w'] / 2, n['y'] + n['h'] / 2)
+                    return n
+                time.sleep(2)
+            raise StepFailed(f'no list entry "{title}" in the main pane')
+
         def open_brief(self):
             # The rail item's accessible name is "RichBrief" (nav-rail.js), and with a question
             # waiting it reads "RichBrief, ..." too; the tree carries no element id for it. The
@@ -375,7 +390,7 @@ def build(folders, guest):
             self.press_rightmost('Change')
             time.sleep(1)
             listed = self.both('a-pick', 'Move the whole call to', panel=False)
-            pressed = self.press_rightmost(target_name)
+            pressed = self.press_option(target_name)
             time.sleep(1)
             self.shot('move-pressed.png')
             if not self.wait_log('the whole call moved (moved)', 120):
@@ -410,14 +425,20 @@ def build(folders, guest):
             return ev
 
         def quit(self):
+            """The app this walk launched, quit by its recorded pid and checked gone by that pid.
+            Never a name match: a Rich session's own supervisor, still reaping itself, carries the
+            app's name in its arguments (walk 8)."""
             self.appearance(False)
+            import os
+            state = Path(os.environ.get('TESTVM_ROOT', str(Path.home() / '.richos-testvm'))) / 'run' / self.vm
+            pid = (state / 'app.pid').read_text().strip()
             quit_app(self.vm)
-            left = self.g("pgrep -fl richos-tauri || echo none").strip()
-            ev = {'pgrep_in_guest': left}
+            left = self.g(f'ps -p {pid} -o comm= 2>/dev/null || true').strip() if pid.isdigit() else 'unknown pid'
+            ev = {'app_pid': pid, 'still_running': left or 'none'}
             self.facts['quit'] = ev
             self.save()
-            if left != 'none':
-                raise StepFailed('richos-tauri is still running in the guest: ' + left)
+            if left:
+                raise StepFailed(f'the app (pid {pid}) is still running in the guest: {left}')
             return ev
 
     return Walk, StepFailed
