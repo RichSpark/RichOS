@@ -67,7 +67,7 @@ data class UpdateDecision(
     val version: String? = null,
     val message: String = "",
 ) {
-    /** The core's action for it: the notice at its prominence, and voice paused by the policy's switch. */
+    /** The core's action for it: the notice at its prominence, and voice or typed messages paused by the policy's switches. */
     fun action(): Action.UpdatePolicy {
         val prominence = when (mode) {
             "banner" -> UpdateNotice.Prominence.BANNER
@@ -76,7 +76,7 @@ data class UpdateDecision(
             else -> null
         }
         val notice = if (prominence != null && version != null) UpdateNotice(prominence, version, message, dismissible) else null
-        return Action.UpdatePolicy(notice, voicePaused = !recording)
+        return Action.UpdatePolicy(notice, voicePaused = !recording, textPaused = !text)
     }
 }
 

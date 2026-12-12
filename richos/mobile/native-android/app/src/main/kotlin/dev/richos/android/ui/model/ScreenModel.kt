@@ -287,6 +287,8 @@ data class ScreenModel(
 
     private val nameplateLocal: ConnectionNotice
         get() = when {
+            voicePaused && app.textPaused -> ConnectionNotice.SENDING_PAUSED
+            app.textPaused -> ConnectionNotice.TEXT_PAUSED
             voicePaused -> ConnectionNotice.VOICE_PAUSED
             keptRecording != null && !voiceSupported -> ConnectionNotice.VOICE_UNSUPPORTED
             attach.macOffCard && !attachmentsSupported -> ConnectionNotice.ATTACHMENTS_UNSUPPORTED
@@ -585,6 +587,12 @@ enum class ScrollPose { FOLLOWING, READING_OLDER, TOP }
 enum class ConnectionNotice {
     NONE, RECONNECTING, OFFLINE, SERVICE_UNAVAILABLE, MAC_UNREACHABLE, MAC_NEEDS_UPDATE, VOICE_UNSUPPORTED, VOICE_PAUSED, ATTACHMENTS_UNSUPPORTED,
     TAILSCALE_OFF,
+
+    /** The update policy switched typed messages off (core `textPaused`). */
+    TEXT_PAUSED,
+
+    /** The update policy switched off both typed and voice messages. */
+    SENDING_PAUSED,
 }
 
 /** Every pairing screen. Most derive from core; see [PairingSurface] for the ones that do not. */

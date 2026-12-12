@@ -87,15 +87,22 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
         return item
     }
 
-    /** Milliseconds until something is owed a try; 0 = now; null = nothing waiting. Blocked items wait for the user, not a clock. */
-    fun dueInMs(): Long? {
+    /**
+     * Milliseconds until something is owed a try; 0 = now; null = nothing waiting. Blocked items wait
+     * for the user, not a clock; [held] items wait for the update policy that holds them.
+     */
+    fun dueInMs(held: (OutboxItem) -> Boolean = { false }): Long? {
         val at = clock.now()
-        return items.filter { it.state != OutboxState.BLOCKED }
+        return items.filter { it.state != OutboxState.BLOCKED && !held(it) }
             .minOfOrNull { max(0L, (it.notBefore ?: 0L) - at) }
     }
 
     /** Try to hand the queue to the Mac. Concurrent calls collapse into the one in flight. */
-    suspend fun flush(lease: suspend () -> CompletionLease = { CompletionLease(false) }, send: suspend (OutboxItem) -> Receipt): SendReport {
+    suspend fun flush(
+        lease: suspend () -> CompletionLease = { CompletionLease(false) },
+        held: (OutboxItem) -> Boolean = { false },
+        send: suspend (OutboxItem) -> Receipt,
+    ): SendReport {
         val (mine, owner) = flushLock.withLock {
             flushing?.let { it to false } ?: CompletableDeferred<SendReport>().also { flushing = it }.let { it to true }
         }
@@ -105,7 +112,7 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
         try {
             reserved = if (all().any {
                 it.state == OutboxState.WAITING && (it.notBefore ?: 0L) <= clock.now() &&
-                    it.kind != "answer" && it.kind != "question_seen"
+                    it.kind != "answer" && it.kind != "question_seen" && !held(it)
             }) lease()
                 else CompletionLease(false)
             val report = supervisorScope {
@@ -176,7 +183,7 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
                             false
                         } finally { inFlight = null }
                     }
-                    drain(again = { failed, failure -> goesAgain(failed, failure) }) { item ->
+                    drain(held, again = { failed, failure -> goesAgain(failed, failure) }) { item ->
                         // Storage may suspend across backgrounding or the deadline. Admission
                         // belongs immediately before transport, after the durable sending write.
                         val request = async(start = CoroutineStart.UNDISPATCHED) {
@@ -227,6 +234,7 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
      * out and it should go again now, under the same `clientId`, in this same pass.
      */
     private suspend fun drain(
+        held: (OutboxItem) -> Boolean,
         again: suspend (OutboxItem, TransportFailure) -> Boolean = { _, _ -> false },
         send: suspend (OutboxItem) -> Receipt,
     ): SendReport {
@@ -242,6 +250,12 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
             if (queued.state == OutboxState.BLOCKED) {
                 report = report.copy(blocked = report.blocked + 1)
                 continue
+            }
+            // The hosted update policy holds it (a required update, or its kind switched off): it
+            // stays as it is, untried, and nothing behind it goes first, so the order holds.
+            if (held(queued)) {
+                val waiting = items.count { it.state == OutboxState.WAITING }
+                return report.copy(waiting = waiting, reason = HELD_BY_POLICY)
             }
             // The message whose pause [again] has just waited out is due, whatever `at` says.
             val waitedOut = queued.clientId == owed
@@ -349,6 +363,9 @@ class Outbox(private val storage: OutboxStorage, private val clock: Clock) {
         /** Hidden, one request may hang this long before it is cut and goes again (inside the 5 s bound). */
         const val HIDDEN_ATTEMPT_MS = 2_000L
         const val COMPLETION_BYTES = 256 * 1024
+        /** A drain stopped at a message the hosted update policy holds (core `heldByPolicy`). */
+        const val HELD_BY_POLICY = "update-policy"
+
         /** The phone's own deferrals, never a fault at the Mac: hidden, nothing answers them again. */
         private val DEFERRALS = setOf("background", "background-budget")
         // Media requires a separately costed transfer policy. Never guess its remaining size.

@@ -301,4 +301,41 @@ class UpdatePolicyTest {
         advanceTimeBy(600_000); runCurrent()
         assertEquals(2, wire.requests.size)
     }
+
+    // --- what the policy holds back (review rv-20261212T184829Z-d62e1c38-da74) -------------------
+
+    private fun delivered(rt: dev.richos.android.core.dev.DevRuntime, id: String) = rt.export().receipts.count { it.clientId == id }
+
+    @Test
+    fun `a required update holds the outbox, Send and a share, keeps all of it, and its release sends it`() = runTest {
+        val rt = dev.richos.android.core.dev.DevRuntime.create(dev.richos.android.core.dev.Fixtures.fixture("queued"))
+        rt.core.dispatch(Action.UpdatePolicy(UpdateNotice(UpdateNotice.Prominence.REQUIRED, "1.1.0", "Install the update.")))
+        rt.core.dispatch(Action.Sync)
+        assertEquals(0, delivered(rt, "mobile-1"))
+        assertEquals(listOf("mobile-1"), rt.core.state.outbox.map { it.clientId })
+        assertNull(rt.core.state.dueInMs) // nothing is owed a try, so the app's timer does not spin
+        rt.core.dispatch(Action.Share("share-held", "Shared while blocked", emptyList()))
+        assertEquals(0, delivered(rt, "share-held"))
+        assertTrue(rt.core.state.outbox.any { it.clientId == "share-held" })
+        rt.core.dispatch(Action.Compose("Typed while blocked"))
+        assertFailsWith<CoreError> { rt.core.dispatch(Action.Send) }
+        assertEquals("Typed while blocked", rt.core.state.draft)
+        // A newer revision (or the block's expiry) lets everything go, in order.
+        rt.core.dispatch(Action.UpdatePolicy(null))
+        rt.core.dispatch(Action.Sync)
+        assertEquals(1, delivered(rt, "mobile-1"))
+        assertEquals(1, delivered(rt, "share-held"))
+    }
+
+    @Test
+    fun `the text switch holds typed messages and keeps the draft`() = runTest {
+        val rt = dev.richos.android.core.dev.DevRuntime.create(dev.richos.android.core.dev.Fixtures.fixture("online"))
+        val noText = policy(severity = "none", latest = false) { putJsonObject("features") { put("text", false) } }
+        val u = UpdateChecker(Wire(body = noText.toString()), Saved(), Now(t0), client) { rt.core.dispatch(it) }
+        assertTrue(u.check())
+        rt.core.dispatch(Action.Compose("Draft under text:false"))
+        assertFailsWith<CoreError> { rt.core.dispatch(Action.Send) }
+        assertEquals("Draft under text:false", rt.core.state.draft)
+        assertTrue(rt.export().receipts.isEmpty())
+    }
 }
