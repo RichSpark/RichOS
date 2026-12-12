@@ -5,6 +5,11 @@ orchestrators. Its purpose is to obtain the required evidence without repeatedly
 spending the user's time on unchanged passing work. It supplements the existing
 proof selector, runner, resource controls and receipt verifier.
 
+For RichDesktop, read [How RichDesktop works](../../richos/tools/richdesktop/README.md)
+before interpreting a recording or choosing tests. In particular, distinguish
+a live compact window from a newly launched app with no usable window. Check
+both sides of that distinction in the signed VM.
+
 ## Diagnostic evidence is part of implementation
 
 New or changed features must supply useful bounded local diagnostics and identify
