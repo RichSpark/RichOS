@@ -4724,7 +4724,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 linked = linked.filter { key, window in
                     if self.addedMembers.contains(where: { $0.model.id == key }) { return true }
                     guard let shown = self.deskWindows[key] else { return false }
-                    if let expected = parked[key], expected != window.frame { return false }
+                    if let expected = parked[key], expected != window.frame,
+                       !NativeFocus.remainsParked(window.frame, from: expected, on: coordinates.nativeFrame,
+                                                  displays: Array(self.displayFrames().values)) { return false }
                     return shown.identity == window.identity && CFEqual(shown.element, window.element)
                 }
                 if !liveIDs.isSubset(of: linked.keys), self.visits.last?.draft == nil {
