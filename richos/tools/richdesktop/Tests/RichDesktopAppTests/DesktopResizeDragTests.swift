@@ -284,3 +284,26 @@ final class SweepMotionTests: XCTestCase {
         XCTAssertGreaterThan(SweepMotion.progress(elapsed: 0.44), 0.9)
     }
 }
+
+final class SweepOpeningTests: XCTestCase {
+    private let bounds = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    private let a = UUID(), b = UUID()
+    private let left = CGRect(x: 0, y: 0, width: 490, height: 800)
+    private let right = CGRect(x: 510, y: 0, width: 490, height: 800)
+
+    func testRevealOnlyExpandsInsideEachVerifiedWindow() throws {
+        let current = [a: left.offsetBy(dx: 36, dy: -20), b: right.insetBy(dx: 8, dy: 8)]
+        let plan = try XCTUnwrap(SweepOpening.plan(from: current, to: [a: left, b: right], in: bounds))
+        XCTAssertEqual(plan.count, 2)
+        XCTAssertEqual(plan.first { $0.end == left }?.start, CGRect(x: 36, y: 0, width: 454, height: 780))
+        XCTAssertEqual(plan.first { $0.end == right }?.start, current[b])
+    }
+
+    func testFallbackOnMissingChangedOverlappingAndOffscreenWindows() {
+        let current = [a: left.offsetBy(dx: 10, dy: 0), b: right]
+        for frames in [[a: left], [a: left, UUID(): right], [a: left, b: right.offsetBy(dx: -30, dy: 0)],
+                       [a: left, b: right.offsetBy(dx: 4, dy: 0)], [a: right, b: left], current] {
+            XCTAssertNil(SweepOpening.plan(from: current, to: frames, in: bounds))
+        }
+    }
+}

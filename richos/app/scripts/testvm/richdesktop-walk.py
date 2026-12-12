@@ -1132,6 +1132,10 @@ class Walk:
                 break
         self.shot("working")
         delay = sweep_handoff_ms(rows)
+        visit = next((r["id"] for r in rows if r["operation"] == "desktopHandoff"), None)
+        self.record("moving edges presented for the same sweep",
+                    any(r["operation"] == "sweepReveal" and r["id"] == visit and r["outcome"] == "complete"
+                        and r["confirmed"] == r["total"] == 3 for r in rows))
         self.record("three verified windows handed off within 50 ms of placement",
                     delay is not None and 0 <= delay <= 50, f"{delay} ms")
         self.record("Step Out", self.status_menu("Step Out"))

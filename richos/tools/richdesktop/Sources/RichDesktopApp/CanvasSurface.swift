@@ -133,6 +133,7 @@ final class CanvasSurface: NSView {
     private var transitionTimer: Timer?
     private var transitionDuration: TimeInterval = 0
     private var awaitingSweep = false
+    private var sweepReveal: SweepReveal?
     private var retainOutlineUntil: TimeInterval = 0
     private var landed: Set<UUID> = []
     private var keyboardIndex = -1
@@ -182,13 +183,25 @@ final class CanvasSurface: NSView {
     }
 
     /// Keep drawing during keyboard transfer. Nothing here gates the reveal.
-    func finishSweep(to frames: [UUID: CGRect]) {
-        guard awaitingSweep else { return }
+    func finishSweep(to frames: [UUID: CGRect], reveal: SweepReveal?) -> Bool {
+        guard awaitingSweep else { return false }
         let elapsed = ProcessInfo.processInfo.systemUptime - transitionStart
         var starts: [UUID: CGRect] = [:]
         for id in transitionFrom.keys { starts[id] = transitionFrame(id, elapsed: elapsed) }
-        project(from: starts, to: transitionTo.merging(frames) { _, actual in actual },
-                duration: 2 * frameInterval)
+        if let reveal, reveal.frame == window?.frame, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
+           let openings = SweepOpening.plan(from: starts, to: frames, in: bounds) {
+            // The canvas and the click-through edges run together. The native
+            // windows become visible through the moving edges at handoff.
+            project(from: starts, to: frames, duration: SweepReveal.duration)
+            sweepReveal = reveal
+            reveal.play(openings, palette: DesktopDesign(effectiveAppearance))
+            return reveal.isVisible
+        } else {
+            project(from: starts, to: transitionTo.merging(frames) { _, actual in actual },
+                    duration: 2 * frameInterval)
+            return false
+        }
     }
 
     private func transitionFrame(_ id: UUID, elapsed: TimeInterval) -> CGRect? {
@@ -233,6 +246,8 @@ final class CanvasSurface: NSView {
     }
 
     func stopTransition() {
+        sweepReveal?.orderOut(nil)
+        sweepReveal = nil
         awaitingSweep = false
         transitionTimer?.invalidate()
         transitionTimer = nil
