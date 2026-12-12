@@ -107,8 +107,8 @@ public struct AppState: Codable, Equatable, Sendable {
     public var sheet: Sheet?
     /// TRANSIENT. The update policy's current notice, if any.
     public var update: UpdateNotice?
-    /// TRANSIENT. The update policy has switched sending text off (`features.text`): a send keeps the
-    /// draft and the queue waits; typing still works.
+    /// TRANSIENT. The update policy has switched sending text off (`features.text`): Send keeps the
+    /// draft and says so, and the queue waits; typing and recording still work.
     public var textPaused = false
     /// TRANSIENT. What the paired Mac accepts for photos and files (`attachment_limits` in `hello`
     /// and the pairing answer); `nil` when it does not take attachments. Read, never hard-coded.
@@ -712,6 +712,8 @@ public struct UpdateNotice: Codable, Equatable, Sendable {
 }
 
 public enum Toast: Codable, Equatable, Sendable {
+    /// The update policy switched sending text off: Send kept the draft.
+    case sendingPaused
     /// `voice-too-short`: shows for 1.8 s.
     case tooShort
     /// `voice-ceiling-warning`: at 29:00.

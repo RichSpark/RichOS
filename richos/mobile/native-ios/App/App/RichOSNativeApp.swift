@@ -98,6 +98,8 @@ struct RichOSNativeApp: App {
                         // No banner or dialog pops over a recording or a send; the check is told when
                         // one starts or ends.
                         .onChange(of: UpdatePolicyController.isBusy(store.state)) { _, _ in updates?.reevaluate() }
+                        // Forget and pairing again start the core's state afresh, notice included.
+                        .onChange(of: store.state.pairing) { _, _ in updates?.resync() }
                         .overlay(alignment: .topLeading) { usefulMarker(store) }
                         .safeAreaInset(edge: .top) {
                             if let problem = store.persistenceProblem ?? store.recordingProblem {

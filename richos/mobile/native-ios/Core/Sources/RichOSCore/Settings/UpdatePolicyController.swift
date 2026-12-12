@@ -121,9 +121,11 @@ public final class UpdatePolicyController {
         Task { await refresh(signal: true) }
     }
 
-    /// The app left the screen: nothing more is scheduled until `start`.
+    /// The app left the screen: nothing more is scheduled until `start`, and a request in flight is
+    /// canceled rather than answered in the background.
     public func stop() {
         active = false
+        running?.cancel()
         timer?.cancel(); timer = nil
         expiry?.cancel(); expiry = nil
     }
@@ -208,6 +210,12 @@ public final class UpdatePolicyController {
 
     /// Something `busy` reads changed.
     public func reevaluate() { emit() }
+
+    /// The core's state was reset (Forget, a new pairing): tell it the policy again, even unchanged.
+    public func resync() {
+        reported = nil
+        emit()
+    }
 
     private func emit() {
         let d = decision

@@ -280,9 +280,13 @@ public enum ConversationReducer {
         let text = s.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard s.pairing == .paired, s.consentGiven, !text.isEmpty || !s.pendingAttachments.isEmpty,
               s.connectionNotice != .incompatible else { return }
-        // The update policy switched text off, or requires an update: the draft stays (the composer
-        // says why, `ScreenModel`).
-        guard !s.textPaused, s.update?.prominence != .required else { return }
+        // The update policy switched text off, or requires an update: the draft stays, and a toast
+        // says why (the required update's takeover already does).
+        guard s.update?.prominence != .required else { return }
+        guard !s.textPaused else {
+            s.toast = .sendingPaused
+            return
+        }
         guard s.draft.count <= Limits.messageCharacters else {
             s.toast = .tooLong(limit: Limits.messageCharacters)
             return

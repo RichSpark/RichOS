@@ -247,6 +247,7 @@ struct ScreenModel: Equatable, Sendable {
         case tooLong(limit: Int)
         case outboxFull(limit: Int)
         case attachLimit
+        case sendingPaused
         var text: String {
             switch self {
             case .tooShort: return "Hold the button while you speak. Release to send."
@@ -256,6 +257,7 @@ struct ScreenModel: Equatable, Sendable {
             case .outboxFull(let limit):
                 return "\(limit) messages are already waiting on this phone. Send or discard some first."
             case .attachLimit: return "Up to 10 at a time. Send these, then add more."
+            case .sendingPaused: return "Sending is paused for now. Your draft is kept."
             }
         }
     }
@@ -463,6 +465,7 @@ extension ScreenModel {
         case .tooLong(let limit)?: toast = .tooLong(limit: limit)
         case .outboxFull(let limit)?: toast = .outboxFull(limit: limit)
         case .attachLimit?: toast = .attachLimit
+        case .sendingPaused?: toast = .sendingPaused
         case nil: break
         }
 
@@ -470,8 +473,6 @@ extension ScreenModel {
         composer.focused = s.composerFocused
         composer.voiceAvailable = s.voiceAvailability == .available
         if s.connectionNotice == .incompatible { composer.disabledReason = "Sending is off until your Mac updates" }
-        // The update policy switched text off (`AppState.textPaused`): the draft stays in the core.
-        else if s.textPaused { composer.disabledReason = "Sending is paused for now. Your draft is kept." }
         voice = s.voice
     }
 

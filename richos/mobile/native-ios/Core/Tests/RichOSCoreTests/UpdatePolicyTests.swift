@@ -224,6 +224,53 @@ import Testing
         let sent = Reducer.reduce(s, .sendDraft(clientID: "text", at: Self.at))
         #expect(!sent.effects.contains(.deliver(clientID: "text")))
         #expect(sent.state.draft == "A draft" && sent.state.outbox.isEmpty)
+        #expect(sent.state.toast == .sendingPaused, "Send says why it kept the draft")
+    }
+
+    // MARK: review rv-20261212T194650Z-361fa572-0c5b
+
+    @Test func textSwitchedOffLeavesTypingAndRecordingAlone() {
+        var s = Reducer.reduce(Self.paired(), .voiceStartLocked(id: "voice", width: 320, at: Self.at)).state
+        s = Reducer.reduce(s, .updatePolicy(nil, voicePaused: false, textPaused: true)).state
+        #expect(s.voice != nil && s.keptRecordings.isEmpty, "a text pause does not stop a recording")
+        #expect(s.voiceAvailability == .available)
+        s = Reducer.reduce(s, .compose(text: "Still typing")).state
+        #expect(s.draft == "Still typing")
+    }
+
+    @Test func aMacWithoutVoiceStaysSoWhenARecordingPauseLifts() {
+        var s = Self.paired()
+        s = Reducer.reduce(s, .macCapabilities(text: true, voice: false)).state
+        #expect(s.voiceAvailability == .unsupportedByMac)
+        s = Reducer.reduce(s, .updatePolicy(nil, voicePaused: true)).state
+        s = Reducer.reduce(s, .updatePolicy(nil, voicePaused: false)).state
+        #expect(s.voiceAvailability == .unsupportedByMac)
+    }
+
+    @Test func aResetCoreIsToldThePolicyAgain() async throws {
+        let disk = Disk()
+        let (c, seen) = await controller(disk)
+        try c.accept(Self.policy())
+        #expect(seen().count == 1)
+        c.reevaluate()
+        #expect(seen().count == 1, "unchanged, nothing is repeated")
+        c.resync()  // Forget reset the core's state, notice included
+        #expect(seen().count == 2 && seen().last??.prominence == .banner)
+    }
+
+    @Test func leavingTheScreenCancelsTheRequestInFlight() async throws {
+        let disk = Disk()
+        let served = Self.policy()
+        let ports = UpdatePolicyController.Ports(
+            fetch: { try await Task.sleep(nanoseconds: 100_000_000); return served },
+            load: { nil }, save: { disk.data = $0 }, now: { disk.now },
+            sleep: { _ in try await Task.sleep(nanoseconds: 3_600_000_000_000) })
+        let c = UpdatePolicyController(ports: ports, client: Self.client)
+        c.start()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        c.stop()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        #expect(c.policy == nil && disk.data == nil, "nothing answered after the app left the screen")
     }
 
     @Test func theQueueWaitsUnderAPolicyAndMovesWhenItLifts() {
