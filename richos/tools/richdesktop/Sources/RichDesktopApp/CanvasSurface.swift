@@ -52,6 +52,14 @@ final class CanvasPanel: NSPanel {
     }
 }
 
+/// A direct sweep has one destination. Approach it while the apps respond,
+/// then use the last few frames to land on their verified bounds.
+enum SweepMotion {
+    static func progress(elapsed: TimeInterval) -> CGFloat {
+        1 - pow(1 + max(0, elapsed) / 0.21, -3)
+    }
+}
+
 final class CanvasSurface: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -124,6 +132,7 @@ final class CanvasSurface: NSView {
     private var transitionTo: [UUID: CGRect] = [:]
     private var transitionTimer: Timer?
     private var transitionDuration: TimeInterval = 0
+    private var awaitingSweep = false
     private var retainOutlineUntil: TimeInterval = 0
     private var landed: Set<UUID> = []
     private var keyboardIndex = -1
@@ -152,10 +161,9 @@ final class CanvasSurface: NSView {
         keyboardTarget = nil
     }
 
-    /// Put the destination in the model immediately. When the timer ends
-    /// while another app is redrawing, the picture stays at its destination.
     @discardableResult
-    func project(from: [UUID: CGRect], to destinations: [UUID: CGRect]) -> TimeInterval {
+    func project(from: [UUID: CGRect], to destinations: [UUID: CGRect],
+                 waitingForSweep: Bool = false, duration: TimeInterval = 0.44) -> TimeInterval {
         let moving = from.filter { id, frame in destinations[id].map { $0 != frame } == true }
         guard !moving.isEmpty else { return 0 }
         tiles = tiles.map { tile in
@@ -164,8 +172,33 @@ final class CanvasSurface: NSView {
             placed.frame = frame
             return placed
         }
-        transition(from: moving, to: destinations, duration: 0.44)
+        transition(from: moving, to: destinations, duration: duration)
+        if waitingForSweep && transitionDuration > 0 {
+            awaitingSweep = true
+            // Bound redraws even if an app stops answering.
+            retainOutlineUntil = transitionStart + 2.5
+        }
         return transitionStart + transitionDuration
+    }
+
+    /// Keep drawing during keyboard transfer. Nothing here gates the reveal.
+    func finishSweep(to frames: [UUID: CGRect]) {
+        guard awaitingSweep else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - transitionStart
+        var starts: [UUID: CGRect] = [:]
+        for id in transitionFrom.keys { starts[id] = transitionFrame(id, elapsed: elapsed) }
+        project(from: starts, to: transitionTo.merging(frames) { _, actual in actual },
+                duration: 2 * frameInterval)
+    }
+
+    private func transitionFrame(_ id: UUID, elapsed: TimeInterval) -> CGRect? {
+        guard let start = transitionFrom[id], let end = transitionTo[id] else { return nil }
+        let fraction = transitionDuration <= 0 ? 1 : CGFloat(min(1, elapsed / transitionDuration))
+        let ease = awaitingSweep ? SweepMotion.progress(elapsed: elapsed) : 1 - pow(1 - fraction, 3)
+        return CGRect(x: start.minX + (end.minX - start.minX) * ease,
+                      y: start.minY + (end.minY - start.minY) * ease,
+                      width: start.width + (end.width - start.width) * ease,
+                      height: start.height + (end.height - start.height) * ease)
     }
 
     /// Submit the first changed picture before unrelated menu and source
@@ -200,6 +233,7 @@ final class CanvasSurface: NSView {
     }
 
     func stopTransition() {
+        awaitingSweep = false
         transitionTimer?.invalidate()
         transitionTimer = nil
         transitionFrom = [:]
@@ -536,16 +570,10 @@ final class CanvasSurface: NSView {
         }
         for original in tiles.reversed() where !liveIDs.contains(original.id) {
             var tile = drawnTile(original)
-            if tile.kind == .window, let start = transitionFrom[tile.id], let end = transitionTo[tile.id] {
-                // The starting picture is already on screen. Draw the next
-                // refresh even when an immediate draw follows mouse-up.
+            if tile.kind == .window, !transitionFrom.isEmpty {
+                // Draw the next refresh even for a synchronous mouse-up paint.
                 let elapsed = max(frameInterval, ProcessInfo.processInfo.systemUptime - transitionStart)
-                let fraction = transitionDuration <= 0 ? 1 : CGFloat(min(1, elapsed / transitionDuration))
-                let ease = 1 - pow(1 - fraction, 3)
-                tile.frame = CGRect(x: start.minX + (end.minX - start.minX) * ease,
-                                    y: start.minY + (end.minY - start.minY) * ease,
-                                    width: start.width + (end.width - start.width) * ease,
-                                    height: start.height + (end.height - start.height) * ease)
+                tile.frame = transitionFrame(tile.id, elapsed: elapsed) ?? tile.frame
             }
             let outline = NSBezierPath(roundedRect: tile.frame, xRadius: 8, yRadius: 8)
             let active = tile.id == hovered || highlighted.contains(tile.id) || landed.contains(tile.id)

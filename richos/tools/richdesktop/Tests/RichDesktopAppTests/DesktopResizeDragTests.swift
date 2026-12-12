@@ -272,3 +272,15 @@ final class RestoredDesktopWindowsTests: XCTestCase {
         XCTAssertEqual(mismatched.map(\.identity), [neighbor.identity])
     }
 }
+
+final class SweepMotionTests: XCTestCase {
+    func testProjectionKeepsMovingWhileWaitingForWindows() {
+        let samples = [0.0, 0.1, 0.25, 0.44, 0.65, 0.92, 1.2].map(SweepMotion.progress)
+        XCTAssertEqual(samples.first, 0)
+        for (previous, next) in zip(samples, samples.dropFirst()) {
+            XCTAssertGreaterThan(next, previous)
+            XCTAssertLessThan(next, 1)
+        }
+        XCTAssertGreaterThan(SweepMotion.progress(elapsed: 0.44), 0.9)
+    }
+}

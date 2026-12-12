@@ -95,6 +95,12 @@ for name, move_exit, position, opened, restored in (
                    if args.args[0].startswith("Return in Saved Views"))
     check(name, verdict == restored and desktop.frames.call_count == (3 if restored else 2))
 
+placed = dict(id="a", operation="sweepPlacement", outcome="complete", total=3, confirmed=3, workerMS=400)
+handoff = dict(placed, operation="desktopHandoff", workerMS=421)
+check("handoff timing excludes placement", walk.sweep_handoff_ms([placed, handoff]) == 21)
+for change in (dict(id="b"), dict(confirmed=2), dict(outcome="issues")):
+    check(f"unverified sweep rejected {change}", walk.sweep_handoff_ms([placed, dict(handoff, **change)]) is None)
+
 # A visible sibling, replacement process or successful click alone is insufficient.
 for label, after, diagnostic, expected in (
     ("same process and restored size", "42, 460, 185, 1000, 650, false", True, True),

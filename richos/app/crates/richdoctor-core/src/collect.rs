@@ -975,7 +975,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
             CompanionTiming::Gestures => matches!(operation, "windowGestureAvailability" | "windowGestureMaximize" | "windowGestureRestore"
                 | "windowGestureDockMinimize" | "windowGestureDockRestore" | "desktopDeleteShortcut" | "desktopFolderOpen"
                 | "windowGestureTile" | "windowGestureTileRestore" | "windowSwitcherList" | "windowSwitcherActivate"),
-            CompanionTiming::Desktop => matches!(operation, "canvasLink" | "windowImport" | "windowImportRetry" | "desktopPreview" | "sweepFeedback" | "sweepTransition"
+            CompanionTiming::Desktop => matches!(operation, "canvasLink" | "windowImport" | "windowImportRetry" | "desktopPreview" | "sweepFeedback" | "sweepTransition" | "sweepPlacement"
                 | "desktopHandoff" | "wheelSettle" | "desktopReopen" | "desktopResizeSnap" | "updateRestart"
                 | "dockInput" | "dockSource" | "dockApproach" | "dockPreview" | "dockRelease" | "dockPlacement" | "dockReturn"
                 | "settingsRead" | "settingsWrite" | "settingsApply" | "menuReveal" | "commandReveal"),
@@ -1525,7 +1525,7 @@ mod tests {
         reveal["operation"] = serde_json::json!("commandReveal");
         reveal["total"] = serde_json::json!(1);
         reveal["confirmed"] = serde_json::json!(1);
-        let docking = ["dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn", "desktopResizeSnap", "updateRestart"]
+        let docking = ["sweepTransition", "sweepPlacement", "desktopHandoff", "dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn", "desktopResizeSnap", "updateRestart"]
             .map(|operation| {
                 let mut sample = reveal.clone();
                 sample["operation"] = serde_json::json!(operation);
@@ -1549,7 +1549,7 @@ mod tests {
         assert!(desktop.text.contains("operation=windowImportRetry outcome=complete worker=145ms first_rows=32ms confirmed=2/2"));
         assert!(desktop.text.contains("operation=settingsWrite outcome=complete"));
         assert!(desktop.text.contains("operation=commandReveal outcome=complete worker=145ms first_rows=32ms confirmed=1/1"));
-        for operation in ["dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn", "desktopResizeSnap", "updateRestart"] {
+        for operation in ["sweepTransition", "sweepPlacement", "desktopHandoff", "dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn", "desktopResizeSnap", "updateRestart"] {
             assert!(desktop.text.contains(&format!("operation={operation} outcome=complete")));
         }
         for reason in reasons {

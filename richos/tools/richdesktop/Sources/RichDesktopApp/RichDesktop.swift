@@ -2320,7 +2320,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let tileNumbers = Set(tiles.map { CGWindowID($0.panel.windowNumber) })
             let (live, access) = await Task.detached {
-                let live = WindowAccessibility.snapshot(on: display.nativeFrame)
+                // The tile owns the retained element. Only ordinary windows
+                // need discovery before drawing. Revalidate both in beginFocus.
+                let live = selected == tileNumbers ? [] : WindowAccessibility.snapshot(on: display.nativeFrame)
                 let present = Set(live.map(\.identity.number)).union(tileNumbers)
                 let blocked = chosen.filter { !present.contains($0.number) }
                 return (live, Dictionary(uniqueKeysWithValues: blocked.map { ($0.number, WindowAccessibility.desktopAccess(to: $0)) }))
@@ -2366,7 +2368,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.panel.setFrame(display.appKitSafeFrame, display: false)
             self.desk = workspace
             self.nativeWindows = self.deskWindows
-            self.sweepSpan = DesktopTiming.Span()
+            self.sweepSpan = feedback
             self.trace.info("direct desktop sweep selected \(members.count, privacy: .public) windows and \(tiles.count, privacy: .public) tiles")
             let safe = display.nativeSafeFrame
             let animation = source.mapValues { $0.offsetBy(dx: -safe.minX, dy: -safe.minY) }
@@ -4620,11 +4622,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // independently below before any placement can begin.
         var motionEnd: TimeInterval = 0
         let directSweep = sweepSpan != nil && id == desktopTile && visits.last?.suspended == nil
+        let openingDesktopSweep = directSweep && visits.last?.directDesktopSweep == true
         let pictured = directSweep ? workspace.windows.compactMap { deskWindows[$0.id] } : []
         if directSweep,
            let picture = workingLayout(for: view, workspace: workspace, members: Set(ids),
                                        windows: deskWindows, safe: safe, reserved: reserved) {
-            motionEnd = surface.project(from: from, to: onCanvas(picture.placements, in: safe))
+            motionEnd = surface.project(from: from, to: onCanvas(picture.placements, in: safe),
+                                        waitingForSweep: openingDesktopSweep)
             surface.linkedBounds = []
         } else if !from.isEmpty {
             surface.transition(from: from, to: visibleWindowTiles(), duration: 0.15)
@@ -4790,19 +4794,30 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let parents = Set(self.visits.dropLast().flatMap { visit in
                 visit.suspended.map { Array($0.identities.values) } ?? []
             })
-            // Let the real placement run during the animation. If native
-            // constraints change the result, animate only that correction.
-            motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(desired, in: safe)))
+            if !openingDesktopSweep || motionEnd == 0 {
+                motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(),
+                    to: onCanvas(desired, in: safe), waitingForSweep: openingDesktopSweep))
+            }
             let presses = NativeFocus.presses
             let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize,
-                                                working: plan, keeping: parents.union(retained), recent: available)
+                                                working: plan, keeping: parents.union(retained), recent: available,
+                                                sweepPresses: openingDesktopSweep ? presses : nil)
             let live = applied.live
             guard !Task.isCancelled, self.generation == token else { return }
             self.liveFrames = Dictionary(uniqueKeysWithValues: live.map { ($0.windowID, $0.frame) })
             self.trace.info("placed \(live.count, privacy: .public) of \(ids.count, privacy: .public) selected windows (\(candidates.count, privacy: .public) linked, \(desired.count, privacy: .public) planned)")
-            motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(live, in: safe)))
-            let remaining = motionEnd - ProcessInfo.processInfo.systemUptime
-            if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
+            // One zoom for a direct sweep, even if an app clamps its size.
+            // Prepare focus behind the moving canvas as soon as placement
+            // succeeds. The real frames replace the projection at reveal.
+            if openingDesktopSweep {
+                DesktopTiming.record(.sweepPlacement, span: span, outcome: live.count == ids.count ? .complete : .issues,
+                                     total: ids.count, confirmed: live.count)
+                self.surface.finishSweep(to: onCanvas(live, in: safe))
+            } else {
+                motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(live, in: safe)))
+                let remaining = motionEnd - ProcessInfo.processInfo.systemUptime
+                if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
+            }
             guard !Task.isCancelled, self.generation == token else { return }
             let primary = self.preferredMember ?? plan?.layout.primary
             let keyWindow = primary.flatMap { self.liveFrames[$0] == nil ? nil : self.nativeWindows[$0] }
