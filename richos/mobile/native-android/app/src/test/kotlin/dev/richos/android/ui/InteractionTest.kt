@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -255,6 +256,28 @@ class InteractionTest {
         val announced = posed.copy(update = UpdateNotice(UpdateNotice.Prominence.BANNER, "1.1", "Faster voice messages."))
         show(ScreenModel(app = announced))
         compose.onNodeWithText("1.1 is available").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `a banner notice shows before pairing too`() {
+        val intro = screen("pair-intro").app
+        show(ScreenModel(app = intro.copy(update = UpdateNotice(UpdateNotice.Prominence.BANNER, "1.1", "Faster voice messages."))))
+        compose.onNodeWithTag("update-banner").assertIsDisplayed()
+        compose.onNodeWithText("Update").performClick()
+        assertEquals(Action.OpenAppStore, actions.last())
+    }
+
+    @Test
+    fun `an update dialog shows over the pairing screen, with Later only where the policy allows it`() {
+        val intro = screen("pair-intro").app
+        val set = show(ScreenModel(app = intro.copy(update = UpdateNotice(UpdateNotice.Prominence.DIALOG, "1.1", "Fixes voice."))))
+        compose.onNodeWithTag("update-dialog").assertIsDisplayed()
+        compose.onNodeWithText("Later").performClick()
+        assertEquals(Action.DismissUpdate, actions.last())
+        set(ScreenModel(app = intro.copy(update = UpdateNotice(UpdateNotice.Prominence.DIALOG, "1.1", "Fixes voice.", dismissible = false))))
+        compose.waitForIdle()
+        compose.onNodeWithTag("update-dialog").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Later").fetchSemanticsNodes().size)
     }
 
     @Test

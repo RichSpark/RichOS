@@ -157,6 +157,8 @@ fun RichApp(model: ScreenModel, onEvent: (UiEvent) -> Unit, camera: (@Composable
         Box(Modifier.fillMaxSize().background(c.ground).speckle().lamp().semantics { testTag = "app" }) {
             val step = model.pairingStep
             val scanning = step == PairingStep.SCANNING || step == PairingStep.FOUND
+            // The conversation draws its own banner and dialog; every other screen gets them here.
+            var inConversation = false
             when {
                 // The scanner is full screen over whatever pairing screen opened it, "removed from
                 // your Mac" included ("Pair again" opens it).
@@ -188,6 +190,7 @@ fun RichApp(model: ScreenModel, onEvent: (UiEvent) -> Unit, camera: (@Composable
                 model.share != null -> ShareSheetView(model.share, model.attachLimitMb, handle)
                 model.picker != null -> SystemPickerDrawing(model.picker)
                 else -> {
+                    inConversation = true
                     Conversation(shown, menuOpen, handle)
                     Overlays(model, handle)
                     viewer?.let { v -> model.thread.firstOrNull { it.id == v.messageId }?.let { PhotoViewer(it, v.index, handle) } }
@@ -195,7 +198,27 @@ fun RichApp(model: ScreenModel, onEvent: (UiEvent) -> Unit, camera: (@Composable
                     model.fileViewer?.let { (file, fetch, time) -> RichFileViewer(file, fetch, time, handle) }
                 }
             }
+            if (!inConversation && !scanning) UpdateOutsideConversation(model.update, handle)
         }
+    }
+}
+
+/**
+ * A banner or dialog notice on a screen that is not the conversation (pairing above all, where a
+ * first launch stays until it is paired): the same banner and dialog the conversation shows. A
+ * required update is its own screen and never reaches here.
+ */
+@Composable
+private fun UpdateOutsideConversation(update: UpdateNotice?, onEvent: (UiEvent) -> Unit) {
+    when (update) {
+        is UpdateNotice.Banner -> Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+            UpdateBanner(update.version, update.line, onEvent, Modifier.padding(top = 8.dp))
+        }
+        is UpdateNotice.Dialog -> {
+            Scrim(if (update.dismissible) ({ onEvent(UiEvent.UpdateLater) }) else null)
+            UpdateDialog(update.line, onEvent, update.dismissible)
+        }
+        else -> Unit
     }
 }
 
