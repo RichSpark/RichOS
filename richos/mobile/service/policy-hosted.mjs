@@ -113,6 +113,42 @@ export async function applySchema(profile, { token, fetch: fetchImpl = fetch } =
   return { schema: names, sha256: sha256(read('service/policy-schema.sql')) };
 }
 
+// The whole hosted deployment, in order (richos-hq docs/operations/2026-09-22-richos-update-policy-service.md,
+// steps 4 to 9): the idempotent schema, the exact upload, workers.dev and previews off, the Custom
+// Domain (Cloudflare makes its DNS record and certificate), then readback of the bindings, logging,
+// every module's SHA-256 and the public health. The Worker has no secrets and no schedule.
+export async function deployHosted(profile, { token, fetch: fetchImpl = fetch } = {}) {
+  const artifact = workerArtifact(profile), { cloudflare } = await import('../cli/report.mjs');
+  const api = cloudflare(profile.accountId, token, fetchImpl), script = `/workers/scripts/${artifact.worker}`;
+  const schema = await applySchema(profile, { token, fetch: fetchImpl });
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify(artifact.metadata)], { type: 'application/json' }));
+  for (const module of artifact.modules) form.append(module.name, new Blob([module.source], { type: module.type }), module.name);
+  const uploaded = await api('PUT', script, form, null);
+  await api('POST', `${script}/subdomain`, artifact.subdomain);
+  await api('PUT', '/workers/domains', { hostname: profile.hostname, service: artifact.worker, zone_name: profile.hostname.split('.').slice(-2).join('.') });
+  const settings = await api('GET', `${script}/settings`);
+  const bindings = (settings.bindings || []).map(b => `${b.name}:${b.type}:${b.id}`);
+  if (JSON.stringify(bindings) !== JSON.stringify([`DB:d1:${profile.databaseId}`])) throw Error(`Bindings read back as ${bindings.join(', ')}`);
+  if (settings.logpush || (settings.tail_consumers || []).length || settings.observability?.enabled) throw Error('Logs, Logpush or tails are not off');
+  const content = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${profile.accountId}${script}/content/v2`, { redirect: 'error', headers: { Authorization: `Bearer ${token}` } });
+  if (!content.ok) throw Error(`Cloudflare module readback failed (HTTP ${content.status})`);
+  const live = await content.formData();
+  for (const module of artifact.modules) {
+    const part = live.get(module.name), hash = part === null ? null : sha256(typeof part === 'string' ? part : await part.text());
+    if (hash !== module.sha256) throw Error(`Module ${module.name} read back as ${hash}, expected ${module.sha256}`);
+  }
+  let health = null;
+  // A new Custom Domain takes a minute or two to get its certificate.
+  for (let i = 0; i < 60 && health?.ready !== true; i++) {
+    if (i) await new Promise(resolve => setTimeout(resolve, 3000));
+    health = await (await fetchImpl(`https://${profile.hostname}/healthz`, { redirect: 'error' }).catch(() => null))?.json().catch(() => null) ?? null;
+  }
+  if (health?.ready !== true) throw Error(`https://${profile.hostname}/healthz did not answer ready`);
+  return { worker: artifact.worker, hostname: profile.hostname, deployment: uploaded?.id || null, schema,
+    modules: artifact.modules.map(m => ({ name: m.name, sha256: m.sha256 })), bindings, health };
+}
+
 export async function command(name, file) {
   if (name === 'worker-artifact') {
     if (!file) throw Error('Provide the private deployment profile JSON file');
@@ -123,5 +159,6 @@ export async function command(name, file) {
   if (!profilePath) throw Error('Set RICHOS_POLICY_PROFILE to the private deployment profile JSON file');
   const profile = JSON.parse(readFileSync(profilePath, 'utf8')), token = readToken(process.env.RICHOS_POLICY_TOKEN_FILE);
   if (name === 'schema-hosted') return applySchema(profile, { token });
+  if (name === 'deploy-hosted') return deployHosted(profile, { token });
   return publishHosted(profile, JSON.parse(readFileSync(file, 'utf8')), { token });
 }

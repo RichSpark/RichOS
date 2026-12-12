@@ -17,6 +17,7 @@ const usage = `Mobile development loop (JSON output; nonzero exit on failure)
   node richos/mobile/cli/mobile.mjs update serve|metrics
   node richos/mobile/cli/mobile.mjs update worker-artifact <private-policy-profile.json>
   RICHOS_POLICY_PROFILE=<profile.json> RICHOS_POLICY_TOKEN_FILE=<0600 file> node richos/mobile/cli/mobile.mjs update schema-hosted
+  RICHOS_POLICY_PROFILE=<profile.json> RICHOS_POLICY_TOKEN_FILE=<0600 file> node richos/mobile/cli/mobile.mjs update deploy-hosted
   RICHOS_POLICY_PROFILE=<profile.json> RICHOS_POLICY_TOKEN_FILE=<0600 file> node richos/mobile/cli/mobile.mjs update publish-hosted <request.json>
   node richos/mobile/cli/mobile.mjs report artifact <private-report-profile.json>
   RICHOS_REPORT_APP_KEY_FILE=<0600 file> node richos/mobile/cli/mobile.mjs report app-identity <App ID> <owner/repository>

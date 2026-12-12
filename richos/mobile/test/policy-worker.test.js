@@ -99,6 +99,32 @@ test('the operator schema command creates the append-only store through the D1 A
   assert.equal((await (await p.get('/v1/policy')).json()).revision, 1);
 });
 
+test('deploy-hosted applies the schema, uploads the exact modules, attaches the name and reads everything back', async t => {
+  const p = await publisher(t, { schema: false });
+  const artifact = p.hosted.workerArtifact(profile), seen = [];
+  let uploaded = null, tamper = false;
+  const ok = result => new Response(JSON.stringify({ success: true, result }));
+  const fetch = async (url, init = {}) => {
+    const path = url.replace(`https://api.cloudflare.com/client/v4/accounts/${profile.accountId}`, ''), method = init.method || 'GET';
+    if (path.startsWith('/workers/')) seen.push(`${method} ${path}`);
+    if (method === 'PUT' && path === '/workers/scripts/richos-update-policy') { uploaded = init.body; return ok({ id: 'version-1' }); }
+    if (path === '/workers/scripts/richos-update-policy/subdomain') { assert.deepEqual(JSON.parse(init.body), { enabled: false, previews_enabled: false }); return ok({}); }
+    if (path === '/workers/domains') { assert.deepEqual(JSON.parse(init.body), { hostname: 'updates.example.com', service: 'richos-update-policy', zone_name: 'example.com' }); return ok({}); }
+    if (path === '/workers/scripts/richos-update-policy/settings') return ok({ bindings: [{ name: 'DB', type: 'd1', id: profile.databaseId }], logpush: false, tail_consumers: [], observability: { enabled: false } });
+    if (path.endsWith('/content/v2')) { const form = new FormData(); for (const m of artifact.modules) form.append(m.name, new Blob([tamper ? m.source + ' ' : m.source]), m.name); return new Response(form); }
+    return p.fetch(url, init);
+  };
+  const result = await p.hosted.deployHosted(profile, { token: TOKEN, fetch });
+  assert.deepEqual(result.schema.schema, ['revisions', 'revisions_no_delete', 'revisions_no_update']);
+  assert.deepEqual(JSON.parse(await uploaded.get('metadata').text()), artifact.metadata);
+  for (const m of artifact.modules) assert.equal(await uploaded.get(m.name).text(), m.source);
+  assert(seen.indexOf('PUT /workers/domains') > seen.indexOf('PUT /workers/scripts/richos-update-policy'), 'the name is attached after the upload');
+  assert.deepEqual(result.bindings, [`DB:d1:${profile.databaseId}`]);
+  assert.deepEqual(result.health, { service: 'richos-update-policy', protocol: 1, ready: true, revision: 0 });
+  tamper = true;
+  await assert.rejects(p.hosted.deployHosted(profile, { token: TOKEN, fetch }), /read back as/);
+});
+
 test('a stale or out-of-order revision is never served over a newer one', async t => {
   const p = await publisher(t);
   await p.publish(policy(5));
