@@ -166,6 +166,7 @@ class BuildCaches(unittest.TestCase):
             os.path.join(self.cache, "richos-native-ios", "lab-phone-" + h("sha1", checkout, 10)),
             os.path.join(self.cache, "richos-native-ios-proof", h("sha256", checkout, 10) + "-app"),
             os.path.join(self.cache, "richos-native-ios-ui", h("sha256", ios, 10)),
+            os.path.join(self.cache, "richos-companion-proof", h("sha256", checkout, 10)),
             os.path.join(self.cache, "richos-native-android", h("sha1", android, 10)),
             os.path.join(self.cache, "richos-native-android", "ui-shots", h("sha1", android, 10)),
         ]
@@ -200,6 +201,54 @@ class BuildCaches(unittest.TestCase):
         r._record_failures = lambda failures, stamp: None
         r.counts = lambda: (0, 0, 0, 0)
         return r.apply(os.path.join(self.tmp, "log"))
+
+    def test_companion_obsolete_bundles_and_interrupted_builds(self):
+        import fcntl
+        root = Path(self.cache) / "richos-companion/bundle"
+        helper = "richos-companion-aarch64-apple-darwin"
+        def bundle(index, output=helper):
+            key = root / ("%016x" % index)
+            write(key / "prepare.lock")
+            write(key / output)
+            age_tree(key, 6 * DAY)
+            return key
+
+        old, interrupted = bundle(1), bundle(2, "build/build.db")
+        linked, unknown, git = bundle(3), bundle(4, "notes"), bundle(5, "build/.git/config")
+        locked, pending, opened = bundle(6), bundle(7, helper + ".pending"), bundle(8)
+        fresh, late = bundle(9), bundle(10)
+        swift = bundle(11, "build/checkouts/Package/.git/config")
+        products = swift / "build/arm64-apple-macosx"
+        write(products / "object")
+        write(swift / "build/repositories/mirror/HEAD")
+        age_tree(swift, 6 * DAY)
+        age_tree(fresh, 1)
+        alias = root / ("b" * 16)
+        alias.symlink_to(unknown)
+        link = Path(self.live) / "richos/app/src-tauri/companion-helper"
+        link.parent.mkdir()
+        link.symlink_to(linked)
+        with patch.object(reaper.Reaper, "in_use_under", side_effect=lambda p: "busy" if p == str(opened) else ""):
+            plan, r = self.plan()
+            self.assertEqual({Path(p) for p, e in plan.items() if e.action == reaper.DELETE},
+                             {old, interrupted, pending, locked, late, products})
+            parent = os.open(root, os.O_RDONLY)
+            try:
+                fcntl.flock(parent, fcntl.LOCK_SH)
+                self.assertFalse(r.remove_companion(plan[str(old)]))
+            finally:
+                os.close(parent)
+            with (locked / "prepare.lock").open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                link.unlink()
+                link.symlink_to(late)
+                self.assertEqual(self.apply(r)[0], 4)
+            self.assertTrue((swift / "build/checkouts/Package/.git/config").exists())
+            self.assertTrue((swift / "build/repositories/mirror/HEAD").exists())
+            for key in (old, interrupted, pending, products):
+                self.assertFalse(key.exists())
+            for key in (linked, unknown, git, locked, opened, fresh, late, alias):
+                self.assertTrue(key.exists())
 
     def test_B1_an_orphan_of_a_deleted_checkout_is_deleted_and_B1c_a_live_one_kept(self):
         gone = os.path.join(self.parents, "landed-and-deleted")
@@ -250,6 +299,31 @@ class BuildCaches(unittest.TestCase):
                     entries = {e.path: e for e in r.scan()}
                 self.assertEqual(entries[orphan].action, reaper.DELETE, entries[orphan].why)
                 self.assertIn("wall 1:", walls[0].check(self.tmp + "/unselected/artifact", False))
+
+    def test_retired_ios_proof_only_sheds_generated_builds_of_gone_checkouts(self):
+        import hashlib
+        root = Path(self.cache, "richos-mobile-ios-proof")
+        def key(checkout):
+            return hashlib.sha256(os.fsencode(Path(checkout, "richos/mobile"))).hexdigest()[:10]
+        for suffix in ("", "-system", "-external"):
+            dead = root / (key(self.tmp + "/gone") + suffix)
+            live = root / (key(self.live) + suffix)
+            for directory in (dead, live):
+                write(directory / "derived-data/Build/product")
+                write(directory / "device.json")
+                age_tree(directory, 2 * DAY)
+        plan, r = self.plan()
+        self.assertEqual(self.apply(r)[2], [])
+        for directory in root.iterdir():
+            self.assertTrue((directory / "device.json").exists())
+            self.assertEqual((directory / "derived-data").exists(), directory.name.startswith(key(self.live)))
+
+    def test_linked_proof_parent_does_not_own_its_destination(self):
+        foreign = Path(self.tmp, "foreign")
+        artifact = foreign / ("f" * 10)
+        self.make([str(artifact)], 2 * DAY)
+        Path(self.cache, "richos-companion-proof").symlink_to(foreign)
+        self.assertFalse(any(p.endswith(artifact.name) for p in self.plan()[0]))
 
     def test_B2_an_orphan_used_recently_is_kept(self):
         dead = self.folders_for(os.path.join(self.parents, "copy-outside-git"))
@@ -674,10 +748,13 @@ class BuildCaches(unittest.TestCase):
         # On the same simulated volume (under_target counts the blocks under the Cargo root).
         output = os.path.join(self.cargo, "connected-project", "target")
         write(os.path.join(output, "unused"), b"x" * 1048576)
+        write(os.path.join(output, "CACHEDIR.TAG"), b"Signature: 8a477f597d28d172789f06886806bc55\n")
+        age_tree(output, 2 * DAY)
         short = sum(u["bytes"] for k, u in bc.units(p).items() if k != ("unit", h1))
         with self.under_target(short):
             plan, r = self.plan()
             self.assertEqual(plan[p].unit_keys, [("unit", h3), ("unit", h25)])
+            r.cfg["nightly_dir"] = self.tmp
             r.entries.append(reaper.Entry(output, "cargo-output", self.blocks(output), reaper.DELETE,
                                           "unused Cargo output in a connected checkout"))
             with contextlib.redirect_stdout(io.StringIO()):

@@ -283,7 +283,9 @@ class RunTestsHarness(unittest.TestCase):
         self.fx = Fixture(self.tmp, [scripts + f for f in ('run-tests.sh', 'lib/worktree-resource.sh', 'lib/test_results.py',
                                                           'lib/proof_declarations.py', 'lib/cargo-cache-env.sh',
                                                           'lib/cargo_identity.py', 'bin/cargo')]
-                          + ['richos/engine/scripts/lib/workspace_scope.py'], extra)
+                          + ['richos/engine/scripts/lib/' + f for f in
+                             ('workspace_scope.py', 'scratch.sh', 'machine-settings.sh',
+                              'machine_settings.py')], extra)
         self.fx.edit(scripts + 'b.test.sh', lambda t: t + '# edit\n')
 
     def tearDown(self):
@@ -291,7 +293,9 @@ class RunTestsHarness(unittest.TestCase):
 
     def run_tests(self, where, *args, **env):
         return subprocess.run(['bash', str(where / 'richos/app/scripts/run-tests.sh'), *args], capture_output=True,
-                              text=True, env={**CLEAN, 'RUN_TESTS_STATE': str(Path(self.tmp) / 'state'),
+                              text=True, env={**CLEAN,
+                                              'RICHOS_HOST_SHIELD_TOOL': str(ROOT / 'richos/engine/scripts/lib/host_shield.py'),
+                                              'RUN_TESTS_STATE': str(Path(self.tmp) / 'state'),
                                               'RUN_TESTS_RESULTS_STATE': str(Path(self.tmp) / 'results'), **env})
 
     def test_r1_no_selection_in_a_workspace_lists_only_the_mapped_suites(self):

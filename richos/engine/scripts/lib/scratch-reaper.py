@@ -1584,7 +1584,7 @@ class Reaper(object):
                          "so its maker is done with it" % (pid, label))
                 continue
 
-            alive, why_pid = self.owner_state(pid, bool(row), path)
+            alive, why_pid = self.owner_state(pid, bool(row), path, row.get("created"))
             if alive is None:
                 self.add(path, "scratch-alloc", size, INDETERMINATE,
                          "cannot tell whether pid %d is alive, and a live "
@@ -1690,7 +1690,7 @@ class Reaper(object):
                        "by construction")
             self.add(path, "scratch-alloc", size, DELETE, why)
 
-    def owner_state(self, pid, from_ledger, path):
+    def owner_state(self, pid, from_ledger, path, created=None):
         """(True|False|None, '' or why-it-is-not-the-owner) for an allocation.
 
         =================================================================
@@ -1770,6 +1770,17 @@ class Reaper(object):
             return False, ""
         uid, start = table[pid]
         born = birth_time(path)
+        # Restoring old mtimes can also move APFS birth time backwards.
+        # When the allocator recorded this exact PID and path, its UTC
+        # timestamp is independent evidence against a false PID reuse.
+        if from_ledger and created and pid_from_name(os.path.basename(path)) == pid:
+            try:
+                allocated = calendar.timegm(time.strptime(created, "%Y-%m-%dT%H:%M:%SZ"))
+            except (TypeError, ValueError, OverflowError):
+                pass
+            else:
+                if born is not None:
+                    born = max(born, allocated)
         if born is not None and start is not None and start > born + 1:
             return False, ("it started %d s after this directory was created, so "
                            "it cannot have created it — this is pid reuse"
@@ -3087,9 +3098,91 @@ class Reaper(object):
                      % (family, key, (self.now - newest) // 3600))
             planned.append(path)
 
+        # A bundle is keyed by source contents, not by its checkout.
+        if root and not unreadable:
+            bundle = os.path.join(os.path.realpath(root), "richos-companion", "bundle")
+            if os.path.realpath(bundle) == bundle and os.path.isdir(bundle):
+                try:
+                    keys = os.listdir(bundle)
+                except OSError:
+                    keys = []
+                for key in sorted(keys):
+                    check_deadline()
+                    path = os.path.join(bundle, key)
+                    for candidate in self.companion_outputs(path):
+                        size = self.idle_companion_size(path, walls, candidate)
+                        if size is not None:
+                            self.add(candidate, "build-cache", size, DELETE,
+                                     "obsolete companion bundle or interrupted Swift build")
+                            self.entries[-1].companion_walls = walls
+                            self.entries[-1].companion_key = path
+                            planned.append(candidate)
+
         if cargo_roots:
             self.plan_cargo_units(bc, cargo_roots, planned, walls, idle_s, usual=True,
                                   live=live, unreadable=unreadable)
+
+    @staticmethod
+    def companion_outputs(path):
+        """Keep SwiftPM source checkouts and bare mirrors even in a stale key."""
+        if not re.fullmatch(r"[0-9a-f]{16}", os.path.basename(path)) or os.path.realpath(path) != path:
+            return []
+        build = os.path.join(path, "build")
+        if os.path.islink(build):
+            return []
+        if any(os.path.lexists(os.path.join(build, n)) for n in ("checkouts", "repositories")):
+            return [os.path.join(build, n) for n in ("arm64-apple-macosx", "x86_64-apple-macosx", "artifacts")
+                    if os.path.isdir(os.path.join(build, n)) and not os.path.islink(os.path.join(build, n))]
+        return [path]
+
+    def idle_companion_size(self, path, walls, candidate):
+        """Accept only the helper preparer's layout and keep published links."""
+        if candidate not in self.companion_outputs(path):
+            return None
+        lock = os.path.join(path, "prepare.lock")
+        try:
+            if not stat.S_ISREG(os.lstat(lock).st_mode) or not self.lock_free(lock):
+                return None
+            with os.scandir(path) as files:
+                for f in files:
+                    if f.name == "build" and f.is_dir(follow_symlinks=False):
+                        continue
+                    if f.name != "prepare.lock" and not (
+                            f.is_file(follow_symlinks=False) and re.fullmatch(
+                                r"richos-companion-(aarch64|x86_64)-apple-darwin(\.pending)?", f.name)):
+                        return None
+            checkouts = set(self.build_cache_live["by_checkout"])
+            nightly = self.cfg.get("nightly_dir")
+            if nightly and os.path.isdir(nightly):
+                checkouts.update(os.path.join(nightly, name) for name in os.listdir(nightly))
+            for checkout in checkouts:
+                link = os.path.join(checkout, "richos", "app", "src-tauri", "companion-helper")
+                if os.path.realpath(link) == path:
+                    return None
+        except OSError:
+            return None
+        size, newest, has_git = build_caches().walk(candidate)
+        idle = max(self.floor, self.cfg["build_cache_idle_hours"] * 3600)
+        if has_git or self.now - newest < idle or walls.check(candidate, has_git):
+            return None
+        return size if self.in_use_under(path) == "" else None
+
+    def remove_companion(self, entry):
+        """Serialize with publication, then recheck age, contents and references."""
+        import fcntl
+        import shutil
+        parent = os.open(os.path.dirname(entry.companion_key), os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            try:
+                fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            if self.idle_companion_size(entry.companion_key, entry.companion_walls, entry.path) is None:
+                return False
+            shutil.rmtree(entry.path)
+            return True
+        finally:
+            os.close(parent)
 
     def live_cache_keys(self, bc, walls):
         """({checkout: keys}, every live key, [unreadable]) for the cache rows: every checkout
@@ -3374,8 +3467,11 @@ class Reaper(object):
         stay protected while this folder inside it is not work."""
         tag = os.path.join(path, "CACHEDIR.TAG")
         try:
+            if not stat.S_ISREG(os.lstat(tag).st_mode):
+                return False
             with open(tag, encoding="utf-8", errors="replace") as fh:
-                return Reaper.CARGO_SIGNATURE in fh.read(512)
+                header = fh.read(512)
+                return header.splitlines()[:1] == ["Signature: " + Reaper.CARGO_SIGNATURE]
         except OSError:
             return False
 
@@ -3383,6 +3479,17 @@ class Reaper(object):
         """Every checkout whose Cargo output may be cleared: each registered workspace and the
         nightly's source checkout."""
         roots = set(registered_workspaces())
+        # The cache pass already finds linked checkouts outside the agent registry.
+        # Limit this extra scope to RichOS itself. Closing a checkout owns all its
+        # contents, so never separately schedule removal inside a closing tree.
+        closing = {os.path.realpath(e.path) for e in getattr(self, "entries", ())
+                   if e.klass == "codex-worktree" and e.action == DELETE}
+        for checkout in getattr(self, "build_cache_live", {}).get("by_checkout", {}):
+            if (os.path.isfile(os.path.join(checkout, ".git"))
+                    and os.path.isfile(os.path.join(checkout, "richos", "app", "Cargo.toml"))
+                    and os.path.isfile(os.path.join(checkout, "richos", "engine", "scripts",
+                                                    "lib", "scratch-reaper.py"))):
+                roots.add(checkout)
         # Every checkout the nightly keeps (`source`, `ui-checkout`, ...), never its logs or releases.
         nightly = self.cfg["nightly_dir"]
         try:
@@ -3393,7 +3500,7 @@ class Reaper(object):
                     roots.add(os.path.realpath(path))
         except OSError:
             pass
-        return sorted(r for r in roots if os.path.isdir(r))
+        return sorted(r for r in roots if os.path.isdir(r) and os.path.realpath(r) not in closing)
 
     @staticmethod
     def find_cargo_targets(checkout, max_depth=4, until=None):
@@ -3414,7 +3521,24 @@ class Reaper(object):
                 if name in (".git", "node_modules") or os.path.islink(child) \
                         or not os.path.isdir(child):
                     continue
-                if name == "target" and Reaper.cargo_target(child):
+                if name == "target" and os.path.lexists(os.path.join(child, "workspaces")):
+                    # The dispatcher tags individual workspaces. A mixed target can
+                    # also have its own tag. Never take their common parent.
+                    group = os.path.join(child, "workspaces")
+                    if os.path.islink(group):
+                        continue
+                    try:
+                        with os.scandir(group) as keys:
+                            for key in keys:
+                                if until is not None and time.time() > until:
+                                    return found
+                                if (build_caches().CARGO_KEY.fullmatch(key.name)
+                                        and key.is_dir(follow_symlinks=False)
+                                        and Reaper.cargo_target(key.path)):
+                                    found.append(key.path)
+                    except OSError:
+                        continue
+                elif name == "target" and Reaper.cargo_target(child):
                     found.append(child)
                 elif depth + 1 < max_depth:
                     stack.append((child, depth + 1))
@@ -3440,9 +3564,10 @@ class Reaper(object):
         """Cache one lsof scan as ([(pid, path)], complete); partial rows prove use only."""
         if "_machine_open" not in self.__dict__:
             try:
-                # In the app's sweep the read ends with the planning window, so it cannot use up
-                # the time the ordinary entries need to be applied.
-                limit = 120 if self.app_until is None else max(1, self.app_until - time.time())
+                # Planning reserves the second half for removals. The fresh
+                # snapshot during application can use the remaining budget.
+                deadline = getattr(self, "_open_until", self.app_until)
+                limit = 120 if deadline is None else max(1, deadline - time.time())
                 r = subprocess.run(["lsof", "-w", "-n", "-P", "-F", "pn"], capture_output=True,
                                    text=True, timeout=limit, env=_ps_env())
                 if r.returncode not in (0, 1):
@@ -3475,16 +3600,66 @@ class Reaper(object):
                 return "pid %s has %s open" % (pid, p)
         return "" if complete else None
 
+    def cargo_locks(self, path):
+        locks = []
+        nightly = self.cfg.get("nightly_dir")
+        if nightly and inside(path, os.path.realpath(nightly)):
+            locks.append(os.path.join(nightly, "release.lock"))
+        with os.scandir(path) as profiles:
+            for profile in profiles:
+                if not profile.is_dir(follow_symlinks=False):
+                    continue
+                locks.append(os.path.join(profile.path, ".cargo-lock"))
+                # Cross builds put the profile one level below the target triple.
+                if os.path.isdir(os.path.join(profile.path, ".fingerprint")):
+                    continue
+                with os.scandir(profile.path) as children:
+                    locks.extend(os.path.join(child.path, ".cargo-lock")
+                                 for child in children if child.is_dir(follow_symlinks=False))
+        return locks
+
+    def cargo_output_still_idle(self, path):
+        """A scan can outlive a build. Recheck the candidate at removal time."""
+        if (os.path.realpath(path) != path or not self.cargo_target(path)
+                or os.path.lexists(os.path.join(path, "workspaces"))):
+            return False
+        # A cache tag never overrides the index, even if a checkout added
+        # tracked material between discovery and application.
+        parent = os.path.dirname(path)
+        while parent and parent != os.path.dirname(parent):
+            if os.path.lexists(os.path.join(parent, ".git")):
+                try:
+                    result = subprocess.run(
+                        ["git", "--literal-pathspecs", "-C", parent, "ls-files", "-z", "--",
+                         os.path.relpath(path, parent)], stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL, timeout=10,
+                        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+                except (OSError, subprocess.TimeoutExpired):
+                    return False
+                if result.returncode or result.stdout:
+                    return False
+                break
+            parent = os.path.dirname(parent)
+        observed = measure(path, until=self.app_apply_until, strict=True)
+        if not observed or observed[2] or self.now - observed[1] < self.floor:
+            return False
+        try:
+            locks = self.cargo_locks(path)
+        except OSError:
+            return False
+        return (all(self.lock_free(p) for p in locks)
+                and self.in_use_under(path) == ""
+                and not self.app_spent(self.app_apply_until))
+
     def scan_cargo_output(self, walls, checkouts=None):
         """CARGO OUTPUT INSIDE A CHECKOUT: deleted while no build is using it.
 
-        Proof it is unused, all of it: no nightly command holds `<nightly>/release.lock`; no
+        For nightly output, no nightly command may hold the release lock. For all output no
         profile folder in it holds Cargo's own `.cargo-lock`; nothing in it changed within
         the age floor. A link into the shared cache is not found (links are never followed).
         Walls 1 and 4 still apply (strictly inside a registered checkout, not a never-touch
         name); walls 2 and 3 do not, because they protect the checkout's FILES and the folder
         is not them: wall 3 only refuses a workspace sitting INSIDE the candidate."""
-        nightly_lock = os.path.join(self.cfg.get("nightly_dir") or os.sep, "release.lock")
         # `checkouts` is the APP's scope: the repositories the user connected to the app, where its
         # workers build (scan_app). The scheduled sweep passes none and takes its own list.
         for checkout in (checkouts if checkouts is not None else self.checkout_roots()):
@@ -3504,7 +3679,10 @@ class Reaper(object):
                         self.add(path, klass, 0, INDETERMINATE,
                                  "Cargo output could not be fully inspected")
                     continue
-                size, newest, _repo = measured
+                size, newest, has_repo = measured
+                if has_repo:
+                    self.add(path, klass, size, KEEP, "build output contains a repository")
+                    continue
                 real = os.path.realpath(path)
                 if real in walls.never or not inside(real, checkout) or real == checkout:
                     self.add(path, klass, size, INDETERMINATE,
@@ -3515,9 +3693,7 @@ class Reaper(object):
                              Refusal(3, "wall 3: a registered workspace sits inside %s" % real))
                     continue
                 try:
-                    with os.scandir(path) as profiles:
-                        locks = [nightly_lock] + [os.path.join(p.path, ".cargo-lock")
-                                                  for p in profiles if p.is_dir()]
+                    locks = self.cargo_locks(path)
                 except OSError:
                     self.add(path, klass, size, INDETERMINATE, "Cargo profile locks could not be listed")
                     continue
@@ -3819,7 +3995,7 @@ class Reaper(object):
                          % (row.get("pid") or 0, row.get("label") or "?",
                             row.get("cwd"), name))
                 if not row.get("released"):
-                    alive, why_pid = self.owner_state(row.get("pid") or 0, True, path)
+                    alive, why_pid = self.owner_state(row.get("pid") or 0, True, path, row.get("created"))
                     if alive is None:
                         self.add(path, "agent-alloc", size, INDETERMINATE,
                                  "%s; cannot tell whether that pid is alive" % owner)
@@ -4905,7 +5081,8 @@ class Reaper(object):
         # A Codex worktree is closed by git after a recheck that keeps any with a
         # process in it, so no app instance there is quit on the plan's word.
         for line in self.collect_test_instances([e.path for e in order
-                                                 if e.klass not in ("cargo-units",
+                                                 if not hasattr(e, "companion_walls")
+                                                 and e.klass not in ("cargo-units", "cargo-output",
                                                                     "codex-worktree",
                                                                     "sim-unavailable",
                                                                     "sim-device")], stamp):
@@ -4924,8 +5101,16 @@ class Reaper(object):
         # (scan_agent). The scheduled sweep still runs both.
         if self.scope is None:
             lines.extend(self.collect_test_devices(stamp))
+        # Refresh the process snapshots once for this batch, after planning.
+        if any(e.klass == "cargo-output" or hasattr(e, "companion_walls") for e in order):
+            self._open_until = self.app_apply_until
+            self.__dict__.pop("_machine_open", None)
+            self.__dict__.pop("argv", None)
         for e in order:
             if self.app_spent(self.app_apply_until):
+                continue
+            if e.klass == "cargo-output" and not self.cargo_output_still_idle(e.path):
+                lines.append("%s KEPT %s class=cargo-output why=no longer proven idle" % (stamp, e.path))
                 continue
             if e.klass == "codex-worktree":
                 # CLOSED BY GIT, NOT rmtree, after every check is repeated now
@@ -5054,7 +5239,11 @@ class Reaper(object):
                 # symlink, socket, FIFO, device node — gets unlink, which is the
                 # call that removes a name from a directory whatever kind of
                 # thing the name refers to.
-                if os.path.isdir(e.path) and not os.path.islink(e.path):
+                if hasattr(e, "companion_walls"):
+                    if not self.remove_companion(e):
+                        lines.append("%s KEPT %s class=build-cache why=companion no longer idle" % (stamp, e.path))
+                        continue
+                elif os.path.isdir(e.path) and not os.path.islink(e.path):
                     shutil.rmtree(e.path)
                 else:
                     os.unlink(e.path)

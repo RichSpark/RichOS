@@ -27,6 +27,8 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import machine_storage as M
@@ -47,7 +49,7 @@ TRIPLES = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}
 #                     (macOS 14, Package.swift) is what runs, and it stays
 # Part of the cache key, so a change here never reuses a binary built the old way.
 SWIFT_FLAGS = ["-Xswiftc", "-file-prefix-map", "-Xswiftc", "{package}=companion-macos"]
-RECIPE = "3"
+RECIPE = "4"
 
 
 def source_key():
@@ -61,11 +63,49 @@ def source_key():
     return digest.hexdigest()[:16]
 
 
+def record_compiler_scratch(scratch):
+    """Write scratch.sh's allocation record with the actual Python owner's PID.
+
+    SwiftPM creates dependency checkouts. The reaper needs a declared
+    producer as well as a dead owner to retire them after SIGKILL.
+    """
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    ledger = home / "state" / "scratch-ledger.jsonl"
+    row = {"event": "new", "path": str(scratch.resolve()), "label": "companion-swift",
+           "pid": os.getpid(), "ppid": os.getppid(), "cwd": os.getcwd(),
+           "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    try:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        with ledger.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row) + "\n")
+    except OSError:
+        # Same fallback as scratch.sh. Without a record the sweeper
+        # conservatively protects any unproven repository.
+        pass
+
+
 def prepare(directory, triple):
     target = directory / ("richos-companion-" + triple)
     if target.is_file() and os.access(target, os.X_OK):
         return target
-    scratch = directory / "build"
+    # Only the executable is reusable. Keep compiler intermediates under
+    # the allocator root so a hard-killed builder is covered by the PID sweep.
+    base = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()) / "richos-scratch"
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if base.is_symlink():
+        raise SystemExit("Refusing a linked scratch root")
+    pending = target.with_suffix(".pending")
+    try:
+        with tempfile.TemporaryDirectory(dir=base, prefix=f"{os.getpid()}-companion-swift-") as scratch:
+            record_compiler_scratch(Path(scratch))
+            build(Path(scratch), pending)
+            pending.replace(target)
+    finally:
+        pending.unlink(missing_ok=True)
+    return target
+
+
+def build(scratch, pending):
     flags = [f.replace("{package}", str(PACKAGE)) for f in SWIFT_FLAGS]
     subprocess.run([sys.executable, str(NATIVE_WORK), "--", "swift", "build", "--build-system", "swiftbuild",
                     "--arch", platform.machine(), "--product", "richos-companion", "-c", "release",
@@ -74,19 +114,14 @@ def prepare(directory, triple):
     built = scratch / (platform.machine() + "-apple-macosx") / "Products/Release/richos-companion"
     if not built.is_file():
         raise SystemExit(f"the companion did not build: no {built}")
-    pending = target.with_suffix(".pending")
     shutil.copyfile(built, pending)
     pending.chmod(0o755)
     subprocess.run(["strip", "-S", str(pending)], check=True)
     for rpath in toolchain_rpaths(pending):
         subprocess.run(["install_name_tool", "-delete_rpath", rpath, str(pending)], check=True)
-    leaked = host_paths(pending.read_bytes())
+    leaked = host_paths(pending.read_bytes(), scratch)
     if leaked:
-        pending.unlink()
         raise SystemExit("the companion carries build-machine paths: " + ", ".join(sorted(leaked)[:5]))
-    pending.replace(target)
-    shutil.rmtree(scratch, ignore_errors=True)
-    return target
 
 
 def toolchain_rpaths(binary):
@@ -104,10 +139,10 @@ def toolchain_rpaths(binary):
     return paths
 
 
-def host_paths(data):
+def host_paths(data, scratch):
     """Every build-machine prefix the bytes still carry: the home folder, this checkout and the
     volume the cache lives on (when it is not the system's)."""
-    prefixes = {str(Path.home()), str(APP.parent.parent)}
+    prefixes = {str(Path.home()), str(APP.parent.parent), str(scratch), str(scratch.resolve())}
     cache_root = Path(M.cache("richos-companion")).resolve()
     if cache_root.parts[:2] == ("/", "Volumes"):
         prefixes.add("/".join(cache_root.parts[:3]).replace("//", "/"))
@@ -134,14 +169,22 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
         print(json.dumps({"key": key, "cached": (directory / ("richos-companion-" + triple)).is_file()}))
         raise SystemExit(0)
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / "prepare.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        binary = prepare(directory, triple)
-    if sys.argv[1:] == ["--binary"]:
-        print(binary)
-        raise SystemExit(0)
-    link(APP / "src-tauri/companion-helper", directory, root)
+    # Hold the parent shared from before opening a key until publishing
+    # its link. The sweeper takes it exclusively before removing old keys.
+    root.mkdir(parents=True, exist_ok=True)
+    parent = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(parent, fcntl.LOCK_SH)
+        directory.mkdir(exist_ok=True)
+        with (directory / "prepare.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            binary = prepare(directory, triple)
+        if sys.argv[1:] == ["--binary"]:
+            print(binary)
+            raise SystemExit(0)
+        link(APP / "src-tauri/companion-helper", directory, root)
+    finally:
+        os.close(parent)
     # A relative source link keeps build-machine paths out of the executable (as the connect
     # helper's does); the bytes stay on the machine's cache volume.
     print(json.dumps({"bundle": {"externalBin": ["companion-helper/richos-companion"]}}))

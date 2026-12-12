@@ -122,9 +122,8 @@
 #       the checkout's path (`lib/worktree-resource.sh`): stable for one worktree,
 #       distinct between siblings. The proof store below is derived the same way.
 #   cargo target directories — `gui-boot.test.sh` and `updater-setup.test.sh` both build
-#       under `app/src-tauri/target`; `voice-component.test.sh` builds under `app/target`
-#       (a DETACHED nested workspace, app/Cargo.toml:5-8, so those are two different
-#       directories). Cargo takes an exclusive file lock on a target directory and the
+#       the app. The voice check uses the configured workspace cache and a disposable
+#       target for its temporary copy. Cargo locks a target directory and the
 #       second builder WAITS rather than corrupting anything — so this is a throughput
 #       question, never a correctness one. It is the reason the pool is bounded well below
 #       fourteen: three suites that each fan out to every core do not get faster by being
@@ -617,7 +616,8 @@ esac
 # ---------------------------------------------------------------------------------------
 # Scratch, and the promise that nothing this run started outlives it (CEO ruling §54).
 # ---------------------------------------------------------------------------------------
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/run-tests.XXXXXX")" || {
+. "$DIR/../../engine/scripts/lib/scratch.sh" || exit 2
+WORK="$(scratch_new run-tests)" || {
   echo "run-tests.sh: cannot create a scratch directory." >&2; exit 2; }
 PIDS=()
 
@@ -682,10 +682,10 @@ cleanup() {
   fi
   if [ "${#left[@]}" -gt 0 ]; then
     echo "run-tests.sh: process(es) ${left[*]} survived TERM and KILL; keeping $WORK because they" >&2
-    echo "              may still be using it. Remove it by hand once they are gone." >&2
+    echo "              may still be using it. Scheduled cleanup checks for remaining owners." >&2
     return 0
   fi
-  rm -rf "$WORK"
+  scratch_release "$WORK"
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM

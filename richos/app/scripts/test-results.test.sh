@@ -30,14 +30,18 @@
 #          longer giving a suite its own folder
 #
 # run-tests: no-host-screen: fake suites and fake Gradle runs that write files under mktemp; nothing is launched on any screen
-# run-tests: inputs richos/app/scripts/test-results.test.sh richos/app/scripts/lib/test_results.py richos/app/scripts/run-tests.sh richos/app/scripts/lib/worktree-resource.sh richos/app/scripts/proof-run.py richos/app/scripts/bin/cargo richos/app/scripts/lib/cargo_identity.py richos/app/scripts/lib/cargo-cache-env.sh
+# run-tests: inputs richos/engine/scripts/lib/scratch.sh richos/app/scripts/test-results.test.sh richos/app/scripts/lib/test_results.py richos/app/scripts/run-tests.sh richos/app/scripts/lib/worktree-resource.sh richos/app/scripts/proof-run.py richos/app/scripts/bin/cargo richos/app/scripts/lib/cargo_identity.py richos/app/scripts/lib/cargo-cache-env.sh richos/engine/scripts/lib/machine_settings.py richos/engine/scripts/lib/machine-settings.sh richos/engine/scripts/lib/host_shield.py
 # run-tests: covers richos/app/scripts/lib/test_results.py
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KEEPER="$DIR/lib/test_results.py"
-TMP="$(mktemp -d -t test-results-test.XXXXXX)"
-trap 'rm -rf "$TMP"' EXIT
+ENGINE_LIB="$DIR/../../engine/scripts/lib"
+# shellcheck source=../../engine/scripts/lib/scratch.sh
+. "$ENGINE_LIB/scratch.sh" || exit 2
+TMP="$(scratch_new test-results)" || exit 2
+trap 'scratch_release "$TMP"' EXIT
+export RICHOS_HOST_SHIELD_TOOL="$ENGINE_LIB/host_shield.py"
 # The incident fixtures below hold a failing suite's FIRST run to account; a retry would rerun it
 # (and rewrite the shared folder the fixture replaces on purpose). R8/R8b turn the retry back on.
 export RUN_TESTS_RETRY=0
@@ -195,6 +199,8 @@ else bad "N6 last-error" "$out"; fi
 make_box() {  # make_box <dir> [keeper]  — a scratch copy of the harness, its libraries, two suites
   local box="$1" keeper="${2:-$KEEPER}"
   mkdir -p "$box/scripts/lib" "$box/scripts/bin"
+  mkdir -p "$box/../engine/scripts/lib"
+  cp "$ENGINE_LIB/scratch.sh" "$ENGINE_LIB/machine_settings.py" "$ENGINE_LIB/machine-settings.sh" "$box/../engine/scripts/lib/"
   cp "$DIR/run-tests.sh" "$box/scripts/run-tests.sh"
   cp "$DIR/lib/worktree-resource.sh" "$box/scripts/lib/worktree-resource.sh"
   cp "$keeper" "$box/scripts/lib/test_results.py"

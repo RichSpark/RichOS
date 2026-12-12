@@ -46,7 +46,7 @@
 # scanner exempt from its own rule is a rule with a hole exactly where somebody clever would
 # put something.
 # run-tests: no-host-screen: its matches are its own S6 search pattern and the fake suites S1 writes under mktemp
-# run-tests: inputs richos/app/scripts/run-tests.test.sh richos/app/scripts/run-tests.sh richos/app/scripts/lib/worktree-resource.sh richos/app/scripts/lib/test_results.py richos/app/scripts/lib/proof_declarations.py richos/app/scripts/lib/gui-launch.sh richos/app/scripts/testvm richos/app/scripts/phone-app-suites.tsv richos/app/scripts/bin/cargo richos/app/scripts/lib/cargo_identity.py richos/app/scripts/lib/cargo-cache-env.sh richos/engine/scripts/lib/host_shield.py richos/engine/scripts/lib/machine_settings.py richos/engine/scripts/lib/machine-settings.sh richos/engine/scripts/lib/host-shield richos/engine/scripts/lib/host-shield-fixture.sh richos/engine/scripts/hooks/guard-host-display-power.sh richos/app/scripts/lib/source_status.py
+# run-tests: inputs richos/engine/scripts/lib/scratch.sh richos/app/scripts/run-tests.test.sh richos/app/scripts/run-tests.sh richos/app/scripts/lib/worktree-resource.sh richos/app/scripts/lib/test_results.py richos/app/scripts/lib/proof_declarations.py richos/app/scripts/lib/gui-launch.sh richos/app/scripts/testvm richos/app/scripts/phone-app-suites.tsv richos/app/scripts/bin/cargo richos/app/scripts/lib/cargo_identity.py richos/app/scripts/lib/cargo-cache-env.sh richos/engine/scripts/lib/host_shield.py richos/engine/scripts/lib/machine_settings.py richos/engine/scripts/lib/machine-settings.sh richos/engine/scripts/lib/host-shield richos/engine/scripts/lib/host-shield-fixture.sh richos/engine/scripts/hooks/guard-host-display-power.sh richos/app/scripts/lib/source_status.py
 # run-tests: covers richos/app/scripts/run-tests.sh richos/app/scripts/lib/worktree-resource.sh richos/app/scripts/lib/gui-launch.sh richos/app/scripts/testvm/run-suite.sh richos/app/scripts/testvm/suite-in-guest.sh
 set -uo pipefail
 
@@ -63,13 +63,14 @@ SHIELD_TOOL="$(cd "$DIR/../../engine/scripts/lib" && pwd)/host_shield.py"
 # gets both files, exactly as the real directory holds both.
 install_harness() {  # install_harness <box directory>
   mkdir -p "$1/lib" "$1/bin"
+  mkdir -p "$1/../../engine/scripts/lib"
+  cp "$DIR/../../engine/scripts/lib/scratch.sh" "$1/../../engine/scripts/lib/"
   cp "$HARNESS" "$1/run-tests.sh"
   cp "$DIR/lib/worktree-resource.sh" "$1/lib/worktree-resource.sh"
   cp "$DIR/lib/test_results.py" "$1/lib/test_results.py"
   cp "$DIR/lib/proof_declarations.py" "$DIR/lib/source_status.py" "$1/lib/"
   cp "$DIR/lib/cargo-cache-env.sh" "$DIR/lib/cargo_identity.py" "$1/lib/"
   cp "$DIR/bin/cargo" "$1/bin/cargo"
-  mkdir -p "$1/../../engine/scripts/lib"
   cp "$DIR/../../engine/scripts/lib/machine_settings.py" \
      "$DIR/../../engine/scripts/lib/machine-settings.sh" "$1/../../engine/scripts/lib/"
 }
@@ -1326,14 +1327,18 @@ env -i RICHOS_HOST_SHIELD_TOOL="$SHIELD_TOOL" PATH="$FIXTURE_PATH" HOME="$FIXTUR
 C1RUNNER=$!
 n=0; while [ ! -s "$C1PID" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 C1CHILD="$(cat "$C1PID" 2>/dev/null)"
+C1ALLOC="$(find "$C1TMP/richos-scratch" -name "$C1RUNNER-run-tests-*" -type d -maxdepth 1 2>/dev/null)"
 kill -TERM "$C1RUNNER" 2>/dev/null
 wait "$C1RUNNER" 2>/dev/null
 C1ALIVE=""; C1LEFT=""
 if [ -n "$C1CHILD" ] && kill -0 "$C1CHILD" 2>/dev/null; then C1ALIVE=1; fi
+rmdir "$C1TMP/richos-scratch" 2>/dev/null || true
 if [ -n "$(ls -A "$C1TMP" 2>/dev/null)" ]; then C1LEFT="$(find "$C1TMP" -mindepth 1 -maxdepth 1 | tr '\n' ' ')"; fi
 [ -z "$C1ALIVE" ] || kill -KILL "$C1CHILD" 2>/dev/null   # this test's own child, by its recorded pid
 if [ -z "$C1CHILD" ]; then
   bad "C1 cleanup outlives no child" "the stand-in child never started, so nothing was tested"
+elif [ -z "$C1ALLOC" ]; then
+  bad "C1 cleanup recovery" "the live run had no allocation carrying its owner PID"
 elif [ -n "$C1ALIVE" ]; then
   bad "C1 cleanup outlives no child" "the runner exited while its TERM-ignoring child $C1CHILD was still running"
 elif [ -n "$C1LEFT" ]; then

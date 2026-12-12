@@ -420,8 +420,8 @@ mutant M36.pid-reuse-not-detected "S23c" "$LIB" \
 # filesystem and the process table rather than a question of trust — and S23f is
 # the case for it. This mutant now proves what the exemption itself is worth.
 mutant M37.ledger-row-subjected-to-the-name-tests "S23e" "$LIB" \
-    "            alive, why_pid = self.owner_state(pid, bool(row), path)" \
-    "            alive, why_pid = self.owner_state(pid, False, path)" \
+    "            alive, why_pid = self.owner_state(pid, bool(row), path, row.get(\"created\"))" \
+    "            alive, why_pid = self.owner_state(pid, False, path, row.get(\"created\"))" \
     "A LEDGER ROW is put through the two NAME-SHAPE tests — the uid test and the
      pid floor — which exist because digits in a directory name can be chosen by
      anybody. The row was written by our own process at allocation time, so its
@@ -527,8 +527,8 @@ mutant M46.blind-lsof-per-entry "S27e" "$LIB" \
 # of them would pass against a reaper that had simply stopped doing its job — so
 # each is asserted here against the mutation that removes it.
 mutant M47.socket-sent-to-rmtree "S28 " "$LIB" \
-    "                if os.path.isdir(e.path) and not os.path.islink(e.path):{NL}                    shutil.rmtree(e.path){NL}                else:{NL}                    os.unlink(e.path)" \
-    "                if os.path.islink(e.path) or os.path.isfile(e.path):{NL}                    os.unlink(e.path){NL}                else:{NL}                    shutil.rmtree(e.path)" \
+    "                elif os.path.isdir(e.path) and not os.path.islink(e.path):{NL}                    shutil.rmtree(e.path){NL}                else:{NL}                    os.unlink(e.path)" \
+    "                elif os.path.islink(e.path) or os.path.isfile(e.path):{NL}                    os.unlink(e.path){NL}                else:{NL}                    shutil.rmtree(e.path)" \
     "The delete loop asks what the path is NOT again, so every unix socket and
      FIFO it has correctly decided to remove goes to rmtree and fails for ever —
      200 of the 218 permanent MASSIVE ALERT lines, restored exactly."
