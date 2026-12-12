@@ -16780,7 +16780,7 @@
     },
     "scripts/lib/build_caches.py": {
       "source": "scripts/lib/build_caches.py",
-      "sha256": "5f0e776dab353b55e81aa23181b9b42d7ebd6d14300733592d8365c135cc8659",
+      "sha256": "0bb00b01c37e4217b3cebbe3925fdd6a4e84ee88067d3970ada1a6afc402959f",
       "evidence": "Cleanup roots use the shared machine_settings reader for the general cache, effective Cargo cache and selected RICHOS_BUILD_CACHE. Landed checkout cleanup and scheduled cleanup use the same roots. Git discovery reads registered project checkouts; bounded scans, Cargo locks and the existing cleanup walls are unchanged. Overlapping roots deduplicate discovered paths. No new configuration key or execution edge. Renewed 2026-11-12 (rule 3, the volume's floor): volume_space reads os.statvfs and os.stat of a cache path and the declared primary volume; free_target and pressure_window are arithmetic over values the caller passes. No new configuration key read here or execution edge. Renewed 2026-11-12: reclaim_to_target repeats the existing units/delete_units reads and deletions under Cargo's lock and re-reads os.statvfs between rounds. No new key or execution edge. Renewed 2026-12-10 (proof builds): keyed_folders also lists the RichFiles and RichDesktop proof folders under the cache root and every richfiles-archive directory found by the same bounded scandir walk of the declared Cargo trees that already found workspaces directories. Directory listings only; no new key, reader or execution edge. Renewed 2026-12-10 (review rv-20261210T211829Z-910ef291-d406): live_checkouts counts a worktree Git still lists only when os.stat finds it (any error other than not-found keeps it). No new key, reader or execution edge.",
       "keys": [],
       "edges": [

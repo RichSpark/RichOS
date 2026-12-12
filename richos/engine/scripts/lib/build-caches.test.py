@@ -166,6 +166,7 @@ class BuildCaches(unittest.TestCase):
             os.path.join(self.cache, "richos-native-ios", "lab-phone-" + h("sha1", checkout, 10)),
             os.path.join(self.cache, "richos-native-ios-proof", h("sha256", checkout, 10) + "-app"),
             os.path.join(self.cache, "richos-native-ios-ui", h("sha256", ios, 10)),
+            os.path.join(self.cache, "richos-companion-proof", h("sha256", checkout, 10)),
             os.path.join(self.cache, "richos-native-android", h("sha1", android, 10)),
             os.path.join(self.cache, "richos-native-android", "ui-shots", h("sha1", android, 10)),
         ]
@@ -250,6 +251,31 @@ class BuildCaches(unittest.TestCase):
                     entries = {e.path: e for e in r.scan()}
                 self.assertEqual(entries[orphan].action, reaper.DELETE, entries[orphan].why)
                 self.assertIn("wall 1:", walls[0].check(self.tmp + "/unselected/artifact", False))
+
+    def test_retired_ios_proof_only_sheds_generated_builds_of_gone_checkouts(self):
+        import hashlib
+        root = Path(self.cache, "richos-mobile-ios-proof")
+        def key(checkout):
+            return hashlib.sha256(os.fsencode(Path(checkout, "richos/mobile"))).hexdigest()[:10]
+        for suffix in ("", "-system", "-external"):
+            dead = root / (key(self.tmp + "/gone") + suffix)
+            live = root / (key(self.live) + suffix)
+            for directory in (dead, live):
+                write(directory / "derived-data/Build/product")
+                write(directory / "device.json")
+                age_tree(directory, 2 * DAY)
+        plan, r = self.plan()
+        self.assertEqual(self.apply(r)[2], [])
+        for directory in root.iterdir():
+            self.assertTrue((directory / "device.json").exists())
+            self.assertEqual((directory / "derived-data").exists(), directory.name.startswith(key(self.live)))
+
+    def test_linked_proof_parent_does_not_own_its_destination(self):
+        foreign = Path(self.tmp, "foreign")
+        artifact = foreign / ("f" * 10)
+        self.make([str(artifact)], 2 * DAY)
+        Path(self.cache, "richos-companion-proof").symlink_to(foreign)
+        self.assertFalse(any(p.endswith(artifact.name) for p in self.plan()[0]))
 
     def test_B2_an_orphan_used_recently_is_kept(self):
         dead = self.folders_for(os.path.join(self.parents, "copy-outside-git"))

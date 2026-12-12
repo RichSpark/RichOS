@@ -84,6 +84,10 @@ HOUR = 3600
 # the hash; the rest of the name is the tool's own suffix. Folders in these directories whose
 # names do not match (gradle/, physical-store/, phone-sessions.jsonl) are never touched.
 KEYED_FAMILIES = (
+    # companion-macos.test.sh hashes the checkout. The retired iOS proof
+    # driver hashed its mobile directory and also kept device records here.
+    ("companion-proof", "richos-companion-proof", re.compile(r"^(?P<key>[0-9a-f]{10})$")),
+    ("mobile-proof", "richos-mobile-ios-proof", re.compile(r"^(?P<key>[0-9a-f]{10})(?:-system|-external)?$")),
     # bin/rios: sha256(<checkout>/richos/mobile/native-ios)[:10]
     # native-ios-lab-phone.test.sh: lab-phone-<sha1(<checkout>)[:10]>
     ("ios", "richos-native-ios", re.compile(r"^(?:lab-phone-)?(?P<key>[0-9a-f]{10})$")),
@@ -128,7 +132,7 @@ def anchors(checkout):
     """Every path a tool may hash for this checkout: the checkout itself, its native app
     folders and every directory holding a Cargo.toml, each as written and resolved."""
     out = [checkout]
-    for rel in ("richos/mobile/native-ios", "richos/mobile/native-android",
+    for rel in ("richos/mobile", "mobile", "richos/mobile/native-ios", "richos/mobile/native-android",
                 "mobile/native-ios", "mobile/native-android"):
         out.append(os.path.join(checkout, rel))
     try:
@@ -192,7 +196,8 @@ def keyed_folders(cache_root, cargo_roots):
     """[(family, path, key)] for every folder a tool keyed to a checkout."""
     out, seen = [], set()
     dirs = [(family, os.path.join(cache_root, rel), pattern)
-            for family, rel, pattern in KEYED_FAMILIES]
+            for family, rel, pattern in KEYED_FAMILIES
+            if os.path.realpath(os.path.join(cache_root, rel)) == os.path.join(os.path.realpath(cache_root), rel)]
     for name, d in cargo_family_dirs(cargo_roots):
         family, pattern = CARGO_KEYED_FAMILIES[name]
         dirs.append((family, d, pattern))
@@ -202,8 +207,12 @@ def keyed_folders(cache_root, cargo_roots):
         except OSError:
             continue
         for name in names:
-            m = pattern.match(name)
+            m = pattern.fullmatch(name)
             path = os.path.join(d, name)
+            if family == "mobile-proof":
+                if os.path.islink(path):
+                    continue
+                path = os.path.join(path, "derived-data")
             # Once: a Cargo root may be the cache root itself.
             if m and path not in seen and os.path.isdir(path) and not os.path.islink(path):
                 seen.add(path)
