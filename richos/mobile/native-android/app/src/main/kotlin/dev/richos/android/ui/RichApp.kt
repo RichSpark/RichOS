@@ -211,7 +211,12 @@ private fun Overlays(model: ScreenModel, onEvent: (UiEvent) -> Unit) {
         }
         model.pairingBlocked != null -> { Scrim(close); PairingBlockedDialog(model.pairingBlocked!!, onEvent) }
         model.overlay == Overlay.MicrophonePermission -> MicrophonePermissionDrawing()
-        model.update is UpdateNotice.Dialog -> { Scrim { onEvent(UiEvent.UpdateLater) }; UpdateDialog((model.update as UpdateNotice.Dialog).line, onEvent) }
+        model.update is UpdateNotice.Dialog -> {
+            val dialog = model.update as UpdateNotice.Dialog
+            // A dialog the policy says cannot be put off is not closed by a tap outside it either.
+            Scrim(if (dialog.dismissible) ({ onEvent(UiEvent.UpdateLater) }) else null)
+            UpdateDialog(dialog.line, onEvent, dialog.dismissible)
+        }
     }
 }
 

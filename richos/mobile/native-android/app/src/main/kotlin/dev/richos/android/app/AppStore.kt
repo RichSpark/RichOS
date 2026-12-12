@@ -46,6 +46,14 @@ class AppStore(private val scope: CoroutineScope) {
 
     val current: RichCore? get() = core.value
 
+    /**
+     * The hosted update notice's owner, once the production core has opened. "Later" goes to it, so
+     * the reminder is kept for that policy revision across checks and restarts; a notice the policy
+     * says cannot be dismissed stays.
+     */
+    @Volatile
+    var updates: dev.richos.android.core.UpdateChecker? = null
+
     init {
         // THE APP'S ONE TIMER (queue.js rule 5; the core sets none): while a recording runs, a tick
         // every 100 ms drives the press delay, the timer and the ceiling; otherwise one tick when
@@ -140,6 +148,8 @@ class AppStore(private val scope: CoroutineScope) {
 
     /** Replaces the core. Debug builds only: the development bridge installs its runtime's core. */
     fun install(replacement: RichCore) {
+        // The development world's notices are its own: "Later" goes to its core, not the hosted policy.
+        updates = null
         core.value = replacement
     }
 
@@ -157,6 +167,14 @@ class AppStore(private val scope: CoroutineScope) {
      */
     fun dispatchThen(action: Action, done: ((refusal: String?) -> Unit)?) {
         val target = core.value ?: return
+        val checker = updates
+        if (action == Action.DismissUpdate && checker != null) {
+            scope.launch {
+                checker.dismiss()
+                done?.invoke(null)
+            }
+            return
+        }
         if (action == Action.Send) PerformanceMarks.mark("send-tapped")
         scope.launch {
             val refused = try {

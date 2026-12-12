@@ -129,7 +129,7 @@ data class ScreenModel(
         get() = app.update?.let { u ->
             when (u.prominence) {
                 CoreUpdate.Prominence.BANNER -> UpdateNotice.Banner(u.version, u.message)
-                CoreUpdate.Prominence.DIALOG -> UpdateNotice.Dialog(u.version, u.message)
+                CoreUpdate.Prominence.DIALOG -> UpdateNotice.Dialog(u.version, u.message, u.dismissible)
                 CoreUpdate.Prominence.REQUIRED -> UpdateNotice.Required(u.version)
             }
         }
@@ -656,7 +656,8 @@ sealed interface ComposerCard {
 @Immutable
 sealed interface UpdateNotice {
     data class Banner(val version: String, val line: String) : UpdateNotice
-    data class Dialog(val version: String, val line: String) : UpdateNotice
+    /** [dismissible]: the policy allows "Later"; otherwise the dialog has no way to put it off. */
+    data class Dialog(val version: String, val line: String, val dismissible: Boolean = true) : UpdateNotice
     data class Required(val version: String) : UpdateNotice
 }
 
