@@ -4,7 +4,7 @@ import Foundation
 enum DesktopTiming {
     enum Operation: String, Codable {
         case canvasLink, windowImport, windowImportRetry
-        case desktopPreview, desktopResizeSnap, sweepFeedback, sweepTransition, desktopHandoff, wheelSettle, desktopReopen
+        case desktopPreview, desktopResizeSnap, sweepFeedback, sweepTransition, sweepPlacement, desktopHandoff, wheelSettle, desktopReopen
         case dockInput, dockSource, dockApproach, dockPreview, dockRelease, dockPlacement, dockReturn
         case settingsRead, settingsWrite, settingsApply, commandReveal, updateRestart
     }

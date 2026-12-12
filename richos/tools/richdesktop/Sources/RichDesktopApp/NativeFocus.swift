@@ -166,7 +166,7 @@ final class NativeFocus {
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = [],
                working: WorkingLayout? = nil, keeping parents: Set<WindowIdentity> = [],
-               recent: [NativeWindow] = []) async -> VisitResult {
+               recent: [NativeWindow] = [], sweepPresses: UInt32? = nil) async -> VisitResult {
         let generation = placements.currentGeneration
         if parentOrder == nil, let first = desired.first,
            let display = safeAreas().first(where: { $0.intersects(first.frame) }) {
@@ -183,6 +183,16 @@ final class NativeFocus {
                 facts.observe(window.frame.size)
                 sizes[item.windowID] = facts
             }
+        }
+        // On macOS 14 the companion must be active to yield activation.
+        // Start that first hop after capturing the parent, while the worker
+        // resizes. The destination app still waits for verified placement.
+        if #available(macOS 14, *), let sweepPresses, sweepPresses == Self.presses,
+           let primary = working?.layout.primary, let key = windows[primary],
+           desired.contains(where: { $0.windowID == primary }),
+           !key.application.isActive, !NSApp.isActive, !Task.isCancelled,
+           placements.currentGeneration == generation {
+            NSApp.activate()
         }
         let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
                                               generation: generation, working: working, sizes: sizes, keeping: parents)
@@ -389,14 +399,14 @@ final class NativeFocus {
         let activated: Bool
         if #available(macOS 14, *) {
             if !NSApp.isActive { NSApp.activate() }
-            guard await observe({ NSApp.isActive }) else { return false }
+            guard await observe(promptly: true, { NSApp.isActive }) else { return false }
             guard presses == nil || presses == Self.presses else { return false }
             NSApp.yieldActivation(to: window.application)
             activated = window.application.activate(from: NSRunningApplication.current, options: [])
         } else {
             activated = window.application.activate(options: [.activateIgnoringOtherApps])
         }
-        guard activated, await observe({ window.application.isActive }), !Task.isCancelled else { return false }
+        guard activated, await observe(promptly: true, { window.application.isActive }), !Task.isCancelled else { return false }
         guard placements.currentGeneration == generation else { return false }
         if await hasKeyboard(window) { return true }
         await placements.raise([window], generation: generation, since: presses)
@@ -544,11 +554,16 @@ final class NativeFocus {
         NSScreen.screens.compactMap(DisplayCoordinates.init(screen:)).map(\.nativeSafeFrame)
     }
 
-    private func observe(timeout: Duration = .milliseconds(350), _ condition: () -> Bool) async -> Bool {
+    private func observe(timeout: Duration = .milliseconds(350), promptly: Bool = false,
+                         _ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + timeout
+        // Activation often completes on the next main-loop turn. Check the
+        // local active flag promptly, then back off for slower applications.
+        var interval: Duration = .milliseconds(promptly ? 2 : 20)
         while !Task.isCancelled && ContinuousClock.now < deadline {
             if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(20))
+            try? await Task.sleep(for: interval)
+            interval = min(interval * 2, .milliseconds(20))
         }
         return !Task.isCancelled && condition()
     }
