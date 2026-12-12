@@ -369,4 +369,18 @@ class UpdatePolicyTest {
         assertEquals(Action.UpdatePolicy(null), applied.last())
         job.cancel()
     }
+
+    @Test
+    fun `a required update arriving during a recording stops it and keeps it, never sends it`() = runTest {
+        val rt = dev.richos.android.core.dev.DevRuntime.create(dev.richos.android.core.dev.Fixtures.fixture("online"))
+        rt.core.dispatch(Action.MicrophonePermission(Microphone.GRANTED))
+        rt.core.dispatch(Action.VoiceStartLocked("recording", 350.0, rt.export().now))
+        assertEquals(VoicePhase.LOCKED, rt.core.state.voice?.phase)
+        rt.core.dispatch(Action.UpdatePolicy(UpdateNotice(UpdateNotice.Prominence.REQUIRED, "1.1.0", "Install the update.")))
+        assertEquals(UpdateNotice.Prominence.REQUIRED, rt.core.state.update?.prominence)
+        assertTrue(rt.core.state.voice == null || rt.core.state.voice?.phase == VoicePhase.ENDING)
+        assertEquals(listOf("recording"), rt.core.state.keptRecordings.map { it.id })
+        assertTrue("stop:recording:keep" in rt.export().recorder, rt.export().recorder.toString())
+        assertTrue(rt.export().receipts.isEmpty())
+    }
 }

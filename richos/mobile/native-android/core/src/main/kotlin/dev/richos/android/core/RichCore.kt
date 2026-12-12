@@ -164,8 +164,19 @@ class RichCore private constructor(
         Action.AskMicrophone, Action.DismissMicrophoneCard -> voice(action)
         Action.TurnOnNotifications, is Action.NotificationsResult, Action.TurnOffNotifications, Action.DismissNotificationOffer,
         is Action.SetPreviews, is Action.OpenSheet, Action.CloseSheet, Action.ForgetPairing, Action.ConfirmForget, Action.DiscardAndForget,
-        Action.OpenSystemSettings, is Action.OpenedFromNotification, is Action.ProvisionalReply, Action.ClearFocus, is Action.UpdatePolicy,
+        Action.OpenSystemSettings, is Action.OpenedFromNotification, is Action.ProvisionalReply, Action.ClearFocus,
         Action.DismissUpdate, Action.OpenAppStore, Action.OpenSupport, Action.CheckForUpdates, Action.OpenPrivacyPolicy -> settings(action)
+        is Action.UpdatePolicy -> {
+            val state = settings(action)
+            // A required update takes the screen, and the recording controls with it: a recording in
+            // progress is stopped and kept, by the same path as an interruption (never sent), so it
+            // does not run on unseen until its ceiling. It waits on the phone like any kept recording.
+            if (action.notice?.prominence == UpdateNotice.Prominence.REQUIRED && voiceSession != null) {
+                voice(Action.VoiceInterrupted(ports.clock.now()))
+            } else {
+                state
+            }
+        }
         is Action.PushToken -> pushToken(action)
         Action.LoadOlder -> loadOlder()
         is Action.SendAttachments -> sendAttachments(action)
