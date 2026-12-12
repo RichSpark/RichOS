@@ -76,6 +76,8 @@ struct RichOSNativeApp: App {
                         store.send(action)
                         // "Later" on an update notice: the check keeps it put off for the policy's time.
                         if case .dismissUpdate = action { updates?.dismiss() }
+                        // "Check again" on the update dialog: the policy is asked again now.
+                        if case .recheckUpdate = action, let updates { Task { await updates.refresh(signal: true) } }
                     })
                         // Install lifecycle observation only once the store exists. The launch
                         // task can suspend across activation, so its captured scenePhase is stale.

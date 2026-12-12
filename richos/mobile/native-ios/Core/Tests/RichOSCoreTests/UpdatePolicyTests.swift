@@ -348,6 +348,25 @@ import Testing
                 "a reconnect delivers nothing ahead of the kept block")
     }
 
+    // MARK: review rv-20261212T214742Z-29fafafa-b2cd
+
+    @Test func checkAgainAsksThePolicyInPlaceAndNeverLeavesTheApp() async throws {
+        let fx = Reducer.reduce(Self.paired(), .recheckUpdate).effects.filter { $0 != .persist }
+        #expect(!fx.contains(.openAppStore), "the dialog's other button already opens the App Store")
+        #expect(try CoreJSON.decode(Action.self, from: Data(#"{"type":"update-recheck"}"#.utf8)) == .recheckUpdate)
+        // What the app does with it: one more request, now.
+        let disk = Disk()
+        let (c, _) = await controller(disk)
+        disk.fetched = [.success(Self.policy { $0["severity"] = "dialog" })]
+        c.start(); await c.refresh()
+        let before = disk.fetches
+        disk.fetched = [.success(Self.policy { $0["revision"] = 2; $0["severity"] = "none" })]
+        await c.refresh(signal: true)
+        #expect(disk.fetches == before + 1)
+        #expect(c.decision.mode == .none, "a newer answer takes the dialog down")
+        c.stop()
+    }
+
     @Test func nothingIsAskedOffScreenAndOnlyChangesAreReported() async throws {
         let disk = Disk()
         let (c, seen) = await controller(disk)

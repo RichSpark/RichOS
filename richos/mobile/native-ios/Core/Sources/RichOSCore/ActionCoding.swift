@@ -91,7 +91,7 @@ extension Action: Codable {
         "send-kept", "discard-kept", "record-play",
         "notifications-enable", "notifications-result", "notifications-disable", "dismiss-notification-offer",
         "notifications-previews", "forget-request", "forget-pair", "discard-and-forget", "settings",
-        "update-policy", "update-dismiss", "update-open", "support", "check-updates", "privacy-policy",
+        "update-policy", "update-dismiss", "update-open", "update-recheck", "support", "check-updates", "privacy-policy",
         "attach-menu-open", "attach-menu-close", "attach-pick", "attach-picked", "attach-refused", "attach-denied",
         "attach-remove", "attach-notice-dismiss",
     ]
@@ -209,6 +209,7 @@ extension Action: Codable {
         case "update-open": self = .openAppStore
         case "support": self = .openSupport
         case "check-updates": self = .checkForUpdates
+        case "update-recheck": self = .recheckUpdate
         case "privacy-policy": self = .openPrivacyPolicy
         case "attach-menu-open": self = .openAttachMenu
         case "attach-menu-close": self = .closeAttachMenu
@@ -324,6 +325,7 @@ extension Action: Codable {
         case .openAppStore: w = Wire("update-open")
         case .openSupport: w = Wire("support")
         case .checkForUpdates: w = Wire("check-updates")
+        case .recheckUpdate: w = Wire("update-recheck")
         case .openPrivacyPolicy: w = Wire("privacy-policy")
         case .openAttachMenu: w = Wire("attach-menu-open")
         case .closeAttachMenu: w = Wire("attach-menu-close")

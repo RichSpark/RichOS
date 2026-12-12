@@ -30,4 +30,11 @@ struct UpdateBannerPlacementTests {
         let model = ScreenModel(state: paired)
         #expect(model.takeover == nil && model.takeoverBanner == nil && model.banner != nil)
     }
+
+    /// The update dialog's "Check again" asks the policy again in place; Settings' row opens the App
+    /// Store (review rv-20261212T214742Z-29fafafa-b2cd, finding 2).
+    @Test func checkAgainIsNotTheAppStore() {
+        #expect(Intent.checkAgain.action() == .recheckUpdate)
+        #expect(Intent.checkForUpdates.action() == .checkForUpdates)
+    }
 }
