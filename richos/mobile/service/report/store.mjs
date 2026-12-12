@@ -2,6 +2,13 @@
 // one conditional statement or one transaction (batch), so concurrent requests for one report ID
 // serialize in the database, across isolates. `busy` is the per-receipt lock that upload,
 // completion, retirement and cleanup all take; `lease_until` bounds one GitHub attempt.
+import { MAX_TOTAL_BYTES } from './images.mjs';
+
+// One address's share of a UTC day. A real user filing a few reports, each with the most
+// screenshots a report may carry, is never refused; and `report control on` refuses daily caps
+// below ADDRESS_SHARE times these, so one address can use at most a fifth of what every user shares.
+export const ADDRESS_DAY = { reports: 10, bytes: 10 * MAX_TOTAL_BYTES };
+export const ADDRESS_SHARE = 5;
 // Never-begun (or refused) receipts after the abandonment time; retired ones at once (PRD v6 handover 2).
 const ELIGIBLE = "(state='retired' OR (state IN ('receiving','ready','not_created') AND active_at < ?1))";
 export class Store {
@@ -24,6 +31,17 @@ export class Store {
       ON CONFLICT(day) DO UPDATE SET bytes = bytes + ?2 WHERE bytes + ?2 <= ?3`, day, bytes, cap).run();
     return result.meta.changes === 1;
   }
+  // One address's report slots and screenshot bytes today stay within its own limits.
+  async reserveAddress(day, tag, creates, bytes, limits) {
+    const result = await this.statement(`INSERT INTO addresses (day, tag, creates, bytes) SELECT ?1, ?2, ?3, ?4 WHERE ?3 <= ?5 AND ?4 <= ?6
+      ON CONFLICT(day, tag) DO UPDATE SET creates = creates + ?3, bytes = bytes + ?4 WHERE creates + ?3 <= ?5 AND bytes + ?4 <= ?6`,
+    day, tag, creates, bytes, limits.reports, limits.bytes).run();
+    return result.meta.changes === 1;
+  }
+  async refundAddress(day, tag, creates, bytes) {
+    await this.statement('UPDATE addresses SET creates = MAX(creates - ?3, 0), bytes = MAX(bytes - ?4, 0) WHERE day=?1 AND tag=?2', day, tag, creates, bytes).run();
+  }
+  async forgetAddresses(today) { await this.statement('DELETE FROM addresses WHERE day < ?', today).run(); }
 
   // The receipt, its words until posting, and its approved manifest, in one transaction.
   async register(r) {
