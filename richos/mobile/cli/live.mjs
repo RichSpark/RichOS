@@ -1,0 +1,90 @@
+// THE LIVE CHECK: is every service RichOS runs on the internet serving what this checkout says it
+// serves? Read-only: GET requests to Cloudflare's API with the operator's token, nothing deployed,
+// changed or deleted. It is the readback half of `connect deploy` and `report deploy`, run alone.
+//
+// The private profile (the operator's, never in this repository) names the Cloudflare account, the
+// token file and every service:
+//   { "accountId": "<32 hex>", "tokenFile": "<0600 file>", "services": [
+//     { "worker": "richos-connect", "kind": "connect", "profile": "<connect deployment profile>" },
+//     { "worker": "richos-report", "kind": "report", "profile": "<relay profile>" },
+//     { "worker": "richos-update-policy", "kind": "policy", "profile": "<update-notice profile>" },
+//     { "worker": "<name>", "kind": "pages", "source": "<directory>", "files": ["index.html", ...] },
+//     { "worker": "<name>" | "name": "<host>", "kind": "listed", "why": "<the open decision>" } ] }
+// `connect`, `report` and `policy` compare each module's SHA-256 with this checkout's file, every binding that
+// is not a secret with the artifact the deploy command uploads, and the schedule. `pages` compares
+// each named file with the live module of that name (wrangler prefixes a content hash). `listed`
+// services are shown with their reason and never compared: an open decision, not a difference.
+// A Worker in the account that the profile does not name is a difference: a live service nothing
+// describes, such as a test copy left running.
+//
+// Exits 0 whenever it could read everything; `matches` says whether every service matched, and
+// `differs` says how each one did not. Exits nonzero only when it could not read.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { managedArtifact } from './connect.mjs';
+import { cloudflare, readToken, reportArtifact } from './report.mjs';
+import { workerArtifact } from '../service/policy-hosted.mjs';
+
+const sha256 = text => createHash('sha256').update(text).digest('hex');
+// A binding as the deploy commands compare it; a secret is never compared (its value is unreadable).
+const describe = b => b.type === 'plain_text' ? `${b.name}=${b.text}` : b.type === 'ratelimit' ? `${b.name}:ratelimit:${JSON.stringify(b.simple)}`
+  : b.type === 'd1' ? `${b.name}:d1:${b.id ?? b.database_id}` : b.type === 'r2_bucket' ? `${b.name}:r2_bucket:${b.bucket_name}` : `${b.name}:${b.type}`;
+
+export async function check(profile, { token, fetch: fetchImpl = fetch } = {}) {
+  if (!/^[a-f0-9]{32}$/.test(profile?.accountId || '') || !Array.isArray(profile.services)) throw Error('The live-services profile needs accountId and services');
+  const api = cloudflare(profile.accountId, token, fetchImpl);
+  const content = async worker => {
+    const response = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${profile.accountId}/workers/scripts/${worker}/content/v2`,
+      { redirect: 'error', headers: { Authorization: `Bearer ${token}` } });
+    if (!response.ok) throw Error(`Cloudflare module readback of ${worker} failed (HTTP ${response.status})`);
+    const live = new Map();
+    for (const [name, part] of (await response.formData()).entries()) live.set(name, sha256(typeof part === 'string' ? part : await part.text()));
+    return live;
+  };
+  const deployed = new Set(((await api('GET', '/workers/scripts')) || []).map(s => s.id));
+  const result = { matches: true, checked: [], differs: [], listed: [] };
+  const named = new Set();
+  for (const service of profile.services) {
+    const name = service.worker || service.name;
+    named.add(name);
+    if (service.kind === 'listed') { result.listed.push({ name, deployed: deployed.has(name), why: service.why || 'no reason given' }); continue; }
+    const why = [];
+    if (!deployed.has(name)) why.push('not deployed');
+    else if (['connect', 'report', 'policy'].includes(service.kind)) {
+      const artifact = { connect: managedArtifact, report: reportArtifact, policy: workerArtifact }[service.kind](JSON.parse(readFileSync(service.profile, 'utf8')));
+      const live = await content(name);
+      for (const module of artifact.modules) {
+        if (!live.has(module.name)) why.push(`${module.name} is not deployed`);
+        else if (live.get(module.name) !== module.sha256) why.push(`${module.name} is ${live.get(module.name).slice(0, 16)}, this checkout's is ${module.sha256.slice(0, 16)}`);
+      }
+      for (const extra of [...live.keys()].filter(n => !artifact.modules.some(m => m.name === n))) why.push(`${extra} is deployed and is not in this checkout`);
+      const settings = await api('GET', `/workers/scripts/${name}/settings`);
+      const have = (settings.bindings || []).filter(b => b.type !== 'secret_text').map(describe).sort();
+      const want = artifact.metadata.bindings.map(describe).sort();
+      for (const b of want.filter(b => !have.includes(b))) why.push(`binding ${b} is missing`);
+      for (const b of have.filter(b => !want.includes(b))) why.push(`binding ${b} is deployed and is not in this checkout`);
+      const crons = ((await api('GET', `/workers/scripts/${name}/schedules`))?.schedules || []).map(s => s.cron).sort();
+      const planned = (artifact.schedules || []).map(s => s.cron).sort();
+      if (JSON.stringify(crons) !== JSON.stringify(planned)) why.push(`schedule is ${crons.join(', ') || 'none'}, this checkout's is ${planned.join(', ')}`);
+    } else if (service.kind === 'pages') {
+      const live = await content(name);
+      for (const file of service.files || []) {
+        const local = sha256(readFileSync(join(service.source, file), 'utf8'));
+        const match = [...live.entries()].find(([n]) => n === file || n.endsWith('-' + file));
+        if (!match) why.push(`${file} is not deployed`);
+        else if (match[1] !== local) why.push(`${file} is ${match[1].slice(0, 16)}, the source's is ${local.slice(0, 16)}`);
+      }
+    } else why.push(`unknown kind ${service.kind}`);
+    if (why.length) result.differs.push({ name, why }); else result.checked.push({ name, kind: service.kind });
+  }
+  for (const name of [...deployed].filter(n => !named.has(n)).sort()) result.differs.push({ name, why: ['deployed, and nothing describes it'] });
+  result.matches = result.differs.length === 0;
+  return result;
+}
+
+export async function command(action, file) {
+  if (action !== 'check' || !file) throw Error('Expected: live check <private live-services profile.json>');
+  const profile = JSON.parse(readFileSync(file, 'utf8'));
+  return check(profile, { token: readToken(profile.tokenFile) });
+}
