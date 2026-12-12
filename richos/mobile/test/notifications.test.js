@@ -54,6 +54,13 @@ test('a push outage of hours delays a notification, never drops it, and it expir
  f.pushOutcome('retry');await f.send('/v1/push/events',{...f.event,eventRef:'e'.repeat(64)});
  f.advance(6*3600000);await f.reconcile();assert.equal((await f.store.statement('SELECT count(*) AS n FROM push_jobs').first()).n,0);
 });
+test('the every-minute expiry and the due list are index searches, never a read of every job',async t=>{
+ const f=await setup(t);
+ for(const [sql,index] of [['DELETE FROM push_jobs WHERE expires_at<=?','push_jobs_expiry'],["SELECT host_id FROM push_jobs WHERE state='pending' AND next_at<=? ORDER BY next_at LIMIT 200",'push_jobs_due']]) {
+  const plan=JSON.stringify((await f.store.statement('EXPLAIN QUERY PLAN '+sql,0).all()).results);
+  assert.match(plan,new RegExp('USING (COVERING )?INDEX '+index),plan);
+ }
+});
 test('a run stops sending to a push service after three retries in a row and leaves the rest first in line',async t=>{
  const f=await setup(t);
  const macs=[];for(let i=0;i<6;i++){const m=await f.identity();assert.equal((await f.sendRequest(await m.request('POST','/v1/push/hosts','',{headers:{'cf-connecting-ip':'198.51.100.'+i}}))).status,200);macs.push(m);}
