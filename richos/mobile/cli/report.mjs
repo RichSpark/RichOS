@@ -16,7 +16,7 @@ export const PRODUCTION = { worker: 'richos-report', hostname: 'report.richos.ce
 // production repository's address after it moves into the RichSpark organization. A production
 // profile names exactly PRODUCTION.repository or this, and `move` is the one switch between them.
 export const PRODUCTION_MOVED = 'RichSpark/RichOS';
-// Workers rate-limit namespaces are account-wide; Connect uses 18443 and 18444.
+// Workers rate-limit namespaces are account-wide; Connect uses 18443.
 const LIMITS = { production: ['18501', '18502', '18503'], test: ['18511', '18512', '18513'] };
 
 const sha256 = text => createHash('sha256').update(text).digest('hex');

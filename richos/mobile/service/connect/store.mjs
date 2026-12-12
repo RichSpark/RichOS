@@ -1,3 +1,4 @@
+const DAY = 86_400_000;
 export class Store {
   constructor(db, now = Date.now) { this.db = db; this.now = now; }
   statement(sql, ...args) { return this.db.prepare(sql).bind(...args); }
@@ -31,5 +32,16 @@ export class Store {
     if (result.meta.changes !== 1) throw Error('lease_lost');
   }
   async release(id, lease) { await this.statement('UPDATE hosts SET lease_id=NULL,lease_until=0 WHERE id=? AND lease_id=?', id, lease).run(); }
+  // One mark per new-Mac setup, keyed by the address's one-way hash. The insert happens only while
+  // that hash has fewer than `limit` marks in the last 24 hours, in one statement, so concurrent
+  // setups cannot pass the limit together. Marks older than 24 hours are deleted first.
+  async setup(addressHash, limit) {
+    const now = this.now();
+    await this.forgetSetups();
+    const result = await this.statement(`INSERT INTO setup_marks(address_hash,at) SELECT ?,?
+      WHERE (SELECT count(*) FROM setup_marks WHERE address_hash=? AND at > ?) < ?`, addressHash, now, addressHash, now - DAY, limit).run();
+    return result.meta.changes === 1;
+  }
+  async forgetSetups() { await this.statement('DELETE FROM setup_marks WHERE at <= ?', this.now() - DAY).run(); }
   async pending() { return (await this.statement("SELECT id FROM hosts WHERE desired=1 OR phase!='disabled' LIMIT 10").all()).results; }
 }

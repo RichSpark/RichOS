@@ -110,30 +110,42 @@ test('closed route surface, body limits and rate limits do not reach the provide
   assert.equal(f.calls.length,0);
 });
 
-test('new-Mac setup has its own per-address limit; an existing Mac keeps working past it', async t => {
-  // One setup per address per minute (SETUP_LIMIT 1 per 60 s): a fresh key never meets the
-  // per-identity limit, so without this one address could take the whole HOST_CAPACITY.
-  const f=await fixture(t), a=await f.identity(), b=await f.identity(), c=await f.identity(), keys=[];
-  let used=0; f.env.SETUP_LIMIT.limit=async({key})=>{keys.push(key);return {success:++used<=1}};
-  assert.equal((await f.send(await a.request('POST','/v1/hosts'))).status,200);
-  const refused=await f.send(await b.request('POST','/v1/hosts'));
-  assert.equal(refused.status,429); assert.deepEqual(await refused.json(),{error:'rate_limited'});
-  assert.equal(refused.headers.get('Retry-After'),'60');
-  assert.equal((await f.send(await c.request('POST','/v1/push/hosts'))).status,429,'push-only setup creates a host too');
-  assert.equal(await f.store.get(b.id),null); assert.equal(await f.store.get(c.id),null);
-  assert.equal(f.tunnels.size,1,'a refused setup reaches no provider');
-  // The Mac that is already set up: re-enable, status, token, device, push and disable all still work.
-  const calls=keys.length;
-  assert.equal((await f.send(await a.request('POST','/v1/hosts'))).status,200);
-  assert.equal((await f.send(await a.request('GET','/v1/host'))).status,200);
-  assert.equal((await f.send(await a.request('POST','/v1/host/token'))).status,200);
-  assert.equal((await f.send(await a.request('PUT','/v1/host/device',JSON.stringify({generation:1,deviceKeyHash:'d'.repeat(64)})))).status,200);
-  assert.equal((await f.send(await a.request('POST','/v1/push/hosts'))).status,200);
-  assert.equal((await f.send(await a.request('DELETE','/v1/host'))).status,200);
-  assert.equal((await f.send(await a.request('POST','/v1/hosts'))).status,200,'re-enabling an existing Mac is not a setup');
-  assert.equal(keys.length,calls,'only a request that would create a host consults the setup limit');
-  // The counter key is the hashed address, never the address itself.
-  assert(keys.every(key=>/^ip:[a-f0-9]{64}$/.test(key) && !key.includes('192.0.2.1')),keys.join());
+test('new-Mac setup is limited per address per 24 hours, kept as a keyed hash, and an existing Mac keeps working', async t => {
+  // A fresh key never meets the per-identity limit, so without this one address could take the
+  // whole HOST_CAPACITY. Three setups per address in any 24 hours, counted in setup_marks.
+  const f=await fixture(t), macs=[];
+  for(let i=0;i<5;i++) macs.push(await f.identity());
+  const [a,b,c,d,e]=macs, home={headers:{'cf-connecting-ip':'203.0.113.7'}}, elsewhere={headers:{'cf-connecting-ip':'198.51.100.9'}};
+  assert.equal((await f.send(await a.request('POST','/v1/hosts','',home))).status,200);
+  assert.equal((await f.send(await b.request('POST','/v1/hosts','',home))).status,200);
+  assert.equal((await f.send(await c.request('POST','/v1/push/hosts','',home))).status,200,'push-only setup counts too');
+  const refused=await f.send(await d.request('POST','/v1/hosts','',home));
+  assert.equal(refused.status,429); assert.deepEqual(await refused.json(),{error:'setup_limit_reached'});
+  assert.equal((await f.send(await d.request('POST','/v1/push/hosts','',home))).status,429);
+  assert.equal(await f.store.get(d.id),null); assert.equal(f.tunnels.size,2,'a refused setup reaches no provider');
+  assert.equal((await f.send(await e.request('POST','/v1/hosts','',elsewhere))).status,200,'another address has its own count');
+  // Macs already set up: status, token, device, push, disable and re-enable all still work.
+  const marks=async()=>(await f.store.statement('SELECT address_hash,at FROM setup_marks').all()).results;
+  const before=(await marks()).length;
+  assert.equal((await f.send(await a.request('GET','/v1/host','',home))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/host/token','',home))).status,200);
+  assert.equal((await f.send(await a.request('PUT','/v1/host/device',JSON.stringify({generation:1,deviceKeyHash:'d'.repeat(64)}),home))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/push/hosts','',home))).status,200);
+  assert.equal((await f.send(await a.request('DELETE','/v1/host','',home))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/hosts','',home))).status,200,'re-enabling a Mac is not a setup');
+  assert.equal((await marks()).length,before,'only a request that creates a host leaves a mark');
+  // The address is stored only as a keyed one-way hash: not the address, not its plain SHA-256.
+  const { digest }=await import('../service/connect/auth.mjs'), rows=await marks();
+  assert.equal(rows.length,4); assert.equal(new Set(rows.map(r=>r.address_hash)).size,2);
+  for(const row of rows) {
+    assert.match(row.address_hash,/^[a-f0-9]{64}$/);
+    for(const ip of ['203.0.113.7','198.51.100.9']) assert.notEqual(row.address_hash,await digest(ip));
+  }
+  assert(!JSON.stringify(await f.store.statement('SELECT * FROM setup_marks').all()).includes('203.0.113'));
+  // 24 hours later the marks are gone, deleted by the scheduled run, and the address may set up again.
+  f.advance(86_400_000); await f.reconcile();
+  assert.equal((await marks()).length,0,'no mark outlives its 24 hours');
+  assert.equal((await f.send(await d.request('POST','/v1/hosts','',home))).status,200);
 });
 
 test('provider adapter fixes the loopback origin and refuses deletion of another DNS target', async () => {
@@ -176,7 +188,7 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
   const profile = { accountId:'a'.repeat(32),zoneId:'b'.repeat(32),databaseId:'11111111-2222-3333-4444-555555555555',domain:'example.com',worker:'richos-connect',capacity:1000 };
   const artifact = managedArtifact(profile), seen = [], statements = [];
   const secrets = [{name:'CF_API_TOKEN',type:'secret_text'},{name:'APNS_SANDBOX_KEY',type:'secret_text'}];
-  let uploaded = null, subdomain, schedules, tamper = false;
+  let uploaded = null, subdomain, schedules, tamper = false; const salts = [];
   const ok = result => new Response(JSON.stringify({success:true,result}));
   const fake = async (url, init = {}) => {
     const path = url.replace(`https://api.cloudflare.com/client/v4/accounts/${profile.accountId}`,''), method = init.method || 'GET';
@@ -186,6 +198,9 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
       ? [...artifact.metadata.bindings, ...secrets] : [{name:'ENROLLMENT_OPEN',type:'plain_text',text:'false'}, ...secrets], logpush:false, tail_consumers:[] });
     if (path.endsWith('/deployments')) return ok({deployments:[{versions:[{version_id:uploaded?'new':'old',percentage:100}]}]});
     if (method === 'PUT' && path === '/workers/scripts/richos-connect') { uploaded = init.body; return ok({id:'richos-connect'}); }
+    if (method === 'PUT' && path === '/workers/scripts/richos-connect/secrets') {
+      const secret = JSON.parse(init.body); salts.push(secret.text); secrets.push({name:secret.name,type:secret.type}); return ok({});
+    }
     if (path.endsWith('/subdomain')) { subdomain = JSON.parse(init.body); return ok({}); }
     if (path.endsWith('/schedules')) { schedules = JSON.parse(init.body); return ok({}); }
     if (path.endsWith('/content/v2')) {
@@ -205,12 +220,16 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
   assert(![...uploaded.keys()].some(k => /TOKEN|KEY$/.test(k)), 'no secret goes into the upload');
   assert.deepEqual(subdomain, {enabled:false,previews_enabled:false});
   assert.deepEqual(schedules, [{cron:'*/5 * * * *'}]);
-  assert.deepEqual(result.secretsKept, ['APNS_SANDBOX_KEY','CF_API_TOKEN']);
+  assert.deepEqual(result.secretsKept, ['APNS_SANDBOX_KEY','CF_API_TOKEN','SETUP_SALT']);
+  assert.equal(salts.length, 1); assert.match(salts[0], /^[A-Za-z0-9_-]{43}$/, 'the setup-count key is 32 random bytes');
+  assert(seen.indexOf('PUT /workers/scripts/richos-connect/secrets') < seen.indexOf('PUT /workers/scripts/richos-connect'), 'the key exists before the code that needs it');
+  assert(!JSON.stringify(result).includes(salts[0]), 'the key is never printed');
   assert(result.bindings.includes('HOST_CAPACITY=1000') && !result.bindings.some(b => b.startsWith('ENROLLMENT_OPEN')));
   assert.equal(result.previous, 'old@100%'); assert.equal(result.version, 'new@100%');
   assert.equal(result.health['connect.example.com'].ready, true);
   uploaded = null; tamper = true;
   await assert.rejects(deploy(profile, { token:'t', fetch:fake }), /connect\/store\.mjs read back as/);
+  assert.equal(salts.length, 1, 'an installed key is kept, never replaced');
   await assert.rejects(deploy({...profile, worker:undefined}, { token:'t', fetch:fake }), /names no Worker/);
 });
 

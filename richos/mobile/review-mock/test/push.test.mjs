@@ -43,7 +43,7 @@ async function connect(t, { full = false } = {}) {
 	const provider = new Proxy({}, { get: () => () => { throw new Error('the review host must never provision a tunnel or DNS record'); } });
 	const env = {
 		DB: db, CF_API_TOKEN: 'server-only', CF_ACCOUNT_ID: 'a'.repeat(32), CF_ZONE_ID: 'b'.repeat(32), CONNECT_DOMAIN: 'example.com',
-		HOST_CAPACITY: full ? '1' : '10', REQUEST_LIMIT: { limit: async () => ({ success: true }) }, SETUP_LIMIT: { limit: async () => ({ success: true }) },
+		HOST_CAPACITY: full ? '1' : '10', REQUEST_LIMIT: { limit: async () => ({ success: true }) }, SETUP_SALT: 's'.repeat(43),
 		APNS_TEAM_ID: 'A123456789', APNS_PRODUCTION_KEY_ID: 'B123456789', APNS_PRODUCTION_KEY: 'fixture', APNS_TOPICS: 'dev.richos.connect',
 		FCM_PROJECT_ID: 'richconnect-test', FCM_APPS: 'dev.richos.connect', FCM_SERVICE_ACCOUNT: FAKE_FCM_ACCOUNT
 	};
