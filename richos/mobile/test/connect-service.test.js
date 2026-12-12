@@ -117,10 +117,9 @@ test('the scheduled run stays inside the 50 D1 queries Workers Free allows and l
   // Due notification retries on every Mac, so the run has more work than one invocation can hold.
   for(const m of macs) await f.store.statement(`INSERT INTO push_jobs(host_id,event_ref,thread_ref,revision,expires_at,next_at) VALUES(?,?,?,?,?,?)`,
     m.id,'e'.repeat(64),'t'.repeat(64),1,1790037000000+3_600_000,0).run();
-  const db=f.env.DB, prepare=db.prepare.bind(db); let calls=0;
-  db.prepare=sql=>{ if(++calls>50) throw Error('D1 invocation query budget exhausted'); return prepare(sql); };
-  try { await f.reconcile(); } finally { db.prepare=prepare; }
-  assert(calls<=50,'queries: '+calls);
+  const db=f.env.DB, start=db.queries; db.ceiling=start+50;
+  try { await f.reconcile(); } finally { db.ceiling=Infinity; }
+  assert(db.queries-start<=50,'queries: '+(db.queries-start));
   assert.equal((await f.store.statement('SELECT count(*) AS n FROM hosts WHERE lease_id IS NOT NULL').first()).n,0,'every lease the run took was released');
 });
 
@@ -254,7 +253,7 @@ test('managed artifact preserves only server secrets and packages the tested ser
   assert.deepEqual(artifact.metadata.keep_bindings,['secret_text']);
   assert.equal(artifact.metadata.bindings.find(row=>row.name==='ENROLLMENT_OPEN'),undefined,'no admission switch is uploaded');
   assert.equal(artifact.metadata.bindings.find(row=>row.name==='DB').id,profile.databaseId);
-  assert.equal(artifact.modules.length,8); // schema 3 adds connect/fcm.mjs
+  assert.equal(artifact.modules.length,9); // schema 3 adds connect/fcm.mjs, then connect/limits.mjs
   assert(artifact.modules.every(row=>/^[a-f0-9]{64}$/.test(row.sha256)));
   // The 10-host lifetime ceiling was the private pilot (CEO 2026-10-06); the profile's number is 1000.
   assert.equal(managedArtifact({...profile,capacity:1000}).metadata.bindings.find(row=>row.name==='HOST_CAPACITY').text,'1000');
@@ -300,7 +299,7 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
   for (const m of artifact.modules) assert.equal(await uploaded.get(m.name).text(), m.source);
   assert(![...uploaded.keys()].some(k => /TOKEN|KEY$/.test(k)), 'no secret goes into the upload');
   assert.deepEqual(subdomain, {enabled:false,previews_enabled:false});
-  assert.deepEqual(schedules, [{cron:'*/5 * * * *'}]);
+  assert.deepEqual(schedules, [{cron:'* * * * *'}], 'notification retries run every minute');
   assert.deepEqual(result.secretsKept, ['APNS_SANDBOX_KEY','CF_API_TOKEN','SETUP_SALT']);
   assert.equal(salts.length, 1); assert.match(salts[0], /^[A-Za-z0-9_-]{43}$/, 'the setup-count key is 32 random bytes');
   assert(seen.indexOf('PUT /workers/scripts/richos-connect/secrets') < seen.indexOf('PUT /workers/scripts/richos-connect'), 'the key exists before the code that needs it');

@@ -5,6 +5,7 @@ import { transition, view } from './connect/lifecycle.mjs';
 import { APNs } from './connect/apns.mjs';
 import { FCM } from './connect/fcm.mjs';
 import { Notifications } from './connect/notifications.mjs';
+import { SETUPS_PER_DAY, RUN_QUERIES, RUN_SUBREQUESTS, HOST_QUERIES, HOST_SUBREQUESTS, HOSTS_EACH, REPAIR_EVERY } from './connect/limits.mjs';
 
 function json(status, body, retryAfter = 60) {
   return new Response(JSON.stringify(body), { status, headers: {
@@ -16,10 +17,6 @@ function json(status, body, retryAfter = 60) {
 }
 const routes = new Set(['POST /v1/hosts', 'GET /v1/host', 'DELETE /v1/host', 'POST /v1/host/token', 'PUT /v1/host/device',
   'POST /v1/push/hosts', 'PUT /v1/push/device', 'POST /v1/push/events']);
-// New-Mac setups one internet address (an IPv6 address by its /64) may make in any 24 hours. A real user sets up a Mac once; ten
-// leaves room for an office or household whose Macs share one address, and still lets one address
-// take at most ten of HOST_CAPACITY's places a day.
-const SETUPS_PER_DAY = 10;
 // The setup count's only record of an address: an HMAC-SHA256 keyed by the SETUP_SALT secret, so the
 // stored value cannot be turned back into the address without a secret that is never read back.
 async function addressHash(env, address) {
@@ -117,28 +114,38 @@ export async function handle(request, env, ports = {}) {
   }
 }
 
-// A scheduled run is one Worker invocation, and Workers Free allows it 50 D1 queries. A host repair
-// needs at most 8 (lease to release) and a notification retry at most 8, so the run counts its
-// queries and starts one only while it fits: it never takes a Mac's lease without the query that
-// releases it. Each run repairs 2 hosts with unfinished setup or removal and 2 Macs that are on,
-// each list turning by 2 places per run, so a backlog never takes every turn from the Macs that are
-// on; the due notification retries get the rest.
-const RUN_QUERIES = 50, HOST_QUERIES = 8, JOB_QUERIES = 8, HOSTS_EACH = 2;
+// The scheduled run, once a minute (connect.mjs schedules it), inside the budgets in
+// connect/limits.mjs: it counts its D1 queries and subrequests and starts a piece of work only while
+// what it may need still fits, so it never takes a Mac's lease without the query that releases it.
+// Every REPAIR_EVERY minutes it first repairs HOSTS_EACH hosts with unfinished setup or removal and
+// HOSTS_EACH Macs that are on, each list turning by HOSTS_EACH places per repair run, so a backlog
+// never takes every turn from the Macs that are on. Notification retries get the rest of every run.
 const turn = (rows, run, n) => { if (rows.length <= n) return rows; const at = (run * n) % rows.length; return [...rows, ...rows].slice(at, at + n); };
+// Each D1 query the run makes, a batch counted once.
+function counted(db, spent) {
+  const bound = statement => ({ statement, first: (...a) => (spent.queries++, statement.first(...a)), all: () => (spent.queries++, statement.all()), run: () => (spent.queries++, statement.run()) });
+  return { prepare: sql => { const prepared = db.prepare(sql); return { bind: (...args) => bound(prepared.bind(...args)) }; },
+    batch: statements => (spent.queries++, db.batch(statements.map(s => s.statement))) };
+}
 export async function reconcile(env, ports = {}) {
   if (!configured(env)) return;
-  const base = ports.store || new Store(env.DB);
-  let used = 0;
-  const store = new Store({ prepare: sql => { used++; return base.db.prepare(sql); }, batch: statements => base.db.batch(statements) }, base.now);
-  const fits = cost => used + cost <= RUN_QUERIES, provider = ports.provider || new Provider(env);
-  const run = Math.floor((ports.now || Date.now)() / 300_000);
-  await store.forgetSetups();
-  const { unfinished, on } = await store.roster();
-  for (const id of [...turn(unfinished, run, HOSTS_EACH), ...turn(on, run, HOSTS_EACH)]) {
-    if (!fits(HOST_QUERIES)) break;
-    try { await transition(store, provider, id, 'reconcile', env.CONNECT_DOMAIN, Number(env.HOST_CAPACITY)); }
-    catch { /* The row retains a bounded error code. The next scheduled run retries. */ }
+  const base = ports.store || new Store(env.DB), spent = { queries: 0, subrequests: 0 };
+  const store = new Store(counted(base.db, spent), base.now);
+  const budget = { fits: (queries, subrequests = 0) => spent.queries + queries <= RUN_QUERIES && spent.subrequests + subrequests <= RUN_SUBREQUESTS,
+    spend: subrequests => { spent.subrequests += subrequests; } };
+  const provider = ports.provider || new Provider(env), minute = Math.floor((ports.scheduledTime ?? (ports.now || Date.now)()) / 60_000);
+  if (minute % REPAIR_EVERY === 0) {
+    const run = Math.floor(minute / REPAIR_EVERY);
+    await store.forgetSetups();
+    const { unfinished, on } = await store.roster();
+    for (const id of [...turn(unfinished, run, HOSTS_EACH), ...turn(on, run, HOSTS_EACH)]) {
+      if (!budget.fits(HOST_QUERIES, HOST_SUBREQUESTS)) break;
+      budget.spend(HOST_SUBREQUESTS);
+      try { await transition(store, provider, id, 'reconcile', env.CONNECT_DOMAIN, Number(env.HOST_CAPACITY)); }
+      catch { /* The row retains a bounded error code. The next repair run retries. */ }
+    }
   }
-  await new Notifications(store,ports.apns || new APNs(env),env,ports.fcm || new FCM(env)).reconcile(() => fits(JOB_QUERIES));
+  await new Notifications(store,ports.apns || new APNs(env),env,ports.fcm || new FCM(env)).reconcile(budget);
+  return spent;
 }
-export default { fetch: handle, scheduled: (_event, env, context) => context.waitUntil(reconcile(env)) };
+export default { fetch: handle, scheduled: (event, env, context) => context.waitUntil(reconcile(env, { scheduledTime: event.scheduledTime })) };
