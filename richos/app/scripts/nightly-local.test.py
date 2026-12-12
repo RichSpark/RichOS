@@ -36,6 +36,9 @@ COMPLETED_BUILD = m.Runner.completed_build
 # No test asks this Mac's memory or tart by accident: a Runner's guest always fits unless the test
 # says otherwise. GuestMemoryTests drives the real method against a stand-in slots.py.
 GUEST_MEMORY_FIT = m.Runner.guest_memory_fit
+# No test reads Cloudflare: every publish takes the live services as matching unless a test runs the
+# real check (LiveServicesTests in LocalTests drive REQUIRE_LIVE_SERVICES with a stand-in answer).
+REQUIRE_LIVE_SERVICES = m.Runner.require_live_services
 GUEST_FITS = {"fits": True, "reason": "", "waitable": False, "running": []}
 LEDGER = tempfile.TemporaryDirectory(prefix="nightly-local-ledger-")
 LEDGER_ENV = "RICHOS_ESCALATION_LEDGER"
@@ -50,6 +53,7 @@ def setUpModule():
         runner.__dict__.setdefault("changelog_prepared", []).append((info["tag"], str(out)))
     m.Runner.prepare_changelog = prepare
     m.Runner.guest_memory_fit = lambda runner: dict(GUEST_FITS)
+    m.Runner.require_live_services = lambda runner: "fixture services match main"
     os.environ[LEDGER_ENV] = str(Path(LEDGER.name) / "escalations.jsonl")
 
 
@@ -57,6 +61,7 @@ def tearDownModule():
     m.Runner.report_published = REPORT_PUBLISHED
     m.Runner.prepare_changelog = PREPARE_CHANGELOG
     m.Runner.guest_memory_fit = GUEST_MEMORY_FIT
+    m.Runner.require_live_services = REQUIRE_LIVE_SERVICES
     if LEDGER_BEFORE is None:
         os.environ.pop(LEDGER_ENV, None)
     else:
@@ -2043,9 +2048,9 @@ while True: time.sleep(.02)
                       "source_commit": "deadbeefcafe0123456789", "run_id": "fixture-run-id",
                       "run_attempt": "1", "build_commit": "b" * 40}
 
-    def write_candidate(self, out):
+    def write_candidate(self, out, info=None):
         out.mkdir(parents=True, exist_ok=True)
-        (out / "candidate.json").write_text(json.dumps({"info": self.CANDIDATE_INFO, "files": {}}))
+        (out / "candidate.json").write_text(json.dumps({"info": info or self.CANDIDATE_INFO, "files": {}}))
 
     def test_build_stops_before_publishing_and_records_the_run(self):
         r = self.runner()
@@ -3036,6 +3041,72 @@ time.sleep(120)
         self.assertEqual(Path(args[args.index("--out") + 1]), out)
         self.assertNotIn("credentials", kwargs)
         self.assertEqual(r.published_reported, [(self.CANDIDATE_INFO["tag"], False)])
+
+    # ---- 2026-12-12: nothing is published while a live service differs from main ----------
+    def live_publisher(self, answer):
+        """A candidate ready to publish whose live check (the real method) gets `answer`."""
+        r = self.runner()
+        (self.root / "state" / "source").mkdir(parents=True)
+        out = self.root / "state" / "releases" / self.CANDIDATE_INFO["tag"]
+        self.write_candidate(out, {**self.CANDIDATE_INFO, "live_services_required": True})
+        r.record_run(self.CANDIDATE_INFO["run_id"], out)
+        r.require_live_services = types.MethodType(REQUIRE_LIVE_SERVICES, r)
+        def command(*args, **kwargs):
+            if len(args) > 3 and args[2:4] == ("live", "check"):
+                return json.dumps({"ok": True, "result": answer})
+            return None
+        r.command = Mock(side_effect=command)
+        return r
+
+    def test_publish_refuses_while_a_live_service_differs_from_main(self):
+        r = self.live_publisher({"matches": False, "checked": [], "listed": [], "differs": [
+            {"name": "richos-connect", "why": ["connect-worker.mjs is 41b1d161a16cb085, this checkout's is d2a356094eb8e13a"]},
+            {"name": "richos-report-test", "why": ["deployed, and nothing describes it"]}]})
+        (self.root / "state" / m.LIVE_SERVICES).write_text("{}")
+        with contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(ValueError, r"differs from main.*richos-connect: connect-worker.mjs is 41b1d161a16cb085.*"
+                                                   r"richos-report-test: deployed, and nothing describes it"):
+            r.perform("publish", run_id=self.CANDIDATE_INFO["run_id"])
+        self.assertNotIn("finish", [c.args[2] for c in r.command.call_args_list if len(c.args) > 2])
+        self.assertFalse(getattr(r, "published_reported", None))
+
+    def test_publish_checks_the_live_services_from_the_build_checkout_then_publishes(self):
+        r = self.live_publisher({"matches": True, "differs": [], "checked": [{"name": "richos-connect"}, {"name": "richos-report"}],
+                                 "listed": [{"name": "richos-update-policy", "deployed": False, "why": "waits on the CEO"}]})
+        (self.root / "state" / m.LIVE_SERVICES).write_text("{}")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            r.perform("publish", run_id=self.CANDIDATE_INFO["run_id"])
+        calls = [c.args for c in r.command.call_args_list]
+        live = next(i for i, a in enumerate(calls) if a[2:4] == ("live", "check"))
+        finish = next(i for i, a in enumerate(calls) if len(a) > 2 and a[2] == "finish")
+        self.assertLess(live, finish, "the live check comes before anything is uploaded")
+        self.assertEqual(Path(calls[live][1]), r.source / "richos/mobile/cli/mobile.mjs")
+        self.assertEqual(Path(calls[live][4]), self.root / "state" / m.LIVE_SERVICES)
+        self.assertIn("Live services accepted: richos-connect, richos-report match main; not compared, "
+                      "open decisions: richos-update-policy (waits on the CEO)", buf.getvalue())
+
+    def test_a_candidate_built_before_the_live_check_keeps_its_contract(self):
+        r = self.live_publisher({"matches": False, "checked": [], "listed": [], "differs": [{"name": "x", "why": ["y"]}]})
+        out = self.root / "state" / "releases" / self.CANDIDATE_INFO["tag"]
+        self.write_candidate(out)  # CANDIDATE_INFO carries no live_services_required
+        with contextlib.redirect_stdout(io.StringIO()):
+            r.perform("publish", run_id=self.CANDIDATE_INFO["run_id"])
+        self.assertNotIn(("live", "check"), [c.args[2:4] for c in r.command.call_args_list])
+
+    def test_every_new_candidate_requires_the_live_check(self):
+        # The build plan, which nightly.py copies into the candidate, carries the requirement.
+        r, calls = self.build_that_takes_its_vm_proof("pass")
+        with contextlib.redirect_stdout(io.StringIO()):
+            r.perform("build", no_host_screen=True)
+        plan = next(a[a.index("--plan") + 1] for a, _ in calls if a[2] == "build")
+        self.assertIs(json.loads(Path(plan).read_text()).get("live_services_required"), True)
+
+    def test_publish_refuses_without_the_live_services_profile(self):
+        r = self.live_publisher({"matches": True, "differs": [], "checked": [], "listed": []})
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "live-services.json does not exist"):
+            r.perform("publish", run_id=self.CANDIDATE_INFO["run_id"])
+        self.assertFalse(getattr(r, "published_reported", None))
 
     def moved_worktree(self):
         """A real repository whose dedicated worktree built a release commit, then moved.

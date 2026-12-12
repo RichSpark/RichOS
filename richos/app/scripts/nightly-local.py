@@ -59,6 +59,9 @@ GATE_BUDGETS = {
     "gates/ui-suite": 4800,
     "gates/privacy-sweep": 300,
 }
+# The operator's private profile of the services RichOS runs on the internet, read by the live check
+# before every publish (require_live_services).
+LIVE_SERVICES = "live-services.json"
 PHASE_HEADROOM = 2
 PHASE_FLOOR = 60
 GATE_ADMISSION_FLOOR = 120
@@ -66,7 +69,8 @@ GATE_ADMISSION_FLOORS = {"gates/updater-tests": 240, "gates/privacy-sweep": 480,
                          "gates/lint-tauri": 800, "gates/workspace-mutants": 2100,
                          "gates/ui-suite": 900}
 PHASE_FLOORS = {"build": 1200, "publish": 300, "runtime-verify": 180,
-                "vm-boot-proof": 1300, "launch-speed": 2800, "new-user-walk": 900}
+                "vm-boot-proof": 1300, "launch-speed": 2800, "new-user-walk": 900,
+                "live-services": 120}
 PHASE_BOOTSTRAP = {"build": 1800, "publish": 600, "runtime-verify": 600,
                    "launch-predecessor": 180, "preflight": 120}
 
@@ -3653,6 +3657,37 @@ class Runner:
                          "(scaled by the test VM's fixed ratio on record) "
                          "from the click to the splash showing: " + "; ".join(problems))
 
+    def require_live_services(self):
+        """Refuse to publish while a service RichOS runs on the internet serves something other than
+        main as this candidate was built from it (CEO 2026-12-12; richos-hq
+        docs/audits/2026-12-12-stale-live-and-unsized-limits.md, kind A: the Connect Worker ran
+        September code for 67 days and nothing compared it with main). The comparison is
+        `mobile.mjs live check`, read-only, run from the build commit's checkout against the
+        operator's private profile LIVE_SERVICES in the state directory (its shape is in
+        richos/mobile/cli/live.mjs). A service the profile lists as an open decision is named in
+        the accepted sentence, never compared. A candidate built before the check carries no
+        `live_services_required` (its checkout has no live check) and keeps the contract it was
+        built under. Returns the accepted sentence."""
+        profile = self.state / LIVE_SERVICES
+        if not profile.is_file():
+            raise ValueError(f"{profile} does not exist, so nothing says whether the services RichOS runs "
+                             "on the internet match main; write it (richos/mobile/cli/live.mjs gives its shape)")
+        output = self.command("node", self.source / "richos/mobile/cli/mobile.mjs", "live", "check", profile, capture=True)
+        try:
+            result = json.loads(output)["result"]
+            matches, differs, checked, listed = (result["matches"], result["differs"], result["checked"],
+                                                 result["listed"])
+        except (TypeError, ValueError, KeyError) as error:
+            raise ValueError(f"the live check did not answer with its result ({error}); see the run log") from None
+        if matches is not True or differs:
+            raise ValueError("a service RichOS runs on the internet differs from main, so this is not published: "
+                             + "; ".join(f"{d['name']}: {', '.join(d['why'])}" for d in differs)
+                             + ". Deploy main to it with its committed deploy command, or remove it.")
+        said = f"{', '.join(c['name'] for c in checked)} match main"
+        if listed:
+            said += "; not compared, open decisions: " + "; ".join(f"{l['name']} ({l['why']})" for l in listed)
+        return said
+
     def require_new_user_walk(self, info, run_id):
         """Refuse to publish a candidate a new user's first run has not passed on (2026-10-21).
         A candidate built before the requirement carries no `new_user_walk_required` and keeps
@@ -4197,7 +4232,7 @@ class Runner:
                         info["script_suites"] = suites
             # The stable bundle is the one a new user downloads first (the dead ends of
             # 2026-10-21 were on stable 1.2.1), so it carries the walk's requirement too.
-            info = {**info, "new_user_walk_required": True}
+            info = {**info, "new_user_walk_required": True, "live_services_required": True}
             checker = self.stable_proof_checker(info["source_commit"], nightly_proof)
             if checker:
                 info["stable_gui_checker_commit"] = checker
@@ -4262,6 +4297,9 @@ class Runner:
             # that `finish` runs from; put its build commit back rather than refuse.
             with self.phase("publish-checkout"):
                 self.restore_build_commit(info)
+            if info.get("live_services_required"):
+                with self.phase("live-services"):
+                    print(f"Live services accepted: {self.require_live_services()}", flush=True)
             print(f"Publishing {info['tag']} from run {run_id}...", flush=True)
             # finish() only uploads, verifies and promotes -- no signing identity or
             # notarization credential is needed here, unlike the build step below.
@@ -4339,7 +4377,7 @@ class Runner:
         # with the flag on `build` alone, a release candidate skipped the walk and its check).
         # Record the requirements in the build plan so they survive any proof failure.
         info = {**info, "new_user_walk_required": True, "launch_speed_required": True,
-                "install_path_required": True}
+                "install_path_required": True, "live_services_required": True}
         plan_path.write_text(json.dumps(info, indent=2) + "\n")
         if no_host_screen or isinstance(suites, dict):
             # Into the plan for the same reason the land proof is: nightly.py copies the
