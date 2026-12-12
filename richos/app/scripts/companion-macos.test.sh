@@ -71,6 +71,36 @@ fi
 # RichOS.app): deterministic over the package's sources, so an unchanged companion is never rebuilt
 # and a changed one always is. Builds nothing.
 PREP="$ROOT/richos/app/scripts/prepare-companion.py"
+# Refuse a build after it has written both intermediate and staging data.
+# No compiler or installed companion is touched by this failure fixture.
+if TMPDIR="$SCRATCH" python3 - "$PREP" <<'PYTHON'
+import os
+from pathlib import Path
+import runpy
+import sys
+from unittest.mock import patch
+
+module = runpy.run_path(sys.argv[1])
+root = Path(os.environ["TMPDIR"])
+cache = root / "cache"
+cache.mkdir()
+def fail(scratch, pending):
+    assert scratch.parent == root / "richos-scratch"
+    (scratch / "partial").write_bytes(b"build")
+    pending.write_bytes(b"unfinished")
+    raise RuntimeError("interrupted")
+with patch.dict(module["prepare"].__globals__, build=fail):
+    try:
+        module["prepare"](cache, "fixture")
+    except RuntimeError as exc:
+        assert str(exc) == "interrupted"
+    else:
+        raise AssertionError("compiler failure was swallowed")
+assert not list(cache.iterdir())
+assert not list((root / "richos-scratch").iterdir())
+PYTHON
+then ok "Interrupted companion build releases scratch and pending output"
+else bad "Interrupted companion build cleanup" "failure fixture did not pass"; fi
 K1="$(python3 "$PREP" --check 2>"$SCRATCH/prep.err")"; K2="$(python3 "$PREP" --check 2>>"$SCRATCH/prep.err")"
 if python3 -c 'import json,re,sys; a=json.loads(sys.argv[1]); b=json.loads(sys.argv[2]); assert a==b and re.fullmatch(r"[0-9a-f]{16}", a["key"]) and isinstance(a["cached"], bool)' "$K1" "$K2" 2>/dev/null; then
   ok "C4 prepare-companion.py --check: a stable source key ($(printf '%s' "$K1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])'))"

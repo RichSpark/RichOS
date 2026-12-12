@@ -27,6 +27,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import machine_storage as M
@@ -65,7 +66,23 @@ def prepare(directory, triple):
     target = directory / ("richos-companion-" + triple)
     if target.is_file() and os.access(target, os.X_OK):
         return target
-    scratch = directory / "build"
+    # Only the executable is reusable. Keep compiler intermediates under
+    # the allocator root so a hard-killed builder is covered by the PID sweep.
+    base = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()) / "richos-scratch"
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if base.is_symlink():
+        raise SystemExit("Refusing a linked scratch root")
+    pending = target.with_suffix(".pending")
+    try:
+        with tempfile.TemporaryDirectory(dir=base, prefix=f"{os.getpid()}-companion-") as scratch:
+            build(Path(scratch), pending)
+            pending.replace(target)
+    finally:
+        pending.unlink(missing_ok=True)
+    return target
+
+
+def build(scratch, pending):
     flags = [f.replace("{package}", str(PACKAGE)) for f in SWIFT_FLAGS]
     subprocess.run([sys.executable, str(NATIVE_WORK), "--", "swift", "build", "--build-system", "swiftbuild",
                     "--arch", platform.machine(), "--product", "richos-companion", "-c", "release",
@@ -74,7 +91,6 @@ def prepare(directory, triple):
     built = scratch / (platform.machine() + "-apple-macosx") / "Products/Release/richos-companion"
     if not built.is_file():
         raise SystemExit(f"the companion did not build: no {built}")
-    pending = target.with_suffix(".pending")
     shutil.copyfile(built, pending)
     pending.chmod(0o755)
     subprocess.run(["strip", "-S", str(pending)], check=True)
@@ -82,11 +98,7 @@ def prepare(directory, triple):
         subprocess.run(["install_name_tool", "-delete_rpath", rpath, str(pending)], check=True)
     leaked = host_paths(pending.read_bytes())
     if leaked:
-        pending.unlink()
         raise SystemExit("the companion carries build-machine paths: " + ", ".join(sorted(leaked)[:5]))
-    pending.replace(target)
-    shutil.rmtree(scratch, ignore_errors=True)
-    return target
 
 
 def toolchain_rpaths(binary):
