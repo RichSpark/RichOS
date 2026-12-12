@@ -856,5 +856,16 @@
     "previous_tag": "v1.3.15-nightly.20261212.156",
     "previous_source": "8c9d89ef802edc372973046ea0d4d22e1caa1575",
     "entry": "- Improved Control-Option-S in RichDesktop when every window you sweep is a compact icon on the same display: they go straight into place instead of first opening at their old size\n- Improved Control-Option-S in RichDesktop to hand you the windows as soon as they are in place instead of after its zoom finishes, even when an app cannot get as small as planned; with several windows your apps show through as the last edges grow, unless Reduce Motion or Reduce Transparency is on\n- [technical] Added to RichDoctor's reports when Control-Option-S in RichDesktop took icons straight into place, how long placing the windows took and whether the apps were shown through the growing edges\n- [technical] Fixed RichOS's cleanup of build output in repositories connected to it removing a folder a build had started using after the cleanup checked it; it now checks each one again just before removing it and keeps build output that holds a repository or files the repository tracks"
+  },
+  "v1.3.15-nightly.20261212.158": {
+    "schema": 1,
+    "tag": "v1.3.15-nightly.20261212.158",
+    "version": "1.3.15-nightly.20261212.158",
+    "channel": "nightly",
+    "source_commit": "de0a14ca04cd2e0349637603a64055b0fbb242d8",
+    "build_commit": "b520094b9052898fe64a1bb8203d2db26d3986fb",
+    "previous_tag": "v1.3.15-nightly.20261212.157",
+    "previous_source": "862eec370e2f2f9ad3778e7b5af2ee1e037e6115",
+    "entry": "- Changed RichConnect so one internet connection can set up at most 10 new Macs a day; past that, RichOS says how long until this Mac can be set up instead of asking you to try again shortly\n- Changed Bust a bug, Request a feature and RichDoctor so one internet connection sends at most 10 reports and ideas a day; the rest stay saved on your Mac and go out by themselves after midnight UTC\n- Improved reports and ideas that waited on your Mac while you were offline: they now all go out as soon as you are back online instead of some waiting a few more minutes\n- Improved Control-Option-S in RichDesktop when apps are slow to move: the zoom keeps moving until your windows are in place instead of seeming to stop just short of the end\n- Fixed reply notifications in the RichConnect app being lost when Apple's or Google's notification service had an outage or a new reply came in while an earlier notification was being retried; they are now retried for up to six hours\n- Fixed RichDesktop's compact icons disappearing when you locked or unlocked your Mac\n- Fixed RichDesktop's compact icons staying hidden after an update until you showed the Desktop; they now come back by themselves without taking you out of the app you're in\n- [technical] Added to RichDoctor's reports whether RichDesktop kept a compact icon because its window only seemed to move or let it go because the app really reopened the window"
   }
 }
