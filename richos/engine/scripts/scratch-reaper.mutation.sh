@@ -420,8 +420,8 @@ mutant M36.pid-reuse-not-detected "S23c" "$LIB" \
 # filesystem and the process table rather than a question of trust — and S23f is
 # the case for it. This mutant now proves what the exemption itself is worth.
 mutant M37.ledger-row-subjected-to-the-name-tests "S23e" "$LIB" \
-    "            alive, why_pid = self.owner_state(pid, bool(row), path)" \
-    "            alive, why_pid = self.owner_state(pid, False, path)" \
+    "            alive, why_pid = self.owner_state(pid, bool(row), path, row.get(\"created\"))" \
+    "            alive, why_pid = self.owner_state(pid, False, path, row.get(\"created\"))" \
     "A LEDGER ROW is put through the two NAME-SHAPE tests — the uid test and the
      pid floor — which exist because digits in a directory name can be chosen by
      anybody. The row was written by our own process at allocation time, so its

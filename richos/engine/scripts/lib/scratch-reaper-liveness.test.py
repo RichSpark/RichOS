@@ -54,6 +54,16 @@ class ReusedPid(unittest.TestCase):
         with patch.object(reaper, "claude_processes", return_value=[(99999, NEW_START)]):
             return reaper.Liveness(Workspaces())
 
+    def test_restored_mtime_does_not_turn_a_real_allocator_into_a_reused_pid(self):
+        r = object.__new__(reaper.Reaper)
+        path = str(Path(self.tmp, "99999-build-abcdefgh"))
+        r._ptable = {99999: (os.getuid(), 10000)}
+        with patch.object(reaper, "birth_time", return_value=100):
+            self.assertTrue(r.owner_state(99999, True, path, "1970-01-01T03:00:00Z")[0])
+            self.assertFalse(r.owner_state(99999, True, path, "1970-01-01T02:00:00Z")[0])
+            self.assertFalse(r.owner_state(99999, True, path, "invalid")[0])
+            self.assertFalse(r.owner_state(99999, True, "unrelated", "1970-01-01T03:00:00Z")[0])
+
     def test_the_process_now_holding_a_stale_registrations_pid_is_unattributed(self):
         live = self.liveness()
         self.assertEqual([p for p, _l, _e in live.unattributed], [99999])

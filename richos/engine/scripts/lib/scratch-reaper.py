@@ -1584,7 +1584,7 @@ class Reaper(object):
                          "so its maker is done with it" % (pid, label))
                 continue
 
-            alive, why_pid = self.owner_state(pid, bool(row), path)
+            alive, why_pid = self.owner_state(pid, bool(row), path, row.get("created"))
             if alive is None:
                 self.add(path, "scratch-alloc", size, INDETERMINATE,
                          "cannot tell whether pid %d is alive, and a live "
@@ -1690,7 +1690,7 @@ class Reaper(object):
                        "by construction")
             self.add(path, "scratch-alloc", size, DELETE, why)
 
-    def owner_state(self, pid, from_ledger, path):
+    def owner_state(self, pid, from_ledger, path, created=None):
         """(True|False|None, '' or why-it-is-not-the-owner) for an allocation.
 
         =================================================================
@@ -1770,6 +1770,17 @@ class Reaper(object):
             return False, ""
         uid, start = table[pid]
         born = birth_time(path)
+        # Restoring old mtimes can also move APFS birth time backwards.
+        # When the allocator recorded this exact PID and path, its UTC
+        # timestamp is independent evidence against a false PID reuse.
+        if from_ledger and created and pid_from_name(os.path.basename(path)) == pid:
+            try:
+                allocated = calendar.timegm(time.strptime(created, "%Y-%m-%dT%H:%M:%SZ"))
+            except (TypeError, ValueError, OverflowError):
+                pass
+            else:
+                if born is not None:
+                    born = max(born, allocated)
         if born is not None and start is not None and start > born + 1:
             return False, ("it started %d s after this directory was created, so "
                            "it cannot have created it — this is pid reuse"
@@ -3861,7 +3872,7 @@ class Reaper(object):
                          % (row.get("pid") or 0, row.get("label") or "?",
                             row.get("cwd"), name))
                 if not row.get("released"):
-                    alive, why_pid = self.owner_state(row.get("pid") or 0, True, path)
+                    alive, why_pid = self.owner_state(row.get("pid") or 0, True, path, row.get("created"))
                     if alive is None:
                         self.add(path, "agent-alloc", size, INDETERMINATE,
                                  "%s; cannot tell whether that pid is alive" % owner)
