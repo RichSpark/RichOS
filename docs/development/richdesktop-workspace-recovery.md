@@ -1,5 +1,8 @@
 # Recover a RichDesktop workspace library
 
+For compact icons, parked windows, app relaunches and Desktop links, first read
+[How RichDesktop works](../../richos/tools/richdesktop/README.md). Use this procedure only for the workspace library.
+
 RichDesktop keeps named workspaces, views and bookmarks in
 `~/Library/Application Support/RichDesktop/Workspaces.json`. Plain bookmarks
 and existing layouts can still be edited in the earlier format. Linking

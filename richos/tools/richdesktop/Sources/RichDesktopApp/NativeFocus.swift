@@ -3,8 +3,76 @@ import ApplicationServices
 import OSLog
 import RichDesktopCore
 
+/// A saved frame tells us where to put a relaunched window. It isn't
+/// guaranteed to exist: working views park without saving a Desktop tile,
+/// and an app can remember a parked frame after its tile is gone.
+struct CompactRecovery {
+    // At launch a sibling can arrive first. For an already running app,
+    // consider only windows present on entry, with no usable sibling.
+    struct Visit {
+        enum Entry {
+            case launch
+            case activation(Set<CGWindowID>)
+        }
+        var entry: Entry = .launch
+        let process: pid_t
+        let date: Date
+        var presented = Set<CGWindowID>()
+
+        func includes(_ id: WindowIdentity) -> Bool {
+            guard id.process == process, id.launched == date, !presented.contains(id.number) else { return false }
+            switch entry {
+            case .launch: return true
+            case .activation(let initial): return presented.isEmpty && initial.contains(id.number)
+            }
+        }
+    }
+
+    let row: WindowOrderEntry
+    let record: DesktopGestures.CompactRecord?
+    let cornerDisplay: CGRect?
+
+    func accepts(focused: Bool) -> Bool { record != nil || focused }
+
+    func origin(on display: CGRect, safe: CGRect) -> CGPoint {
+        if let record {
+            return CGPoint(x: record.frame.minX + display.minX - record.home.frame.minX,
+                           y: record.frame.minY + display.minY - record.home.frame.minY)
+        }
+        return CGPoint(x: safe.minX + floor(max(0, safe.width - row.frame.width) / 2),
+                       y: safe.minY + floor(max(0, safe.height - row.frame.height) / 2))
+    }
+
+    static func candidates(rows: [WindowOrderEntry], launch: Date, opening: Visit?, displays: [CGRect],
+                           records: [DesktopGestures.CompactRecord], compact: Set<WindowIdentity>) -> [Self] {
+        rows.compactMap { row in
+            let identity = WindowIdentity(process: row.process, launched: launch, number: row.number)
+            guard !compact.contains(identity) else { return nil }
+            guard NativeFocus.isParkedOnDesktop(row.frame, displays: displays),
+                  rows.filter({ $0.frame == row.frame }).count == 1 else { return nil }
+            let matches = records.filter { $0.observed == row.frame && $0.identity.launched != launch }
+            if matches.count == 1 {
+                return Self(row: row, record: matches.first, cornerDisplay: nil)
+            }
+            // An edge trace by itself is normal. With no unique record, require
+            // a first presentation at an actual parking origin, including
+            // AppKit's vertical adjustment. The AX match must be focused.
+            guard opening?.includes(identity) == true,
+                  row.frame.width > FocusLayout.reachableTitleWidth,
+                  let screen = displays.first(where: { !$0.intersection(row.frame).isEmpty }),
+                  row.frame.intersection(screen).width == 1,
+                  NativeFocus.desktopParkingOrigins(for: row.frame.size, displays: displays).contains(where: {
+                      $0.x == row.frame.minX && (0...NativeFocus.parkingTitleAllowance).contains($0.y - row.frame.minY)
+                  }) else { return nil }
+            return Self(row: row, record: nil, cornerDisplay: screen)
+        }
+    }
+}
+
 @MainActor
 final class NativeFocus {
+    nonisolated static let parkingTitleAllowance: CGFloat = 170
+
     private let owner = ProcessInfo.processInfo.processIdentifier
     private let placements = NativePlacementQueue()
 
@@ -170,7 +238,8 @@ final class NativeFocus {
             .map { CGPoint(x: right - 1, y: $0.maxY - 1) }
         return (leftCorners + rightCorners).filter { point in
             // Allow for the title bar being kept within reach at the bottom.
-            let footprint = CGRect(x: point.x, y: point.y - 170, width: size.width, height: size.height + 170)
+            let footprint = CGRect(x: point.x, y: point.y - parkingTitleAllowance,
+                                   width: size.width, height: size.height + parkingTitleAllowance)
             return isParkedOnDesktop(footprint, displays: displays)
         }
     }
