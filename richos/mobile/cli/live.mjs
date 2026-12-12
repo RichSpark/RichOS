@@ -10,7 +10,7 @@
 //     { "worker": "richos-update-policy", "kind": "policy", "profile": "<update-notice profile>" },
 //     { "worker": "<name>", "kind": "pages", "source": "<directory>", "files": ["index.html", ...] },
 //     { "worker": "<name>" | "name": "<host>", "kind": "listed", "why": "<the open decision>" } ] }
-// `connect`, `report` and `policy` compare each module's SHA-256 with this checkout's file, every binding that
+// `connect`, `report` and `policy` require their public name attached and healthy, and compare each module's SHA-256 with this checkout's file, every binding that
 // is not a secret with the artifact the deploy command uploads, and the schedule. `pages` compares
 // each named file with the live module of that name (wrangler prefixes a content hash). `listed`
 // services are shown with their reason and never compared: an open decision, not a difference.
@@ -64,6 +64,17 @@ export async function check(profile, { token, fetch: fetchImpl = fetch } = {}) {
       const want = artifact.metadata.bindings.map(describe).sort();
       for (const b of want.filter(b => !have.includes(b))) why.push(`binding ${b} is missing`);
       for (const b of have.filter(b => !want.includes(b))) why.push(`binding ${b} is deployed and is not in this checkout`);
+      // The public name: the Custom Domain is attached and answers healthy from outside, as the deploy
+      // commands require (review rv-20261212T180246Z-153bc168-26f9: matching files behind a detached
+      // name would otherwise pass).
+      const hostnames = ((await api('GET', `/workers/domains?service=${name}`)) || []).map(d => d.hostname).sort();
+      const wanted = service.kind === 'connect' ? hostnames : [artifact.hostname];
+      if (!hostnames.length || wanted.some(h => !hostnames.includes(h))) why.push(`public name ${wanted.join(', ') || '(any)'} is not attached (attached: ${hostnames.join(', ') || 'none'})`);
+      for (const hostname of wanted.filter(h => hostnames.includes(h))) {
+        const path = service.kind === 'report' ? '/v1/health' : '/healthz';
+        const health = await (await fetchImpl(`https://${hostname}${path}`, { redirect: 'error' }).catch(() => null))?.json().catch(() => null) ?? null;
+        if (!(service.kind === 'report' ? health?.ok === true : health?.ready === true)) why.push(`https://${hostname}${path} does not answer healthy`);
+      }
       const crons = ((await api('GET', `/workers/scripts/${name}/schedules`))?.schedules || []).map(s => s.cron).sort();
       const planned = (artifact.schedules || []).map(s => s.cron).sort();
       if (JSON.stringify(crons) !== JSON.stringify(planned)) why.push(`schedule is ${crons.join(', ') || 'none'}, this checkout's is ${planned.join(', ')}`);

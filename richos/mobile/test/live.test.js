@@ -30,8 +30,14 @@ async function cloudflare(t) {
     schedules: worker.artifact.schedules.map(s => ({ cron: s.cron })) });
   const methods = [];
   const ok = result => new Response(JSON.stringify({ success: true, result }));
+  const domains = { 'richos-connect': ['connect.example.com'], 'richos-report-test': ['report-test.richos.ceo'], 'richos-update-policy': ['updates.example.com'] };
+  const healthy = { 'https://connect.example.com/healthz': { ready: true }, 'https://report-test.richos.ceo/v1/health': { ok: true }, 'https://updates.example.com/healthz': { ready: true } };
   const fetch = async (url, init = {}) => {
     methods.push(init.method || 'GET');
+    if (healthy[url]) return new Response(JSON.stringify(healthy[url]));
+    if (!url.startsWith('https://api.cloudflare.com/')) return new Response('not found', { status: 404 });
+    const service = /\/workers\/domains\?service=(.+)$/.exec(url);
+    if (service) return new Response(JSON.stringify({ success: true, result: (domains[service[1]] || []).map(hostname => ({ hostname })) }));
     const path = url.replace(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}`, '');
     if (path === '/workers/scripts') return ok(Object.keys(live).map(id => ({ id })));
     const [, name, rest] = /^\/workers\/scripts\/([^/]+)\/(.+)$/.exec(path) || [];
@@ -49,7 +55,7 @@ async function cloudflare(t) {
     { worker: 'richconnect-review', kind: 'listed', why: 'an open decision' },
     { worker: 'richos-update-policy', kind: 'listed', why: 'waits on the CEO' } ] };
   const { check } = await import('../cli/live.mjs');
-  return { live, methods, profile, run: (p = profile) => check(p, { token: 't', fetch }) };
+  return { live, methods, profile, domains, healthy, run: (p = profile) => check(p, { token: 't', fetch }) };
 }
 
 test('every live service matching this checkout passes; listed ones are shown, never compared', async t => {
@@ -96,4 +102,14 @@ test('the update-notice Worker is compared like the others: modules and its one 
   c.live['richos-update-policy'].bindings = [{ name: 'DB', type: 'd1', id: '77777777-2222-3333-4444-555555555555' }];
   result = await c.run(profile);
   assert.match(result.differs.find(d => d.name === 'richos-update-policy').why.join(' | '), /binding DB:d1:66666666-2222-3333-4444-555555555555 is missing/);
+});
+
+test('a service whose public name is detached or unhealthy differs, however well its files match', async t => {
+  const c = await cloudflare(t);
+  c.domains['richos-connect'] = [];
+  delete c.healthy['https://report-test.richos.ceo/v1/health'];
+  const result = await c.run();
+  const why = Object.fromEntries(result.differs.map(d => [d.name, d.why.join(' | ')]));
+  assert.match(why['richos-connect'], /public name \(any\) is not attached \(attached: none\)/);
+  assert.equal(why['richos-report-test'], 'https://report-test.richos.ceo/v1/health does not answer healthy');
 });
