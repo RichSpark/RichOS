@@ -37,6 +37,7 @@ set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KEEPER="$DIR/lib/test_results.py"
 ENGINE_LIB="$DIR/../../engine/scripts/lib"
+# shellcheck source=../../engine/scripts/lib/scratch.sh
 . "$ENGINE_LIB/scratch.sh" || exit 2
 TMP="$(scratch_new test-results)" || exit 2
 trap 'scratch_release "$TMP"' EXIT
