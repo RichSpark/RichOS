@@ -3,8 +3,53 @@ import ApplicationServices
 import OSLog
 import RichDesktopCore
 
+/// A saved frame tells us where to put a relaunched window. It isn't
+/// guaranteed to exist: working views park without saving a Desktop tile,
+/// and an app can remember a parked frame after its tile is gone.
+struct CompactRecovery {
+    let row: WindowOrderEntry
+    let record: DesktopGestures.CompactRecord?
+    let cornerDisplay: CGRect?
+
+    func accepts(focused: Bool) -> Bool { record != nil || focused }
+
+    func origin(on display: CGRect, safe: CGRect) -> CGPoint {
+        if let record {
+            return CGPoint(x: record.frame.minX + display.minX - record.home.frame.minX,
+                           y: record.frame.minY + display.minY - record.home.frame.minY)
+        }
+        return CGPoint(x: safe.minX + floor(max(0, safe.width - row.frame.width) / 2),
+                       y: safe.minY + floor(max(0, safe.height - row.frame.height) / 2))
+    }
+
+    static func candidates(rows: [WindowOrderEntry], launch: Date, displays: [CGRect],
+                           records: [DesktopGestures.CompactRecord], compact: Set<WindowIdentity>) -> [Self] {
+        rows.compactMap { row in
+            let identity = WindowIdentity(process: row.process, launched: launch, number: row.number)
+            guard !compact.contains(identity) else { return nil }
+            let matches = records.filter { $0.observed == row.frame }
+            if matches.count == 1, NativeFocus.isParkedOnDesktop(row.frame, displays: displays),
+               rows.filter({ $0.frame == row.frame }).count == 1 {
+                return Self(row: row, record: matches.first, cornerDisplay: nil)
+            }
+            // AppKit may pull the title up or expose a little more of its side
+            // on reopen. Only accept a lower parking corner on a single screen.
+            guard row.frame.width > FocusLayout.reachableTitleWidth,
+                  let screen = displays.first(where: { !$0.intersection(row.frame).isEmpty }),
+                  row.frame.minY >= screen.maxY - 1 - NativeFocus.parkingTitleAllowance,
+                  row.frame.intersection(screen).width <= NativeFocus.parkingSideAllowance,
+                  !displays.contains(where: { $0 != screen && !$0.intersection(row.frame).isEmpty }),
+                  rows.filter({ $0.frame == row.frame }).count == 1 else { return nil }
+            return Self(row: row, record: nil, cornerDisplay: screen)
+        }
+    }
+}
+
 @MainActor
 final class NativeFocus {
+    nonisolated static let parkingTitleAllowance: CGFloat = 170
+    nonisolated static let parkingSideAllowance: CGFloat = 40
+
     private let owner = ProcessInfo.processInfo.processIdentifier
     private let placements = NativePlacementQueue()
 
@@ -170,7 +215,8 @@ final class NativeFocus {
             .map { CGPoint(x: right - 1, y: $0.maxY - 1) }
         return (leftCorners + rightCorners).filter { point in
             // Allow for the title bar being kept within reach at the bottom.
-            let footprint = CGRect(x: point.x, y: point.y - 170, width: size.width, height: size.height + 170)
+            let footprint = CGRect(x: point.x, y: point.y - parkingTitleAllowance,
+                                   width: size.width, height: size.height + parkingTitleAllowance)
             return isParkedOnDesktop(footprint, displays: displays)
         }
     }
@@ -208,8 +254,8 @@ final class NativeFocus {
                 return .unverified
             }
             if after == original { return .unchanged }
-            guard abs(after.minX - point.x) <= 40 ||
-                displays.contains(where: { abs(after.minX - ($0.minX - after.width + 40)) < 0.5 })
+            guard abs(after.minX - point.x) <= Self.parkingSideAllowance ||
+                displays.contains(where: { abs(after.minX - ($0.minX - after.width + Self.parkingSideAllowance)) < 0.5 })
             else { return .unverified }
             _ = WindowAccessibility.move(window.element, to: original.origin)
             return self.waitForDesktopWindow(window, matching: { $0 == original }) == nil ? .unverified : .unchanged

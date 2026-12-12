@@ -306,9 +306,9 @@ final class DesktopGestures: NSObject {
         }))
     }
 
-    func forgetReopenedTiles() {
+    func forgetReopenedTiles(in stack: @autoclosure () -> [WindowOrderEntry]) {
         guard visible, !tiles.isEmpty else { return }
-        let stack = WindowAccessibility.order()
+        let stack = stack()
         let gone = tiles.values.filter { tile in
             if tile.window.application.isTerminated { return true }
             guard let row = stack.first(where: { $0.number == tile.window.identity.number &&
