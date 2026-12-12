@@ -49,9 +49,12 @@ enum class Sheet {
     @SerialName("pairing-link") PAIRING_LINK,
 }
 
-/** A hosted update policy's notice (contract §5.10; round-12 group 10). */
+/**
+ * A hosted update policy's notice (contract §5.10; round-12 group 10). [dismissible] is the policy's
+ * `allowDismiss`: a dialog that cannot be dismissed has no "Later" (`UpdateChecker`).
+ */
 @Serializable
-data class UpdateNotice(val prominence: Prominence, val version: String, val message: String) {
+data class UpdateNotice(val prominence: Prominence, val version: String, val message: String, val dismissible: Boolean = true) {
     @Serializable
     enum class Prominence {
         /** `upd-banner` */

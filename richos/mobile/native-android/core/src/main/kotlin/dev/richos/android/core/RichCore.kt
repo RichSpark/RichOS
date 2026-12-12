@@ -1481,7 +1481,7 @@ class RichCore private constructor(
             is Action.UpdatePolicy -> commit(session.copy(update = action.notice, voicePaused = action.voicePaused))
             Action.DismissUpdate -> {
                 val notice = session.update
-                if (notice == null || notice.prominence == UpdateNotice.Prominence.REQUIRED) emit() else commit(session.copy(update = null))
+                if (notice == null || notice.prominence == UpdateNotice.Prominence.REQUIRED || !notice.dismissible) emit() else commit(session.copy(update = null))
             }
             Action.OpenAppStore -> { ports.platform.openAppStore(); emit() }
             Action.OpenSupport -> { ports.platform.openSupport(); emit() }
