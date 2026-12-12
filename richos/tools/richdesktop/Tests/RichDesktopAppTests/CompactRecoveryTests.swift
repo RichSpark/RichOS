@@ -29,6 +29,22 @@ final class CompactRecoveryTests: XCTestCase {
                                           records: records, compact: compact)
     }
 
+    func testLockAnimationCannotRetireAStillParkedWindow() {
+        let parked = CGRect(x: -793, y: 943, width: 794, height: 610)
+        let scaled = CGRect(x: -618, y: 902, width: 715, height: 550)
+        func row(_ frame: CGRect) -> WindowOrderEntry {
+            WindowOrderEntry(number: identity.number, process: identity.process, frame: frame)
+        }
+        XCTAssertGreaterThan(scaled.intersection(main).width, 1)
+        XCTAssertFalse(DesktopGestures.confirmedReopen(row(scaled), native: parked, current: row(scaled)))
+        XCTAssertFalse(DesktopGestures.confirmedReopen(row(scaled), native: nil, current: row(scaled)))
+        XCTAssertFalse(DesktopGestures.confirmedReopen(row(normal), native: normal, current: row(parked)))
+        XCTAssertFalse(DesktopGestures.confirmedReopen(row(normal), native: normal, current: nil))
+        let other = WindowOrderEntry(number: 2, process: identity.process, frame: normal)
+        XCTAssertFalse(DesktopGestures.confirmedReopen(row(normal), native: normal, current: other))
+        XCTAssertTrue(DesktopGestures.confirmedReopen(row(normal), native: normal, current: row(normal)))
+    }
+
     func testOnlyANewUnpresentedOwnerCanRecoverWithoutARecord() {
         let row = WindowOrderEntry(number: identity.number, process: identity.process, frame: stranded)
         func candidates(_ context: CompactRecovery.Visit?,

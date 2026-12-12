@@ -30,6 +30,8 @@ The native frame uses WindowServer coordinates, with the vertical axis increasin
 
 The compact icon’s position and the native parking position serve different purposes. Moving the icon changes its intended Desktop location. Moving the native window into reach on every activation would undo compaction. The shipped app deliberately avoids Screen Recording for this feature. The packaging check rejects screen capture imports. Do not hide the trace with a screenshot or change parking to macOS minimization.
 
+During screen lock and unlock, WindowServer can report a scaled picture of the desktop. Even a parked window can briefly appear to extend well onto a display. Before dropping a live icon because its window appears to have reopened, RichDesktop checks the original Accessibility element off the main thread. The app and a fresh WindowServer reading must agree on the new frame for that same window. A missing or conflicting reading leaves the icon and its record intact.
+
 ## Quitting, reopening and restoring
 
 | Action | Correct result | Regression to catch |
@@ -60,7 +62,7 @@ RichDesktop checks the foreground app on Desktop, including after a quiet suite 
 - **Already running.** At foreground entry, if no title is in reach, consider only windows present at that observation. A usable sibling rules out this fallback. The focused native window must have a unique Accessibility match, no live icon and exactly the one-point intersection at a valid outside corner, allowing the system’s vertical title adjustment. A wider overhang, duplicate frame or ordinary negative coordinate is insufficient.
 - **After matching.** Recheck the process, display set, input and tile ownership before placement. Confirm the resulting frame. Never infer success from a successful Accessibility call alone.
 
-For these decisions `desktopReopen` includes `compactReason`, shown as `compact_reason` by RichDoctor. Other operations can also use `desktopReopen` without that field. `exactRecord`, `missingRecord`, `changedRecord` and `runningWindow` identify the placement path. Check the outcome and confirmed count. `waitingForSibling`, `liveTile`, `noCandidate`, `noEligibleMatch` and `stateChanged` explain a deferred or skipped attempt. The log omits window titles, app names and native coordinates. Repeated identical skips are coalesced.
+For these decisions `desktopReopen` includes `compactReason`, shown as `compact_reason` by RichDoctor. Other operations can also use `desktopReopen` without that field. `exactRecord`, `missingRecord`, `changedRecord` and `runningWindow` identify the placement path. Check the outcome and confirmed count. `waitingForSibling`, `liveTile`, `noCandidate`, `noEligibleMatch` and `stateChanged` explain a deferred or skipped attempt. When an app appears to reopen a compact window, `unconfirmedFrame` means the icon was retained and `appReopened` means the move was verified. The log omits window titles, app names and native coordinates. Repeated identical skips are coalesced.
 
 ## Views and window management
 
@@ -141,3 +143,5 @@ For compact-window work, collect frames and identities before compaction, after 
 3. Quit one compact app through its Dock menu. Confirm the process exited and its icon disappeared. Relaunch through the Dock and repeat through Launchpad. Require a new process, a reachable title on an attached display, working input and no replacement tile. Check the untouched peer’s native and icon frames.
 4. Cover a normal relaunch, inherited parking with an exact record, missing or changed history, a reachable sibling arriving first and duplicate frames. Where macOS restores a normal frame, report that result separately. Recreate the parked case deterministically in an isolated fixture and label any injected state.
 5. Check a display with a negative origin and a changed usable area. Record which cases ran in a model and which ran in a guest. Preserve a failing baseline and the same checks against the candidate. Never drive the host desktop.
+
+To test lock and unlock, run the signed three-window guest fixture with `--compact-lock` in place of `--compact-sweep` at 1920 × 1080. It checks the saved identities and icon frames during lock and after unlock, then performs the sweep and Step Out. Finally it moves just Mail back on screen to check that a genuine move retires only its icon.
