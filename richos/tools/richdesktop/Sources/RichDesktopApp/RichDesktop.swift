@@ -81,7 +81,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var compactDisplayFrames: [CGDirectDisplayID: CGRect] = [:]
     private var compactDisplayRepair: Task<Void, Never>?
     private var recoveringCompactRelaunch = false
-    private var openingApplications: [pid_t: CompactRecovery.Launch] = [:]
+    private var openingApplications: [pid_t: CompactRecovery.Visit] = [:]
+    private var observedForeground: pid_t?
+    private var lastCompactDecision: DesktopTiming.CompactReason?
     private typealias DisplayWindows = [UUID: [WindowIdentity: CGRect]]
     private var desktopDisplayWindows: DisplayWindows = [:]
     private var disconnectedDisplayWindows: DisplayWindows = [:]
@@ -2804,15 +2806,25 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard app.activationPolicy == .regular, let date = app.windowLaunchDate else { return }
             openingApplications[pid] = .init(process: pid, date: date)
         } else {
+            if observedForeground == pid { observedForeground = nil }
             openingApplications[pid] = nil
         }
     }
 
     private var canRecoverCompactWindow: Bool {
         current == .desktop && !returning && !preparingToQuit && compactRestoration == nil &&
-            compactDisplayRepair == nil && !usingStageManager && !desktopGestureBusy &&
+            compactDisplayRepair == nil && desktopResizeSession == nil && !usingStageManager && !desktopGestureBusy &&
             !desktopGestures.ownsPointer && displayRepairPointerIdle && !desktopDock.busy &&
             dockingSuspensions.isEmpty && AXIsProcessTrusted()
+    }
+
+    // Log decisions, not timer ticks. Only the reason and counts leave this method.
+    private func reportCompactDecision(_ reason: DesktopTiming.CompactReason, _ outcome: DesktopTiming.Outcome,
+                                       since span: DesktopTiming.Span) {
+        guard lastCompactDecision != reason || outcome == .complete else { return }
+        lastCompactDecision = reason
+        DesktopTiming.record(.desktopReopen, span: span, outcome: outcome, total: 1,
+                             confirmed: outcome == .complete ? 1 : 0, compactReason: reason)
     }
 
     private func recoverRelaunchedCompactWindow(in stack: @autoclosure () -> [WindowOrderEntry]) {
@@ -2823,21 +2835,41 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             $0.canRecoverOnRelaunch && $0.bundle == bundle && $0.identity.launched != launch
         }
         let pid = app.processIdentifier
-        let opening = backgroundOnly ? nil : openingApplications[pid]
-        guard opening?.date == launch || !records.isEmpty else { return }
+        let entering = observedForeground != pid
+        var opening = openingApplications[pid]
+        guard entering || opening?.date == launch || !records.isEmpty else { return }
+        let span = DesktopTiming.Span()
         let rows = stack().filter { $0.process == pid }
         guard !rows.isEmpty else { return }
         let displays = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
-        let compact = Set(desktopGestures.tiles.keys).union(desktopGestures.workingTiles.keys)
-        let candidates = CompactRecovery.candidates(rows: rows, launch: launch, opening: opening,
-                                                    displays: displays.map(\.nativeFrame), records: records, compact: compact)
         let reachable = rows.filter { row in
             displays.contains { FocusLayout.hasReachableTitle(in: row.frame, area: $0.nativeSafeFrame, occupied: []) }
         }
-        openingApplications[pid]?.presented.formUnion(reachable.map(\.number))
+        if entering {
+            lastCompactDecision = nil
+            observedForeground = pid
+            if opening == nil, reachable.isEmpty {
+                opening = .init(entry: .activation(Set(rows.map(\.number))), process: pid, date: launch)
+            }
+        }
+        opening?.presented.formUnion(reachable.map(\.number))
+        let compact = Set(desktopGestures.tiles.keys).union(desktopGestures.workingTiles.keys)
+        let candidates = CompactRecovery.candidates(rows: rows, launch: launch, opening: opening,
+                                                    displays: displays.map(\.nativeFrame), records: records, compact: compact)
+        if case .activation = opening?.entry, candidates.isEmpty {
+            opening = nil
+        }
+        openingApplications[pid] = opening
         guard !candidates.isEmpty else {
-            if !records.isEmpty, !reachable.isEmpty, opening == nil {
-                for record in records { desktopGestures.clearRecord(record.identity.identity) }
+            if !records.isEmpty, !reachable.isEmpty {
+                if opening == nil {
+                    for record in records { desktopGestures.clearRecord(record.identity.identity) }
+                } else {
+                    reportCompactDecision(.waitingForSibling, .unavailable, since: span)
+                }
+            } else if reachable.isEmpty {
+                let owned = compact.contains { $0.process == pid && $0.launched == launch }
+                reportCompactDecision(owned ? .liveTile : .noCandidate, .unavailable, since: span)
             }
             return
         }
@@ -2858,12 +2890,19 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 return nil
             }.value
-            guard let (candidate, window) = match, window.identity.launched == launch, canRecoverCompactWindow,
+            guard let (candidate, window) = match else {
+                reportCompactDecision(.noEligibleMatch, .unavailable, since: span)
+                return
+            }
+            guard window.identity.launched == launch, canRecoverCompactWindow,
                   candidate.record != nil || openingApplications[pid]?.includes(window.identity) == true,
                   NativeFocus.presses == presses, desktopGestures.tiles[window.identity] == nil,
                   desktopGestures.workingTiles[window.identity] == nil,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-                  displays == NSScreen.screens.compactMap(DisplayCoordinates.init(screen:)) else { return }
+                  displays == NSScreen.screens.compactMap(DisplayCoordinates.init(screen:)) else {
+                reportCompactDecision(.stateChanged, .interrupted, since: span)
+                return
+            }
             let display = displays.first { screen in
                 if let record = candidate.record {
                     return RestingDesktop.Display(coordinates: screen)?.id == record.home.id
@@ -2872,11 +2911,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } ?? displays.first { $0.id == CGMainDisplayID() }
             guard let display else { return }
             let point = candidate.origin(on: display.nativeFrame, safe: display.nativeSafeFrame)
-            let span = DesktopTiming.Span()
+            let reason: DesktopTiming.CompactReason
+            if candidate.record != nil { reason = .exactRecord }
+            else if case .activation = opening?.entry { reason = .runningWindow }
+            else { reason = records.isEmpty ? .missingRecord : .changedRecord }
             let restored = await placeCompactWindow(window, from: candidate.row.frame, at: point,
                                                     size: candidate.row.frame.size, on: display)
-            DesktopTiming.record(.desktopReopen, span: span, outcome: restored == nil ? .issues : .complete,
-                                 total: 1, confirmed: restored == nil ? 0 : 1)
+            reportCompactDecision(reason, restored == nil ? .issues : .complete, since: span)
             if restored != nil {
                 openingApplications[pid]?.presented.insert(window.identity.number)
                 if let record = candidate.record { desktopGestures.clearRecord(record.identity.identity) }

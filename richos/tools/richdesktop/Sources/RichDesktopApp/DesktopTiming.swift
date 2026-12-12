@@ -10,6 +10,11 @@ enum DesktopTiming {
     }
     enum Outcome: String, Codable { case complete, issues, unavailable, interrupted, canceled }
 
+    enum CompactReason: String, Codable {
+        case exactRecord, missingRecord, changedRecord, runningWindow
+        case liveTile, waitingForSibling, noEligibleMatch, stateChanged, noCandidate
+    }
+
     struct Span {
         let id: UUID
         let start: TimeInterval
@@ -29,6 +34,7 @@ enum DesktopTiming {
         let workerMS: Int
         let total: Int
         let confirmed: Int
+        let compactReason: CompactReason?
     }
 
     private static let queue = DispatchQueue(label: "app.richos.richdesktop.diagnostics", qos: .utility)
@@ -36,11 +42,12 @@ enum DesktopTiming {
     private static let build = String((Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development")
         .filter { $0.isASCII && ($0.isLetter || $0.isNumber || ".-+".contains($0)) }.prefix(40))
 
-    static func record(_ operation: Operation, span: Span, outcome: Outcome, total: Int = 0, confirmed: Int = 0, flush: Bool = false) {
+    static func record(_ operation: Operation, span: Span, outcome: Outcome, total: Int = 0, confirmed: Int = 0,
+                       compactReason: CompactReason? = nil, flush: Bool = false) {
         let sample = Sample(id: span.id, atMS: Int(Date().timeIntervalSince1970 * 1_000), build: build,
                             operation: operation, outcome: outcome,
                             workerMS: Int(max(0, ProcessInfo.processInfo.systemUptime - span.start) * 1_000),
-                            total: total, confirmed: confirmed)
+                            total: total, confirmed: confirmed, compactReason: compactReason)
         if flush { try? append(sample) }
         else { queue.async { try? append(sample) } }
     }

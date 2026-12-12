@@ -997,6 +997,11 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
         }
         let first_rows = record["firstRowsMS"].as_u64().filter(|ms| *ms <= duration)
             .map(|ms| format!(" first_rows={ms}ms")).unwrap_or_default();
+        let compact_reason = record["compactReason"].as_str().filter(|reason| {
+            matches!(lane, CompanionTiming::Desktop) && operation == "desktopReopen" && matches!(*reason,
+                "exactRecord" | "missingRecord" | "changedRecord" | "runningWindow" | "liveTile" |
+                "waitingForSibling" | "noEligibleMatch" | "stateChanged" | "noCandidate")
+        }).map(|reason| format!(" compact_reason={reason}")).unwrap_or_default();
         let scroll_failure = record["scrollCaptureFailure"].as_str().filter(|reason| {
             operation == "glanceScrollCapture" && outcome == "issues" && matches!(*reason,
                 "conflictingPixels" | "lostOverlap" | "incompleteCoverage" | "noMotion" | "sourceChanged" |
@@ -1015,7 +1020,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
         } else {
             String::new()
         };
-        Some((at, format!("{} build={build} id={id} operation={operation} outcome={outcome} worker={duration}ms{first_rows} confirmed={confirmed}/{total}{scroll_failure}{process}",
+        Some((at, format!("{} build={build} id={id} operation={operation} outcome={outcome} worker={duration}ms{first_rows} confirmed={confirmed}/{total}{scroll_failure}{process}{compact_reason}",
                           crate::util::utc_stamp(at))))
     }).collect();
     if lines.is_empty() {
@@ -1527,7 +1532,15 @@ mod tests {
                 sample["title"] = serde_json::json!("Private workspace window title");
                 sample.to_string()
             }).join("\n");
-        write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{inventory}\n{retry}\n{settings}\n{reveal}\n{docking}\n{record}"));
+        let reasons = ["exactRecord", "missingRecord", "changedRecord", "runningWindow", "liveTile",
+                       "waitingForSibling", "noEligibleMatch", "stateChanged", "noCandidate"];
+        let recovery = reasons.iter().copied().chain(["Private reason"]).map(|reason| {
+            let mut sample = reveal.clone();
+            sample["operation"] = serde_json::json!("desktopReopen");
+            sample["compactReason"] = serde_json::json!(reason);
+            sample.to_string()
+        }).collect::<Vec<_>>().join("\n");
+        write(&scope.logs_root().join("richdesktop-timing.jsonl"), &format!("{desktop}\n{inventory}\n{retry}\n{settings}\n{reveal}\n{docking}\n{recovery}\n{record}"));
         let items = collect(Category::Configuration, &scope, &Context::default(), 0);
         let desktop = items.iter().find(|item| item.source == "RichDesktop timing log").unwrap();
         assert_eq!(desktop.status, Status::Collected);
@@ -1539,6 +1552,10 @@ mod tests {
         for operation in ["dockInput", "dockSource", "dockApproach", "dockPreview", "dockRelease", "dockPlacement", "dockReturn", "desktopResizeSnap", "updateRestart"] {
             assert!(desktop.text.contains(&format!("operation={operation} outcome=complete")));
         }
+        for reason in reasons {
+            assert!(desktop.text.contains(&format!("operation=desktopReopen outcome=complete worker=145ms first_rows=32ms confirmed=1/1 compact_reason={reason}")));
+        }
+        assert!(!desktop.text.contains("Private reason"));
         assert!(!desktop.text.contains("Private workspace window title"));
         assert!(!desktop.text.contains("operation=copy"));
         let timing = items.iter().find(|item| item.source == "RichFiles timing log").unwrap();

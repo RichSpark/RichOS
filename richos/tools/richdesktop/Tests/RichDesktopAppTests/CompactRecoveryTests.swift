@@ -10,7 +10,7 @@ final class CompactRecoveryTests: XCTestCase {
     private let launch = Date(timeIntervalSinceReferenceDate: 100)
     private var identity: WindowIdentity { WindowIdentity(process: 8, launched: launch, number: 1) }
 
-    private var opening: CompactRecovery.Launch { .init(process: identity.process, date: launch) }
+    private var opening: CompactRecovery.Visit { .init(process: identity.process, date: launch) }
 
     private var record: DesktopGestures.CompactRecord {
         .init(identity: .init(process: 7, launched: .distantPast, number: 2), original: normal,
@@ -31,7 +31,7 @@ final class CompactRecoveryTests: XCTestCase {
 
     func testOnlyANewUnpresentedOwnerCanRecoverWithoutARecord() {
         let row = WindowOrderEntry(number: identity.number, process: identity.process, frame: stranded)
-        func candidates(_ context: CompactRecovery.Launch?,
+        func candidates(_ context: CompactRecovery.Visit?,
                         records: [DesktopGestures.CompactRecord] = []) -> [CompactRecovery] {
             CompactRecovery.candidates(rows: [row], launch: launch, opening: context, displays: [main],
                                        records: records, compact: [])
@@ -45,6 +45,23 @@ final class CompactRecoveryTests: XCTestCase {
         context.presented.insert(identity.number)
         XCTAssertTrue(candidates(context).isEmpty)
         XCTAssertEqual(candidates(nil, records: [record]).count, 1)
+    }
+
+    func testRunningAppOnlyRecoversAnUnownedInitialWindowWithoutAUsableSibling() throws {
+        let row = WindowOrderEntry(number: identity.number, process: identity.process, frame: stranded)
+        var visit = CompactRecovery.Visit(entry: .activation([identity.number]), process: identity.process, date: launch)
+        func recover(_ compact: Set<WindowIdentity> = []) -> [CompactRecovery] {
+            CompactRecovery.candidates(rows: [row], launch: launch, opening: visit, displays: [main],
+                                       records: [], compact: compact)
+        }
+        XCTAssertTrue(recover([identity]).isEmpty)
+        let candidate = try XCTUnwrap(recover().first)
+        XCTAssertTrue(candidate.accepts(focused: true))
+        XCTAssertFalse(candidate.accepts(focused: false))
+        visit.presented.insert(2)
+        XCTAssertTrue(recover().isEmpty)
+        visit = .init(entry: .activation([2]), process: identity.process, date: launch)
+        XCTAssertTrue(recover().isEmpty)
     }
 
     func testFocusedCornerReopensWithoutARecordEvenAfterAReachableSiblingAppears() throws {

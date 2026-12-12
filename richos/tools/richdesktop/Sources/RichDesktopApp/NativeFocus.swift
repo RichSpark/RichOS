@@ -7,15 +7,24 @@ import RichDesktopCore
 /// guaranteed to exist: working views park without saving a Desktop tile,
 /// and an app can remember a parked frame after its tile is gone.
 struct CompactRecovery {
-    // A launch notification is independent evidence of a new owner. Keep it
-    // through the initial foreground visit so a sibling can arrive first.
-    struct Launch {
+    // At launch a sibling can arrive first. For an already running app,
+    // consider only windows present on entry, with no usable sibling.
+    struct Visit {
+        enum Entry {
+            case launch
+            case activation(Set<CGWindowID>)
+        }
+        var entry: Entry = .launch
         let process: pid_t
         let date: Date
         var presented = Set<CGWindowID>()
 
         func includes(_ id: WindowIdentity) -> Bool {
-            id.process == process && id.launched == date && !presented.contains(id.number)
+            guard id.process == process, id.launched == date, !presented.contains(id.number) else { return false }
+            switch entry {
+            case .launch: return true
+            case .activation(let initial): return presented.isEmpty && initial.contains(id.number)
+            }
         }
     }
 
@@ -34,7 +43,7 @@ struct CompactRecovery {
                        y: safe.minY + floor(max(0, safe.height - row.frame.height) / 2))
     }
 
-    static func candidates(rows: [WindowOrderEntry], launch: Date, opening: Launch?, displays: [CGRect],
+    static func candidates(rows: [WindowOrderEntry], launch: Date, opening: Visit?, displays: [CGRect],
                            records: [DesktopGestures.CompactRecord], compact: Set<WindowIdentity>) -> [Self] {
         rows.compactMap { row in
             let identity = WindowIdentity(process: row.process, launched: launch, number: row.number)
@@ -45,9 +54,9 @@ struct CompactRecovery {
             if matches.count == 1 {
                 return Self(row: row, record: matches.first, cornerDisplay: nil)
             }
-            // An edge trace by itself is normal. With no unique record, only
-            // accept a newly launched app's first presentation at an actual
-            // parking origin, including AppKit's vertical title adjustment.
+            // An edge trace by itself is normal. With no unique record, require
+            // a first presentation at an actual parking origin, including
+            // AppKit's vertical adjustment. The AX match must be focused.
             guard opening?.includes(identity) == true,
                   row.frame.width > FocusLayout.reachableTitleWidth,
                   let screen = displays.first(where: { !$0.intersection(row.frame).isEmpty }),
