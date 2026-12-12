@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS push_jobs (
   PRIMARY KEY (host_id, event_ref)
 );
 CREATE INDEX IF NOT EXISTS push_jobs_due ON push_jobs(state,next_at);
+-- Expiry deletes by time alone, every minute (connect/notifications.mjs), so it needs its own index.
+CREATE INDEX IF NOT EXISTS push_jobs_expiry ON push_jobs(expires_at);
 -- Schema 4: new-Mac setup marks, one per setup, for the per-address limit of setups in any 24
 -- hours. address_hash is an HMAC-SHA256 of the internet address keyed by the SETUP_SALT secret,
 -- never the address; a mark is deleted 24 hours after `at` (on the next setup or scheduled run).

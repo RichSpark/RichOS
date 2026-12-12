@@ -117,10 +117,9 @@ test('the scheduled run stays inside the 50 D1 queries Workers Free allows and l
   // Due notification retries on every Mac, so the run has more work than one invocation can hold.
   for(const m of macs) await f.store.statement(`INSERT INTO push_jobs(host_id,event_ref,thread_ref,revision,expires_at,next_at) VALUES(?,?,?,?,?,?)`,
     m.id,'e'.repeat(64),'t'.repeat(64),1,1790037000000+3_600_000,0).run();
-  const db=f.env.DB, prepare=db.prepare.bind(db); let calls=0;
-  db.prepare=sql=>{ if(++calls>50) throw Error('D1 invocation query budget exhausted'); return prepare(sql); };
-  try { await f.reconcile(); } finally { db.prepare=prepare; }
-  assert(calls<=50,'queries: '+calls);
+  const db=f.env.DB, start=db.queries; db.ceiling=start+50;
+  try { await f.reconcile(); } finally { db.ceiling=Infinity; }
+  assert(db.queries-start<=50,'queries: '+(db.queries-start));
   assert.equal((await f.store.statement('SELECT count(*) AS n FROM hosts WHERE lease_id IS NOT NULL').first()).n,0,'every lease the run took was released');
 });
 
@@ -177,7 +176,9 @@ test('new-Mac setup is limited per address per 24 hours, kept as a keyed hash, a
   }
   const [a]=macs, d=macs[10], e=macs[11];
   const refused=await f.send(await d.request('POST','/v1/hosts','',office));
-  assert.equal(refused.status,429); assert.deepEqual(await refused.json(),{error:'setup_limit_reached'});
+  // The refused Mac is told the real wait: 14 hours, until the office's first setup is 24 hours old.
+  assert.equal(refused.status,429); assert.deepEqual(await refused.json(),{error:'setup_limit_reached',setupsPerDay:10,retryAfterSeconds:14*3600});
+  assert.equal(refused.headers.get('retry-after'),String(14*3600));
   assert.equal((await f.send(await d.request('POST','/v1/push/hosts','',office))).status,429,'push-only setup counts too');
   assert.equal(await f.store.get(d.id),null); assert.equal(f.tunnels.size,9,'a refused setup reaches no provider');
   assert.equal((await f.send(await e.request('POST','/v1/hosts','',elsewhere))).status,200,'another address has its own count');
@@ -211,6 +212,20 @@ test('new-Mac setup is limited per address per 24 hours, kept as a keyed hash, a
   assert.equal((await marks()).length,0,'no mark outlives its 24 hours');
 });
 
+test('new-Mac setups from rotating IPv6 addresses inside one /64 count as one address', async t => {
+  // Review rv-20261212T164452Z-7f4b0506-3cb6, finding 1: one IPv6 subscriber holds a whole /64.
+  const f=await fixture(t); f.env.HOST_CAPACITY='100';
+  for(let i=0;i<10;i++) {
+    const m=await f.identity();
+    assert.equal((await f.send(await m.request('POST','/v1/push/hosts','',{headers:{'cf-connecting-ip':`2001:db8:5:6:${(i+1).toString(16)}::${i+7}`}}))).status,200);
+  }
+  const eleventh=await f.identity();
+  const refused=await f.send(await eleventh.request('POST','/v1/hosts','',{headers:{'cf-connecting-ip':'2001:db8:5:6:ffff:ffff:ffff:1'}}));
+  assert.equal(refused.status,429); assert.equal((await refused.json()).error,'setup_limit_reached');
+  const neighbor=await f.identity();
+  assert.equal((await f.send(await neighbor.request('POST','/v1/hosts','',{headers:{'cf-connecting-ip':'2001:db8:5:7::1'}}))).status,200,'the next /64 is another subscriber');
+});
+
 test('provider adapter fixes the loopback origin and refuses deletion of another DNS target', async () => {
   const { Provider }=await import('../service/connect/provider.mjs');
   const calls=[];
@@ -238,7 +253,7 @@ test('managed artifact preserves only server secrets and packages the tested ser
   assert.deepEqual(artifact.metadata.keep_bindings,['secret_text']);
   assert.equal(artifact.metadata.bindings.find(row=>row.name==='ENROLLMENT_OPEN'),undefined,'no admission switch is uploaded');
   assert.equal(artifact.metadata.bindings.find(row=>row.name==='DB').id,profile.databaseId);
-  assert.equal(artifact.modules.length,8); // schema 3 adds connect/fcm.mjs
+  assert.equal(artifact.modules.length,9); // schema 3 adds connect/fcm.mjs, then connect/limits.mjs
   assert(artifact.modules.every(row=>/^[a-f0-9]{64}$/.test(row.sha256)));
   // The 10-host lifetime ceiling was the private pilot (CEO 2026-10-06); the profile's number is 1000.
   assert.equal(managedArtifact({...profile,capacity:1000}).metadata.bindings.find(row=>row.name==='HOST_CAPACITY').text,'1000');
@@ -284,7 +299,7 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
   for (const m of artifact.modules) assert.equal(await uploaded.get(m.name).text(), m.source);
   assert(![...uploaded.keys()].some(k => /TOKEN|KEY$/.test(k)), 'no secret goes into the upload');
   assert.deepEqual(subdomain, {enabled:false,previews_enabled:false});
-  assert.deepEqual(schedules, [{cron:'*/5 * * * *'}]);
+  assert.deepEqual(schedules, [{cron:'* * * * *'}], 'notification retries run every minute');
   assert.deepEqual(result.secretsKept, ['APNS_SANDBOX_KEY','CF_API_TOKEN','SETUP_SALT']);
   assert.equal(salts.length, 1); assert.match(salts[0], /^[A-Za-z0-9_-]{43}$/, 'the setup-count key is 32 random bytes');
   assert(seen.indexOf('PUT /workers/scripts/richos-connect/secrets') < seen.indexOf('PUT /workers/scripts/richos-connect'), 'the key exists before the code that needs it');
@@ -337,6 +352,12 @@ test('isolated host CLI signs control requests and keeps scoped credentials out 
   assert.equal(fs.statSync(join(dir,'tunnel-token')).mode & 0o777,0o600);
   await lab('lab-disable',dir,transport);
   assert(!fs.existsSync(join(dir,'tunnel-token')));
+  // A push-only setup's refusal comes back as it was said, with its wait, for a live proof to show.
+  const refused = await lab('lab-push-setup',dir,async (url,options) => {
+    assert.equal((await authenticate(new Request(url,options),options.body)).id,identity.id); assert(url.endsWith('/v1/push/hosts'));
+    return Response.json({error:'setup_limit_reached',setupsPerDay:10,retryAfterSeconds:3600},{status:429,headers:{'Retry-After':'3600'}});
+  });
+  assert.deepEqual(refused,{status:429,retryAfter:'3600',error:'setup_limit_reached',setupsPerDay:10,retryAfterSeconds:3600});
   await assert.rejects(lab('lab-identity','relative-lab-directory'),/storage path must be absolute/);
 });
 

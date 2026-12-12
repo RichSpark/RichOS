@@ -188,7 +188,7 @@ test('an FCM registration is delivered through FCM with ciphertext only, and nev
     const [send] = s.g.state.sends;
     assert.deepEqual(send.body.message.data, { v: '1', host: s.id.id, thread: 'c'.repeat(64), event: 'b'.repeat(64), preview: JSON.stringify(preview) });
     assert.equal(send.body.message.android.restricted_package_name, APP);
-    assert.equal(send.body.message.android.ttl, '3600s');
+    assert.equal(send.body.message.android.ttl, '21600s');
     // The same event is deduplicated exactly as for APNs.
     assert.equal((await s.call('POST', '/v1/push/events', { ...s.event, preview })).status, 202);
     assert.equal(s.g.state.sends.length, 1);
@@ -239,24 +239,28 @@ test('an unregistered FCM token is deleted with its pending jobs; an FCM request
   }
 });
 
-test('FCM retries follow the APNs job semantics: bounded attempts, backoff and one-hour expiry', async t => {
+test('FCM retries follow the APNs job semantics: backoff, then every 15 minutes until six hours, then expiry', async t => {
   const s = await service(t);
   await s.call('PUT', '/v1/push/device', s.android);
-  for (let n = 0; n < 10; n++) s.g.state.answers.push(fcmError(503, 'UNAVAILABLE'));
+  for (let n = 0; n < 40; n++) s.g.state.answers.push(fcmError(503, 'UNAVAILABLE'));
   await s.call('POST', '/v1/push/events', s.event);
-  // The shared backoff is 2, 4, 8, then 15 minutes: attempts at minutes 0, 5, 10, 20 and 35 on a
-  // five-minute scheduler, and never a sixth.
-  const sent = [];
-  for (let n = 0; n < 11; n++) { s.advance(300000); await s.reconcile(); sent.push(s.g.state.sends.length); }
-  assert.deepEqual(sent, [2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5], 'backoff schedule and at most five attempts');
-  assert.equal((await s.jobs())[0].state, 'failed');
-  s.advance(3600000); await s.reconcile();
-  assert.equal((await s.jobs()).length, 0, 'jobs expire after one hour');
+  // The shared backoff is 2, 4, 8, then 15 minutes, on a scheduler that runs every minute, and a
+  // push outage never ends the retries early: the job stays pending until six hours have passed.
+  const minutes = [0];
+  for (let minute = 1; minute < 360; minute++) {
+    const before = s.g.state.sends.length; s.advance(60000); await s.reconcile();
+    if (s.g.state.sends.length > before) minutes.push(minute);
+  }
+  assert.deepEqual(minutes.slice(0, 7), [0, 2, 6, 14, 29, 44, 59], 'backoff schedule');
+  assert.equal(minutes.at(-1), 359, 'still retried in the last minute of its six hours');
+  assert.equal((await s.jobs())[0].state, 'pending');
+  s.advance(60000); await s.reconcile();
+  assert.equal((await s.jobs()).length, 0, 'jobs expire six hours after the Mac handed them over');
   // A pending job that reaches its expiry is deleted, never sent.
   s.g.state.answers.length = 0; s.g.state.answers.push(fcmError(503, 'UNAVAILABLE'));
   await s.call('POST', '/v1/push/events', { ...s.event, eventRef: 'e'.repeat(64) });
   const before = s.g.state.sends.length;
-  s.advance(3600001); await s.reconcile();
+  s.advance(6 * 3600000 + 1); await s.reconcile();
   assert.equal(s.g.state.sends.length, before); assert.equal((await s.jobs()).length, 0);
 });
 

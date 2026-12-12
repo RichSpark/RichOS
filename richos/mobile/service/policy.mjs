@@ -135,10 +135,10 @@ export async function command(name, file, cache) {
     await instance.close(); return { stopped: true };
   }
   if (name === 'metrics') return JSON.parse(readFileSync(join(directory, 'metrics.json'), 'utf8'));
-  if (['worker-artifact', 'schema-hosted', 'publish-hosted'].includes(name)) return (await import('./policy-hosted.mjs')).command(name, file);
+  if (['worker-artifact', 'schema-hosted', 'deploy-hosted', 'publish-hosted'].includes(name)) return (await import('./policy-hosted.mjs')).command(name, file);
   if (!file) throw Error('Provide a policy request JSON file');
   const input = JSON.parse(readFileSync(file, 'utf8'));
   if (name === 'preview') return preview(input.policy, input.clients || []);
   if (name === 'publish') return publish(directory, input.policy, input);
-  throw Error('Use update preview, publish, serve, worker-artifact, schema-hosted or publish-hosted');
+  throw Error('Use update preview, publish, serve, worker-artifact, schema-hosted, deploy-hosted or publish-hosted');
 }

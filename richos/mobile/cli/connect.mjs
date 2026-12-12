@@ -40,7 +40,7 @@ export function managedArtifact(profile) {
   if (Object.keys(fcm).some(k=>!['projectId','apps'].includes(k)) || (Object.keys(fcm).length && !fcm.projectId)) throw Error('Invalid FCM profile');
   if (fcm.projectId && !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(fcm.projectId)) throw Error('Invalid FCM project ID');
   if (fcm.projectId && (!Array.isArray(fcm.apps) || !fcm.apps.length || fcm.apps.some(a=>typeof a !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/.test(a)))) throw Error('Invalid FCM application IDs');
-  const names = ['connect-worker.mjs', 'connect/auth.mjs', 'connect/store.mjs', 'connect/provider.mjs', 'connect/lifecycle.mjs', 'connect/apns.mjs', 'connect/fcm.mjs', 'connect/notifications.mjs'];
+  const names = ['connect-worker.mjs', 'connect/auth.mjs', 'connect/store.mjs', 'connect/provider.mjs', 'connect/lifecycle.mjs', 'connect/apns.mjs', 'connect/fcm.mjs', 'connect/notifications.mjs', 'connect/limits.mjs'];
   return {
     stage: 'managed',
     metadata: {
@@ -62,7 +62,8 @@ export function managedArtifact(profile) {
       return { name, type: 'application/javascript+module', source, sha256: createHash('sha256').update(source).digest('hex') };
     }),
     subdomain: { enabled: false, previews_enabled: false },
-    schedules: [{ cron: '*/5 * * * *' }],
+    // Every minute: notification retries; host repair runs on every fifth (connect-worker.mjs).
+    schedules: [{ cron: '* * * * *' }],
   };
 }
 

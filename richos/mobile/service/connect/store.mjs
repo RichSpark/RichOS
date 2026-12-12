@@ -49,13 +49,16 @@ export class Store {
   async release(id, lease) { await this.statement('UPDATE hosts SET lease_id=NULL,lease_until=0 WHERE id=? AND lease_id=?', id, lease).run(); }
   // One mark per new-Mac setup, keyed by the address's one-way hash. The insert happens only while
   // that hash has fewer than `limit` marks in the last 24 hours, in one statement, so concurrent
-  // setups cannot pass the limit together. Marks older than 24 hours are deleted first.
+  // setups cannot pass the limit together. Marks older than 24 hours are deleted first. A refused
+  // setup learns `until`: when the address's oldest mark expires and a setup is allowed again.
   async setup(addressHash, limit) {
     const now = this.now();
     await this.forgetSetups();
     const result = await this.statement(`INSERT INTO setup_marks(address_hash,at) SELECT ?,?
       WHERE (SELECT count(*) FROM setup_marks WHERE address_hash=? AND at > ?) < ?`, addressHash, now, addressHash, now - DAY, limit).run();
-    return result.meta.changes === 1 ? { addressHash, at: now } : null;
+    if (result.meta.changes === 1) return { addressHash, at: now };
+    const oldest = await this.statement('SELECT min(at) AS at FROM setup_marks WHERE address_hash=? AND at > ?', addressHash, now - DAY).first();
+    return { until: (oldest?.at ?? now) + DAY };
   }
   // A setup that created nothing (the service was full) gives its mark back.
   async unsetup(mark) {

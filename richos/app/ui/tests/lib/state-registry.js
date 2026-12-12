@@ -261,6 +261,10 @@ module.exports = [
   {"s":"Your Claude limit has been reached.","c":"ACTIONABLE","why":"Quota refusal offers existing Claude accounts guidance, explicit Try again and Cancel. The writing request does not switch accounts or retry automatically.","control":"[data-act=\"writing-accounts\"]","fixture":null},
   {"s":"Your change wasn't saved. Try again.","c":"ACTIONABLE","why":"The existing More options permission switch remains beside the save error. In-memory revocation still applies and the save can be attempted explicitly again.","control":"[data-act=\"writing-allowed\"]","fixture":null},
   {"s":"Your original text hasn't changed.","c":"INFORMATIONAL","why":"Cancellation and non-editing outcomes truthfully preserve the original. The panel supplies Close without asking for another edit."},
+  // RichConnect's per-connection setup limit (phone/connect/client.rs setup_limit): the composed refusal
+  // says how many new Macs a day one connection may set up and how long until this one can be.
+  {"s":"This Mac can be set up","c":"FRAGMENT","why":"The head of the setup-limit refusal's last sentence in phone/notifications.rs, replaced there by the reply-notification wording; the full sentence is composed in connect/client.rs with the wait the service gives (2026-12-12). Nothing on this Mac can shorten the wait, so the sentence is the whole answer."},
+  {"s":"Reply notifications can be turned on","c":"FRAGMENT","why":"The same refusal's last sentence when a push-only setup is refused (phone/notifications.rs), completed by the wait the service gives; the phone shows it as the Mac said it."},
   {"s":"until you choose Replace.</p>","c":"FRAGMENT","why":"The final clause completes the destination-specific original-preservation sentence. Replace remains an explicit proposal control."},
   // RichScribe vocabulary, provisional preview and bounded recovery.
   {"s":"</p><p class=\"rp-life\">This draft stays in memory until","c":"FRAGMENT","why":"A composed RichScribe markup fragment completed by dynamic text or adjoining renderer output. The settings and overlay suites render the complete views, including their actual inputs and recovery controls."},

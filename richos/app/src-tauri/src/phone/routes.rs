@@ -408,7 +408,9 @@ fn pair_or_device_record(channel: &Channel, request: &Incoming) -> Outcome {
         let Some((device_id,_,_))=parse_authorization(header) else {return Outcome::NotFound};
         return match channel.bridge.register_native_notifications(&device_id,registration) {
             Ok(answer)=>Outcome::Json {status:200,body:answer.to_string()},
-            Err(_)=>Outcome::Json {status:503,body:json!({"reason":"unreachable","retryable":true,"message":super::notifications::unavailable()}).to_string()},
+            // Each refusal is a sentence written for the person (a setup refused for the day says
+            // how long), so the phone shows it as said.
+            Err(message)=>Outcome::Json {status:503,body:json!({"reason":"unreachable","retryable":true,"message":message}).to_string()},
         };
     }
 

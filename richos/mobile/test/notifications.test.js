@@ -38,11 +38,63 @@ test('revocation and provider invalid-token responses delete tokens and pending 
  f.advance(300000);await f.reconcile();assert.equal(f.pushes.length,2);
  assert.equal((await f.store.statement('SELECT token FROM push_bindings WHERE host_id=?',f.id.id).first()).token,null);
 });
-test('notifications have bounded retry and one-hour retention',async t=>{
+test('a push outage of hours delays a notification, never drops it, and it expires after six hours',async t=>{
  const f=await setup(t);f.pushOutcome('retry');await f.send('/v1/push/events',f.event);
- for(let n=0;n<6;n++){f.advance(300000);await f.reconcile();}
- assert(f.pushes.length<=5);
+ // Five hours of outage on a scheduler that runs every minute: retried every 15 minutes at most.
+ for(let n=0;n<300;n++){f.advance(60000);await f.reconcile();}
+ assert(f.pushes.length>=20 && f.pushes.length<=24,'attempts: '+f.pushes.length);
+ assert.equal((await f.store.statement('SELECT state FROM push_jobs').first()).state,'pending');
+ // The service is back: the next retry delivers it, and the sent job is kept one hour for dedupe.
+ f.pushOutcome('sent');for(let n=0;n<15;n++){f.advance(60000);await f.reconcile();}
+ assert.equal((await f.store.statement('SELECT state FROM push_jobs').first()).state,'sent');
+ assert.equal((await f.send('/v1/push/events',f.event)).status,202);const sent=f.pushes.length;
  f.advance(3600000);await f.reconcile();assert.equal((await f.store.statement('SELECT count(*) AS n FROM push_jobs').first()).n,0);
+ assert.equal(f.pushes.length,sent,'a repeat of a sent notification is never sent again');
+ // A notice that never gets through is gone six hours after the Mac handed it over.
+ f.pushOutcome('retry');await f.send('/v1/push/events',{...f.event,eventRef:'e'.repeat(64)});
+ f.advance(6*3600000);await f.reconcile();assert.equal((await f.store.statement('SELECT count(*) AS n FROM push_jobs').first()).n,0);
+});
+test('a reply that arrives while the scheduled retry holds the lease is answered 503, so the Mac keeps it and nothing queued is lost',async t=>{
+ // Review rv-20261212T180246Z-153bc168-26f9, P1: a 409 made the Mac re-register, which deletes every queued job.
+ const f=await setup(t);f.pushOutcome('retry');
+ assert.equal((await f.send('/v1/push/events',f.event)).status,202);
+ const lease=await f.store.lease(f.id.id);
+ const busy=await f.send('/v1/push/events',{...f.event,eventRef:'e'.repeat(64)});
+ assert.equal(busy.status,503);assert.deepEqual(await busy.json(),{error:'busy'});assert.equal(busy.headers.get('retry-after'),'5');
+ assert.equal((await f.store.statement('SELECT count(*) AS n FROM push_jobs').first()).n,1,'the queued job is still there');
+ await f.store.release(f.id.id,lease);
+ assert.equal((await f.send('/v1/push/events',{...f.event,eventRef:'e'.repeat(64)})).status,202,'the Mac\'s next pass delivers it');
+ assert.equal((await f.store.statement('SELECT count(*) AS n FROM push_jobs').first()).n,2);
+});
+test('one run sends at most HOST_SENDS to a Mac, so its sends end inside the lease and are never sent twice',async t=>{
+ // Review rv-20261212T180246Z-153bc168-26f9, P2.
+ const {HOST_SENDS}=await import('../service/connect/notifications.mjs');
+ const f=await setup(t);f.pushOutcome('sent');
+ for(let i=0;i<10;i++) await f.store.statement('INSERT INTO push_jobs(host_id,event_ref,thread_ref,revision,expires_at,next_at) VALUES(?,?,?,1,?,0)',f.id.id,String(i).repeat(64),'c'.repeat(64),1790037000000+3600000).run();
+ f.advance(60000);await f.reconcile();assert.equal(f.pushes.length,HOST_SENDS);
+ f.advance(60000);await f.reconcile();assert.equal(f.pushes.length,10);
+ assert.equal(new Set(f.pushes.map(p=>p.job.event_ref)).size,10,'each sent once');
+});
+test('the every-minute expiry and the due list are index searches, never a read of every job',async t=>{
+ const f=await setup(t);
+ for(const [sql,index] of [['DELETE FROM push_jobs WHERE expires_at<=?','push_jobs_expiry'],["SELECT host_id FROM push_jobs WHERE state='pending' AND next_at<=? ORDER BY next_at LIMIT 200",'push_jobs_due']]) {
+  const plan=JSON.stringify((await f.store.statement('EXPLAIN QUERY PLAN '+sql,0).all()).results);
+  assert.match(plan,new RegExp('USING (COVERING )?INDEX '+index),plan);
+ }
+});
+test('a run stops sending to a push service after three retries in a row and leaves the rest first in line',async t=>{
+ const f=await setup(t);
+ const macs=[];for(let i=0;i<6;i++){const m=await f.identity();assert.equal((await f.sendRequest(await m.request('POST','/v1/push/hosts','',{headers:{'cf-connecting-ip':'198.51.100.'+i}}))).status,200);macs.push(m);}
+ for(const m of macs){
+  await f.store.statement('INSERT INTO push_bindings(host_id,revision,device_hash,token,environment,topic,route,generation,updated_at) VALUES(?,1,?,?,?,?,?,1,0)',m.id,'a'.repeat(64),'d'.repeat(64),'sandbox','dev.richos.mobile.integration','tailnet').run();
+  await f.store.statement('INSERT INTO push_jobs(host_id,event_ref,thread_ref,revision,expires_at,next_at) VALUES(?,?,?,1,?,0)',m.id,'b'.repeat(64),'c'.repeat(64),1790037000000+6*3600000).run();
+ }
+ f.pushOutcome('retry');f.advance(60000);await f.reconcile();
+ assert.equal(f.pushes.length,3,'three sends, then APNs is taken as down for this run');
+ assert.equal((await f.store.statement('SELECT count(*) AS n FROM push_jobs WHERE attempts=0').first()).n,3,'the rest are untouched');
+ f.pushOutcome('sent');f.advance(60000);await f.reconcile();
+ assert.equal((await f.store.statement("SELECT count(*) AS n FROM push_jobs WHERE state='sent'").first()).n,3,'the untouched ones go first once APNs answers');
+ assert.equal((await f.store.statement('SELECT count(*) AS n FROM hosts WHERE lease_id IS NOT NULL').first()).n,0);
 });
 test('Tailscale users can opt into hosted alerts without allocating a tunnel',async t=>{
  const f=await setup(t,'tailnet');assert.equal(f.tunnels.size,0);assert.equal(f.dns.size,0);
