@@ -243,6 +243,21 @@ final class DesktopResizeDragTests: XCTestCase {
 }
 
 final class RestoredDesktopWindowsTests: XCTestCase {
+    func testSweepCanFollowAnAppOnlyAlongItsParkedEdge() {
+        let display = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let parked = CGRect(x: -959, y: 943, width: 960, height: 610)
+        let shifted = CGRect(x: -959, y: 900, width: 960, height: 580)
+        func accepts(_ frame: CGRect, displays: [CGRect] = []) -> Bool {
+            NativeFocus.remainsParked(frame, from: parked, on: display, displays: [display] + displays)
+        }
+        XCTAssertTrue(accepts(shifted))
+        XCTAssertFalse(accepts(shifted.offsetBy(dx: 1, dy: 0)))
+        XCTAssertFalse(accepts(shifted.offsetBy(dx: -1, dy: 0)))
+        XCTAssertFalse(accepts(shifted.offsetBy(dx: 0, dy: 200)))
+        XCTAssertFalse(accepts(shifted.offsetBy(dx: 2878, dy: 0)))
+        XCTAssertFalse(accepts(shifted, displays: [display.offsetBy(dx: -1920, dy: 0)]))
+    }
+
     func testSweepRecoversOnlyTheExactWindowFromTheOtherDisplay() {
         let app = NSRunningApplication.current
         let owner = app.processIdentifier

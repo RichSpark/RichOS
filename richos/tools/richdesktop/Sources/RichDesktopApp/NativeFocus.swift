@@ -263,6 +263,16 @@ final class NativeFocus {
         return visible.count == 1 && strip.width <= 1 && (strip.minX == left || strip.maxX == right)
     }
 
+    /// A parked app can resize or shift along the edge without reopening.
+    /// Keep the same exposed strip on this display and no other display.
+    nonisolated static func remainsParked(_ frame: CGRect, from recorded: CGRect, on display: CGRect,
+                                          displays: [CGRect]) -> Bool {
+        let prior = recorded.intersection(display)
+        let current = frame.intersection(display)
+        return !prior.isEmpty && !current.isEmpty && prior.width == 1 && current.width == 1 &&
+            current.minX == prior.minX && isParkedOnDesktop(frame, displays: displays)
+    }
+
     enum DesktopParkingResult {
         case parked(CGRect)
         case unchanged
