@@ -244,8 +244,14 @@ final class DesktopResizeDragTests: XCTestCase {
 
 final class RestoredDesktopWindowsTests: XCTestCase {
     func testOnlyACompleteMatchingParkedStackCanSkipDiscovery() throws {
-        let app = NSRunningApplication.current
-        let owner = app.processIdentifier
+        // XCTest need not be registered as an application with LaunchServices.
+        final class Owner: NSRunningApplication, @unchecked Sendable {
+            override var launchDate: Date? { Date(timeIntervalSince1970: 123) }
+            override var isTerminated: Bool { false }
+            override var isHidden: Bool { false }
+        }
+        let app = Owner()
+        let owner = getpid()
         let launch = try XCTUnwrap(app.windowLaunchDate)
         func window(_ number: CGWindowID) -> NativeWindow {
             NativeWindow(identity: WindowIdentity(process: owner, launched: launch, number: number),
