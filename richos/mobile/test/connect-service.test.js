@@ -177,7 +177,9 @@ test('new-Mac setup is limited per address per 24 hours, kept as a keyed hash, a
   }
   const [a]=macs, d=macs[10], e=macs[11];
   const refused=await f.send(await d.request('POST','/v1/hosts','',office));
-  assert.equal(refused.status,429); assert.deepEqual(await refused.json(),{error:'setup_limit_reached'});
+  // The refused Mac is told the real wait: 14 hours, until the office's first setup is 24 hours old.
+  assert.equal(refused.status,429); assert.deepEqual(await refused.json(),{error:'setup_limit_reached',setupsPerDay:10,retryAfterSeconds:14*3600});
+  assert.equal(refused.headers.get('retry-after'),String(14*3600));
   assert.equal((await f.send(await d.request('POST','/v1/push/hosts','',office))).status,429,'push-only setup counts too');
   assert.equal(await f.store.get(d.id),null); assert.equal(f.tunnels.size,9,'a refused setup reaches no provider');
   assert.equal((await f.send(await e.request('POST','/v1/hosts','',elsewhere))).status,200,'another address has its own count');
@@ -209,6 +211,20 @@ test('new-Mac setup is limited per address per 24 hours, kept as a keyed hash, a
   assert.equal((await f.send(await d.request('POST','/v1/hosts','',office))).status,200);
   f.advance(86_400_000); await f.reconcile();
   assert.equal((await marks()).length,0,'no mark outlives its 24 hours');
+});
+
+test('new-Mac setups from rotating IPv6 addresses inside one /64 count as one address', async t => {
+  // Review rv-20261212T164452Z-7f4b0506-3cb6, finding 1: one IPv6 subscriber holds a whole /64.
+  const f=await fixture(t); f.env.HOST_CAPACITY='100';
+  for(let i=0;i<10;i++) {
+    const m=await f.identity();
+    assert.equal((await f.send(await m.request('POST','/v1/push/hosts','',{headers:{'cf-connecting-ip':`2001:db8:5:6:${(i+1).toString(16)}::${i+7}`}}))).status,200);
+  }
+  const eleventh=await f.identity();
+  const refused=await f.send(await eleventh.request('POST','/v1/hosts','',{headers:{'cf-connecting-ip':'2001:db8:5:6:ffff:ffff:ffff:1'}}));
+  assert.equal(refused.status,429); assert.equal((await refused.json()).error,'setup_limit_reached');
+  const neighbor=await f.identity();
+  assert.equal((await f.send(await neighbor.request('POST','/v1/hosts','',{headers:{'cf-connecting-ip':'2001:db8:5:7::1'}}))).status,200,'the next /64 is another subscriber');
 });
 
 test('provider adapter fixes the loopback origin and refuses deletion of another DNS target', async () => {

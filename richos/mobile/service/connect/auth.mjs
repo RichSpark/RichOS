@@ -6,6 +6,16 @@ export function decode(value) {
   return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 }
 export const encode = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+// The internet address a limit counts. An IPv6 address counts by its /64, which one subscriber
+// holds whole: rotating addresses inside it is still one address. The relay's twin is addressOf in
+// report-worker.mjs; a test holds the two to the same answers.
+export function addressOf(ip) {
+  const v4 = /(?:^|:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip);
+  if (v4 || !ip.includes(':')) return v4 ? v4[1] : ip;
+  const [head, tail] = ip.toLowerCase().split('::'), left = head ? head.split(':') : [], right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return groups.slice(0, 4).map(group => group.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
 export async function signingInput(time, nonce, method, path, body) {
   return `RICHOS-CONNECT-V1\n${time}\n${nonce}\n${method}\n${path}\n${await digest(body)}`;
 }

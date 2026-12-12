@@ -1,4 +1,4 @@
-import { authenticate, digest, readBody } from './connect/auth.mjs';
+import { addressOf, authenticate, digest, readBody } from './connect/auth.mjs';
 import { Store } from './connect/store.mjs';
 import { Provider } from './connect/provider.mjs';
 import { transition, view } from './connect/lifecycle.mjs';
@@ -6,17 +6,17 @@ import { APNs } from './connect/apns.mjs';
 import { FCM } from './connect/fcm.mjs';
 import { Notifications } from './connect/notifications.mjs';
 
-function json(status, body) {
+function json(status, body, retryAfter = 60) {
   return new Response(JSON.stringify(body), { status, headers: {
     'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
     'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-    ...(status === 429 || status === 503 ? { 'Retry-After': '60' } : {}),
+    ...(status === 429 || status === 503 ? { 'Retry-After': String(retryAfter) } : {}),
   } });
 }
 const routes = new Set(['POST /v1/hosts', 'GET /v1/host', 'DELETE /v1/host', 'POST /v1/host/token', 'PUT /v1/host/device',
   'POST /v1/push/hosts', 'PUT /v1/push/device', 'POST /v1/push/events']);
-// New-Mac setups one internet address may make in any 24 hours. A real user sets up a Mac once; ten
+// New-Mac setups one internet address (an IPv6 address by its /64) may make in any 24 hours. A real user sets up a Mac once; ten
 // leaves room for an office or household whose Macs share one address, and still lets one address
 // take at most ten of HOST_CAPACITY's places a day.
 const SETUPS_PER_DAY = 10;
@@ -48,7 +48,7 @@ export async function handle(request, env, ports = {}) {
     // The internet address itself is never persisted or logged. The request limit counts a SHA-256
     // of it in the provider's ephemeral counters; new-Mac setup (below) keeps only a keyed one-way
     // hash of it in setup_marks, and each mark is deleted 24 hours after its setup.
-    const address = request.headers.get('cf-connecting-ip') || 'unknown', key = await digest(address);
+    const address = addressOf(request.headers.get('cf-connecting-ip') || 'unknown'), key = await digest(address);
     if (!(await env.REQUEST_LIMIT.limit({ key: 'ip:' + key })).success) return json(429, { error: 'rate_limited' });
     const body = await readBody(request);
     if (request.method !== 'PUT' && url.pathname !== '/v1/push/events' && body !== '' && body !== '{}') return json(400, { error: 'invalid_request' });
@@ -61,8 +61,12 @@ export async function handle(request, env, ports = {}) {
     if (!host) {
       // Setting up a new Mac has its own per-address limit, SETUPS_PER_DAY in any 24 hours: each new
       // Mac signs with a fresh key, so the per-identity limit above never applies to it.
+      // A refused Mac is told the real wait: until the address's oldest setup in the window expires.
       const mark = await store.setup(await addressHash(env, address), SETUPS_PER_DAY);
-      if (!mark) return json(429, { error: 'setup_limit_reached' });
+      if (mark.until) {
+        const seconds = Math.max(1, Math.ceil((mark.until - now()) / 1000));
+        return json(429, { error: 'setup_limit_reached', setupsPerDay: SETUPS_PER_DAY, retryAfterSeconds: seconds }, seconds);
+      }
       host = await store.enroll(identity, env.CONNECT_DOMAIN, Number(env.HOST_CAPACITY), url.pathname === '/v1/push/hosts');
       // The one reason a signed Mac is not enrolled: HOST_CAPACITY Macs are already on. A setup that
       // created nothing does not count against the address.
