@@ -88,6 +88,27 @@ class StagedFiles(private val dir: File) : FileStore {
     private fun safe(id: String) = id.isNotEmpty() && !id.contains('/') && !id.contains('\\') && id != "." && id != ".."
 }
 
+/** The hosted update policy's saved record (core `UpdateChecker`), one file replaced atomically. */
+class UpdateCacheFile(file: File) : dev.richos.android.core.UpdateCache {
+    private val atomic = AtomicFile(file)
+
+    override suspend fun load(): String? = withContext(Dispatchers.IO) {
+        try { String(atomic.readFully(), Charsets.UTF_8) } catch (_: java.io.FileNotFoundException) { null }
+    }
+
+    override suspend fun save(text: String) = withContext(Dispatchers.IO) {
+        atomic.baseFile.parentFile?.mkdirs()
+        val stream = atomic.startWrite()
+        try {
+            stream.write(text.toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(stream)
+        } catch (e: Exception) {
+            atomic.failWrite(stream)
+            throw e
+        }
+    }
+}
+
 /**
  * One value in one file. Unreadable user work is preserved in place and reported to the UI.
  * Only a genuinely missing file is a fresh default, including after a process restart.

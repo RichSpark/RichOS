@@ -68,6 +68,8 @@ fun noticeText(notice: ConnectionNotice): Pair<String, String>? = when (notice) 
     ConnectionNotice.MAC_NEEDS_UPDATE -> "This Mac needs a newer RichOS app. " to "Your queued messages are kept."
     ConnectionNotice.VOICE_UNSUPPORTED -> "This Mac cannot accept voice yet. " to "Your recording stays on this phone."
     ConnectionNotice.VOICE_PAUSED -> "Voice messages are paused while we fix a problem. " to "Typing works."
+    ConnectionNotice.TEXT_PAUSED -> "Typed messages are paused while we fix a problem. " to "Your draft stays here, and voice works."
+    ConnectionNotice.SENDING_PAUSED -> "Sending is paused while we fix a problem. " to "Your drafts and messages stay on this phone."
     ConnectionNotice.ATTACHMENTS_UNSUPPORTED -> "This Mac needs a newer RichOS for photos and files. " to "Text and voice work."
     // D05: said only when the OS reports no VPN on the Tailscale route and the trouble has lasted
     // 3 s. It says what the phone knows ("not on Tailscale", not "Tailscale is off", which is false
