@@ -127,6 +127,45 @@ class CargoOutput(unittest.TestCase):
         Path(self.target, "CACHEDIR.TAG").write_text("Signature: not-cargo\n")
         self.assertEqual(self.plan(), [])
 
+    def test_busy_nightly_does_not_hide_old_output_in_a_separate_linked_worktree(self):
+        other = Path(self.tmp, "elsewhere")
+        unrelated = Path(self.tmp, "unrelated")
+        for root in (other, unrelated):
+            root.mkdir()
+            (root / ".git").write_text("gitdir: fixture")
+            (root / "richos/app").mkdir(parents=True)
+            (root / "richos/app/Cargo.toml").touch()
+            shutil.copytree(self.target, root / "richos/app/target")
+        engine = other / "richos/engine/scripts/lib"
+        engine.mkdir(parents=True)
+        (engine / "scratch-reaper.py").touch()
+        inventory = {"by_checkout": {str(other): set(), str(unrelated): set()}}
+        with patch.object(reaper.Reaper, "build_cache_live", inventory, create=True), \
+                (Path(self.nightly) / "release.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rows = {p: a for p, _, a, _ in self.plan()}
+        self.assertEqual(rows, {self.target: reaper.KEEP,
+                                str(other / "richos/app/target"): reaper.DELETE})
+
+    def test_tracked_files_override_a_cache_tag_at_apply(self):
+        r = object.__new__(reaper.Reaper)
+        r.cfg = {"nightly_dir": self.nightly}
+        r.now, r.floor = time.time(), 1800
+        r.in_use_under = lambda path: ""
+        subprocess.run(["git", "init", "-q", self.checkout], check=True)
+        self.assertTrue(r.cargo_output_still_idle(self.target))
+        subprocess.run(["git", "-C", self.checkout, "add", "-f", "app/target/debug/big.rlib"], check=True)
+        self.assertFalse(r.cargo_output_still_idle(self.target))
+
+    def test_cross_build_lock_keeps_the_target(self):
+        profile = Path(self.target, "arm64-apple-darwin", "release")
+        profile.mkdir(parents=True)
+        with (profile / ".cargo-lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rows = self.plan()
+            self.assertEqual(rows[0][2], reaper.KEEP)
+            self.assertIn(".cargo-lock", rows[0][3])
+
     def test_a_nightly_holding_its_lock_keeps_everything(self):
         lock = os.path.join(self.nightly, "release.lock")
         Path(lock).write_text("")
@@ -528,7 +567,7 @@ class AppBudget(unittest.TestCase):
             stack.enter_context(patch.object(reaper.time, "time", lambda: clock[0]))
             stack.enter_context(patch.object(reaper, "measure", measure))
             stack.enter_context(patch.object(reaper, "write_log", lambda *a: None))
-            stack.enter_context(patch.object(reaper.os.path, "lexists", side_effect=lambda p: not p.endswith("/workspaces")))
+            stack.enter_context(patch.object(reaper.os.path, "lexists", side_effect=lambda p: p in ("/p/target", "/fixture/ended-app-session")))
             stack.enter_context(patch.object(reaper.os.path, "isdir", return_value=True))
             stack.enter_context(patch.object(reaper.os.path, "islink", return_value=False))
             stack.enter_context(patch.object(reaper.os, "scandir", return_value=contextlib.nullcontext([])))

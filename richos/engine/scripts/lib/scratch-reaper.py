@@ -3397,6 +3397,17 @@ class Reaper(object):
         """Every checkout whose Cargo output may be cleared: each registered workspace and the
         nightly's source checkout."""
         roots = set(registered_workspaces())
+        # The cache pass already finds linked checkouts outside the agent registry.
+        # Limit this extra scope to RichOS itself. Closing a checkout owns all its
+        # contents, so never separately schedule removal inside a closing tree.
+        closing = {os.path.realpath(e.path) for e in getattr(self, "entries", ())
+                   if e.klass == "codex-worktree" and e.action == DELETE}
+        for checkout in getattr(self, "build_cache_live", {}).get("by_checkout", {}):
+            if (os.path.isfile(os.path.join(checkout, ".git"))
+                    and os.path.isfile(os.path.join(checkout, "richos", "app", "Cargo.toml"))
+                    and os.path.isfile(os.path.join(checkout, "richos", "engine", "scripts",
+                                                    "lib", "scratch-reaper.py"))):
+                roots.add(checkout)
         # Every checkout the nightly keeps (`source`, `ui-checkout`, ...), never its logs or releases.
         nightly = self.cfg["nightly_dir"]
         try:
@@ -3407,7 +3418,7 @@ class Reaper(object):
                     roots.add(os.path.realpath(path))
         except OSError:
             pass
-        return sorted(r for r in roots if os.path.isdir(r))
+        return sorted(r for r in roots if os.path.isdir(r) and os.path.realpath(r) not in closing)
 
     @staticmethod
     def find_cargo_targets(checkout, max_depth=4, until=None):
@@ -3506,19 +3517,51 @@ class Reaper(object):
                 return "pid %s has %s open" % (pid, p)
         return "" if complete else None
 
+    def cargo_locks(self, path):
+        locks = []
+        nightly = self.cfg.get("nightly_dir")
+        if nightly and inside(path, os.path.realpath(nightly)):
+            locks.append(os.path.join(nightly, "release.lock"))
+        with os.scandir(path) as profiles:
+            for profile in profiles:
+                if not profile.is_dir(follow_symlinks=False):
+                    continue
+                locks.append(os.path.join(profile.path, ".cargo-lock"))
+                # Cross builds put the profile one level below the target triple.
+                if os.path.isdir(os.path.join(profile.path, ".fingerprint")):
+                    continue
+                with os.scandir(profile.path) as children:
+                    locks.extend(os.path.join(child.path, ".cargo-lock")
+                                 for child in children if child.is_dir(follow_symlinks=False))
+        return locks
+
     def cargo_output_still_idle(self, path):
         """A scan can outlive a build. Recheck the candidate at removal time."""
         if (os.path.realpath(path) != path or not self.cargo_target(path)
                 or os.path.lexists(os.path.join(path, "workspaces"))):
             return False
+        # A cache tag never overrides the index, even if a checkout added
+        # tracked material between discovery and application.
+        parent = os.path.dirname(path)
+        while parent and parent != os.path.dirname(parent):
+            if os.path.lexists(os.path.join(parent, ".git")):
+                try:
+                    result = subprocess.run(
+                        ["git", "--literal-pathspecs", "-C", parent, "ls-files", "-z", "--",
+                         os.path.relpath(path, parent)], stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL, timeout=10,
+                        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+                except (OSError, subprocess.TimeoutExpired):
+                    return False
+                if result.returncode or result.stdout:
+                    return False
+                break
+            parent = os.path.dirname(parent)
         observed = measure(path, until=self.app_apply_until, strict=True)
         if not observed or observed[2] or self.now - observed[1] < self.floor:
             return False
         try:
-            with os.scandir(path) as profiles:
-                locks = [os.path.join(self.cfg["nightly_dir"], "release.lock")]
-                locks.extend(os.path.join(p.path, ".cargo-lock") for p in profiles
-                             if p.is_dir(follow_symlinks=False))
+            locks = self.cargo_locks(path)
         except OSError:
             return False
         return (all(self.lock_free(p) for p in locks)
@@ -3528,13 +3571,12 @@ class Reaper(object):
     def scan_cargo_output(self, walls, checkouts=None):
         """CARGO OUTPUT INSIDE A CHECKOUT: deleted while no build is using it.
 
-        Proof it is unused, all of it: no nightly command holds `<nightly>/release.lock`; no
+        For nightly output, no nightly command may hold the release lock. For all output no
         profile folder in it holds Cargo's own `.cargo-lock`; nothing in it changed within
         the age floor. A link into the shared cache is not found (links are never followed).
         Walls 1 and 4 still apply (strictly inside a registered checkout, not a never-touch
         name); walls 2 and 3 do not, because they protect the checkout's FILES and the folder
         is not them: wall 3 only refuses a workspace sitting INSIDE the candidate."""
-        nightly_lock = os.path.join(self.cfg.get("nightly_dir") or os.sep, "release.lock")
         # `checkouts` is the APP's scope: the repositories the user connected to the app, where its
         # workers build (scan_app). The scheduled sweep passes none and takes its own list.
         for checkout in (checkouts if checkouts is not None else self.checkout_roots()):
@@ -3568,9 +3610,7 @@ class Reaper(object):
                              Refusal(3, "wall 3: a registered workspace sits inside %s" % real))
                     continue
                 try:
-                    with os.scandir(path) as profiles:
-                        locks = [nightly_lock] + [os.path.join(p.path, ".cargo-lock")
-                                                  for p in profiles if p.is_dir()]
+                    locks = self.cargo_locks(path)
                 except OSError:
                     self.add(path, klass, size, INDETERMINATE, "Cargo profile locks could not be listed")
                     continue
