@@ -16,9 +16,10 @@ function json(status, body) {
 }
 const routes = new Set(['POST /v1/hosts', 'GET /v1/host', 'DELETE /v1/host', 'POST /v1/host/token', 'PUT /v1/host/device',
   'POST /v1/push/hosts', 'PUT /v1/push/device', 'POST /v1/push/events']);
-// New-Mac setups one internet address may make in any 24 hours. A real user sets up a Mac once;
-// three leaves room for a second Mac or a reinstall at the same address.
-const SETUPS_PER_DAY = 3;
+// New-Mac setups one internet address may make in any 24 hours. A real user sets up a Mac once; ten
+// leaves room for an office or household whose Macs share one address, and still lets one address
+// take at most ten of HOST_CAPACITY's places a day.
+const SETUPS_PER_DAY = 10;
 // The setup count's only record of an address: an HMAC-SHA256 keyed by the SETUP_SALT secret, so the
 // stored value cannot be turned back into the address without a secret that is never read back.
 async function addressHash(env, address) {
@@ -112,17 +113,28 @@ export async function handle(request, env, ports = {}) {
   }
 }
 
-// Each scheduled run is one Worker invocation with a bounded number of outbound requests (Workers
-// Free: 50; a host costs 3 to 6, and notification retries share the run), so it takes this many hosts.
-const RECONCILE_PAGE = 10;
+// A scheduled run is one Worker invocation, and Workers Free allows it 50 D1 queries. A host repair
+// needs at most 8 (lease to release) and a notification retry at most 8, so the run counts its
+// queries and starts one only while it fits: it never takes a Mac's lease without the query that
+// releases it. Each run repairs 2 hosts with unfinished setup or removal and 2 Macs that are on,
+// each list turning by 2 places per run, so a backlog never takes every turn from the Macs that are
+// on; the due notification retries get the rest.
+const RUN_QUERIES = 50, HOST_QUERIES = 8, JOB_QUERIES = 8, HOSTS_EACH = 2;
+const turn = (rows, run, n) => { if (rows.length <= n) return rows; const at = (run * n) % rows.length; return [...rows, ...rows].slice(at, at + n); };
 export async function reconcile(env, ports = {}) {
   if (!configured(env)) return;
-  const store = ports.store || new Store(env.DB), provider = ports.provider || new Provider(env);
+  const base = ports.store || new Store(env.DB);
+  let used = 0;
+  const store = new Store({ prepare: sql => { used++; return base.db.prepare(sql); }, batch: statements => base.db.batch(statements) }, base.now);
+  const fits = cost => used + cost <= RUN_QUERIES, provider = ports.provider || new Provider(env);
+  const run = Math.floor((ports.now || Date.now)() / 300_000);
   await store.forgetSetups();
-  for (const { id } of await store.pending(Math.floor((ports.now || Date.now)() / 300_000), RECONCILE_PAGE)) {
+  const { unfinished, on } = await store.roster();
+  for (const id of [...turn(unfinished, run, HOSTS_EACH), ...turn(on, run, HOSTS_EACH)]) {
+    if (!fits(HOST_QUERIES)) break;
     try { await transition(store, provider, id, 'reconcile', env.CONNECT_DOMAIN, Number(env.HOST_CAPACITY)); }
     catch { /* The row retains a bounded error code. The next scheduled run retries. */ }
   }
-  await new Notifications(store,ports.apns || new APNs(env),env,ports.fcm || new FCM(env)).reconcile();
+  await new Notifications(store,ports.apns || new APNs(env),env,ports.fcm || new FCM(env)).reconcile(() => fits(JOB_QUERIES));
 }
 export default { fetch: handle, scheduled: (_event, env, context) => context.waitUntil(reconcile(env)) };

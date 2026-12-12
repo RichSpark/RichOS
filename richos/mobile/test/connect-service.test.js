@@ -85,16 +85,43 @@ test('the scheduled run reaches every host in turns, unfinished work first, howe
   const configure=f.provider.configure, touched=[];
   f.provider.configure=async host=>{touched.push(host.id);return configure(host);};
   const reached=new Set();
-  for(let run=0;run<3;run++) {
+  for(let run=0;run<13;run++) {
     touched.length=0; await f.reconcile(); f.advance(300_000);
-    assert(touched.length<=10,'one run takes at most 10 hosts'); touched.forEach(id=>reached.add(id));
+    assert(touched.length<=2,'one run checks at most 2 Macs that are on'); touched.forEach(id=>reached.add(id));
   }
-  assert.equal(reached.size,25,'every Mac that is on is checked for drift within ceil(25/10) runs');
-  // A removal left unfinished on the host with the highest ID, past any first ten, is finished next run.
+  assert.equal(reached.size,25,'every Mac that is on is checked for drift within ceil(25/2) runs');
+  // A removal left unfinished on the host with the highest ID is finished on the next run.
   const last=[...macs].sort((x,y)=>x.id<y.id?-1:1).at(-1);
   await f.store.statement("UPDATE hosts SET desired=0, phase='pending' WHERE id=?",last.id).run();
   await f.reconcile();
   const row=await f.store.get(last.id); assert.equal(row.phase,'disabled'); assert.equal(row.tunnel_id,null);
+});
+
+test('a lasting backlog of unfinished setups never takes every turn from the Macs that are on', async t => {
+  const f=await fixture(t); f.env.HOST_CAPACITY='100';
+  const ok=await f.identity();
+  assert.equal((await f.send(await ok.request('POST','/v1/hosts','',{headers:{'cf-connecting-ip':'192.0.2.200'}}))).status,200);
+  const create=f.provider.createTunnel; f.provider.createTunnel=async()=>{throw Error('provider_unavailable');};
+  for(let i=0;i<10;i++) { const m=await f.identity(); assert.equal((await f.send(await m.request('POST','/v1/hosts','',{headers:{'cf-connecting-ip':'192.0.2.'+i}}))).status,503); }
+  assert.equal((await f.store.roster()).unfinished.length,10);
+  const configure=f.provider.configure; let repairs=0;
+  f.provider.configure=async host=>{ if(host.id===ok.id) repairs++; return configure(host); };
+  for(let run=0;run<3;run++) { await f.reconcile(); f.advance(300_000); }
+  assert.equal(repairs,3,'the Mac that is on is repaired on every run while ten setups stay stuck');
+  f.provider.createTunnel=create;
+});
+
+test('the scheduled run stays inside the 50 D1 queries Workers Free allows and leaves no Mac leased', async t => {
+  const f=await fixture(t); f.env.HOST_CAPACITY='100';
+  const macs=[]; for(let i=0;i<12;i++) { const m=await f.identity(); assert.equal((await f.send(await m.request('POST','/v1/hosts','',{headers:{'cf-connecting-ip':'198.51.100.'+i}}))).status,200); macs.push(m); }
+  // Due notification retries on every Mac, so the run has more work than one invocation can hold.
+  for(const m of macs) await f.store.statement(`INSERT INTO push_jobs(host_id,event_ref,thread_ref,revision,expires_at,next_at) VALUES(?,?,?,?,?,?)`,
+    m.id,'e'.repeat(64),'t'.repeat(64),1,1790037000000+3_600_000,0).run();
+  const db=f.env.DB, prepare=db.prepare.bind(db); let calls=0;
+  db.prepare=sql=>{ if(++calls>50) throw Error('D1 invocation query budget exhausted'); return prepare(sql); };
+  try { await f.reconcile(); } finally { db.prepare=prepare; }
+  assert(calls<=50,'queries: '+calls);
+  assert.equal((await f.store.statement('SELECT count(*) AS n FROM hosts WHERE lease_id IS NOT NULL').first()).n,0,'every lease the run took was released');
 });
 
 test('disable survives provider failure, denies tokens immediately and reconciles before reenabling', async t => {
@@ -139,40 +166,46 @@ test('closed route surface, body limits and rate limits do not reach the provide
 
 test('new-Mac setup is limited per address per 24 hours, kept as a keyed hash, and an existing Mac keeps working', async t => {
   // A fresh key never meets the per-identity limit, so without this one address could take the
-  // whole HOST_CAPACITY. Three setups per address in any 24 hours, counted in setup_marks.
-  const f=await fixture(t), macs=[];
-  for(let i=0;i<5;i++) macs.push(await f.identity());
-  const [a,b,c,d,e]=macs, home={headers:{'cf-connecting-ip':'203.0.113.7'}}, elsewhere={headers:{'cf-connecting-ip':'198.51.100.9'}};
-  assert.equal((await f.send(await a.request('POST','/v1/hosts','',home))).status,200);
-  assert.equal((await f.send(await b.request('POST','/v1/hosts','',home))).status,200);
-  assert.equal((await f.send(await c.request('POST','/v1/push/hosts','',home))).status,200,'push-only setup counts too');
-  const refused=await f.send(await d.request('POST','/v1/hosts','',home));
+  // whole HOST_CAPACITY. Ten setups per address in any 24 hours, counted in setup_marks: enough for
+  // an office whose Macs share one address.
+  const f=await fixture(t), macs=[]; f.env.HOST_CAPACITY='100';
+  for(let i=0;i<12;i++) macs.push(await f.identity());
+  const office={headers:{'cf-connecting-ip':'203.0.113.7'}}, elsewhere={headers:{'cf-connecting-ip':'198.51.100.9'}};
+  for(const [i,m] of macs.slice(0,10).entries()) {
+    assert.equal((await f.send(await m.request('POST',i===9?'/v1/push/hosts':'/v1/hosts','',office))).status,200,'setup '+(i+1)+' an hour apart');
+    f.advance(3_600_000);
+  }
+  const [a]=macs, d=macs[10], e=macs[11];
+  const refused=await f.send(await d.request('POST','/v1/hosts','',office));
   assert.equal(refused.status,429); assert.deepEqual(await refused.json(),{error:'setup_limit_reached'});
-  assert.equal((await f.send(await d.request('POST','/v1/push/hosts','',home))).status,429);
-  assert.equal(await f.store.get(d.id),null); assert.equal(f.tunnels.size,2,'a refused setup reaches no provider');
+  assert.equal((await f.send(await d.request('POST','/v1/push/hosts','',office))).status,429,'push-only setup counts too');
+  assert.equal(await f.store.get(d.id),null); assert.equal(f.tunnels.size,9,'a refused setup reaches no provider');
   assert.equal((await f.send(await e.request('POST','/v1/hosts','',elsewhere))).status,200,'another address has its own count');
   // Macs already set up: status, token, device, push, disable and re-enable all still work.
   const marks=async()=>(await f.store.statement('SELECT address_hash,at FROM setup_marks').all()).results;
   const before=(await marks()).length;
-  assert.equal((await f.send(await a.request('GET','/v1/host','',home))).status,200);
-  assert.equal((await f.send(await a.request('POST','/v1/host/token','',home))).status,200);
-  assert.equal((await f.send(await a.request('PUT','/v1/host/device',JSON.stringify({generation:1,deviceKeyHash:'d'.repeat(64)}),home))).status,200);
-  assert.equal((await f.send(await a.request('POST','/v1/push/hosts','',home))).status,200);
-  assert.equal((await f.send(await a.request('DELETE','/v1/host','',home))).status,200);
-  assert.equal((await f.send(await a.request('POST','/v1/hosts','',home))).status,200,'re-enabling a Mac is not a setup');
+  assert.equal((await f.send(await a.request('GET','/v1/host','',office))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/host/token','',office))).status,200);
+  assert.equal((await f.send(await a.request('PUT','/v1/host/device',JSON.stringify({generation:1,deviceKeyHash:'d'.repeat(64)}),office))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/push/hosts','',office))).status,200);
+  assert.equal((await f.send(await a.request('DELETE','/v1/host','',office))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/hosts','',office))).status,200,'re-enabling a Mac is not a setup');
   assert.equal((await marks()).length,before,'only a request that creates a host leaves a mark');
   // The address is stored only as a keyed one-way hash: not the address, not its plain SHA-256.
   const { digest }=await import('../service/connect/auth.mjs'), rows=await marks();
-  assert.equal(rows.length,4); assert.equal(new Set(rows.map(r=>r.address_hash)).size,2);
+  assert.equal(rows.length,11); assert.equal(new Set(rows.map(r=>r.address_hash)).size,2);
   for(const row of rows) {
     assert.match(row.address_hash,/^[a-f0-9]{64}$/);
     for(const ip of ['203.0.113.7','198.51.100.9']) assert.notEqual(row.address_hash,await digest(ip));
   }
   assert(!JSON.stringify(await f.store.statement('SELECT * FROM setup_marks').all()).includes('203.0.113'));
-  // 24 hours later the marks are gone, deleted by the scheduled run, and the address may set up again.
+  // Once the first setup is 24 hours old, its mark is gone (deleted by the scheduled run) and the
+  // office may set up one more Mac.
+  f.advance(86_400_000-10*3_600_000); await f.reconcile();
+  assert.equal((await marks()).length,10,'the first mark does not outlive its 24 hours');
+  assert.equal((await f.send(await d.request('POST','/v1/hosts','',office))).status,200);
   f.advance(86_400_000); await f.reconcile();
   assert.equal((await marks()).length,0,'no mark outlives its 24 hours');
-  assert.equal((await f.send(await d.request('POST','/v1/hosts','',home))).status,200);
 });
 
 test('provider adapter fixes the loopback origin and refuses deletion of another DNS target', async () => {

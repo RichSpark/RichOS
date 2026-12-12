@@ -62,13 +62,10 @@ export class Store {
     await this.statement('DELETE FROM setup_marks WHERE rowid=(SELECT rowid FROM setup_marks WHERE address_hash=? AND at=? LIMIT 1)', mark.addressHash, mark.at).run();
   }
   async forgetSetups() { await this.statement('DELETE FROM setup_marks WHERE at <= ?', this.now() - DAY).run(); }
-  // The scheduled run's hosts: up to `size`, those whose setup or removal is unfinished first, then
-  // Macs that are on, for drift repair. Each list turns by `size` places per run, so every host is
-  // reached within ceil(count / size) runs, however many there are.
-  async pending(run, size) {
-    const ids = async where => (await this.statement(`SELECT id FROM hosts WHERE ${where} ORDER BY id`).all()).results;
-    const turn = (rows, n) => { if (rows.length <= n) return rows; const at = (run * n) % rows.length; return [...rows, ...rows].slice(at, at + n); };
-    const unfinished = turn(await ids("(desired=1 AND phase!='active') OR (desired=0 AND phase!='disabled')"), size);
-    return [...unfinished, ...turn(await ids("desired=1 AND phase='active'"), size - unfinished.length)];
+  // The scheduled run's hosts in one query: those whose setup or removal is unfinished, and the
+  // Macs that are on (for drift repair), each in ID order.
+  async roster() {
+    const rows = (await this.statement(`SELECT id, desired=1 AND phase='active' AS on_now FROM hosts WHERE ${ON} ORDER BY id`).all()).results;
+    return { unfinished: rows.filter(r => !r.on_now).map(r => r.id), on: rows.filter(r => r.on_now).map(r => r.id) };
   }
 }
