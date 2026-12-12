@@ -24,6 +24,10 @@ export const RETRY_EVERY = 900_000;
 // Three sends in a row to one push service that ask for a retry mean it is down: the run leaves the
 // rest of that service's notifications untouched and first in line for the next run.
 export const DOWN_AFTER = 3;
+// Sends to one Mac per run. Each send waits at most 10 s (apns.mjs, fcm.mjs, plus one FCM token), so
+// a Mac's sends end well inside its 120-second lease and no other run can take the lease and send
+// them again before they are recorded.
+export const HOST_SENDS = 6;
 const SELECT_DUE = "SELECT host_id FROM push_jobs WHERE state='pending' AND next_at<=? ORDER BY next_at LIMIT 200";
 export class Notifications {
   constructor(store, apns, env, fcm) { this.store=store; this.apns=apns; this.env=env; this.fcm=fcm; }
@@ -115,7 +119,7 @@ export class Notifications {
           this.store.statement("SELECT * FROM push_jobs WHERE host_id=? AND state='pending' AND next_at<=? ORDER BY next_at",id,now),
         ])).map(answer=>answer.results || []);
         const host=hosts[0], binding=bindings[0] || null, platform=platformOf(binding);
-        for (const job of host ? jobs : []) {
+        for (const job of host ? jobs.slice(0, HOST_SENDS) : []) {
           if (isDown(platform) || !budget.fits(0,1)) break;
           budget.spend(1);
           const {result,writes:recorded}=await this.attempt(host,binding,job);

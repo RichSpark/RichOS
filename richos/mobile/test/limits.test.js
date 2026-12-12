@@ -31,6 +31,7 @@ const SIZED = [
   ['service/connect/notifications.mjs', 'JOB_LIFETIME', 'notifications through a push outage of hours, every Mac at capacity'],
   ['service/connect/notifications.mjs', 'RETRY_EVERY', 'the same'],
   ['service/connect/notifications.mjs', 'DOWN_AFTER', 'the same'],
+  ['service/connect/notifications.mjs', 'HOST_SENDS', 'sends to one Mac a run: they end inside its lease'],
   ['service/connect/notifications.mjs', 'FROM push_jobs WHERE host_id=?) < ?', 'HOST_QUEUE, counted'],
   ['service/connect/notifications.mjs', 'ORDER BY next_at LIMIT 200', 'due rows read a run: more than one run can send'],
   ['cli/report.mjs', "name: 'CREATE_LIMIT'", 'reports a minute: a day\'s share sent at once by an outbox'],
@@ -104,6 +105,9 @@ test('Connect: through a three-hour push outage, every Mac at capacity gets ever
   const { JOB_LIFETIME, HOST_QUEUE } = await import('../service/connect/notifications.mjs');
   const { RUN_SUBREQUESTS } = await import('../service/connect/limits.mjs');
   const PER_MAC = 20, OUTAGE = 3 * HOUR;
+  // A Mac's sends end inside its 120-second lease: each waits at most 10 s, plus one FCM token.
+  const { HOST_SENDS } = await import('../service/connect/notifications.mjs');
+  assert((HOST_SENDS + 1) * 10_000 <= 120_000 / 1.5, 'a Mac\'s sends take at most two thirds of its lease');
   assert(PER_MAC <= HOST_QUEUE);
   const f = await fixture(t); f.env.HOST_CAPACITY = String(CAPACITY);
   const start = 1790037000000, ids = [];

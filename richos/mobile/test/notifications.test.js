@@ -54,6 +54,27 @@ test('a push outage of hours delays a notification, never drops it, and it expir
  f.pushOutcome('retry');await f.send('/v1/push/events',{...f.event,eventRef:'e'.repeat(64)});
  f.advance(6*3600000);await f.reconcile();assert.equal((await f.store.statement('SELECT count(*) AS n FROM push_jobs').first()).n,0);
 });
+test('a reply that arrives while the scheduled retry holds the lease is answered 503, so the Mac keeps it and nothing queued is lost',async t=>{
+ // Review rv-20261212T180246Z-153bc168-26f9, P1: a 409 made the Mac re-register, which deletes every queued job.
+ const f=await setup(t);f.pushOutcome('retry');
+ assert.equal((await f.send('/v1/push/events',f.event)).status,202);
+ const lease=await f.store.lease(f.id.id);
+ const busy=await f.send('/v1/push/events',{...f.event,eventRef:'e'.repeat(64)});
+ assert.equal(busy.status,503);assert.deepEqual(await busy.json(),{error:'busy'});assert.equal(busy.headers.get('retry-after'),'5');
+ assert.equal((await f.store.statement('SELECT count(*) AS n FROM push_jobs').first()).n,1,'the queued job is still there');
+ await f.store.release(f.id.id,lease);
+ assert.equal((await f.send('/v1/push/events',{...f.event,eventRef:'e'.repeat(64)})).status,202,'the Mac\'s next pass delivers it');
+ assert.equal((await f.store.statement('SELECT count(*) AS n FROM push_jobs').first()).n,2);
+});
+test('one run sends at most HOST_SENDS to a Mac, so its sends end inside the lease and are never sent twice',async t=>{
+ // Review rv-20261212T180246Z-153bc168-26f9, P2.
+ const {HOST_SENDS}=await import('../service/connect/notifications.mjs');
+ const f=await setup(t);f.pushOutcome('sent');
+ for(let i=0;i<10;i++) await f.store.statement('INSERT INTO push_jobs(host_id,event_ref,thread_ref,revision,expires_at,next_at) VALUES(?,?,?,1,?,0)',f.id.id,String(i).repeat(64),'c'.repeat(64),1790037000000+3600000).run();
+ f.advance(60000);await f.reconcile();assert.equal(f.pushes.length,HOST_SENDS);
+ f.advance(60000);await f.reconcile();assert.equal(f.pushes.length,10);
+ assert.equal(new Set(f.pushes.map(p=>p.job.event_ref)).size,10,'each sent once');
+});
 test('the every-minute expiry and the due list are index searches, never a read of every job',async t=>{
  const f=await setup(t);
  for(const [sql,index] of [['DELETE FROM push_jobs WHERE expires_at<=?','push_jobs_expiry'],["SELECT host_id FROM push_jobs WHERE state='pending' AND next_at<=? ORDER BY next_at LIMIT 200",'push_jobs_due']]) {

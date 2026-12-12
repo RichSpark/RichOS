@@ -74,7 +74,10 @@ export async function handle(request, env, ports = {}) {
     const notifications = new Notifications(store, ports.apns || new APNs(env,{now}),env, ports.fcm || new FCM(env,{now}));
     if (url.pathname === '/v1/push/hosts') return json(200,{hostId:host.id,generation:host.generation});
     if (url.pathname.startsWith('/v1/push/')) {
-      const lease=await store.lease(host.id); if (!lease) return json(409,{error:'busy'});
+      // Busy (the scheduled retry holds this Mac's lease) is 503, never 409: the Mac reads a 409 here
+      // as a changed registration, re-registers and so drops its queued notifications, while a 503
+      // keeps the event in its own queue for its next pass.
+      const lease=await store.lease(host.id); if (!lease) return json(503,{error:'busy'},5);
       try {
         host=await store.get(host.id);
         const result=url.pathname === '/v1/push/device' ? await notifications.register(host,JSON.parse(body)) : await notifications.enqueue(host,JSON.parse(body));
