@@ -1103,6 +1103,7 @@ class Walk:
             return {row["bundle"]: (row["identity"], tuple(map(int, rect(row["frame"])))) for row in json.loads(records)}
 
         shortcut(2)
+        original_sizes = {}
         for name, bundle_id, left, top, width, height in (
             ("Calendar", "com.apple.iCal", 1300, 540, 265, 245),
             ("Mail", "com.apple.mail", 1330, 220, 380, 290),
@@ -1111,6 +1112,7 @@ class Walk:
             require(self.osa(f'tell application "System Events" to tell process "{name}" to set frontmost to true'))
             require(self.set_frame(name, 120, 120, 960, 610))
             x, y, w, h = map(int, next(frame for (owner, _), frame in self.frames().items() if owner == name))
+            original_sizes[name] = (w, h)
             shortcut(15)
             drag(x+w-2, y+h//2, x+139, y+h//2)
             _, (x, y, w, h) = tiles()[bundle_id]
@@ -1132,15 +1134,26 @@ class Walk:
                 break
         self.shot("working")
         delay = sweep_handoff_ms(rows)
-        visit = next((r["id"] for r in rows if r["operation"] == "desktopHandoff"), None)
+        handoff = next((r for r in rows if r["operation"] == "desktopHandoff"), {})
+        stages = {r["operation"]: r for r in rows if r["id"] == handoff.get("id")}
+        start = stages.get("sweepFromParking", {})
+        self.record("three compact windows placed directly from parking",
+                    start.get("outcome") == "complete" and start["confirmed"] == start["total"] == 3,
+                    f"Release to handoff {handoff.get('workerMS')} ms")
+        reveal = stages.get("sweepReveal", {})
         self.record("moving edges presented for the same sweep",
-                    any(r["operation"] == "sweepReveal" and r["id"] == visit and r["outcome"] == "complete"
-                        and r["confirmed"] == r["total"] == 3 for r in rows))
+                    reveal.get("outcome") == "complete" and reveal["confirmed"] == reveal["total"] == 3)
         self.record("three verified windows handed off within 50 ms of placement",
                     delay is not None and 0 <= delay <= 50, f"{delay} ms")
         self.record("Step Out", self.status_menu("Step Out"))
         self.shot("returned")
         self.record("same three compact identities and frames after Step Out", len(before) == 3 and tiles() == before)
+        for name, size in original_sizes.items():
+            state = require(self.osa(f'tell application "System Events" to tell process "{name}" to return '
+                                     '{position of window 1, size of window 1, value of attribute "AXMinimized" of window 1}'))
+            x, _, w, h, minimized = state.split(", ")
+            self.record(f"{name} parked at original size without minimizing",
+                        (int(w), int(h)) == size and int(x) + int(w) == 1 and minimized == "false", state)
 
     def compact_recovery(self, bundle):
         """Model the state after a lost record. No guest preferences or records are deleted."""

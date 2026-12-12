@@ -166,7 +166,8 @@ final class NativeFocus {
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID> = [],
                working: WorkingLayout? = nil, keeping parents: Set<WindowIdentity> = [],
-               recent: [NativeWindow] = [], sweepPresses: UInt32? = nil) async -> VisitResult {
+               recent: [NativeWindow] = [], sweepPresses: UInt32? = nil,
+               compactOrigins: [UUID: CGRect] = [:]) async -> VisitResult {
         let generation = placements.currentGeneration
         if parentOrder == nil, let first = desired.first,
            let display = safeAreas().first(where: { $0.intersects(first.frame) }) {
@@ -195,7 +196,8 @@ final class NativeFocus {
             NSApp.activate()
         }
         let accepted = await placements.apply(desired, windows: windows, resize: resize, safeAreas: safeAreas(),
-                                              generation: generation, working: working, sizes: sizes, keeping: parents)
+                                              generation: generation, working: working, sizes: sizes, keeping: parents,
+                                              compactOrigins: compactOrigins)
         guard !Task.isCancelled, placements.currentGeneration == generation else { return VisitResult() }
         if let scale = working?.layout.scale {
             for (id, facts) in accepted.sizes {
@@ -610,7 +612,8 @@ private final class NativePlacementQueue: @unchecked Sendable {
 
     func apply(_ desired: [WindowPlacement], windows: [UUID: NativeWindow], resize: Set<UUID>,
                safeAreas: [CGRect], generation: Int, working: WorkingLayout?,
-               sizes: [UUID: DockSizing], keeping parents: Set<WindowIdentity>) async -> NativeFocus.VisitResult {
+               sizes: [UUID: DockSizing], keeping parents: Set<WindowIdentity>,
+               compactOrigins: [UUID: CGRect]) async -> NativeFocus.VisitResult {
         await run {
             guard self.currentGeneration == generation else { return .init() }
             let selected = Set(desired.compactMap { windows[$0.windowID]?.identity })
@@ -642,12 +645,16 @@ private final class NativePlacementQueue: @unchecked Sendable {
             // whole display. Only the scope of a permitted correction differs.
             func place(_ ids: Set<UUID>, together: Bool) -> DockPlacement.Result? {
                 let participants = windows.filter { ids.contains($0.key) }
-                let original = participants.mapValues(\.frame)
+                // Verify the actual parked frame before writing. Repair
+                // and Step Out must use the reachable pre-compaction frame.
+                let current = participants.mapValues(\.frame)
+                let original = compactOrigins.isEmpty ? current : compactOrigins.filter { ids.contains($0.key) }
+                let released = compactOrigins.isEmpty ? [:] : current
                 let frames = targets.filter { ids.contains($0.key) }
                 guard original.keys == frames.keys, frames.count == ids.count,
                       let safe = safeAreas.first(where: { area in frames.values.allSatisfy { area.contains($0) } })
                 else { return nil }
-                var request = DockPlacement(windows: participants, released: [:], original: original,
+                var request = DockPlacement(windows: participants, released: released, original: original,
                                             desired: frames, safe: safe, tolerance: 1 / scale, permit: DockWritePermit())
                 request.sizes = result.sizes
                 request.allowsRedraw = true
