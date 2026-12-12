@@ -2,6 +2,19 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.15-nightly.20261212.158
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15-nightly.20261212.158)
+
+- Changed RichConnect so one internet connection can set up at most 10 new Macs a day; past that, RichOS says how long until this Mac can be set up instead of asking you to try again shortly
+- Changed Bust a bug, Request a feature and RichDoctor so one internet connection sends at most 10 reports and ideas a day; the rest stay saved on your Mac and go out by themselves after midnight UTC
+- Improved reports and ideas that waited on your Mac while you were offline: they now all go out as soon as you are back online instead of some waiting a few more minutes
+- Improved Control-Option-S in RichDesktop when apps are slow to move: the zoom keeps moving until your windows are in place instead of seeming to stop just short of the end
+- Fixed reply notifications in the RichConnect app being lost when Apple's or Google's notification service had an outage or a new reply came in while an earlier notification was being retried; they are now retried for up to six hours
+- Fixed RichDesktop's compact icons disappearing when you locked or unlocked your Mac
+- Fixed RichDesktop's compact icons staying hidden after an update until you showed the Desktop; they now come back by themselves without taking you out of the app you're in
+- [technical] Added to RichDoctor's reports whether RichDesktop kept a compact icon because its window only seemed to move or let it go because the app really reopened the window
+
 ## 1.3.15-nightly.20261212.157
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15-nightly.20261212.157)
