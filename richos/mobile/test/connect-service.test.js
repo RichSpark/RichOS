@@ -145,6 +145,49 @@ test('managed artifact preserves only server secrets and packages the tested ser
   assert.throws(()=>managedArtifact({...profile,domain:'https://example.com'}),/Invalid/);
 });
 
+test('deploy applies the schema, uploads the exact modules keeping the secrets, and reads back bindings, hashes and health', async () => {
+  const { deploy, managedArtifact } = await import('../cli/connect.mjs');
+  const profile = { accountId:'a'.repeat(32),zoneId:'b'.repeat(32),databaseId:'11111111-2222-3333-4444-555555555555',domain:'example.com',worker:'richos-connect',capacity:1000 };
+  const artifact = managedArtifact(profile), seen = [], statements = [];
+  const secrets = [{name:'CF_API_TOKEN',type:'secret_text'},{name:'APNS_SANDBOX_KEY',type:'secret_text'}];
+  let uploaded = null, subdomain, schedules, tamper = false;
+  const ok = result => new Response(JSON.stringify({success:true,result}));
+  const fake = async (url, init = {}) => {
+    const path = url.replace(`https://api.cloudflare.com/client/v4/accounts/${profile.accountId}`,''), method = init.method || 'GET';
+    seen.push(`${method} ${path.startsWith('/d1/') ? '/d1/query' : path}`);
+    if (path.endsWith('/query')) { statements.push(JSON.parse(init.body).sql); return ok([{success:true,results:[],meta:{changes:0}}]); }
+    if (path === '/workers/scripts/richos-connect/settings') return ok({ bindings: uploaded
+      ? [...artifact.metadata.bindings, ...secrets] : [{name:'ENROLLMENT_OPEN',type:'plain_text',text:'false'}, ...secrets], logpush:false, tail_consumers:[] });
+    if (path.endsWith('/deployments')) return ok({deployments:[{versions:[{version_id:uploaded?'new':'old',percentage:100}]}]});
+    if (method === 'PUT' && path === '/workers/scripts/richos-connect') { uploaded = init.body; return ok({id:'richos-connect'}); }
+    if (path.endsWith('/subdomain')) { subdomain = JSON.parse(init.body); return ok({}); }
+    if (path.endsWith('/schedules')) { schedules = JSON.parse(init.body); return ok({}); }
+    if (path.endsWith('/content/v2')) {
+      const form = new FormData();
+      for (const m of artifact.modules) form.append(m.name, new Blob([tamper && m.name === 'connect/store.mjs' ? m.source + ' ' : m.source]), m.name);
+      return new Response(form);
+    }
+    if (path === '/workers/domains?service=richos-connect') return ok([{hostname:'connect.example.com'}]);
+    if (url === 'https://connect.example.com/healthz') return new Response(JSON.stringify({service:'richos-connect',protocol:1,ready:true}));
+    return new Response('{}',{status:404});
+  };
+  const result = await deploy(profile, { token:'t', fetch:fake });
+  assert(statements.length >= 5 && statements.every(sql => /^CREATE (TABLE|INDEX) IF NOT EXISTS/.test(sql)), 'only the idempotent schema runs');
+  assert(seen.indexOf('POST /d1/query') < seen.indexOf('PUT /workers/scripts/richos-connect'), 'the schema goes before the upload');
+  assert.deepEqual(JSON.parse(await uploaded.get('metadata').text()), artifact.metadata);
+  for (const m of artifact.modules) assert.equal(await uploaded.get(m.name).text(), m.source);
+  assert(![...uploaded.keys()].some(k => /TOKEN|KEY$/.test(k)), 'no secret goes into the upload');
+  assert.deepEqual(subdomain, {enabled:false,previews_enabled:false});
+  assert.deepEqual(schedules, [{cron:'*/5 * * * *'}]);
+  assert.deepEqual(result.secretsKept, ['APNS_SANDBOX_KEY','CF_API_TOKEN']);
+  assert(result.bindings.includes('HOST_CAPACITY=1000') && !result.bindings.some(b => b.startsWith('ENROLLMENT_OPEN')));
+  assert.equal(result.previous, 'old@100%'); assert.equal(result.version, 'new@100%');
+  assert.equal(result.health['connect.example.com'].ready, true);
+  uploaded = null; tamper = true;
+  await assert.rejects(deploy(profile, { token:'t', fetch:fake }), /connect\/store\.mjs read back as/);
+  await assert.rejects(deploy({...profile, worker:undefined}, { token:'t', fetch:fake }), /names no Worker/);
+});
+
 test('provider uses Worker-compatible manual redirects and rejects redirect responses', async () => {
   const { Provider } = await import('../service/connect/provider.mjs');
   const provider = new Provider({CF_API_TOKEN:'fixture'}, async (_url, options) => {

@@ -66,7 +66,59 @@ export function managedArtifact(profile) {
   };
 }
 
+// The whole managed rollout from CONNECT.md "Deployment", in order: the idempotent schema, the
+// exact upload (the Worker's secrets are kept by keep_bindings, never read or sent), workers.dev
+// and previews off, the reconciliation schedule, then readback of bindings, module hashes,
+// logging and HTTPS health on every Custom Domain of the Worker. Prints the version it replaced.
+export async function deploy(profile, { token, fetch: fetchImpl = fetch } = {}) {
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(profile.worker || '')) throw Error('The profile names no Worker');
+  const artifact = managedArtifact(profile), { cloudflare, d1 } = await import('./report.mjs');
+  const api = cloudflare(profile.accountId, token, fetchImpl), query = d1(profile, token, fetchImpl);
+  const script = `/workers/scripts/${profile.worker}`;
+  const version = async () => (await api('GET', `${script}/deployments`))?.deployments?.[0]?.versions?.map(v => `${v.version_id}@${v.percentage}%`).join(',') || null;
+  const before = await api('GET', `${script}/settings`), previous = await version();
+  const secrets = (before.bindings || []).filter(b => b.type === 'secret_text').map(b => b.name).sort();
+  const schema = readFileSync(new URL('../service/connect/schema.sql', import.meta.url), 'utf8');
+  for (const statement of schema.split('\n').filter(line => !line.startsWith('--')).join('\n').split(';').map(s => s.trim()).filter(Boolean)) await query(statement);
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify(artifact.metadata)], { type: 'application/json' }));
+  for (const module of artifact.modules) form.append(module.name, new Blob([module.source], { type: module.type }), module.name);
+  await api('PUT', script, form, null);
+  await api('POST', `${script}/subdomain`, artifact.subdomain);
+  await api('PUT', `${script}/schedules`, artifact.schedules);
+  const settings = await api('GET', `${script}/settings`);
+  const bindings = (settings.bindings || []).map(b => b.type === 'plain_text' ? `${b.name}=${b.text}` : `${b.name}:${b.type}`).sort();
+  const expected = [...artifact.metadata.bindings.map(b => b.type === 'plain_text' ? `${b.name}=${b.text}` : `${b.name}:${b.type}`), ...secrets.map(name => `${name}:secret_text`)].sort();
+  if (JSON.stringify(bindings) !== JSON.stringify(expected)) throw Error(`Bindings read back as ${bindings.join(', ')}`);
+  if (settings.logpush || (settings.tail_consumers || []).length || settings.observability?.enabled) throw Error('Logs, Logpush or tails are not off');
+  const content = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${profile.accountId}${script}/content/v2`, { redirect: 'error', headers: { Authorization: `Bearer ${token}` } });
+  if (!content.ok) throw Error(`Cloudflare module readback failed (HTTP ${content.status})`);
+  const live = await content.formData(), modules = [];
+  for (const module of artifact.modules) {
+    const part = live.get(module.name), sha256 = part === null ? null : createHash('sha256').update(typeof part === 'string' ? part : await part.text()).digest('hex');
+    if (sha256 !== module.sha256) throw Error(`Module ${module.name} read back as ${sha256}, expected ${module.sha256}`);
+    modules.push({ name: module.name, sha256 });
+  }
+  const hostnames = ((await api('GET', `/workers/domains?service=${profile.worker}`)) || []).map(d => d.hostname).sort();
+  if (!hostnames.length) throw Error('The Worker has no Custom Domain to check health on');
+  const health = {};
+  for (const hostname of hostnames) {
+    for (let i = 0; i < 10 && health[hostname]?.ready !== true; i++) {
+      if (i) await new Promise(resolve => setTimeout(resolve, 3000));
+      health[hostname] = await (await fetchImpl(`https://${hostname}/healthz`, { redirect: 'error' }).catch(() => null))?.json().catch(() => null) ?? null;
+    }
+    if (health[hostname]?.ready !== true) throw Error(`https://${hostname}/healthz did not answer ready`);
+  }
+  return { worker: profile.worker, previous, version: await version(), modules, bindings, secretsKept: secrets, schedules: artifact.schedules, health };
+}
+
 export async function command(action, file) {
+  if (action === 'deploy') {
+    const tokenFile = process.env.RICHOS_CONNECT_TOKEN_FILE;
+    if (!tokenFile || !file) throw Error('Expected: RICHOS_CONNECT_TOKEN_FILE=<0600 Cloudflare token file> connect deploy <private-profile.json>');
+    const { readToken } = await import('./report.mjs');
+    return deploy(JSON.parse(readFileSync(file, 'utf8')), { token: readToken(tokenFile) });
+  }
   if (action === 'lab-check') {
     if (!file) throw Error('Live proof state requires an explicit file');
     file = validateStorage(file);
@@ -79,6 +131,6 @@ export async function command(action, file) {
   }
   if (action?.startsWith("lab-")) return (await import("../dev/connect-lab.mjs")).lab(action, file);
   if (action === 'managed-artifact' && file) return managedArtifact(JSON.parse(readFileSync(file, 'utf8')));
-  if (action !== 'artifact') throw Error('Expected connect artifact or managed-artifact <profile.json>. This command prepares an upload; it does not deploy.');
+  if (action !== 'artifact') throw Error('Expected connect artifact, managed-artifact <profile.json> or deploy <profile.json>.');
   return artifact();
 }
