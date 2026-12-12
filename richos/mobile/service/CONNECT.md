@@ -23,7 +23,7 @@ Phone authentication remains enforced on the Mac. The control service's device-k
 
 ## Deployment
 
-Apply `connect/schema.sql` to D1. Prepare an upload with `node richos/mobile/cli/mobile.mjs connect managed-artifact <private-profile.json>`. Keep account identifiers and operational evidence in the private repository. Upload the exact modules and metadata, preserve `secret_text` bindings and configure the returned schedule. Disable workers.dev, preview URLs, request logging and tracing. Verify source hashes, bindings and HTTPS health after deployment. Health indicates configuration readiness, not that a particular Mac is reachable.
+Apply `connect/schema.sql` to D1. Prepare an upload with `node richos/mobile/cli/mobile.mjs connect managed-artifact <private-profile.json>`. Keep account identifiers and operational evidence in the private repository. Upload the exact modules and metadata, preserve `secret_text` bindings and configure the returned schedule. Disable workers.dev, preview URLs, request logging and tracing. Verify source hashes, bindings and HTTPS health after deployment. `RICHOS_CONNECT_TOKEN_FILE=<0600 Cloudflare token file> node richos/mobile/cli/mobile.mjs connect deploy <private-profile.json>` does all of this in order (schema, upload keeping the secrets, workers.dev and previews off, schedule) and refuses unless the bindings, module hashes, logging settings and every Custom Domain's `/healthz` read back as uploaded; it prints the version it replaced, for rollback. Health indicates configuration readiness, not that a particular Mac is reachable.
 
 The Free-plan rate limiter is a per-location abuse bound, not a global quota. `HOST_CAPACITY` bounds resource allocations independently. Conversation traffic bypasses Worker invocations.
 

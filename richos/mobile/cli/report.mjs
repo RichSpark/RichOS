@@ -157,7 +157,7 @@ export async function operate(action, profile, args, { token, fetch: fetchImpl =
   throw Error('Unknown report operator action');
 }
 
-function cloudflare(accountId, token, fetchImpl) {
+export function cloudflare(accountId, token, fetchImpl) {
   return async (method, path, body, type = 'application/json') => {
     const response = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${accountId}${path}`, { method, redirect: 'error',
       headers: { Authorization: `Bearer ${token}`, ...(type && body !== undefined ? { 'Content-Type': type } : {}) },

@@ -60,7 +60,9 @@ test('CLI prepares the exact runnable upload without credentials or remote opera
   assert.equal(createHash('sha256').update(source).digest('hex'), artifact.sha256);
   const uploaded = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
   assert.equal((await uploaded.default.fetch(new Request('https://connect.example.com/healthz'))).status, 200);
-  const unknown = spawnSync(process.execPath, [cli, 'connect', 'deploy'], { env, encoding: 'utf8', timeout: 15000 });
-  assert.equal(unknown.status, 1);
-  assert.match(unknown.stderr, /does not deploy/);
+  // Preparing an artifact never deploys; `connect deploy` refuses before any remote call without its token file.
+  const { RICHOS_CONNECT_TOKEN_FILE: _unset, ...bare } = env;
+  const refused = spawnSync(process.execPath, [cli, 'connect', 'deploy'], { env: bare, encoding: 'utf8', timeout: 15000 });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /RICHOS_CONNECT_TOKEN_FILE/);
 });
