@@ -19,7 +19,7 @@ const routes = new Set(['POST /v1/hosts', 'GET /v1/host', 'DELETE /v1/host', 'PO
 function configured(env) {
   return !!(env.DB && env.CF_API_TOKEN && /^[a-f0-9]{32}$/.test(env.CF_ACCOUNT_ID)
     && /^[a-f0-9]{32}$/.test(env.CF_ZONE_ID) && /^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$/.test(env.CONNECT_DOMAIN)
-    && env.REQUEST_LIMIT && Number.isInteger(Number(env.HOST_CAPACITY)) && Number(env.HOST_CAPACITY) > 0);
+    && env.REQUEST_LIMIT && env.SETUP_LIMIT && Number.isInteger(Number(env.HOST_CAPACITY)) && Number(env.HOST_CAPACITY) > 0);
 }
 
 export async function handle(request, env, ports = {}) {
@@ -47,6 +47,9 @@ export async function handle(request, env, ports = {}) {
     let host = await store.get(identity.id);
     if (!host && !['/v1/hosts','/v1/push/hosts'].includes(url.pathname)) return json(404, { error: 'not_found' });
     if (!host) {
+      // Setting up a new Mac has its own per-address limit (SETUP_LIMIT): each new Mac signs with a
+      // fresh key, so the per-identity limit above never applies to it, and a real user does it once.
+      if (!(await env.SETUP_LIMIT.limit({ key: 'ip:' + key })).success) return json(429, { error: 'rate_limited' });
       host = await store.enroll(identity, env.CONNECT_DOMAIN, Number(env.HOST_CAPACITY), url.pathname === '/v1/push/hosts');
       // The one reason a signed Mac is not enrolled: the operator's HOST_CAPACITY is used up.
       if (!host) return json(503, { error: 'capacity_reached' });

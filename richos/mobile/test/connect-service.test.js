@@ -110,6 +110,32 @@ test('closed route surface, body limits and rate limits do not reach the provide
   assert.equal(f.calls.length,0);
 });
 
+test('new-Mac setup has its own per-address limit; an existing Mac keeps working past it', async t => {
+  // One setup per address per minute (SETUP_LIMIT 1 per 60 s): a fresh key never meets the
+  // per-identity limit, so without this one address could take the whole HOST_CAPACITY.
+  const f=await fixture(t), a=await f.identity(), b=await f.identity(), c=await f.identity(), keys=[];
+  let used=0; f.env.SETUP_LIMIT.limit=async({key})=>{keys.push(key);return {success:++used<=1}};
+  assert.equal((await f.send(await a.request('POST','/v1/hosts'))).status,200);
+  const refused=await f.send(await b.request('POST','/v1/hosts'));
+  assert.equal(refused.status,429); assert.deepEqual(await refused.json(),{error:'rate_limited'});
+  assert.equal(refused.headers.get('Retry-After'),'60');
+  assert.equal((await f.send(await c.request('POST','/v1/push/hosts'))).status,429,'push-only setup creates a host too');
+  assert.equal(await f.store.get(b.id),null); assert.equal(await f.store.get(c.id),null);
+  assert.equal(f.tunnels.size,1,'a refused setup reaches no provider');
+  // The Mac that is already set up: re-enable, status, token, device, push and disable all still work.
+  const calls=keys.length;
+  assert.equal((await f.send(await a.request('POST','/v1/hosts'))).status,200);
+  assert.equal((await f.send(await a.request('GET','/v1/host'))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/host/token'))).status,200);
+  assert.equal((await f.send(await a.request('PUT','/v1/host/device',JSON.stringify({generation:1,deviceKeyHash:'d'.repeat(64)})))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/push/hosts'))).status,200);
+  assert.equal((await f.send(await a.request('DELETE','/v1/host'))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/hosts'))).status,200,'re-enabling an existing Mac is not a setup');
+  assert.equal(keys.length,calls,'only a request that would create a host consults the setup limit');
+  // The counter key is the hashed address, never the address itself.
+  assert(keys.every(key=>/^ip:[a-f0-9]{64}$/.test(key) && !key.includes('192.0.2.1')),keys.join());
+});
+
 test('provider adapter fixes the loopback origin and refuses deletion of another DNS target', async () => {
   const { Provider }=await import('../service/connect/provider.mjs');
   const calls=[];

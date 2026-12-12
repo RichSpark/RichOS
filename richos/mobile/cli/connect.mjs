@@ -49,6 +49,9 @@ export function managedArtifact(profile) {
       bindings: [
         { name: 'DB', type: 'd1', id: profile.databaseId },
         { name: 'REQUEST_LIMIT', type: 'ratelimit', namespace_id: '18443', simple: { limit: 60, period: 60 } },
+        // New-Mac setup per internet address: 1 a minute (the limiter's periods are 10 or 60 seconds),
+        // so at most 60 an hour; one user sets up a Mac once. CONNECT.md "Deployment".
+        { name: 'SETUP_LIMIT', type: 'ratelimit', namespace_id: '18444', simple: { limit: 1, period: 60 } },
         ...Object.entries({ CF_ACCOUNT_ID: profile.accountId, CF_ZONE_ID: profile.zoneId, CONNECT_DOMAIN: profile.domain,
           HOST_CAPACITY: String(profile.capacity),
           ...(push.teamId ? {APNS_TEAM_ID:push.teamId,APNS_TOPICS:(push.topics || []).join(',')} : {}),
