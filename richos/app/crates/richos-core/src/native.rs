@@ -843,8 +843,23 @@ fn finish_native_turn(inputs: Vec<PendingTurn>, frame: Value) {
     }
 }
 
+// The reader can finish and drop its receiver between writing the interrupt
+// and waking the local drain. Only a cancellation consumed by this very
+// prompt can stand in for a missed wake.
+#[derive(Clone)]
+struct PromptSink {
+    tx: Sender<ChunkMsg>,
+    cancel_acknowledged: Arc<AtomicBool>,
+}
+
+impl PromptSink {
+    fn wake_for_cancel(&self) -> bool {
+        self.tx.send(ChunkMsg::Cancel).is_ok() || self.cancel_acknowledged.load(Ordering::Acquire)
+    }
+}
+
 enum TurnSink {
-    Prompt(Sender<ChunkMsg>),
+    Prompt(PromptSink),
     Input {
         completed: Box<dyn FnOnce(crate::steering::InputOutcome) + Send>,
         started: Option<Box<dyn FnOnce() + Send>>,
@@ -992,7 +1007,7 @@ impl PendingTurn {
 
     fn send(&mut self, chunk: ChunkMsg, frame: &Value) -> bool {
         match &mut self.sink {
-            TurnSink::Prompt(sink) => sink.send(chunk).is_ok(),
+            TurnSink::Prompt(sink) => sink.tx.send(chunk).is_ok(),
             TurnSink::Input { limit, overload, .. } => {
                 if frame.get("parent_tool_use_id").is_none_or(Value::is_null) {
                     if let Some(refusal) = usage_limit_signal(frame) { *limit = Some(refusal); }
@@ -1016,7 +1031,7 @@ impl PendingTurn {
             frame = json!({"type":"result","is_error":true,"errors":[error]});
         }
         match self.sink {
-            TurnSink::Prompt(sink) => { let _ = sink.send(ChunkMsg::Done(frame)); }
+            TurnSink::Prompt(sink) => { let _ = sink.tx.send(ChunkMsg::Done(frame)); }
             TurnSink::Input { completed, limit, overload, .. } => {
                 let result = if let Some(limit) = limit {
                     Err(NativeError::Protocol(limit.error(&frame.to_string())))
@@ -3393,15 +3408,13 @@ impl NativeClient {
         let Some((request_id, prompt)) = held else {
             return self.enqueue_prepared(text, Some(prepare), complete);
         };
-        let (tx, rx): (Sender<ChunkMsg>, Receiver<ChunkMsg>) = channel();
-        let command_uuid = uuid::Uuid::new_v4().to_string();
-        let response = NativeResponse { rx, command_uuid: command_uuid.clone(),
-            current_prompt: self.current_prompt.clone(), session_id: self.session_id.clone() };
+        let (sink, response) = NativeResponse::channel(self.current_prompt.clone(), self.session_id.clone());
+        let command_uuid = response.command_uuid.clone();
         {
             let mut current = self.current_prompt.lock().unwrap();
             if self.reader_closed.load(Ordering::SeqCst) { return Err(NativeError::Closed); }
             current.push(PendingTurn {
-                sink: TurnSink::Prompt(tx), command_uuid: command_uuid.clone(), prompt_text: prompt,
+                sink: TurnSink::Prompt(sink), command_uuid: command_uuid.clone(), prompt_text: prompt,
                 hook_request_id: Some(request_id.clone()), prepare: None, complete,
                 preparation_error: None, phase: TurnPhase::Running, child_names_turns: false,
                 awaiting_connection: false, continued_as: None,
@@ -3815,10 +3828,8 @@ impl NativeClient {
     }
 
     fn enqueue_prepared(&self, text: &str, prepare: Option<NativePreparation>, complete: Option<NativeCompletion>) -> Result<NativeResponse, NativeError> {
-        let (tx, rx): (Sender<ChunkMsg>, Receiver<ChunkMsg>) = channel();
-        let command_uuid = uuid::Uuid::new_v4().to_string();
-        let response = NativeResponse { rx, command_uuid: command_uuid.clone(),
-            current_prompt: self.current_prompt.clone(), session_id: self.session_id.clone() };
+        let (sink, response) = NativeResponse::channel(self.current_prompt.clone(), self.session_id.clone());
+        let command_uuid = response.command_uuid.clone();
         let content = vec![json!({"type":"text","text":text})];
         let msg = json!({
             "type": "user",
@@ -3832,7 +3843,7 @@ impl NativeClient {
             // Managed inputs check their own Stop at native admission. A Stop on the
             // preceding input cannot refuse a newly submitted request.
             if prepare.is_none() && operation.active && operation.requested {
-                let _ = tx.send(ChunkMsg::Done(json!({"type":"result","stop_reason":STOP_REASON_CANCELLED})));
+                let _ = sink.tx.send(ChunkMsg::Done(json!({"type":"result","stop_reason":STOP_REASON_CANCELLED})));
                 return Ok(response);
             }
             {
@@ -3844,7 +3855,7 @@ impl NativeClient {
                 // 47; see `PendingTurn::child_names_turns`).
                 let child_names_turns = self.reader_state.lock().unwrap().turns_named_by_the_child;
                 current.push(PendingTurn {
-                    sink: TurnSink::Prompt(tx),
+                    sink: TurnSink::Prompt(sink),
                     command_uuid: command_uuid.clone(),
                     prompt_text: text.to_string(), hook_request_id: None,
                     prepare,
@@ -3872,18 +3883,27 @@ impl NativeClient {
 /// The existing native result stream for one submitted input. It owns no session lease.
 pub(crate) struct NativeResponse {
     rx: Receiver<ChunkMsg>,
+    cancel_acknowledged: Arc<AtomicBool>,
     command_uuid: String,
     current_prompt: Arc<Mutex<Vec<PendingTurn>>>,
     session_id: String,
 }
 
 impl NativeResponse {
+    fn channel(current_prompt: Arc<Mutex<Vec<PendingTurn>>>, session_id: String) -> (PromptSink, Self) {
+        let (tx, rx) = channel();
+        let cancel_acknowledged = Arc::new(AtomicBool::new(false));
+        let sink = PromptSink { tx, cancel_acknowledged: cancel_acknowledged.clone() };
+        let command_uuid = uuid::Uuid::new_v4().to_string();
+        (sink, Self { rx, cancel_acknowledged, command_uuid, current_prompt, session_id })
+    }
+
     pub(crate) fn wait(self, on_item: &mut dyn FnMut(TurnItem)) -> Result<String, NativeError> {
         self.wait_until(on_item, None)
     }
 
     fn wait_until(self, on_item: &mut dyn FnMut(TurnItem), keep_alive_deadline: Option<std::time::Instant>) -> Result<String, NativeError> {
-        let Self { rx, command_uuid, current_prompt, session_id } = self;
+        let Self { rx, cancel_acknowledged, command_uuid, current_prompt, session_id } = self;
         // THE shared per-turn counter (§1.4 G1). Advanced only when an item is actually
         // delivered — a frame that normalizes to nothing consumes no position.
         let mut seq: u64 = 0;
@@ -4000,9 +4020,8 @@ impl NativeResponse {
                     seq += 1;
                 }
                 Ok(ChunkMsg::Cancel) => {
-                    // The interrupt has already gone out (`NativeCancelHandle::cancel` writes
-                    // it BEFORE waking us, so a fast agent's `result` cannot arrive before
-                    // the deadline exists). All this arm does is start the clock.
+                    // The interrupt was written first. Start the grace period
+                    // if the terminal result has not already ended this wait.
                     cancel_deadline.get_or_insert_with(|| std::time::Instant::now() + cancel_grace());
                 }
                 Ok(ChunkMsg::Done(result)) => {
@@ -4017,7 +4036,11 @@ impl NativeResponse {
                             .map(Value::to_string).unwrap_or_else(|| reason.clone());
                         return Err(NativeError::Protocol(limit.error(&detail)));
                     }
-                    return native_result(&result);
+                    let answer = native_result(&result);
+                    if matches!(&answer, Ok(reason) if reason == STOP_REASON_CANCELLED) {
+                        cancel_acknowledged.store(true, Ordering::Release);
+                    }
+                    return answer;
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     // The interrupt grace or hidden reply deadline elapsed. Detach the sink so
@@ -4209,10 +4232,8 @@ impl TurnCancel for NativeCancelHandle {
                 if std::fs::remove_file(grant.path()).is_err() { self.process_fence.kill(); }
             }
         }
-        // Take the sink FIRST so the ordering is unambiguous: interrupt out, then wake. The
-        // reverse order would let a very fast agent's `result` overtake the wake, and the
-        // loop would return `end_turn` for a turn the CEO stopped. Measured: the agent acked
-        // the interrupt in 0.9 ms, so this race is real rather than theoretical.
+        // Snapshot the active sinks before writing. The child may reply and
+        // remove them from current_prompt before the write even returns.
         let (finished, completion)=channel();
         let (sinks, running): (Vec<_>, bool) = {
             let mut inputs = self.current_prompt.lock().unwrap();
@@ -4246,7 +4267,7 @@ impl TurnCancel for NativeCancelHandle {
         });
         let wrote = NativeClient::write_line(&self.stdin, &request).is_ok();
         let no_waiter = sinks.is_empty();
-        let woke = sinks.into_iter().fold(no_waiter, |woke, sink| sink.send(ChunkMsg::Cancel).is_ok() || woke);
+        let woke = sinks.into_iter().fold(no_waiter, |woke, sink| sink.wake_for_cancel() || woke);
         // Native writes the interruption into its own history before the terminal result,
         // after its interrupt ACK. Let the existing completion/grace boundary finish first.
         // Completion may need this same lock to revoke scopes, so never wait holding it.
@@ -5454,6 +5475,26 @@ impl Cognition for NativeCognition {
 #[cfg(test)]
 pub(crate) mod native_driver_tests {
     use super::*;
+
+    #[test]
+    fn only_a_consumed_cancellation_can_replace_a_late_wake() {
+        let prompt = || NativeResponse::channel(Arc::new(Mutex::new(Vec::new())), String::new());
+        let (cancel, response) = prompt();
+        let (other, finished) = prompt();
+        cancel.tx.send(ChunkMsg::Done(json!({
+            "type": "result", "terminal_reason": "aborted_streaming", "is_error": true
+        }))).unwrap();
+        // Force the fast-child ordering. The receiver is gone before either wake.
+        assert_eq!(response.wait(&mut |_| {}).unwrap(), STOP_REASON_CANCELLED);
+        other.tx.send(ChunkMsg::Done(json!({"type":"result", "stop_reason":"end_turn"}))).unwrap();
+        assert_eq!(finished.wait(&mut |_| {}).unwrap(), "end_turn");
+        assert!(cancel.wake_for_cancel());
+        assert!(!other.wake_for_cancel());
+
+        let (abandoned, receiver) = prompt();
+        drop(receiver);
+        assert!(!abandoned.wake_for_cancel());
+    }
 
     /// Process environment is shared by every test in this binary, and libtest runs them side
     /// by side. The tests below set variables to prove `child_args`/`chat_child_args` read
