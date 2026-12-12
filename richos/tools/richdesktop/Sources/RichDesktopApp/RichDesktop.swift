@@ -468,9 +468,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Recover Desktop tiles before that command changes the visible view.
         compactRestoration = Task { [weak self] in
             guard let self else { return }
+            let restoration = DesktopTiming.Span()
             let notice = await self.resumeCompactWindows()
             self.compactRestoration = nil
             if !self.preparingToQuit {
+                // A background suite launch also handles updates. Once a live
+                // window is parked its icon must be usable without a command.
+                if self.backgroundOnly && !self.desktopGestures.tiles.isEmpty {
+                    self.revealForCommand()
+                    self.refreshDocking()
+                    let tiles = self.desktopGestures.tiles.values
+                    let visible = tiles.filter { $0.panel.isVisible }.count
+                    DesktopTiming.record(.desktopReopen, span: restoration,
+                                         outcome: visible == tiles.count ? .complete : .issues,
+                                         total: tiles.count, confirmed: visible, compactReason: .liveTile)
+                }
                 self.finishLaunch()
                 if let notice { self.showFocusNotice(notice, for: .seconds(8)) }
             }
@@ -4688,8 +4700,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       let window = self.deskWindows[member], self.expandedTiles.contains(window.identity) else { return nil }
                 return window
             } : []
-            var available = await Task.detached {
-                let snapshot = WindowAccessibility.snapshot(on: coordinates.nativeFrame, reusing: pictured)
+            var parkedFrames: [WindowIdentity: CGRect] = [:]
+            for (member, frame) in parked {
+                if let identity = self.deskWindows[member]?.identity { parkedFrames[identity] = frame }
+            }
+            var available = await Task.detached(priority: openingDesktopSweep ? .high : nil) { [parkedFrames] in
+                let snapshot = WindowAccessibility.snapshot(on: coordinates.nativeFrame, reusing: pictured,
+                                                            parked: parkedFrames)
                 return WindowAccessibility.restoredWindows(restoredTiles, addingTo: snapshot)
             }.value
             guard !Task.isCancelled, self.generation == token else { return }

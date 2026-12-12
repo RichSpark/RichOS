@@ -56,7 +56,11 @@ final class CanvasPanel: NSPanel {
 /// then use the last few frames to land on their verified bounds.
 enum SweepMotion {
     static func progress(elapsed: TimeInterval) -> CGFloat {
-        1 - pow(1 + max(0, elapsed) / 0.21, -3)
+        // Keep the quick opening. If placement is slow, spend the last
+        // eighth of the motion more gradually, matching speed at the join.
+        let t = max(0, elapsed) / 0.21
+        if t <= 1 { return 1 - pow(1 + t, -3) }
+        return 1 - 1 / (8 + 12 * (t - 1))
     }
 }
 

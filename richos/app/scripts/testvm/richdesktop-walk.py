@@ -30,6 +30,8 @@ imported. It then checks, each with frames read through System Events and a pict
             the group clicked, Ungroup, Done: the store holds no group
 
 --compact-sweep PATH measures three-window handoff in a fresh 1920 x 1080 guest.
+--compact-update PATH restarts through the signed update helper before the first sweep.
+--compact-lock PATH locks and unlocks the guest with three compact windows before sweeping them.
 --compact-recovery PATH runs only the quiet launch check with a standalone signed RichDesktop.app
 under run-walk.py --no-app --engine "" in a fresh guest. Mail uses only the loopback account.
 
@@ -177,6 +179,15 @@ def require(result):
     if code:
         raise RuntimeError(text[-300:] or f"guest command exited {code}")
     return text.strip()
+
+
+def parked_at_recorded_edge(state, size, saved):
+    """The 1920-point fixture permits a one-point strip at either outside edge."""
+    x, y, w, h, minimized = state.split(", ")
+    frame = tuple(map(int, (x, y, w, h)))
+    left, top, width, height = frame
+    return (frame == saved and (width, height) == size and minimized == "false"
+            and (left + width == 1 or left == 1919) and 0 <= top < 1080)
 
 
 def sweep_handoff_ms(rows):
@@ -1082,7 +1093,71 @@ class Walk:
         require(run([HERE / "mail-account.sh", self.vm], 240))
         return app
 
-    def compact_sweep(self, bundle):
+    def lock_compact_windows(self, before, tiles):
+        """Use the signed guest's own lock screen and verify both transitions."""
+        def locked():
+            state = require(self.guest("ioreg -n Root -d1 -a | python3 -c 'import plistlib, sys; "
+                                       "s = plistlib.loads(sys.stdin.buffer.read())[\"IOConsoleUsers\"]; "
+                                       "print(any(u.get(\"CGSSessionScreenIsLocked\") for u in s))'"))
+            return state == "True"
+
+        def confirm(state):
+            deadline = time.monotonic() + 20
+            while locked() != state:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"guest lock state never reached {state}")
+                time.sleep(0.2)
+
+        if len(before) != 3 or locked():
+            raise RuntimeError("expected three compact windows on the unlocked guest")
+        require(self.osa('tell application "System Events" to keystroke "q" using {control down, command down}'))
+        confirm(True)
+        self.shot("locked")
+        during = tiles()
+        self.record("all three compact records preserved during lock", during == before)
+        if not locked():
+            raise RuntimeError("guest unlocked unexpectedly")
+        require(self.osa('tell application "System Events" to keystroke "admin"', 'delay 0.5',
+                         'tell application "System Events" to key code 36'))
+        confirm(False)
+        self.shot("unlocked")
+        after = tiles()
+        self.record("same three compact windows after unlock", after == before)
+        return after == before
+
+    def restart_compact_windows(self, app, before, tiles):
+        """Exercise the replacement helper with the suite's old process already gone."""
+        previous = int(require(self.guest("pgrep -x RichDesktop")))
+        if len(before) != 3 or not self.quit():
+            raise RuntimeError("expected three compact windows and a clean companion exit")
+        # launchd is the normal parent of the helper after the old process exits.
+        version = require(self.guest(f"plutil -extract RichOSSuiteVersion raw {app}/Contents/Info.plist"))
+        require(self.osa('tell application "System Events" to set frontmost of process "Finder" to true'))
+        require(self.guest(f"launchctl submit -l app.richos.testvm.reopen -- "
+                           f"{app}/Contents/MacOS/RichDesktop --reopen-updated {previous} {shlex.quote(version)}"))
+        deadline = time.monotonic() + 20
+        wanted = {frame for _, frame in before.values()}
+        # Only count on-screen panels. AX can also list hidden windows.
+        query = ('ObjC.import("CoreGraphics"); '
+                 'var rows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))); '
+                 'JSON.stringify(rows.filter(r => r.kCGWindowOwnerName === "RichDesktop").map(r => r.kCGWindowBounds))')
+        while True:
+            code, text = self.guest("grep updateRestart ~/Library/Logs/RichOS/richdesktop-timing.jsonl")
+            if code == 0 and any(json.loads(line).get("outcome") == "complete" for line in text.splitlines()):
+                panels = json.loads(require(self.guest("osascript -l JavaScript -e " + shlex.quote(query))))
+                visible = {(r["X"], r["Y"], r["Width"], r["Height"]) for r in panels}
+                if wanted <= visible:
+                    break
+            if time.monotonic() >= deadline:
+                self.shot("restart-missing")
+                raise RuntimeError("update did not restore all compact icons automatically")
+            time.sleep(0.2)
+        self.record("same icons after automatic update restart", tiles() == before)
+        self.record("quiet restart leaves Finder active",
+                    require(self.osa('tell application "System Events" to return name of first process whose frontmost is true')) == "Finder")
+        self.shot("restart")
+
+    def compact_sweep(self, bundle, *, lock=False, update=False):
         """Open three compact windows with real gestures in a 1920 x 1080 guest."""
         app = self.stage_companion(bundle)
         require(run([HERE / "guest.sh", self.vm, "--push", HERE / "hid-key.py", "/Users/admin/key.py"], 90))
@@ -1098,9 +1173,11 @@ class Walk:
         def drag(x, y, end_x, end_y):
             require(self.pointer(f"{x},{y}", f"{end_x},{end_y}", "--step", "13", "--rest", "0.35"))
 
+        def records():
+            return json.loads(require(self.guest('cat "$HOME/Library/Application Support/RichDesktop/Compact Windows.json"')))
+
         def tiles():
-            records = require(self.guest('cat "$HOME/Library/Application Support/RichDesktop/Compact Windows.json"'))
-            return {row["bundle"]: (row["identity"], tuple(map(int, rect(row["frame"])))) for row in json.loads(records)}
+            return {row["bundle"]: (row["identity"], tuple(map(int, rect(row["frame"])))) for row in records()}
 
         shortcut(2)
         original_sizes = {}
@@ -1112,7 +1189,7 @@ class Walk:
             require(self.osa(f'tell application "System Events" to tell process "{name}" to set frontmost to true'))
             require(self.set_frame(name, 120, 120, 960, 610))
             x, y, w, h = map(int, next(frame for (owner, _), frame in self.frames().items() if owner == name))
-            original_sizes[name] = (w, h)
+            original_sizes[name] = (bundle_id, (w, h))
             shortcut(15)
             drag(x+w-2, y+h//2, x+139, y+h//2)
             _, (x, y, w, h) = tiles()[bundle_id]
@@ -1123,18 +1200,24 @@ class Walk:
             drag(x+w//2, y+h//2, left+w//2, top+h//2)
 
         before = tiles()
-        # A window may shift behind its icon without coming back on screen.
-        # Change only its vertical position, leaving the stored frame stale.
-        def mail_origin():
-            state = require(self.osa('tell application "System Events" to tell process "Mail" '
-                                     'to return position of window 1'))
-            return tuple(map(int, state.split(", ")))
-
-        left, top = mail_origin()
-        require(self.osa('tell application "System Events" to tell process "Mail" '
-                         f'to set position of window 1 to {{{left}, {top - 30}}}'))
-        self.record("Mail shifted along its parked edge", mail_origin() == (left, top - 30))
         self.shot("compact")
+        if update:
+            self.restart_compact_windows(app, before, tiles)
+        elif lock:
+            if not self.lock_compact_windows(before, tiles):
+                return
+        else:
+            # A window may shift behind its icon without coming back on screen.
+            # Change only its vertical position, leaving the stored frame stale.
+            def mail_origin():
+                state = require(self.osa('tell application "System Events" to tell process "Mail" '
+                                         'to return position of window 1'))
+                return tuple(map(int, state.split(", ")))
+
+            left, top = mail_origin()
+            require(self.osa('tell application "System Events" to tell process "Mail" '
+                             f'to set position of window 1 to {{{left}, {top - 30}}}'))
+            self.record("Mail shifted along its parked edge", mail_origin() == (left, top - 30))
         shortcut(1)
         drag(1260, 175, 1820, 840)
         deadline = time.monotonic() + 10
@@ -1143,6 +1226,7 @@ class Walk:
             rows = [json.loads(line) for line in text.splitlines()]
             if any(r["operation"] == "desktopHandoff" for r in rows) or time.monotonic() >= deadline:
                 break
+        (self.out / "sweep-timing.jsonl").write_text(text + "\n")
         self.shot("working")
         delay = sweep_handoff_ms(rows)
         handoff = next((r for r in rows if r["operation"] == "desktopHandoff"), {})
@@ -1159,12 +1243,25 @@ class Walk:
         self.record("Step Out", self.status_menu("Step Out"))
         self.shot("returned")
         self.record("same three compact identities and frames after Step Out", len(before) == 3 and tiles() == before)
-        for name, size in original_sizes.items():
+        parked = {row["bundle"]: rect(row["observed"]) for row in records() if row.get("observed")}
+        for name, (bundle_id, size) in original_sizes.items():
             state = require(self.osa(f'tell application "System Events" to tell process "{name}" to return '
                                      '{position of window 1, size of window 1, value of attribute "AXMinimized" of window 1}'))
-            x, _, w, h, minimized = state.split(", ")
             self.record(f"{name} parked at original size without minimizing",
-                        (int(w), int(h)) == size and int(x) + int(w) == 1 and minimized == "false", state)
+                        parked_at_recorded_edge(state, size, parked.get(bundle_id)), state)
+
+        if lock:
+            # A real external move must still retire just the reopened window.
+            require(self.set_frame("Mail", 120, 120))
+            remaining = {key: value for key, value in before.items() if key != "com.apple.mail"}
+            deadline = time.monotonic() + 8
+            while tiles() != remaining and time.monotonic() < deadline:
+                time.sleep(0.2)
+            self.record("only reopened Mail loses its icon", len(remaining) == 2 and tiles() == remaining)
+            text = require(self.guest("cat ~/Library/Logs/RichOS/richdesktop-timing.jsonl"))
+            events = [json.loads(line) for line in text.splitlines()]
+            self.record("RichDoctor source confirms the external move",
+                        any(r.get("compactReason") == "appReopened" and r.get("confirmed") == 1 for r in events))
 
     def compact_recovery(self, bundle):
         """Model the state after a lost record. No guest preferences or records are deleted."""
@@ -1246,6 +1343,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("vm")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--compact-update", type=Path, help="restore all icons via the update helper and sweep")
+    parser.add_argument("--compact-lock", type=Path, help="lock and unlock the guest before the compact sweep")
     parser.add_argument("--compact-sweep", type=Path, help="sweep Mail, Calendar and Notes with a signed app")
     parser.add_argument("--compact-recovery", type=Path, help="only quiet-start Mail recovery with a signed app")
     parser.add_argument("--laptop", action="store_true", help="the 1280 x 800 primary fixture (TESTVM_DISPLAY=1280x800)")
@@ -1255,10 +1354,14 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     walk = Walk(args.vm, args.out)
-    default = not any((args.save_view_copy, args.laptop, args.arrange, args.fixes, args.compact_recovery, args.compact_sweep))
+    default = not any((args.save_view_copy, args.laptop, args.arrange, args.fixes, args.compact_recovery, args.compact_sweep, args.compact_lock, args.compact_update))
     gone = False
     try:
-        if args.compact_sweep:
+        if args.compact_update:
+            walk.compact_sweep(args.compact_update, update=True)
+        elif args.compact_lock:
+            walk.compact_sweep(args.compact_lock, lock=True)
+        elif args.compact_sweep:
             walk.compact_sweep(args.compact_sweep)
         elif args.save_view_copy:
             walk.save_view_copy()

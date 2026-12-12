@@ -306,23 +306,53 @@ final class DesktopGestures: NSObject {
         }))
     }
 
+    private var checkingReopens = Set<WindowIdentity>()
+    private var unconfirmedReopens = Set<WindowIdentity>()
+
+    // The lock animation scales WindowServer rectangles without moving the
+    // windows. Require the app itself to confirm any apparent reopening.
+    nonisolated static func confirmedReopen(_ candidate: WindowOrderEntry, native: CGRect?,
+                                            current: WindowOrderEntry?) -> Bool {
+        native == candidate.frame && current == candidate
+    }
+
     func forgetReopenedTiles(in stack: @autoclosure () -> [WindowOrderEntry]) {
         guard visible, !tiles.isEmpty else { return }
         let stack = stack()
-        let gone = tiles.values.filter { tile in
-            if tile.window.application.isTerminated { return true }
-            guard let row = stack.first(where: { $0.number == tile.window.identity.number &&
-                                                  $0.process == tile.window.identity.process }),
-                  row.frame != tile.parkedFrame else { return false }
-            return displays.contains { row.frame.intersection($0.nativeFrame).width > 1 }
-        }
-        for tile in gone {
-            let identity = tile.window.identity
-            remove(identity)
-            if !tile.window.application.isTerminated || !compactRecords.contains(where: {
-                $0.identity.identity == identity && $0.canRecoverOnRelaunch
-            }) {
-                clearRecord(identity)
+        for tile in tiles.values {
+            let window = tile.window
+            let identity = window.identity
+            if window.application.isTerminated {
+                remove(identity)
+                if !compactRecords.contains(where: { $0.identity.identity == identity && $0.canRecoverOnRelaunch }) {
+                    clearRecord(identity)
+                }
+                continue
+            }
+            guard let row = stack.first(where: { $0.number == identity.number && $0.process == identity.process }),
+                  row.frame != tile.parkedFrame,
+                  displays.contains(where: { row.frame.intersection($0.nativeFrame).width > 1 }) else {
+                unconfirmedReopens.remove(identity)
+                continue
+            }
+            guard checkingReopens.insert(identity).inserted else { continue }
+            let span = DesktopTiming.Span()
+            Task { [weak self] in
+                let native = await Task.detached { window.currentFrame() }.value
+                guard let self else { return }
+                defer { self.checkingReopens.remove(identity) }
+                guard self.visible, let live = self.tiles[identity], live.panel === tile.panel,
+                      live.parkedFrame == tile.parkedFrame, live.display == tile.display,
+                      window.isCurrent(in: [row]) else { return }
+                let confirmed = Self.confirmedReopen(row, native: native, current: WindowAccessibility.row(row.number))
+                if confirmed || self.unconfirmedReopens.insert(identity).inserted {
+                    DesktopTiming.record(.desktopReopen, span: span, outcome: confirmed ? .complete : .unavailable,
+                                         total: 1, confirmed: confirmed ? 1 : 0,
+                                         compactReason: confirmed ? .appReopened : .unconfirmedFrame)
+                }
+                guard confirmed else { return }
+                self.remove(identity)
+                self.clearRecord(identity)
             }
         }
     }
@@ -589,6 +619,7 @@ final class DesktopGestures: NSObject {
     }
 
     func remove(_ identity: WindowIdentity) {
+        unconfirmedReopens.remove(identity)
         if selectedTile == identity || bubbleTile == identity { deselect() }
         tiles.removeValue(forKey: identity)?.panel.close()
         updateCompactEdgeTargets()

@@ -12,6 +12,7 @@ enum DesktopTiming {
 
     enum CompactReason: String, Codable {
         case exactRecord, missingRecord, changedRecord, runningWindow
+        case appReopened, unconfirmedFrame
         case liveTile, waitingForSibling, noEligibleMatch, stateChanged, noCandidate
     }
 
