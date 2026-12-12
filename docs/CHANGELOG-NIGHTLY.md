@@ -2,6 +2,15 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.15-nightly.20261212.157
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15-nightly.20261212.157)
+
+- Improved Control-Option-S in RichDesktop when every window you sweep is a compact icon on the same display: they go straight into place instead of first opening at their old size
+- Improved Control-Option-S in RichDesktop to hand you the windows as soon as they are in place instead of after its zoom finishes, even when an app cannot get as small as planned; with several windows your apps show through as the last edges grow, unless Reduce Motion or Reduce Transparency is on
+- [technical] Added to RichDoctor's reports when Control-Option-S in RichDesktop took icons straight into place, how long placing the windows took and whether the apps were shown through the growing edges
+- [technical] Fixed RichOS's cleanup of build output in repositories connected to it removing a folder a build had started using after the cleanup checked it; it now checks each one again just before removing it and keeps build output that holds a repository or files the repository tracks
+
 ## 1.3.15-nightly.20261212.156
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15-nightly.20261212.156)

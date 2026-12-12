@@ -845,5 +845,16 @@
     "previous_tag": "v1.3.14-nightly.20261211.155",
     "previous_source": "9759afcc717f44c817784e78843740fee08668ce",
     "entry": "- Fixed a window RichDesktop had tucked against the edge of your screen staying stuck there when it had no icon; opening or switching to its app now brings it to the middle of the screen and one with an icon still comes back where its icon was when the app opens another window first\n- Fixed Stop sometimes saying it couldn't interrupt Rich's work and that it may finish on its own when Rich had in fact already stopped\n- [technical] Added to RichDoctor's reports why RichDesktop did or did not bring back a window stuck at the edge of the screen, without window titles or app names"
+  },
+  "v1.3.15-nightly.20261212.157": {
+    "schema": 1,
+    "tag": "v1.3.15-nightly.20261212.157",
+    "version": "1.3.15-nightly.20261212.157",
+    "channel": "nightly",
+    "source_commit": "862eec370e2f2f9ad3778e7b5af2ee1e037e6115",
+    "build_commit": "d2a3be9effbfa6e88f6b190960acc650b66bf645",
+    "previous_tag": "v1.3.15-nightly.20261212.156",
+    "previous_source": "8c9d89ef802edc372973046ea0d4d22e1caa1575",
+    "entry": "- Improved Control-Option-S in RichDesktop when every window you sweep is a compact icon on the same display: they go straight into place instead of first opening at their old size\n- Improved Control-Option-S in RichDesktop to hand you the windows as soon as they are in place instead of after its zoom finishes, even when an app cannot get as small as planned; with several windows your apps show through as the last edges grow, unless Reduce Motion or Reduce Transparency is on\n- [technical] Added to RichDoctor's reports when Control-Option-S in RichDesktop took icons straight into place, how long placing the windows took and whether the apps were shown through the growing edges\n- [technical] Fixed RichOS's cleanup of build output in repositories connected to it removing a folder a build had started using after the cleanup checked it; it now checks each one again just before removing it and keeps build output that holds a repository or files the repository tracks"
   }
 }
