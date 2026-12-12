@@ -24,8 +24,13 @@ imported. It then checks, each with frames read through System Events and a pict
   shortcut  Control-Option-Up from a focus (recorded as seen; known to be unreliable in the guest)
   save      Save This View, the Desktop, the windows moved away, Return in Saved Views puts them
             back, Step Out returns to the canvas
+  recovery  after quitting RichDesktop, park the guest Mail viewer without a tile, restart the
+            companion quietly and click the Dock icon. The same process must regain a usable viewer.
   arrange   Arrange, two members clicked, Group (named), Done: the store holds the group; Arrange,
             the group clicked, Ungroup, Done: the store holds no group
+
+--compact-recovery PATH runs only that last check with a standalone signed RichDesktop.app
+under run-walk.py --no-app --engine "" in a fresh guest. Mail uses only the loopback account.
 
 --laptop is the 1280 x 800 case (run-walk.py under TESTVM_DISPLAY=1280x800): the primary fixture
 (RichOS 1024 x 700, RichFiles 720 x 420, a 560 x 400 note) swept together; each frame read before
@@ -1040,6 +1045,72 @@ class Walk:
         self.record("with the Dock full again the controls leave its side (the menu bar: 62-dock-full-again.png)",
                     not states["full-again"]["dock_row"], json.dumps(states["full-again"]))
 
+    def compact_recovery(self, bundle):
+        """Model the state after a lost record. No guest preferences or records are deleted."""
+        def require(result):
+            code, text = result
+            if code:
+                raise RuntimeError(text[-300:] or f"guest command exited {code}")
+            return text.strip()
+
+        def mail():
+            reply = require(self.osa('tell application "System Events" to tell process "Mail" to return '
+                                     '{unix id, position of window 1, size of window 1, '
+                                     'value of attribute "AXMinimized" of window 1}'))
+            *numbers, minimized = reply.split(", ")
+            return (*map(int, numbers), minimized == "true")
+
+        def push(source, target):
+            require(run([HERE / "guest.sh", self.vm, "--push", source, target], 90))
+
+        if bundle:
+            target = "/Users/admin/RichDesktop.app"
+            push(bundle, target)
+        else:
+            target = require(self.guest(f'echo "{APPG}/Contents/Applications/RichDesktop.app"'))
+        app = shlex.quote(target)
+        require(self.guest(f'codesign --verify --strict {app} && ! pgrep -x RichDesktop'))
+        push(HERE / "tcc-grant.py", "/Users/admin/compact-grant.py")
+        require(self.guest(f'python3 /Users/admin/compact-grant.py {app} --service Accessibility'))
+        require(run([HERE / "mail-account.sh", self.vm], 240))
+        require(self.guest("""python3 - <<'END'
+import json, pathlib
+p = pathlib.Path.home() / "Library/Application Support/RichDesktop/Compact Windows.json"
+if p.exists() and any(r.get("bundle") == "com.apple.mail" for r in json.loads(p.read_text())):
+    raise RuntimeError("Mail already has a saved record")
+END"""))
+        screen = 'ObjC.import("CoreGraphics"); JSON.stringify($.CGDisplayBounds($.CGMainDisplayID()).size)'
+        size = json.loads(require(self.guest("osascript -l JavaScript -e " + shlex.quote(screen))))
+        width, height = int(size["width"]), int(size["height"])
+        require(self.set_frame("Mail", 120, 90, min(1000, width - 150), min(650, height - 130)))
+        pid, _, _, w, h, _ = mail()
+        require(self.set_frame("Mail", 1 - w, height - 1))
+        before = mail()
+        parked = before[0] == pid and before[1] + before[3] == 1 and before[2] >= height - 171 and not before[5]
+        self.record("running Mail viewer at the parking origin without a record", parked, str(before))
+        if not parked:
+            return
+        self.shot("41-mail-before")
+        require(self.guest(f'open -a Finder && open -g -a {app} --args --suite-background'))
+        icon = self.nodes("Dock", "--title", "Mail", "--role", "AXDockItem", "--in", "app")[0]
+        require(self.click(round(icon["x"] + icon["w"]/2), round(icon["y"] + icon["h"]/2)))
+        deadline = time.monotonic() + 12
+        while True:
+            current = mail()
+            owner, x, y, cw, ch, minimized = current
+            usable = (owner == pid and (cw, ch) == (w, h) and not minimized
+                      and 0 <= x <= width - cw and 0 < y <= height - ch)
+            if usable or time.monotonic() >= deadline:
+                break
+            time.sleep(.15)
+        self.shot("42-mail-after")
+        self.record("quiet start restores the same Mail viewer after one Dock click", usable, str(current))
+        code, text = self.guest('grep runningWindow ~/Library/Logs/RichOS/richdesktop-timing.jsonl')
+        rows = [json.loads(line) for line in text.splitlines()] if code == 0 else []
+        self.record("verified recovery reached RichDoctor's timing source",
+                    any(r.get("operation") == "desktopReopen" and r.get("compactReason") == "runningWindow"
+                        and r.get("outcome") == "complete" and r.get("confirmed") == 1 for r in rows), text[-300:])
+
     def open_desktop_as(self, t):
         self.osa(f'tell application "System Events" to tell process "{TA}" to set frontmost to true',
                  f'tell application "System Events" to tell process "{TA}" to click menu item "Open RichDesktop" of menu "View" of menu bar item "View" of menu bar 1')
@@ -1072,6 +1143,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("vm")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--compact-recovery", type=Path, help="only quiet-start Mail recovery with a signed app")
     parser.add_argument("--laptop", action="store_true", help="the 1280 x 800 primary fixture (TESTVM_DISPLAY=1280x800)")
     parser.add_argument("--fixes", action="store_true", help="only the five fixed looks, light then dark (with --laptop at 1280 x 800)")
     parser.add_argument("--save-view-copy", action="store_true", help="check the Save This View note in light and dark")
@@ -1079,6 +1151,8 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     walk = Walk(args.vm, args.out)
+    default = not any((args.save_view_copy, args.laptop, args.arrange, args.fixes, args.compact_recovery))
+    gone = False
     try:
         if args.save_view_copy:
             walk.save_view_copy()
@@ -1086,15 +1160,23 @@ def main():
             walk.arrange_moves()
         elif args.fixes:
             walk.fixes(args.laptop)
-        else:
+        elif not args.compact_recovery:
             (walk.laptop if args.laptop else walk.walk)()
     except Exception as error:  # recorded; the quit below still runs
         walk.record("walk step raised", False, repr(error)[:400])
     finally:
-        if not args.save_view_copy:
+        if not args.save_view_copy and not args.compact_recovery:
             gone = walk.quit()
             walk.record("RichDesktop is quit from its own menu and its process is gone", gone)
             walk.shot("40-quit")
+    if args.compact_recovery or (default and gone):
+        try:
+            walk.compact_recovery(args.compact_recovery)
+        except Exception as error:
+            walk.record("Mail recovery step raised", False, repr(error)[:400])
+        finally:
+            if walk.guest("pgrep -x RichDesktop")[0] == 0:
+                walk.osa('tell application id "app.richos.richdesktop" to quit')
     failed = [c for c in walk.checks if not c["ok"]]
     print(f"{len(walk.checks) - len(failed)} of {len(walk.checks)} checks passed")
     return 1 if failed else 0

@@ -95,5 +95,34 @@ for name, move_exit, position, opened, restored in (
                    if args.args[0].startswith("Return in Saved Views"))
     check(name, verdict == restored and desktop.frames.call_count == (3 if restored else 2))
 
+# A visible sibling, replacement process or successful click alone is insufficient.
+for label, after, diagnostic, expected in (
+    ("same process and restored size", "42, 460, 185, 1000, 650, false", True, True),
+    ("new process", "43, 460, 185, 1000, 650, false", True, False),
+    ("still parked", "42, -999, 943, 1000, 650, false", True, False),
+    ("minimized", "42, 460, 185, 1000, 650, true", True, False),
+    ("different size", "42, 460, 185, 400, 320, false", True, False),
+    ("no evidence of companion recovery", "42, 460, 185, 1000, 650, false", False, False),
+):
+    desktop = walk.Walk("unused", Path("."))
+    desktop.record = Mock()
+    desktop.shot = Mock()
+    desktop.nodes = Mock(return_value=[{"x": 20, "y": 40, "w": 50, "h": 50}])
+    desktop.click = Mock(return_value=(0, ""))
+    desktop.osa = Mock(side_effect=[
+        (0, ""), (0, "42, 120, 90, 1000, 650, false"), (0, ""),
+        (0, "42, -999, 943, 1000, 650, false"), (0, after),
+    ])
+    sample = '{"operation":"desktopReopen","outcome":"complete","compactReason":"runningWindow","confirmed":1}'
+    desktop.guest = Mock(side_effect=[
+        (0, ""), (0, ""), (0, ""), (0, '{"width":1920,"height":1080}'), (0, ""),
+        (0, sample) if diagnostic else (1, ""),
+    ])
+    with patch.object(walk, "run", return_value=(0, "")), patch.object(walk.time, "monotonic", side_effect=[0, 13]):
+        desktop.compact_recovery(Path("RichDesktop.app"))
+    results = [call.args[1] for call in desktop.record.call_args_list]
+    check("Mail recovery: " + label, len(results) == 3 and all(results) == expected, results)
+    desktop.click.assert_called_once_with(45, 65)
+
 print('richdesktop-walk.test.py: %d failed' % len(failures))
 sys.exit(1 if failures else 0)

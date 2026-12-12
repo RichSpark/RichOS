@@ -41,7 +41,26 @@ The compact icon’s position and the native parking position serve different pu
 | Launch that app again from the Dock or Launchpad | A new process should present a usable native window. Leave a normal launch alone. If the app inherited a parking position, recover the window without creating a replacement icon. | Menu bar and Dock indicate the app is active, yet the new window stays parked and has no usable tile. |
 | Disconnect, reconnect or wake a display | Recheck live display bounds, parking and the remembered home display. Preserve the user’s independent moves. | A window stranded on a removed display, an exposed parked window or a move of an unrelated window. |
 
-Treat relaunches as separate attempts. Repeated Dock clicks while the same process runs show one launch. Record the old and new process identifiers, launch times, window numbers, tile frames, native frames and minimized flags. The title and bundle name alone cannot identify a window. A usable sibling can appear before the intended window. A single successful attempt cannot rule out an intermittent failure.
+Treat relaunches as separate attempts. Repeated Dock clicks can all be reopen requests to an app that started before the recording. A Dock dot, the active menu bar and an app reporting visible windows do not establish a usable window. Record the old and new process identifiers, launch times, window numbers, tile frames, native frames and minimized flags. The title and bundle name alone cannot identify a window. A usable sibling can appear before the intended window. A single successful attempt cannot rule out an intermittent failure.
+
+### Diagnose a window that looks missing
+
+1. Establish the recording’s start time, time zone and build. Add the elapsed time of the reported action. Check for an earlier launch, an update, a display change or a companion restart. A screen recording can start after the failure began.
+2. Read the relevant interval of `~/Library/Logs/RichOS/richdesktop-timing.jsonl`. Compare `atMS` (Unix milliseconds) and `build`. In RichDoctor look under Configuration for the RichDesktop timing log. The collector selects a time window and accepts known fields. An absent sample cannot prove that an operation succeeded, failed or never ran.
+3. Check macOS unified logs within that interval, including the minutes preceding it. Filter to the relevant process and AppKit’s StateRestoration category. Compare process identifiers and launch times. Where available, check reopen callbacks and the app’s own visible-window flag. That flag can be true for a one-point intersection. Look for multiple restored windows and their order. Avoid exporting arbitrary logs or document details.
+4. Check the modification time of `Compact Windows.json` before interpreting its current contents. A file changed after the incident cannot establish the earlier state. A saved Desktop record, a working tile, an unrepresented native window and an app’s own restored state are distinct. Compare the timeline with the previous fix and its failing baseline.
+5. Reproduce the state in a disposable guest. Capture the native frame, AXMinimized, tile and current view as well as process identity. Identify what was injected and what happened naturally. Verify each unaffected window. If a launch restored ordinary geometry, that run never exercised recovery.
+
+### When recovery may move a window
+
+RichDesktop checks the foreground app on Desktop, including after a quiet suite start. It waits out resizing, restoration, display repair and other active gestures. A live Desktop or working tile owns its native window. A window parked during a resize is protected before the icon exists.
+
+- **Exact history.** A unique match to a parked frame from an earlier launch of the same bundle uses the saved icon position on its home display. A reachable sibling can arrive first. Keep the record during startup and consume it after confirmed placement.
+- **New process without a unique match.** Watch the first foreground visit. An eligible, focused window first presented at a valid parking origin can recover into the usable area. A sibling presented earlier does not disqualify it. A window already seen in reach during that visit is excluded from this fallback.
+- **Already running.** At foreground entry, if no title is in reach, consider only windows present at that observation. A usable sibling rules out this fallback. The focused native window must have a unique Accessibility match, no live icon and exactly the one-point intersection at a valid outside corner, allowing the system’s vertical title adjustment. A wider overhang, duplicate frame or ordinary negative coordinate is insufficient.
+- **After matching.** Recheck the process, display set, input and tile ownership before placement. Confirm the resulting frame. Never infer success from a successful Accessibility call alone.
+
+For these decisions `desktopReopen` includes `compactReason`, shown as `compact_reason` by RichDoctor. Other operations can also use `desktopReopen` without that field. `exactRecord`, `missingRecord`, `changedRecord` and `runningWindow` identify the placement path. Check the outcome and confirmed count. `waitingForSibling`, `liveTile`, `noCandidate`, `noEligibleMatch` and `stateChanged` explain a deferred or skipped attempt. The log omits window titles, app names and native coordinates. Repeated identical skips are coalesced.
 
 ## Views and window management
 
@@ -83,6 +102,17 @@ Start with the row that matches the action. All three JSON files live under the 
 ## Regression checks before handoff
 
 Read [verification and retries](../../../docs/development/verification-retries.md). [The RichDesktop suite](../../app/scripts/richdesktop.test.sh) runs the Swift tests and checks the signed package without launching the app. Use [the test VM](../../../docs/testvm.md) for window behavior. The [workspace walk](../../app/scripts/testvm/richdesktop-walk.py) covers canvas and working-view flows. For Mail use the guest’s [local test account](../../app/scripts/testvm/mail-account.sh).
+
+The default workspace walk ends with a quiet-start regression using a running Mail viewer. To isolate it, run the following from the repository root with an existing signed app, an empty guest home and a fresh evidence directory. The guest supplies the account and all GUI input.
+
+```sh
+vm="$PWD/richos/app/scripts/testvm"
+TESTVM_DISPLAY=1920x1080 python3 "$vm/run-walk.py" --no-app --engine "" \
+  --home "$empty_home" --report "$evidence/report.json" -- \
+  "$vm/richdesktop-walk.py" --compact-recovery "$signed_app" --out "$evidence/frames"
+```
+
+The walk sets the window to a parking origin before RichDesktop starts, activates it through the Dock and checks the same process, size, visibility and diagnostic outcome. [CompactRecoveryTests](Tests/RichDesktopAppTests/CompactRecoveryTests.swift) covers process reuse, delayed siblings, live icons, ambiguous matches and multi-display geometry in the Swift suite.
 
 For compact-window work, collect frames and identities before compaction, after moving the tile, after each exit and after each relaunch. Use a real app. Keep a second compact app as a control.
 
