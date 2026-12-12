@@ -7,7 +7,11 @@ import java.math.BigDecimal
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.format.DateTimeParseException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -246,7 +250,9 @@ data class UpdateCacheRecord(val authority: String, val policy: JsonObject? = nu
  * `updates.js` `createController` for this app. [open] shows what the saved policy says now, before
  * any network; [check] asks the service once; [whileOnScreen] checks now and then every
  * [FALLBACK_MS] for as long as the caller keeps it running (only while the app is on screen: nothing
- * here runs in the background). Each result reaches the core through [apply] as `update-policy`.
+ * here runs in the background), and beside those checks, never behind one, re-decides at the held
+ * policy's own times: its expiry (`updates.js` `scheduleExpiry`), the moment it becomes current and
+ * the end of a "Later". Each result reaches the core through [apply] as `update-policy`.
  *
  * A refused answer (not 200, not JSON, another target, invalid, already expired or issued too far
  * ahead) changes nothing: the last valid policy stays, without its expiry extended, and once that
@@ -291,12 +297,46 @@ class UpdateChecker(
         }
     }
 
-    /** Checks now, then every [FALLBACK_MS] until canceled. The caller cancels it when the app leaves the screen. */
-    suspend fun whileOnScreen() {
+    /**
+     * Checks now, then every [FALLBACK_MS] until canceled. The caller cancels it when the app leaves
+     * the screen. A request that hangs (up to the transport's own timeouts) never delays a decision
+     * that falls due meanwhile: an expired block is released on time, service reachable or not.
+     */
+    suspend fun whileOnScreen() = coroutineScope {
+        launch { onSchedule() }
         while (true) {
             check()
             delay(FALLBACK_MS)
         }
+    }
+
+    /** Bumped whenever the held policy or the reminder changes, so [onSchedule] re-reads its times. */
+    private val changed = MutableStateFlow(0L)
+
+    /** Shows the decision now, then again at each of the held policy's own times, without the network. */
+    private suspend fun onSchedule() {
+        changed.collectLatest {
+            while (true) {
+                val wait = lock.withLock {
+                    loadLocked()
+                    publishLocked()
+                    nextChangeInLocked()
+                } ?: break
+                delay(wait)
+            }
+        }
+    }
+
+    /** Milliseconds until the decision can next change by the clock alone, or null when it cannot. */
+    private fun nextChangeInLocked(): Long? {
+        val held = policy ?: return null
+        val now = clock.now()
+        val times = listOfNotNull(
+            held.expiresAt + 1,
+            held.issuedAt - UpdateRules.CLOCK_SKEW_MS,
+            dismissal?.takeIf { it.revision == held.revision }?.until,
+        )
+        return times.filter { it > now }.minOrNull()?.let { it - now }
     }
 
     /** A recording started or ended: a notice that does not block waits for it. */
@@ -316,6 +356,7 @@ class UpdateChecker(
         val next = UpdateDismissal(held.revision, clock.now() + held.remindAfterSeconds * 1000)
         try { save(held, next) } catch (_: IOException) { return@withLock false }
         dismissal = next
+        changed.value++
         publishLocked()
         true
     }
@@ -332,6 +373,7 @@ class UpdateChecker(
         // Saved first: a policy that could not be kept is not adopted (`updates.js` `acceptOne`).
         try { save(next, dismissal) } catch (_: IOException) { return false }
         policy = next
+        changed.value++
         return true
     }
 

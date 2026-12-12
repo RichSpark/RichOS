@@ -338,4 +338,35 @@ class UpdatePolicyTest {
         assertEquals("Draft under text:false", rt.core.state.draft)
         assertTrue(rt.export().receipts.isEmpty())
     }
+
+    @Test
+    fun `an expired block is released on its own expiry while a request is still hanging`() = runTest {
+        var requests = 0
+        val hanging = Http {
+            if (++requests == 1) HttpResponse(200, emptyMap(), policy(severity = "blocking", minimum = "1.0.1" to "1", expires = t0 + 65_000).toString().toByteArray())
+            else { kotlinx.coroutines.delay(30_000); throw IOException("read timed out") }
+        }
+        val applied = mutableListOf<Action.UpdatePolicy>()
+        val u = UpdateChecker(hanging, Saved(), { t0 + testScheduler.currentTime }, client) { applied += it }
+        val job = launch { u.whileOnScreen() }
+        runCurrent()
+        assertEquals(UpdateNotice.Prominence.REQUIRED, applied.last().notice!!.prominence)
+        advanceTimeBy(65_001); runCurrent() // request #2 started at +60 s and hangs until +90 s
+        assertEquals(2, requests)
+        assertEquals(Action.UpdatePolicy(null), applied.last())
+        job.cancel()
+    }
+
+    @Test
+    fun `on a return to the screen an expired block is released before any request answers`() = runTest {
+        val saved = Saved()
+        checker(Wire(body = policy(severity = "blocking", minimum = "1.0.1" to "1", expires = t0 + 60_000).toString()), saved, Now(t0), mutableListOf()).check()
+        val hanging = Http { kotlinx.coroutines.delay(30_000); throw IOException("read timed out") }
+        val applied = mutableListOf<Action.UpdatePolicy>()
+        val u = UpdateChecker(hanging, saved, { t0 + 120_000 + testScheduler.currentTime }, client) { applied += it }
+        val job = launch { u.whileOnScreen() }
+        runCurrent()
+        assertEquals(Action.UpdatePolicy(null), applied.last())
+        job.cancel()
+    }
 }
