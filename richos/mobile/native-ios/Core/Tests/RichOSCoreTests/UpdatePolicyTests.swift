@@ -322,6 +322,32 @@ import Testing
         #expect(seen().count == 1, "a notice already up does not blink off for a send")
     }
 
+    // MARK: review rv-20261212T204724Z-a298598f-6004
+
+    @Test func aKeptRequiredUpdateHoldsTheOutboxFromTheFirstMomentOfALaunch() async throws {
+        let disk = Disk()
+        let (first, _) = await controller(disk)
+        try first.accept(Self.policy { $0["severity"] = "blocking"; $0["blockedBuilds"] = [Self.installed] })
+        #expect(first.decision.blocked)
+
+        // The next launch: StoreKit has not answered yet (no storefront), the Mac is about to connect.
+        var launching = Self.client
+        launching.storefront = nil
+        let next = UpdatePolicyController(ports: UpdatePolicyController.Ports(
+            fetch: { throw UpdatePolicyError("offline") }, load: { nil }, save: { disk.data = $0 }, now: { disk.now }),
+            client: launching)
+        var s = Self.paired()
+        s.linkOpen = false
+        s = Reducer.reduce(s, .compose(text: "Queued")).state
+        s = Reducer.reduce(s, .sendDraft(clientID: "text", at: Self.at)).state
+        next.onChange = { notice, voice, text in s = Reducer.reduce(s, .updatePolicy(notice, voicePaused: voice, textPaused: text)).state }
+        next.restore(from: disk.data)  // synchronous: before the store is handed to anything
+        #expect(next.decision.blocked, "the storefront kept with the policy applies it before StoreKit answers")
+        #expect(s.screen == .updateRequired)
+        #expect(!Reducer.reduce(s, .connected(at: Self.at + 1)).effects.contains(.deliver(clientID: "text")),
+                "a reconnect delivers nothing ahead of the kept block")
+    }
+
     @Test func nothingIsAskedOffScreenAndOnlyChangesAreReported() async throws {
         let disk = Disk()
         let (c, seen) = await controller(disk)

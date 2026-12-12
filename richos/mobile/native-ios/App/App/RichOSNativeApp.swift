@@ -125,6 +125,15 @@ struct RichOSNativeApp: App {
                 // Started at the app's first line of code (Boot), so usually already loaded here.
                 let boot = await Boot.loaded()
                 let loaded = boot.store, platform = boot.platform, network = boot.network
+                #if !DEBUG
+                // First, before anything can reach the core: the kept policy (read beside the saved
+                // state, off the main thread) is applied now, so a kept required update holds the outbox
+                // before the Mac's stream can open, and the first `.active` starts the check. Nothing on
+                // screen waits for the network (CEO §105).
+                let check = UpdateCheck.make(store: loaded)
+                check.restore(from: boot.updateRecord)
+                updates = check
+                #endif
                 // iOS's few seconds after Home for a message already sent (iPhone walk D3).
                 loaded.backgroundContinuation = BackgroundSendTime()
                 platform.dispatch = { loaded.receive($0) }
@@ -160,14 +169,6 @@ struct RichOSNativeApp: App {
                 #endif
                 // Before the first frame, so a phone set to light never flashes dark.
                 loaded.followPhone(SystemAppearance.current())
-                #if !DEBUG
-                // Before the store reaches the screens, so the first `.active` starts the check. The
-                // saved policy is read off the main thread and the first check waits for it; nothing
-                // on screen waits for either, or for the network (CEO §105).
-                let check = UpdateCheck.make(store: loaded)
-                check.beginRestore()
-                updates = check
-                #endif
                 LaunchTiming.record("store-ready")
                 store = loaded
                 await ShareIntake.takeWaiting(into: loaded, nowMs: SystemClock().nowMs())
@@ -215,6 +216,8 @@ enum Boot {
         let store: AppStore
         let platform: PlatformEffects
         let network: NetworkEffects
+        /// The update check's kept policy (`UpdateCheck.recordFile`), or nil.
+        let updateRecord: Data?
     }
 
     private static var load: Task<Loaded, Never>?
@@ -269,9 +272,11 @@ enum Boot {
             // Creating the directory and marking it out of backups is disk work: off the main thread,
             // so a slow disk can never hold the frames the window draws meanwhile (LaunchRoot).
             let storage = await Task.detached(priority: .userInitiated) { AppStore.defaultStorage() }.value
+            let record = UpdateCheck.recordFile
+            async let updateRecord = Task.detached(priority: .userInitiated) { try? Data(contentsOf: record) }.value
             let store = await AppStore.launch(storage: storage, effects: effects, performance: PerformanceMarks.record)
             LaunchTiming.record("state-loaded")
-            return Loaded(store: store, platform: platform, network: network)
+            return Loaded(store: store, platform: platform, network: network, updateRecord: await updateRecord)
         }
     }
 

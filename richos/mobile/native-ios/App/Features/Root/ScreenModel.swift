@@ -16,6 +16,16 @@ struct ScreenModel: Equatable, Sendable {
     var dialog: Dialog?
     var sheet: Sheet?
     var banner: UpdateBanner?
+    /// The update banner over a pairing screen, which has no header of its own to put it under: so a
+    /// person who opens the app to pair is told too. Never over the required-update or newer-app
+    /// screens (they are the notice), nor over the camera.
+    var takeoverBanner: UpdateBanner? {
+        guard let banner, let takeover, scanner == nil else { return nil }
+        switch takeover {
+        case .updateRequired, .pairStale: return nil
+        default: return banner
+        }
+    }
     var thread = Transcript()
     /// A file Rich attached, open in the phone's viewer (round 36 "Phone: opened"); nil otherwise.
     var fileViewer: FileViewer?

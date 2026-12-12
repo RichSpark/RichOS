@@ -41,6 +41,13 @@ public final class UpdatePolicyController {
         var authority: String
         var policy: UpdatePolicy?
         var dismissal: UpdateDismissal?
+        /// The App Store storefront last read on this phone, so a kept block applies at launch before
+        /// StoreKit answers again (absent in records written before it).
+        var storefront: String?
+    }
+
+    private func record(policy: UpdatePolicy?, dismissal: UpdateDismissal?) throws -> Data {
+        try JSONEncoder().encode(Saved(authority: ports.authority, policy: policy, dismissal: dismissal, storefront: client.storefront))
     }
 
     /// The foreground fallback (`updates.js`).
@@ -59,7 +66,6 @@ public final class UpdatePolicyController {
     public var onChange: (UpdateNotice?, _ voicePaused: Bool, _ textPaused: Bool) -> Void = { _, _, _ in }
 
     private var active = false
-    private var restoring: Task<Void, Never>?
     private var running: Task<Void, Never>?
     private var retry = false
     private var timer: Task<Void, Never>?
@@ -84,20 +90,21 @@ public final class UpdatePolicyController {
         self.client = client
     }
 
-    /// Starts `restore` without waiting for it, so nothing at launch waits on the read; the first
-    /// check waits for it instead.
-    public func beginRestore() {
-        guard restoring == nil else { return }
-        restoring = Task { await self.restore() }
-    }
-
     /// Reads the saved record. A record that is unreadable, from another authority or no longer valid
     /// has no authority and is ignored.
     public func restore() async {
-        guard let data = await ports.load(), let saved = try? JSONDecoder().decode(Saved.self, from: data),
+        restore(from: await ports.load())
+    }
+
+    /// The same, from a record already read: the app reads it beside its saved state and applies it
+    /// before the store reaches the screens or the Mac, so a kept required update holds the outbox
+    /// from the first moment (a reconnect never delivers ahead of it).
+    public func restore(from data: Data?) {
+        guard let data, let saved = try? JSONDecoder().decode(Saved.self, from: data),
               saved.authority == ports.authority else { return }
         if let kept = saved.policy, (try? UpdateRules.validate(kept)) != nil { policy = kept }
         dismissal = saved.dismissal
+        if client.storefront == nil { client.storefront = saved.storefront }
         scheduleExpiry()
         emit()
     }
@@ -139,8 +146,7 @@ public final class UpdatePolicyController {
             await running.value
             return
         }
-        let task = Task { @MainActor [ports, restoring] in
-            await restoring?.value
+        let task = Task { @MainActor [ports] in
             do {
                 let data = try await ports.fetch()
                 try self.accept(data)
@@ -178,7 +184,7 @@ public final class UpdatePolicyController {
               issued <= now + UpdateRules.futureSkewMs, expires > now else {
             throw UpdatePolicyError("Update policy is outside its validity period")
         }
-        try ports.save(JSONEncoder().encode(Saved(authority: ports.authority, policy: next, dismissal: dismissal)))
+        try ports.save(record(policy: next, dismissal: dismissal))
         policy = next
         lastCheckFailed = false
         scheduleExpiry()
@@ -197,14 +203,17 @@ public final class UpdatePolicyController {
             return
         }
         let next = UpdateDismissal(revision: policy.revision, until: ports.now() + Int64(policy.remindAfterSeconds) * 1000)
-        try? ports.save(JSONEncoder().encode(Saved(authority: ports.authority, policy: policy, dismissal: next)))
+        try? ports.save(record(policy: policy, dismissal: next))
         dismissal = next
         emit()
     }
 
     /// The installed app changed what it knows about itself (the storefront arrives after launch).
     public func setClient(_ value: UpdateClient) {
+        let storefrontChanged = value.storefront != nil && value.storefront != client.storefront
         client = value
+        // Kept with the policy, for the next launch (only when there is a policy to apply).
+        if storefrontChanged, policy != nil { try? ports.save(record(policy: policy, dismissal: dismissal)) }
         emit()
     }
 
