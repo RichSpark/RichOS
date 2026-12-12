@@ -86,6 +86,8 @@ cache = root / "cache"
 cache.mkdir()
 def fail(scratch, pending):
     assert scratch.parent == root / "richos-scratch"
+    for path in (scratch, scratch.resolve()):
+        assert str(path) in module["host_paths"](os.fsencode(path / "partial"), scratch)
     (scratch / "partial").write_bytes(b"build")
     pending.write_bytes(b"unfinished")
     raise RuntimeError("interrupted")

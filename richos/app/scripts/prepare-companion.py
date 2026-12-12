@@ -48,7 +48,7 @@ TRIPLES = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}
 #                     (macOS 14, Package.swift) is what runs, and it stays
 # Part of the cache key, so a change here never reuses a binary built the old way.
 SWIFT_FLAGS = ["-Xswiftc", "-file-prefix-map", "-Xswiftc", "{package}=companion-macos"]
-RECIPE = "3"
+RECIPE = "4"
 
 
 def source_key():
@@ -96,7 +96,7 @@ def build(scratch, pending):
     subprocess.run(["strip", "-S", str(pending)], check=True)
     for rpath in toolchain_rpaths(pending):
         subprocess.run(["install_name_tool", "-delete_rpath", rpath, str(pending)], check=True)
-    leaked = host_paths(pending.read_bytes())
+    leaked = host_paths(pending.read_bytes(), scratch)
     if leaked:
         raise SystemExit("the companion carries build-machine paths: " + ", ".join(sorted(leaked)[:5]))
 
@@ -116,10 +116,10 @@ def toolchain_rpaths(binary):
     return paths
 
 
-def host_paths(data):
+def host_paths(data, scratch):
     """Every build-machine prefix the bytes still carry: the home folder, this checkout and the
     volume the cache lives on (when it is not the system's)."""
-    prefixes = {str(Path.home()), str(APP.parent.parent)}
+    prefixes = {str(Path.home()), str(APP.parent.parent), str(scratch), str(scratch.resolve())}
     cache_root = Path(M.cache("richos-companion")).resolve()
     if cache_root.parts[:2] == ("/", "Volumes"):
         prefixes.add("/".join(cache_root.parts[:3]).replace("//", "/"))
