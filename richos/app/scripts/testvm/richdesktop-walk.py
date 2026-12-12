@@ -29,7 +29,8 @@ imported. It then checks, each with frames read through System Events and a pict
   arrange   Arrange, two members clicked, Group (named), Done: the store holds the group; Arrange,
             the group clicked, Ungroup, Done: the store holds no group
 
---compact-recovery PATH runs only that last check with a standalone signed RichDesktop.app
+--compact-sweep PATH measures three-window handoff in a fresh 1920 x 1080 guest.
+--compact-recovery PATH runs only the quiet launch check with a standalone signed RichDesktop.app
 under run-walk.py --no-app --engine "" in a fresh guest. Mail uses only the loopback account.
 
 --laptop is the 1280 x 800 case (run-walk.py under TESTVM_DISPLAY=1280x800): the primary fixture
@@ -169,6 +170,26 @@ def sweep_rect(rects, chosen):
 def run(argv, timeout=90):
     result = subprocess.run([str(a) for a in argv], capture_output=True, text=True, timeout=timeout)
     return result.returncode, (result.stdout + result.stderr).strip()
+
+
+def require(result):
+    code, text = result
+    if code:
+        raise RuntimeError(text[-300:] or f"guest command exited {code}")
+    return text.strip()
+
+
+def sweep_handoff_ms(rows):
+    """Both durations are cumulative from release. Never mix two visits."""
+    placed = {}
+    for row in rows:
+        if row.get("outcome") != "complete" or row.get("confirmed") != 3 or row.get("total") != 3:
+            continue
+        if row["operation"] == "sweepPlacement":
+            placed[row["id"]] = row["workerMS"]
+        if row["operation"] == "desktopHandoff" and row["id"] in placed:
+            return row["workerMS"] - placed[row["id"]]
+    return None
 
 
 class Walk:
@@ -1045,21 +1066,7 @@ class Walk:
         self.record("with the Dock full again the controls leave its side (the menu bar: 62-dock-full-again.png)",
                     not states["full-again"]["dock_row"], json.dumps(states["full-again"]))
 
-    def compact_recovery(self, bundle):
-        """Model the state after a lost record. No guest preferences or records are deleted."""
-        def require(result):
-            code, text = result
-            if code:
-                raise RuntimeError(text[-300:] or f"guest command exited {code}")
-            return text.strip()
-
-        def mail():
-            reply = require(self.osa('tell application "System Events" to tell process "Mail" to return '
-                                     '{unix id, position of window 1, size of window 1, '
-                                     'value of attribute "AXMinimized" of window 1}'))
-            *numbers, minimized = reply.split(", ")
-            return (*map(int, numbers), minimized == "true")
-
+    def stage_companion(self, bundle):
         def push(source, target):
             require(run([HERE / "guest.sh", self.vm, "--push", source, target], 90))
 
@@ -1073,6 +1080,78 @@ class Walk:
         push(HERE / "tcc-grant.py", "/Users/admin/compact-grant.py")
         require(self.guest(f'python3 /Users/admin/compact-grant.py {app} --service Accessibility'))
         require(run([HERE / "mail-account.sh", self.vm], 240))
+        return app
+
+    def compact_sweep(self, bundle):
+        """Open three compact windows with real gestures in a 1920 x 1080 guest."""
+        app = self.stage_companion(bundle)
+        require(run([HERE / "guest.sh", self.vm, "--push", HERE / "hid-key.py", "/Users/admin/key.py"], 90))
+        require(self.guest(f"open -a {app} && open -a Calendar && open -a Notes"))
+        for owner, button in (("Calendar", "Continue"), ("Notes", "Continue"), ("Notes", "Cancel")):
+            if self.nodes(owner, "--title", button, "--role", "AXButton"):
+                require(run([HERE / "ax.sh", self.vm, "click", "--app", owner, "--title", button,
+                             "--role", "AXButton"], 90))
+
+        def shortcut(key):
+            require(self.guest(f"python3 /Users/admin/key.py {key} --ctrl --opt"))
+
+        def drag(x, y, end_x, end_y):
+            require(self.pointer(f"{x},{y}", f"{end_x},{end_y}", "--step", "13", "--rest", "0.35"))
+
+        def tiles():
+            records = require(self.guest('cat "$HOME/Library/Application Support/RichDesktop/Compact Windows.json"'))
+            return {row["bundle"]: (row["identity"], tuple(map(int, rect(row["frame"])))) for row in json.loads(records)}
+
+        shortcut(2)
+        for name, bundle_id, left, top, width, height in (
+            ("Calendar", "com.apple.iCal", 1300, 540, 265, 245),
+            ("Mail", "com.apple.mail", 1330, 220, 380, 290),
+            ("Notes", "com.apple.Notes", 1600, 610, 166, 175),
+        ):
+            require(self.osa(f'tell application "System Events" to tell process "{name}" to set frontmost to true'))
+            require(self.set_frame(name, 120, 120, 960, 610))
+            x, y, w, h = map(int, next(frame for (owner, _), frame in self.frames().items() if owner == name))
+            shortcut(15)
+            drag(x+w-2, y+h//2, x+139, y+h//2)
+            _, (x, y, w, h) = tiles()[bundle_id]
+            drag(x+w//2, y+h-2, x+w//2, y+height-2)
+            _, (x, y, w, h) = tiles()[bundle_id]
+            drag(x+w-2, y+h//2, x+width-2, y+h//2)
+            _, (x, y, w, h) = tiles()[bundle_id]
+            drag(x+w//2, y+h//2, left+w//2, top+h//2)
+
+        before = tiles()
+        self.shot("compact")
+        shortcut(1)
+        drag(1260, 175, 1820, 840)
+        deadline = time.monotonic() + 10
+        while True:
+            text = require(self.guest("cat ~/Library/Logs/RichOS/richdesktop-timing.jsonl"))
+            rows = [json.loads(line) for line in text.splitlines()]
+            if any(r["operation"] == "desktopHandoff" for r in rows) or time.monotonic() >= deadline:
+                break
+        self.shot("working")
+        delay = sweep_handoff_ms(rows)
+        visit = next((r["id"] for r in rows if r["operation"] == "desktopHandoff"), None)
+        self.record("moving edges presented for the same sweep",
+                    any(r["operation"] == "sweepReveal" and r["id"] == visit and r["outcome"] == "complete"
+                        and r["confirmed"] == r["total"] == 3 for r in rows))
+        self.record("three verified windows handed off within 50 ms of placement",
+                    delay is not None and 0 <= delay <= 50, f"{delay} ms")
+        self.record("Step Out", self.status_menu("Step Out"))
+        self.shot("returned")
+        self.record("same three compact identities and frames after Step Out", len(before) == 3 and tiles() == before)
+
+    def compact_recovery(self, bundle):
+        """Model the state after a lost record. No guest preferences or records are deleted."""
+        def mail():
+            reply = require(self.osa('tell application "System Events" to tell process "Mail" to return '
+                                     '{unix id, position of window 1, size of window 1, '
+                                     'value of attribute "AXMinimized" of window 1}'))
+            *numbers, minimized = reply.split(", ")
+            return (*map(int, numbers), minimized == "true")
+
+        app = self.stage_companion(bundle)
         require(self.guest("""python3 - <<'END'
 import json, pathlib
 p = pathlib.Path.home() / "Library/Application Support/RichDesktop/Compact Windows.json"
@@ -1143,6 +1222,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("vm")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--compact-sweep", type=Path, help="sweep Mail, Calendar and Notes with a signed app")
     parser.add_argument("--compact-recovery", type=Path, help="only quiet-start Mail recovery with a signed app")
     parser.add_argument("--laptop", action="store_true", help="the 1280 x 800 primary fixture (TESTVM_DISPLAY=1280x800)")
     parser.add_argument("--fixes", action="store_true", help="only the five fixed looks, light then dark (with --laptop at 1280 x 800)")
@@ -1151,10 +1231,12 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     walk = Walk(args.vm, args.out)
-    default = not any((args.save_view_copy, args.laptop, args.arrange, args.fixes, args.compact_recovery))
+    default = not any((args.save_view_copy, args.laptop, args.arrange, args.fixes, args.compact_recovery, args.compact_sweep))
     gone = False
     try:
-        if args.save_view_copy:
+        if args.compact_sweep:
+            walk.compact_sweep(args.compact_sweep)
+        elif args.save_view_copy:
             walk.save_view_copy()
         elif args.arrange:
             walk.arrange_moves()
