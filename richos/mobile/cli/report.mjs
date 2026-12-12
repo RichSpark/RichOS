@@ -66,7 +66,8 @@ export function reportArtifact(profile) {
       keep_bindings: ['secret_text'], observability: { enabled: false }, logpush: false, tail_consumers: [],
       bindings: [
         { name: 'DB', type: 'd1', id: p.databaseId },
-        { name: 'CREATE_LIMIT', type: 'ratelimit', namespace_id: create, simple: { limit: 5, period: 60 } },
+        // A minute holds an address's whole day of reports: an outbox sends what waited all at once.
+        { name: 'CREATE_LIMIT', type: 'ratelimit', namespace_id: create, simple: { limit: ADDRESS_DAY.reports, period: 60 } },
         { name: 'STATUS_LIMIT', type: 'ratelimit', namespace_id: status, simple: { limit: 60, period: 60 } },
         { name: 'UPLOAD_LIMIT', type: 'ratelimit', namespace_id: upload, simple: { limit: 30, period: 60 } },
         { name: 'IMAGES', type: 'r2_bucket', bucket_name: p.bucket },

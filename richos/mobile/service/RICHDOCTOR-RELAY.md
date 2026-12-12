@@ -67,7 +67,7 @@ HTTP codes, for logs only: 201 first delivered, 200 replay or status, 202 pendin
 
 ## How the relay decides
 
-1. Requests are throttled per IP and per installation (5 creates, 60 status or retire requests and 30 uploads per minute, Cloudflare's per-location limiter). An IPv6 address counts by its /64.
+1. Requests are throttled per minute by Cloudflare's per-location limiter: 10 creates per IP and per installation and per IP 10 completions, 60 status or retire requests and 30 uploads. A minute holds an address's whole day of reports, so an outbox that sends every waiting report at once is not refused. An IPv6 address counts by its /64.
    Each address also has its own share of the UTC day: 10 reports and 250 MiB of screenshots (10 reports with the most screenshots a report may carry). Past it, completion and upload answer `closed`, `daily_cap`, until midnight UTC and take nothing of the shared day. `control on` refuses caps below 5 times that share, so no one address can use up what every user shares.
 2. The schema, sizes and fingerprint are checked.
 3. **The record is looked up first.** A known ID with the right receipt and bytes answers its real state, whatever the switch, cap or content rules say. A retired ID answers `retired`. A wrong receipt answers `forbidden`, other bytes `conflict`.

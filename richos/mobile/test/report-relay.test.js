@@ -334,6 +334,30 @@ test('a token failure is an authoritative non-creation; throttling says nothing 
   assert.equal((await f.send(new Request('https://report.example.com/v1/reports/RD-AAAA-AAAA/status', { method: 'GET' }))).status, 404);
 });
 
+test('every report one address may send in a day goes in one pass under the deployed minute limits', async t => {
+  // Reports queued while offline all go out together on reconnect: register, then complete, each
+  // in turn within the same minute, from one installation and one address.
+  const { reportArtifact } = await import('../cli/report.mjs'), { ADDRESS_DAY } = await import('../service/report/store.mjs');
+  const artifact = reportArtifact({ stage: 'production', worker: 'richos-report', hostname: 'report.richos.ceo', repository: 'WebDevBooster/richos',
+    accountId: 'a'.repeat(32), databaseId: '11111111-2222-3333-4444-555555555555', appId: '123', installationId: '456',
+    botLogin: 'richos-report[bot]', label: 'richdoctor', bucket: 'richos-report' });
+  const { limit, period } = artifact.metadata.bindings.find(binding => binding.name === 'CREATE_LIMIT').simple;
+  const f = await fixture(t), counts = new Map();
+  f.env.CREATE_LIMIT = { async limit({ key }) {
+    const window = `${key}:${Math.floor(f.now() / (period * 1000))}`, count = (counts.get(window) || 0) + 1;
+    counts.set(window, count);
+    return { success: count <= limit };
+  } };
+  const installation_id = crypto.randomUUID(), states = [];
+  for (let n = 1; n <= ADDRESS_DAY.reports; n++) {
+    const report = await f.report({ installation_id, title: `Bug report ${n}` }, []);
+    assert.equal((await f.answer(await f.create(report))).body.state, 'ready');
+    states.push((await f.answer(await f.complete(report.report_id, report.receipt_secret))).body.state);
+  }
+  assert.deepEqual(states, Array(ADDRESS_DAY.reports).fill('delivered'));
+  assert.equal(f.posts(), ADDRESS_DAY.reports);
+});
+
 test('plain HTTP is refused except on loopback, for the local stand-in only', async t => {
   const f = await fixture(t);
   assert.equal((await f.send(new Request('http://report.example.com/v1/health'))).status, 400);

@@ -254,8 +254,8 @@ class Relay {
     return r.schema === 1 ? this.finish(record, request) : this.view(record);
   }
 
-  async receipt(request, id, limiter) {
-    if (await this.throttled(limiter, 'ip:' + this.address(request))) return { response: limited(60) };
+  async receipt(request, id, limiter, scope = 'ip:') {
+    if (await this.throttled(limiter, scope + this.address(request))) return { response: limited(60) };
     let data;
     try { data = await readJson(request, 1024); } catch { data = null; }
     if (!data || typeof data !== 'object' || Object.keys(data).length !== 1 || typeof data.receipt_secret !== 'string' || !SECRET.test(data.receipt_secret))
@@ -272,7 +272,9 @@ class Relay {
   }
 
   async complete(request, id) {
-    const { response, hash, record } = await this.receipt(request, id, this.env.CREATE_LIMIT);
+    // Completion counts apart from registration, so each report spends one of each and every
+    // report the address's day allows can go in one pass, as a queued outbox sends them.
+    const { response, hash, record } = await this.receipt(request, id, this.env.CREATE_LIMIT, 'complete:');
     if (response) return response;
     if (!record) return reply(404, { report_id: id, state: 'unknown_id' });
     if (record.secret_hash !== hash) return reply(403, { state: 'forbidden' });
