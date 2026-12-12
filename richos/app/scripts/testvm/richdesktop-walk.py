@@ -1141,9 +1141,15 @@ class Walk:
         query = ('ObjC.import("CoreGraphics"); '
                  'var rows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))); '
                  'JSON.stringify(rows.filter(r => r.kCGWindowOwnerName === "RichDesktop").map(r => r.kCGWindowBounds))')
+        removed = False
         while True:
             code, text = self.guest("grep updateRestart ~/Library/Logs/RichOS/richdesktop-timing.jsonl")
             if code == 0 and any(json.loads(line).get("outcome") == "complete" for line in text.splitlines()):
+                if not removed:
+                    # A submitted job is kept alive: launchd would run the exited helper again every
+                    # 10 s and reopen RichDesktop mid-sweep. The real update runs the helper once.
+                    require(self.guest("launchctl remove app.richos.testvm.reopen"))
+                    removed = True
                 panels = json.loads(require(self.guest("osascript -l JavaScript -e " + shlex.quote(query))))
                 visible = {(r["X"], r["Y"], r["Width"], r["Height"]) for r in panels}
                 if wanted <= visible:
@@ -1227,6 +1233,9 @@ class Walk:
             if any(r["operation"] == "desktopHandoff" for r in rows) or time.monotonic() >= deadline:
                 break
         (self.out / "sweep-timing.jsonl").write_text(text + "\n")
+        if update:
+            runs = sum(r["operation"] == "updateRestart" for r in rows)
+            self.record("the update helper ran once, as in a real update", runs == 1, f"{runs} updateRestart rows")
         self.shot("working")
         delay = sweep_handoff_ms(rows)
         handoff = next((r for r in rows if r["operation"] == "desktopHandoff"), {})
