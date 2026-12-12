@@ -470,6 +470,8 @@ extension ScreenModel {
         composer.focused = s.composerFocused
         composer.voiceAvailable = s.voiceAvailability == .available
         if s.connectionNotice == .incompatible { composer.disabledReason = "Sending is off until your Mac updates" }
+        // The update policy switched text off (`AppState.textPaused`): the draft stays in the core.
+        else if s.textPaused { composer.disabledReason = "Sending is paused for now. Your draft is kept." }
         voice = s.voice
     }
 

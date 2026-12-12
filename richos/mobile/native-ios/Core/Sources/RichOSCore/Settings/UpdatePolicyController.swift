@@ -52,10 +52,11 @@ public final class UpdatePolicyController {
     public private(set) var dismissal: UpdateDismissal?
     /// The last check failed (offline, 503, a refused policy). The kept policy still applies.
     public private(set) var lastCheckFailed = false
-    /// A recording is in progress: no banner or dialog pops over it (a required update still does).
+    /// A recording or a send is in progress (`isBusy`): no banner or dialog pops over it (a required
+    /// update still does).
     public var busy: () -> Bool = { false }
-    /// Told the notice and whether voice is paused, only when either changed.
-    public var onChange: (UpdateNotice?, _ voicePaused: Bool) -> Void = { _, _ in }
+    /// Told the notice and whether voice and text are paused, only when one of them changed.
+    public var onChange: (UpdateNotice?, _ voicePaused: Bool, _ textPaused: Bool) -> Void = { _, _, _ in }
 
     private var active = false
     private var restoring: Task<Void, Never>?
@@ -65,11 +66,17 @@ public final class UpdatePolicyController {
     private var expiry: Task<Void, Never>?
     /// What `onChange` last said. The app starts with no notice and voice not paused (both are
     /// TRANSIENT in `AppState`), so that is where this starts.
-    private var reported: Reported? = Reported(notice: nil, voicePaused: false)
+    private var reported: Reported? = Reported(notice: nil, voicePaused: false, textPaused: false)
 
     private struct Reported: Equatable {
         var notice: UpdateNotice?
         var voicePaused: Bool
+        var textPaused: Bool
+    }
+
+    /// Busy as the reference client counts it (`core/client.js`: recording, or an outbox item sending).
+    public static func isBusy(_ s: AppState) -> Bool {
+        s.voice != nil || s.outbox.contains { $0.state == .sending }
     }
 
     public init(ports: Ports, client: UpdateClient) {
@@ -102,6 +109,9 @@ public final class UpdatePolicyController {
 
     /// The app came to the front (launch, or back from the background): ask now, then every minute.
     public func start() {
+        // What the kept policy decides NOW, before any request: one that expired while the phone was
+        // away releases its block at once, whatever the network does.
+        emit()
         if active {
             Task { await refresh(signal: true) }
             return
@@ -178,7 +188,10 @@ public final class UpdatePolicyController {
     /// the policy does not let go comes back at the next check.
     public func dismiss() {
         guard decision.dismissible, let policy else {
+            // Not the person's to put off: the notice goes straight back (the reference client
+            // refuses the dismissal and keeps it up).
             reported = nil
+            emit()
             return
         }
         let next = UpdateDismissal(revision: policy.revision, until: ports.now() + Int64(policy.remindAfterSeconds) * 1000)
@@ -198,17 +211,26 @@ public final class UpdatePolicyController {
 
     private func emit() {
         let d = decision
-        let next = Reported(notice: d.notice, voicePaused: !d.recording)
+        var next = Reported(notice: d.notice, voicePaused: !d.recording, textPaused: !d.text)
+        // Busy defers a notice that is not up yet; one already up stays through the send or recording
+        // instead of blinking off and on with every message.
+        if next.notice == nil, busy(), let shown = reported?.notice,
+           shown == (try? UpdateRules.evaluate(policy, client: client, now: ports.now(), dismissal: dismissal))?.notice {
+            next.notice = shown
+        }
         guard next != reported else { return }
         reported = next
-        onChange(next.notice, next.voicePaused)
+        onChange(next.notice, next.voicePaused, next.textPaused)
     }
 
     private func scheduleExpiry() {
         expiry?.cancel(); expiry = nil
         guard active, let policy, let expires = UpdateRules.moment(policy.expiresAt) else { return }
         let wait = expires - ports.now()
-        guard wait > 0 else { return }
+        guard wait > 0 else {
+            emit()
+            return
+        }
         expiry = Task { @MainActor [ports] in
             do { try await ports.sleep(wait + 1) } catch { return }
             self.emit()

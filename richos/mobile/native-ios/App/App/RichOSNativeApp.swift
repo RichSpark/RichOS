@@ -95,8 +95,9 @@ struct RichOSNativeApp: App {
                             default: break
                             }
                         }
-                        // No banner or dialog pops over a recording; the check is told when one starts or ends.
-                        .onChange(of: store.state.voice != nil) { _, _ in updates?.reevaluate() }
+                        // No banner or dialog pops over a recording or a send; the check is told when
+                        // one starts or ends.
+                        .onChange(of: UpdatePolicyController.isBusy(store.state)) { _, _ in updates?.reevaluate() }
                         .overlay(alignment: .topLeading) { usefulMarker(store) }
                         .safeAreaInset(edge: .top) {
                             if let problem = store.persistenceProblem ?? store.recordingProblem {

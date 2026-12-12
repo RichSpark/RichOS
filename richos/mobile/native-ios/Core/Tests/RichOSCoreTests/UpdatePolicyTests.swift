@@ -127,7 +127,7 @@ import Testing
             authority: authority)
         let c = UpdatePolicyController(ports: ports, client: Self.client)
         var seen: [UpdateNotice?] = []
-        c.onChange = { notice, _ in seen.append(notice) }
+        c.onChange = { notice, _, _ in seen.append(notice) }
         await c.restore()
         return (c, { seen })
     }
@@ -178,15 +178,101 @@ import Testing
         #expect(!changed.decision.blocked && changed.policy == nil)
     }
 
-    @Test func aNoticeThePolicyDoesNotLetGoComesBackAtTheNextCheck() async throws {
+    @Test func aDialogThePolicyDoesNotLetGoStaysUp() async throws {
         let disk = Disk()
         let (c, seen) = await controller(disk)
         try c.accept(Self.policy { $0["severity"] = "dialog"; $0["allowDismiss"] = false })
         #expect(seen().count == 1 && seen().last??.prominence == .dialog)
-        c.dismiss()  // "Later" took it down in the core; the policy did not allow it
+        // "Later" takes it down in the core; the policy does not allow it, so it goes straight back,
+        // in the same turn, before anything is drawn (review finding 5).
+        var display = AppState()
+        display = Reducer.reduce(display, .updatePolicy(seen().last!, voicePaused: false)).state
+        c.onChange = { notice, voice, text in display = Reducer.reduce(display, .updatePolicy(notice, voicePaused: voice, textPaused: text)).state }
+        display = Reducer.reduce(display, .dismissUpdate).state
+        c.dismiss()
         #expect(c.dismissal == nil)
-        c.reevaluate()
-        #expect(seen().count == 2 && seen().last??.prominence == .dialog)
+        #expect(display.update?.prominence == .dialog)
+    }
+
+    // MARK: review rv-20261212T184542Z-c4e2aecc-c226
+
+    static func paired() -> AppState {
+        var s = AppState()
+        s.pairing = .paired
+        s.consentGiven = true
+        s.linkOpen = true
+        s.microphone = .granted
+        return s
+    }
+
+    static let required = UpdateNotice(prominence: .required, version: "1.1.0", message: "A new version is ready.")
+
+    @Test func aRequiredUpdateMidRecordingStopsTheRecordingAndKeepsIt() {
+        var s = Reducer.reduce(Self.paired(), .voiceStartLocked(id: "voice", width: 320, at: Self.at)).state
+        #expect(s.voice != nil)
+        let next = Reducer.reduce(s, .updatePolicy(Self.required, voicePaused: false))
+        s = next.state
+        #expect(s.screen == .updateRequired)
+        #expect(s.voice == nil, "the recording does not run on under the takeover")
+        #expect(s.keptRecordings.map(\.id) == ["voice"], "what was recorded is kept, never lost or sent")
+        #expect(next.effects.contains(.stopRecording(id: "voice", keep: true)))
+    }
+
+    @Test func textSwitchedOffKeepsTheDraftAndSendsNothing() {
+        var s = Reducer.reduce(Self.paired(), .compose(text: "A draft")).state
+        s = Reducer.reduce(s, .updatePolicy(nil, voicePaused: false, textPaused: true)).state
+        let sent = Reducer.reduce(s, .sendDraft(clientID: "text", at: Self.at))
+        #expect(!sent.effects.contains(.deliver(clientID: "text")))
+        #expect(sent.state.draft == "A draft" && sent.state.outbox.isEmpty)
+    }
+
+    @Test func theQueueWaitsUnderAPolicyAndMovesWhenItLifts() {
+        var s = Self.paired()
+        s.linkOpen = false
+        s = Reducer.reduce(s, .compose(text: "Queued")).state
+        s = Reducer.reduce(s, .sendDraft(clientID: "text", at: Self.at)).state
+        #expect(s.outbox.first?.state == .waiting)
+        for (notice, text) in [(Self.required, false), (nil, true)] as [(UpdateNotice?, Bool)] {
+            var held = Reducer.reduce(s, .updatePolicy(notice, voicePaused: false, textPaused: text)).state
+            let reconnect = Reducer.reduce(held, .connected(at: Self.at + 1))
+            #expect(!reconnect.effects.contains(.deliver(clientID: "text")), "nothing is delivered while the policy holds it")
+            held = reconnect.state
+            #expect(TickSchedule.nextTick(held) == nil, "and no tick is owed for it")
+            let lifted = Reducer.reduce(held, .updatePolicy(nil, voicePaused: false)).state
+            let due = TickSchedule.nextTick(lifted)
+            #expect(due != nil, "once lifted, the tick that moves it is owed")
+            #expect(Reducer.reduce(lifted, .tick(at: max(due ?? 0, Self.at + 2))).effects.contains(.deliver(clientID: "text")))
+        }
+    }
+
+    @Test func aBlockThatExpiredWhileAwayLiftsAtOnceOnReturn() async throws {
+        let disk = Disk()
+        let (c, seen) = await controller(disk)
+        try c.accept(Self.policy { $0["severity"] = "blocking"; $0["blockedBuilds"] = [Self.installed] })
+        #expect(seen().last??.prominence == .required)
+        c.stop()
+        disk.now = Self.at + 3_600_001
+        c.start()  // the request it starts has not answered yet
+        #expect(seen().last! == nil, "the takeover lifts before any request answers")
+        c.stop()
+    }
+
+    @Test func aNewNoticeWaitsForASendToFinishAndOneAlreadyUpStays() async throws {
+        var sending = Self.paired()
+        sending = Reducer.reduce(sending, .compose(text: "Going")).state
+        sending = Reducer.reduce(sending, .sendDraft(clientID: "text", at: Self.at)).state
+        #expect(UpdatePolicyController.isBusy(sending))
+        #expect(!UpdatePolicyController.isBusy(Self.paired()))
+        let disk = Disk()
+        let (c, seen) = await controller(disk)
+        var busy = true
+        c.busy = { busy }
+        try c.accept(Self.policy { $0["severity"] = "dialog" })
+        #expect(seen().isEmpty, "no dialog takes over while a message is sending")
+        busy = false; c.reevaluate()
+        #expect(seen().last??.prominence == .dialog)
+        busy = true; c.reevaluate()
+        #expect(seen().count == 1, "a notice already up does not blink off for a send")
     }
 
     @Test func nothingIsAskedOffScreenAndOnlyChangesAreReported() async throws {

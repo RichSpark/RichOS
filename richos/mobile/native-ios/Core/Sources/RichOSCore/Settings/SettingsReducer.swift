@@ -73,8 +73,14 @@ enum SettingsReducer {
 enum UpdateReducer {
     static func reduce(_ s: inout AppState, _ action: Action, _ effects: inout [Effect]) {
         switch action {
-        case .updatePolicy(let notice, let voicePaused):
+        case .updatePolicy(let notice, let voicePaused, let textPaused):
             s.update = notice
+            s.textPaused = textPaused
+            // A required update takes the screen, and paused voice cannot be sent: a recording in
+            // progress stops and is kept, like one the OS interrupts (never sent, never lost).
+            if notice?.prominence == .required || voicePaused || textPaused {
+                VoiceReducer.keepForPolicy(&s, &effects)
+            }
             if voicePaused {
                 s.voiceAvailability = .pausedByPolicy
             } else if s.voiceAvailability == .pausedByPolicy {

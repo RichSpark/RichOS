@@ -40,9 +40,9 @@ enum UpdateCheck {
             },
             now: { SystemClock().nowMs() })
         let controller = UpdatePolicyController(ports: ports, client: client(storefront: nil))
-        controller.busy = { [weak store] in store?.state.voice != nil }
-        controller.onChange = { [weak store] notice, voicePaused in
-            store?.receive(.updatePolicy(notice, voicePaused: voicePaused))
+        controller.busy = { [weak store] in store.map { UpdatePolicyController.isBusy($0.state) } ?? false }
+        controller.onChange = { [weak store] notice, voicePaused, textPaused in
+            store?.receive(.updatePolicy(notice, voicePaused: voicePaused, textPaused: textPaused))
         }
         // The storefront comes from StoreKit, asynchronously; until it does no release is offered.
         Task { @MainActor [weak controller] in

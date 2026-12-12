@@ -175,7 +175,7 @@ public enum Action: Equatable, Sendable {
     case openSystemSettings
     // update notices (group 10)
     /// The hosted policy's verdict for this app version (contract §5.10).
-    case updatePolicy(UpdateNotice?, voicePaused: Bool)
+    case updatePolicy(UpdateNotice?, voicePaused: Bool, textPaused: Bool = false)
     case dismissUpdate
     case openAppStore
     case openSupport

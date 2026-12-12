@@ -122,7 +122,7 @@ let repositoryRoot: URL = {
             .turnOnNotifications, .notificationsResult(.denied), .turnOffNotifications, .dismissNotificationOffer,
             .setPreviews(false), .forgetPairing, .confirmForget, .discardUnsentAndForget, .openSystemSettings,
             .updatePolicy(UpdateNotice(prominence: .banner, version: "1.1", message: "x"), voicePaused: true),
-            .updatePolicy(nil, voicePaused: false), .dismissUpdate, .openAppStore, .openSupport,
+            .updatePolicy(nil, voicePaused: false), .updatePolicy(nil, voicePaused: false, textPaused: true), .dismissUpdate, .openAppStore, .openSupport,
             .checkForUpdates, .openPrivacyPolicy, .discardUnsentAndPair,
             .openAttachMenu, .closeAttachMenu, .pickAttachments(.photos), .attachmentsPicked([OutboxFile(id: "p", name: "a.jpg", mediaType: "image/jpeg", byteCount: 1, sha256: "00", path: "pending/p-a.jpg")]),
             .attachmentRefused(name: "a.zip", bytes: 3, tooLarge: false), .attachPermissionDenied(.camera), .removePendingAttachment(id: "p"), .dismissAttachNotice,

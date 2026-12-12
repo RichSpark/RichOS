@@ -280,6 +280,9 @@ public enum ConversationReducer {
         let text = s.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard s.pairing == .paired, s.consentGiven, !text.isEmpty || !s.pendingAttachments.isEmpty,
               s.connectionNotice != .incompatible else { return }
+        // The update policy switched text off, or requires an update: the draft stays (the composer
+        // says why, `ScreenModel`).
+        guard !s.textPaused, s.update?.prominence != .required else { return }
         guard s.draft.count <= Limits.messageCharacters else {
             s.toast = .tooLong(limit: Limits.messageCharacters)
             return
@@ -317,10 +320,19 @@ public enum ConversationReducer {
         case .phoneOffline?, .incompatible?: return
         default: break
         }
-        guard let head = s.outbox.firstIndex(where: { $0.state == .waiting }), s.outbox[head].notBefore <= at else { return }
+        guard let head = s.outbox.firstIndex(where: { $0.state == .waiting }), s.outbox[head].notBefore <= at,
+              !heldByPolicy(s, s.outbox[head]) else { return }
         s.outbox[head].state = .sending
         setDelivery(&s, s.outbox[head].clientID, .sending)
         effects.append(.deliver(clientID: s.outbox[head].clientID))
+    }
+
+    /// The update policy holds this item where it is, in order: everything while an update is
+    /// required, text while text is off, voice while text or recording is off (`core/client.js`
+    /// `gate`). It goes when the policy lets it (`TickSchedule` owes the tick that moves it).
+    static func heldByPolicy(_ s: AppState, _ item: OutboxItem) -> Bool {
+        if s.update?.prominence == .required || s.textPaused { return true }
+        return item.kind == .voice && s.voiceAvailability == .pausedByPolicy
     }
 
     /// SHA-256 (lowercase hex) of a message id: how a notification names its reply (contract §7.3).
