@@ -183,6 +183,17 @@ enum VoiceReducer {
         effects.append(.stopRecording(id: id, keep: false))
     }
 
+    /// The update policy took the screen or paused voice while recording: what was recorded is kept,
+    /// as when the OS interrupts it.
+    static func keepForPolicy(_ s: inout AppState, _ effects: inout [Effect]) {
+        guard let v = s.voice else { return }
+        switch v.phase {
+        case .held, .locked: keep(&s, reason: .interrupted, &effects)
+        case .pressed: s.voice = nil
+        case .ending: break
+        }
+    }
+
     private static func keep(_ s: inout AppState, reason: KeptRecording.Reason, _ effects: inout [Effect]) {
         guard let v = s.voice else { return }
         s.keptRecordings.append(KeptRecording(id: v.id, durationMs: Int(v.elapsedMs), levels: v.levels, reason: reason, recordedAt: v.recordingStartedAtMs ?? v.startedAtMs))

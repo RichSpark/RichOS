@@ -107,6 +107,9 @@ public struct AppState: Codable, Equatable, Sendable {
     public var sheet: Sheet?
     /// TRANSIENT. The update policy's current notice, if any.
     public var update: UpdateNotice?
+    /// TRANSIENT. The update policy has switched sending text off (`features.text`): Send keeps the
+    /// draft and says so, and the queue waits; typing and recording still work.
+    public var textPaused = false
     /// TRANSIENT. What the paired Mac accepts for photos and files (`attachment_limits` in `hello`
     /// and the pairing answer); `nil` when it does not take attachments. Read, never hard-coded.
     public var attachmentLimits: AttachmentLimits?
@@ -150,7 +153,7 @@ extension AppState {
     /// Every field, plus the derived `screen`, so a CLI reader sees the surface directly. Absent
     /// fields decode to a new install's values; `screen` is ignored on the way in.
     private enum CodingKeys: String, CodingKey {
-        case readingAnchor, schema, pairing, mac, fingerprintWords, macWait, consentGiven, scanner, pairingProblem, messages, draft, outbox, reply, history, following, focusedMessageID, notifiedReply, composerFocused, playback, fileFetches, voice, keptRecordings, voiceAvailability, microphone, microphoneCard, camera, connectionNotice, troubleSinceMs, linkOpen, tunnelUp, notifications, sheet, update, attachmentLimits, toast, appearance, screen
+        case readingAnchor, schema, pairing, mac, fingerprintWords, macWait, consentGiven, scanner, pairingProblem, messages, draft, outbox, reply, history, following, focusedMessageID, notifiedReply, composerFocused, playback, fileFetches, voice, keptRecordings, voiceAvailability, microphone, microphoneCard, camera, connectionNotice, troubleSinceMs, linkOpen, tunnelUp, notifications, sheet, update, textPaused, attachmentLimits, toast, appearance, screen
     }
 
     public init(from decoder: Decoder) throws {
@@ -190,6 +193,7 @@ extension AppState {
         notifications = try c.decodeIfPresent(Notifications.self, forKey: .notifications) ?? d.notifications
         sheet = try c.decodeIfPresent(Sheet.self, forKey: .sheet)
         update = try c.decodeIfPresent(UpdateNotice.self, forKey: .update)
+        textPaused = try c.decodeIfPresent(Bool.self, forKey: .textPaused) ?? d.textPaused
         attachmentLimits = try c.decodeIfPresent(AttachmentLimits.self, forKey: .attachmentLimits)
         toast = try c.decodeIfPresent(Toast.self, forKey: .toast)
         appearance = try c.decodeIfPresent(Appearance.self, forKey: .appearance) ?? d.appearance
@@ -230,6 +234,8 @@ extension AppState {
         try c.encode(notifications, forKey: .notifications)
         try c.encode(sheet, forKey: .sheet)
         try c.encode(update, forKey: .update)
+        // Printed only while on, so a state without a policy reads exactly as before.
+        if textPaused { try c.encode(true, forKey: .textPaused) }
         try c.encode(attachmentLimits, forKey: .attachmentLimits)
         try c.encode(toast, forKey: .toast)
         try c.encode(appearance, forKey: .appearance)
@@ -706,6 +712,8 @@ public struct UpdateNotice: Codable, Equatable, Sendable {
 }
 
 public enum Toast: Codable, Equatable, Sendable {
+    /// The update policy switched sending text off: Send kept the draft.
+    case sendingPaused
     /// `voice-too-short`: shows for 1.8 s.
     case tooShort
     /// `voice-ceiling-warning`: at 29:00.

@@ -73,10 +73,18 @@ enum SettingsReducer {
 enum UpdateReducer {
     static func reduce(_ s: inout AppState, _ action: Action, _ effects: inout [Effect]) {
         switch action {
-        case .updatePolicy(let notice, let voicePaused):
+        case .updatePolicy(let notice, let voicePaused, let textPaused):
             s.update = notice
+            s.textPaused = textPaused
+            // A required update takes the screen, and paused recording cannot go on: a recording in
+            // progress stops and is kept, like one the OS interrupts (never sent, never lost). Text
+            // switched off pauses only sending: typing and recording go on (`core/client.js`).
+            if notice?.prominence == .required || voicePaused {
+                VoiceReducer.keepForPolicy(&s, &effects)
+            }
             if voicePaused {
-                s.voiceAvailability = .pausedByPolicy
+                // A Mac that cannot take voice stays so: lifting the pause must not offer recording to it.
+                if s.voiceAvailability != .unsupportedByMac { s.voiceAvailability = .pausedByPolicy }
             } else if s.voiceAvailability == .pausedByPolicy {
                 s.voiceAvailability = .available
             }

@@ -105,6 +105,15 @@ struct ScreenView: View {
                 }
                 if let takeover = model.takeover {
                     TakeoverView(takeover: takeover, smallDevice: small, send: send)
+                        // An update banner over a pairing screen takes its own room at the top and the
+                        // screen lays out below it, so it never covers the screen's heading.
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            if let banner = model.takeoverBanner {
+                                UpdateBannerView(banner: banner, send: send)
+                                    .padding(.horizontal, 12).padding(.top, 8)
+                                    .transition(.opacity.combined(with: .offset(y: 12)))
+                            }
+                        }
                         .transition(.opacity)
                         .zIndex(4)
                         .accessibilityHidden(model.dialog != nil || model.scanner != nil)
