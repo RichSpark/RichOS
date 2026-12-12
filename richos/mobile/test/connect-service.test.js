@@ -352,6 +352,12 @@ test('isolated host CLI signs control requests and keeps scoped credentials out 
   assert.equal(fs.statSync(join(dir,'tunnel-token')).mode & 0o777,0o600);
   await lab('lab-disable',dir,transport);
   assert(!fs.existsSync(join(dir,'tunnel-token')));
+  // A push-only setup's refusal comes back as it was said, with its wait, for a live proof to show.
+  const refused = await lab('lab-push-setup',dir,async (url,options) => {
+    assert.equal((await authenticate(new Request(url,options),options.body)).id,identity.id); assert(url.endsWith('/v1/push/hosts'));
+    return Response.json({error:'setup_limit_reached',setupsPerDay:10,retryAfterSeconds:3600},{status:429,headers:{'Retry-After':'3600'}});
+  });
+  assert.deepEqual(refused,{status:429,retryAfter:'3600',error:'setup_limit_reached',setupsPerDay:10,retryAfterSeconds:3600});
   await assert.rejects(lab('lab-identity','relative-lab-directory'),/storage path must be absolute/);
 });
 

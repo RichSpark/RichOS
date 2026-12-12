@@ -19,7 +19,7 @@ export async function lab(action, directory, transport = fetch) {
   const identity = JSON.parse(readFileSync(file));
   if (action === 'lab-identity') return { id: identity.id, publicKey: identity.key };
   const key = await webcrypto.subtle.importKey('jwk', identity.privateKey, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-  async function call(method, path, body = '') {
+  async function call(method, path, body = '', { raw = false } = {}) {
     const time = Date.now(), nonce = Buffer.from(webcrypto.getRandomValues(new Uint8Array(16))).toString('hex');
     const canonical = `RICHOS-CONNECT-V1\n${time}\n${nonce}\n${method}\n${path}\n${createHash('sha256').update(body).digest('hex')}`;
     const signature = Buffer.from(await webcrypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, Buffer.from(canonical))).toString('base64url');
@@ -28,6 +28,7 @@ export async function lab(action, directory, transport = fetch) {
       'Content-Type': 'application/json',
     }, ...(method === 'GET' ? {} : { body }) });
     const value = await response.json();
+    if (raw) return { status: response.status, retryAfter: response.headers.get('retry-after'), ...value };
     if (!response.ok) throw Error(`Connect ${method} ${path}: ${response.status} ${value.error || 'unavailable'}`);
     return value;
   }
@@ -38,7 +39,10 @@ export async function lab(action, directory, transport = fetch) {
     rmSync(join(directory,'tunnel-token'),{force:true});
     return allocation;
   }
-  if (action !== 'lab-enable') throw Error('Expected lab-identity, lab-enable, lab-status or lab-disable');
+  // A push-only setup counts against the address's new-Mac setups and makes no tunnel or DNS
+  // record. Its answer is returned as it came, a refusal and its wait included.
+  if (action === 'lab-push-setup') return call('POST','/v1/push/hosts','{}',{ raw: true });
+  if (action !== 'lab-enable') throw Error('Expected lab-identity, lab-enable, lab-push-setup, lab-status or lab-disable');
   const allocation = await call('POST','/v1/hosts','{}');
   const reply = await call('POST','/v1/host/token','{}');
   if (reply.id !== identity.id || reply.generation !== allocation.generation || typeof reply.token !== 'string') throw Error('Unexpected Connect allocation');
