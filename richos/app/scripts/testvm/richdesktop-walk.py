@@ -1123,6 +1123,17 @@ class Walk:
             drag(x+w//2, y+h//2, left+w//2, top+h//2)
 
         before = tiles()
+        # A window may shift behind its icon without coming back on screen.
+        # Change only its vertical position, leaving the stored frame stale.
+        def mail_origin():
+            state = require(self.osa('tell application "System Events" to tell process "Mail" '
+                                     'to return position of window 1'))
+            return tuple(map(int, state.split(", ")))
+
+        left, top = mail_origin()
+        require(self.osa('tell application "System Events" to tell process "Mail" '
+                         f'to set position of window 1 to {{{left}, {top - 30}}}'))
+        self.record("Mail shifted along its parked edge", mail_origin() == (left, top - 30))
         self.shot("compact")
         shortcut(1)
         drag(1260, 175, 1820, 840)
