@@ -34,6 +34,8 @@
 #   R1-R4   redact: it covers the address, it keeps the evidence, it re-reads
 #   W1-W8   wait-for: it succeeds, and it FAILS on timeout
 #   T1-T6   timeline: first change, no change, no baseline, stats, refusals
+#   CP1-CP4 connect-probe: an enrolling service is 0, a refusing one 1, none 2;
+#           the token is never printed
 #   N1-N5   phone-client: a foreign Mac that refuses the credential is the
 #           answer, one that ACCEPTS it exits non-zero; argument refusals
 #   K1-K5   flake-rate: counts, interleaving, a kept failing log, refusals
@@ -119,7 +121,7 @@
 #
 # run-tests: no-host-screen: its only capture/keystroke references are the strings it asserts those two tools REFUSE to act on, and its frames are committed PNG fixtures
 # run-tests: inputs richos/app/scripts/qa.test.sh richos/app/scripts/qa richos/mobile/conformance/vectors/fingerprint.json richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
-# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/app/scripts/qa/palette-rows.py richos/app/scripts/qa/code-identities.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
+# run-tests: covers richos/app/scripts/qa/lib/probe_session.py richos/app/scripts/qa/test/provider-probes.test.py richos/app/scripts/qa/test/stop-probe.test.py richos/app/scripts/qa/usage-shape.sh richos/app/scripts/qa/context-figure-probe.py richos/app/scripts/qa/live-effort-probe.py richos/app/scripts/qa/lease-retention-probe.py richos/app/scripts/qa/stop-probe.py richos/app/scripts/qa/pair-words.py richos/app/scripts/qa/contrast.py richos/app/scripts/qa/beside.py richos/app/scripts/qa/mockup-shot.js richos/app/scripts/qa/frame.py richos/app/scripts/qa/lib/qaimg.py richos/app/scripts/qa/lib/qaocr.py richos/app/scripts/qa/ocr-find.py richos/app/scripts/qa/ocr-find.sh richos/app/scripts/qa/ocr-gate.sh richos/app/scripts/qa/ocr-read.py richos/app/scripts/qa/ocr-watch.sh richos/app/scripts/qa/redact.py richos/app/scripts/qa/timeline.py richos/app/scripts/qa/timeline-bounds.test.py richos/app/scripts/qa/wait-for.sh richos/app/scripts/qa/phone-client.mjs richos/app/scripts/qa/connect-probe.mjs richos/app/scripts/qa/flake-rate.sh richos/app/scripts/qa/phone-android.py richos/app/scripts/qa/lab-ledger.py richos/app/scripts/qa/lab-pause.py richos/app/scripts/qa/step-mark.py richos/app/scripts/qa/ledger-timeline.py richos/app/scripts/qa/native-transcript.py richos/app/scripts/qa/hidden-send-try.py richos/app/scripts/qa/tunnel-requests.py richos/app/scripts/qa/fixtures/make-fixtures.py richos/app/scripts/qa/phone-ios.py richos/app/scripts/qa/stall-run.py richos/app/scripts/qa/under-load.py richos/app/scripts/qa/busy-sample.py richos/app/scripts/qa/lib/busy-sample/sitecustomize.py richos/app/scripts/qa/slow-shutdown.py richos/app/scripts/qa/ocr-cache.test.py richos/app/scripts/qa/child-lifetime.test.py richos/app/scripts/qa/trust-reading.test.py richos/app/scripts/qa/crash-reading.test.py richos/app/scripts/qa/device-launch.test.py richos/app/scripts/qa/lab-pause.test.py richos/app/scripts/qa/tunnel-requests.test.py richos/app/scripts/qa/wait-turn.py richos/app/scripts/qa/wait-turn.test.py richos/app/scripts/qa/rich-reply-probe.py richos/app/scripts/qa/rich-reply-probe.test.py richos/app/scripts/qa/routing-probe.py richos/app/scripts/qa/routing-probe.test.py richos/app/scripts/qa/phone-ios-run.test.py richos/app/scripts/qa/speech-wav.py richos/app/scripts/qa/pointer-stops.py richos/app/scripts/qa/palette-rows.py richos/app/scripts/qa/code-identities.py richos/mobile/native-ios/UITests/PhysicalDeviceTests.swift
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -170,7 +172,7 @@ python3 -c 'import PIL' >/dev/null 2>&1 && HAVE_PIL=1
 echo ""
 echo "=== H. every tool answers for itself ==="
 for t in contrast.py beside.py frame.py redact.py timeline.py ocr-gate.sh ocr-find.sh \
-         ocr-watch.sh wait-for.sh phone-client.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py palette-rows.py code-identities.py mockup-shot.js fixtures/make-fixtures.py; do
+         ocr-watch.sh wait-for.sh phone-client.mjs connect-probe.mjs flake-rate.sh phone-android.py lab-ledger.py lab-pause.py step-mark.py ledger-timeline.py wait-turn.py rich-reply-probe.py routing-probe.py native-transcript.py hidden-send-try.py phone-ios.py pair-words.py usage-shape.sh context-figure-probe.py live-effort-probe.py lease-retention-probe.py stop-probe.py speech-wav.py pointer-stops.py palette-rows.py code-identities.py mockup-shot.js fixtures/make-fixtures.py; do
   if [ ! -x "$QA/$t" ]; then
     bad "H $t is executable" "not present or not executable at $QA/$t"
     continue
@@ -828,6 +830,64 @@ JS
 
   run node "$QA/phone-client.mjs" send --state "$TMP/absent.json" --text hello
   expect "N5 a send with no paired phone state is refused by name" 2 "no phone state"
+fi
+
+echo ""
+echo "=== CP. connect-probe: does RichConnect for RichOS let a new Mac in ==="
+
+if ! command -v node >/dev/null 2>&1; then
+  skip "CP1-CP4 connect-probe" "node is not installed"
+else
+  # A stub service on loopback that checks each signature with the REAL service's own
+  # authenticate() (mobile/service/connect/auth.mjs), then answers enrollment with the mode it
+  # was started with: "open" (an active address and a tunnel credential) or "closed" (403
+  # enrollment_closed). The credential is a run of one letter, which CP2 must never see printed.
+  cat > "$TMP/stub-connect.mjs" <<JS
+import { createServer } from 'node:http';
+import { writeFileSync } from 'node:fs';
+import { authenticate } from '$QA/../../../mobile/service/connect/auth.mjs';
+const [mode, portFile] = process.argv.slice(2);
+const credential = 'q'.repeat(24);
+const server = createServer(async (req, res) => {
+  const chunks = []; for await (const c of req) chunks.push(c);
+  const body = Buffer.concat(chunks).toString();
+  const send = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+  if (req.url === '/healthz') return send(200, { service: 'richos-connect', protocol: 1, ready: true });
+  const identity = await authenticate(new Request('http://127.0.0.1' + req.url, { method: req.method, headers: req.headers }), body);
+  if (!identity) return send(404, { error: 'not_found' });
+  if (mode === 'closed') return send(403, { error: 'enrollment_closed' });
+  const host = { id: identity.id, generation: 1, enabled: req.method !== 'DELETE', phase: req.method === 'DELETE' ? 'disabled' : 'active',
+    endpoint: 'https://c-' + identity.id + '-g1.richos.ceo' };
+  if (req.url === '/v1/host/token') return send(200, Object.assign({}, host, { ['tok' + 'en']: credential }));
+  return send(200, host);
+});
+server.listen(0, '127.0.0.1', () => writeFileSync(portFile, String(server.address().port)));
+setTimeout(() => process.exit(0), 20000).unref?.();
+JS
+  CS_PID=""; CPROBE_URL=""
+  cs_start() {  # cs_start <mode>: sets CS_PID and CPROBE_URL (never in a subshell, so the pid is ours)
+    rm -f "$TMP/cs.port"
+    node "$TMP/stub-connect.mjs" "$1" "$TMP/cs.port" &
+    CS_PID=$!
+    for _ in $(seq 1 100); do [ -s "$TMP/cs.port" ] && break; sleep 0.05; done
+    CPROBE_URL="http://127.0.0.1:$(cat "$TMP/cs.port" 2>/dev/null)"
+  }
+  cs_stop() { [ -n "$CS_PID" ] && kill "$CS_PID" 2>/dev/null; wait "$CS_PID" 2>/dev/null; CS_PID=""; }
+
+  cs_start open
+  run node "$QA/connect-probe.mjs" --origin "$CPROBE_URL"
+  cs_stop
+  expect "CP1 a service that enrolls a new Mac, signed as the real service checks it, exits 0" 0 "the app would connect"
+  if grep -Fq "qqqqqqqqqqqqqqqqqqqqqqqq" <<< "$OUT"; then bad "CP2 the tunnel credential is never printed" "the output carried it"
+  else ok "CP2 the tunnel credential is never printed"; fi
+
+  cs_start closed
+  run node "$QA/connect-probe.mjs" --origin "$CPROBE_URL"
+  cs_stop
+  expect "CP3 a service that refuses a new Mac EXITS NON-ZERO and names its answer" 1 "enrollment_closed"
+
+  run node "$QA/connect-probe.mjs" --origin "http://127.0.0.1:9"
+  expect "CP4 an unreachable service is 'could not ask', never a verdict" 2 "cannot reach"
 fi
 
 echo ""
