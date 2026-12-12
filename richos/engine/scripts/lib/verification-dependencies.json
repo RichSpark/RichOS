@@ -15517,7 +15517,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/run-tests.sh",
-          "sha256": "bf740fc01d916e5a99b5f2b15d4038ab51b5d2de9f711661c27ec63d36893cf0",
+          "sha256": "4c6ee1f32abf495c657b6bf5a998bf8483d7fd5de99a9afca10bd86d99ce4d6a",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
         },
         {

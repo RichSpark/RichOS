@@ -101,9 +101,10 @@ if ! grep -qE '^[[:space:]]*(\.|source)[[:space:]]+[^[:space:]]*lib/gui-launch\.
   no_guest "$NAME does not launch through lib/gui-launch.sh, so it has no prebuilt mode to run in a guest with"
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/run-suite.XXXXXX")" || no_guest "cannot create a scratch directory"
-trap 'rm -rf "$WORK"' EXIT
-trap 'rm -rf "$WORK"; exit 130' INT TERM
+. "$REPO_DIR/engine/scripts/lib/scratch.sh" || no_guest "cannot load the scratch allocator"
+WORK="$(scratch_new vm-suite)" || no_guest "cannot create a scratch directory"
+trap 'scratch_release "$WORK"' EXIT
+trap 'exit 130' INT TERM
 PAYLOAD="$WORK/payload"
 mkdir -p "$PAYLOAD/prebuilt" "$WORK/home"
 
