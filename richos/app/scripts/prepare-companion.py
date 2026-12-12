@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import machine_storage as M
@@ -62,6 +63,27 @@ def source_key():
     return digest.hexdigest()[:16]
 
 
+def record_compiler_scratch(scratch):
+    """Write scratch.sh's allocation record with the actual Python owner's PID.
+
+    SwiftPM creates dependency checkouts. The reaper needs a declared
+    producer as well as a dead owner to retire them after SIGKILL.
+    """
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    ledger = home / "state" / "scratch-ledger.jsonl"
+    row = {"event": "new", "path": str(scratch.resolve()), "label": "companion-swift",
+           "pid": os.getpid(), "ppid": os.getppid(), "cwd": os.getcwd(),
+           "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    try:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        with ledger.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row) + "\n")
+    except OSError:
+        # Same fallback as scratch.sh. Without a record the sweeper
+        # conservatively protects any unproven repository.
+        pass
+
+
 def prepare(directory, triple):
     target = directory / ("richos-companion-" + triple)
     if target.is_file() and os.access(target, os.X_OK):
@@ -74,7 +96,8 @@ def prepare(directory, triple):
         raise SystemExit("Refusing a linked scratch root")
     pending = target.with_suffix(".pending")
     try:
-        with tempfile.TemporaryDirectory(dir=base, prefix=f"{os.getpid()}-companion-") as scratch:
+        with tempfile.TemporaryDirectory(dir=base, prefix=f"{os.getpid()}-companion-swift-") as scratch:
+            record_compiler_scratch(Path(scratch))
             build(Path(scratch), pending)
             pending.replace(target)
     finally:

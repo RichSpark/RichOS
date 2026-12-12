@@ -73,7 +73,7 @@ fi
 PREP="$ROOT/richos/app/scripts/prepare-companion.py"
 # Refuse a build after it has written both intermediate and staging data.
 # No compiler or installed companion is touched by this failure fixture.
-if TMPDIR="$SCRATCH" python3 - "$PREP" <<'PYTHON'
+if CLAUDE_CONFIG_DIR="$SCRATCH/ledger" TMPDIR="$SCRATCH" python3 - "$PREP" <<'PYTHON'
 import os
 from pathlib import Path
 import runpy
@@ -86,6 +86,10 @@ cache = root / "cache"
 cache.mkdir()
 def fail(scratch, pending):
     assert scratch.parent == root / "richos-scratch"
+    import json
+    row = json.loads((root / "ledger/state/scratch-ledger.jsonl").read_text())
+    assert row["path"] == str(scratch.resolve()) and row["pid"] == os.getpid()
+    assert row["label"] == "companion-swift" and row["event"] == "new"
     for path in (scratch, scratch.resolve()):
         assert str(path) in module["host_paths"](os.fsencode(path / "partial"), scratch)
     (scratch / "partial").write_bytes(b"build")
