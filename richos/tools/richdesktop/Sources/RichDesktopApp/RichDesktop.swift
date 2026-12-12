@@ -4622,11 +4622,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // independently below before any placement can begin.
         var motionEnd: TimeInterval = 0
         let directSweep = sweepSpan != nil && id == desktopTile && visits.last?.suspended == nil
+        var jointSweep = false
         let openingDesktopSweep = directSweep && visits.last?.directDesktopSweep == true
         let pictured = directSweep ? workspace.windows.compactMap { deskWindows[$0.id] } : []
         if directSweep,
            let picture = workingLayout(for: view, workspace: workspace, members: Set(ids),
                                        windows: deskWindows, safe: safe, reserved: reserved) {
+            jointSweep = openingDesktopSweep && picture.placesSweepTogether && ids.count > 1 && incompleteSweep == nil
             motionEnd = surface.project(from: from, to: onCanvas(picture.placements, in: safe),
                                         waitingForSweep: openingDesktopSweep)
             surface.linkedBounds = []
@@ -4653,7 +4655,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let retained = Set(keepingCompacts.values.map(\.identity))
             await self.reopenWorkingCompacts(except: retained)
             self.returning = false
-            if id == self.desktopTile {
+            // An all-icon sweep can go from the parked frames straight to
+            // the working layout. Other visits still open each tile first.
+            var parked: [UUID: CGRect] = [:]
+            if jointSweep && keepingCompacts.isEmpty && !WindowAccessibility.stageManagerEnabled {
+                for member in ids {
+                    guard let window = self.deskWindows[member], !self.expandedTiles.contains(window.identity),
+                          let tile = self.desktopGestures.tiles[window.identity], tile.display.nativeSafeFrame == safe,
+                          safe.contains(window.frame), tile.parkedFrame.intersects(coordinates.nativeFrame) else {
+                        parked.removeAll()
+                        break
+                    }
+                    parked[member] = tile.parkedFrame
+                }
+            }
+            if id == self.desktopTile && parked.isEmpty {
                 for member in ids where keepingCompacts[member] == nil {
                     guard let identity = self.deskWindows[member]?.identity,
                           let tile = self.desktopGestures.tiles[identity],
@@ -4708,6 +4724,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 linked = linked.filter { key, window in
                     if self.addedMembers.contains(where: { $0.model.id == key }) { return true }
                     guard let shown = self.deskWindows[key] else { return false }
+                    if let expected = parked[key], expected != window.frame { return false }
                     return shown.identity == window.identity && CFEqual(shown.element, window.element)
                 }
                 if !liveIDs.isSubset(of: linked.keys), self.visits.last?.draft == nil {
@@ -4798,12 +4815,25 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(),
                     to: onCanvas(desired, in: safe), waitingForSweep: openingDesktopSweep))
             }
+            let originals = self.deskWindows.filter { parked[$0.key] != nil }.mapValues(\.frame)
+            if !parked.isEmpty {
+                guard plan?.placesSweepTogether == true, desired.count == parked.count,
+                      originals.keys == parked.keys else {
+                    self.loadingFocus = false
+                    self.show(.canvas(id), record: false)
+                    return
+                }
+                self.expandedTiles.formUnion(members)
+                DesktopTiming.record(.sweepFromParking, span: span, outcome: .complete,
+                                     total: ids.count, confirmed: parked.count)
+            }
             let reveal = openingDesktopSweep && ids.count > 1 && incompleteSweep == nil
                 ? SweepReveal(canvas: self.panel) : nil
             let presses = NativeFocus.presses
             let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize,
                                                 working: plan, keeping: parents.union(retained), recent: available,
-                                                sweepPresses: openingDesktopSweep ? presses : nil)
+                                                sweepPresses: openingDesktopSweep ? presses : nil,
+                                                compactOrigins: originals)
             let live = applied.live
             guard !Task.isCancelled, self.generation == token else { return }
             self.liveFrames = Dictionary(uniqueKeysWithValues: live.map { ($0.windowID, $0.frame) })
