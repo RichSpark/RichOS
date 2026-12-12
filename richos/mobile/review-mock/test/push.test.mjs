@@ -43,7 +43,7 @@ async function connect(t, { full = false } = {}) {
 	const provider = new Proxy({}, { get: () => () => { throw new Error('the review host must never provision a tunnel or DNS record'); } });
 	const env = {
 		DB: db, CF_API_TOKEN: 'server-only', CF_ACCOUNT_ID: 'a'.repeat(32), CF_ZONE_ID: 'b'.repeat(32), CONNECT_DOMAIN: 'example.com',
-		HOST_CAPACITY: full ? '1' : '10', REQUEST_LIMIT: { limit: async () => ({ success: true }) },
+		HOST_CAPACITY: full ? '1' : '10', REQUEST_LIMIT: { limit: async () => ({ success: true }) }, SETUP_SALT: 's'.repeat(43),
 		APNS_TEAM_ID: 'A123456789', APNS_PRODUCTION_KEY_ID: 'B123456789', APNS_PRODUCTION_KEY: 'fixture', APNS_TOPICS: 'dev.richos.connect',
 		FCM_PROJECT_ID: 'richconnect-test', FCM_APPS: 'dev.richos.connect', FCM_SERVICE_ACCOUNT: FAKE_FCM_ACCOUNT
 	};
@@ -53,7 +53,7 @@ async function connect(t, { full = false } = {}) {
 		fcm: { send: async (binding, job) => { sent.fcm.push({ binding, job }); return { outcome: 'sent' }; } }
 	};
 	const identity = await hostIdentity(pkcs8());
-	// A full service: the one slot HOST_CAPACITY allows is already another Mac's.
+	// A full service: the one place HOST_CAPACITY allows is taken by another Mac that is on.
 	if (full) await db.prepare("INSERT INTO hosts(id,public_key,hostname,created_at,last_seen) VALUES ('other','key','other.example.com',0,0)").bind().run();
 	const fetchImpl = async (request) => {
 		if (!reachable) throw new TypeError('fetch failed');
@@ -149,15 +149,13 @@ test('the TEST copy dev.richos.connect.perf registers under its own ID on both p
 	assert.equal(other.status, 404, 'only the one test copy is added');
 });
 
-test('a full Connect service refuses a review host; the phone is told to retry, not that it failed', async (t) => {
+test('a full Connect service still registers a review host: push alone holds no tunnel or DNS place', async (t) => {
 	const c = await connect(t, { full: true });
 	const { host } = makeHost({ push: { control: c.control } });
 	const phone = await pairedPhone(host);
 	const response = await phone.signed('POST', '/api/pair', { native_push: APNS });
-	assert.equal(response.status, 503);
-	const body = await response.json();
-	assert.equal(body.reason, 'unreachable');
-	assert.equal(body.retryable, true);
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), { host_id: c.identity.id, registered: true });
 });
 
 test('a notification that could not be delivered is retried by the alarm, and still sent only once', async (t) => {

@@ -77,11 +77,13 @@ export class Notifications {
     await this.store.statement('UPDATE push_jobs SET state=?,attempts=?,next_at=? WHERE host_id=? AND event_ref=?',state,attempts,now+Math.min(900000,60000*2**attempts),host.id,job.event_ref).run();
     return result;
   }
-  async reconcile() {
+  // `fits()` says whether one more retry's queries still fit the scheduled run (connect-worker.mjs).
+  async reconcile(fits = () => true) {
     const now=this.store.now();
     await this.store.statement('DELETE FROM push_jobs WHERE expires_at<=?',now).run();
     const jobs=(await this.store.statement("SELECT * FROM push_jobs WHERE state='pending' AND next_at<=? LIMIT 20",now).all()).results;
     for (const job of jobs) {
+      if (!fits()) break;
       const lease=await this.store.lease(job.host_id); if (!lease) continue;
       try {
         const host=await this.store.get(job.host_id), binding=await this.binding(job.host_id);

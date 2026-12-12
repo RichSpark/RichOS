@@ -1,5 +1,5 @@
 import { validateStorage } from './machine-settings.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 // Domain/account identifiers belong in the operator's private deployment record.
@@ -66,6 +66,20 @@ export function managedArtifact(profile) {
   };
 }
 
+// HOST_CAPACITY must fit the zone: every Mac that is on has one DNS record in it, beside the zone's
+// other records (the site, the Workers' own names, mail). Cloudflare's per-zone record quota
+// (developers.cloudflare.com/dns/manage-dns-records/, "DNS records quota"): Free zones created on or
+// after 2024-09-01 hold 200, older Free zones 1,000, Pro and Business 3,500. ZONE_RESERVE records
+// stay free for everything else. Returns the most Macs that may be on.
+export const ZONE_RESERVE = 50;
+export function zoneRoom(zone) {
+  const plan = zone?.plan?.legacy_id;
+  const limit = plan === 'free' ? (Date.parse(zone.created_on) >= Date.parse('2024-09-01T00:00:00Z') ? 200 : 1000)
+    : plan === 'pro' || plan === 'business' ? 3500 : null;
+  if (!limit) throw Error(`The ${zone?.name || 'Connect'} zone's plan (${plan || 'unknown'}) has no known DNS record quota here; size HOST_CAPACITY by hand`);
+  return { limit, room: limit - ZONE_RESERVE };
+}
+
 // The whole managed rollout from CONNECT.md "Deployment", in order: the idempotent schema, the
 // exact upload (the Worker's secrets are kept by keep_bindings, never read or sent), workers.dev
 // and previews off, the reconciliation schedule, then readback of bindings, module hashes,
@@ -76,8 +90,18 @@ export async function deploy(profile, { token, fetch: fetchImpl = fetch } = {}) 
   const api = cloudflare(profile.accountId, token, fetchImpl), query = d1(profile, token, fetchImpl);
   const script = `/workers/scripts/${profile.worker}`;
   const version = async () => (await api('GET', `${script}/deployments`))?.deployments?.[0]?.versions?.map(v => `${v.version_id}@${v.percentage}%`).join(',') || null;
+  const zoneReply = await (await fetchImpl(`https://api.cloudflare.com/client/v4/zones/${profile.zoneId}`, { redirect: 'error', headers: { Authorization: `Bearer ${token}` } })).json().catch(() => null);
+  if (zoneReply?.success !== true) throw Error('Cloudflare zone readback failed');
+  const { limit, room } = zoneRoom(zoneReply.result);
+  if (profile.capacity > room) throw Error(`capacity ${profile.capacity} does not fit ${zoneReply.result.name}: the zone holds ${limit} DNS records and ${ZONE_RESERVE} stay for its other records, so at most ${room} Macs can be on`);
   const before = await api('GET', `${script}/settings`), previous = await version();
-  const secrets = (before.bindings || []).filter(b => b.type === 'secret_text').map(b => b.name).sort();
+  let secrets = (before.bindings || []).filter(b => b.type === 'secret_text').map(b => b.name).sort();
+  // The key of the setup count's address hash. Made once, here, and never printed or stored
+  // anywhere else; a lost or replaced key only restarts every address's 24-hour count.
+  if (!secrets.includes('SETUP_SALT')) {
+    await api('PUT', `${script}/secrets`, { name: 'SETUP_SALT', text: randomBytes(32).toString('base64url'), type: 'secret_text' });
+    secrets = [...secrets, 'SETUP_SALT'].sort();
+  }
   const schema = readFileSync(new URL('../service/connect/schema.sql', import.meta.url), 'utf8');
   for (const statement of schema.split('\n').filter(line => !line.startsWith('--')).join('\n').split(';').map(s => s.trim()).filter(Boolean)) await query(statement);
   const form = new FormData();
@@ -109,7 +133,8 @@ export async function deploy(profile, { token, fetch: fetchImpl = fetch } = {}) 
     }
     if (health[hostname]?.ready !== true) throw Error(`https://${hostname}/healthz did not answer ready`);
   }
-  return { worker: profile.worker, previous, version: await version(), modules, bindings, secretsKept: secrets, schedules: artifact.schedules, health };
+  return { worker: profile.worker, previous, version: await version(), modules, bindings, secretsKept: secrets, schedules: artifact.schedules,
+    capacity: { hosts: profile.capacity, zoneRecords: limit, reserved: ZONE_RESERVE }, health };
 }
 
 export async function command(action, file) {

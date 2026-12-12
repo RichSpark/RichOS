@@ -157,6 +157,8 @@ check("R11 404 is a failure, not a registration", PushRegistration.answer(status
 // The hosted Connect Worker keeps a push binding (token, device-key hash) and short-lived jobs
 // (`richos/mobile/service/connect/schema.sql`: hosts, nonces, push_bindings, push_jobs; jobs expire within one hour), with logs, traces, Logpush and tail consumers disabled
 // (`service/notifications.md`). It keeps no delivery diagnostics, so the manifest declares none.
+// Its fifth table, setup_marks, counts new-Mac setups per address for 24 hours as a keyed hash; only
+// the Mac app sets up a Mac, so it is no data this app collects (the manifest says why).
 let testsDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let manifestURL = testsDir.appendingPathComponent("../../App/Platform/PrivacyInfo.xcprivacy").standardizedFileURL
 let schemaURL = testsDir.appendingPathComponent("../../../service/connect/schema.sql").standardizedFileURL
@@ -173,11 +175,18 @@ check("P6 the Device ID is not used for tracking, only for app functionality",
       deviceID?["NSPrivacyCollectedDataTypeTracking"] as? Bool == false
         && deviceID?["NSPrivacyCollectedDataTypePurposes"] as? [String] == ["NSPrivacyCollectedDataTypePurposeAppFunctionality"])
 let schema = (try? String(contentsOf: schemaURL, encoding: .utf8)) ?? ""
+let manifestText = (try? String(contentsOf: manifestURL, encoding: .utf8)) ?? ""
 let tables = schema.components(separatedBy: "\n").filter { $0.hasPrefix("CREATE TABLE") }
     .compactMap { $0.split(separator: " ").dropFirst(5).first.map(String.init) }
-check("P3 the Connect service's tables are the four the manifest accounts for (a new one needs a manifest decision)",
-      tables.sorted() == ["hosts", "nonces", "push_bindings", "push_jobs"])
+check("P3 the Connect service's tables are the five the manifest accounts for (a new one needs a manifest decision)",
+      tables.sorted() == ["hosts", "nonces", "push_bindings", "push_jobs", "setup_marks"]
+        && manifestText.contains("setup_marks"))
 check("P4 the Connect service keeps no diagnostics table", !schema.lowercased().contains("diagnos"))
+let setupBlock = schema.components(separatedBy: "CREATE TABLE IF NOT EXISTS setup_marks (").dropFirst().first?
+    .components(separatedBy: ");").first ?? ""
+let setupColumns = setupBlock.components(separatedBy: "\n").compactMap { $0.split(separator: " ").first.map(String.init) }
+check("P7 setup_marks holds only a hashed address and a time, never the address itself",
+      setupColumns == ["address_hash", "at"] && !setupBlock.lowercased().contains("ip"))
 
 if failures.isEmpty {
     print("Notification platform: \(passed) checks passed")

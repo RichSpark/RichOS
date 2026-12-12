@@ -28,12 +28,18 @@
   service keeps the token against the Mac's record (push_bindings.host_id) so it can deliver to that
   phone, and a push token held that way is personal data under UK GDPR, so it is linked.
 
-  NO DIAGNOSTICS. The deployed Connect Worker keeps none: its schema has four tables (hosts,
-  nonces, push_bindings, push_jobs; `richos/mobile/service/connect/schema.sql`),
+  NO DIAGNOSTICS. The deployed Connect Worker keeps none: its schema has five tables (hosts,
+  nonces, push_bindings, push_jobs, setup_marks; `richos/mobile/service/connect/schema.sql`),
   jobs expire within one hour, and logs, traces, Logpush and tail consumers are disabled
   (`richos/mobile/service/notifications.md`). The seven-day diagnostics once declared here came
   from a PRD proposal that was never built. `NotificationService/Tests/main.swift` P1-P4 fail if
   the manifest and that schema drift apart.
+
+  NOTHING FROM THE PHONE IN setup_marks. That table limits how many new Macs one internet address
+  may set up in 24 hours. Only the Mac app sets up a Mac (`POST /v1/hosts`, `POST /v1/push/hosts`);
+  this app never calls the Connect Worker. A row holds a one-way HMAC-SHA256 of the Mac's address,
+  keyed by a Worker secret, and the setup time, never the address, and is deleted 24 hours after
+  the setup. It is no data this app collects, so it adds no collected data type here.
 -->
 <plist version="1.0">
 <dict>

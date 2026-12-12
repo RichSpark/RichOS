@@ -1,4 +1,4 @@
-const knownErrors = new Set(['provider_unavailable', 'resource_conflict', 'tunnel_missing', 'lease_lost', 'provider_transport_failed']);
+const knownErrors = new Set(['capacity_reached', 'provider_unavailable', 'resource_conflict', 'tunnel_missing', 'lease_lost', 'provider_transport_failed']);
 import { Notifications } from './notifications.mjs';
 export function view(host) {
   return { id: host.id, generation: host.generation, enabled: !!host.desired,
@@ -8,7 +8,8 @@ export function view(host) {
 
 // No action needs an operator's admission: an enrolled Mac enables, disables and reconciles on its
 // own signed request (CEO 2026-10-06: "Nothing is in a private pilot").
-export async function transition(store, provider, id, action, domain) {
+// Turning a Mac on takes one of `capacity` places (HOST_CAPACITY); see Store.turnOn.
+export async function transition(store, provider, id, action, domain, capacity) {
   const lease = await store.lease(id);
   if (!lease) throw Error('busy');
   try {
@@ -16,8 +17,8 @@ export async function transition(store, provider, id, action, domain) {
     if (action === 'enable' && host.phase === 'disabled') {
       const generation = host.generation + 1;
       if (generation > 1_000_000) throw Error('generation_exhausted');
-      await store.write(id, lease, { generation, hostname: `c-${id}-g${generation}.${domain}`,
-        desired: 1, phase: 'pending', tunnel_id: null, dns_id: null, device_key_hash: null });
+      await store.turnOn(id, lease, { generation, hostname: `c-${id}-g${generation}.${domain}`,
+        desired: 1, phase: 'pending', tunnel_id: null, dns_id: null, device_key_hash: null }, capacity);
     } else if (action === 'disable') {
       await store.write(id, lease, { desired: 0, phase: 'pending', device_key_hash: null });
       await new Notifications(store).invalidate(id);
