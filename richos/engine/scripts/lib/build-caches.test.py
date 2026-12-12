@@ -674,10 +674,13 @@ class BuildCaches(unittest.TestCase):
         # On the same simulated volume (under_target counts the blocks under the Cargo root).
         output = os.path.join(self.cargo, "connected-project", "target")
         write(os.path.join(output, "unused"), b"x" * 1048576)
+        write(os.path.join(output, "CACHEDIR.TAG"), b"Signature: 8a477f597d28d172789f06886806bc55\n")
+        age_tree(output, 2 * DAY)
         short = sum(u["bytes"] for k, u in bc.units(p).items() if k != ("unit", h1))
         with self.under_target(short):
             plan, r = self.plan()
             self.assertEqual(plan[p].unit_keys, [("unit", h3), ("unit", h25)])
+            r.cfg["nightly_dir"] = self.tmp
             r.entries.append(reaper.Entry(output, "cargo-output", self.blocks(output), reaper.DELETE,
                                           "unused Cargo output in a connected checkout"))
             with contextlib.redirect_stdout(io.StringIO()):

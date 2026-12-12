@@ -3374,8 +3374,11 @@ class Reaper(object):
         stay protected while this folder inside it is not work."""
         tag = os.path.join(path, "CACHEDIR.TAG")
         try:
+            if not stat.S_ISREG(os.lstat(tag).st_mode):
+                return False
             with open(tag, encoding="utf-8", errors="replace") as fh:
-                return Reaper.CARGO_SIGNATURE in fh.read(512)
+                header = fh.read(512)
+                return header.splitlines()[:1] == ["Signature: " + Reaper.CARGO_SIGNATURE]
         except OSError:
             return False
 
@@ -3414,7 +3417,24 @@ class Reaper(object):
                 if name in (".git", "node_modules") or os.path.islink(child) \
                         or not os.path.isdir(child):
                     continue
-                if name == "target" and Reaper.cargo_target(child):
+                if name == "target" and os.path.lexists(os.path.join(child, "workspaces")):
+                    # The dispatcher tags individual workspaces. A mixed target can
+                    # also have its own tag. Never take their common parent.
+                    group = os.path.join(child, "workspaces")
+                    if os.path.islink(group):
+                        continue
+                    try:
+                        with os.scandir(group) as keys:
+                            for key in keys:
+                                if until is not None and time.time() > until:
+                                    return found
+                                if (build_caches().CARGO_KEY.fullmatch(key.name)
+                                        and key.is_dir(follow_symlinks=False)
+                                        and Reaper.cargo_target(key.path)):
+                                    found.append(key.path)
+                    except OSError:
+                        continue
+                elif name == "target" and Reaper.cargo_target(child):
                     found.append(child)
                 elif depth + 1 < max_depth:
                     stack.append((child, depth + 1))
@@ -3475,6 +3495,25 @@ class Reaper(object):
                 return "pid %s has %s open" % (pid, p)
         return "" if complete else None
 
+    def cargo_output_still_idle(self, path):
+        """A scan can outlive a build. Recheck the candidate at removal time."""
+        if (os.path.realpath(path) != path or not self.cargo_target(path)
+                or os.path.lexists(os.path.join(path, "workspaces"))):
+            return False
+        observed = measure(path, until=self.app_apply_until, strict=True)
+        if not observed or observed[2] or self.now - observed[1] < self.floor:
+            return False
+        try:
+            with os.scandir(path) as profiles:
+                locks = [os.path.join(self.cfg["nightly_dir"], "release.lock")]
+                locks.extend(os.path.join(p.path, ".cargo-lock") for p in profiles
+                             if p.is_dir(follow_symlinks=False))
+        except OSError:
+            return False
+        return (all(self.lock_free(p) for p in locks)
+                and self.in_use_under(path) == ""
+                and not self.app_spent(self.app_apply_until))
+
     def scan_cargo_output(self, walls, checkouts=None):
         """CARGO OUTPUT INSIDE A CHECKOUT: deleted while no build is using it.
 
@@ -3504,7 +3543,10 @@ class Reaper(object):
                         self.add(path, klass, 0, INDETERMINATE,
                                  "Cargo output could not be fully inspected")
                     continue
-                size, newest, _repo = measured
+                size, newest, has_repo = measured
+                if has_repo:
+                    self.add(path, klass, size, KEEP, "build output contains a repository")
+                    continue
                 real = os.path.realpath(path)
                 if real in walls.never or not inside(real, checkout) or real == checkout:
                     self.add(path, klass, size, INDETERMINATE,
@@ -4905,7 +4947,7 @@ class Reaper(object):
         # A Codex worktree is closed by git after a recheck that keeps any with a
         # process in it, so no app instance there is quit on the plan's word.
         for line in self.collect_test_instances([e.path for e in order
-                                                 if e.klass not in ("cargo-units",
+                                                 if e.klass not in ("cargo-units", "cargo-output",
                                                                     "codex-worktree",
                                                                     "sim-unavailable",
                                                                     "sim-device")], stamp):
@@ -4924,8 +4966,15 @@ class Reaper(object):
         # (scan_agent). The scheduled sweep still runs both.
         if self.scope is None:
             lines.extend(self.collect_test_devices(stamp))
+        # Refresh the process snapshots once for this batch, after planning.
+        if any(e.klass == "cargo-output" for e in order):
+            self.__dict__.pop("_machine_open", None)
+            self.__dict__.pop("argv", None)
         for e in order:
             if self.app_spent(self.app_apply_until):
+                continue
+            if e.klass == "cargo-output" and not self.cargo_output_still_idle(e.path):
+                lines.append("%s KEPT %s class=cargo-output why=no longer proven idle" % (stamp, e.path))
                 continue
             if e.klass == "codex-worktree":
                 # CLOSED BY GIT, NOT rmtree, after every check is repeated now

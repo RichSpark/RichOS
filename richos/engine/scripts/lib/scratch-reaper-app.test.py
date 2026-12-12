@@ -330,6 +330,21 @@ class AppSweep(unittest.TestCase):
         self.assertTrue((project / "src/main.rs").exists(), "the project's own files are never touched")
         self.assertIn("class=cargo-output", self.log())
 
+    def test_repeated_sweeps_remove_only_stale_workspace_output(self):
+        project = self.connected_project()
+        saved = (project / "target").rename(project / "saved")
+        group = project / "target/workspaces"
+        group.mkdir(parents=True)
+        (group / "notes").write_text("preserve")
+        for digit in ("a", "b"):
+            old = group / (digit * 24)
+            shutil.copytree(saved, old)
+            rc, out, err = self.sweep()
+            self.assertIn(rc, (0, 3), out + err)
+            self.assertFalse(old.exists(), out)
+            self.assertEqual((group / "notes").read_text(), "preserve")
+            self.assertTrue((saved / "debug/app.rlib").is_file())
+
     def test_build_output_a_build_changed_just_now_is_kept(self):
         project = self.connected_project(old=False)
         rc, out, err = self.sweep()

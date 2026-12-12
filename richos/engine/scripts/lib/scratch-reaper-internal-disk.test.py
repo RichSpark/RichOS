@@ -66,6 +66,59 @@ class CargoOutput(unittest.TestCase):
             r.scan_cargo_output(FakeWalls())
         return r.decisions
 
+    def keyed(self, key="a" * 24):
+        group = Path(self.target, "workspaces")
+        source = Path(self.target)
+        staged = source.rename(source.with_name("staged"))
+        group.mkdir(parents=True)
+        return staged.rename(group / key)
+
+    def test_workspace_cache_is_measured_per_key_even_in_a_mixed_target(self):
+        key = self.keyed()
+        other = key.with_name("b" * 24)
+        shutil.copytree(key, other)
+        (other / "new").touch()
+        (key.parent / "notes").write_text("keep")
+        for tagged in (False, True):
+            if tagged:
+                Path(self.target, "CACHEDIR.TAG").write_text(CARGO_TAG)
+            self.assertEqual({p: a for p, _, a, _ in self.plan()},
+                             {str(key): reaper.DELETE, str(other): reaper.KEEP})
+
+    def test_unrecognized_key_link_or_embedded_repository_is_never_disposable(self):
+        key = self.keyed()
+        shutil.copytree(key, key.with_name("docs"))
+        key.with_name("b" * 24).symlink_to(key, target_is_directory=True)
+        shutil.copytree(key, key.with_name("c" * 24))
+        tag = key.with_name("c" * 24) / "CACHEDIR.TAG"
+        tag.unlink()
+        tag.symlink_to(key / "CACHEDIR.TAG")
+        (key / ".git").mkdir()
+        self.assertFalse([p for p, _, a, _ in self.plan() if a == reaper.DELETE])
+        self.assertEqual(reaper.Reaper.find_cargo_targets(self.checkout), [str(key)])
+
+    def test_a_locked_workspace_does_not_block_a_different_idle_workspace(self):
+        key = self.keyed()
+        other = key.with_name("b" * 24)
+        shutil.copytree(key, other)
+        with (key / "debug" / ".cargo-lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual({p: a for p, _, a, _ in self.plan()},
+                             {str(key): reaper.KEEP, str(other): reaper.DELETE})
+
+    def test_apply_rechecks_the_key_after_planning(self):
+        key = self.keyed()
+        r = object.__new__(reaper.Reaper)
+        r.cfg = {"nightly_dir": self.nightly}
+        r.now, r.floor = time.time(), 1800
+        r.in_use_under = lambda path: ""
+        self.assertTrue(r.cargo_output_still_idle(str(key)))
+        with (Path(self.nightly) / "release.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(r.cargo_output_still_idle(str(key)))
+        (key / "debug" / "fresh").touch()
+        self.assertFalse(r.cargo_output_still_idle(str(key)))
+
     def test_cargo_output_inside_a_checkout_is_planned_and_the_checkout_files_are_not(self):
         rows = self.plan()
         self.assertEqual([(p, k, a) for p, k, a, _w in rows], [(self.target, "cargo-output", reaper.DELETE)], rows)
@@ -457,6 +510,7 @@ class AppBudget(unittest.TestCase):
         r.app_apply_until = clock[0] + budget
         r.app_deferred = 0
         r.find_cargo_targets = lambda checkout, until=None: ["/p/target"]
+        r.cargo_target = lambda path: path == "/p/target"
         r.lock_free = lambda path: True
         r.in_use_under = lambda path: ""
         r.collect_test_instances = lambda *a: []
@@ -474,7 +528,7 @@ class AppBudget(unittest.TestCase):
             stack.enter_context(patch.object(reaper.time, "time", lambda: clock[0]))
             stack.enter_context(patch.object(reaper, "measure", measure))
             stack.enter_context(patch.object(reaper, "write_log", lambda *a: None))
-            stack.enter_context(patch.object(reaper.os.path, "lexists", return_value=True))
+            stack.enter_context(patch.object(reaper.os.path, "lexists", side_effect=lambda p: not p.endswith("/workspaces")))
             stack.enter_context(patch.object(reaper.os.path, "isdir", return_value=True))
             stack.enter_context(patch.object(reaper.os.path, "islink", return_value=False))
             stack.enter_context(patch.object(reaper.os, "scandir", return_value=contextlib.nullcontext([])))
