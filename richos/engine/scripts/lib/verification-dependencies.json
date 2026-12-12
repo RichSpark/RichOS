@@ -13200,7 +13200,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/cargo_identity.py",
-          "sha256": "ddefb6aec548cce7c079175885b7bed0927d02017ed62f52c08986192f2e7df4",
+          "sha256": "df9d756e7a6eab7dcf08e60fa0179f2b014dda75b7820640b343b240fd76f6fd",
           "evidence": "Fixed source for the standalone Rust developer tool and its Cargo/cache transport; only generation/check or Cargo summary RPC is invoked."
         },
         {
@@ -13314,7 +13314,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/cargo_identity.py",
-          "sha256": "ddefb6aec548cce7c079175885b7bed0927d02017ed62f52c08986192f2e7df4",
+          "sha256": "df9d756e7a6eab7dcf08e60fa0179f2b014dda75b7820640b343b240fd76f6fd",
           "evidence": "Fixed source for the standalone Rust developer tool and its Cargo/cache transport; only generation/check or Cargo summary RPC is invoked."
         },
         {
@@ -15547,7 +15547,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/cargo_identity.py",
-          "sha256": "ddefb6aec548cce7c079175885b7bed0927d02017ed62f52c08986192f2e7df4",
+          "sha256": "df9d756e7a6eab7dcf08e60fa0179f2b014dda75b7820640b343b240fd76f6fd",
           "evidence": "Private-output dispatcher used by the bound app runner. Reads Cargo manifests only for its selected workspace or private fixture; fixture imports that do not enter main execute no Cargo command."
         },
         {
@@ -15730,7 +15730,7 @@
         {
           "root": "repository",
           "path": "richos/app/scripts/lib/cargo_identity.py",
-          "sha256": "ddefb6aec548cce7c079175885b7bed0927d02017ed62f52c08986192f2e7df4",
+          "sha256": "df9d756e7a6eab7dcf08e60fa0179f2b014dda75b7820640b343b240fd76f6fd",
           "evidence": "Private-output dispatcher used by the bound app runner. Reads Cargo manifests only for its selected workspace or private fixture; fixture imports that do not enter main execute no Cargo command."
         },
         {

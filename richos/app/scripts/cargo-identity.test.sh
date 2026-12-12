@@ -43,6 +43,27 @@ try:
     assert cargo_identity.target_dir(workspace, snapshot)[0] == file_cache.resolve()
     assert cargo_identity.target_dir(workspace, snapshot, base=str(alias_cache))[0] == alias_cache.resolve()
     print("PASS private Cargo settings, alias precedence, spaces and job snapshot")
+    # Workspace keys are unique for every disposable copy. Only reusable
+    # dependencies may outlive the allocation, even with a configured cache.
+    alloc = scratch / "richos-scratch" / "12345-copy-abcdefgh"
+    copied_root = alloc / "product with spaces"
+    copied_root.mkdir(parents=True)
+    (copied_root / "Cargo.toml").write_text("[workspace]\n")
+    file_cache.mkdir()
+    job = dict(snapshot, TMPDIR=str(scratch), PATH=os.environ["PATH"])
+    shared, private = cargo_identity.target_dir(copied_root, job)
+    assert shared == file_cache.resolve()
+    assert private.is_relative_to(alloc.resolve()), private
+    assert cargo_identity.target_dir(workspace, job)[1].is_relative_to(shared)
+    assert cargo_identity.target_dir(copied_root, job, base=str(alias_cache))[1].is_relative_to(alias_cache.resolve())
+    via_cli = subprocess.check_output([str(wrapper), "--richos-target-dir", str(copied_root)],
+                                      env=job, text=True, timeout=30).strip()
+    assert Path(via_cli) == private
+    private.mkdir(parents=True)
+    (private / "output").touch()
+    shutil.rmtree(alloc)
+    assert not private.exists() and file_cache.exists()
+    print("PASS scratch workspace output leaves with its allocation and the shared cache survives")
     missing = dict(HOME=str(scratch / "no-cargo-home"), PATH="/usr/bin:/bin")
     assert shutil.which("cargo", path=cargo_identity.enable_environment(missing)["PATH"]) is None
     missing_shell = subprocess.run(["/bin/bash", "-c", '. "$1"; command -v cargo', "fixture",

@@ -95,7 +95,22 @@ def target_dir(directory, environment, base=None, cwd=None):
         if not os.path.ismount(volume):
             raise ValueError(f"Cargo cache volume is not mounted: {volume}")
     key = hashlib.sha256(os.fsencode(root)).hexdigest()[:24]
-    return cache, cache / "workspaces" / key
+    private = cache / "workspaces" / key
+    # scratch.sh owns this whole allocation. Its path (and so the workspace
+    # hash) changes on each run. Keep mutable output with the copy, while
+    # shared_build_environment still reuses the configured dependency cache.
+    # An explicit --target-dir belongs to the caller.
+    tmp = environment.get("TMPDIR")
+    if base is None and tmp:
+        scratch = Path(tmp).resolve() / "richos-scratch"
+        if root.is_relative_to(scratch):
+            relative = root.relative_to(scratch)
+            if relative.parts and relative.parts[0].split("-", 1)[0].isdigit():
+                allocation = scratch / relative.parts[0]
+                private = allocation / ".cargo-output" / "workspaces" / key
+                if private.resolve() != private:
+                    raise ValueError("scratch Cargo output must not follow links")
+    return cache, private
 
 
 def shared_build_environment(args, env, cwd, root, cache, private):
