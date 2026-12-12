@@ -1000,7 +1000,7 @@ fn companion_timing(scope: &Scope, ctx: &Context, budget: &mut u64, lane: Compan
         let compact_reason = record["compactReason"].as_str().filter(|reason| {
             matches!(lane, CompanionTiming::Desktop) && operation == "desktopReopen" && matches!(*reason,
                 "exactRecord" | "missingRecord" | "changedRecord" | "runningWindow" | "liveTile" |
-                "waitingForSibling" | "noEligibleMatch" | "stateChanged" | "noCandidate")
+                "appReopened" | "unconfirmedFrame" | "waitingForSibling" | "noEligibleMatch" | "stateChanged" | "noCandidate")
         }).map(|reason| format!(" compact_reason={reason}")).unwrap_or_default();
         let scroll_failure = record["scrollCaptureFailure"].as_str().filter(|reason| {
             operation == "glanceScrollCapture" && outcome == "issues" && matches!(*reason,
@@ -1533,7 +1533,7 @@ mod tests {
                 sample.to_string()
             }).join("\n");
         let reasons = ["exactRecord", "missingRecord", "changedRecord", "runningWindow", "liveTile",
-                       "waitingForSibling", "noEligibleMatch", "stateChanged", "noCandidate"];
+                       "appReopened", "unconfirmedFrame", "waitingForSibling", "noEligibleMatch", "stateChanged", "noCandidate"];
         let recovery = reasons.iter().copied().chain(["Private reason"]).map(|reason| {
             let mut sample = reveal.clone();
             sample["operation"] = serde_json::json!("desktopReopen");

@@ -101,6 +101,28 @@ check("handoff timing excludes placement", walk.sweep_handoff_ms([placed, handof
 for change in (dict(id="b"), dict(confirmed=2), dict(outcome="issues")):
     check(f"unverified sweep rejected {change}", walk.sweep_handoff_ms([placed, dict(handoff, **change)]) is None)
 
+for x, saved_x, valid in ((-959, -959, True), (1919, 1919, True), (1919, -959, False),
+                          (-958, -958, False), (1918, 1918, False), (1920, 1920, False)):
+    state = f"{x}, 957, 960, 610, false"
+    check(f"parking at {x} saved at {saved_x}",
+          walk.parked_at_recorded_edge(state, (960, 610), (saved_x, 957, 960, 610)) == valid)
+
+# A record dropped at lock is a failure even if the app recreates it on unlock.
+icons = {"Mail": 1, "Calendar": 2, "Notes": 3}
+for label, during, after, expected in (
+    ("same icons", icons, icons, True),
+    ("lost while locked", {}, icons, False),
+    ("new identity after unlock", icons, dict(icons, Mail=4), False),
+):
+    desktop = walk.Walk("unused", Path("."))
+    desktop.record = Mock()
+    desktop.shot = Mock()
+    desktop.osa = Mock(return_value=(0, ""))
+    desktop.guest = Mock(side_effect=[(0, str(state)) for state in (False, True, True, False)])
+    desktop.lock_compact_windows(icons, Mock(side_effect=[during, after]))
+    results = [call.args[1] for call in desktop.record.call_args_list]
+    check("compact lock: " + label, len(results) == 2 and all(results) == expected, results)
+
 # A visible sibling, replacement process or successful click alone is insufficient.
 for label, after, diagnostic, expected in (
     ("same process and restored size", "42, 460, 185, 1000, 650, false", True, True),
