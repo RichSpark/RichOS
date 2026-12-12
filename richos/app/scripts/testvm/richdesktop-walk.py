@@ -30,6 +30,7 @@ imported. It then checks, each with frames read through System Events and a pict
             the group clicked, Ungroup, Done: the store holds no group
 
 --compact-sweep PATH measures three-window handoff in a fresh 1920 x 1080 guest.
+--compact-update PATH restarts through the signed update helper before the first sweep.
 --compact-lock PATH locks and unlocks the guest with three compact windows before sweeping them.
 --compact-recovery PATH runs only the quiet launch check with a standalone signed RichDesktop.app
 under run-walk.py --no-app --engine "" in a fresh guest. Mail uses only the loopback account.
@@ -1124,7 +1125,39 @@ class Walk:
         self.record("same three compact windows after unlock", after == before)
         return after == before
 
-    def compact_sweep(self, bundle, *, lock=False):
+    def restart_compact_windows(self, app, before, tiles):
+        """Exercise the replacement helper with the suite's old process already gone."""
+        previous = int(require(self.guest("pgrep -x RichDesktop")))
+        if len(before) != 3 or not self.quit():
+            raise RuntimeError("expected three compact windows and a clean companion exit")
+        # launchd is the normal parent of the helper after the old process exits.
+        version = require(self.guest(f"plutil -extract RichOSSuiteVersion raw {app}/Contents/Info.plist"))
+        require(self.osa('tell application "System Events" to set frontmost of process "Finder" to true'))
+        require(self.guest(f"launchctl submit -l app.richos.testvm.reopen -- "
+                           f"{app}/Contents/MacOS/RichDesktop --reopen-updated {previous} {shlex.quote(version)}"))
+        deadline = time.monotonic() + 20
+        wanted = {frame for _, frame in before.values()}
+        # Only count on-screen panels. AX can also list hidden windows.
+        query = ('ObjC.import("CoreGraphics"); '
+                 'var rows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))); '
+                 'JSON.stringify(rows.filter(r => r.kCGWindowOwnerName === "RichDesktop").map(r => r.kCGWindowBounds))')
+        while True:
+            code, text = self.guest("grep updateRestart ~/Library/Logs/RichOS/richdesktop-timing.jsonl")
+            if code == 0 and any(json.loads(line).get("outcome") == "complete" for line in text.splitlines()):
+                panels = json.loads(require(self.guest("osascript -l JavaScript -e " + shlex.quote(query))))
+                visible = {(r["X"], r["Y"], r["Width"], r["Height"]) for r in panels}
+                if wanted <= visible:
+                    break
+            if time.monotonic() >= deadline:
+                self.shot("restart-missing")
+                raise RuntimeError("update did not restore all compact icons automatically")
+            time.sleep(0.2)
+        self.record("same icons after automatic update restart", tiles() == before)
+        self.record("quiet restart leaves Finder active",
+                    require(self.osa('tell application "System Events" to return name of first process whose frontmost is true')) == "Finder")
+        self.shot("restart")
+
+    def compact_sweep(self, bundle, *, lock=False, update=False):
         """Open three compact windows with real gestures in a 1920 x 1080 guest."""
         app = self.stage_companion(bundle)
         require(run([HERE / "guest.sh", self.vm, "--push", HERE / "hid-key.py", "/Users/admin/key.py"], 90))
@@ -1168,7 +1201,9 @@ class Walk:
 
         before = tiles()
         self.shot("compact")
-        if lock:
+        if update:
+            self.restart_compact_windows(app, before, tiles)
+        elif lock:
             if not self.lock_compact_windows(before, tiles):
                 return
         else:
@@ -1191,6 +1226,7 @@ class Walk:
             rows = [json.loads(line) for line in text.splitlines()]
             if any(r["operation"] == "desktopHandoff" for r in rows) or time.monotonic() >= deadline:
                 break
+        (self.out / "sweep-timing.jsonl").write_text(text + "\n")
         self.shot("working")
         delay = sweep_handoff_ms(rows)
         handoff = next((r for r in rows if r["operation"] == "desktopHandoff"), {})
@@ -1307,6 +1343,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("vm")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--compact-update", type=Path, help="restore all icons via the update helper and sweep")
     parser.add_argument("--compact-lock", type=Path, help="lock and unlock the guest before the compact sweep")
     parser.add_argument("--compact-sweep", type=Path, help="sweep Mail, Calendar and Notes with a signed app")
     parser.add_argument("--compact-recovery", type=Path, help="only quiet-start Mail recovery with a signed app")
@@ -1317,10 +1354,12 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     walk = Walk(args.vm, args.out)
-    default = not any((args.save_view_copy, args.laptop, args.arrange, args.fixes, args.compact_recovery, args.compact_sweep, args.compact_lock))
+    default = not any((args.save_view_copy, args.laptop, args.arrange, args.fixes, args.compact_recovery, args.compact_sweep, args.compact_lock, args.compact_update))
     gone = False
     try:
-        if args.compact_lock:
+        if args.compact_update:
+            walk.compact_sweep(args.compact_update, update=True)
+        elif args.compact_lock:
             walk.compact_sweep(args.compact_lock, lock=True)
         elif args.compact_sweep:
             walk.compact_sweep(args.compact_sweep)
