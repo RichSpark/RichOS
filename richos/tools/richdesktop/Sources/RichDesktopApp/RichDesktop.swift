@@ -4798,6 +4798,8 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(),
                     to: onCanvas(desired, in: safe), waitingForSweep: openingDesktopSweep))
             }
+            let reveal = openingDesktopSweep && ids.count > 1 && incompleteSweep == nil
+                ? SweepReveal(canvas: self.panel) : nil
             let presses = NativeFocus.presses
             let applied = await self.focus.apply(desired, windows: self.nativeWindows, resize: resize,
                                                 working: plan, keeping: parents.union(retained), recent: available,
@@ -4812,7 +4814,10 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if openingDesktopSweep {
                 DesktopTiming.record(.sweepPlacement, span: span, outcome: live.count == ids.count ? .complete : .issues,
                                      total: ids.count, confirmed: live.count)
-                self.surface.finishSweep(to: onCanvas(live, in: safe))
+                let complete = live.count == ids.count && !applied.incompleteRepair && NativeFocus.presses == presses
+                let animating = self.surface.finishSweep(to: onCanvas(live, in: safe), reveal: complete ? reveal : nil)
+                DesktopTiming.record(.sweepReveal, span: span, outcome: animating ? .complete : .unavailable,
+                                     total: ids.count, confirmed: animating ? live.count : 0)
             } else {
                 motionEnd = max(motionEnd, self.surface.project(from: self.visibleWindowTiles(), to: onCanvas(live, in: safe)))
                 let remaining = motionEnd - ProcessInfo.processInfo.systemUptime
@@ -4840,6 +4845,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                      total: ids.count, confirmed: outcome == .complete ? live.count : 0)
                 needsKeyboardChoice = outcome == .issues
                 if !ordered {
+                    self.surface.stopTransition()
                     self.focus.selectionChanged()
                     await self.focus.exit()
                     guard !Task.isCancelled, self.generation == token else { return }
@@ -5135,6 +5141,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func pauseFocus(leavingContext: Bool = false) {
+        surface.stopTransition()
         generation += 1
         handoff?.cancel()
         placement?.cancel()

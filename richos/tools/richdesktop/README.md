@@ -73,15 +73,20 @@ For these decisions `desktopReopen` includes `compactReason`, shown as `compact_
 
 ### Timing a Desktop sweep
 
+During the last part of a multi-window zoom the edges of the tiles keep expanding as the real documents show through. RichDesktop draws only a tint and the edges. The temporary panel ignores clicks and cannot take keyboard focus. There are no screenshots or copies of app content. Window placement, keyboard transfer and ordering follow the same checks with or without the effect.
+
+Partial sweeps, overlapping or substantially different window frames, Reduce Motion and Reduce Transparency use the direct reveal. If the native handoff outlasts the short animation, the windows appear as soon as the handoff is ready. Neither path waits for the effect.
+
 When an app enforces a minimum size, the final split can differ from the projected split. Previously the canvas could spend another 440 ms animating that correction before handing over the windows. A direct Desktop sweep now approaches the projected bounds while the apps resize. Once placement is verified, the canvas finishes moving during keyboard and stacking work. No animation timer holds back the real windows. Reduce Motion skips the zoom. A slow app can still delay placement.
 
 In RichDoctor’s RichDesktop timing log, match the operation ID across these stages. For a direct sweep, each duration starts at release.
 
 - `sweepTransition` records the first canvas paint.
 - `sweepPlacement` records the verified native frame count.
+- `sweepReveal` records whether the moving edges were presented. An unavailable effect falls back to the direct reveal. This event does not measure native content visibility.
 - `desktopHandoff` records the result of checking the window order and keyboard destination. Subtract the placement duration to measure the work after placement. Check that both stages completed with all selected windows confirmed.
 
-For the three-icon regression, run the signed guest command below with `--compact-sweep` in place of `--compact-recovery`. The 1920 × 1080 scenario sweeps Mail, Calendar and Notes, checks that handoff completes within 50 ms of placement and checks Step Out. Use a guest recording to verify visible timing separately. Compare the last resize with the first frame showing all three apps. At 60 fps, 50 ms is three frame intervals. The timing log cannot tell when pixels reached the display.
+For the three-icon regression, run the signed guest command below with `--compact-sweep` in place of `--compact-recovery`. The 1920 × 1080 scenario sweeps Mail, Calendar and Notes, checks that handoff completes within 50 ms of placement and checks Step Out. Use a guest recording to verify visible timing separately. Check that the documents show through the expanding edges, click into a different app during the reveal and verify the panel disappears. Compare the last resize with the first frame showing all three apps. At 60 fps, 50 ms is three frame intervals. The timing log cannot tell when pixels reached the display.
 
 ## Default shortcuts
 
