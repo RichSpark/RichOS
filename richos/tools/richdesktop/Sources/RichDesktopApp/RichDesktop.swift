@@ -81,6 +81,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var compactDisplayFrames: [CGDirectDisplayID: CGRect] = [:]
     private var compactDisplayRepair: Task<Void, Never>?
     private var recoveringCompactRelaunch = false
+    private var openingApplications: [pid_t: CompactRecovery.Launch] = [:]
     private typealias DisplayWindows = [UUID: [WindowIdentity: CGRect]]
     private var desktopDisplayWindows: DisplayWindows = [:]
     private var disconnectedDisplayWindows: DisplayWindows = [:]
@@ -220,6 +221,11 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didDeactivateApplicationNotification,
+                     NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(trackLaunch(_:)),
+                                                              name: name, object: nil)
+        }
         do { library = try store.load() }
         catch { storageProblem = true }
         panel = CanvasPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -2732,6 +2738,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             trace.notice("Compact window could not verify parking")
             return false
         }
+        openingApplications[window.identity.process] = nil
         desktopGestures.add(window, at: frame, on: display, minimum: minimum, parked: parked, record: record, working: working)
         if working {
             workingCompactOrigins[window.identity] = native
@@ -2790,6 +2797,17 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return await focus.placeDock(request).accepted?[id]
     }
 
+    @objc private func trackLaunch(_ event: Notification) {
+        guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        let pid = app.processIdentifier
+        if event.name == NSWorkspace.didLaunchApplicationNotification {
+            guard app.activationPolicy == .regular, let date = app.windowLaunchDate else { return }
+            openingApplications[pid] = .init(process: pid, date: date)
+        } else {
+            openingApplications[pid] = nil
+        }
+    }
+
     private var canRecoverCompactWindow: Bool {
         current == .desktop && !returning && !preparingToQuit && compactRestoration == nil &&
             compactDisplayRepair == nil && !usingStageManager && !desktopGestureBusy &&
@@ -2804,17 +2822,21 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let records = desktopGestures.compactRecords.filter {
             $0.canRecoverOnRelaunch && $0.bundle == bundle && $0.identity.launched != launch
         }
-        guard !backgroundOnly || !records.isEmpty else { return }
-        let rows = stack().filter { $0.process == app.processIdentifier }
+        let pid = app.processIdentifier
+        let opening = backgroundOnly ? nil : openingApplications[pid]
+        guard opening?.date == launch || !records.isEmpty else { return }
+        let rows = stack().filter { $0.process == pid }
         guard !rows.isEmpty else { return }
         let displays = NSScreen.screens.compactMap(DisplayCoordinates.init(screen:))
         let compact = Set(desktopGestures.tiles.keys).union(desktopGestures.workingTiles.keys)
-        let candidates = CompactRecovery.candidates(rows: rows, launch: launch, displays: displays.map(\.nativeFrame),
-                                                    records: records, compact: compact)
+        let candidates = CompactRecovery.candidates(rows: rows, launch: launch, opening: opening,
+                                                    displays: displays.map(\.nativeFrame), records: records, compact: compact)
+        let reachable = rows.filter { row in
+            displays.contains { FocusLayout.hasReachableTitle(in: row.frame, area: $0.nativeSafeFrame, occupied: []) }
+        }
+        openingApplications[pid]?.presented.formUnion(reachable.map(\.number))
         guard !candidates.isEmpty else {
-            if !records.isEmpty, rows.contains(where: { row in
-                displays.contains { FocusLayout.hasReachableTitle(in: row.frame, area: $0.nativeSafeFrame, occupied: []) }
-            }) {
+            if !records.isEmpty, !reachable.isEmpty, opening == nil {
                 for record in records { desktopGestures.clearRecord(record.identity.identity) }
             }
             return
@@ -2837,6 +2859,7 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return nil
             }.value
             guard let (candidate, window) = match, window.identity.launched == launch, canRecoverCompactWindow,
+                  candidate.record != nil || openingApplications[pid]?.includes(window.identity) == true,
                   NativeFocus.presses == presses, desktopGestures.tiles[window.identity] == nil,
                   desktopGestures.workingTiles[window.identity] == nil,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
@@ -2854,8 +2877,9 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                     size: candidate.row.frame.size, on: display)
             DesktopTiming.record(.desktopReopen, span: span, outcome: restored == nil ? .issues : .complete,
                                  total: 1, confirmed: restored == nil ? 0 : 1)
-            if restored != nil, let record = candidate.record {
-                desktopGestures.clearRecord(record.identity.identity)
+            if restored != nil {
+                openingApplications[pid]?.presented.insert(window.identity.number)
+                if let record = candidate.record { desktopGestures.clearRecord(record.identity.identity) }
             }
         }
     }

@@ -10,6 +10,8 @@ final class CompactRecoveryTests: XCTestCase {
     private let launch = Date(timeIntervalSinceReferenceDate: 100)
     private var identity: WindowIdentity { WindowIdentity(process: 8, launched: launch, number: 1) }
 
+    private var opening: CompactRecovery.Launch { .init(process: identity.process, date: launch) }
+
     private var record: DesktopGestures.CompactRecord {
         .init(identity: .init(process: 7, launched: .distantPast, number: 2), original: normal,
               minimum: normal.size, home: .init(id: UUID(), frame: main, scale: 1),
@@ -23,8 +25,26 @@ final class CompactRecoveryTests: XCTestCase {
         let rows = frames.enumerated().map {
             WindowOrderEntry(number: UInt32($0.offset + 1), process: identity.process, frame: $0.element)
         }
-        return CompactRecovery.candidates(rows: rows, launch: launch, displays: screens ?? [main],
+        return CompactRecovery.candidates(rows: rows, launch: launch, opening: opening, displays: screens ?? [main],
                                           records: records, compact: compact)
+    }
+
+    func testOnlyANewUnpresentedOwnerCanRecoverWithoutARecord() {
+        let row = WindowOrderEntry(number: identity.number, process: identity.process, frame: stranded)
+        func candidates(_ context: CompactRecovery.Launch?,
+                        records: [DesktopGestures.CompactRecord] = []) -> [CompactRecovery] {
+            CompactRecovery.candidates(rows: [row], launch: launch, opening: context, displays: [main],
+                                       records: records, compact: [])
+        }
+        XCTAssertTrue(candidates(nil).isEmpty)
+        XCTAssertTrue(candidates(.init(process: 9, date: launch)).isEmpty)
+        XCTAssertTrue(candidates(.init(process: identity.process, date: .distantPast)).isEmpty)
+        var context = opening
+        context.presented.insert(2) // A normal sibling appeared first.
+        XCTAssertEqual(candidates(context).count, 1)
+        context.presented.insert(identity.number)
+        XCTAssertTrue(candidates(context).isEmpty)
+        XCTAssertEqual(candidates(nil, records: [record]).count, 1)
     }
 
     func testFocusedCornerReopensWithoutARecordEvenAfterAReachableSiblingAppears() throws {
@@ -49,7 +69,12 @@ final class CompactRecoveryTests: XCTestCase {
                         let x = corner.x + (corner.x < 0 ? dx : -dx)
                         for dy in [CGFloat(0), 99, 170] {
                             let frame = CGRect(x: x, y: corner.y - dy, width: size.width, height: size.height)
-                            let candidate = try XCTUnwrap(recover([frame], screens: screens).first)
+                            let recovered = recover([frame], screens: screens)
+                            if dx != 0 {
+                                XCTAssertTrue(recovered.isEmpty)
+                                continue
+                            }
+                            let candidate = try XCTUnwrap(recovered.first)
                             let display = try XCTUnwrap(candidate.cornerDisplay)
                             XCTAssertEqual(display, corner.x < 0 ? screens.last : main)
                             XCTAssertEqual(display.intersection(frame).width, 1 + dx)

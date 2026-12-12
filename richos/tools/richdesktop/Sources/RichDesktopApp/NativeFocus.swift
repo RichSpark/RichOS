@@ -7,6 +7,18 @@ import RichDesktopCore
 /// guaranteed to exist: working views park without saving a Desktop tile,
 /// and an app can remember a parked frame after its tile is gone.
 struct CompactRecovery {
+    // A launch notification is independent evidence of a new owner. Keep it
+    // through the initial foreground visit so a sibling can arrive first.
+    struct Launch {
+        let process: pid_t
+        let date: Date
+        var presented = Set<CGWindowID>()
+
+        func includes(_ id: WindowIdentity) -> Bool {
+            id.process == process && id.launched == date && !presented.contains(id.number)
+        }
+    }
+
     let row: WindowOrderEntry
     let record: DesktopGestures.CompactRecord?
     let cornerDisplay: CGRect?
@@ -22,24 +34,27 @@ struct CompactRecovery {
                        y: safe.minY + floor(max(0, safe.height - row.frame.height) / 2))
     }
 
-    static func candidates(rows: [WindowOrderEntry], launch: Date, displays: [CGRect],
+    static func candidates(rows: [WindowOrderEntry], launch: Date, opening: Launch?, displays: [CGRect],
                            records: [DesktopGestures.CompactRecord], compact: Set<WindowIdentity>) -> [Self] {
         rows.compactMap { row in
             let identity = WindowIdentity(process: row.process, launched: launch, number: row.number)
             guard !compact.contains(identity) else { return nil }
-            let matches = records.filter { $0.observed == row.frame }
-            if matches.count == 1, NativeFocus.isParkedOnDesktop(row.frame, displays: displays),
-               rows.filter({ $0.frame == row.frame }).count == 1 {
+            guard NativeFocus.isParkedOnDesktop(row.frame, displays: displays),
+                  rows.filter({ $0.frame == row.frame }).count == 1 else { return nil }
+            let matches = records.filter { $0.observed == row.frame && $0.identity.launched != launch }
+            if matches.count == 1 {
                 return Self(row: row, record: matches.first, cornerDisplay: nil)
             }
-            // AppKit may pull the title up or expose a little more of its side
-            // on reopen. Only accept a lower parking corner on a single screen.
-            guard row.frame.width > FocusLayout.reachableTitleWidth,
+            // An edge trace by itself is normal. With no unique record, only
+            // accept a newly launched app's first presentation at an actual
+            // parking origin, including AppKit's vertical title adjustment.
+            guard opening?.includes(identity) == true,
+                  row.frame.width > FocusLayout.reachableTitleWidth,
                   let screen = displays.first(where: { !$0.intersection(row.frame).isEmpty }),
-                  row.frame.minY >= screen.maxY - 1 - NativeFocus.parkingTitleAllowance,
-                  row.frame.intersection(screen).width <= NativeFocus.parkingSideAllowance,
-                  !displays.contains(where: { $0 != screen && !$0.intersection(row.frame).isEmpty }),
-                  rows.filter({ $0.frame == row.frame }).count == 1 else { return nil }
+                  row.frame.intersection(screen).width == 1,
+                  NativeFocus.desktopParkingOrigins(for: row.frame.size, displays: displays).contains(where: {
+                      $0.x == row.frame.minX && (0...NativeFocus.parkingTitleAllowance).contains($0.y - row.frame.minY)
+                  }) else { return nil }
             return Self(row: row, record: nil, cornerDisplay: screen)
         }
     }
@@ -48,7 +63,6 @@ struct CompactRecovery {
 @MainActor
 final class NativeFocus {
     nonisolated static let parkingTitleAllowance: CGFloat = 170
-    nonisolated static let parkingSideAllowance: CGFloat = 40
 
     private let owner = ProcessInfo.processInfo.processIdentifier
     private let placements = NativePlacementQueue()
@@ -254,8 +268,8 @@ final class NativeFocus {
                 return .unverified
             }
             if after == original { return .unchanged }
-            guard abs(after.minX - point.x) <= Self.parkingSideAllowance ||
-                displays.contains(where: { abs(after.minX - ($0.minX - after.width + Self.parkingSideAllowance)) < 0.5 })
+            guard abs(after.minX - point.x) <= 40 ||
+                displays.contains(where: { abs(after.minX - ($0.minX - after.width + 40)) < 0.5 })
             else { return .unverified }
             _ = WindowAccessibility.move(window.element, to: original.origin)
             return self.waitForDesktopWindow(window, matching: { $0 == original }) == nil ? .unverified : .unchanged
