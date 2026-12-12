@@ -60,3 +60,5 @@ CREATE TABLE IF NOT EXISTS setup_marks (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS setup_marks_address ON setup_marks(address_hash,at);
+-- Expiry deletes by time alone (every setup and every scheduled run), so it needs its own index.
+CREATE INDEX IF NOT EXISTS setup_marks_expiry ON setup_marks(at);

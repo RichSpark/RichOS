@@ -199,6 +199,9 @@ test('new-Mac setup is limited per address per 24 hours, kept as a keyed hash, a
     for(const ip of ['203.0.113.7','198.51.100.9']) assert.notEqual(row.address_hash,await digest(ip));
   }
   assert(!JSON.stringify(await f.store.statement('SELECT * FROM setup_marks').all()).includes('203.0.113'));
+  // Expiry finds old marks through an index on the time, never by reading every mark.
+  const plan=JSON.stringify((await f.store.statement('EXPLAIN QUERY PLAN DELETE FROM setup_marks WHERE at <= ?',0).all()).results);
+  assert.match(plan,/USING (COVERING )?INDEX setup_marks_expiry/,plan);
   // Once the first setup is 24 hours old, its mark is gone (deleted by the scheduled run) and the
   // office may set up one more Mac.
   f.advance(86_400_000-10*3_600_000); await f.reconcile();
