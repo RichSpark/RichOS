@@ -54,7 +54,7 @@ async function fixture(t) {
     };
   }
   const send = request => handle(request,env,{store,provider,apns,now:()=>time});
-  return { env,store,provider,identity,send,tunnels,dns,calls,pushes,pushOutcome:value=>{pushOutcome=value},fail:action=>{failure=action;},advance:ms=>{time+=ms;},reconcile:()=>reconcile(env,{store,provider,apns}) };
+  return { env,store,provider,identity,send,tunnels,dns,calls,pushes,pushOutcome:value=>{pushOutcome=value},fail:action=>{failure=action;},advance:ms=>{time+=ms;},reconcile:()=>reconcile(env,{store,provider,apns,now:()=>time}) };
 }
 
 

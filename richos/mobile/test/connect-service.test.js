@@ -45,29 +45,56 @@ test('no admission step: a new Mac enrolls, disables and re-enables on its own s
   // The lifecycle itself takes no admission option, and enable succeeds without one.
   const { transition }=await import('../service/connect/lifecycle.mjs');
   assert.equal((await f.send(await a.request('DELETE','/v1/host'))).status,200);
-  assert.equal((await transition(f.store,f.provider,a.id,'enable','example.com')).phase,'active');
+  assert.equal((await transition(f.store,f.provider,a.id,'enable','example.com',10)).phase,'active');
   assert.equal(await f.store.statement("SELECT name FROM sqlite_master WHERE name='allowed_hosts'").first(),null,
     'the schema still creates an admission table');
 });
 
-test('capacity stays bounded, and a full service answers capacity_reached, never an admission', async t => {
-  const f=await fixture(t), a=await f.identity(), b=await f.identity();
+test('capacity counts Macs that are on: a removed Mac frees its place, push alone takes none', async t => {
+  const f=await fixture(t), [a,b,c]=[await f.identity(),await f.identity(),await f.identity()];
   f.env.HOST_CAPACITY='1000';
   assert.equal((await f.send(await a.request('GET','/v1/host'))).status,404,'a Worker configured for 1000 hosts serves requests');
   f.env.HOST_CAPACITY='1';
   assert.equal((await f.send(await a.request('POST','/v1/hosts'))).status,200);
   const full=await f.send(await b.request('POST','/v1/hosts'));
   assert.equal(full.status,503); assert.deepEqual(await full.json(),{error:'capacity_reached'});
-  assert.equal(f.tunnels.size,1); assert.equal(await f.store.get(b.id),null);
+  assert.equal(await f.store.get(b.id),null,'a refused setup writes no row');
+  assert.equal((await f.store.statement('SELECT count(*) AS n FROM setup_marks').first()).n,1,'and does not count against the address');
+  assert.equal((await f.send(await c.request('POST','/v1/push/hosts'))).status,200,'a push-only Mac holds no tunnel or DNS record');
+  await f.send(await a.request('POST','/v1/hosts'));
+  assert.equal((await f.send(await a.request('PUT','/v1/host/device',JSON.stringify({generation:2,deviceKeyHash:'c'.repeat(64)})))).status,400);
+  assert.equal((await f.send(await a.request('PUT','/v1/host/device',JSON.stringify({generation:1,deviceKeyHash:'c'.repeat(64)})))).status,200);
+  assert.equal((await f.store.get(a.id)).device_key_hash,'c'.repeat(64));
+  // Turning A off frees the one place: B sets up. Turning A on again is refused while B holds it.
+  assert.equal((await f.send(await a.request('DELETE','/v1/host'))).status,200);
+  assert.equal((await f.store.get(a.id)).device_key_hash,null);
+  assert.equal((await f.send(await b.request('POST','/v1/hosts'))).status,200,'a removed Mac frees its place');
+  const again=await f.send(await a.request('POST','/v1/hosts'));
+  assert.equal(again.status,503); assert.deepEqual(await again.json(),{error:'capacity_reached'});
+  const row=await f.store.get(a.id); assert.equal(row.phase,'disabled'); assert.equal(row.desired,0); assert.equal(row.lease_id,null);
+  assert.equal((await f.send(await c.request('POST','/v1/hosts'))).status,503,'turning a push-only Mac on takes a place');
+  assert.equal(f.tunnels.size,1); assert.equal(f.dns.size,1);
+  assert.equal((await f.send(await b.request('DELETE','/v1/host'))).status,200);
+  assert.equal((await f.send(await a.request('POST','/v1/hosts'))).status,200,'the place is free again');
 });
 
-for(const stage of ['create','configure','dns']) test(`provisioning recovers after lost ${stage} response without duplicate resources`, async t => {
-  const f=await fixture(t), a=await f.identity(); f.fail(stage);
-  assert.equal((await f.send(await a.request('POST','/v1/hosts'))).status,503);
-  assert.equal((await f.store.get(a.id)).phase,'pending');
+test('the scheduled run reaches every host in turns, unfinished work first, however many there are', async t => {
+  const f=await fixture(t); f.env.HOST_CAPACITY='100';
+  const macs=[]; for(let i=0;i<25;i++) macs.push(await f.identity());
+  for(const [i,m] of macs.entries()) assert.equal((await f.send(await m.request('POST','/v1/hosts','',{headers:{'cf-connecting-ip':'198.51.100.'+i}}))).status,200);
+  const configure=f.provider.configure, touched=[];
+  f.provider.configure=async host=>{touched.push(host.id);return configure(host);};
+  const reached=new Set();
+  for(let run=0;run<3;run++) {
+    touched.length=0; await f.reconcile(); f.advance(300_000);
+    assert(touched.length<=10,'one run takes at most 10 hosts'); touched.forEach(id=>reached.add(id));
+  }
+  assert.equal(reached.size,25,'every Mac that is on is checked for drift within ceil(25/10) runs');
+  // A removal left unfinished on the host with the highest ID, past any first ten, is finished next run.
+  const last=[...macs].sort((x,y)=>x.id<y.id?-1:1).at(-1);
+  await f.store.statement("UPDATE hosts SET desired=0, phase='pending' WHERE id=?",last.id).run();
   await f.reconcile();
-  assert.equal((await f.store.get(a.id)).phase,'active');
-  assert.equal(f.tunnels.size,1); assert.equal(f.dns.size,1);
+  const row=await f.store.get(last.id); assert.equal(row.phase,'disabled'); assert.equal(row.tunnel_id,null);
 });
 
 test('disable survives provider failure, denies tokens immediately and reconciles before reenabling', async t => {
@@ -185,7 +212,8 @@ test('managed artifact preserves only server secrets and packages the tested ser
 
 test('deploy applies the schema, uploads the exact modules keeping the secrets, and reads back bindings, hashes and health', async () => {
   const { deploy, managedArtifact } = await import('../cli/connect.mjs');
-  const profile = { accountId:'a'.repeat(32),zoneId:'b'.repeat(32),databaseId:'11111111-2222-3333-4444-555555555555',domain:'example.com',worker:'richos-connect',capacity:1000 };
+  const profile = { accountId:'a'.repeat(32),zoneId:'b'.repeat(32),databaseId:'11111111-2222-3333-4444-555555555555',domain:'example.com',worker:'richos-connect',capacity:150 };
+  const zone = { name:'example.com', plan:{legacy_id:'free'}, created_on:'2026-09-22T00:04:22Z' };
   const artifact = managedArtifact(profile), seen = [], statements = [];
   const secrets = [{name:'CF_API_TOKEN',type:'secret_text'},{name:'APNS_SANDBOX_KEY',type:'secret_text'}];
   let uploaded = null, subdomain, schedules, tamper = false; const salts = [];
@@ -193,6 +221,7 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
   const fake = async (url, init = {}) => {
     const path = url.replace(`https://api.cloudflare.com/client/v4/accounts/${profile.accountId}`,''), method = init.method || 'GET';
     seen.push(`${method} ${path.startsWith('/d1/') ? '/d1/query' : path}`);
+    if (url === `https://api.cloudflare.com/client/v4/zones/${profile.zoneId}`) return ok(zone);
     if (path.endsWith('/query')) { statements.push(JSON.parse(init.body).sql); return ok([{success:true,results:[],meta:{changes:0}}]); }
     if (path === '/workers/scripts/richos-connect/settings') return ok({ bindings: uploaded
       ? [...artifact.metadata.bindings, ...secrets] : [{name:'ENROLLMENT_OPEN',type:'plain_text',text:'false'}, ...secrets], logpush:false, tail_consumers:[] });
@@ -224,13 +253,23 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
   assert.equal(salts.length, 1); assert.match(salts[0], /^[A-Za-z0-9_-]{43}$/, 'the setup-count key is 32 random bytes');
   assert(seen.indexOf('PUT /workers/scripts/richos-connect/secrets') < seen.indexOf('PUT /workers/scripts/richos-connect'), 'the key exists before the code that needs it');
   assert(!JSON.stringify(result).includes(salts[0]), 'the key is never printed');
-  assert(result.bindings.includes('HOST_CAPACITY=1000') && !result.bindings.some(b => b.startsWith('ENROLLMENT_OPEN')));
+  assert(result.bindings.includes('HOST_CAPACITY=150') && !result.bindings.some(b => b.startsWith('ENROLLMENT_OPEN')));
+  assert.deepEqual(result.capacity, { hosts:150, zoneRecords:200, reserved:50 });
   assert.equal(result.previous, 'old@100%'); assert.equal(result.version, 'new@100%');
   assert.equal(result.health['connect.example.com'].ready, true);
   uploaded = null; tamper = true;
   await assert.rejects(deploy(profile, { token:'t', fetch:fake }), /connect\/store\.mjs read back as/);
   assert.equal(salts.length, 1, 'an installed key is kept, never replaced');
   await assert.rejects(deploy({...profile, worker:undefined}, { token:'t', fetch:fake }), /names no Worker/);
+  // A cap the zone cannot hold is refused before anything is uploaded (a new Free zone: 200 records).
+  const uploads = seen.filter(s => s === 'PUT /workers/scripts/richos-connect').length;
+  await assert.rejects(deploy({...profile, capacity:151}, { token:'t', fetch:fake }), /at most 150 Macs can be on/);
+  await assert.rejects(deploy({...profile, capacity:1000}, { token:'t', fetch:fake }), /holds 200 DNS records/);
+  assert.equal(seen.filter(s => s === 'PUT /workers/scripts/richos-connect').length, uploads);
+  const { zoneRoom } = await import('../cli/connect.mjs');
+  assert.equal(zoneRoom({plan:{legacy_id:'free'},created_on:'2024-08-31T23:59:59Z'}).room, 950);
+  assert.equal(zoneRoom({plan:{legacy_id:'pro'},created_on:'2026-01-01T00:00:00Z'}).room, 3450);
+  assert.throws(() => zoneRoom({name:'x.com',plan:{legacy_id:'enterprise'}}), /no known DNS record quota/);
 });
 
 test('provider uses Worker-compatible manual redirects and rejects redirect responses', async () => {

@@ -60,10 +60,12 @@ export async function handle(request, env, ports = {}) {
     if (!host) {
       // Setting up a new Mac has its own per-address limit, SETUPS_PER_DAY in any 24 hours: each new
       // Mac signs with a fresh key, so the per-identity limit above never applies to it.
-      if (!await store.setup(await addressHash(env, address), SETUPS_PER_DAY)) return json(429, { error: 'setup_limit_reached' });
+      const mark = await store.setup(await addressHash(env, address), SETUPS_PER_DAY);
+      if (!mark) return json(429, { error: 'setup_limit_reached' });
       host = await store.enroll(identity, env.CONNECT_DOMAIN, Number(env.HOST_CAPACITY), url.pathname === '/v1/push/hosts');
-      // The one reason a signed Mac is not enrolled: the operator's HOST_CAPACITY is used up.
-      if (!host) return json(503, { error: 'capacity_reached' });
+      // The one reason a signed Mac is not enrolled: HOST_CAPACITY Macs are already on. A setup that
+      // created nothing does not count against the address.
+      if (!host) { await store.unsetup(mark); return json(503, { error: 'capacity_reached' }); }
     }
     if (host.public_key !== identity.key) return json(404, { error: 'not_found' });
     if (!await store.nonce(identity.id, identity.nonce)) return json(409, { error: 'replayed_request' });
@@ -79,7 +81,7 @@ export async function handle(request, env, ports = {}) {
     }
     if (url.pathname === '/v1/hosts' || request.method === 'DELETE') {
       if (body !== '' && body !== '{}') return json(400, { error: 'invalid_request' });
-      return json(200, await transition(store, provider, identity.id, request.method === 'DELETE' ? 'disable' : 'enable', env.CONNECT_DOMAIN));
+      return json(200, await transition(store, provider, identity.id, request.method === 'DELETE' ? 'disable' : 'enable', env.CONNECT_DOMAIN, Number(env.HOST_CAPACITY)));
     }
     if (!host.desired) return json(410, { error: 'connect_disabled', ...view(host) });
     if (request.method === 'GET') return json(200, view(host));
@@ -105,16 +107,20 @@ export async function handle(request, env, ports = {}) {
     if (error.message === 'body_too_large') return json(413, { error: 'body_too_large' });
     if (error instanceof SyntaxError) return json(400, { error: 'invalid_request' });
     if (error.message === 'busy') return json(409, { error: 'busy' });
+    if (error.message === 'capacity_reached') return json(503, { error: 'capacity_reached' });
     return json(503, { error: 'service_unavailable' });
   }
 }
 
+// Each scheduled run is one Worker invocation with a bounded number of outbound requests (Workers
+// Free: 50; a host costs 3 to 6, and notification retries share the run), so it takes this many hosts.
+const RECONCILE_PAGE = 10;
 export async function reconcile(env, ports = {}) {
   if (!configured(env)) return;
   const store = ports.store || new Store(env.DB), provider = ports.provider || new Provider(env);
   await store.forgetSetups();
-  for (const { id } of await store.pending()) {
-    try { await transition(store, provider, id, 'reconcile', env.CONNECT_DOMAIN); }
+  for (const { id } of await store.pending(Math.floor((ports.now || Date.now)() / 300_000), RECONCILE_PAGE)) {
+    try { await transition(store, provider, id, 'reconcile', env.CONNECT_DOMAIN, Number(env.HOST_CAPACITY)); }
     catch { /* The row retains a bounded error code. The next scheduled run retries. */ }
   }
   await new Notifications(store,ports.apns || new APNs(env),env,ports.fcm || new FCM(env)).reconcile();
