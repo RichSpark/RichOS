@@ -1,0 +1,213 @@
+import Foundation
+import Testing
+@testable import RichOSCore
+
+/// The update policy's client rules and controller, ported from `richos/mobile/test/updates.test.js`
+/// (the reference client, `richos/mobile/core/updates.js`), plus the native rule of the service README
+/// ("Targets"): a policy for another app is refused.
+@MainActor
+@Suite struct UpdatePolicyTests {
+    static let at: Int64 = UpdateRules.moment("2026-09-22T00:00:00Z")!
+    static let client = UpdateClient(version: "1.0.0", build: "2", osVersion: "17.5.1", appId: "6818948353", storefront: "GBR")
+    static let installed = "1.0.0+2"
+
+    static func iso(_ ms: Int64) -> String {
+        Date(timeIntervalSince1970: Double(ms) / 1000).formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+    }
+
+    /// The test file's `policy()`: a banner for 1.1.0 (3), valid for an hour from `at`.
+    static func policy(_ change: (inout [String: Any]) -> Void = { _ in }) -> Data {
+        var p: [String: Any] = [
+            "schema": 1, "revision": 1, "issuedAt": iso(at), "expiresAt": iso(at + 3_600_000), "severity": "banner",
+            "title": "Update available", "message": "A new version is ready.", "allowDismiss": true, "remindAfterSeconds": 60,
+            "latest": ["version": "1.1.0", "build": "3", "minimumOS": "16.7", "appId": "6818948353", "storefronts": ["GBR"], "verifiedAt": iso(at)],
+            "target": "ios-native",
+        ]
+        change(&p)
+        return try! JSONSerialization.data(withJSONObject: p)
+    }
+
+    static func decode(_ data: Data) throws -> UpdatePolicy {
+        let p = try JSONDecoder().decode(UpdatePolicy.self, from: data)
+        try UpdateRules.validate(p)
+        return p
+    }
+
+    static func mode(_ data: Data, _ client: UpdateClient = client, now: Int64 = at, busy: Bool = false) throws -> UpdateDecision.Mode {
+        try UpdateRules.evaluate(decode(data), client: client, now: now, busy: busy).mode
+    }
+
+    // MARK: rules
+
+    @Test func numericVersionsOSFloorAndStorefrontGateEveryPromotion() throws {
+        #expect(try UpdateRules.compare("1.10", "1.9") == 1)
+        #expect(try UpdateRules.compare("1", "1.0") == 0)
+        #expect(throws: UpdatePolicyError.self) { try UpdateRules.compare("v1", "2") }
+        #expect(throws: UpdatePolicyError.self) { try UpdateRules.compare("1.2.3.4.5", "2") }
+        #expect(try Self.mode(Self.policy()) == .banner)
+        var c = Self.client
+        c.appId = nil; #expect(try Self.mode(Self.policy(), c) == .none)
+        c = Self.client; c.storefront = nil; #expect(try Self.mode(Self.policy(), c) == .none)
+        c = Self.client; c.storefront = "USA"; #expect(try Self.mode(Self.policy(), c) == .none)
+        c = Self.client; c.osVersion = "15.8"; #expect(try Self.mode(Self.policy(), c) == .none)
+        c = Self.client; c.version = "1.1.0"; c.build = "3"; #expect(try Self.mode(Self.policy(), c) == .none)
+    }
+
+    @Test func invalidPoliciesAreRefused() {
+        let bad: [(inout [String: Any]) -> Void] = [
+            { $0["latest"] = NSNull() },
+            { $0["features"] = [Any]() },
+            { $0["features"] = ["voice": false] },
+            { $0["minimum"] = ["version": "9", "build": "1"] },
+            { $0["blockedBuilds"] = ["1.1.0+3"] },
+            { $0["blockedBuilds"] = ["1.0.0"] },
+            { $0["schema"] = 2 },
+            { $0["revision"] = 0 },
+            { $0["severity"] = "loud" },
+            { $0["remindAfterSeconds"] = 30 },
+            { $0["expiresAt"] = Self.iso(Self.at + 86_460_000) },  // a day and a minute
+            { $0["title"] = String(repeating: "x", count: 101) },
+        ]
+        for change in bad {
+            #expect(throws: (any Error).self) { try Self.decode(Self.policy(change)) }
+        }
+    }
+
+    @Test func aPolicyForAnotherAppIsRefused() {
+        for target: Any in ["android-native", "ios-preserved", NSNull()] {
+            #expect(throws: UpdatePolicyError.self) { try Self.decode(Self.policy { $0["target"] = target }) }
+        }
+    }
+
+    @Test func mandatoryUpdatesNeedAnAffectedBuildAndExpiryReleasesTheBlock() throws {
+        let p = Self.policy { $0["severity"] = "blocking"; $0["minimum"] = ["version": "1.1.0", "build": "3"]; $0["features"] = ["text": false] }
+        let decided = try UpdateRules.evaluate(Self.decode(p), client: Self.client, now: Self.at, busy: true)
+        #expect(decided.blocked && decided.mode == .blocking && decided.notice?.prominence == .required)
+        var usa = Self.client; usa.storefront = "USA"
+        #expect(try UpdateRules.evaluate(Self.decode(p), client: usa, now: Self.at).blocked == false)
+        let expired = try UpdateRules.evaluate(Self.decode(p), client: Self.client, now: Self.at + 3_600_001)
+        #expect(!expired.blocked && expired.expired && expired.text)
+        #expect(try Self.mode(Self.policy(), busy: true) == .none)
+        #expect(try Self.mode(Self.policy { $0["severity"] = "blocking"; $0["blockedBuilds"] = [Self.installed] }) == .blocking)
+        // A blocking policy that does not affect this build is a dialog.
+        #expect(try Self.mode(Self.policy { $0["severity"] = "blocking" }) == .dialog)
+    }
+
+    @Test func theRecordingSwitchPausesVoiceWithoutANotice() throws {
+        let d = try UpdateRules.evaluate(Self.decode(Self.policy { $0["severity"] = "none"; $0["features"] = ["recording": false] }),
+                                         client: Self.client, now: Self.at)
+        #expect(d.mode == .none && !d.recording && d.notice == nil)
+    }
+
+    @Test func theLivePolicyServedTodayIsAcceptedAndShowsNothing() throws {
+        // `GET https://updates.richos.ceo/v1/policy/ios-native` on 2026-12-12 at 17:47Z.
+        let live = #"{"schema":1,"revision":2,"issuedAt":"2026-12-12T17:35:24.237Z","expiresAt":"2026-12-13T16:35:24.237Z","severity":"none","title":"","message":"","allowDismiss":true,"remindAfterSeconds":60,"target":"ios-native"}"#
+        let p = try Self.decode(Data(live.utf8))
+        let now = UpdateRules.moment("2026-12-12T17:47:04Z")!
+        let d = try UpdateRules.evaluate(p, client: Self.client, now: now)
+        #expect(d.mode == .none && d.revision == 2 && !d.expired && d.recording)
+    }
+
+    // MARK: controller
+
+    final class Disk: @unchecked Sendable {
+        var data: Data?
+        var fetched: [Result<Data, any Error>] = []
+        var fetches = 0
+        var now: Int64 = UpdatePolicyTests.at
+    }
+
+    func controller(_ disk: Disk, authority: String = UpdateRules.policyURL.absoluteString) async -> (UpdatePolicyController, () -> [UpdateNotice?]) {
+        let ports = UpdatePolicyController.Ports(
+            fetch: { disk.fetches += 1; return try (disk.fetched.isEmpty ? .failure(UpdatePolicyError("offline")) : disk.fetched.removeFirst()).get() },
+            load: { disk.data },
+            save: { disk.data = $0 },
+            now: { disk.now },
+            sleep: { _ in try await Task.sleep(nanoseconds: 3_600_000_000_000) },
+            authority: authority)
+        let c = UpdatePolicyController(ports: ports, client: Self.client)
+        var seen: [UpdateNotice?] = []
+        c.onChange = { notice, _ in seen.append(notice) }
+        await c.restore()
+        return (c, { seen })
+    }
+
+    @Test func keepsThePolicyAcrossAnOutageAndARelaunchHandlesDismissalAndRefusesRollback() async throws {
+        let disk = Disk()
+        var (c, seen) = await controller(disk)
+        disk.fetched = [.success(Self.policy())]
+        c.start(); await c.refresh()
+        #expect(c.decision.mode == .banner)
+        #expect(seen().last??.prominence == .banner)
+        c.dismiss()
+        #expect(c.decision.mode == .none)
+        #expect(seen().last! == nil)
+        disk.now += 61_000
+        #expect(c.decision.mode == .banner)
+        disk.fetched = [.success(Self.policy { $0["revision"] = 2; $0["severity"] = "blocking"; $0["blockedBuilds"] = [Self.installed] })]
+        await c.refresh(signal: true)
+        #expect(c.decision.blocked)
+        await c.refresh()  // offline
+        #expect(c.decision.blocked && c.lastCheckFailed)
+        c.stop()
+        (c, seen) = await controller(disk)
+        #expect(c.decision.blocked)
+        #expect(seen().last??.prominence == .required, "an offline launch still shows the required update")
+        #expect(try c.accept(Self.policy()) == false, "an older revision never replaces a newer one")
+        #expect(try c.accept(Self.policy { $0["revision"] = 2 }) == false, "an equal revision is ignored")
+        disk.now += 3_600_001
+        #expect(c.decision.blocked == false, "an expired policy releases the block")
+    }
+
+    @Test func aPolicyOutsideItsValidityPeriodIsRefused() async {
+        let disk = Disk()
+        let (c, _) = await controller(disk)
+        disk.now = Self.at - 300_001
+        #expect(throws: UpdatePolicyError.self) { try c.accept(Self.policy()) }
+        disk.now = Self.at + 3_600_000
+        #expect(throws: UpdatePolicyError.self) { try c.accept(Self.policy()) }
+        #expect(disk.data == nil)
+    }
+
+    @Test func aChangedAuthorityCannotKeepItsOldBlock() async throws {
+        let disk = Disk()
+        let (first, _) = await controller(disk, authority: "https://old.example/v1/policy")
+        try first.accept(Self.policy { $0["severity"] = "blocking"; $0["blockedBuilds"] = [Self.installed] })
+        #expect(first.decision.blocked)
+        let (changed, _) = await controller(disk, authority: "https://new.example/v1/policy")
+        #expect(!changed.decision.blocked && changed.policy == nil)
+    }
+
+    @Test func aNoticeThePolicyDoesNotLetGoComesBackAtTheNextCheck() async throws {
+        let disk = Disk()
+        let (c, seen) = await controller(disk)
+        try c.accept(Self.policy { $0["severity"] = "dialog"; $0["allowDismiss"] = false })
+        #expect(seen().count == 1 && seen().last??.prominence == .dialog)
+        c.dismiss()  // "Later" took it down in the core; the policy did not allow it
+        #expect(c.dismissal == nil)
+        c.reevaluate()
+        #expect(seen().count == 2 && seen().last??.prominence == .dialog)
+    }
+
+    @Test func nothingIsAskedOffScreenAndOnlyChangesAreReported() async throws {
+        let disk = Disk()
+        let (c, seen) = await controller(disk)
+        await c.refresh()
+        #expect(disk.fetches == 0, "nothing is asked before start or after stop")
+        disk.fetched = [.success(Self.policy { $0["severity"] = "none" }), .success(Self.policy { $0["severity"] = "none" })]
+        c.start(); await c.refresh()
+        #expect(disk.fetches >= 1)
+        #expect(seen().isEmpty, "no notice and voice not paused: nothing to tell the core")
+        c.stop()
+        let before = disk.fetches
+        await c.refresh()
+        #expect(disk.fetches == before)
+    }
+
+    @Test func theNoticeReachesTheCore() throws {
+        var s = AppState()
+        let d = try UpdateRules.evaluate(Self.decode(Self.policy { $0["severity"] = "dialog" }), client: Self.client, now: Self.at)
+        s = Reducer.reduce(s, .updatePolicy(d.notice, voicePaused: !d.recording)).state
+        #expect(s.update == UpdateNotice(prominence: .dialog, version: "1.1.0", message: "A new version is ready."))
+    }
+}

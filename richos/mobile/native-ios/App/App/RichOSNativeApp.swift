@@ -17,6 +17,8 @@ struct RichOSNativeApp: App {
     @State private var store: AppStore?
     @State private var platform: PlatformEffects?
     @State private var networkMonitor = NetworkMonitor()
+    /// The hosted update policy's check, Release builds only (`UpdateCheck`); `nil` in Debug.
+    @State private var updates: UpdatePolicyController?
 
     /// The app's first line of code: `LaunchTiming` notes the process's start here, only on a phone
     /// being measured (one file-existence check otherwise); and the saved state starts loading here
@@ -70,7 +72,11 @@ struct RichOSNativeApp: App {
         WindowGroup {
             Group {
                 if let store {
-                    RootView(state: store.state, send: { store.send($0) })
+                    RootView(state: store.state, send: { action in
+                        store.send(action)
+                        // "Later" on an update notice: the check keeps it put off for the policy's time.
+                        if case .dismissUpdate = action { updates?.dismiss() }
+                    })
                         // Install lifecycle observation only once the store exists. The launch
                         // task can suspend across activation, so its captured scenePhase is stale.
                         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -80,13 +86,17 @@ struct RichOSNativeApp: App {
                                 mirrorPermissions(into: store)
                                 store.followPhone(SystemAppearance.current())
                                 store.becameActive(at: SystemClock().nowMs())
+                                updates?.start()
                                 Task { await ShareIntake.takeWaiting(into: store, nowMs: SystemClock().nowMs()) }
                             case .background:
                                 networkMonitor.stop()
                                 store.wentToBackground(at: SystemClock().nowMs())
+                                updates?.stop()
                             default: break
                             }
                         }
+                        // No banner or dialog pops over a recording; the check is told when one starts or ends.
+                        .onChange(of: store.state.voice != nil) { _, _ in updates?.reevaluate() }
                         .overlay(alignment: .topLeading) { usefulMarker(store) }
                         .safeAreaInset(edge: .top) {
                             if let problem = store.persistenceProblem ?? store.recordingProblem {
@@ -147,6 +157,14 @@ struct RichOSNativeApp: App {
                 #endif
                 // Before the first frame, so a phone set to light never flashes dark.
                 loaded.followPhone(SystemAppearance.current())
+                #if !DEBUG
+                // Before the store reaches the screens, so the first `.active` starts the check. The
+                // saved policy is read off the main thread and the first check waits for it; nothing
+                // on screen waits for either, or for the network (CEO §105).
+                let check = UpdateCheck.make(store: loaded)
+                check.beginRestore()
+                updates = check
+                #endif
                 LaunchTiming.record("store-ready")
                 store = loaded
                 await ShareIntake.takeWaiting(into: loaded, nowMs: SystemClock().nowMs())
