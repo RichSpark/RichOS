@@ -2,6 +2,14 @@
 
 What changed in each RichOS nightly build from 1.2.1-nightly.20261019.67 on, newest first; stable versions are in the [changelog](CHANGELOG.md).
 
+## 1.3.15-nightly.20261212.156
+
+[GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.15-nightly.20261212.156)
+
+- Fixed a window RichDesktop had tucked against the edge of your screen staying stuck there when it had no icon; opening or switching to its app now brings it to the middle of the screen and one with an icon still comes back where its icon was when the app opens another window first
+- Fixed Stop sometimes saying it couldn't interrupt Rich's work and that it may finish on its own when Rich had in fact already stopped
+- [technical] Added to RichDoctor's reports why RichDesktop did or did not bring back a window stuck at the edge of the screen, without window titles or app names
+
 ## 1.3.14-nightly.20261211.155
 
 [GitHub release](https://github.com/RichSpark/RichOS/releases/tag/v1.3.14-nightly.20261211.155)
