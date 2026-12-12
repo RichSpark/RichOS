@@ -3098,9 +3098,91 @@ class Reaper(object):
                      % (family, key, (self.now - newest) // 3600))
             planned.append(path)
 
+        # A bundle is keyed by source contents, not by its checkout.
+        if root and not unreadable:
+            bundle = os.path.join(os.path.realpath(root), "richos-companion", "bundle")
+            if os.path.realpath(bundle) == bundle and os.path.isdir(bundle):
+                try:
+                    keys = os.listdir(bundle)
+                except OSError:
+                    keys = []
+                for key in sorted(keys):
+                    check_deadline()
+                    path = os.path.join(bundle, key)
+                    for candidate in self.companion_outputs(path):
+                        size = self.idle_companion_size(path, walls, candidate)
+                        if size is not None:
+                            self.add(candidate, "build-cache", size, DELETE,
+                                     "obsolete companion bundle or interrupted Swift build")
+                            self.entries[-1].companion_walls = walls
+                            self.entries[-1].companion_key = path
+                            planned.append(candidate)
+
         if cargo_roots:
             self.plan_cargo_units(bc, cargo_roots, planned, walls, idle_s, usual=True,
                                   live=live, unreadable=unreadable)
+
+    @staticmethod
+    def companion_outputs(path):
+        """Keep SwiftPM source checkouts and bare mirrors even in a stale key."""
+        if not re.fullmatch(r"[0-9a-f]{16}", os.path.basename(path)) or os.path.realpath(path) != path:
+            return []
+        build = os.path.join(path, "build")
+        if os.path.islink(build):
+            return []
+        if any(os.path.lexists(os.path.join(build, n)) for n in ("checkouts", "repositories")):
+            return [os.path.join(build, n) for n in ("arm64-apple-macosx", "x86_64-apple-macosx", "artifacts")
+                    if os.path.isdir(os.path.join(build, n)) and not os.path.islink(os.path.join(build, n))]
+        return [path]
+
+    def idle_companion_size(self, path, walls, candidate):
+        """Accept only the helper preparer's layout and keep published links."""
+        if candidate not in self.companion_outputs(path):
+            return None
+        lock = os.path.join(path, "prepare.lock")
+        try:
+            if not stat.S_ISREG(os.lstat(lock).st_mode) or not self.lock_free(lock):
+                return None
+            with os.scandir(path) as files:
+                for f in files:
+                    if f.name == "build" and f.is_dir(follow_symlinks=False):
+                        continue
+                    if f.name != "prepare.lock" and not (
+                            f.is_file(follow_symlinks=False) and re.fullmatch(
+                                r"richos-companion-(aarch64|x86_64)-apple-darwin(\.pending)?", f.name)):
+                        return None
+            checkouts = set(self.build_cache_live["by_checkout"])
+            nightly = self.cfg.get("nightly_dir")
+            if nightly and os.path.isdir(nightly):
+                checkouts.update(os.path.join(nightly, name) for name in os.listdir(nightly))
+            for checkout in checkouts:
+                link = os.path.join(checkout, "richos", "app", "src-tauri", "companion-helper")
+                if os.path.realpath(link) == path:
+                    return None
+        except OSError:
+            return None
+        size, newest, has_git = build_caches().walk(candidate)
+        idle = max(self.floor, self.cfg["build_cache_idle_hours"] * 3600)
+        if has_git or self.now - newest < idle or walls.check(candidate, has_git):
+            return None
+        return size if self.in_use_under(path) == "" else None
+
+    def remove_companion(self, entry):
+        """Serialize with publication, then recheck age, contents and references."""
+        import fcntl
+        import shutil
+        parent = os.open(os.path.dirname(entry.companion_key), os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            try:
+                fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            if self.idle_companion_size(entry.companion_key, entry.companion_walls, entry.path) is None:
+                return False
+            shutil.rmtree(entry.path)
+            return True
+        finally:
+            os.close(parent)
 
     def live_cache_keys(self, bc, walls):
         """({checkout: keys}, every live key, [unreadable]) for the cache rows: every checkout
@@ -4999,7 +5081,8 @@ class Reaper(object):
         # A Codex worktree is closed by git after a recheck that keeps any with a
         # process in it, so no app instance there is quit on the plan's word.
         for line in self.collect_test_instances([e.path for e in order
-                                                 if e.klass not in ("cargo-units", "cargo-output",
+                                                 if not hasattr(e, "companion_walls")
+                                                 and e.klass not in ("cargo-units", "cargo-output",
                                                                     "codex-worktree",
                                                                     "sim-unavailable",
                                                                     "sim-device")], stamp):
@@ -5019,7 +5102,7 @@ class Reaper(object):
         if self.scope is None:
             lines.extend(self.collect_test_devices(stamp))
         # Refresh the process snapshots once for this batch, after planning.
-        if any(e.klass == "cargo-output" for e in order):
+        if any(e.klass == "cargo-output" or hasattr(e, "companion_walls") for e in order):
             self._open_until = self.app_apply_until
             self.__dict__.pop("_machine_open", None)
             self.__dict__.pop("argv", None)
@@ -5156,7 +5239,11 @@ class Reaper(object):
                 # symlink, socket, FIFO, device node — gets unlink, which is the
                 # call that removes a name from a directory whatever kind of
                 # thing the name refers to.
-                if os.path.isdir(e.path) and not os.path.islink(e.path):
+                if hasattr(e, "companion_walls"):
+                    if not self.remove_companion(e):
+                        lines.append("%s KEPT %s class=build-cache why=companion no longer idle" % (stamp, e.path))
+                        continue
+                elif os.path.isdir(e.path) and not os.path.islink(e.path):
                     shutil.rmtree(e.path)
                 else:
                     os.unlink(e.path)

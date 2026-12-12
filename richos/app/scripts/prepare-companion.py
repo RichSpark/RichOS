@@ -146,14 +146,22 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
         print(json.dumps({"key": key, "cached": (directory / ("richos-companion-" + triple)).is_file()}))
         raise SystemExit(0)
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / "prepare.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        binary = prepare(directory, triple)
-    if sys.argv[1:] == ["--binary"]:
-        print(binary)
-        raise SystemExit(0)
-    link(APP / "src-tauri/companion-helper", directory, root)
+    # Hold the parent shared from before opening a key until publishing
+    # its link. The sweeper takes it exclusively before removing old keys.
+    root.mkdir(parents=True, exist_ok=True)
+    parent = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(parent, fcntl.LOCK_SH)
+        directory.mkdir(exist_ok=True)
+        with (directory / "prepare.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            binary = prepare(directory, triple)
+        if sys.argv[1:] == ["--binary"]:
+            print(binary)
+            raise SystemExit(0)
+        link(APP / "src-tauri/companion-helper", directory, root)
+    finally:
+        os.close(parent)
     # A relative source link keeps build-machine paths out of the executable (as the connect
     # helper's does); the bytes stay on the machine's cache volume.
     print(json.dumps({"bundle": {"externalBin": ["companion-helper/richos-companion"]}}))

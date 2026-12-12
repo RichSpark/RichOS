@@ -202,6 +202,54 @@ class BuildCaches(unittest.TestCase):
         r.counts = lambda: (0, 0, 0, 0)
         return r.apply(os.path.join(self.tmp, "log"))
 
+    def test_companion_obsolete_bundles_and_interrupted_builds(self):
+        import fcntl
+        root = Path(self.cache) / "richos-companion/bundle"
+        helper = "richos-companion-aarch64-apple-darwin"
+        def bundle(index, output=helper):
+            key = root / ("%016x" % index)
+            write(key / "prepare.lock")
+            write(key / output)
+            age_tree(key, 6 * DAY)
+            return key
+
+        old, interrupted = bundle(1), bundle(2, "build/build.db")
+        linked, unknown, git = bundle(3), bundle(4, "notes"), bundle(5, "build/.git/config")
+        locked, pending, opened = bundle(6), bundle(7, helper + ".pending"), bundle(8)
+        fresh, late = bundle(9), bundle(10)
+        swift = bundle(11, "build/checkouts/Package/.git/config")
+        products = swift / "build/arm64-apple-macosx"
+        write(products / "object")
+        write(swift / "build/repositories/mirror/HEAD")
+        age_tree(swift, 6 * DAY)
+        age_tree(fresh, 1)
+        alias = root / ("b" * 16)
+        alias.symlink_to(unknown)
+        link = Path(self.live) / "richos/app/src-tauri/companion-helper"
+        link.parent.mkdir()
+        link.symlink_to(linked)
+        with patch.object(reaper.Reaper, "in_use_under", side_effect=lambda p: "busy" if p == str(opened) else ""):
+            plan, r = self.plan()
+            self.assertEqual({Path(p) for p, e in plan.items() if e.action == reaper.DELETE},
+                             {old, interrupted, pending, locked, late, products})
+            parent = os.open(root, os.O_RDONLY)
+            try:
+                fcntl.flock(parent, fcntl.LOCK_SH)
+                self.assertFalse(r.remove_companion(plan[str(old)]))
+            finally:
+                os.close(parent)
+            with (locked / "prepare.lock").open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                link.unlink()
+                link.symlink_to(late)
+                self.assertEqual(self.apply(r)[0], 4)
+            self.assertTrue((swift / "build/checkouts/Package/.git/config").exists())
+            self.assertTrue((swift / "build/repositories/mirror/HEAD").exists())
+            for key in (old, interrupted, pending, products):
+                self.assertFalse(key.exists())
+            for key in (linked, unknown, git, locked, opened, fresh, late, alias):
+                self.assertTrue(key.exists())
+
     def test_B1_an_orphan_of_a_deleted_checkout_is_deleted_and_B1c_a_live_one_kept(self):
         gone = os.path.join(self.parents, "landed-and-deleted")
         dead = self.folders_for(gone)
