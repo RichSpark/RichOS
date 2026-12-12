@@ -339,13 +339,14 @@ fun CameraOffDialog(onEvent: (UiEvent) -> Unit) = Dialog("The camera is off for 
 
 /** 62 · Update dialog — the reassurance line is the heart of it. */
 @Composable
-fun UpdateDialog(line: String, onEvent: (UiEvent) -> Unit) = Dialog("A new RichConnect is ready", "update-dialog") {
+fun UpdateDialog(line: String, onEvent: (UiEvent) -> Unit, dismissible: Boolean = true) = Dialog("A new RichConnect is ready", "update-dialog") {
     DialogText(line)
     DialogText("Your drafts, queued messages and recordings stay on this phone.", soft = true)
     DialogActions {
         RichButton("Update in Google Play", { onEvent(UiEvent.UpdateInStore) }, icon = RichIcons.Download, wide = true)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            RichButton("Later", { onEvent(UiEvent.UpdateLater) }, kind = ButtonKind.GHOST, modifier = Modifier.weight(1f), wide = true)
+            // "Later" only where the policy allows it (`allowDismiss`): never a press that does nothing.
+            if (dismissible) RichButton("Later", { onEvent(UiEvent.UpdateLater) }, kind = ButtonKind.GHOST, modifier = Modifier.weight(1f), wide = true)
             RichButton("Check again", { onEvent(UiEvent.CheckForUpdates) }, kind = ButtonKind.GHOST, modifier = Modifier.weight(1f), wide = true)
         }
         RichButton("Support", { onEvent(UiEvent.Support) }, kind = ButtonKind.QUIET, wide = true)

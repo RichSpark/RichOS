@@ -17,7 +17,17 @@ import dev.richos.android.platform.PreviewKeys
 import dev.richos.android.platform.Replies
 import java.lang.ref.WeakReference
 import dev.richos.android.core.RichCore
+import dev.richos.android.core.CoreError
+import dev.richos.android.core.UpdateChecker
+import dev.richos.android.core.UpdateClient
 import dev.richos.android.core.protocol.MacApi
+import dev.richos.android.BuildConfig
+import android.os.Build
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import dev.richos.android.platform.HttpsMac
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.filterNotNull
@@ -73,6 +83,23 @@ class RichApplication : Application() {
     @Volatile
     private var microphone: MicRecorder? = null
 
+    /** The hosted update notice (core `UpdateChecker`); null until the core has opened, and in a development world. */
+    private var updates: UpdateChecker? = null
+
+    /** Its checks while the app is on screen: at once, then every minute. Never while nothing is on screen. */
+    private var updateChecks: Job? = null
+
+    private fun startUpdateChecks() {
+        val checker = updates ?: return
+        if (started == 0 || updateChecks?.isActive == true) return
+        updateChecks = scope.launch { checker.whileOnScreen() }
+    }
+
+    private fun stopUpdateChecks() {
+        updateChecks?.cancel()
+        updateChecks = null
+    }
+
     override fun onCreate() {
         super.onCreate()
         val dev = DevHook.coreFactory
@@ -120,6 +147,30 @@ class RichApplication : Application() {
                     // new default network with the old one never reported lost: reopen the stream.
                     NetworkWake.register(this, changed = { connection.networkChanged(it) }, tunnel = { connection.tunnelChanged(it) },
                         switched = { connection.networkSwitched() })
+                    // The update notice (richos/mobile/service/README.md "Targets"): the saved policy
+                    // shows at once, before any network; the service is asked while the app is on
+                    // screen. Only a change reaches the core. Release builds only (the Play app and
+                    // its test copy): a development build is no Play release, and its unit tests
+                    // must never reach the public service.
+                    if (!BuildConfig.DEBUG) {
+                        val checker = UpdateChecker(
+                            http = wire,
+                            cache = UpdateCacheFile(File(filesDir, "core/update-policy.json")),
+                            clock = { System.currentTimeMillis() },
+                            client = UpdateClient(packageName, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toString(), Build.VERSION.SDK_INT),
+                        ) { policy ->
+                            val now = core.state
+                            if (now.update != policy.notice || now.voicePaused != policy.voicePaused) {
+                                try { core.dispatch(policy) } catch (_: CoreError) { } catch (_: IOException) { store.reportStorageFailure() }
+                            }
+                        }
+                        updates = checker
+                        store.updates = checker
+                        scope.launch { checker.open() }
+                        // A recording in progress holds a notice that does not block.
+                        scope.launch { core.states.map { it.voice != null }.distinctUntilChanged().collect { checker.setBusy(it) } }
+                        startUpdateChecks()
+                    }
                 }
             }
             push = platform
@@ -139,6 +190,7 @@ class RichApplication : Application() {
                 override fun onActivityStarted(activity: Activity) {
                     started++
                     owner?.foregrounded()
+                    startUpdateChecks()
                     val now = store.states.value ?: return
                     microphone?.mirror(now.microphone, now.microphoneCanAsk, activity)
                     push?.let { p -> scope.launch { p.reconcile(now.notifications.status, now.notifications.previews) { started > 0 } } }
@@ -158,7 +210,10 @@ class RichApplication : Application() {
                 // stops and restarts the activity at once; that is not leaving.
                 override fun onActivityStopped(activity: Activity) {
                     started = (started - 1).coerceAtLeast(0)
-                    if (started == 0 && !activity.isChangingConfigurations) owner?.backgrounded()
+                    if (started == 0 && !activity.isChangingConfigurations) {
+                        owner?.backgrounded()
+                        stopUpdateChecks()
+                    }
                 }
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
                 override fun onActivityDestroyed(activity: Activity) = Unit

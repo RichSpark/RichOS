@@ -233,9 +233,9 @@ sealed interface Action {
     @Serializable @SerialName("clear-focus")
     data object ClearFocus : Action
 
-    /** The hosted policy's answer: a notice (or none) and whether voice is paused by policy. */
+    /** The hosted policy's answer: a notice (or none) and whether voice, or typed messages, are paused by policy. */
     @Serializable @SerialName("update-policy")
-    data class UpdatePolicy(val notice: UpdateNotice? = null, val voicePaused: Boolean = false) : Action
+    data class UpdatePolicy(val notice: UpdateNotice? = null, val voicePaused: Boolean = false, val textPaused: Boolean = false) : Action
 
     /** A banner or a dialog can be dismissed; a required update cannot. */
     @Serializable @SerialName("dismiss-update")

@@ -164,8 +164,19 @@ class RichCore private constructor(
         Action.AskMicrophone, Action.DismissMicrophoneCard -> voice(action)
         Action.TurnOnNotifications, is Action.NotificationsResult, Action.TurnOffNotifications, Action.DismissNotificationOffer,
         is Action.SetPreviews, is Action.OpenSheet, Action.CloseSheet, Action.ForgetPairing, Action.ConfirmForget, Action.DiscardAndForget,
-        Action.OpenSystemSettings, is Action.OpenedFromNotification, is Action.ProvisionalReply, Action.ClearFocus, is Action.UpdatePolicy,
+        Action.OpenSystemSettings, is Action.OpenedFromNotification, is Action.ProvisionalReply, Action.ClearFocus,
         Action.DismissUpdate, Action.OpenAppStore, Action.OpenSupport, Action.CheckForUpdates, Action.OpenPrivacyPolicy -> settings(action)
+        is Action.UpdatePolicy -> {
+            val state = settings(action)
+            // A required update takes the screen, and the recording controls with it: a recording in
+            // progress is stopped and kept, by the same path as an interruption (never sent), so it
+            // does not run on unseen until its ceiling. It waits on the phone like any kept recording.
+            if (action.notice?.prominence == UpdateNotice.Prominence.REQUIRED && voiceSession != null) {
+                voice(Action.VoiceInterrupted(ports.clock.now()))
+            } else {
+                state
+            }
+        }
         is Action.PushToken -> pushToken(action)
         Action.LoadOlder -> loadOlder()
         is Action.SendAttachments -> sendAttachments(action)
@@ -484,6 +495,7 @@ class RichCore private constructor(
     private suspend fun answerQuestion(action: Action.AnswerQuestion): AppState {
         mutex.withLock {
             if (!session.paired || "questions" !in session.capabilities) throw CoreError("This Mac cannot accept question answers yet")
+            refuseHeldText()
             val q = session.cache[session.selectedThreadId].orEmpty().firstOrNull { it.question?.id == action.id }?.question ?: throw CoreError("This question is not in this conversation")
             val previous = outbox.all().firstOrNull { it.questionId == q.id && it.state != OutboxState.BLOCKED }
             if (previous != null && (session.online || previous.state != OutboxState.WAITING || previous.attempts != 0 || action.revision != q.revision)) return@withLock
@@ -495,12 +507,28 @@ class RichCore private constructor(
         return flush()
     }
 
+    /**
+     * What the hosted update policy holds back at the send boundary (service README, "Failure and
+     * recovery"): a required update holds every message, a switch holds its own kind. Held messages
+     * stay queued, untried, and go once the policy lets them (a newer revision, or its expiry).
+     */
+    private fun heldByPolicy(item: OutboxItem): Boolean =
+        session.update?.prominence == UpdateNotice.Prominence.REQUIRED ||
+            (session.textPaused && item.kind in TEXT_KINDS) || (session.voicePaused && item.kind == "voice")
+
+    /** The action boundary for a typed message: refused while the policy holds it, the draft kept. */
+    private fun refuseHeldText() {
+        if (session.update?.prominence == UpdateNotice.Prominence.REQUIRED) throw CoreError("Update RichConnect to send. Your draft stays here.")
+        if (session.textPaused) throw CoreError("Typed messages are paused while we fix a problem. Your draft stays here.")
+    }
+
     private suspend fun send(): AppState {
         // Photos or files waiting in the composer go as round 12.1 orders them ("Order of sending"):
         // the photos as one album message, then each file as its own message; the draft's words
         // ride on the album, or on the last file when there are no photos.
         if (session.pendingAttachments.isNotEmpty()) {
             mutex.withLock {
+                if (session.update?.prominence == UpdateNotice.Prominence.REQUIRED) throw CoreError("Update RichConnect to send. Your photos and files stay here.")
                 val pending = session.pendingAttachments
                 val photos = pending.filter { it.isPhoto }
                 val groups = (if (photos.isEmpty()) emptyList() else listOf(photos)) + pending.filterNot { it.isPhoto }.map { listOf(it) }
@@ -518,6 +546,7 @@ class RichCore private constructor(
         }
         mutex.withLock {
             if (!session.paired) throw CoreError("Pair this device before sending")
+            refuseHeldText()
             val text = session.draft.trim()
             if (text.isEmpty()) throw CoreError("Message is empty")
             val threadId = session.selectedThreadId ?: throw CoreError("Choose a conversation before sending")
@@ -595,7 +624,7 @@ class RichCore private constructor(
     private suspend fun flush(): AppState {
         if (!session.online) return flow.value
         val before = outbox.all()
-        val report = outbox.flush(lease = { reserveCompletion() }) { item ->
+        val report = outbox.flush(lease = { reserveCompletion() }, held = ::heldByPolicy) { item ->
             if (item.kind in listOf("answer", "question_seen") && !visible) throw TransportFailure("background", retryable = true)
             // A typed text is the one send whose echo the Mac puts on the stream at once (its spine
             // permitting): the owner uses its acceptance as a check that the stream is alive.
@@ -1478,10 +1507,10 @@ class RichCore private constructor(
                 if (known) commit(session.copy(cache = session.cache + (action.threadId to (held + ProvisionalReply.row(action.threadId, action.event, action.text, held))))) else emit()
             }
             Action.ClearFocus -> { focusMessageId = null; emit() }
-            is Action.UpdatePolicy -> commit(session.copy(update = action.notice, voicePaused = action.voicePaused))
+            is Action.UpdatePolicy -> commit(session.copy(update = action.notice, voicePaused = action.voicePaused, textPaused = action.textPaused))
             Action.DismissUpdate -> {
                 val notice = session.update
-                if (notice == null || notice.prominence == UpdateNotice.Prominence.REQUIRED) emit() else commit(session.copy(update = null))
+                if (notice == null || notice.prominence == UpdateNotice.Prominence.REQUIRED || !notice.dismissible) emit() else commit(session.copy(update = null))
             }
             Action.OpenAppStore -> { ports.platform.openAppStore(); emit() }
             Action.OpenSupport -> { ports.platform.openSupport(); emit() }
@@ -1600,7 +1629,7 @@ class RichCore private constructor(
     @Volatile private var vpn: Boolean? = null
 
     private fun snapshot() =
-        AppState.of(session, (outbox.all() + session.pendingEnqueues).distinctBy { it.clientId }, outbox.dueInMs(), lastSend, Connections.view(effectiveConnection(), ports.clock.now())).copy(
+        AppState.of(session, (outbox.all() + session.pendingEnqueues).distinctBy { it.clientId }, outbox.dueInMs(::heldByPolicy), lastSend, Connections.view(effectiveConnection(), ports.clock.now())).copy(
             voice = voiceSession,
             playingRecordingId = playingRecordingId,
             replyPlayback = reply,
@@ -1623,6 +1652,7 @@ class RichCore private constructor(
             focusMessageId = focusMessageId,
             update = session.update,
             voicePaused = session.voicePaused,
+            textPaused = session.textPaused,
             macWaitDueInMs = macWaitDue(),
             fileFetches = fetches.toMap(),
         )
@@ -1654,6 +1684,9 @@ class RichCore private constructor(
     }
 
     companion object {
+        /** The kinds the policy's `text` switch covers: typed messages and typed answers. */
+        private val TEXT_KINDS = setOf("text", "answer")
+
         const val UNSENT_BEFORE_PAIRING = "A message is still waiting for the Mac this phone is paired with. Send it or discard it, then pair."
         /** The Mac capability that says it takes FCM registrations (Echo 65952d16). */
         private const val FCM = "native-push-fcm"

@@ -108,6 +108,8 @@ data class Session(
     val update: UpdateNotice? = null,
     /** Voice is switched off by policy (`upd-feature-off`); text still works. */
     val voicePaused: Boolean = false,
+    /** Typed messages are switched off by policy (`features.text: false`); drafts and queued ones stay. */
+    val textPaused: Boolean = false,
     /** The Mac's photo and file limits; null until a Mac that takes attachments says so. */
     val attachmentLimits: AttachmentLimits? = null,
     /** The Mac's push host id from a native registration, kept to validate incoming alerts. */
@@ -239,6 +241,9 @@ data class AppState(
     val focusMessageId: String? = null,
     val update: UpdateNotice? = null,
     val voicePaused: Boolean = false,
+    /** Printed only when on, so the preserved core's state shape is unchanged. */
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val textPaused: Boolean = false,
     val attachmentLimits: AttachmentLimits? = null,
     /** What sits above the oldest message: more to load (true), the beginning (false). */
     val olderAvailable: Boolean = false,

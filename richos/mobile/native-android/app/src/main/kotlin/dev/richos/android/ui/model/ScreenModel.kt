@@ -129,7 +129,7 @@ data class ScreenModel(
         get() = app.update?.let { u ->
             when (u.prominence) {
                 CoreUpdate.Prominence.BANNER -> UpdateNotice.Banner(u.version, u.message)
-                CoreUpdate.Prominence.DIALOG -> UpdateNotice.Dialog(u.version, u.message)
+                CoreUpdate.Prominence.DIALOG -> UpdateNotice.Dialog(u.version, u.message, u.dismissible)
                 CoreUpdate.Prominence.REQUIRED -> UpdateNotice.Required(u.version)
             }
         }
@@ -287,6 +287,8 @@ data class ScreenModel(
 
     private val nameplateLocal: ConnectionNotice
         get() = when {
+            voicePaused && app.textPaused -> ConnectionNotice.SENDING_PAUSED
+            app.textPaused -> ConnectionNotice.TEXT_PAUSED
             voicePaused -> ConnectionNotice.VOICE_PAUSED
             keptRecording != null && !voiceSupported -> ConnectionNotice.VOICE_UNSUPPORTED
             attach.macOffCard && !attachmentsSupported -> ConnectionNotice.ATTACHMENTS_UNSUPPORTED
@@ -585,6 +587,12 @@ enum class ScrollPose { FOLLOWING, READING_OLDER, TOP }
 enum class ConnectionNotice {
     NONE, RECONNECTING, OFFLINE, SERVICE_UNAVAILABLE, MAC_UNREACHABLE, MAC_NEEDS_UPDATE, VOICE_UNSUPPORTED, VOICE_PAUSED, ATTACHMENTS_UNSUPPORTED,
     TAILSCALE_OFF,
+
+    /** The update policy switched typed messages off (core `textPaused`). */
+    TEXT_PAUSED,
+
+    /** The update policy switched off both typed and voice messages. */
+    SENDING_PAUSED,
 }
 
 /** Every pairing screen. Most derive from core; see [PairingSurface] for the ones that do not. */
@@ -656,7 +664,8 @@ sealed interface ComposerCard {
 @Immutable
 sealed interface UpdateNotice {
     data class Banner(val version: String, val line: String) : UpdateNotice
-    data class Dialog(val version: String, val line: String) : UpdateNotice
+    /** [dismissible]: the policy allows "Later"; otherwise the dialog has no way to put it off. */
+    data class Dialog(val version: String, val line: String, val dismissible: Boolean = true) : UpdateNotice
     data class Required(val version: String) : UpdateNotice
 }
 
