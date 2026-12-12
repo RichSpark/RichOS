@@ -101,6 +101,12 @@ check("handoff timing excludes placement", walk.sweep_handoff_ms([placed, handof
 for change in (dict(id="b"), dict(confirmed=2), dict(outcome="issues")):
     check(f"unverified sweep rejected {change}", walk.sweep_handoff_ms([placed, dict(handoff, **change)]) is None)
 
+for x, saved_x, valid in ((-959, -959, True), (1919, 1919, True), (1919, -959, False),
+                          (-958, -958, False), (1918, 1918, False), (1920, 1920, False)):
+    state = f"{x}, 957, 960, 610, false"
+    check(f"parking at {x} saved at {saved_x}",
+          walk.parked_at_recorded_edge(state, (960, 610), (saved_x, 957, 960, 610)) == valid)
+
 # A record dropped at lock is a failure even if the app recreates it on unlock.
 icons = {"Mail": 1, "Calendar": 2, "Notes": 3}
 for label, during, after, expected in (

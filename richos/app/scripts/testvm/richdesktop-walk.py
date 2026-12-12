@@ -180,6 +180,15 @@ def require(result):
     return text.strip()
 
 
+def parked_at_recorded_edge(state, size, saved):
+    """The 1920-point fixture permits a one-point strip at either outside edge."""
+    x, y, w, h, minimized = state.split(", ")
+    frame = tuple(map(int, (x, y, w, h)))
+    left, top, width, height = frame
+    return (frame == saved and (width, height) == size and minimized == "false"
+            and (left + width == 1 or left == 1919) and 0 <= top < 1080)
+
+
 def sweep_handoff_ms(rows):
     """Both durations are cumulative from release. Never mix two visits."""
     placed = {}
@@ -1131,9 +1140,11 @@ class Walk:
         def drag(x, y, end_x, end_y):
             require(self.pointer(f"{x},{y}", f"{end_x},{end_y}", "--step", "13", "--rest", "0.35"))
 
+        def records():
+            return json.loads(require(self.guest('cat "$HOME/Library/Application Support/RichDesktop/Compact Windows.json"')))
+
         def tiles():
-            records = require(self.guest('cat "$HOME/Library/Application Support/RichDesktop/Compact Windows.json"'))
-            return {row["bundle"]: (row["identity"], tuple(map(int, rect(row["frame"])))) for row in json.loads(records)}
+            return {row["bundle"]: (row["identity"], tuple(map(int, rect(row["frame"])))) for row in records()}
 
         shortcut(2)
         original_sizes = {}
@@ -1145,7 +1156,7 @@ class Walk:
             require(self.osa(f'tell application "System Events" to tell process "{name}" to set frontmost to true'))
             require(self.set_frame(name, 120, 120, 960, 610))
             x, y, w, h = map(int, next(frame for (owner, _), frame in self.frames().items() if owner == name))
-            original_sizes[name] = (w, h)
+            original_sizes[name] = (bundle_id, (w, h))
             shortcut(15)
             drag(x+w-2, y+h//2, x+139, y+h//2)
             _, (x, y, w, h) = tiles()[bundle_id]
@@ -1196,12 +1207,12 @@ class Walk:
         self.record("Step Out", self.status_menu("Step Out"))
         self.shot("returned")
         self.record("same three compact identities and frames after Step Out", len(before) == 3 and tiles() == before)
-        for name, size in original_sizes.items():
+        parked = {row["bundle"]: rect(row["observed"]) for row in records() if row.get("observed")}
+        for name, (bundle_id, size) in original_sizes.items():
             state = require(self.osa(f'tell application "System Events" to tell process "{name}" to return '
                                      '{position of window 1, size of window 1, value of attribute "AXMinimized" of window 1}'))
-            x, _, w, h, minimized = state.split(", ")
             self.record(f"{name} parked at original size without minimizing",
-                        (int(w), int(h)) == size and int(x) + int(w) == 1 and minimized == "false", state)
+                        parked_at_recorded_edge(state, size, parked.get(bundle_id)), state)
 
         if lock:
             # A real external move must still retire just the reopened window.
