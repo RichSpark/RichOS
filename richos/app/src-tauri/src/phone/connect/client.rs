@@ -103,11 +103,27 @@ impl Client {
         })
     }
     pub fn allocation(&self, reply: &Reply) -> Result<Allocation, PhoneError> {
+        if let Some(said) = setup_limit(reply) { return Err(PhoneError::Malformed(said)); }
         if reply.status != 200 { return Err(unavailable()); }
         let allocation: Allocation = serde_json::from_value(reply.value.clone()).map_err(|_| unavailable())?;
         allocation.validate(&self.identity)?;
         Ok(allocation)
     }
+}
+/// The service refused to set up one more new Mac from this internet connection today and said
+/// when it will (`429 setup_limit_reached`, `mobile/service/connect-worker.mjs`). The person is
+/// told that wait, never "Try again shortly" for a block of up to a day.
+pub fn setup_limit(reply: &Reply) -> Option<String> {
+    if reply.status != 429 || reply.value["error"] != "setup_limit_reached" { return None; }
+    let wait = reply.value["retryAfterSeconds"].as_u64().unwrap_or(86_400).min(86_400);
+    let about = match wait {
+        0..=89 => "about a minute".to_string(),
+        90..=3_599 => format!("about {} minutes", (wait + 30) / 60),
+        3_600..=5_399 => "about an hour".to_string(),
+        _ => format!("about {} hours", (wait + 1_800) / 3_600),
+    };
+    let most = reply.value["setupsPerDay"].as_u64().map_or("a few".to_string(), |n| n.to_string());
+    Some(format!("RichConnect for RichOS sets up at most {most} new Macs a day from one internet connection and this connection has reached that. This Mac can be set up in {about}."))
 }
 pub fn unavailable() -> PhoneError {
     PhoneError::Malformed("RichConnect for RichOS could not be reached. Your conversations are kept on your devices. Try again shortly.".into())
@@ -198,6 +214,21 @@ mod tests {
             assert_eq!(said, unavailable().to_string(), "status {status}");
             assert!(!said.contains("pilot") && !said.contains("admit"), "status {status}: {said}");
         }
+    }
+
+    #[test]
+    fn a_setup_refused_for_the_day_says_how_long_until_this_mac_can_be_set_up() {
+        let client = Client::new(Identity::open(&MemorySecrets::default()).unwrap());
+        for (seconds, about) in [(50_400u64, "about 14 hours"), (3_700, "about an hour"), (600, "about 10 minutes"), (30, "about a minute")] {
+            let reply = Reply { status: 429, value: serde_json::json!({"error": "setup_limit_reached", "setupsPerDay": 10, "retryAfterSeconds": seconds}) };
+            let said = client.allocation(&reply).expect_err("a refused setup is an error").to_string();
+            assert!(said.contains("at most 10 new Macs a day from one internet connection"), "{said}");
+            assert!(said.ends_with(&format!("This Mac can be set up in {about}.")), "{seconds}: {said}");
+            assert!(!said.contains("shortly"), "{said}");
+        }
+        // Any other refusal keeps the general sentence.
+        let reply = Reply { status: 429, value: serde_json::json!({"error": "rate_limited"}) };
+        assert_eq!(client.allocation(&reply).expect_err("refused").to_string(), unavailable().to_string());
     }
 
     #[test]

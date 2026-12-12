@@ -139,6 +139,7 @@ impl Desk {
         self.state.jobs.retain(|j|j.expires>super::now_millis());
         if !self.state.dirty && self.state.jobs.is_empty() {return Ok(())}
         let enrollment=control.call("POST","/v1/push/hosts","{}")?;
+        if let Some(said)=super::connect::client::setup_limit(&enrollment) {return Err(said.replace("This Mac can be set up","Reply notifications can be turned on"))}
         if enrollment.status!=200 {return Err(unavailable())}
         let host=enrollment.value["hostId"].as_str().filter(|s|s.len()==32 && s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or_else(unavailable)?;
         let generation=enrollment.value["generation"].as_u64().filter(|g|*g>0).ok_or_else(unavailable)?;
