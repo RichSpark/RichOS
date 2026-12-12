@@ -537,7 +537,7 @@ class NamedScratch(unittest.TestCase):
 class AppBudget(unittest.TestCase):
     """The app's bounded sweep: the Cargo arm never takes the time already planned cleanup needs."""
 
-    def run_sweep(self, scan_seconds, budget):
+    def run_sweep(self, scan_seconds, budget, timeouts=None):
         clock = [100_000.0]
         r = object.__new__(reaper.Reaper)
         r.cfg = {"nightly_dir": "/n", "age_floor_minutes": 60}
@@ -572,9 +572,25 @@ class AppBudget(unittest.TestCase):
             stack.enter_context(patch.object(reaper.os.path, "islink", return_value=False))
             stack.enter_context(patch.object(reaper.os, "scandir", return_value=contextlib.nullcontext([])))
             stack.enter_context(patch.object(shutil, "rmtree"))
+            if timeouts is not None:
+                def inspect(*args, timeout, **kwargs):
+                    timeouts.append(timeout)
+                    clock[0] += 2
+                    if timeout < 2:
+                        raise subprocess.TimeoutExpired(args[0], timeout)
+                    return subprocess.CompletedProcess(args[0], 0, stdout="p123\nn/elsewhere\n")
+                stack.enter_context(patch.object(reaper.subprocess, "run", side_effect=inspect))
+                r.in_use_under = lambda path: "" if r.machine_open_paths()[1] else None
             r.scan_cargo_output(FakeWalls(), ["/p"])
             result = r.apply("/unused.log")
         return result[0], r
+
+    def test_open_file_recheck_uses_the_remaining_apply_budget(self):
+        timeouts = []
+        self.assertEqual(self.run_sweep(0.1, 8, timeouts)[0], 2)
+        self.assertEqual(len(timeouts), 2)
+        self.assertAlmostEqual(timeouts[0], 3.9)
+        self.assertAlmostEqual(timeouts[1], 5.8)
 
     def test_a_quick_scan_deletes_both(self):
         self.assertEqual(self.run_sweep(0, 8)[0], 2)

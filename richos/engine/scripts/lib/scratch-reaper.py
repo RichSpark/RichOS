@@ -3482,9 +3482,10 @@ class Reaper(object):
         """Cache one lsof scan as ([(pid, path)], complete); partial rows prove use only."""
         if "_machine_open" not in self.__dict__:
             try:
-                # In the app's sweep the read ends with the planning window, so it cannot use up
-                # the time the ordinary entries need to be applied.
-                limit = 120 if self.app_until is None else max(1, self.app_until - time.time())
+                # Planning reserves the second half for removals. The fresh
+                # snapshot during application can use the remaining budget.
+                deadline = getattr(self, "_open_until", self.app_until)
+                limit = 120 if deadline is None else max(1, deadline - time.time())
                 r = subprocess.run(["lsof", "-w", "-n", "-P", "-F", "pn"], capture_output=True,
                                    text=True, timeout=limit, env=_ps_env())
                 if r.returncode not in (0, 1):
@@ -5019,6 +5020,7 @@ class Reaper(object):
             lines.extend(self.collect_test_devices(stamp))
         # Refresh the process snapshots once for this batch, after planning.
         if any(e.klass == "cargo-output" for e in order):
+            self._open_until = self.app_apply_until
             self.__dict__.pop("_machine_open", None)
             self.__dict__.pop("argv", None)
         for e in order:
