@@ -157,16 +157,25 @@ class Walk(adopt.Walk):
             time.sleep(2)
         raise StepFailed('no pairing address (%s) within %d s; the sheet said:\n%s' % (self.a.route, seconds, text[-1500:]))
 
-    def mac_words(self, seconds=60):
-        """The six words the Mac draws on the paired card while it asks about them."""
+    def mac_words(self, phone_words, seconds=60):
+        """The Mac's sheet once it draws the six words for the phone that reached it, or its last
+        reading at the deadline. Waited for by the phone's own words: the sheet's standing note
+        already says "press They do not match", so that text proves nothing is drawn (the
+        2026-12-12 Connect run compared the note, 2.5 s in, and answered They do not match)."""
         end = time.monotonic() + seconds
         text = ''
         while time.monotonic() < end:
             text = self.dialog_text()
-            if 'They do not match' in text:
+            if self.same_six(phone_words, text):
                 break
             time.sleep(1)
         return text
+
+    @staticmethod
+    def same_six(words, text):
+        """All six words, in order, in the text the Mac draws."""
+        positions = [text.find(w) for w in words]
+        return len(words) == 6 and all(p >= 0 for p in positions) and positions == sorted(positions)
 
     def press_mac(self, title):
         end = time.monotonic() + 40
@@ -265,11 +274,10 @@ class Walk(adopt.Walk):
         words = compare.get('words') or []
         if isinstance(words, str):
             words = words.split()
-        mac = self.mac_words()
+        mac = self.mac_words(words)
         (self.out / '03-pair-words-mac.txt').write_text(mac + '\n')
         self.shot('03-pair-words-mac.png')
-        positions = [mac.find(w) for w in words]
-        same = len(words) == 6 and all(p >= 0 for p in positions) and positions == sorted(positions)
+        same = self.same_six(words, mac)
         decision.write_text('match' if same else 'mismatch')
         if same:
             self.press_mac('They match')
@@ -406,6 +414,8 @@ class Walk(adopt.Walk):
         # A fresh code: the sheet after a forget offers Set up again on the Connect route.
         if self.present(self.setup_title):
             self.press(self.setup_title)
+        elif self.present('Set my phone up again'):  # after a "They do not match"
+            self.press('Set my phone up again')
         elif self.present('Show me another code'):
             self.press('Show me another code')
         link, text = self.pairing_link(120)
@@ -438,11 +448,10 @@ class Walk(adopt.Walk):
             phone_words = []
         if isinstance(phone_words, str):
             phone_words = phone_words.split()
-        mac = self.mac_words()
+        mac = self.mac_words(phone_words)
         (self.out / '08-iphone-words-mac.txt').write_text(mac + '\n')
         self.shot('08-iphone-words-mac.png')
-        positions = [mac.find(w) for w in phone_words]
-        same = len(phone_words) == 6 and all(p >= 0 for p in positions) and positions == sorted(positions)
+        same = self.same_six(phone_words, mac)
         self.press_mac('They match' if same else 'They do not match')
         code, rows, failed = self.rios_done(proc, out, 'i-pair', 600)
         self.open_sheet()
