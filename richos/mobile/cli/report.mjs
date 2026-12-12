@@ -5,6 +5,7 @@
 // output or an error message.
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { ADDRESS_DAY, ADDRESS_SHARE } from '../service/report/store.mjs';
 
 export const COMPATIBILITY_DATE = '2026-09-21';
 export const MODULES = ['report-worker.mjs', 'report/checks.mjs', 'report/images.mjs', 'report/store.mjs', 'report/github.mjs', 'report/access.mjs'];
@@ -65,7 +66,8 @@ export function reportArtifact(profile) {
       keep_bindings: ['secret_text'], observability: { enabled: false }, logpush: false, tail_consumers: [],
       bindings: [
         { name: 'DB', type: 'd1', id: p.databaseId },
-        { name: 'CREATE_LIMIT', type: 'ratelimit', namespace_id: create, simple: { limit: 5, period: 60 } },
+        // A minute holds an address's whole day of reports: an outbox sends what waited all at once.
+        { name: 'CREATE_LIMIT', type: 'ratelimit', namespace_id: create, simple: { limit: ADDRESS_DAY.reports, period: 60 } },
         { name: 'STATUS_LIMIT', type: 'ratelimit', namespace_id: status, simple: { limit: 60, period: 60 } },
         { name: 'UPLOAD_LIMIT', type: 'ratelimit', namespace_id: upload, simple: { limit: 30, period: 60 } },
         { name: 'IMAGES', type: 'r2_bucket', bucket_name: p.bucket },
@@ -114,17 +116,20 @@ export async function operate(action, profile, args, { token, fetch: fetchImpl =
   const query = d1(profile, token, fetchImpl);
   if (action === 'schema') {
     for (const statement of schemaStatements()) await query(statement);
-    const names = (await query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('reports','attachments','control','daily') ORDER BY name")).results.map(r => r.name);
-    if (names.join() !== 'attachments,control,daily,reports') throw Error('Hosted schema readback is incomplete');
+    const names = (await query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('reports','attachments','control','daily','addresses') ORDER BY name")).results.map(r => r.name);
+    if (names.join() !== 'addresses,attachments,control,daily,reports') throw Error('Hosted schema readback is incomplete');
     return { tables: names, sha256: sha256(read('report/schema.sql')) };
   }
   if (action === 'control') {
     const [mode, operator, cap, megabytes] = args;
     if (mode === 'off') await query('UPDATE control SET paused=1, updated_at=?1 WHERE id=1', [String(Date.now())]);
-    else if (mode === 'on' && /^[A-Za-z][A-Za-z .'-]{1,60}$/.test(operator || '') && /^\d{1,6}$/.test(cap || '') && /^\d{1,7}$/.test(megabytes || ''))
+    else if (mode === 'on' && /^[A-Za-z][A-Za-z .'-]{1,60}$/.test(operator || '') && /^\d{1,6}$/.test(cap || '') && /^\d{1,7}$/.test(megabytes || '')) {
+      // One address may use at most a fifth of the day (service/report/store.mjs, ADDRESS_DAY).
+      if (Number(cap) < ADDRESS_SHARE * ADDRESS_DAY.reports || Number(megabytes) * 1048576 < ADDRESS_SHARE * ADDRESS_DAY.bytes)
+        throw Error(`The daily caps must be at least ${ADDRESS_SHARE * ADDRESS_DAY.reports} reports and ${ADDRESS_SHARE * ADDRESS_DAY.bytes / 1048576} MB, so one address can never use up the day`);
       await query('UPDATE control SET paused=0, operator=?1, daily_cap=CAST(?2 AS INTEGER), daily_bytes_cap=CAST(?3 AS INTEGER) * 1048576, updated_at=?4 WHERE id=1',
         [operator, cap, megabytes, String(Date.now())]);
-    else throw Error('Expected: control off | control on <operator name> <daily report cap> <daily screenshot megabytes>');
+    } else throw Error('Expected: control off | control on <operator name> <daily report cap> <daily screenshot megabytes>');
     return (await query('SELECT paused, daily_cap, daily_bytes_cap, operator, updated_at FROM control WHERE id=1')).results[0];
   }
   if (action === 'extend') {

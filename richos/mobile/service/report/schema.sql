@@ -1,6 +1,6 @@
 -- RichDoctor report relay, schema 2 (screenshots, PRD v6 §7). Receipt and delivery state, and a
 -- report's words only until it is posted or retired. Never a receipt secret, an IP address or an
--- installation ID. Screenshot bytes live in R2; these rows say which are stored. Schema 2 replaced
+-- installation ID (an address's day is counted under a keyed tag, below). Screenshot bytes live in R2; these rows say which are stored. Schema 2 replaced
 -- schema 1 before any production database existed.
 CREATE TABLE IF NOT EXISTS reports (
   report_id TEXT PRIMARY KEY,
@@ -57,6 +57,16 @@ CREATE TABLE IF NOT EXISTS daily (
   day TEXT PRIMARY KEY,
   creates INTEGER NOT NULL DEFAULT 0 CHECK (creates >= 0),
   bytes INTEGER NOT NULL DEFAULT 0 CHECK (bytes >= 0)
+);
+-- One address's share of one UTC day, so no one address can use up what every user shares. The tag
+-- is a keyed hash of the day and the address; its key is a Worker secret, never in D1. The hourly
+-- cleanup deletes the rows of past days.
+CREATE TABLE IF NOT EXISTS addresses (
+  day TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  creates INTEGER NOT NULL DEFAULT 0 CHECK (creates >= 0),
+  bytes INTEGER NOT NULL DEFAULT 0 CHECK (bytes >= 0),
+  PRIMARY KEY (day, tag)
 );
 -- A new database starts switched off with caps of zero. The operator turns it on.
 INSERT OR IGNORE INTO control (id, paused, daily_cap, daily_bytes_cap, operator, updated_at) VALUES (1, 1, 0, 0, '', 0);

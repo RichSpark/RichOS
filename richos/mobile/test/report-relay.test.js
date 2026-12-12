@@ -226,6 +226,56 @@ test('concurrent creates for one ID serialize to one GitHub request', async t =>
   assert.equal(f.posts(), 1);
 });
 
+test('one address files at most its share of the day: a real user is never refused, and every other address keeps filing', async t => {
+  const { ADDRESS_DAY, ADDRESS_SHARE } = await import('../service/report/store.mjs');
+  const f = await fixture(t, { cap: ADDRESS_SHARE * ADDRESS_DAY.reports });
+  for (let n = 0; n < ADDRESS_DAY.reports; n++) { assert.equal((await f.answer(await f.create(await f.report()))).body.state, 'delivered', `report ${n + 1}`); f.advance(60_000); }
+  const refused = await f.answer(await f.create(await f.report()));
+  assert.deepEqual([refused.status, refused.body.state, refused.body.reason], [503, 'closed', 'daily_cap']);
+  assert(refused.body.retry_after_seconds > 0 && refused.body.retry_after_seconds <= 86400, 'until the next UTC midnight');
+  assert.equal(f.db.raw.prepare('SELECT creates FROM daily').get().creates, ADDRESS_DAY.reports, 'a refused report takes no slot of the shared day');
+  // The rest of the world files on: the day closes only after ADDRESS_SHARE addresses, never one.
+  for (let a = 2; a <= ADDRESS_SHARE; a++) {
+    f.from(`198.51.100.${a}`);
+    for (let n = 0; n < ADDRESS_DAY.reports; n++) assert.equal((await f.answer(await f.create(await f.report()))).body.state, 'delivered');
+  }
+  f.from('203.0.113.9');
+  assert.equal((await f.answer(await f.create(await f.report()))).body.reason, 'daily_cap', 'the shared cap still holds');
+  // A new UTC day opens the address again; the hourly cleanup deletes past days' address rows.
+  f.from('192.0.2.1'); f.db.raw.exec('UPDATE control SET daily_cap=1000');
+  f.advance(86_400_000);
+  assert.equal((await f.answer(await f.create(await f.report()))).body.state, 'delivered');
+  await f.cleanup();
+  assert.deepEqual(f.db.raw.prepare('SELECT DISTINCT day FROM addresses').all().map(r => r.day), ['2026-10-23']);
+  // D1 never holds the address itself.
+  assert(!JSON.stringify(f.db.raw.prepare('SELECT * FROM addresses').all()).includes('192.0.2.1'));
+});
+
+test('an IPv6 address counts by its /64; the operator cannot set a cap one address could use up', async () => {
+  const { addressOf } = await import('../service/report-worker.mjs');
+  const { ADDRESS_DAY, ADDRESS_SHARE } = await import('../service/report/store.mjs');
+  const { MAX_TOTAL_BYTES } = await import('../service/report/images.mjs');
+  assert.equal(addressOf('2001:db8:1:2:aaaa::1'), '2001:db8:1:2::/64');
+  assert.equal(addressOf('2001:0DB8:0001:0002:bbbb:cccc:dddd:eeee'), '2001:db8:1:2::/64');
+  assert.equal(addressOf('2001:db8::5'), '2001:db8:0:0::/64');
+  assert.equal(addressOf('198.51.100.7'), '198.51.100.7');
+  assert.equal(addressOf('::ffff:198.51.100.7'), '198.51.100.7');
+  // What a real user needs beside what the day can hold: a few reports, each with the most
+  // screenshots a report may carry, and one address at most a fifth of the live caps (50, 1250 MiB).
+  assert(ADDRESS_DAY.reports >= 5 && ADDRESS_DAY.bytes >= ADDRESS_DAY.reports * MAX_TOTAL_BYTES);
+  assert(ADDRESS_SHARE * ADDRESS_DAY.reports <= 50 && ADDRESS_SHARE * ADDRESS_DAY.bytes <= 1250 * 1048576);
+  const { operate } = await import('../cli/report.mjs');
+  const profile = { stage: 'test', worker: 'richos-report-test', hostname: 'report-test.richos.ceo', repository: 'richos-test/report-relay-test', accountId: 'a'.repeat(32),
+    databaseId: '11111111-2222-3333-4444-555555555555', appId: '123', installationId: '456', botLogin: 'richos-reports-test[bot]', label: 'richdoctor', bucket: 'richos-report-test' };
+  const sent = [];
+  const fake = async (url, init) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ success: true, result: [{ success: true, results: [{}], meta: { changes: 1 } }] })); };
+  await assert.rejects(operate('control', profile, ['on', 'Rich', '49', '1250'], { token: 't', fetch: fake }), /at least 50 reports and 1250 MB/);
+  await assert.rejects(operate('control', profile, ['on', 'Rich', '50', '1249'], { token: 't', fetch: fake }), /at least 50 reports and 1250 MB/);
+  assert.equal(sent.length, 0, 'a refused cap writes nothing');
+  await operate('control', profile, ['on', 'Rich', '50', '1250'], { token: 't', fetch: fake });
+  assert.deepEqual(sent[0].params.slice(0, 3), ['Rich', '50', '1250']);
+});
+
 test('the off switch and the daily cap close new reports honestly and never block known ones', async t => {
   const f = await fixture(t, { cap: 1 }), first = await f.report();
   assert.equal((await f.answer(await f.create(first))).body.state, 'delivered');
@@ -284,6 +334,30 @@ test('a token failure is an authoritative non-creation; throttling says nothing 
   assert.equal((await f.send(new Request('https://report.example.com/v1/reports/RD-AAAA-AAAA/status', { method: 'GET' }))).status, 404);
 });
 
+test('every report one address may send in a day goes in one pass under the deployed minute limits', async t => {
+  // Reports queued while offline all go out together on reconnect: register, then complete, each
+  // in turn within the same minute, from one installation and one address.
+  const { reportArtifact } = await import('../cli/report.mjs'), { ADDRESS_DAY } = await import('../service/report/store.mjs');
+  const artifact = reportArtifact({ stage: 'production', worker: 'richos-report', hostname: 'report.richos.ceo', repository: 'WebDevBooster/richos',
+    accountId: 'a'.repeat(32), databaseId: '11111111-2222-3333-4444-555555555555', appId: '123', installationId: '456',
+    botLogin: 'richos-report[bot]', label: 'richdoctor', bucket: 'richos-report' });
+  const { limit, period } = artifact.metadata.bindings.find(binding => binding.name === 'CREATE_LIMIT').simple;
+  const f = await fixture(t), counts = new Map();
+  f.env.CREATE_LIMIT = { async limit({ key }) {
+    const window = `${key}:${Math.floor(f.now() / (period * 1000))}`, count = (counts.get(window) || 0) + 1;
+    counts.set(window, count);
+    return { success: count <= limit };
+  } };
+  const installation_id = crypto.randomUUID(), states = [];
+  for (let n = 1; n <= ADDRESS_DAY.reports; n++) {
+    const report = await f.report({ installation_id, title: `Bug report ${n}` }, []);
+    assert.equal((await f.answer(await f.create(report))).body.state, 'ready');
+    states.push((await f.answer(await f.complete(report.report_id, report.receipt_secret))).body.state);
+  }
+  assert.deepEqual(states, Array(ADDRESS_DAY.reports).fill('delivered'));
+  assert.equal(f.posts(), ADDRESS_DAY.reports);
+});
+
 test('plain HTTP is refused except on loopback, for the local stand-in only', async t => {
   const f = await fixture(t);
   assert.equal((await f.send(new Request('http://report.example.com/v1/health'))).status, 400);
@@ -317,8 +391,8 @@ test('the upload artifact is exact, carries no secret, and a test profile can ne
   assert.throws(() => checkProfile({ ...base, stage: 'test', worker: 'richos-report-test', hostname: 'report-test.richos.ceo', repository: 'richos-test/report-relay-test', bucket: 'richos-report' }), /test profile/, 'nor the production bucket');
   assert.deepEqual(artifact.schedules, [{ cron: '17 * * * *' }]);
   assert.deepEqual(artifact.metadata.bindings.find(b => b.name === 'IMAGES'), { name: 'IMAGES', type: 'r2_bucket', bucket_name: 'richos-report' });
-  // Four tables, two indexes and the switched-off control row.
-  assert.equal(schemaStatements().length, 7);
+  // Five tables, two indexes and the switched-off control row.
+  assert.equal(schemaStatements().length, 8);
 });
 
 test('operator resolve accepts only an issue the relay bot made with this report footer', async t => {
@@ -365,7 +439,7 @@ test('deploy applies the schema, uploads the exact modules, installs the key as 
     if (path === '/workers/subdomain') return ok({ subdomain: 'example-sub' });
     if (path.endsWith('/query')) {
       const { sql } = JSON.parse(init.body);
-      return ok([{ success: true, results: /sqlite_master/.test(sql) ? [{ name: 'attachments' }, { name: 'control' }, { name: 'daily' }, { name: 'reports' }] : [], meta: { changes: 0 } }]);
+      return ok([{ success: true, results: /sqlite_master/.test(sql) ? [{ name: 'addresses' }, { name: 'attachments' }, { name: 'control' }, { name: 'daily' }, { name: 'reports' }] : [], meta: { changes: 0 } }]);
     }
     if (method === 'PUT' && path === '/workers/scripts/richos-report-test') { parts = init.body; return ok({ id: 'deployment-1' }); }
     if (path.endsWith('/secrets')) { secret = JSON.parse(init.body); return ok({}); }
@@ -404,7 +478,7 @@ test('a production deploy attaches report.richos.ceo as a Custom Domain before i
     seen.push(`${method} ${path.startsWith('/d1/') ? '/d1/query' : path}`);
     if (path.endsWith('/query')) {
       const { sql } = JSON.parse(init.body);
-      return ok([{ success: true, results: /sqlite_master/.test(sql) ? [{ name: 'attachments' }, { name: 'control' }, { name: 'daily' }, { name: 'reports' }] : [], meta: { changes: 0 } }]);
+      return ok([{ success: true, results: /sqlite_master/.test(sql) ? [{ name: 'addresses' }, { name: 'attachments' }, { name: 'control' }, { name: 'daily' }, { name: 'reports' }] : [], meta: { changes: 0 } }]);
     }
     if (method === 'PUT' && path === '/workers/domains') { domain = JSON.parse(init.body); return ok({ id: 'domain-1' }); }
     if (path.endsWith('/subdomain')) { subdomain = JSON.parse(init.body); return ok({}); }
@@ -438,7 +512,7 @@ test('move switches the production relay from WebDevBooster/richos to RichSpark/
     const path = String(url).replace(`https://api.cloudflare.com/client/v4/accounts/${before.accountId}`, ''), method = init.method || 'GET';
     if (path.endsWith('/query')) {
       const { sql } = JSON.parse(init.body);
-      return ok([{ success: true, results: /sqlite_master/.test(sql) ? [{ name: 'attachments' }, { name: 'control' }, { name: 'daily' }, { name: 'reports' }] : [], meta: { changes: 0 } }]);
+      return ok([{ success: true, results: /sqlite_master/.test(sql) ? [{ name: 'addresses' }, { name: 'attachments' }, { name: 'control' }, { name: 'daily' }, { name: 'reports' }] : [], meta: { changes: 0 } }]);
     }
     if (method === 'PUT' && path === '/workers/scripts/richos-report') { metadata = JSON.parse(await init.body.get('metadata').text()); return ok({ id: 'deployment-2' }); }
     if (path.endsWith('/settings')) return ok({ bindings: [...expected.bindings, { name: 'GITHUB_APP_PRIVATE_KEY', type: 'secret_text' }], logpush: false, tail_consumers: [] });
