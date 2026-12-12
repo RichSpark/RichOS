@@ -4700,8 +4700,13 @@ final class RichDesktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       let window = self.deskWindows[member], self.expandedTiles.contains(window.identity) else { return nil }
                 return window
             } : []
-            var available = await Task.detached {
-                let snapshot = WindowAccessibility.snapshot(on: coordinates.nativeFrame, reusing: pictured)
+            var parkedFrames: [WindowIdentity: CGRect] = [:]
+            for (member, frame) in parked {
+                if let identity = self.deskWindows[member]?.identity { parkedFrames[identity] = frame }
+            }
+            var available = await Task.detached(priority: openingDesktopSweep ? .high : nil) { [parkedFrames] in
+                let snapshot = WindowAccessibility.snapshot(on: coordinates.nativeFrame, reusing: pictured,
+                                                            parked: parkedFrames)
                 return WindowAccessibility.restoredWindows(restoredTiles, addingTo: snapshot)
             }.value
             guard !Task.isCancelled, self.generation == token else { return }

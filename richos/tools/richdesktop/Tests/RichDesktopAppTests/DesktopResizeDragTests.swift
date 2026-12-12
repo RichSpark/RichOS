@@ -243,6 +243,34 @@ final class DesktopResizeDragTests: XCTestCase {
 }
 
 final class RestoredDesktopWindowsTests: XCTestCase {
+    func testOnlyACompleteMatchingParkedStackCanSkipDiscovery() throws {
+        let app = NSRunningApplication.current
+        let owner = app.processIdentifier
+        let launch = try XCTUnwrap(app.windowLaunchDate)
+        func window(_ number: CGWindowID) -> NativeWindow {
+            NativeWindow(identity: WindowIdentity(process: owner, launched: launch, number: number),
+                         application: app, element: AXUIElementCreateApplication(owner),
+                         title: "", document: nil, frame: CGRect(x: 120, y: 120, width: 900, height: 610))
+        }
+        let a = window(4), b = window(8)
+        let left = CGRect(x: -899, y: 943, width: 900, height: 610)
+        let right = CGRect(x: 1919, y: 943, width: 900, height: 610)
+        let first = WindowOrderEntry(number: 8, process: owner, frame: right)
+        let second = WindowOrderEntry(number: 4, process: owner, frame: left)
+        func match(_ rows: [WindowOrderEntry]) -> [NativeWindow]? {
+            WindowAccessibility.parkedStack(rows, windows: [a, b], frames: [a.identity: left, b.identity: right])
+        }
+        let ordered = try XCTUnwrap(match([first, second]))
+        XCTAssertEqual(ordered.map(\.identity), [b.identity, a.identity])
+        XCTAssertEqual(ordered.map(\.frame), [right, left])
+        XCTAssertNotEqual(ordered[0].frame, b.frame)
+        XCTAssertNil(match([first]))
+        XCTAssertNil(match([first, first]))
+        XCTAssertNil(match([first, second, WindowOrderEntry(number: 7, process: owner, frame: left)]))
+        XCTAssertNil(match([first, WindowOrderEntry(number: 4, process: owner + 1, frame: left)]))
+        XCTAssertNil(match([first, WindowOrderEntry(number: 4, process: owner, frame: a.frame)]))
+    }
+
     func testSweepCanFollowAnAppOnlyAlongItsParkedEdge() {
         let display = CGRect(x: 0, y: 0, width: 1920, height: 1080)
         let parked = CGRect(x: -959, y: 943, width: 960, height: 610)
@@ -297,6 +325,9 @@ final class SweepMotionTests: XCTestCase {
             XCTAssertLessThan(next, 1)
         }
         XCTAssertGreaterThan(SweepMotion.progress(elapsed: 0.44), 0.9)
+        XCTAssertEqual(SweepMotion.progress(elapsed: 0.21), 0.875, accuracy: 0.0001)
+        // A slow response must still leave visible travel at handoff.
+        XCTAssertGreaterThan((1 - SweepMotion.progress(elapsed: 1.6)) * 1600, 16)
     }
 }
 

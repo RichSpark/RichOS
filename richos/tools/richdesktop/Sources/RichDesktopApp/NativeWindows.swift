@@ -466,13 +466,33 @@ enum WindowAccessibility {
         }
     }
 
+    /// For an all-icon sweep the picture holds the original, reachable
+    /// frames. Match the parking frames in WindowServer order instead.
+    static func parkedStack(_ rows: [WindowOrderEntry], windows: [NativeWindow],
+                            frames: [WindowIdentity: CGRect]) -> [NativeWindow]? {
+        guard !frames.isEmpty, rows.count == frames.count, windows.count == rows.count else { return nil }
+        var remaining = frames
+        var ordered: [NativeWindow] = []
+        for row in rows {
+            guard let window = windows.first(where: { $0.identity.number == row.number }),
+                  window.isCurrent(in: [row]), !window.application.isHidden,
+                  remaining.removeValue(forKey: window.identity) == row.frame else { return nil }
+            ordered.append(NativeWindow(identity: window.identity, application: window.application,
+                                        element: window.element, title: window.title, document: window.document,
+                                        frame: row.frame))
+        }
+        return ordered
+    }
+
     /// Reuse exact retained elements only while the complete native stack
     /// still matches the picture. Placement checks each participating element
     /// for eligibility and its current frame again before any write. Order
     /// repair independently verifies retained bystanders before touching them.
-    static func snapshot(on display: CGRect, reusing recent: [NativeWindow]) -> [NativeWindow] {
+    static func snapshot(on display: CGRect, reusing recent: [NativeWindow],
+                         parked: [WindowIdentity: CGRect] = [:]) -> [NativeWindow] {
         guard !recent.isEmpty, AXIsProcessTrusted() else { return snapshot(on: display) }
         let rows = visibleStack(on: display)
+        if let ordered = parkedStack(rows, windows: recent, frames: parked) { return ordered }
         guard rows.count == recent.count, zip(recent, rows).allSatisfy({ window, row in
             !window.application.isHidden && window.frame == row.frame && window.isCurrent(in: [row])
         }) else { return snapshot(on: display, retaining: recent) }
