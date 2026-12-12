@@ -97,8 +97,10 @@ async function fixture(t, options = {}) {
     return payload;
   }
   const strip = payload => { const { files, ...rest } = payload; return rest; };
+  // The sender's internet address, as Cloudflare reports it; `from` changes it.
+  let address = '192.0.2.1';
   const post = (path, payload) => send(new Request(origin + path, { method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '192.0.2.1' }, body: typeof payload === 'string' ? payload : JSON.stringify(strip(payload)) }));
+    headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': address }, body: typeof payload === 'string' ? payload : JSON.stringify(strip(payload)) }));
   const create = payload => post('/v1/reports', payload);
   const status = (id, receipt) => post(`/v1/reports/${id}/status`, { receipt_secret: receipt });
   const complete = (id, receipt) => post(`/v1/reports/${id}/complete`, { receipt_secret: receipt });
@@ -107,13 +109,13 @@ async function fixture(t, options = {}) {
   function upload(payload, n, bytes = payload.files[n - 1], headers = {}, route = 'uploads') {
     const item = payload.manifest[n - 1];
     return send(new Request(`${origin}/v1/reports/${payload.report_id}/${route}/${n}`, { method: 'PUT', body: bytes,
-      headers: { 'Content-Type': item.media_type, 'X-Receipt-Secret': payload.receipt_secret, 'X-Content-SHA256': item.sha256, 'cf-connecting-ip': '192.0.2.1', ...headers } }));
+      headers: { 'Content-Type': item.media_type, 'X-Receipt-Secret': payload.receipt_secret, 'X-Content-SHA256': item.sha256, 'cf-connecting-ip': address, ...headers } }));
   }
   const read = (id, n, token) => send(new Request(`${origin}/v1/reports/${id}/attachments/${n}`, { headers: token ? { 'Cf-Access-Jwt-Assertion': token } : {} }));
   const answer = async response => ({ status: response.status, body: await response.json(), retryAfter: response.headers.get('retry-after') });
   return { env, db, r2, github, ports, ctx, waits, send, report, create, status, complete, retire, upload, read, answer, accessToken, staff, origin,
     store: new Store(db, now), key, cleanup: () => scheduled(env, ports), image, hexOf,
-    advance: ms => { time += ms; }, now, repository, bot, posts: () => github.calls.filter(call => call === `POST /repos/${repository}/issues`).length };
+    advance: ms => { time += ms; }, now, from: ip => { address = ip; }, repository, bot, posts: () => github.calls.filter(call => call === `POST /repos/${repository}/issues`).length };
 }
 
 module.exports = { fixture, reportId, secret, TEAM, AUD };

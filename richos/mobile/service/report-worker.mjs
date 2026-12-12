@@ -4,7 +4,7 @@
 // shares no runtime, binding or credential with Connect. Contract: RICHDOCTOR-RELAY.md. It logs nothing.
 import { checkCreate, contentProblem, hasFooterLine, sha256, IDEA, REPORT_ID, SECRET } from './report/checks.mjs';
 import { checkImage, MAX_IMAGE_BYTES } from './report/images.mjs';
-import { Store } from './report/store.mjs';
+import { Store, ADDRESS_DAY } from './report/store.mjs';
 import { GitHub } from './report/github.mjs';
 import { staffAllowed } from './report/access.mjs';
 
@@ -23,6 +23,15 @@ const limited = seconds => reply(429, { state: 'limited', retry_after_seconds: s
 const unavailable = () => reply(503, { error: 'service_unavailable' });
 const schemaReply = detail => reply(400, { state: 'rejected', reason: 'schema', detail });
 const key = (id, attachment) => `${id}/${attachment.attachment_id}-${attachment.sha256}`;
+
+// An IPv6 address counts by its /64, which one subscriber holds whole.
+export function addressOf(ip) {
+  const v4 = /(?:^|:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip);
+  if (v4 || !ip.includes(':')) return v4 ? v4[1] : ip;
+  const [head, tail] = ip.toLowerCase().split('::'), left = head ? head.split(':') : [], right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return groups.slice(0, 4).map(group => group.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
 
 export function configured(env) {
   return !!(env.DB && env.IMAGES && env.CREATE_LIMIT && env.STATUS_LIMIT && env.UPLOAD_LIMIT && /^\d{1,12}$/.test(env.GITHUB_APP_ID || '')
@@ -69,7 +78,17 @@ class Relay {
     this.abandon = 1000 * seconds(env.ABANDON_SECONDS, 1, 30 * 86400, 7 * 86400);
   }
   async throttled(binding, k) { return !(await binding.limit({ key: await sha256(k) })).success; }
-  ip(request) { return request.headers.get('cf-connecting-ip') || 'unknown'; }
+  address(request) { return addressOf(request.headers.get('cf-connecting-ip') || 'unknown'); }
+  // The address's tag for one day: keyed by the Worker's own secret, so D1 never holds an address.
+  async tag(day, request) {
+    const secret = await crypto.subtle.importKey('raw', new TextEncoder().encode(this.env.GITHUB_APP_PRIVATE_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = await crypto.subtle.sign('HMAC', secret, new TextEncoder().encode(`richos-report address ${day} ${this.address(request)}`));
+    return Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  dayClosed(id, now, day) {
+    const wait = Math.ceil((Date.parse(day + 'T00:00:00Z') + DAY_MS - now) / 1000);
+    return reply(503, { report_id: id, state: 'closed', stage: 'not_sent', reason: 'daily_cap', retry_after_seconds: wait }, wait);
+  }
 
   // A stored screenshot is one whose object is in the bucket with the approved size and hash; the
   // database's flag alone is never taken as proof (a write can fail after the object is stored).
@@ -156,12 +175,14 @@ class Relay {
   // Completion: under the receipt's lock, every approved screenshot is verified in the bucket,
   // then the creation attempt is claimed, then GitHub is called outside the lock. A missing
   // screenshot means no issue: the receipt is receiving again and names what to upload.
-  async finish(record) {
+  async finish(record, request) {
     const { store } = this, id = record.report_id;
     if (!['receiving', 'ready', 'not_created'].includes(record.state)) return this.view(await this.advance(record));
     const control = await store.control();
     if (!control) return unavailable();
     if (control.paused) return reply(503, { report_id: id, state: 'closed', stage: 'not_sent', reason: 'operator_off' });
+    // The address's tag is computed before the receipt's lock, which stays as short as it was.
+    const day = new Date(this.now()).toISOString().slice(0, 10), tag = await this.tag(day, request);
     const token = await store.acquire(id);
     if (!token) return limited(2);
     let claimed = null;
@@ -172,13 +193,13 @@ class Relay {
       const missing = [];
       for (const a of await store.attachments(id)) if (!await this.present(id, a)) missing.push(a.attachment_id);
       if (missing.length) { await store.markMissing(id, missing, token); return this.view(await store.get(id)); }
-      const now = this.now(), day = new Date(now).toISOString().slice(0, 10);
-      if (!await store.reserve(day, control.daily_cap)) {
-        const wait = Math.ceil((Date.parse(day + 'T00:00:00Z') + DAY_MS - now) / 1000);
-        return reply(503, { report_id: id, state: 'closed', stage: 'not_sent', reason: 'daily_cap', retry_after_seconds: wait }, wait);
-      }
+      const now = this.now();
+      if (!await store.reserveAddress(day, tag, 1, 0, ADDRESS_DAY)) return this.dayClosed(id, now, day);
+      if (!await store.reserve(day, control.daily_cap)) { await store.refundAddress(day, tag, 1, 0); return this.dayClosed(id, now, day); }
       const attemptId = crypto.randomUUID();
-      if (!await store.claim(id, current.attempt, attemptId, this.lease, token)) { await store.refund(day); return this.view(await store.get(id)); }
+      if (!await store.claim(id, current.attempt, attemptId, this.lease, token)) {
+        await store.refund(day); await store.refundAddress(day, tag, 1, 0); return this.view(await store.get(id));
+      }
       claimed = { attemptId, title: current.title, body: current.body, idea: current.protocol === IDEA };
     } finally { await store.release(id, token); }
     return this.view(await this.attempt(id, claimed.title, claimed.body, claimed.attemptId, claimed.idea), { created: true });
@@ -188,7 +209,7 @@ class Relay {
   // protocol 2: that is the separate completion step, after the screenshots.
   async create(request, origin) {
     const { env, store } = this, now = this.now();
-    if (await this.throttled(env.CREATE_LIMIT, 'ip:' + this.ip(request))) return limited(60);
+    if (await this.throttled(env.CREATE_LIMIT, 'ip:' + this.address(request))) return limited(60);
     let data;
     try { data = await readJson(request, MAX_REQUEST_BYTES); }
     catch (error) {
@@ -204,7 +225,7 @@ class Relay {
       if (existing.secret_hash !== r.secretHash) return reply(403, { state: 'forbidden' });
       if (existing.state === 'retired') return this.view(existing);
       if (existing.content_hash !== r.contentHash) return reply(409, { state: 'conflict' });
-      if (r.schema === 1 && ['ready', 'not_created'].includes(existing.state)) return this.finish(existing);
+      if (r.schema === 1 && ['ready', 'not_created'].includes(existing.state)) return this.finish(existing, request);
       return this.view(await this.advance(existing));
     };
     const existing = await store.get(r.reportId);
@@ -230,11 +251,11 @@ class Relay {
     }
     if (!await store.register(r)) return known(await store.get(r.reportId));
     const record = await store.get(r.reportId);
-    return r.schema === 1 ? this.finish(record) : this.view(record);
+    return r.schema === 1 ? this.finish(record, request) : this.view(record);
   }
 
   async receipt(request, id, limiter) {
-    if (await this.throttled(limiter, 'ip:' + this.ip(request))) return { response: limited(60) };
+    if (await this.throttled(limiter, 'ip:' + this.address(request))) return { response: limited(60) };
     let data;
     try { data = await readJson(request, 1024); } catch { data = null; }
     if (!data || typeof data !== 'object' || Object.keys(data).length !== 1 || typeof data.receipt_secret !== 'string' || !SECRET.test(data.receipt_secret))
@@ -255,7 +276,7 @@ class Relay {
     if (response) return response;
     if (!record) return reply(404, { report_id: id, state: 'unknown_id' });
     if (record.secret_hash !== hash) return reply(403, { state: 'forbidden' });
-    return this.finish(record);
+    return this.finish(record, request);
   }
 
   // Retirement before a changed revision is sent (PRD §7). Acknowledged only once recorded.
@@ -274,7 +295,7 @@ class Relay {
 
   async upload(request, id, attachmentId) {
     const { env, store } = this;
-    if (await this.throttled(env.UPLOAD_LIMIT, 'ip:' + this.ip(request))) return limited(60);
+    if (await this.throttled(env.UPLOAD_LIMIT, 'ip:' + this.address(request))) return limited(60);
     const secret = request.headers.get('x-receipt-secret') || '';
     if (!SECRET.test(secret)) return schemaReply('The upload has no valid receipt.');
     const record = await store.get(id);
@@ -293,6 +314,7 @@ class Relay {
     const image = checkImage(bytes, attachment.media_type);
     if (image.error) return refuse(image.error);
     if (image.width !== attachment.width || image.height !== attachment.height) return refuse('The screenshot is not the approved size.');
+    const day = new Date(this.now()).toISOString().slice(0, 10), tag = await this.tag(day, request);
     const token = await store.acquire(id);
     if (!token) return limited(2);
     try {
@@ -301,8 +323,9 @@ class Relay {
       if (!['receiving', 'ready', 'not_created'].includes(current.state)) return this.view(current);
       // Written once per hash: an identical retry finds the object and only records it.
       if (!await this.present(id, attachment)) {
-        const control = await store.control(), day = new Date(this.now()).toISOString().slice(0, 10);
-        if (!control || !await store.reserveBytes(day, attachment.bytes, control.daily_bytes_cap)) return reply(503, { report_id: id, state: 'closed', stage: 'not_sent', reason: 'daily_cap' });
+        const control = await store.control(), now = this.now();
+        if (!control || !await store.reserveAddress(day, tag, 0, attachment.bytes, ADDRESS_DAY)) return this.dayClosed(id, now, day);
+        if (!await store.reserveBytes(day, attachment.bytes, control.daily_bytes_cap)) { await store.refundAddress(day, tag, 0, attachment.bytes); return this.dayClosed(id, now, day); }
         await env.IMAGES.put(key(id, attachment), bytes, { sha256: attachment.sha256, httpMetadata: { contentType: attachment.media_type }, customMetadata: { sha256: attachment.sha256 } });
       }
       await store.markStored(id, attachmentId, token);
@@ -335,6 +358,7 @@ class Relay {
   // a crash before anything may be uploaded again.
   async cleanup() {
     const { store } = this;
+    await store.forgetAddresses(new Date(this.now()).toISOString().slice(0, 10));
     for (const { report_id: id } of await store.cleanupCandidates(this.abandon)) {
       const token = await store.acquire(id, 60_000);
       if (!token) continue;

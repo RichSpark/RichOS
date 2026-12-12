@@ -291,6 +291,25 @@ test('the daily stored-bytes cap closes uploads honestly and stores nothing', as
   assert.equal((await f.answer(await f.status(payload.report_id, payload.receipt_secret))).body.state, 'receiving');
 });
 
+test('one address stores at most its share of the daily screenshot bytes; other addresses keep uploading', async t => {
+  const { ADDRESS_DAY } = await import('../service/report/store.mjs');
+  const f = await fixture(t, { bytesCap: 5 * ADDRESS_DAY.bytes }), payload = await f.report({}, ['accept-rgb.png', 'accept-palette.png']);
+  await f.create(payload);
+  assert.equal((await f.answer(await f.upload(payload, 1))).body.state, 'receiving');
+  // This address has used its day, short of the second screenshot.
+  f.db.raw.prepare('UPDATE addresses SET bytes=?').run(ADDRESS_DAY.bytes - payload.manifest[1].bytes + 1);
+  const shared = f.db.raw.prepare('SELECT bytes FROM daily').get().bytes;
+  const reply = await f.answer(await f.upload(payload, 2));
+  assert.deepEqual([reply.status, reply.body.state, reply.body.reason], [503, 'closed', 'daily_cap']);
+  assert(reply.body.retry_after_seconds > 0 && reply.body.retry_after_seconds <= 86400);
+  assert.equal(f.db.raw.prepare('SELECT bytes FROM daily').get().bytes, shared, 'a refused upload takes nothing of the shared day');
+  assert.equal(f.r2.objects.size, 1);
+  // The same report from another address (a user whose network changed) uploads it.
+  f.from('198.51.100.20');
+  assert.equal((await f.answer(await f.upload(payload, 2))).body.state, 'ready');
+  assert.equal(f.r2.objects.size, 2);
+});
+
 test('a recovered report keeps its approved screenshots: an older unknown ID adopted by its footer restores the manifest', async t => {
   const f = await fixture(t), kept = await f.report({}, ['accept-rgb.png']), lost = await f.report({}, ['accept-rgb.png', 'accept-palette.png']);
   for (const p of [kept, lost]) { await f.create(p); for (let n = 1; n <= p.manifest.length; n++) await f.upload(p, n); await f.complete(p.report_id, p.receipt_secret); }
