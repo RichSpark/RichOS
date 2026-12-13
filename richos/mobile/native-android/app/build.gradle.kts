@@ -1,4 +1,7 @@
+import java.io.ByteArrayOutputStream
 import java.time.Duration
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
 
 // :app — the Compose app. Owned by stream A1 (build plan §5.0): A2 sends its lines for this
 // file through its handoff notes; A3's platform features are A1's while A3 is held.
@@ -24,11 +27,14 @@ android {
         // requires target 36 for new apps and updates since 2026-08-31).
         minSdk = 29
         targetSdk = 36
-        // versionCode: 1 for every development build, so the fast loop's caches never churn.
-        // `randroid bundle` passes -Prichos.versionCode = whole minutes from 2026-01-01T00:00Z to
-        // the moment the bundle is built (UTC), so every bundle this Mac makes is numbered above
-        // every earlier one, whatever branch or commit it came from (README "Version numbers").
-        versionCode = providers.gradleProperty("richos.versionCode").orNull?.toInt() ?: 1
+        // versionCode, the build number the phone reports (Settings > Apps, `randroid device build`) and the
+        // update notice compares with the hosted policy: set by the build itself, for every build type, as
+        // the commit time of this app's newest commit (AppBuildNumber below). Never raised by hand.
+        versionCode = providers.of(AppBuildNumber::class) {
+            parameters.repo.set(providers.gradleProperty("richos.sourceRepo").orElse(rootDir.path))
+            parameters.commit.set(providers.gradleProperty("richos.sourceCommit").orElse("HEAD"))
+            parameters.path.set(providers.gradleProperty("richos.sourceRepo").map { "richos/mobile/native-android" }.orElse("."))
+        }.get()
         // The version a person reads in Google Play and in Settings > Apps. Raised by hand for a
         // release; the debug build type adds "-dev".
         versionName = "1.0.0"
@@ -162,4 +168,44 @@ dependencies {
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
+}
+
+// The build number of every build: whole seconds from 2026-01-01T00:00Z to the committer time of the
+// newest commit that changed this app's folder (richos/mobile/native-android). So the same app code always
+// carries the same number (the debuggable twin and the release build it is put over match, and Gradle's
+// caches stay valid across commits elsewhere in the repository), and every change to the app numbers it
+// higher. Every value (about 30 million in December 2026) is above every code the older scheme gave
+// (whole minutes since 2026-01-01, about 500,000 then), and Google Play's ceiling of 2,100,000,000 is
+// reached in 2092. Uncommitted edits carry their HEAD's number; `randroid bundle` refuses them anyway.
+// A build from an exported copy with no Git (`randroid review-walk`) names the checkout and the commit
+// with -Prichos.sourceRepo and -Prichos.sourceCommit.
+abstract class AppBuildNumber : ValueSource<Int, AppBuildNumber.Params> {
+    interface Params : ValueSourceParameters {
+        val repo: Property<String>
+        val commit: Property<String>
+        val path: Property<String>
+    }
+
+    @get:Inject
+    abstract val exec: ExecOperations
+
+    override fun obtain(): Int {
+        val out = ByteArrayOutputStream()
+        val err = ByteArrayOutputStream()
+        val run = exec.exec {
+            commandLine("git", "-C", parameters.repo.get(), "log", "-1", "--format=%ct", parameters.commit.get(), "--", parameters.path.get())
+            standardOutput = out
+            errorOutput = err
+            isIgnoreExitValue = true
+        }
+        val seconds = out.toString().trim().toLongOrNull()
+        if (run.exitValue != 0 || seconds == null) {
+            throw GradleException("No build number: no commit of ${parameters.path.get()} at ${parameters.commit.get()} in " +
+                "${parameters.repo.get()} (git exit ${run.exitValue}: ${err.toString().trim()}). Build from a Git checkout, " +
+                "or name one with -Prichos.sourceRepo and -Prichos.sourceCommit")
+        }
+        val number = seconds - 1_767_225_600L // 2026-01-01T00:00:00Z
+        if (number < 2 || number > 2_100_000_000L) throw GradleException("Build number $number is outside 2..2,100,000,000")
+        return number.toInt()
+    }
 }
