@@ -1,13 +1,16 @@
 # RichConnect review host (hosted mock backend for App Review and Play review)
 
-**Deployed 2026-10-03** as the Worker `richconnect-review` (version `4382d9c8`, which also accepts push
-registrations from the team's TEST copy `dev.richos.connect.perf` on both phones) in the Cloudflare
-account that runs the Connect Worker. Live names: access page `https://mobile-app-review.richos.dev/`,
-review hosts `apple-review.richos.dev` and `google-review.richos.dev` (two, not three: the Connect
-Worker had 8 of its 10 lifetime host records used, so the spare host was left out). `/healthz` answers
-`{"service":"richconnect-review","ready":true,"hosts":2,"push":true,"pairing_words":"v2"}`. Not yet
-done: the real-phone pairing test (check 2 below), the Android repeat and an uptime monitor. The
-deployed `wrangler.toml` and all secrets live in `/Volumes/E1TB/state/richos/review-mock/`, outside Git.
+**Deployed 2026-10-03; redeployed 2026-12-13** as the Worker `richconnect-review` (version
+`19f8cc67`, source stamp `7ef2c490b5be6c27`, reconciled with that day's Mac; see "What a review host
+does, exactly") in the Cloudflare account that runs the Connect Worker. Live names: access page
+`https://mobile-app-review.richos.dev/`, review hosts `apple-review.richos.dev` and
+`google-review.richos.dev` (two, not three: the Connect Worker had 8 of its 10 lifetime host records
+used in October, so the spare host was left out). `/healthz` answers
+`{"service":"richconnect-review","ready":true,"hosts":2,"push":true,"pairing_words":"v2","source":"<stamp>"}`,
+and `mobile.mjs live check` compares the live Worker with the checkout (kind `review`). Check 2 below
+(the real phones) was walked on 2026-12-13 on the test iPhone and the test Android phone, with the
+team's test copy `dev.richos.connect.perf`. Not done: an uptime monitor. The deployed `wrangler.toml`
+and all secrets live in `/Volumes/E1TB/state/richos/review-mock/`, outside Git.
 
 Apple and Google reviewers cannot pair RichConnect with a Mac, because they do not have one.
 This folder is the service they use instead. It is a Cloudflare Worker that plays the Mac for
