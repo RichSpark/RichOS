@@ -40,6 +40,9 @@
     if (policy.features && (typeof policy.features !== 'object' || Array.isArray(policy.features) || Object.entries(policy.features).some(([k, v]) => !['text', 'recording'].includes(k) || typeof v !== 'boolean'))) throw Error('Invalid feature switches');
     return clone(policy);
   }
+  // "Later" belongs to the notice, not the revision: an hourly renewal (service/policy-renew.mjs) is a
+  // newer revision carrying `notice`, the operator's publication it continues; a publication has none.
+  function noticeOf(policy) { return policy.notice ?? policy.revision; }
   function evaluate(policy, client, now, dismissal, busy = false) {
     const normal = { mode: 'none', blocked: false, features: { text: true, recording: true }, storeURL: null, expired: false };
     if (!policy) return normal;
@@ -54,7 +57,7 @@
     result.mode = result.blocked ? 'blocking' : policy.severity === 'blocking' ? 'dialog' : policy.severity;
     result.storeURL = `https://apps.apple.com/app/id${client.appId}`;
     result.dismissible = !result.blocked && policy.allowDismiss;
-    if (!result.blocked && (busy || (result.dismissible && dismissal?.revision === policy.revision && dismissal.until > now))) result.mode = 'none';
+    if (!result.blocked && (busy || (result.dismissible && dismissal?.revision === noticeOf(policy) && dismissal.until > now))) result.mode = 'none';
     return result;
   }
   async function createController(ports) {
@@ -121,7 +124,7 @@
       dismiss() {
         const result = writes.then(async () => {
           if (!state().dismissible || !policy) throw Error('This notice cannot be dismissed');
-          const next = { revision: policy.revision, until: now() + policy.remindAfterSeconds * 1000 };
+          const next = { revision: noticeOf(policy), until: now() + policy.remindAfterSeconds * 1000 };
           await ports.save({ policy, dismissal: next, authority }); dismissal = next; emit();
         });
         writes = result.catch(() => {}); return result;
