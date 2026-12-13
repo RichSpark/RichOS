@@ -1320,27 +1320,63 @@ def attach_gpl_sources(tag, engine):
         raise ValueError(f"{len(failed)} of {len(rows)} corresponding-source archives could not "
                          f"be had, so nothing was attached to {tag}:\n  " + "\n  ".join(failed))
 
-    def digests():
-        return {asset["name"]: asset.get("digest") for asset in release_assets(release["id"])}
+    def digests(listed=None):
+        return {asset["name"]: asset.get("digest")
+                for asset in listed or release_assets(release["id"]) if finished_upload(asset)}
 
-    published = digests()
+    def url(name):
+        return f"https://github.com/{REPO}/releases/download/{tag}/{name}"
+
+    def statuses(names):
+        found = {}
+        each_at_once(list(names), lambda name: found.__setitem__(name, served_status(url(name))))
+        return found
+
+    listed = release_assets(release["id"])
+    published = digests(listed)
     if published.get(engine.name) != f"sha256:{sha256_file(engine)}":
         raise ValueError(f"{tag} does not carry this {engine.name}; source is attached only "
                          "beside the engine it belongs to")
+    # An upload GitHub cut off is listed in another state and serves nothing, and an entry
+    # listed as uploaded with the pinned digest can still answer 404. Both count as missing:
+    # the entry is removed and the name uploaded again. Nothing else is ever removed -- a
+    # timeout or any other answer is no evidence the file is gone.
+    pinned = {row["asset"]: f"sha256:{row['sha256']}" for row in rows}
+    held = [name for name in pinned if published.get(name) == pinned[name]]
+    gone = {name for name, status in statuses(held).items() if status == 404}
+    stale = {asset["name"]: asset for asset in listed if asset["name"] in pinned
+             and (not finished_upload(asset) or asset["name"] in gone)}
     # Up to UPLOAD_CONCURRENCY at once (upload_candidate_assets says why); each file is named
     # `cache/<asset>`, so its name is the asset an earlier attempt may already have put up.
     started = time.monotonic()
-    missing = [path for row, path in zip(rows, files) if row["asset"] not in published]
-    each_at_once(missing, lambda path: upload_asset(tag, path, digests))
+    missing = [path for row, path in zip(rows, files)
+               if row["asset"] not in published or row["asset"] in stale]
+
+    def one(path):
+        if path.name in stale:
+            asset = stale[path.name]
+            remove_unserved_asset(asset, "its download answers HTTP 404" if finished_upload(asset)
+                                  else f"its upload never finished (state {asset.get('state')!r})")
+        upload_asset(tag, path, digests)
+    each_at_once(missing, one)
     if missing:
         print(f"{tag}: {len(missing)} corresponding-source archives uploaded in "
               f"{time.monotonic() - started:.1f}s, up to {UPLOAD_CONCURRENCY} at once", flush=True)
+    # The final check: GitHub's digest names the pinned bytes AND the public URL serves
+    # them. make-release.sh verify-assets covers only the sealed candidate's checksum list,
+    # which these separately attached archives are not on.
     published = digests()
-    wrong = [row["asset"] for row in rows
-             if published.get(row["asset"]) != f"sha256:{row['sha256']}"]
+    wrong = [name for name in pinned if published.get(name) != pinned[name]]
     if wrong:
         raise ValueError(f"{tag}: these source assets are missing or hold other bytes, and are "
                          f"never overwritten: {', '.join(wrong)}")
+    unserved = {name: status for name, status in statuses(pinned).items()
+                if status not in (200, 206)}
+    if unserved:
+        raise ValueError(f"{tag}: these source assets are listed but not served, so the update "
+                         "channel does not move: " + ", ".join(
+                             f"{name} ({'no answer' if status is None else f'HTTP {status}'})"
+                             for name, status in sorted(unserved.items())))
     print(f"{tag}: {len(rows)} corresponding-source archives attached, each matching its "
           "SHA-256", flush=True)
     return rows
@@ -1592,6 +1628,38 @@ def each_at_once(items, work, limit=UPLOAD_CONCURRENCY):
         raise errors[0]
 
 
+def finished_upload(asset):
+    """Whether GitHub finished uploading a listed release asset. An upload it cut off
+    (nightly 159: `HTTP 408: Upload body timed out due to inactivity`) can stay listed for
+    a while in another `state`, holding the name and serving nothing."""
+    return asset.get("state") == "uploaded"
+
+
+def served_status(url):
+    """The HTTP status the public download of `url` ends on, after redirects, asking for
+    one byte; None when no answer came (a timeout, a refused connection). Only a 404 is
+    taken as proof a listed asset is missing."""
+    try:
+        code = run("curl", "--location", "--silent", "--range", "0-0", "--output", os.devnull,
+                   "--write-out", "%{http_code}", "--max-time", "60", url)
+    except subprocess.CalledProcessError:
+        return None
+    return int(code) if code.isdigit() and code != "000" else None
+
+
+def remove_unserved_asset(asset, why):
+    """Delete a listed asset that serves nothing, so the retry can upload its name again
+    from the sealed candidate. Only ever called for an asset that holds no bytes anyone
+    can download; an asset serving other bytes is refused, never removed."""
+    print(f"  removing {asset['name']} to upload it again: {why}", flush=True)
+    try:
+        execute("gh", "api", "--method", "DELETE", f"repos/{REPO}/releases/assets/{asset['id']}")
+    except subprocess.CalledProcessError:
+        # GitHub also clears a cut-off upload by itself; gone is what this wanted.
+        if github_json(f"repos/{REPO}/releases/assets/{asset['id']}", missing_ok=True) is not None:
+            raise
+
+
 def upload_asset(tag, path, existing):
     """Upload `path` to release `tag` unless a name in `existing()` already holds it. An
     upload that fails is a success only if those exact bytes are then served; an asset of
@@ -1610,18 +1678,38 @@ def upload_asset(tag, path, existing):
 
 def upload_candidate_assets(info, out, assets, notes=None):
     release = ensure_nightly_release(info, notes)
-    existing = {a["name"] for a in release_assets(release["id"])}
+    listed = {a["name"]: a for a in release_assets(release["id"])}
 
     def names():
-        return {a["name"] for a in release_assets(release["id"])}
+        return {a["name"] for a in release_assets(release["id"]) if finished_upload(a)}
 
     def one(path):
         url = f"https://github.com/{REPO}/releases/download/{info['tag']}/{path.name}"
-        if path.name in existing or not upload_asset(info["tag"], path, names):
+        asset = listed.get(path.name)
+        if asset and finished_upload(asset):
+            try:
+                verify_served_asset(url, path)
+                return
+            except subprocess.CalledProcessError as error:
+                # Listed as uploaded, yet nothing came down. Only a 404 proves its bytes are
+                # not served; a timeout or any other failure proves nothing, and a healthy
+                # published file is never deleted on it. Even a 404 never replaces an entry
+                # GitHub's own digest says holds other bytes.
+                if asset.get("digest") not in (None, f"sha256:{sha256_file(path)}"):
+                    raise ValueError(f"published asset differs from the candidate: {url}; "
+                                     "never overwrite it") from None
+                # curl exits 22 only for an HTTP error answer; anything else had no answer.
+                if error.returncode != 22 or served_status(url) != 404:
+                    raise
+                remove_unserved_asset(asset, "listed as uploaded, but its download answers HTTP 404")
+        elif asset:
+            remove_unserved_asset(asset, f"its upload never finished (state {asset.get('state')!r})")
+        if not upload_asset(info["tag"], path, names):
             verify_served_asset(url, path)
 
-    # latest.json is deliberately last, after every other asset is up. A retry compares
-    # existing files and only uploads missing ones, without overwriting even one tested byte.
+    # latest.json is deliberately last, after every other asset is up. A retry verifies
+    # existing files and uploads missing ones, without overwriting even one tested byte; an
+    # entry that serves nothing (an upload GitHub cut off) counts as missing.
     started = time.monotonic()
     paths = [Path(p) for p in assets]
     each_at_once(paths, one)
