@@ -53,9 +53,14 @@ data class AndroidUpdatePolicy(
     val minimum: Pair<String, String>?,
     val blockedBuilds: List<String>,
     val record: JsonObject,
+    /**
+     * The notice "Later" applies to: `notice` on an hourly renewal (service/policy-renew.mjs), the
+     * operator's publication it continues, else [revision]. A renewal keeps "Later"; a new notice resets it.
+     */
+    val notice: Long = revision,
 )
 
-/** "Later" on a notice: hidden for that revision until [until] (`remindAfterSeconds` later). */
+/** "Later" on a notice: hidden until [until] (`remindAfterSeconds` later). [revision] is the notice's ([AndroidUpdatePolicy.notice]). */
 @Serializable
 data class UpdateDismissal(val revision: Long, val until: Long)
 
@@ -203,7 +208,9 @@ object UpdateRules {
             v to b
         }
         if (latest != null && "${latest.version}+${latest.build}" in blocked) fail("The replacement build cannot also be blocked")
-        return AndroidUpdatePolicy(revision, issued, expires, severity, title, message, allowDismiss, remind, features, latest, minimum, blocked, p)
+        // `policy-store.mjs` `validateTargeted`: only a renewal carries `notice`, an earlier revision.
+        val notice = if (!present(p["notice"])) revision else integer(p["notice"], 1L until revision) ?: fail("Invalid renewed notice")
+        return AndroidUpdatePolicy(revision, issued, expires, severity, title, message, allowDismiss, remind, features, latest, minimum, blocked, p, notice)
     }
 
     /** True when [now] is inside the policy's validity, with the five-minute allowance for a phone clock behind. */
@@ -213,7 +220,7 @@ object UpdateRules {
      * `updates.js` `evaluate`. A notice reaches only an older build of the same package on an API
      * level the replacement supports; blocking blocks only a build below the minimum or listed as
      * blocked, and other eligible builds get a dialog. An expired policy releases everything. "Later"
-     * hides a dismissible notice for that revision until its reminder is due; a recording in progress
+     * hides a dismissible notice, renewals included, until its reminder is due; a recording in progress
      * ([busy]) holds every notice that does not block.
      */
     fun evaluate(policy: AndroidUpdatePolicy?, client: UpdateClient, now: Long, dismissal: UpdateDismissal?, busy: Boolean = false): UpdateDecision {
@@ -230,7 +237,7 @@ object UpdateRules {
         val blocked = policy.severity == "blocking" && affected
         val mode = if (blocked) "blocking" else if (policy.severity == "blocking") "dialog" else policy.severity
         val dismissible = !blocked && policy.allowDismiss
-        val held = !blocked && (busy || (dismissible && dismissal?.revision == policy.revision && dismissal.until > now))
+        val held = !blocked && (busy || (dismissible && dismissal?.revision == policy.notice && dismissal.until > now))
         return base.copy(mode = if (held) "none" else mode, blocked = blocked, dismissible = dismissible, version = latest.version)
     }
 }
@@ -334,7 +341,7 @@ class UpdateChecker(
         val times = listOfNotNull(
             held.expiresAt + 1,
             held.issuedAt - UpdateRules.CLOCK_SKEW_MS,
-            dismissal?.takeIf { it.revision == held.revision }?.until,
+            dismissal?.takeIf { it.revision == held.notice }?.until,
         )
         return times.filter { it > now }.minOrNull()?.let { it - now }
     }
@@ -353,7 +360,7 @@ class UpdateChecker(
         loadLocked()
         val held = policy ?: return@withLock false
         if (!evaluateLocked().dismissible) return@withLock false
-        val next = UpdateDismissal(held.revision, clock.now() + held.remindAfterSeconds * 1000)
+        val next = UpdateDismissal(held.notice, clock.now() + held.remindAfterSeconds * 1000)
         try { save(held, next) } catch (_: IOException) { return@withLock false }
         dismissal = next
         changed.value++

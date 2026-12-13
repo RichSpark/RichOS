@@ -85,3 +85,16 @@ test('dismissal cannot overwrite a concurrently arriving mandatory policy', asyn
   await assert.rejects(controller.dismiss(), /cannot be dismissed/); await next;
   assert(controller.state().blocked); assert.equal(disk.policy.revision, 2);
 });
+test('"Later" outlives an hourly renewal of the same notice and resets on the operator\'s next notice', async () => {
+  // A renewal (service/policy-renew.mjs) is a newer revision carrying `notice`, the publication it continues.
+  const controller = await createController({ ...clock(), client, load: async () => null, save: async () => {} });
+  await controller.accept(policy({ revision: 5 }));
+  await controller.dismiss(); assert.equal(controller.state().mode, 'none');
+  await controller.accept(policy({ revision: 6, notice: 5 })); assert.equal(controller.state().policyRevision, 6);
+  assert.equal(controller.state().mode, 'none', 'a renewal must not bring back a notice the user put off');
+  await controller.accept(policy({ revision: 7, notice: 5 })); assert.equal(controller.state().mode, 'none');
+  await controller.accept(policy({ revision: 8 })); assert.equal(controller.state().mode, 'banner', 'an operator\'s new notice shows again');
+  // "Later" pressed on a renewal applies to the notice it continues, renewals included.
+  await controller.dismiss(); await controller.accept(policy({ revision: 9, notice: 8 })); assert.equal(controller.state().mode, 'none');
+  assert.equal(evaluate(policy({ revision: 9, notice: 8 }), client, at, { revision: 8, until: at + 1 }).mode, 'none');
+});

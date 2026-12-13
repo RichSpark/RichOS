@@ -297,6 +297,41 @@ class UpdatePolicyTest {
     }
 
     @Test
+    fun `Later outlives an hourly renewal of the same notice and resets on the operator's next notice`() = runTest {
+        // A renewal (service/policy-renew.mjs) is a newer revision carrying `notice`, the publication it continues.
+        fun renewal(revision: Long, notice: Long) = policy(revision = revision) { put("notice", notice) }
+        val wire = Wire(body = policy(revision = 5).toString())
+        val saved = Saved()
+        val applied = mutableListOf<Action.UpdatePolicy>()
+        val u = checker(wire, saved, Now(t0), applied)
+        assertTrue(u.check())
+        assertTrue(u.dismiss())
+        assertNull(applied.last().notice)
+        wire.body = renewal(6, 5).toString()
+        assertTrue(u.check())
+        assertEquals(6, u.revision())
+        assertNull(applied.last().notice, "a renewal must not bring back a notice the user put off")
+        // Kept across a restart too.
+        val again = mutableListOf<Action.UpdatePolicy>()
+        checker(Wire(down = true), saved, Now(t0), again).open()
+        assertNull(again.last().notice)
+        wire.body = policy(revision = 8).toString()
+        assertTrue(u.check())
+        assertEquals(UpdateNotice.Prominence.BANNER, applied.last().notice!!.prominence, "an operator's new notice shows again")
+        // "Later" pressed on a renewal applies to the notice it continues, later renewals included.
+        wire.body = renewal(9, 8).toString()
+        assertTrue(u.check())
+        assertTrue(u.dismiss())
+        wire.body = renewal(10, 8).toString()
+        assertTrue(u.check())
+        assertNull(applied.last().notice)
+        assertEquals("none", decide(renewal(11, 8), dismissal = UpdateDismissal(8, t0 + 1000)).mode)
+        // As the service refuses it (policy-store.mjs `validateTargeted`): `notice` names an earlier revision.
+        assertFailsWith<IllegalArgumentException> { UpdateRules.validate(renewal(8, 8)) }
+        assertFailsWith<IllegalArgumentException> { UpdateRules.validate(renewal(8, 0)) }
+    }
+
+    @Test
     fun `while on screen it checks at once and then every 60 seconds, and nothing after it is canceled`() = runTest {
         val wire = Wire(body = policy().toString())
         val u = checker(wire, Saved(), Now(t0), mutableListOf())
