@@ -89,16 +89,21 @@ test('a changed module, binding or schedule, a missing service and an undescribe
   assert(c.methods.every(m => m === 'GET'));
 });
 
-test('the update-notice Worker is compared like the others: modules and its one D1 binding', async t => {
+test('the update-notice Worker is compared like the others: modules, its one D1 binding and its renewal schedule', async t => {
   const c = await cloudflare(t);
   const { workerArtifact } = await import('../service/policy-hosted.mjs');
   const policyProfile = { accountId: ACCOUNT, databaseId: '66666666-2222-3333-4444-555555555555', hostname: 'updates.example.com' };
   const artifact = workerArtifact(policyProfile), file = join(c.profile.services[0].profile, '..', 'policy.json');
   writeFileSync(file, JSON.stringify(policyProfile));
-  c.live['richos-update-policy'] = { modules: artifact.modules.map(m => [m.name, m.source]), bindings: artifact.metadata.bindings, schedules: [] };
+  c.live['richos-update-policy'] = { modules: artifact.modules.map(m => [m.name, m.source]), bindings: artifact.metadata.bindings, schedules: artifact.schedules };
   const profile = { ...c.profile, services: [...c.profile.services.filter(s => s.worker !== 'richos-update-policy'), { worker: 'richos-update-policy', kind: 'policy', profile: file }] };
   let result = await c.run(profile);
   assert(result.checked.some(s => s.name === 'richos-update-policy'), JSON.stringify(result.differs));
+  // Without its schedule nothing renews the notices, so they would expire: that differs.
+  c.live['richos-update-policy'].schedules = [];
+  result = await c.run(profile);
+  assert.deepEqual(result.differs.find(d => d.name === 'richos-update-policy').why, ['schedule is none, this checkout\'s is 23 * * * *']);
+  c.live['richos-update-policy'].schedules = artifact.schedules;
   c.live['richos-update-policy'].bindings = [{ name: 'DB', type: 'd1', id: '77777777-2222-3333-4444-555555555555' }];
   result = await c.run(profile);
   assert.match(result.differs.find(d => d.name === 'richos-update-policy').why.join(' | '), /binding DB:d1:66666666-2222-3333-4444-555555555555 is missing/);

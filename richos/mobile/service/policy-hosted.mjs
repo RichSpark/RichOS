@@ -6,15 +6,11 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { authorize, digest } from './policy.mjs';
 import { LATEST, PRESERVED, TARGET_LATEST, scope, targetOf } from './policy-store.mjs';
+import { PUBLISH, RENEWAL } from './policy-renew.mjs';
 
-// One statement: the insert happens only if it is newer than every stored revision, so two
-// operators racing, a replayed request or an out-of-order rollback can never lower the latest.
-// D1's HTTP API binds parameters as strings; CAST keeps the comparison numeric.
-export const PUBLISH = `INSERT INTO revisions (revision, policy, digest, audit, published_at)
-SELECT CAST(?1 AS INTEGER), ?2, ?3, ?4, ?5
-WHERE CAST(?1 AS INTEGER) > (SELECT COALESCE(MAX(revision), 0) FROM revisions)`;
+export { PUBLISH };
 
-const MODULES = ['service/policy-worker.mjs', 'service/policy-store.mjs', 'core/updates.js'];
+const MODULES = ['service/policy-worker.mjs', 'service/policy-store.mjs', 'service/policy-renew.mjs', 'core/updates.js'];
 export const COMPATIBILITY_DATE = '2026-09-21';
 
 export function checkProfile(profile) {
@@ -52,6 +48,8 @@ export function workerArtifact(profile) {
     },
     modules: MODULES.map(name => { const source = read(name); return { name, type: 'application/javascript+module', source, sha256: sha256(source) }; }),
     subdomain: { enabled: false, previews_enabled: false },
+    // Renewal (policy-renew.mjs): each app's newest notice is re-issued before it expires.
+    schedules: [{ cron: RENEWAL.cron }],
     schema: { database: 'richos-update-policy', sql: schema, sha256: sha256(schema) },
   };
 }
@@ -115,8 +113,8 @@ export async function applySchema(profile, { token, fetch: fetchImpl = fetch } =
 
 // The whole hosted deployment, in order (richos-hq docs/operations/2026-09-22-richos-update-policy-service.md,
 // steps 4 to 9): the idempotent schema, the exact upload, workers.dev and previews off, the Custom
-// Domain (Cloudflare makes its DNS record and certificate), then readback of the bindings, logging,
-// every module's SHA-256 and the public health. The Worker has no secrets and no schedule.
+// Domain (Cloudflare makes its DNS record and certificate), the renewal schedule, then readback of
+// the bindings, logging, schedule, every module's SHA-256 and the public health. The Worker has no secrets.
 export async function deployHosted(profile, { token, fetch: fetchImpl = fetch } = {}) {
   const artifact = workerArtifact(profile), { cloudflare } = await import('../cli/report.mjs');
   const api = cloudflare(profile.accountId, token, fetchImpl), script = `/workers/scripts/${artifact.worker}`;
@@ -127,6 +125,9 @@ export async function deployHosted(profile, { token, fetch: fetchImpl = fetch } 
   const uploaded = await api('PUT', script, form, null);
   await api('POST', `${script}/subdomain`, artifact.subdomain);
   await api('PUT', '/workers/domains', { hostname: profile.hostname, service: artifact.worker, zone_name: profile.hostname.split('.').slice(-2).join('.') });
+  await api('PUT', `${script}/schedules`, artifact.schedules);
+  const schedules = ((await api('GET', `${script}/schedules`))?.schedules || []).map(s => s.cron);
+  if (JSON.stringify(schedules) !== JSON.stringify(artifact.schedules.map(s => s.cron))) throw Error(`Schedules read back as ${schedules.join(', ') || 'none'}`);
   const settings = await api('GET', `${script}/settings`);
   const bindings = (settings.bindings || []).map(b => `${b.name}:${b.type}:${b.id}`);
   if (JSON.stringify(bindings) !== JSON.stringify([`DB:d1:${profile.databaseId}`])) throw Error(`Bindings read back as ${bindings.join(', ')}`);
@@ -146,7 +147,7 @@ export async function deployHosted(profile, { token, fetch: fetchImpl = fetch } 
   }
   if (health?.ready !== true) throw Error(`https://${profile.hostname}/healthz did not answer ready`);
   return { worker: artifact.worker, hostname: profile.hostname, deployment: uploaded?.id || null, schema,
-    modules: artifact.modules.map(m => ({ name: m.name, sha256: m.sha256 })), bindings, health };
+    modules: artifact.modules.map(m => ({ name: m.name, sha256: m.sha256 })), bindings, schedules, health };
 }
 
 export async function command(name, file) {

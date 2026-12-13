@@ -28,6 +28,8 @@ export function authorize(policy, { operator, previewDigest, availability } = {}
   policy = validateTargeted(policy); preview(policy, []);
   if (typeof operator !== 'string' || !/^[a-zA-Z0-9_.@ -]{1,100}$/.test(operator)) throw Error('An operator identity is required');
   if (previewDigest !== digest(policy)) throw Error('Preview this exact policy before publication');
+  // Every publication is a new notice, so it resets the phones' "Later"; only renewal continues one.
+  if (policy.notice !== undefined) throw Error('Remove `notice`: only the hourly renewal sets it');
   if (policy.latest) {
     // Availability is a release operator's attestation of an actual download, not App Review approval.
     // Store checks must be performed for every included storefront and the supported OS floor.
@@ -37,6 +39,9 @@ export function authorize(policy, { operator, previewDigest, availability } = {}
     if (!availability || availability.downloadVerified !== true || fields.some(field => availability[field] !== policy.latest[field]) ||
       (!android && JSON.stringify([...availability.storefronts || []].sort()) !== JSON.stringify([...policy.latest.storefronts].sort())) ||
       typeof availability.evidence !== 'string' || availability.evidence.length < 10 || availability.evidence.length > 2000) throw Error('A matching download verification receipt is required');
+    // A block ends a day after its download check, on every phone: its copy may not run past that day.
+    const end = Date.parse(policy.latest.verifiedAt) + 86400000;
+    if (policy.severity === 'blocking' && Date.parse(policy.expiresAt) > end) throw Error(`A block ends a day after its download check: set expiresAt no later than ${new Date(end).toISOString()}`);
   }
   return { policy, audit: { operator, publishedAt: new Date().toISOString(), digest: digest(policy), availability: availability || null } };
 }

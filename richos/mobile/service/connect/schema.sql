@@ -64,3 +64,6 @@ CREATE TABLE IF NOT EXISTS setup_marks (
 CREATE INDEX IF NOT EXISTS setup_marks_address ON setup_marks(address_hash,at);
 -- Expiry deletes by time alone (every setup and every scheduled run), so it needs its own index.
 CREATE INDEX IF NOT EXISTS setup_marks_expiry ON setup_marks(at);
+-- Schema 5: the private pilot's admission table is gone ("Nothing is in a private pilot", CEO
+-- 2026-10-06). Nothing has read it since; every deploy drops it, so no database keeps it.
+DROP TABLE IF EXISTS allowed_hosts;
