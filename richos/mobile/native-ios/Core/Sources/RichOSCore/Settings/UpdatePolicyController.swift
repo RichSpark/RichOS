@@ -202,7 +202,7 @@ public final class UpdatePolicyController {
             emit()
             return
         }
-        let next = UpdateDismissal(revision: policy.revision, until: ports.now() + Int64(policy.remindAfterSeconds) * 1000)
+        let next = UpdateDismissal(revision: policy.notice ?? policy.revision, until: ports.now() + Int64(policy.remindAfterSeconds) * 1000)
         try? ports.save(record(policy: policy, dismissal: next))
         dismissal = next
         emit()

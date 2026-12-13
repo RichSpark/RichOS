@@ -149,6 +149,26 @@ import Testing
         return (c, { seen })
     }
 
+    /// The service renews a notice every hour as a new revision carrying `notice`, the publication it
+    /// continues: "Later" holds across that renewal and a new publication (no `notice`) brings it back.
+    @Test func laterSurvivesARenewalAndANewNoticeResetsIt() async throws {
+        let disk = Disk()
+        let (c, _) = await controller(disk)
+        disk.fetched = [.success(Self.policy { $0["revision"] = 4 })]
+        c.start(); await c.refresh()
+        #expect(c.decision.mode == .banner)
+        c.dismiss()
+        #expect(c.decision.mode == .none)
+        disk.fetched = [.success(Self.policy { $0["revision"] = 5; $0["notice"] = 4 })]
+        await c.refresh(signal: true)
+        #expect(c.policy?.revision == 5, "the renewal is taken as the newer revision")
+        #expect(c.decision.mode == .none, "Later came back at the hourly renewal")
+        disk.fetched = [.success(Self.policy { $0["revision"] = 6 })]
+        await c.refresh(signal: true)
+        #expect(c.decision.mode == .banner, "a new notice stayed dismissed by Later on the old one")
+        c.stop()
+    }
+
     @Test func keepsThePolicyAcrossAnOutageAndARelaunchHandlesDismissalAndRefusesRollback() async throws {
         let disk = Disk()
         var (c, seen) = await controller(disk)
