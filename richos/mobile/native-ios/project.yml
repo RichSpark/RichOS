@@ -28,7 +28,7 @@ settings:
     # iPhone only. XcodeGen gives every target its own platform default ("1,2") that overrides this
     # project-level value, so each target below restates it (Release/check-release.sh R10 proves it).
     TARGETED_DEVICE_FAMILY: "1"
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.0.1"
     CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: "YES"
     # Ad hoc signing is enough for the simulator; device and TestFlight signing come with the

@@ -40,7 +40,7 @@ The suite `richos/app/scripts/native-ios-share.test.sh` runs all five.
    `group.dev.richos.connect`; assign that App Group to the app and Share extension. The source,
    CLI and push registration use this ID. Enable the same topic in the private Connect profile
    after verifying the APNs keys cover it.
-3. **The App Store Connect app record**, the current license agreement, and a team **App Manager**
+3. **The App Store Connect app record**, the current license agreement and a team **App Manager**
    API key (not Admin).
 4. Confirming **export compliance** in App Store Connect: the binary says
    `ITSAppUsesNonExemptEncryption = NO` because the only cryptography is Apple's own (URLSession
@@ -50,7 +50,7 @@ The suite `richos/app/scripts/native-ios-share.test.sh` runs all five.
 
 **First, the iPhone app's own suites, including the middle iPhone size.** They are not part of the
 desktop app's nightly build (CEO, 2026-09-26: the phone apps are independent apps), so a release is
-where they all run together, and where `native-ios-app.test.sh` case A8 runs: the UI and unit tests
+where they all run together and where `native-ios-app.test.sh` case A8 runs: the UI and unit tests
 on the middle screen size, which the CEO ruled off every land on 2026-09-23 and which took 1238 s on
 its own on 2026-09-25. From the repository root:
 
@@ -68,14 +68,14 @@ archive only, writes `RichOSSourceCommit` (the checkout's HEAD) and `RichOSSourc
 uncommitted app code) into the archived app's Info.plist (`platform.yml`, `shipgate.py stamp`).
 `testflight.ts upload` reads that commit from the archive and refuses unless the phone speed watch has a
 §104 PASS, cold and warm, for its exact app code on the iPhone test phone
-(`richos/mobile/perf/shipgate.py`); an archive with no stamp, or built with uncommitted app code, is
-refused. It runs before credentials, App Store Connect or Xcode, and records the commit it uploaded
+(`richos/mobile/perf/shipgate.py`); an archive with no stamp or built with uncommitted app code, is
+refused. It runs before credentials, App Store Connect or Xcode and records the commit it uploaded
 (`/Volumes/E1TB/state/richos/ship-gate/testflight-uploads.json`). `testflight.ts publish` refuses a build
 with no such record and gates the recorded commit again, so a limit tightened since the upload still
 stops it. The checkout running `upload` must have the archive's commit. No flag skips the gate.
 
 1. Put the API key in a private file outside every checkout (the tool refuses one inside a git
-   working tree, or with any mode but 600):
+   working tree or with any mode but 600):
 
    ```dotenv
    # /Volumes/E1TB/state/richos/mobile-setup/app-store-connect/testflight.env.pending, mode 600
@@ -110,18 +110,18 @@ stops it. The checkout running `upload` must have the archive's commit. No flag 
    ```
 
 3. `node Release/testflight.ts upload --archive <path>/RichOSNative.xcarchive --export-options Release/ExportOptions.plist`
-4. `node Release/testflight.ts status --version 1.0.0 --build <n>` until processing is `VALID`.
-5. `node Release/testflight.ts publish --version 1.0.0 --build <n> --notes-file <notes>` puts it
+4. `node Release/testflight.ts status --version 1.0.1 --build <n>` until processing is `VALID`.
+5. `node Release/testflight.ts publish --version 1.0.1 --build <n> --notes-file <notes>` puts it
    in the internal group. A rerun writes nothing twice.
 
-**The App Store listing is the record, and only a proven version goes to App Review** (CEO
+**The App Store listing is the record and only a proven version goes to App Review** (CEO
 2026-10-04). The listing record is the private record repository's
 `docs/operations/*-listing-state.json`: name, subtitle, description, keywords, promotional text,
-privacy and support URLs, the version, and `screenshotsDir` (the screenshots folder, relative to that
+privacy and support URLs, the version and `screenshotsDir` (the screenshots folder, relative to that
 repository, shown in file-name order).
 
 - `node Release/testflight.ts check-listing --record <record>` reads the live listing and exits 1
-  naming every field, and every screenshot position, that differs from the record.
+  naming every field and every screenshot position, that differs from the record.
 - `node Release/testflight.ts apply-listing --record <record>` sets the differing text fields from the
   record, replaces the screenshots only when they differ, then runs the same check. It never submits.
 - `node Release/testflight.ts submit --record <record>` is the only way this Mac sends a version to App
