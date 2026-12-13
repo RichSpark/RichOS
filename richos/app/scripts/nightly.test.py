@@ -1111,6 +1111,65 @@ class GitTests(GitFixture):
                 self.assertNotIn("removing", said.getvalue())
                 self.assertEqual(n.channel(), (None, None))
 
+    def gpl_engine(self, body):
+        rows = [{"name": "ffmpeg", "version": "9.0.2", "url": "https://upstream.invalid/ffmpeg-9.0.2.tar.bz2",
+                 "sha256": hashlib.sha256(body).hexdigest()}]
+        self.engine_files = {"engine/runtime/bin/ffmpeg": b"a GPL program",
+                             "engine/runtime/runtime-sources.json": json.dumps(
+                                 {"sources": {"ffmpeg": {"corresponding_source": rows}}}).encode()}
+        return rows
+
+    def finish_with_sources(self, info, out, body):
+        with patch.dict(os.environ, {"RICHOS_GPL_SOURCE_CACHE": str(Path(self.temp.name) / "cache")}), \
+                patch.object(n, "fetch_source_archive",
+                             side_effect=lambda _url, path: Path(path).write_bytes(body)), \
+                patch.object(n, "source_mirrors", return_value={}):
+            n.finish(info, out)
+
+    def test_a_retry_uploads_again_a_corresponding_source_listed_with_its_pin_but_answering_404(self):
+        """Review rv-20261213T030645Z-909ea89f-0616: a source archive listed as uploaded with
+        the pinned digest but answering 404 was skipped, and nothing after it checked, so the
+        channel could move with that source missing. It is removed and uploaded again."""
+        body = b"ffmpeg source"
+        rows = self.gpl_engine(body)
+        info = self.reserve()
+        out = Path(self.temp.name) / "source-404"
+        n.build(info, out)
+        n.ensure_version_tag(info)
+        n.ensure_nightly_release(info)
+        key = (info["tag"], n.ffmpeg_source_asset(rows[0]))
+        self.unservable[key] = body
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.finish_with_sources(info, out, body)
+        self.assertEqual(self.asset_bytes[key], body)
+        self.assertEqual(self.unservable, {})
+        self.assertIn(f"removing {key[1]} to upload it again: its download answers HTTP 404",
+                      said.getvalue())
+        self.assertEqual(n.channel()[1], info)
+
+    def test_a_corresponding_source_that_is_not_served_stops_the_channel_and_is_kept(self):
+        """The final check covers the source archives: one listed with its pin that does not
+        answer (a timeout) or answers a server error is never deleted, and the update channel
+        does not move."""
+        body = b"ffmpeg source"
+        rows = self.gpl_engine(body)
+        info = self.reserve()
+        out = Path(self.temp.name) / "source-unanswered"
+        n.build(info, out)
+        n.ensure_version_tag(info)
+        n.ensure_nightly_release(info)
+        key = (info["tag"], n.ffmpeg_source_asset(rows[0]))
+        self.asset_bytes[key] = body
+        for failure in ((28, None), (22, 502)):
+            with self.subTest(failure=failure):
+                self.download_fails[key] = failure
+                with contextlib.redirect_stdout(io.StringIO()) as said, \
+                        self.assertRaisesRegex(ValueError, "listed but not served"):
+                    self.finish_with_sources(info, out, body)
+                self.assertEqual(self.asset_bytes[key], body)
+                self.assertNotIn("removing", said.getvalue())
+                self.assertEqual(n.channel(), (None, None))
+
     def test_the_committed_recipe_names_the_assets_the_publish_step_uploads(self):
         """FFMPEG-SOURCE.txt prints each row's `asset`; the publish step derives the name.
         They must agree, or the directions inside the runtime point at files nobody uploads."""
