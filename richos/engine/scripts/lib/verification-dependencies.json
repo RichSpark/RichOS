@@ -15565,7 +15565,7 @@
         {
           "root": "repository",
           "path": "richos/mobile/native-android/bin/randroid",
-          "sha256": "b25853aa94ec8d5c591ff516d7b02462917bf3e4c7dc11e98bb6acd88c16e45e",
+          "sha256": "4ed30e6f01e5e70dfc27106b50a12e6c99adb2b18877e5de65ee26a48c125d49",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
         },
         {

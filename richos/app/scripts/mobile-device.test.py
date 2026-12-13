@@ -67,6 +67,18 @@ if verb == "shell":
             print("    versionCode=7 minSdk=26 targetSdk=36")
             print("    pkgFlags=[ %s ]" % flags)
         sys.exit(0)
+    if cmd.startswith("dumpsys package dev.richos.connect |"):
+        ceo = state.get("ceo")
+        if ceo:
+            print("    versionCode=%d minSdk=29 targetSdk=36" % ceo["code"])
+            print("    versionName=%s" % ceo["name"])
+            print("    pkgFlags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]")
+            print("    firstInstallTime=%s" % ceo["first"])
+            print("    lastUpdateTime=%s" % ceo["updated"])
+        print("--richos--")
+        print('Package Names: ["dev.richos.connect.perf","dev.richos.connect"]')
+        print("App Data Sizes: [100,%d]" % (ceo["data"] if ceo else 0))
+        sys.exit(0)
     if cmd.startswith("pm path "):
         if state.get("sha"):
             print("package:/data/app/~~x/dev.richos.connect-1/base.apk")
@@ -85,6 +97,11 @@ if verb == "install":
     if state.get("refuse"):
         print("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]", file=sys.stderr); sys.exit(1)
     data = open(rest[-1], "rb").read()
+    if b"CEOAPP" in data:
+        if state.get("ceoReinstalls"):  # a phone that lost his app's data (what this verb must catch)
+            state["ceo"]["first"] = "2026-12-13 09:00:00"
+        state["ceo"].update(code=29923881, name="1.0.1", updated="2026-12-13 09:00:00")
+        save(); print("Performing Streamed Install\nSuccess"); sys.exit(0)
     state["sha"] = hashlib.sha256(data).hexdigest()
     state["debuggable"] = b"DEBUGGABLE" in data
     save(); print("Performing Streamed Install\nSuccess"); sys.exit(0)
@@ -202,6 +219,70 @@ def _():
         own = ph.apk("ceo.apk", b"CEOAPP release")
         code, out = ph.randroid("device", "--serial", "PHONE1", "install", own)
         assert code == 3 and "CEO's own RichConnect" in out and "dev.richos.connect.perf" in out and ph.calls == [], (code, out, ph.calls)
+
+
+CEO_APP = {"code": 1, "name": "1.0.0", "first": "2026-09-22 10:00:00", "updated": "2026-10-03 08:54:42", "data": 52000}
+ORDER = "get the most up-to-date version installed on both of my phones"
+
+
+def ceo_install(ph, apk, *extra, verb="randroid"):
+    env = {**os.environ, "PATH": f"{ph.bin}:{os.environ['PATH']}", "FAKE_PHONE": str(ph.file), "PYTHONDONTWRITEBYTECODE": "1"}
+    env.pop("RICHOS_DEVICE_VERB", None)
+    if verb:
+        env["RICHOS_DEVICE_VERB"] = verb
+    p = subprocess.run([sys.executable, str(PHYSICAL), "android-install-ceo-app", "--adb", "adb", "--serial", "PHONE1",
+                        "--apk", apk, "--aapt2", str(ph.bin / "aapt2"), *extra], capture_output=True, text=True, env=env, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+@case("D16 the CEO's own app, on his order only: his release APK goes over his app with install -r, is never opened, "
+      "and his version, build number, first install and data size are read back before and after")
+def _():
+    with tempfile.TemporaryDirectory() as tmp:
+        ph = Phone(tmp, sha="a" * 64, ceo=dict(CEO_APP))
+        own = ph.apk("app-release.apk", b"CEOAPP release")
+        code, out = ceo_install(ph, own, "--ceo-order", ORDER)
+        assert code == 0, (code, out)
+        r = json.loads(out)["result"]
+        assert touched(ph.calls) == [f"-s PHONE1 install -r {own}"], ph.calls  # device-cli-exempt: the expected call
+        assert (r["before"]["versionName"], r["before"]["versionCode"]) == ("1.0.0", 1), r["before"]
+        assert (r["after"]["versionName"], r["after"]["versionCode"]) == ("1.0.1", 29923881), r["after"]
+        assert r["after"]["firstInstallTime"] == "2026-09-22 10:00:00" and r["after"]["dataBytes"] == 52000, r["after"]
+        assert r["dataKept"] is True and r["launched"] is False and r["order"] == ORDER, r
+        assert not any(w in c for c in ph.calls for w in ("am start", "monkey", "uninstall", "pm clear")), ph.calls
+        assert ph.state["sha"] == "a" * 64, "the test copy is not touched"
+
+
+@case("D17 the CEO's app verb refuses: no order, a test-copy or debuggable APK, his app absent, outside randroid; "
+      "a phone that refuses or a lost first install is reported and NOTHING is uninstalled")
+def _():
+    with tempfile.TemporaryDirectory() as tmp:
+        ph = Phone(tmp, sha="a" * 64, ceo=dict(CEO_APP))
+        own = ph.apk("app-release.apk", b"CEOAPP release")
+        for apk, extra, verb, want in (
+            (own, (), "randroid", "only on his order"),
+            (ph.release, ("--ceo-order", ORDER), "randroid", "not his RichConnect"),
+            (ph.apk("dbg.apk", b"CEOAPP DEBUGGABLE"), ("--ceo-order", ORDER), "randroid", "DEBUGGABLE"),
+            (own, ("--ceo-order", ORDER), None, "only through `randroid device"),
+        ):
+            code, out = ceo_install(ph, apk, *extra, verb=verb)
+            assert code == 3 and want in out and touched(ph.calls) == [], (want, code, out, ph.calls)
+        (Path(tmp) / "absent").mkdir()
+        gone = Phone(Path(tmp) / "absent", sha="a" * 64)
+        code, out = ceo_install(gone, gone.apk("app-release.apk", b"CEOAPP release"), "--ceo-order", ORDER)
+        assert code == 3 and "never a first install" in out and touched(gone.calls) == [], (code, out)
+        (Path(tmp) / "refuse").mkdir()
+        no = Phone(Path(tmp) / "refuse", sha="a" * 64, ceo=dict(CEO_APP), refuse=True)
+        code, out = ceo_install(no, no.apk("app-release.apk", b"CEOAPP release"), "--ceo-order", ORDER)
+        assert code == 3 and "NOTHING was uninstalled" in out and no.state["ceo"]["name"] == "1.0.0", (code, out)
+        (Path(tmp) / "lost").mkdir()
+        lost = Phone(Path(tmp) / "lost", sha="a" * 64, ceo=dict(CEO_APP), ceoReinstalls=True)
+        code, out = ceo_install(lost, lost.apk("app-release.apk", b"CEOAPP release"), "--ceo-order", ORDER)
+        assert code == 3 and "not the release build kept over his data" in out, (code, out)
+        assert not any("uninstall" in c or "pm clear" in c for c in no.calls + lost.calls)
+        # randroid itself refuses without his order before building or touching anything
+        code, out = ph.randroid("device", "--serial", "PHONE1", "install-ceo-app")
+        assert code == 2 and "--ceo-order" in out and touched(ph.calls) == [], (code, out)
 
 
 @case("D5 an emulator is refused by randroid device (emulators go through randroid emu); no serial is refused")
