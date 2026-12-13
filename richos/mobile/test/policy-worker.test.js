@@ -102,13 +102,17 @@ test('the operator schema command creates the append-only store through the D1 A
 test('deploy-hosted applies the schema, uploads the exact modules, attaches the name and reads everything back', async t => {
   const p = await publisher(t, { schema: false });
   const artifact = p.hosted.workerArtifact(profile), seen = [];
-  let uploaded = null, tamper = false;
+  let uploaded = null, tamper = false, schedules = [];
   const ok = result => new Response(JSON.stringify({ success: true, result }));
   const fetch = async (url, init = {}) => {
     const path = url.replace(`https://api.cloudflare.com/client/v4/accounts/${profile.accountId}`, ''), method = init.method || 'GET';
     if (path.startsWith('/workers/')) seen.push(`${method} ${path}`);
     if (method === 'PUT' && path === '/workers/scripts/richos-update-policy') { uploaded = init.body; return ok({ id: 'version-1' }); }
     if (path === '/workers/scripts/richos-update-policy/subdomain') { assert.deepEqual(JSON.parse(init.body), { enabled: false, previews_enabled: false }); return ok({}); }
+    if (path === '/workers/scripts/richos-update-policy/schedules') {
+      if (method === 'PUT') { schedules = JSON.parse(init.body).map(row => ({ ...row, created_on: 'now' })); return ok({ schedules }); }
+      return ok({ schedules });
+    }
     if (path === '/workers/domains') { assert.deepEqual(JSON.parse(init.body), { hostname: 'updates.example.com', service: 'richos-update-policy', zone_name: 'example.com' }); return ok({}); }
     if (path === '/workers/scripts/richos-update-policy/settings') return ok({ bindings: [{ name: 'DB', type: 'd1', id: profile.databaseId }], logpush: false, tail_consumers: [], observability: { enabled: false } });
     if (path.endsWith('/content/v2')) { const form = new FormData(); for (const m of artifact.modules) form.append(m.name, new Blob([tamper ? m.source + ' ' : m.source]), m.name); return new Response(form); }
@@ -120,6 +124,8 @@ test('deploy-hosted applies the schema, uploads the exact modules, attaches the 
   for (const m of artifact.modules) assert.equal(await uploaded.get(m.name).text(), m.source);
   assert(seen.indexOf('PUT /workers/domains') > seen.indexOf('PUT /workers/scripts/richos-update-policy'), 'the name is attached after the upload');
   assert.deepEqual(result.bindings, [`DB:d1:${profile.databaseId}`]);
+  assert.deepEqual(result.schedules, ['23 * * * *'], 'the renewal schedule is set and read back');
+  assert(seen.indexOf('PUT /workers/scripts/richos-update-policy/schedules') > seen.indexOf('PUT /workers/scripts/richos-update-policy'), 'the schedule is set after the code it runs');
   assert.deepEqual(result.health, { service: 'richos-update-policy', protocol: 1, ready: true, revision: 0 });
   tamper = true;
   await assert.rejects(p.hosted.deployHosted(profile, { token: TOKEN, fetch }), /read back as/);
@@ -211,6 +217,11 @@ test('no route accepts a write, and no request data is read, stored or logged', 
   assert.doesNotMatch(source, /\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA)\b/, 'no write statement exists in the Worker');
   for (const [, sql] of source.matchAll(/'([^']*\brevisions\b[^']*)'/g)) assert.match(sql, /^SELECT /);
   assert.doesNotMatch(source, /console\.|request\.(headers|body|json|text|formData|arrayBuffer|cf)\b|cf-connecting-ip/i, 'no logging or request data access');
+  // The Worker's one write is the schedule's renewal: the append-only insert, beside SELECTs only.
+  const renewal = readFileSync(join(mobile, 'service/policy-renew.mjs'), 'utf8').replace(/\/\/.*$/gm, '');
+  assert.deepEqual([...renewal.matchAll(/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA)\b/g)].map(m => m[1]), ['INSERT']);
+  assert.doesNotMatch(renewal, /console\.|request\b/, 'the renewal reads no request and logs nothing');
+  assert.match(readFileSync(join(mobile, 'service/policy-worker.mjs'), 'utf8'), /scheduled: \(controller, env, ctx\) => ctx\.waitUntil\(renew\(env\.DB, controller\.scheduledTime\)\)/, 'only the schedule reaches it');
 });
 
 test('publication without a matching preview digest, operator identity or availability receipt is refused before any network call', async t => {
@@ -275,7 +286,7 @@ test('the operator token stays in a private file and out of output, errors and t
   assert.equal(noToken.status, 1); assert.match(JSON.parse(noToken.stderr).error, /RICHOS_POLICY_TOKEN_FILE/);
 });
 
-test('the worker artifact is the exact upload: three modules, one D1 binding, logs and traces off', async t => {
+test('the worker artifact is the exact upload: four modules, one D1 binding, the renewal schedule, logs and traces off', async t => {
   const { hosted } = await modules(), dir = createScratch('policy-artifact');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'profile.json'), JSON.stringify({ ...profile, hostname: 'updates.richos.ceo' }));
@@ -289,7 +300,8 @@ test('the worker artifact is the exact upload: three modules, one D1 binding, lo
     bindings: [{ name: 'DB', type: 'd1', id: profile.databaseId }], observability: { enabled: false }, logpush: false, tail_consumers: [] });
   assert.deepEqual(artifact.subdomain, { enabled: false, previews_enabled: false });
   const names = artifact.modules.map(module => module.name);
-  assert.deepEqual(names, ['service/policy-worker.mjs', 'service/policy-store.mjs', 'core/updates.js']);
+  assert.deepEqual(names, ['service/policy-worker.mjs', 'service/policy-store.mjs', 'service/policy-renew.mjs', 'core/updates.js']);
+  assert.deepEqual(artifact.schedules, [{ cron: '23 * * * *' }], 'renewal runs hourly');
   for (const module of artifact.modules) {
     const source = readFileSync(join(mobile, module.name), 'utf8');
     assert.equal(module.source, source); assert.equal(module.sha256, createHash('sha256').update(source).digest('hex'));
@@ -339,4 +351,67 @@ test('the unchanged client controller shows a newly published notice from the ho
   assert.equal(state.policyRevision, 2);
   assert.equal(state.storeURL, 'https://apps.apple.com/app/id1234567890');
   controller.stop(); for (const reader of readers) await reader.cancel().catch(() => {});
+});
+
+test('the hourly schedule re-issues each app\'s newest notice before it expires, so a phone keeps showing it', { timeout: 10000 }, async t => {
+  const p = await publisher(t), Updates = require('../core/updates.js'), { renew, RENEWAL } = await import('../service/policy-renew.mjs');
+  const hour = 3600000, start = Date.now();
+  // The preserved app: a release notice for one hour. Android: a feature switch for a full day.
+  const update = notice(1);
+  await p.publish(update, { availability: receipt(update) });
+  await p.publish(policy(2, { target: 'android-native', features: { recording: false }, expiresAt: new Date(start + 24 * hour).toISOString() }));
+  let time = start;
+  const controller = await Updates.createController({
+    client: { appId: '1234567890', storefront: 'USA', version: release.version, build: release.build, osVersion: '17.0' },
+    authority: 'https://updates.example.com/v1/policy', load: async () => null, save: async () => {}, now: () => time,
+    setTimeout: () => 0, clearTimeout: () => {},
+    fetchPolicy: async () => (await p.get('/v1/policy')).json(),
+  });
+  await controller.start(); await controller.refresh(true);
+  assert.equal(controller.state().mode, 'banner'); assert.equal(controller.state().policyRevision, 1);
+
+  // An hour left is under 12: only the preserved notice is renewed, as the next revision, for a day.
+  const first = await renew(p.env.DB, time);
+  assert.deepEqual(first, [{ target: 'ios-preserved', renews: 1, revision: 3, expiresAt: new Date(time + RENEWAL.lifetime).toISOString() }]);
+  const served = await (await p.get('/v1/policy')).json();
+  assert.equal(served.revision, 3);
+  assert.equal(served.issuedAt, new Date(time).toISOString()); assert.equal(served.expiresAt, new Date(time + 24 * hour).toISOString());
+  assert.deepEqual({ ...served, revision: 1, issuedAt: update.issuedAt, expiresAt: update.expiresAt, latest: { ...served.latest, verifiedAt: update.latest.verifiedAt } }, update, 'nothing but the revision and its times changes');
+  assert.equal(served.latest.verifiedAt, served.issuedAt, 'the release the operator verified is carried forward to the renewal');
+  const audit = JSON.parse(p.rows().find(row => row.revision === 3).audit);
+  assert.deepEqual(audit, { operator: 'renewal', publishedAt: served.issuedAt, digest: createHash('sha256').update(JSON.stringify(served)).digest('hex'), renews: 1, availability: null });
+  assert.equal(p.rows().find(row => row.revision === 3).digest, audit.digest);
+  assert.deepEqual(await renew(p.env.DB, time), [], 'a notice with a day left is left alone');
+
+  // Two hours on, the original has expired; the phone still shows the notice, from the renewal.
+  time += 2 * hour; await controller.refresh(true);
+  assert.equal(controller.state().mode, 'banner'); assert.equal(controller.state().policyRevision, 3); assert.equal(controller.state().expired, false);
+
+  // Past 12 hours both are renewed, each to its own app, the Android switch unchanged.
+  time = start + 13 * hour;
+  assert.deepEqual((await renew(p.env.DB, time)).map(row => [row.target, row.renews, row.revision]), [['ios-preserved', 3, 4], ['android-native', 2, 5]]);
+  const android = await (await p.get('/v1/policy/android-native')).json();
+  assert.equal(android.revision, 5); assert.deepEqual(android.features, { recording: false }); assert.equal(android.target, 'android-native');
+  assert.equal((await (await p.get('/v1/policy')).json()).revision, 4, 'the preserved route never serves the Android renewal');
+
+  // A schedule that missed a whole day still renews an expired notice: it is served until replaced.
+  time = start + 3 * 24 * hour;
+  assert.deepEqual((await renew(p.env.DB, time)).map(row => row.revision), [6, 7]);
+  await controller.refresh(true);
+  assert.equal(controller.state().mode, 'banner'); assert.equal(controller.state().policyRevision, 6);
+
+  // The operator's newer notice replaces it; renewal then carries the operator's, never the old one.
+  const replacement = policy(8, { expiresAt: new Date(Date.now() + hour).toISOString() });
+  await p.publish(replacement);
+  assert.equal((await (await p.get('/v1/policy')).json()).revision, 8);
+  const after = await renew(p.env.DB, Date.now());
+  assert.deepEqual(after.map(row => [row.target, row.renews]), [['ios-preserved', 8]]);
+  assert.equal((await (await p.get('/v1/policy')).json()).severity, 'none');
+
+  // A renewal meeting a publication in the same instant: the statement keeps the newer one.
+  const { PUBLISH } = await import('../service/policy-renew.mjs');
+  assert.equal(Number(p.db.prepare(PUBLISH).run('9', '{}', 'a'.repeat(64), '{}', 'now').changes), 0, 'a revision already taken is refused');
+  // An invalid newest row is never copied (it is not served either).
+  p.db.prepare('INSERT INTO revisions VALUES (?, ?, ?, ?, ?)').run(20, JSON.stringify(policy(21)), 'a'.repeat(64), '{}', 'now');
+  assert.deepEqual((await renew(p.env.DB, start + 4 * 24 * hour)).map(row => [row.target, row.revision]), [['android-native', 21]]);
 });

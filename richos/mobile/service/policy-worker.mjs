@@ -1,10 +1,12 @@
 // Hosted, read-only update policy for the RichOS phone apps, independent of every user's Mac.
 // /v1/policy and /v1/events serve the preserved iPhone app exactly as before; each native app has
 // its own pair under /v1/policy/<target> and /v1/events/<target> (targets in policy-store.mjs).
-// This Worker never writes: it reads no request body, header, cookie, query or address, and logs
-// nothing. Publication is an operator command that writes the D1 store directly through
-// Cloudflare's API (service/policy-hosted.mjs), never an HTTP route.
+// No route writes: it reads no request body, header, cookie, query or address, and logs nothing.
+// Publication is an operator command that writes the D1 store directly through Cloudflare's API
+// (service/policy-hosted.mjs), never an HTTP route. The only write in the Worker is its hourly
+// schedule renewing each app's newest notice before it expires (service/policy-renew.mjs).
 import { PRESERVED, STREAM, head, latest } from './policy-store.mjs';
+import { renew } from './policy-renew.mjs';
 
 const SECURITY = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" };
@@ -57,4 +59,7 @@ export async function handle(request, env, ports = {}) {
   return json(404, { error: 'not_found' });
 }
 
-export default { fetch: (request, env) => handle(request, env) };
+export default {
+  fetch: (request, env) => handle(request, env),
+  scheduled: (controller, env, ctx) => ctx.waitUntil(renew(env.DB, controller.scheduledTime)),
+};
