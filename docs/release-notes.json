@@ -867,5 +867,16 @@
     "previous_tag": "v1.3.15-nightly.20261212.157",
     "previous_source": "862eec370e2f2f9ad3778e7b5af2ee1e037e6115",
     "entry": "- Changed RichConnect so one internet connection can set up at most 10 new Macs a day; past that, RichOS says how long until this Mac can be set up instead of asking you to try again shortly\n- Changed Bust a bug, Request a feature and RichDoctor so one internet connection sends at most 10 reports and ideas a day; the rest stay saved on your Mac and go out by themselves after midnight UTC\n- Improved reports and ideas that waited on your Mac while you were offline: they now all go out as soon as you are back online instead of some waiting a few more minutes\n- Improved Control-Option-S in RichDesktop when apps are slow to move: the zoom keeps moving until your windows are in place instead of seeming to stop just short of the end\n- Fixed reply notifications in the RichConnect app being lost when Apple's or Google's notification service had an outage or a new reply came in while an earlier notification was being retried; they are now retried for up to six hours\n- Fixed RichDesktop's compact icons disappearing when you locked or unlocked your Mac\n- Fixed RichDesktop's compact icons staying hidden after an update until you showed the Desktop; they now come back by themselves without taking you out of the app you're in\n- [technical] Added to RichDoctor's reports whether RichDesktop kept a compact icon because its window only seemed to move or let it go because the app really reopened the window"
+  },
+  "v1.3.15-nightly.20261213.159": {
+    "schema": 1,
+    "tag": "v1.3.15-nightly.20261213.159",
+    "version": "1.3.15-nightly.20261213.159",
+    "channel": "nightly",
+    "source_commit": "d584ab2271e10363d51c1b66d1de8516c867c275",
+    "build_commit": "6ef9af755c631d5d8669d0e4a323cfaccf1fc7e5",
+    "previous_tag": "v1.3.15-nightly.20261212.158",
+    "previous_source": "de0a14ca04cd2e0349637603a64055b0fbb242d8",
+    "entry": "- Changed nothing you would notice: this build carries behind-the-scenes work only"
   }
 }
