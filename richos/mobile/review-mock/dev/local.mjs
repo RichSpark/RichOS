@@ -26,23 +26,28 @@ export function locateWrangler(env = process.env) {
 	return null;
 }
 
-/** Bundle the Worker the way Wrangler does (one ES module, workerd conditions), in memory. */
-export async function bundle(wrangler) {
+/**
+ * Bundle the Worker the way Wrangler does (one ES module, workerd conditions), in memory. `define`
+ * is Wrangler's `--define` (`review deploy` stamps the source with it). With `{ inputs: true }`
+ * the answer is `{ text, inputs }`, the absolute paths of every file the bundle was built from.
+ */
+export async function bundle(wrangler, { define = {}, inputs = false } = {}) {
 	const esbuild = await import(pathToFileURL(join(wrangler, 'node_modules', 'esbuild', 'lib', 'main.js')).href);
 	const result = await (esbuild.build || esbuild.default.build)({
 		entryPoints: [ENTRY], bundle: true, write: false, format: 'esm', platform: 'neutral', target: 'es2022',
-		conditions: ['workerd', 'worker', 'browser'], mainFields: ['browser', 'module', 'main'], logLevel: 'silent'
+		conditions: ['workerd', 'worker', 'browser'], mainFields: ['browser', 'module', 'main'], logLevel: 'silent', define, metafile: inputs, absWorkingDir: here
 	});
-	return result.outputFiles[0].text;
+	const text = result.outputFiles[0].text;
+	return inputs ? { text, inputs: Object.keys(result.metafile.inputs).map((path) => join(here, path)) } : text;
 }
 
 /**
  * Start the bundled Worker. `bindings` are the plain variables and secrets (strings).
  * @returns {Promise<{fetch: (url: string, init?: RequestInit) => Promise<Response>, dispose: () => Promise<void>, compatibilityDate: string}>}
  */
-export async function startLocalReview(bindings, wrangler = locateWrangler()) {
+export async function startLocalReview(bindings, wrangler = locateWrangler(), { define = {} } = {}) {
 	if (!wrangler) throw new Error('Cloudflare local runtime not installed (no Wrangler with Miniflare and esbuild on PATH; set RICHOS_WRANGLER_DIR)');
-	const source = await bundle(wrangler);
+	const source = await bundle(wrangler, { define });
 	const { Miniflare, supportedCompatibilityDate } = await import(pathToFileURL(join(wrangler, 'node_modules', 'miniflare', 'dist', 'src', 'index.js')).href);
 	const compatibilityDate = supportedCompatibilityDate < '2026-09-01' ? supportedCompatibilityDate : '2026-09-01';
 	const mf = new Miniflare({

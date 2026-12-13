@@ -69,6 +69,12 @@
 #       install [APK]                   the release APK (default: `randroid build release`'s), over
 #                                       the installed app with `adb install -r`, data kept; refuses a
 #                                       debuggable APK; stamps it for `device perf`
+#       install-ceo-app --ceo-order WORDS [--expect-commit SHA]
+#                                       ONLY on the CEO's order: HIS RichConnect (dev.richos.connect), this
+#                                       checkout's committed release build, refused without the speed gate's
+#                                       pass for this app code (§106), over his app with install -r (data
+#                                       kept, never opened); reads back version, build number, first install
+#                                       and data size before and after
 #       seed [TWIN_APK] [perf args]     the made-up conversation through the release build's
 #                                       debuggable twin (perf.py --seed-twin; the twin is replaced by
 #                                       the release build in the same call). Without TWIN_APK the
@@ -87,7 +93,7 @@
 #                                       seconds (default 30): lines per second and the most repeated
 #                                       lines with the processes writing them. Changes nothing; DIR
 #                                       keeps the raw reads (never public richos: it is the phone's)
-#       launch|close|texts|wait|gone|tap|node|swipe|type-file|keys|field|unlabeled|shot|burst|idle-frames|state|observe
+#       launch|close|texts|wait|gone|tap|node|swipe|press|shade|type-file|keys|field|unlabeled|shot|burst|idle-frames|state|observe
 #                                       the walk steps (richos/app/scripts/qa/phone-android.py); launch and
 #                                       close open and end only the TEST copy
 #       bench [chip|coremark|empty-start|all] [--runs N] [--trials N] [--ndk DIR] [--out FILE]
@@ -527,6 +533,41 @@ PY
       # The build and the stamp above need no phone; only the install holds it.
       exec "${hold[@]}" python3 "$phys" android-install --adb "$ADB" --serial "$serial" --apk "$apk" \
         --aapt2 "${RANDROID_AAPT2:-$ANDROID_HOME/build-tools/36.0.0/aapt2}" ;;
+    install-ceo-app)
+      # THE CEO'S OWN RichConnect (dev.richos.connect), only on his order (CEO 2026-12-13: "get the most
+      # up-to-date version installed on both of my phones"): this checkout's committed release build, signed
+      # with the upload key, passed by the speed gate (§106) for this exact app code, installed over his app
+      # with install -r (his data kept) and never opened. Nothing automatic calls this verb.
+      local order="" expect=""
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --ceo-order) order="${2:-}"; shift 2 || shift $# ;;
+          --expect-commit) expect="${2:-}"; shift 2 || shift $# ;;
+          *) fail "unknown install-ceo-app option '$1'; see randroid --help" ;;
+        esac
+      done
+      [ -n "$order" ] || fail "install-ceo-app touches the CEO's own app, which only his order allows: --ceo-order '<his words>'" 2
+      upload_key_present || fail "REFUSED: his app is signed with the upload key; run through richos-hq scripts/with-android-signing.py" 3
+      speed_gate || fail "$SPEED_REFUSAL" 3
+      local fb=()
+      if ! firebase_present && [ -f "$FIREBASE_WRAPPER" ]; then fb=(python3 "$FIREBASE_WRAPPER"); fi
+      need_java
+      ${fb[@]+"${fb[@]}"} "${GRADLE[@]}" -q --no-configuration-cache :app:assembleRelease >&2 || fail "the release APK did not build"
+      local apk; apk="$(built_apk release)" || fail "no release APK recorded in output-metadata.json"
+      python3 "$perf" stamp --artifact "$apk" --checkout "$HERE/../../.." --paths richos/mobile/native-android \
+        > "$apk.stamp.json" || fail "could not stamp $apk"
+      python3 - "$apk.stamp.json" "${expect:-HEAD}" "$HERE" <<'PY' || exit 3
+import json, subprocess, sys
+stamp, want, here = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
+if want == "HEAD":
+    want = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+if len(want) < 7 or not str(stamp.get("commit", "")).startswith(want) or stamp.get("dirty"):
+    print(json.dumps({"ok": False, "refused": f"freshness mismatch: the APK was built from {stamp.get('commit')} "
+                      f"(uncommitted changes: {stamp.get('dirty')}), not {want}; nothing was installed"}), file=sys.stderr)
+    sys.exit(1)
+PY
+      exec "${hold[@]}" python3 "$phys" android-install-ceo-app --adb "$ADB" --serial "$serial" --apk "$apk" \
+        --aapt2 "${RANDROID_AAPT2:-$ANDROID_HOME/build-tools/36.0.0/aapt2}" --ceo-order "$order" ;;
     net) exec "${hold[@]}" python3 "$phys" android-net --adb "$ADB" --serial "$serial" ;;
     condition) exec "${hold[@]}" python3 "$phys" android-condition --adb "$ADB" --serial "$serial" --seconds 30 "$@" ;;
     record) exec "${hold[@]}" python3 "$phys" android-record --adb "$ADB" --serial "$serial" --out "${1:?record FILE.mp4}" "${@:2}" ;;
@@ -551,7 +592,7 @@ PY
         ${extra[@]+"${extra[@]}"} "$@" ;;
     bench) exec "${hold[@]}" python3 "$HERE/../perf/bench/bench.py" --adb "$ADB" --serial "$serial" "$@" ;;
     hidden-send) exec "${hold[@]}" python3 "$qa/hidden-send-try.py" --adb "$ADB" --serial "$serial" "$@" ;;
-    launch|close|texts|wait|gone|tap|node|swipe|type-file|keys|field|unlabeled|shot|burst|idle-frames|state|observe)
+    launch|close|texts|wait|gone|tap|node|swipe|press|shade|type-file|keys|field|unlabeled|shot|burst|idle-frames|state|observe)
       exec "${hold[@]}" python3 "$qa/phone-android.py" --adb "$ADB" --serial "$serial" "$sub" "$@" ;;
     *) fail "unknown device command '$sub'; see randroid --help" ;;
   esac
@@ -866,7 +907,8 @@ review_walk() {
     || fail "could not export $sha's Android app"
   local na="$src/richos/mobile/native-android" apk
   python3 "$HERE/../../engine/scripts/lib/native-work.py" -- "$na/gradlew" -p "$na" --project-cache-dir "$walk/gradle-project" \
-    -Prichos.out="$walk/out" -q --no-configuration-cache :app:assembleRelease >&2 \
+    -Prichos.out="$walk/out" -Prichos.sourceRepo="$repo" -Prichos.sourceCommit="$sha" \
+    -q --no-configuration-cache :app:assembleRelease >&2 \
     || fail "the release build of ${sha:0:12} did not build"
   apk="$(built_apk release "$walk/out")" || fail "no release APK recorded in output-metadata.json"
   case "$apk" in *-unsigned.apk) fail "REFUSED: $apk is unsigned; the emulator installs only a signed APK" 3 ;; esac
@@ -918,19 +960,21 @@ bundle() {
   speed_gate || fail "$SPEED_REFUSAL"
   walk_gate "$sha" || fail "$WALK_REFUSAL"
   printf 'review walk: %s\n' "$WALK_LINE" >&2
-  # Whole minutes from 2026-01-01T00:00Z to now (UTC): every later bundle has a higher code.
-  local code
-  code="$(python3 -c 'import time,calendar; print((int(time.time()) - calendar.timegm((2026,1,1,0,0,0))) // 60)')"
   # No configuration cache: its entry would hold the signing values (encrypted, key on the same disk).
-  gradle -q --no-configuration-cache -Prichos.versionCode="$code" :app:bundleRelease >&2 || fail "the release bundle did not build"
+  # The build numbers itself (app/build.gradle.kts AppBuildNumber: the app's newest commit time).
+  gradle -q --no-configuration-cache :app:bundleRelease >&2 || fail "the release bundle did not build"
   # RANDROID_RELEASE_DIR: where the bundle and its receipt go (a test sends its throwaway-key bundle
   # to scratch, so one can never sit beside the real ones).
-  local built="$OUT/app/outputs/bundle/release/app-release.aab" dir="${RANDROID_RELEASE_DIR:-$CACHE/release}" file result
+  local built="$OUT/app/outputs/bundle/release/app-release.aab" dir="${RANDROID_RELEASE_DIR:-$CACHE/release}" file result code
   [ -f "$built" ] || fail "no bundle at $built"
   mkdir -p "$dir"
-  file="$dir/RichConnect-$code.aab"
+  file="$dir/RichConnect-verifying.aab"
   cp "$built" "$file"
-  if ! result="$(verify_bundle "$file" "$code")"; then printf '%s\n' "$result" >&2; fail "the bundle failed verification: $file"; fi
+  if ! result="$(verify_bundle "$file")"; then printf '%s\n' "$result" >&2; rm -f "$file"; fail "the bundle failed verification: $built"; fi
+  # Named by the build number the bundle itself carries, read by the verification above.
+  code="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result"]["versionCode"])' "$result")"
+  mv "$file" "$dir/RichConnect-$code.aab"
+  file="$dir/RichConnect-$code.aab"
   python3 - "$result" "$sha" "$dirty" "$file" "$WALK_RECORD" <<'PY'
 import json, sys
 result, sha, dirty, file = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3] == "true", sys.argv[4]

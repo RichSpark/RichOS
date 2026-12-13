@@ -3052,7 +3052,13 @@ def _():
     assert "isDebuggable" not in copy and 'signingConfigs.findByName("upload")' in copy and test_copy.TEST_DISPLAY_NAME in copy
     assert 'android:label="${appLabel}"' in open(os.path.join(MOBILE, "native-android/app/src/main/AndroidManifest.xml")).read()
     rd = open(os.path.join(MOBILE, "native-android/bin/randroid")).read()
-    assert ":app:assemblePerfCopy" in rd and "built_apk perfCopy" in rd and ":app:assembleRelease >&2 || fail \"the release APK did not build\"" not in rd.split("device() {")[1].split("# --- the release check")[0]
+    device = rd.split("device() {")[1].split("# --- the release check")[0]
+    # His own app's release build is made in ONE place, the verb his order needs (CEO 2026-12-13), and that
+    # verb refuses without his words; every other device path builds the test copy.
+    own = device[device.index("    install-ceo-app)"):device.index("    net) exec")]
+    others = device.replace(own, "")
+    assert ":app:assemblePerfCopy" in rd and "built_apk perfCopy" in rd and ":app:assembleRelease" not in others, others
+    assert ":app:assembleRelease" in own and '[ -n "$order" ] || fail' in own and "speed_gate ||" in own, own
     import physical
     assert physical.PACKAGE == test_copy.TEST_PACKAGE_ANDROID
     import phone_net

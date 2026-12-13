@@ -178,13 +178,18 @@ was made once by `richos-hq/scripts/make-android-upload-key.py`, which refuses t
 setup note is `richos-hq/docs/operations/2026-09-23-richconnect-android-upload-key.md`.
 
 **Version numbers.** `versionName` (what a person reads in Play and in Settings) is set by hand in
-`app/build.gradle.kts` for a release; debug builds add `-dev`. `versionCode` (what Play compares) is
-**1 for every development build** and, for a bundle, **the number of whole minutes from
-2026-01-01T00:00Z (UTC) to the moment `bundle` ran**. So every bundle made later has a higher code,
-whatever commit or branch it came from, which is the only rule Play enforces (a new upload's code
-must exceed every earlier one). It stays below Play's limit of 2,100,000,000 for about 4,000
-years. Two bundles in the same minute share a code; Play refuses the second, which is the right
-outcome. The receipt names the commit each code was built from.
+`app/build.gradle.kts` for a release (1.0.1 since 2026-12-13); debug builds add `-dev`. `versionCode`, the
+build number (what Play and the update notice compare and what `randroid device build` reads off a
+phone), is set by the build itself for **every** build (debug, release, the test copy and the twin): the
+whole seconds from 2026-01-01T00:00Z (UTC) to the committer time of the newest commit that changed this
+folder (`git log -1 --format=%ct -- richos/mobile/native-android`). The same app code always carries the
+same number, so the debuggable twin and the release build it is put over match and Gradle's caches
+survive commits elsewhere; every later change to the app numbers it higher.
+Every number (about 30 million in December 2026) is above every code the earlier bundles had (whole
+minutes since 2026-01-01, about 500,000 then) and Play's limit of 2,100,000,000 is reached in 2092. Two
+bundles of the same commit share a number; Play refuses the second, which is the right outcome. Nothing
+about it is raised by hand. `review-walk` builds from an exported copy with no Git, so it names the
+checkout and commit (`-Prichos.sourceRepo`, `-Prichos.sourceCommit`).
 
 **The icon.** `node release/make-app-icon.cjs` writes the adaptive launcher icon (background, foreground
 and the Android 13 themed-icon monochrome layer) and `release/play-store-icon-512.png`, the Play
