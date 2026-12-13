@@ -1,7 +1,7 @@
 # RichConnect review host (hosted mock backend for App Review and Play review)
 
 **Deployed 2026-10-03; redeployed 2026-12-13** as the Worker `richconnect-review` (version
-`19f8cc67`, source stamp `7ef2c490b5be6c27`, reconciled with that day's Mac; see "What a review host
+`b66f28f6`, source stamp `d6b299f2b8cc636b`, reconciled with that day's Mac; see "What a review host
 does, exactly") in the Cloudflare account that runs the Connect Worker. Live names: access page
 `https://mobile-app-review.richos.dev/`, review hosts `apple-review.richos.dev` and
 `google-review.richos.dev` (two, not three: the Connect Worker had 8 of its 10 lifetime host records
