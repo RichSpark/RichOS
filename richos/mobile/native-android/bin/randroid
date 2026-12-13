@@ -69,6 +69,12 @@
 #       install [APK]                   the release APK (default: `randroid build release`'s), over
 #                                       the installed app with `adb install -r`, data kept; refuses a
 #                                       debuggable APK; stamps it for `device perf`
+#       install-ceo-app --ceo-order WORDS [--expect-commit SHA]
+#                                       ONLY on the CEO's order: HIS RichConnect (dev.richos.connect), this
+#                                       checkout's committed release build, refused without the speed gate's
+#                                       pass for this app code (§106), over his app with install -r (data
+#                                       kept, never opened); reads back version, build number, first install
+#                                       and data size before and after
 #       seed [TWIN_APK] [perf args]     the made-up conversation through the release build's
 #                                       debuggable twin (perf.py --seed-twin; the twin is replaced by
 #                                       the release build in the same call). Without TWIN_APK the
@@ -527,6 +533,41 @@ PY
       # The build and the stamp above need no phone; only the install holds it.
       exec "${hold[@]}" python3 "$phys" android-install --adb "$ADB" --serial "$serial" --apk "$apk" \
         --aapt2 "${RANDROID_AAPT2:-$ANDROID_HOME/build-tools/36.0.0/aapt2}" ;;
+    install-ceo-app)
+      # THE CEO'S OWN RichConnect (dev.richos.connect), only on his order (CEO 2026-12-13: "get the most
+      # up-to-date version installed on both of my phones"): this checkout's committed release build, signed
+      # with the upload key, passed by the speed gate (§106) for this exact app code, installed over his app
+      # with install -r (his data kept) and never opened. Nothing automatic calls this verb.
+      local order="" expect=""
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --ceo-order) order="${2:-}"; shift 2 || shift $# ;;
+          --expect-commit) expect="${2:-}"; shift 2 || shift $# ;;
+          *) fail "unknown install-ceo-app option '$1'; see randroid --help" ;;
+        esac
+      done
+      [ -n "$order" ] || fail "install-ceo-app touches the CEO's own app, which only his order allows: --ceo-order '<his words>'" 2
+      upload_key_present || fail "REFUSED: his app is signed with the upload key; run through richos-hq scripts/with-android-signing.py" 3
+      speed_gate || fail "$SPEED_REFUSAL" 3
+      local fb=()
+      if ! firebase_present && [ -f "$FIREBASE_WRAPPER" ]; then fb=(python3 "$FIREBASE_WRAPPER"); fi
+      need_java
+      ${fb[@]+"${fb[@]}"} "${GRADLE[@]}" -q --no-configuration-cache :app:assembleRelease >&2 || fail "the release APK did not build"
+      local apk; apk="$(built_apk release)" || fail "no release APK recorded in output-metadata.json"
+      python3 "$perf" stamp --artifact "$apk" --checkout "$HERE/../../.." --paths richos/mobile/native-android \
+        > "$apk.stamp.json" || fail "could not stamp $apk"
+      python3 - "$apk.stamp.json" "${expect:-HEAD}" "$HERE" <<'PY' || exit 3
+import json, subprocess, sys
+stamp, want, here = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
+if want == "HEAD":
+    want = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+if len(want) < 7 or not str(stamp.get("commit", "")).startswith(want) or stamp.get("dirty"):
+    print(json.dumps({"ok": False, "refused": f"freshness mismatch: the APK was built from {stamp.get('commit')} "
+                      f"(uncommitted changes: {stamp.get('dirty')}), not {want}; nothing was installed"}), file=sys.stderr)
+    sys.exit(1)
+PY
+      exec "${hold[@]}" python3 "$phys" android-install-ceo-app --adb "$ADB" --serial "$serial" --apk "$apk" \
+        --aapt2 "${RANDROID_AAPT2:-$ANDROID_HOME/build-tools/36.0.0/aapt2}" --ceo-order "$order" ;;
     net) exec "${hold[@]}" python3 "$phys" android-net --adb "$ADB" --serial "$serial" ;;
     condition) exec "${hold[@]}" python3 "$phys" android-condition --adb "$ADB" --serial "$serial" --seconds 30 "$@" ;;
     record) exec "${hold[@]}" python3 "$phys" android-record --adb "$ADB" --serial "$serial" --out "${1:?record FILE.mp4}" "${@:2}" ;;
