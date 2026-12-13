@@ -56,6 +56,8 @@ extension Action: Codable {
         var status: Notifications.Status?
         var update: UpdateNotice?
         var voicePaused: Bool?
+        /// `update-policy` only; absent means text is not paused.
+        var textPaused: Bool?
         var limits: AttachmentLimits?
         var hostId: String?
         var intake: SharedIntake?
@@ -89,7 +91,7 @@ extension Action: Codable {
         "send-kept", "discard-kept", "record-play",
         "notifications-enable", "notifications-result", "notifications-disable", "dismiss-notification-offer",
         "notifications-previews", "forget-request", "forget-pair", "discard-and-forget", "settings",
-        "update-policy", "update-dismiss", "update-open", "support", "check-updates", "privacy-policy",
+        "update-policy", "update-dismiss", "update-open", "update-recheck", "support", "check-updates", "privacy-policy",
         "attach-menu-open", "attach-menu-close", "attach-pick", "attach-picked", "attach-refused", "attach-denied",
         "attach-remove", "attach-notice-dismiss",
     ]
@@ -202,11 +204,12 @@ extension Action: Codable {
             self = .confirmForget
         case "discard-and-forget": self = .discardUnsentAndForget
         case "settings": self = .openSystemSettings
-        case "update-policy": self = .updatePolicy(w.update, voicePaused: try need(w.voicePaused, "voicePaused"))
+        case "update-policy": self = .updatePolicy(w.update, voicePaused: try need(w.voicePaused, "voicePaused"), textPaused: w.textPaused ?? false)
         case "update-dismiss": self = .dismissUpdate
         case "update-open": self = .openAppStore
         case "support": self = .openSupport
         case "check-updates": self = .checkForUpdates
+        case "update-recheck": self = .recheckUpdate
         case "privacy-policy": self = .openPrivacyPolicy
         case "attach-menu-open": self = .openAttachMenu
         case "attach-menu-close": self = .closeAttachMenu
@@ -317,11 +320,12 @@ extension Action: Codable {
         case .confirmForget: w = Wire("forget-pair"); w.confirm = true
         case .discardUnsentAndForget: w = Wire("discard-and-forget")
         case .openSystemSettings: w = Wire("settings")
-        case .updatePolicy(let n, let paused): w = Wire("update-policy"); w.update = n; w.voicePaused = paused
+        case .updatePolicy(let n, let paused, let text): w = Wire("update-policy"); w.update = n; w.voicePaused = paused; w.textPaused = text ? true : nil
         case .dismissUpdate: w = Wire("update-dismiss")
         case .openAppStore: w = Wire("update-open")
         case .openSupport: w = Wire("support")
         case .checkForUpdates: w = Wire("check-updates")
+        case .recheckUpdate: w = Wire("update-recheck")
         case .openPrivacyPolicy: w = Wire("privacy-policy")
         case .openAttachMenu: w = Wire("attach-menu-open")
         case .closeAttachMenu: w = Wire("attach-menu-close")

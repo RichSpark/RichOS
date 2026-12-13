@@ -62,6 +62,7 @@ public enum TickSchedule {
         case .phoneOffline?, .incompatible?: return nil
         default: break
         }
-        return s.outbox.first(where: { $0.state == .waiting })?.notBefore
+        guard let head = s.outbox.first(where: { $0.state == .waiting }), !ConversationReducer.heldByPolicy(s, head) else { return nil }
+        return head.notBefore
     }
 }

@@ -16,6 +16,16 @@ struct ScreenModel: Equatable, Sendable {
     var dialog: Dialog?
     var sheet: Sheet?
     var banner: UpdateBanner?
+    /// The update banner over a pairing screen, which has no header of its own to put it under: so a
+    /// person who opens the app to pair is told too. Never over the required-update or newer-app
+    /// screens (they are the notice), nor over the camera.
+    var takeoverBanner: UpdateBanner? {
+        guard let banner, let takeover, scanner == nil else { return nil }
+        switch takeover {
+        case .updateRequired, .pairStale: return nil
+        default: return banner
+        }
+    }
     var thread = Transcript()
     /// A file Rich attached, open in the phone's viewer (round 36 "Phone: opened"); nil otherwise.
     var fileViewer: FileViewer?
@@ -247,6 +257,7 @@ struct ScreenModel: Equatable, Sendable {
         case tooLong(limit: Int)
         case outboxFull(limit: Int)
         case attachLimit
+        case sendingPaused
         var text: String {
             switch self {
             case .tooShort: return "Hold the button while you speak. Release to send."
@@ -256,6 +267,7 @@ struct ScreenModel: Equatable, Sendable {
             case .outboxFull(let limit):
                 return "\(limit) messages are already waiting on this phone. Send or discard some first."
             case .attachLimit: return "Up to 10 at a time. Send these, then add more."
+            case .sendingPaused: return "Sending is paused for now. Your draft is kept."
             }
         }
     }
@@ -463,6 +475,7 @@ extension ScreenModel {
         case .tooLong(let limit)?: toast = .tooLong(limit: limit)
         case .outboxFull(let limit)?: toast = .outboxFull(limit: limit)
         case .attachLimit?: toast = .attachLimit
+        case .sendingPaused?: toast = .sendingPaused
         case nil: break
         }
 

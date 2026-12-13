@@ -147,8 +147,10 @@ enum Intent: Equatable, Sendable {
         case .setPreviews(let on): return .setPreviews(on)
         case .openAppStore: return .openAppStore
         case .openSupport: return .openSupport
-        // On iPhone updates come from the App Store: both ask it (App Store listing drafts, blocker 4).
-        case .checkForUpdates, .checkAgain: return .checkForUpdates
+        // Settings' row: on iPhone updates come from the App Store (App Store listing drafts, blocker 4).
+        case .checkForUpdates: return .checkForUpdates
+        // The update dialog's "Check again": the policy is asked again, in place.
+        case .checkAgain: return .recheckUpdate
         case .openPrivacyPolicy: return .openPrivacyPolicy
         case .updateLater: return .dismissUpdate
         case .setAppearance(let appearance): return .setAppearance(appearance)

@@ -14,28 +14,17 @@ struct DialogView: View {
             palette.scrim.ignoresSafeArea()
                 .onTapGesture { send(safeWayOut) }
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(title)
-                    .type(Typography.dialogTitle)
-                    .foregroundStyle(palette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 10)
-                    .accessibilityAddTraits(.isHeader)
-                ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, p in
-                    Text(p.text)
-                        .type(p.soft ? Typography.read : Typography.body)
-                        .foregroundStyle(p.soft ? palette.inkSoft : palette.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, index == 0 ? 0 : 8)
-                }
-                VStack(spacing: 6) { actions }
-                    .padding(.top, 18)
+            // Taller than the screen (an update notice may carry 1,200 characters), the card scrolls
+            // and its actions stay reachable at the end of it, as Android's `Dialog` does
+            // (`Sheets.kt` `.verticalScroll`); shorter, it keeps its own height.
+            ViewThatFits(in: .vertical) {
+                card
+                ScrollView { card }.scrollBounceBehavior(.basedOnSize)
             }
-            .padding(.top, 24).padding(.horizontal, 22).padding(.bottom, 18)
             .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(palette.ground)
                 .shadow(color: .black.opacity(palette.appearance == .dark ? 0.6 : 0.25), radius: 30, y: 30))
             .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(palette.lineFaint, lineWidth: 1))
-            .padding(.horizontal, 22)
+            .padding(.horizontal, 22).padding(.vertical, 16)
             .scaleEffect(shown ? 1 : 0.9)
             .opacity(shown ? 1 : 0)
             .accessibilityElement(children: .contain)
@@ -44,6 +33,27 @@ struct DialogView: View {
             .accessibilityIdentifier("dialog")
         }
         .onAppear { withAnimation(Motion.dialog) { shown = true } }
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .type(Typography.dialogTitle)
+                .foregroundStyle(palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 10)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, p in
+                Text(p.text)
+                    .type(p.soft ? Typography.read : Typography.body)
+                    .foregroundStyle(p.soft ? palette.inkSoft : palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, index == 0 ? 0 : 8)
+            }
+            VStack(spacing: 6) { actions }
+                .padding(.top, 18)
+        }
+        .padding(.top, 24).padding(.horizontal, 22).padding(.bottom, 18)
     }
 
     private var title: String {
@@ -342,12 +352,14 @@ struct UpdateBannerView: View {
                 .foregroundStyle(palette.accentGlyph)
                 .frame(width: 40, height: 40)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.ground))
-            VStack(alignment: .leading, spacing: 0) {
-                Text("RichConnect \(banner.version) is ready").type(Typography.body.weight(600)).foregroundStyle(palette.ink)
-                Text(banner.message).type(Typography.read.lineHeight(1.3)).foregroundStyle(palette.inkSoft)
+            // A long message (the service allows 1,200 characters) scrolls inside the card instead of
+            // growing it past the screen, so Update stays beside it and on screen.
+            HeightCap(maxHeight: Self.textMaxHeight) {
+                ViewThatFits(in: .vertical) {
+                    text
+                    ScrollView { text }.scrollBounceBehavior(.basedOnSize)
+                }
             }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
             Button { send(.openAppStore) } label: { Text("Update") }
                 .buttonStyle(RButtonStyle(kind: .primary, compact: true))
                 .accessibilityLabel("Update RichConnect in the App Store")
@@ -357,5 +369,35 @@ struct UpdateBannerView: View {
         .floatingSurface(palette, radius: 18)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("update.banner")
+    }
+
+    /// The heading and about five lines of the message at the default text size: a fifth of the
+    /// iPhone SE's 667 pt, the smallest screen this app supports.
+    static let textMaxHeight: CGFloat = 134
+
+    private var text: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("RichConnect \(banner.version) is ready").type(Typography.body.weight(600)).foregroundStyle(palette.ink)
+            Text(banner.message).type(Typography.read.lineHeight(1.3)).foregroundStyle(palette.inkSoft)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        // It takes the row's free width itself, as the Spacer after it did.
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Lays its one view out at its own height, but never taller than `maxHeight`; a `.frame(maxHeight:)`
+/// would instead take the whole height it is offered, short content included.
+struct HeightCap: Layout {
+    let maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let own = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: own.width, height: min(own.height, maxHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

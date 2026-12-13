@@ -175,12 +175,15 @@ public enum Action: Equatable, Sendable {
     case openSystemSettings
     // update notices (group 10)
     /// The hosted policy's verdict for this app version (contract §5.10).
-    case updatePolicy(UpdateNotice?, voicePaused: Bool)
+    case updatePolicy(UpdateNotice?, voicePaused: Bool, textPaused: Bool = false)
     case dismissUpdate
     case openAppStore
     case openSupport
     /// Settings, "Check for updates": on iPhone updates come from the App Store, so it opens the listing.
     case checkForUpdates
+    /// The update dialog's "Check again": asks the update policy again, in place, without leaving the
+    /// app (`core/client.js` refreshes the policy). The app's update check does the asking.
+    case recheckUpdate
     /// Settings, "Privacy policy" (Apple 5.1.1(i): a link inside the app).
     case openPrivacyPolicy
     // photos and files (round 12.1 groups 12-17)
@@ -355,7 +358,7 @@ public enum Reducer {
         case .turnOnNotifications, .notificationsResult, .turnOffNotifications, .dismissNotificationOffer, .setPreviews,
              .forgetPairing, .confirmForget, .discardUnsentAndForget, .openSystemSettings:
             SettingsReducer.reduce(&next, action, &effects)
-        case .updatePolicy, .dismissUpdate, .openAppStore, .openSupport, .checkForUpdates, .openPrivacyPolicy:
+        case .updatePolicy, .dismissUpdate, .openAppStore, .openSupport, .checkForUpdates, .recheckUpdate, .openPrivacyPolicy:
             UpdateReducer.reduce(&next, action, &effects)
         case .openAttachMenu, .closeAttachMenu, .pickAttachments, .attachmentsPicked, .attachmentRefused, .attachPermissionDenied,
              .removePendingAttachment, .dismissAttachNotice:

@@ -17,6 +17,8 @@ struct RichOSNativeApp: App {
     @State private var store: AppStore?
     @State private var platform: PlatformEffects?
     @State private var networkMonitor = NetworkMonitor()
+    /// The hosted update policy's check, Release builds only (`UpdateCheck`); `nil` in Debug.
+    @State private var updates: UpdatePolicyController?
 
     /// The app's first line of code: `LaunchTiming` notes the process's start here, only on a phone
     /// being measured (one file-existence check otherwise); and the saved state starts loading here
@@ -70,7 +72,13 @@ struct RichOSNativeApp: App {
         WindowGroup {
             Group {
                 if let store {
-                    RootView(state: store.state, send: { store.send($0) })
+                    RootView(state: store.state, send: { action in
+                        store.send(action)
+                        // "Later" on an update notice: the check keeps it put off for the policy's time.
+                        if case .dismissUpdate = action { updates?.dismiss() }
+                        // "Check again" on the update dialog: the policy is asked again now.
+                        if case .recheckUpdate = action, let updates { Task { await updates.refresh(signal: true) } }
+                    })
                         // Install lifecycle observation only once the store exists. The launch
                         // task can suspend across activation, so its captured scenePhase is stale.
                         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -80,13 +88,20 @@ struct RichOSNativeApp: App {
                                 mirrorPermissions(into: store)
                                 store.followPhone(SystemAppearance.current())
                                 store.becameActive(at: SystemClock().nowMs())
+                                updates?.start()
                                 Task { await ShareIntake.takeWaiting(into: store, nowMs: SystemClock().nowMs()) }
                             case .background:
                                 networkMonitor.stop()
                                 store.wentToBackground(at: SystemClock().nowMs())
+                                updates?.stop()
                             default: break
                             }
                         }
+                        // No banner or dialog pops over a recording or a send; the check is told when
+                        // one starts or ends.
+                        .onChange(of: UpdatePolicyController.isBusy(store.state)) { _, _ in updates?.reevaluate() }
+                        // Forget and pairing again start the core's state afresh, notice included.
+                        .onChange(of: store.state.pairing) { _, _ in updates?.resync() }
                         .overlay(alignment: .topLeading) { usefulMarker(store) }
                         .safeAreaInset(edge: .top) {
                             if let problem = store.persistenceProblem ?? store.recordingProblem {
@@ -112,6 +127,15 @@ struct RichOSNativeApp: App {
                 // Started at the app's first line of code (Boot), so usually already loaded here.
                 let boot = await Boot.loaded()
                 let loaded = boot.store, platform = boot.platform, network = boot.network
+                #if !DEBUG
+                // First, before anything can reach the core: the kept policy (read beside the saved
+                // state, off the main thread) is applied now, so a kept required update holds the outbox
+                // before the Mac's stream can open, and the first `.active` starts the check. Nothing on
+                // screen waits for the network (CEO §105).
+                let check = UpdateCheck.make(store: loaded)
+                check.restore(from: boot.updateRecord)
+                updates = check
+                #endif
                 // iOS's few seconds after Home for a message already sent (iPhone walk D3).
                 loaded.backgroundContinuation = BackgroundSendTime()
                 platform.dispatch = { loaded.receive($0) }
@@ -194,6 +218,8 @@ enum Boot {
         let store: AppStore
         let platform: PlatformEffects
         let network: NetworkEffects
+        /// The update check's kept policy (`UpdateCheck.recordFile`), or nil.
+        let updateRecord: Data?
     }
 
     private static var load: Task<Loaded, Never>?
@@ -248,9 +274,11 @@ enum Boot {
             // Creating the directory and marking it out of backups is disk work: off the main thread,
             // so a slow disk can never hold the frames the window draws meanwhile (LaunchRoot).
             let storage = await Task.detached(priority: .userInitiated) { AppStore.defaultStorage() }.value
+            let record = UpdateCheck.recordFile
+            async let updateRecord = Task.detached(priority: .userInitiated) { try? Data(contentsOf: record) }.value
             let store = await AppStore.launch(storage: storage, effects: effects, performance: PerformanceMarks.record)
             LaunchTiming.record("state-loaded")
-            return Loaded(store: store, platform: platform, network: network)
+            return Loaded(store: store, platform: platform, network: network, updateRecord: await updateRecord)
         }
     }
 
