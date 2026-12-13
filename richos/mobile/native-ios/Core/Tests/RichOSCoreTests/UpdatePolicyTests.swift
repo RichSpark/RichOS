@@ -53,6 +53,23 @@ import Testing
         c = Self.client; c.version = "1.1.0"; c.build = "3"; #expect(try Self.mode(Self.policy(), c) == .none)
     }
 
+    /// Builds are numbered by the app's newest commit time (Release/build-number.sh): seconds since
+    /// 2026-01-01, about 30 million in December 2026. Every installed build of an older commit, and
+    /// every 1.0.0 (1) from before the scheme, is offered the newer release; the release itself is not.
+    @Test func commitTimeBuildNumbersCompareAsNumbers() throws {
+        let newer: (inout [String: Any]) -> Void = {
+            $0["latest"] = ["version": "1.0.1", "build": "29923712", "minimumOS": "16.7", "appId": "6818948353",
+                            "storefronts": ["GBR"], "verifiedAt": Self.iso(Self.at)]
+        }
+        var c = Self.client
+        c.version = "1.0.0"; c.build = "1"; #expect(try Self.mode(Self.policy(newer), c) == .banner)
+        c.version = "1.0.1"; c.build = "29900000"; #expect(try Self.mode(Self.policy(newer), c) == .banner)
+        // Fewer digits but an older build: compared as numbers, never as text ("9..." sorts after "2...").
+        c.build = "9999999"; #expect(try Self.mode(Self.policy(newer), c) == .banner)
+        c.build = "29923712"; #expect(try Self.mode(Self.policy(newer), c) == .none)
+        c.build = "29999999"; #expect(try Self.mode(Self.policy(newer), c) == .none)
+    }
+
     @Test func invalidPoliciesAreRefused() {
         let bad: [(inout [String: Any]) -> Void] = [
             { $0["latest"] = NSNull() },
