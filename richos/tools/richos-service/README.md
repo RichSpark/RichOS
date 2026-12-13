@@ -7,7 +7,7 @@ front-ends (extension today; Mac + Windows companions in P2/P3), **one capture�
 one reliability model.
 
 P1 delivers three things the MV3 extension structurally cannot do itself — run Whisper, write
-outside Downloads, and watch the browser from outside it:
+outside Downloads and watch the browser from outside it:
 
 1. **Native-messaging host** — Chrome hands audio/health/caption/heartbeat/lifecycle messages to the
    local service over stdio; the host writes the contract directory **directly into the loro drop
@@ -32,7 +32,8 @@ consumes only this and knows nothing about how the audio was captured.
 ```
 wiki/raw/meetings/<sessionId>/
   session.json         written at call START (status "open"), rewritten "closed" at end
-  audio-part-NN.<ext>  2-channel audio, one or more self-contained parts (Opus/WebM, Ogg, or WAV)
+  audio-part-NN.<ext>  2-channel audio, one or more self-contained parts (Opus/WebM, Ogg, or WAV;
+                       a processed call's WAV part is replaced by an M4A copy, `store-audio`)
   health.ndjson        one JSON record per second (per-channel levels, byte growth, state)
   captions.ndjson      OPTIONAL — browser surfaces only; one line per caption revision
   transcript.md        written by the pipeline post-call (absent until then)
@@ -42,7 +43,7 @@ _ingest.jsonl          drop-zone-level ledger: one line per (sessionId, modelRun
 
 **Audio invariant (every surface MUST honor):** exactly **two channels, LEFT = me (microphone),
 RIGHT = others (system/tab)**. Never a pre-mix — this gives free "me vs them" separation with no
-diarization model, and lets the pipeline transcribe each channel independently. Codec is not
+diarization model and lets the pipeline transcribe each channel independently. Codec is not
 mandated (ffmpeg normalizes anything); sample rate ≥ 16 kHz; parts are self-contained. In-person
 capture may put both voices on LEFT — the split degrades to single-channel gracefully.
 
@@ -93,6 +94,10 @@ session dir (closed)
                       contract. Loads loro/entities.json by default; missing file => identity.
  6. EMIT              transcript.md + verification.json; pipeline.status="ready";
                       append _ingest.jsonl (idempotent); RETAIN audio for re-transcription
+ 7. STORE             `store-audio`, run by the app once the call's notes are made (and at launch
+                      for older calls): each WAV part -> one AAC-LC M4A copy (48 kbit/s per channel),
+                      me.wav / others.wav removed; re-transcription decodes the copy
+                      (lib/audio-storage.js)
 ```
 
 Default model **`large-v3-turbo-q5_0`** since 2026-09-10 — the CEO decision page §10, decided by
@@ -115,7 +120,7 @@ Executed 2026-09-10 against the live host, so this is not a path that only exist
 ## Model integrity — a pinned sha256, not a byte count
 
 Every model RichOS may download is listed in [`engine/voice/models/model-pins.json`](../../engine/voice/models/model-pins.json) with
-its exact byte count, its exact sha256, and **where that hash came from**. The table is source: it
+its exact byte count, its exact sha256 and **where that hash came from**. The table is source: it
 is never refreshed at run time, because a hash fetched from the same server it authenticates is not
 a check. `richos/tools/richos-hud/fetch-dictation-models.sh` reads the same file — the test suite asserts
 the two readers produce the same table field for field, which is what makes "one place" true rather
@@ -123,7 +128,7 @@ than intended.
 
 As of 2026-08-31, five of the six pins agree with a real file on this machine as well as with
 HuggingFace's `x-linked-etag` header. `small.en-q5_1` is the one pin nothing but HuggingFace
-vouches for, and the table says so in those words.
+vouches for and the table says so in those words.
 
 **What the fetcher does, in order:** verify anything already installed → check free disk (model
 + 10%) before a byte is requested → resume or restart → stream to `<name>.part`, never to the real
@@ -133,14 +138,14 @@ name → size, GGML magic, then sha256 over every byte → `rename()` only then.
 back as a web page, which is what hotel wifi does" sends him to the wifi login page:** a captive
 portal (including one that pads its login page to the exact pinned length), an empty download, a
 truncated one, an error message served as a `.bin`, a gzip or zip body, an unknown magic number,
-a wrong-size file, a full disk, an unpinned model, and the one a size-and-magic check can never
+a wrong-size file, a full disk, an unpinned model and the one a size-and-magic check can never
 see — right size, right magic, wrong bytes.
 
-**Resumability: YES, and here is the exact behaviour.** A failed 1.5 GB download does *not* start
+**Resumability: YES and here is the exact behaviour.** A failed 1.5 GB download does *not* start
 over. The `.part` file is kept and the next attempt sends `Range: bytes=<n>-`. Three cases restart
 instead, each because resuming would be wrong rather than merely slow: a partial at or past the
 pinned size, a partial that does not begin with the GGML magic (otherwise a login page becomes the
-first 3 KB of a right-length "model"), and a server that answers a `Range` request with `200` and
+first 3 KB of a right-length "model") and a server that answers a `Range` request with `200` and
 the whole body. A file that fails its **hash** is deleted, never resumed and never quarantined —
 those bytes are not a prefix of anything — and it is never retried automatically, because retrying
 a corrupted download in a loop is how a transient CDN fault becomes a support ticket. A dropped
@@ -162,10 +167,10 @@ argument, which was always the load-bearing one.) `whisperVersion()` returned th
 `'whisper.cpp (whisper-cli)'` on every run ever made, so nothing in the record could notice.
 
 **Two tiers, deliberately unequal.** Model weights are pinned **in source** and a mismatch
-**REFUSES** — the pin table has upstream plus a witness on disk behind it, and the fetch path
+**REFUSES** — the pin table has upstream plus a witness on disk behind it and the fetch path
 already refuses on the same hash. `whisper-cli` and the ggml backends are locked **per machine** on
 first use (`~/.config/richos/whisper-toolchain.lock.json`) and a mismatch **WARNS**, naming both
-identities — a Homebrew bottle's hash cannot be pinned in source across arch and OS version, and a
+identities — a Homebrew bottle's hash cannot be pinned in source across arch and OS version and a
 routine `brew upgrade` must not leave an already-captured call untranscribable.
 `RICHOS_WHISPER_STRICT_TOOLCHAIN=1` makes every warning a refusal. First install: records and
 proceeds, because there is nothing to be wrong about yet.
@@ -232,7 +237,7 @@ node bin/richos-service.js dictation-retention [--apply]        # what it costs,
 ### `bin/richos-evidence.mjs` — the evidence lookup, as a process
 
 A SECOND entry point, deliberately separate from `richos-service.js`: one read-only verb, one
-JSON object on stdout, and no shared state with the pipeline. It is the door the Rust app knocks
+JSON object on stdout and no shared state with the pipeline. It is the door the Rust app knocks
 on when a compiled memory slice says memory did not answer.
 
 ```
@@ -250,7 +255,7 @@ compiler's labels.
 is right when a person is standing at a terminal and wrong for a child process launched with an
 empty environment — it would read whichever corpus happens to sit there and exit 0 either way.
 So `--zone` or `--corpus` is required (or `RICHOS_WORKSPACE_ZONE` / `LORO_CORPUS` in the
-environment), and neither is exit 2 with the reason on stderr, having read nothing.
+environment) and neither is exit 2 with the reason on stderr, having read nothing.
 
 Exit codes, which a caller branches on: **0** a completed lookup, found or not; **2** usage or
 no zone; **3** the lookup itself threw. A throw is never an empty block — a caller that read
@@ -310,7 +315,7 @@ node test/cross-surface-e2e.mjs # REAL: BOTH surfaces (extension + macOS compani
 A calendar typed by hand cannot exercise promotion. Five meetings added by hand to the CEO's own
 Workspace calendar synced perfectly and were all held as `solo block, no attendees or description` —
 correctly, because a block a person types for himself has no attendees and no description. So the
-fixtures are designed against the promotion rules, and they are reproducible:
+fixtures are designed against the promotion rules and they are reproducible:
 
 ```
 node bin/richos-service.js workspace seed-calendar --account you@co.com --dry-run   # the table, no writes
@@ -320,16 +325,16 @@ node test/calendar-seed-acceptance.mjs                                          
 node bin/richos-service.js workspace seed-calendar --account you@co.com --teardown  # remove all of it
 ```
 
-**Its consent is separate, and the product's grant stays read-only.** `seed-calendar` writes, so it
+**Its consent is separate and the product's grant stays read-only.** `seed-calendar` writes, so it
 asks for `https://www.googleapis.com/auth/calendar` on its own consent screen and keeps that grant in
 its own keychain item — service `com.richos.workspace.google.seed`. Nothing in the sync path reads
-that service: `status` does not list it, `disconnect` does not remove it, and `GOOGLE_SCOPES` in
+that service: `status` does not list it, `disconnect` does not remove it and `GOOGLE_SCOPES` in
 `lib/config.js` is untouched, so no adapter can reach a write scope. The scope is `calendar` rather
-than the narrower `calendar.events` because creating the second `RichOS test` calendar, and reading
+than the narrower `calendar.events` because creating the second `RichOS test` calendar and reading
 `calendars/primary` to verify whose consent arrived, are not authorized by `calendar.events`.
 
 **`--teardown` removes everything it made** — every event carrying `richos-seed=<set>`, the
-`RichOS test` calendar if this tool created it, the manifest, and the grant itself (revoked at Google
+`RichOS test` calendar if this tool created it, the manifest and the grant itself (revoked at Google
 before the keychain item is deleted). Evidence a sync already wrote is left alone; `workspace repair
 --since` is the command that undoes a sync run.
 
@@ -362,7 +367,7 @@ against a Google that keeps state, with no account and no network, which is how 
   not an identity pass. It loads `loro/entities.json` via `lib/entities.js` and fixes mangled
   names/jargon — curated exact manglings + conservative guarded fuzzy → canonical — at **precision
   1.0 / recall 1.0** on the planted test set with **zero** false positives on control text
-  (`test/run.js`), and produces a corrected `transcript.md` end-to-end through the real
+  (`test/run.js`) and produces a corrected `transcript.md` end-to-end through the real
   ffmpeg+whisper pipeline (`test/e2e.mjs`). The `correct()` contract shape is unchanged (a body swap).
   The **loro-memory seam** is `lib/entities.js`: swap the file for a structured queryable loro entity
   memory there, nothing else changes.
@@ -375,7 +380,7 @@ against a Google that keeps state, with no account and no network, which is how 
 - **Native-messaging-rewire decision — DEFERRED (unchanged from P1):** the extension→service audio
   transport swap still requires a live-browser E2E to prove safe, which cannot be run here (no live
   browser on this box). Per the no-half-baked rule it is **NOT flipped on** — the Downloads path
-  remains the extension default, the host + client seam remain fully ready, and P4 adds only the
+  remains the extension default, the host + client seam remain fully ready and P4 adds only the
   ownership handshake on top of that seam (also fully unit-tested). Flip it on only with its browser E2E.
 - **Deferred to P5 (unchanged):** `large-v3` opt-in tier + repetition guard; per-remote-speaker
   diarization; the actual per-process tap-exclusion mechanism on the companion (coordination hands
@@ -413,9 +418,9 @@ Full tiering + hardware guidance: the P5 model-tiering note, 2026-08-24.
      faster) → the post-decode guard collapses any residual to **x1**; `turbo` stays **x1** unchanged.
   2. **Persistent insertion** — a fabricated ordinal marker prefixed onto many otherwise-distinct
      segments (`large-v3-turbo`, 59 of 88 segments on 11 min of noisy audio, 3/3 runs). **DETECTED,
-     NOT REPAIRED**, and that is deliberate: the captured fabricated span contains a real spoken
+     NOT REPAIRED** and that is deliberate: the captured fabricated span contains a real spoken
      "Zero.", so stripping the markers would delete a word the speaker said. Detection is loud —
-     a `log.alarm`, `pipeline.repetitionGuard.unrepaired`, and a plain-English `verification.warnings`
+     a `log.alarm`, `pipeline.repetitionGuard.unrepaired` and a plain-English `verification.warnings`
      line saying the fabricated text is **still in `transcript.md`**. Remedy is re-transcription.
   3. **Sliding-overlap stutter** — consecutive segments re-emitting the previous tail with shifted
      boundaries (`large-v3`, 1,979 reference words → 3,999, 110.86 % WER; the loop detector saw only
@@ -437,7 +442,7 @@ Full tiering + hardware guidance: the P5 model-tiering note, 2026-08-24.
      Runs FIRST, so fabricated filler cannot look like a loop to class 1. Needs the burst grid and
      is **inert without it** — `silenceProbed` in the record says which.
      **No decode parameter fixes this and that was measured, not assumed:** `-nth` is inert across
-     `0.01 … 0.9` (six byte-identical decodes), and `-lpt 0.0` removes 1 of 14 for +90 % wall time.
+     `0.01 … 0.9` (six byte-identical decodes) and `-lpt 0.0` removes 1 of 14 for +90 % wall time.
   Precision is the contract and the thresholds are set from measurement, not taste — across the 18
   clean turbo/`q5_0` transcripts of the 2026-08-26 benchmark the guard changes **nothing**; across
   the three **guest** channels of the 2026-08-29 corpus (28,275 words containing 217 immediate
@@ -447,9 +452,9 @@ Full tiering + hardware guidance: the P5 model-tiering note, 2026-08-24.
   starts eating a genuine backchannel hum spoken at the host's own speech median. The known blind
   spots, including that one, are enumerated in the module header rather than papered over.
 - **Deletion detector (`lib/deletion-guard.js`, pipeline stage 3.7), the class the guard above
-  cannot see:** all four hallucination classes are the model *saying too much*, and each leaves
+  cannot see:** all four hallucination classes are the model *saying too much* and each leaves
   evidence in the text. **Deletion leaves none** — the model emits nothing over real speech, with no
-  repetition, no marker, and **no confidence signal**: measured, the tokens either side of a
+  repetition, no marker and **no confidence signal**: measured, the tokens either side of a
   confirmed deletion carry 0.94–1.00 confidence. Any alarm built on confidence stays silent.
   - **The discriminator** (from the 2026-08-29 coverage measurement, unchanged): a physically
     detected speech burst of **≥ 1 s over which the run emitted no word at all**, where decoding
@@ -459,13 +464,13 @@ Full tiering + hardware guidance: the P5 model-tiering note, 2026-08-24.
     re-decode adjudicates every candidate.
   - **Five conditions, all required, all measured rather than chosen:** duration ≥ 1 s · ≥ 3
     *distinct informative* words back from the isolated decode (whisper emits "Thank you." over
-    proven silence, and a laugh six times over) · level within 24 dB of the **channel's** peak
+    proven silence and a laugh six times over) · level within 24 dB of the **channel's** peak
     (relative, never absolute) · the decode **stable across two paddings** (the one-model
     replacement for the measurement's two-model agreement) · and the recovered words appearing
     **nowhere in the surrounding transcript** — text that is present with the wrong timestamps is
-    `mistimed`, and a timing defect must never be reported as a deletion.
+    `mistimed` and a timing defect must never be reported as a deletion.
   - **DETECT-ONLY**, on the insertion class's precedent: a deletion cannot be repaired from here, so
-    the alarm names the span (`00:58:44–00:58:45`), quotes what came back, and points at the
+    the alarm names the span (`00:58:44–00:58:45`), quotes what came back and points at the
     retained audio. `pipeline.deletionGuard.unrepaired` + a plain-English `verification.warnings`
     line, in the **same vocabulary** as the insertion class.
   - **Cost is bounded by suspect spans, not by file length.** Only candidates are re-decoded, all of
@@ -485,12 +490,12 @@ Full tiering + hardware guidance: the P5 model-tiering note, 2026-08-24.
   - **The budget is physical and it was measured, not chosen.** A speech burst of known duration can
     carry only so many words: real conversational English runs **1.87–3.68 words per second of
     detected speech** (2026-08-29 Parakeet coverage brief), the 92-minute corpus's own 8 s windows
-    sit at medians of 2.88 and 2.51 w/s, and the 133 synthesized turns of the invented short-call
+    sit at medians of 2.88 and 2.51 w/s and the 133 synthesized turns of the invented short-call
     corpus — whose rate is known **by construction** — run 1.34–4.40 w/s. The 1.2 w/s floor is below
     every legitimate delivery in all three.
   - **The discriminator:** a window holding **≥ 8 s of detected speech inside ≤ 30 s of wall clock**,
     carrying **at least one** emitted word but far fewer than its budget, where decoding **that
-    window in isolation** returns substantially **more** words than the transcript claims, and those
+    window in isolation** returns substantially **more** words than the transcript claims and those
     words are **not already in the transcript beside it**. The isolated re-decode is the whole
     instrument: a density deficit alone is not evidence of anything, because people pause, trail off
     and deliver a line slowly for emphasis. **A slow, emphatic delivery re-decodes to the same few
@@ -503,9 +508,9 @@ Full tiering + hardware guidance: the P5 model-tiering note, 2026-08-24.
     returning ≥ 1.75× and ≥ +5 words, surviving repadding · and no **echo** of those words in the
     surrounding transcript (a collapsed retake and a timestamp defect are both `echoed`, neither is
     missing speech).
-  - **It cannot say the words present are WRONG, and never claims to.** Without a reference, "the
+  - **It cannot say the words present are WRONG and never claims to.** Without a reference, "the
     transcript holds fewer words than the audio carries" is the whole finding — consistent with
-    substitution, with partial deletion inside a covered burst, and with a paraphrasing collapse.
+    substitution, with partial deletion inside a covered burst and with a paraphrasing collapse.
     All three are the same defect to the reader and have the same remedy, so the verdict noun is
     `under-transcribed` and the word "substitution" appears in no verdict.
   - **The channel-level answer a per-window comparison cannot give:** when most of a channel is
@@ -515,7 +520,7 @@ Full tiering + hardware guidance: the P5 model-tiering note, 2026-08-24.
   - **DETECT-ONLY**, same precedent and same warnings vocabulary as 3.5 and 3.7.
     `RICHOS_SUBSTITUTION_GUARD=off` disables it. It changes no decode parameter, no tier and no
     `MODEL_TIERS` value. Blind spots — equal-length substitution, substitution that ADDS words,
-    anything shorter than a window, speech below the burst floor, and stretches too sparse in wall
+    anything shorter than a window, speech below the burst floor and stretches too sparse in wall
     time to form a window at all (`analyzedSpeechSec` vs `burstSeconds`, every run) — are enumerated
     in the module header.
 - **Diarization seam (`lib/diarize.js`, opt-in via `--`/`RICHOS_DIARIZE`), honest scope:** default
@@ -535,27 +540,27 @@ Full tiering + hardware guidance: the P5 model-tiering note, 2026-08-24.
 
 ---
 
-## The correction flywheel — dictation, and one shared vocabulary (landed 2026-08-29)
+## The correction flywheel — dictation and one shared vocabulary (landed 2026-08-29)
 
-`ceo-decisions.md` §7 decided **"ask, never infer"** on 2026-08-26, and it was unbuilt at both ends:
+`ceo-decisions.md` §7 decided **"ask, never infer"** on 2026-08-26 and it was unbuilt at both ends:
 open-wispr kept neither text nor audio, so nothing existed for a correction to be a correction *of*,
 and `entities.json` had exactly **one reader** — this pipeline — so a term the CEO taught the system
 once was right in his call transcripts and wrong in everything he dictated.
 
 **`correct-text` is the second reader.** open-wispr calls it between `whisper-cli` and the paste
-(`richos/tools/richos-hud/dictation-flywheel.patch`), and it calls `correctText()` — the exact function
+(`richos/tools/richos-hud/dictation-flywheel.patch`) and it calls `correctText()` — the exact function
 `lib/pipeline.js` calls. One corrector, so a word cannot be corrected one way in a transcript and
 another way in a dictation.
 
 **`lib/dictation.js` is the ask.** It produces QUESTIONS and has no `--apply` at any setting;
-`answerAsk()` is the only function in the module that changes what the system believes, and it
+`answerAsk()` is the only function in the module that changes what the system believes and it
 cannot be reached without a human answer. §7's three outcomes exactly: confirm learns; decline
 learns nothing and is asked again on the very next repeat; decline-and-never is permanent and
 inspectable. The gate gains a **phonetic leg**, because §7 named the shipped orthographic gate's own
 blind spot — it stays silent on exactly the worst ASR failures, the ones that sound close and are
 spelled far apart.
 
-**`lib/dictation-store.js` is the retention posture**, and it is stated rather than drifted into,
+**`lib/dictation-store.js` is the retention posture** and it is stated rather than drifted into,
 reusing the techy-mode journal's shape and its exact numbers:
 
 | tier | what | policy | measured cost |
@@ -569,7 +574,7 @@ eviction an `unlink` of a whole day file rather than a rewrite of the CEO's spee
 **Measured, not asserted** — `docs/measurements/correction-flywheel-2026-08-29/`. On an invented
 6-call corpus, one correction per channel per round: name consistency **19/24 → 21 → 23 → 24/24**,
 converging in three rounds, WER 3.15% → 2.31%, without touching `-mc`. Up-front prompt biasing was
-measured and **rejected**: it is byte-identically inert at the pipeline's `-mc 0`, and in dictation —
+measured and **rejected**: it is byte-identically inert at the pipeline's `-mc 0` and in dictation —
 where it is live — it raises exact hits while *costing* spelling consistency, because a
 probabilistic nudge can invent a new variant and a deterministic replacement cannot.
 
