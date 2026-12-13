@@ -51,6 +51,12 @@ export const MAX_STAGED_MESSAGES = 200;
 export const REPLY_DELAY_MS = 4000;
 /** The pause between streamed pieces of a demo reply. */
 export const DELTA_PAUSE_MS = 250;
+/**
+ * `device.rs` UNFINISHED_GRACE_MS: after They match on the access page, how long the phone has to
+ * use the pairing (its first ordinary request) before it is forgotten, measured from the window's
+ * end, as on the Mac. A phone that went away mid-pairing never holds the host's one place.
+ */
+export const UNFINISHED_GRACE_MS = PAIRING_WINDOW_MS;
 /** When a push delivery failed, the next attempt. Jobs still expire after an hour. */
 export const PUSH_RETRY_MS = 5 * 60_000;
 
@@ -147,6 +153,7 @@ export class Host {
 		let meta = await this.storage.get('meta');
 		if (!meta) meta = await this.seed();
 		this.meta = meta;
+		await this.addMissingSamples();
 		this.device = (await this.storage.get('device')) || null;
 		this.revoked = (await this.storage.get('revoked')) || [];
 		this.pairing = (await this.storage.get('pairing')) || null;
@@ -173,6 +180,21 @@ export class Host {
 	}
 
 	async saveMeta() { await this.storage.put('meta', this.meta); }
+
+	/**
+	 * A host seeded by an older deploy lacks the sample rows added since (the PDF Rich attached).
+	 * Each missing one is added to its conversation once, with a new cursor, as a Mac adds a row:
+	 * cursors only rise, so a phone holding the older rows takes it as new.
+	 */
+	async addMissingSamples() {
+		const now = this.now();
+		for (const sample of sampleRows(now, { push: Boolean(this.push) }).filter((r) => r.kind === 'file')) {
+			const rows = await this.rows(sample.thread_id);
+			if (rows.some((r) => r.id === sample.id)) continue;
+			await this.appendRow({ ...sample, cursor: this.nextCursor(), created_at: iso8601(now) });
+			await this.saveMeta();
+		}
+	}
 
 	async rows(threadId) { return (await this.storage.get(`rows:${threadId}`)) || []; }
 
@@ -295,6 +317,21 @@ export class Host {
 		if (this.device && this.device.active !== true && now > this.device.window_ends) {
 			await this.forget();
 			await this.say('expired');
+		} else if (this.device && this.device.active === true && this.device.completed === false && now > this.device.window_ends + UNFINISHED_GRACE_MS) {
+			// `device.rs` expire_lapsed, StoppedBy::UNFINISHED: pressed on the Mac, never used.
+			await this.forget();
+			await this.say('unfinished');
+		}
+	}
+
+	/**
+	 * `device.rs` verify step 5: the first ordinary signed request after the press is the phone
+	 * using the pairing, which completes it. Written once per pairing.
+	 */
+	async markCompleted() {
+		if (this.device && this.device.active === true && this.device.completed === false) {
+			this.device = { ...this.device, completed: true };
+			await this.storage.put('device', this.device);
 		}
 	}
 
@@ -363,6 +400,8 @@ export class Host {
 			fingerprint_confirmed: false,
 			// Sage F1: nothing but a confirmation is answered until the person presses on the Mac.
 			active: false,
+			// Completed by the phone's first ordinary request after the press (`markCompleted`).
+			completed: false,
 			window_ends: this.pairing.openedAt + PAIRING_WINDOW_MS,
 			push_transport: 'web-push',
 			delivered_cursor: null
@@ -418,6 +457,7 @@ export class Host {
 		this.device = { ...this.device, active: true };
 		await this.storage.put('device', this.device);
 		await this.say('confirmed');
+		await this.wake(this.device.window_ends + UNFINISHED_GRACE_MS + 1);
 		this.releaseHolds();
 		return { ok: true };
 	}
@@ -478,7 +518,7 @@ export class Host {
 			pairing_version: this.pairingVersion,
 			// Words only once a phone has reached the host (Sage section 3.1 steps 1 and 4).
 			words: d ? await pairingWords(this.pairingVersion, this.origin, this.fingerprint, d.public_key) : null,
-			paired: d ? { name: d.name, platform: d.platform, paired_at: d.paired_at, phone_confirmed: d.fingerprint_confirmed, active: d.active === true, window_ends: d.window_ends } : null,
+			paired: d ? { name: d.name, platform: d.platform, paired_at: d.paired_at, phone_confirmed: d.fingerprint_confirmed, active: d.active === true, completed: d.completed !== false, window_ends: d.window_ends, finish_by: d.window_ends + UNFINISHED_GRACE_MS } : null,
 			notice: this.notice,
 			pairing: open ? { code: this.pairing.code, link: `${this.origin}/#pair=${this.pairing.code}`, expires_at: this.pairing.openedAt + PAIRING_WINDOW_MS } : null,
 			push: { configured: Boolean(this.push), registered: Boolean(this.desk.target) && !this.desk.dirty, transport: this.desk.target ? this.desk.target.registration.transport : null }
@@ -919,6 +959,7 @@ export class Host {
 		const next = [...this.pending.map((p) => p.due)];
 		if (this.push && this.desk.jobs.length) next.push(this.now() + PUSH_RETRY_MS);
 		if (this.device && this.device.active !== true) next.push(this.device.window_ends + 1);
+		if (this.device && this.device.active === true && this.device.completed === false) next.push(this.device.window_ends + UNFINISHED_GRACE_MS + 1);
 		if (next.length) await this.wake(Math.min(...next));
 	}
 

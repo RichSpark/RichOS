@@ -4,7 +4,7 @@
 # against it, its behavior, push through the production Connect Worker handler over its real D1
 # schema, the access page, the operator CLI and the deploy template. The workerd runtime case uses
 # the Wrangler on PATH when there is one and skips with the reason when there is not. No network,
-# no simulator, no emulator, no device, no deploy. 178 tests in about 7 s, measured 2026-12-13 (the
+# no simulator, no emulator, no device, no deploy. 181 tests in about 7 s, measured 2026-12-13 (the
 # workerd case holds a They match for about half a second, and two hold cases run a second each).
 # run-tests: no-host-screen: Node only
 # run-tests: inputs richos/app/scripts/review-mock.test.sh richos/mobile/review-mock richos/mobile/conformance/vectors richos/mobile/core/client.js richos/mobile/platform/native.js richos/web/web-app/lib richos/app/ui/qr.js richos/app/src-tauri/src/phone/routes.rs richos/mobile/cli/review.mjs richos/mobile/service/connect-worker.mjs richos/mobile/service/connect richos/mobile/test/connect-fixture.cjs

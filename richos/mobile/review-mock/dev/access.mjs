@@ -4,7 +4,8 @@
 // the page's own forms over HTTPS, so it uses exactly what a reviewer's browser uses.
 //
 //   node dev/access.mjs <username> status            the page's state: unpaired, link, waiting (with
-//                                                    the six words), paired
+//                                                    the six words), finishing (pressed here, the
+//                                                    phone has not used the pairing yet), paired
 //   node dev/access.mjs <username> link --out FILE   a fresh pairing link, written to FILE (it pairs
 //                                                    one phone for 5 minutes); refused while a phone
 //                                                    is paired, as the page refuses
@@ -35,6 +36,7 @@ export function credentials(username, path = process.env.RICHOS_REVIEW_CREDENTIA
 /** The page's state, read from its HTML (`portal.mjs` hostView). */
 export function stateOf(html) {
 	if (/<h2>Paired<\/h2>/.test(html)) return { state: 'paired' };
+	if (/<h2>Finishing pairing<\/h2>/.test(html)) return { state: 'finishing' };
 	const words = html.match(/<p class="words">([^<]*)<\/p>/);
 	if (words) return { state: 'waiting', words: words[1].split(' ') };
 	const link = html.match(/id="pairing-link" value="([^"]+)"/);
@@ -75,7 +77,7 @@ async function main([username, action, ...rest]) {
 		const out = option('--out');
 		if (!out) throw Error('link needs --out FILE');
 		const now = await s.page();
-		if (now.state === 'paired' || now.state === 'waiting') throw Error(`a phone is ${now.state === 'paired' ? 'paired with' : 'waiting at'} ${creds.host}; reset it first`);
+		if (['paired', 'finishing', 'waiting'].includes(now.state)) throw Error(`a phone is ${now.state === 'waiting' ? 'waiting at' : 'paired with'} ${creds.host}; reset it first`);
 		const after = await s.post('/link');
 		if (after.state !== 'link') throw Error(`no link after Get a pairing link (page state ${after.state})`);
 		writeFileSync(out, after.link);
@@ -86,7 +88,7 @@ async function main([username, action, ...rest]) {
 		const began = Date.now();
 		let now = await s.page();
 		while (now.state !== 'waiting') {
-			if (now.state === 'paired') throw Error('the phone is already paired');
+			if (now.state === 'paired' || now.state === 'finishing') throw Error('the phone is already paired');
 			if (Date.now() - began > timeout * 1000) throw Error(`no phone reached ${creds.host} in ${timeout} s`);
 			await sleep(1000);
 			now = await s.page();

@@ -91,6 +91,9 @@ async function pair(host, incoming) {
 	if (!incoming.authorization) return NOT_FOUND;
 	const check = await verified(host, incoming, incoming.authorization, signedPath(incoming.path, incoming.query));
 	if (check.refusal) return check.refusal;
+	// The phone's own answer to the words (its wait for the press, too) is not using the pairing.
+	const answersOnly = typeof body.fingerprint_confirmed === 'boolean' && Object.keys(body).every((k) => ['fingerprint_confirmed', 'device_id', 'push_transport'].includes(k));
+	if (check.active && !answersOnly) await host.markCompleted();
 	return host.deviceRecord(check.device, body, check.device.id, check.active);
 }
 
@@ -99,6 +102,7 @@ async function messages(host, incoming) {
 	const check = await verified(host, incoming, incoming.authorization, signedPath(incoming.path, incoming.query));
 	if (check.refusal) return check.refusal;
 	if (!check.active) return AWAITING;
+	await host.markCompleted();
 	const device = check.device;
 	const kind = queryValue(incoming.query, 'kind');
 	if (kind === 'attachment') return upload(host, device, incoming);
@@ -137,6 +141,7 @@ async function richFile(host, incoming) {
 	const check = await verified(host, incoming, incoming.authorization, signedPath(incoming.path, incoming.query));
 	if (check.refusal) return check.refusal;
 	if (!check.active) return AWAITING;
+	await host.markCompleted();
 	if (queryValue(incoming.query, 'kind') !== 'file') return NOT_FOUND;
 	const decoded = (key) => { const v = queryValue(incoming.query, key); return v === null ? null : decodeComponent(v); };
 	const id = decoded('file_id'), thread = decoded('thread_id');
@@ -177,6 +182,7 @@ async function events(host, incoming) {
 	const check = await verified(host, incoming, decodeComponent(auth), signedPath(incoming.path, incoming.query));
 	if (check.refusal) return check.refusal;
 	if (!check.active) return AWAITING;
+	await host.markCompleted();
 	const threadId = queryValue(incoming.query, 'thread_id') || host.meta.currentThread;
 	if (!host.threadExists(threadId)) return NOT_FOUND;
 	const before = u64(queryValue(incoming.query, 'before'));
@@ -193,6 +199,7 @@ async function audio(host, incoming, rawId) {
 	const check = await verified(host, incoming, incoming.authorization, signedPath(incoming.path, incoming.query));
 	if (check.refusal) return check.refusal;
 	if (!check.active) return AWAITING;
+	await host.markCompleted();
 	const id = decodeComponent(rawId);
 	if (!id || id.length > 256 || !/^[A-Za-z0-9_:-]+$/.test(id)) return NOT_FOUND;
 	const thread = queryValue(incoming.query, 'thread_id');

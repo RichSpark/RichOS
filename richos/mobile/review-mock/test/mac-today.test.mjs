@@ -204,3 +204,65 @@ test('a browser at a review host gets the plain page at / and /index.html, the r
 		assert.equal((await get(path)).status, 404, path);
 	}
 });
+
+// ---- a pairing the phone never finishes (`device.rs` expire_lapsed, StoppedBy::UNFINISHED) --
+
+test('pressed on the access page but never used by the phone: removed after the grace, and the host can pair again', async () => {
+	const { makeHost: make, clock: clk } = await import('./helpers.mjs');
+	const { UNFINISHED_GRACE_MS } = await import('../src/host.mjs');
+	const { host, now, wakes } = make({ now: clk() });
+	const phone = new Phone(host);
+	const { code } = await host.openPairing();
+	await phone.pair(code);
+	await phone.confirmOnPhone(true);
+	// The phone's own answer, asked again while it waits, is not using the pairing.
+	assert.equal((await phone.confirmOnPhone(true)).status, 200);
+	await host.confirmOnMac(true);
+	assert.equal((await phone.confirmOnPhone(true)).status, 200, 'the held ask re-run after the press');
+	let status = await host.status();
+	assert.deepEqual([status.paired.active, status.paired.completed], [true, false]);
+	assert.ok(wakes.includes(host.device.window_ends + UNFINISHED_GRACE_MS + 1), 'the alarm is set for the deadline');
+	// The phone went away. At the deadline it is forgotten and the page says why.
+	now.set(host.device.window_ends + UNFINISHED_GRACE_MS + 2);
+	await host.alarm();
+	status = await host.status();
+	assert.equal(status.paired, null);
+	assert.equal(status.notice.kind, 'unfinished');
+	assert.equal((await host.openPairing()).ok, true, 'the reviewer is not locked out');
+});
+
+test('the first ordinary request after the press finishes the pairing, and a finished pairing never lapses', async () => {
+	const { host, now } = makeHost();
+	const phone = await pairedPhone(host);
+	assert.equal((await host.status()).paired.completed, false);
+	assert.equal((await phone.events('thread_id=thr_review_welcome')).status, 200);
+	assert.equal((await host.status()).paired.completed, true);
+	now.advance(24 * 3_600_000);
+	await host.alarm();
+	assert.equal((await host.status()).paired.completed, true, 'still paired a day later');
+});
+
+// ---- a host seeded by an older deploy ---------------------------------------------------------
+
+test('a host whose conversations were seeded before the PDF existed gets the file card, once, with a new cursor', async () => {
+	const { memoryStorage } = await import('./helpers.mjs');
+	const storage = memoryStorage();
+	const first = makeHost({ storage }).host;
+	await first.load();
+	// The 4 October seed: the same conversations without the file row.
+	const board = (await storage.get('rows:thr_board_prep')).filter((r) => r.kind !== 'file');
+	await storage.put('rows:thr_board_prep', board);
+	const highest = (await storage.get('meta')).cursor;
+	const upgraded = makeHost({ storage }).host;
+	const phone = await pairedPhone(upgraded);
+	const stream = await phone.events('thread_id=thr_board_prep');
+	const { text, reader } = await readStream(stream, (t) => t.includes('\n\n'));
+	await reader.cancel();
+	const rows = JSON.parse(text.split('data: ')[1].split('\n')[0]).messages;
+	const files = rows.filter((r) => r.kind === 'file');
+	assert.equal(files.length, 1);
+	assert.equal(files[0].file.id, RICH_FILES[0].id);
+	assert.ok(files[0].cursor > highest, 'cursors only rise');
+	await makeHost({ storage }).host.load();
+	assert.equal((await storage.get('rows:thr_board_prep')).filter((r) => r.kind === 'file').length, 1, 'added once');
+});

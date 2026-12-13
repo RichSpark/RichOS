@@ -7,7 +7,7 @@ import { stateOf } from '../dev/access.mjs';
 import { hostView } from '../src/portal.mjs';
 import { makeHost, Phone } from './helpers.mjs';
 
-test('the access page is read as unpaired, link, waiting with the six words, and paired', async () => {
+test('the access page is read as unpaired, link, waiting with the six words, finishing and paired', async () => {
 	const { host, now } = makeHost();
 	const view = async () => stateOf(hostView({ label: 'Apple App Review', username: 'apple-review', status: await host.status(), now: now() }));
 	assert.deepEqual(await view(), { state: 'unpaired' });
@@ -20,6 +20,8 @@ test('the access page is read as unpaired, link, waiting with the six words, and
 	assert.deepEqual(waiting.words, (await host.status()).words);
 	assert.equal(waiting.words.length, 6);
 	await host.confirmOnMac(true);
+	assert.deepEqual(await view(), { state: 'finishing' }, 'pressed here; the phone has not used the pairing yet');
+	assert.equal((await phone.events('thread_id=thr_review_welcome')).status, 200);
 	assert.deepEqual(await view(), { state: 'paired' });
 	assert.throws(() => stateOf('<html>something else</html>'), /does not know/);
 });
