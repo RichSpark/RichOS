@@ -230,7 +230,7 @@ test('other hostnames, plain HTTP and the internal address are not served', asyn
 	assert.equal((await handle(new Request('https://internal.invalid/status', { method: 'POST', body: '{}' }), env)).status, 404);
 	assert.equal((await handle(new Request(`http://${ACCESS}/`), env)).status, 400);
 	const health = await handle(new Request(`https://${ACCESS}/healthz`), env);
-	assert.deepEqual(await health.json(), { service: 'richconnect-review', ready: true, hosts: 2, push: false, pairing_words: 'v2' });
+	assert.deepEqual(await health.json(), { service: 'richconnect-review', ready: true, hosts: 2, push: false, pairing_words: 'v2', source: null }, 'an unstamped bundle says so');
 });
 
 test('what a person reads is escaped, and the page runs only its own pinned style and script', async () => {

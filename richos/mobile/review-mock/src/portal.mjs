@@ -15,6 +15,13 @@ import { escape, layout, pageHeaders } from './pages.mjs';
 import { qrSvg } from './qr.mjs';
 import { checkSession, clearedCookie, issueSession, sessionCookie, verifyPassword } from './session.mjs';
 
+/* global REVIEW_SOURCE */
+/**
+ * The source stamp `review deploy` bakes into the bundle (`mobile/cli/review.mjs`): the SHA-256 of
+ * every file the Worker is built from. `null` in a bundle nobody stamped, such as the tests'.
+ */
+const SOURCE = typeof REVIEW_SOURCE === 'string' ? REVIEW_SOURCE : null;
+
 const MAX_FORM_BYTES = 4096;
 
 const NOTICES = {
@@ -133,7 +140,7 @@ export async function handlePortal(request, config, { hostApi, loginLimit, now =
 	const method = request.method.toUpperCase();
 
 	if (method === 'GET' && url.pathname === '/healthz') {
-		return new Response(JSON.stringify({ service: 'richconnect-review', ready: true, hosts: config.hosts.length, push: Boolean(config.hostKeys), pairing_words: `v${config.pairingVersion}` }), {
+		return new Response(JSON.stringify({ service: 'richconnect-review', ready: true, hosts: config.hosts.length, push: Boolean(config.hostKeys), pairing_words: `v${config.pairingVersion}`, source: SOURCE }), {
 			status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
 		});
 	}

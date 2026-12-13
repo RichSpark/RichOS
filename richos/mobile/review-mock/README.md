@@ -188,6 +188,23 @@ wrangler deploy --config /Volumes/E1TB/state/richos/review-mock/wrangler.toml
 wrangler secret bulk /Volumes/E1TB/state/richos/review-mock/secrets/worker-secrets.json --config /Volumes/E1TB/state/richos/review-mock/wrangler.toml
 ```
 
+**Every deploy after the first** is one command, from the checkout being deployed. It needs
+`account_id` in the deployed Wrangler file and the operator's Cloudflare token file (0600); the
+secrets already in Cloudflare are kept:
+
+```sh
+RICHOS_REVIEW_TOKEN_FILE=<0600 Cloudflare token file> \
+  node richos/mobile/cli/mobile.mjs review deploy /Volumes/E1TB/state/richos/review-mock/wrangler.toml
+```
+
+It bakes this checkout's **source stamp** into the bundle (`review source` prints it: the SHA-256
+of every file the bundle is built from, `mobile/cli/review.mjs`), deploys with Wrangler and then
+reads the Worker back as `live check` does: the stamp inside the live module and from `/healthz`,
+every binding that is not a secret as the Wrangler file names it and every name attached. In the
+operator's live-services profile the review host is `{"worker": "richconnect-review", "kind":
+"review", "config": "<deployed wrangler.toml>"}`, so `live check` compares it like every other
+live service.
+
 The Worker's secrets are `REVIEW_PASSWORD_HASHES`, `SESSION_KEY` and `REVIEW_HOST_KEYS`. Leave
 `REVIEW_HOST_KEYS` out (`create --push off`) for a deployment with no push; the apps then show no
 notification controls, because a review host that cannot push does not offer it. The review
@@ -212,7 +229,7 @@ its `worker-secrets.json`, which also signs every reviewer out.
 cd richos/mobile/review-mock && node --test test/*.test.mjs
 ```
 
-176 tests in about 7 s on 2026-12-13, no network. `runtime.test.mjs` skips with the reason where no Wrangler is installed.
+177 tests in about 7 s on 2026-12-13, no network. `runtime.test.mjs` skips with the reason where no Wrangler is installed.
 The registered suite is `richos/app/scripts/review-mock.test.sh`, so `proof-for.sh` selects it.
 
 | File | Covers |

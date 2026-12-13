@@ -6,7 +6,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign as nodeSign, createHash } from 'node:crypto';
-import { locateWrangler, startLocalReview } from '../dev/local.mjs';
+import { relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { bundle, locateWrangler, startLocalReview } from '../dev/local.mjs';
+import { reviewSource, reviewSourceFiles } from '../../cli/review.mjs';
 import { hashPassword } from '../src/session.mjs';
 import { b64url } from '../src/codec.mjs';
 
@@ -22,13 +25,15 @@ test('workerd: sign in, get a link, pair, press They match, send a message and o
 		REVIEW_HOSTS: JSON.stringify([{ hostname: HOST, label: 'Runtime check', username: 'runtime' }]),
 		REVIEW_PASSWORD_HASHES: JSON.stringify({ runtime: await hashPassword(password) }),
 		SESSION_KEY: b64url(new Uint8Array(32).fill(3))
-	}, wrangler);
+	}, wrangler, { define: { REVIEW_SOURCE: JSON.stringify(reviewSource().digest) } });
 	t.after(() => local.dispose());
 	t.diagnostic(`workerd compatibility date ${local.compatibilityDate}; bundle ${local.bytes} bytes`);
 
 	const health = await local.fetch(`https://${ACCESS}/healthz`);
 	assert.equal(health.status, 200, await health.clone().text());
-	assert.equal((await health.json()).ready, true);
+	const healthy = await health.json();
+	assert.equal(healthy.ready, true);
+	assert.equal(healthy.source, reviewSource().digest, 'the stamp review deploy bakes in is what /healthz reports');
 
 	// PBKDF2 at 100,000 iterations inside workerd, and the session cookie.
 	const origin = `https://${ACCESS}`;
@@ -102,4 +107,12 @@ test('workerd: sign in, get a link, pair, press They match, send a message and o
 
 	// Another hostname is not served.
 	assert.equal((await local.fetch('https://elsewhere.example.com/')).status, 404);
+});
+
+test('the review stamp covers exactly the files the bundle is built from', { timeout: 60_000 }, async (t) => {
+	const wrangler = locateWrangler();
+	if (!wrangler) return t.skip('Cloudflare local runtime not installed (no Wrangler with esbuild on PATH; set RICHOS_WRANGLER_DIR)');
+	const richos = resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..');
+	const { inputs } = await bundle(wrangler, { inputs: true });
+	assert.deepEqual(inputs.map((path) => relative(richos, path)).sort(), reviewSourceFiles());
 });

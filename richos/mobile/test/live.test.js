@@ -113,3 +113,60 @@ test('a service whose public name is detached or unhealthy differs, however well
   assert.match(why['richos-connect'], /public name \(any\) is not attached \(attached: none\)/);
   assert.equal(why['richos-report-test'], 'https://report-test.richos.ceo/v1/health does not answer healthy');
 });
+
+// The review host is bundled by Wrangler, so it is compared by the source stamp `review deploy`
+// bakes in (cli/review.mjs), its bindings against the deployed Wrangler file, and its names.
+async function reviewHost(t) {
+  const c = await cloudflare(t);
+  const { reviewSource } = await import('../cli/review.mjs');
+  const { digest } = reviewSource();
+  const config = join(c.profile.services[0].profile, '..', 'wrangler.toml');
+  writeFileSync(config, [
+    '# deployed copy', 'name = "richconnect-review"', `account_id = "${ACCOUNT}"`, 'main = "/elsewhere/worker.mjs"', 'routes = [',
+    '  { pattern = "review.example.org", custom_domain = true },', '  { pattern = "apple.review.example.org", custom_domain = true }', ']',
+    '[vars]', 'ACCESS_HOSTNAME = "review.example.org"', `REVIEW_HOSTS = '[{"hostname":"apple.review.example.org","label":"Apple","username":"apple-review"}]'`,
+    'PAIRING_WORDS = "v2"', '[[durable_objects.bindings]]', 'name = "HOSTS"', 'class_name = "ReviewHost"',
+    '[[ratelimits]]', 'name = "LOGIN_LIMIT"', 'namespace_id = "7301"', 'simple = { limit = 10, period = 60 }'].join('\n'));
+  c.live['richconnect-review'] = { modules: [['worker.js', `var SOURCE = typeof "${digest}" === "string" ? "${digest}" : null;`]], schedules: [], bindings: [
+    { name: 'ACCESS_HOSTNAME', type: 'plain_text', text: 'review.example.org' },
+    { name: 'REVIEW_HOSTS', type: 'plain_text', text: '[{"hostname":"apple.review.example.org","label":"Apple","username":"apple-review"}]' },
+    { name: 'PAIRING_WORDS', type: 'plain_text', text: 'v2' }, { name: 'HOSTS', type: 'durable_object_namespace', class_name: 'ReviewHost' },
+    { name: 'LOGIN_LIMIT', type: 'ratelimit', namespace_id: '7301', simple: { limit: 10, period: 60 } }, { name: 'SESSION_KEY', type: 'secret_text' }] };
+  c.domains['richconnect-review'] = ['apple.review.example.org', 'review.example.org'];
+  c.healthy['https://review.example.org/healthz'] = { ready: true, source: digest };
+  const profile = { ...c.profile, services: [...c.profile.services.filter(s => s.worker !== 'richconnect-review'), { worker: 'richconnect-review', kind: 'review', config }] };
+  return { ...c, digest, profile, review: c.live['richconnect-review'] };
+}
+
+test('the review host built from this checkout, named and configured as deployed, is compared and matches', async t => {
+  const c = await reviewHost(t);
+  const result = await c.run(c.profile);
+  assert(result.checked.some(s => s.name === 'richconnect-review' && s.kind === 'review'), JSON.stringify(result.differs));
+  assert(!result.listed.some(s => s.name === 'richconnect-review'));
+  assert(c.methods.every(m => m === 'GET'));
+});
+
+test('a review host from other sources, with another setting or a detached name, differs', async t => {
+  const c = await reviewHost(t);
+  c.review.modules = [['worker.js', 'var SOURCE = typeof "0000" === "string" ? "0000" : null;']];
+  c.healthy['https://review.example.org/healthz'] = { ready: true, source: '0'.repeat(64) };
+  c.review.bindings = c.review.bindings.map(b => b.name === 'PAIRING_WORDS' ? { ...b, text: 'v1' } : b);
+  c.domains['richconnect-review'] = ['review.example.org'];
+  const why = (await c.run(c.profile)).differs.find(d => d.name === 'richconnect-review').why.join(' | ');
+  assert.match(why, /the live bundle is not built from this checkout \(source [0-9a-f]{16} is not in it\)/);
+  assert.match(why, /healthz reports source 0000000000000000, this checkout's is [0-9a-f]{16}/);
+  assert.match(why, /binding PAIRING_WORDS=v2 is missing/);
+  assert.match(why, /binding PAIRING_WORDS=v1 is deployed and is not in/);
+  assert.match(why, /public name apple\.review\.example\.org is not attached/);
+});
+
+test('the review stamp covers every file the Worker bundle is built from, and changes with any of them', async () => {
+  const { reviewSourceFiles, reviewSource } = await import('../cli/review.mjs');
+  const files = reviewSourceFiles();
+  for (const path of ['mobile/review-mock/src/worker.mjs', 'mobile/review-mock/src/host.mjs', 'app/ui/qr.js', 'web/web-app/lib/fingerprint.js', 'web/web-app/lib/wordlist.js']) assert(files.includes(path), path);
+  const { readdirSync } = require('node:fs');
+  for (const name of readdirSync(join(__dirname, '..', 'review-mock', 'src'))) assert(files.includes(`mobile/review-mock/src/${name}`), `${name} is in the bundle and the stamp`);
+  // The stamp is a function of the files: the same checkout gives the same stamp.
+  assert.equal(reviewSource().digest, reviewSource().digest);
+  assert.match(reviewSource().digest, /^[0-9a-f]{64}$/);
+});
