@@ -28,6 +28,8 @@ export function authorize(policy, { operator, previewDigest, availability } = {}
   policy = validateTargeted(policy); preview(policy, []);
   if (typeof operator !== 'string' || !/^[a-zA-Z0-9_.@ -]{1,100}$/.test(operator)) throw Error('An operator identity is required');
   if (previewDigest !== digest(policy)) throw Error('Preview this exact policy before publication');
+  // Every publication is a new notice, so it resets the phones' "Later"; only renewal continues one.
+  if (policy.notice !== undefined) throw Error('Remove `notice`: only the hourly renewal sets it');
   if (policy.latest) {
     // Availability is a release operator's attestation of an actual download, not App Review approval.
     // Store checks must be performed for every included storefront and the supported OS floor.
