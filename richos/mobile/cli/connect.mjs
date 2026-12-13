@@ -81,7 +81,8 @@ export function zoneRoom(zone) {
   return { limit, room: limit - ZONE_RESERVE };
 }
 
-// The whole managed rollout from CONNECT.md "Deployment", in order: the idempotent schema, the
+// The whole managed rollout from CONNECT.md "Deployment", in order: the idempotent schema and its
+// table readback, the
 // exact upload (the Worker's secrets are kept by keep_bindings, never read or sent), workers.dev
 // and previews off, the reconciliation schedule, then readback of bindings, module hashes,
 // logging and HTTPS health on every Custom Domain of the Worker. Prints the version it replaced.
@@ -105,6 +106,11 @@ export async function deploy(profile, { token, fetch: fetchImpl = fetch } = {}) 
   }
   const schema = readFileSync(new URL('../service/connect/schema.sql', import.meta.url), 'utf8');
   for (const statement of schema.split('\n').filter(line => !line.startsWith('--')).join('\n').split(';').map(s => s.trim()).filter(Boolean)) await query(statement);
+  // The live schema read back: exactly the tables this checkout's schema creates, nothing left over.
+  // SQLite's and D1's own tables (sqlite_*, _cf_*) are not the schema's.
+  const tables = (await query("SELECT name FROM sqlite_master WHERE type='table'")).results.map(row => row.name).filter(name => !/^(sqlite|_cf)_/.test(name)).sort();
+  const created = [...schema.matchAll(/^CREATE TABLE IF NOT EXISTS (\w+)/gm)].map(match => match[1]).sort();
+  if (JSON.stringify(tables) !== JSON.stringify(created)) throw Error(`The Connect database's tables read back as ${tables.join(', ')}; this checkout's schema creates ${created.join(', ')}`);
   const form = new FormData();
   form.append('metadata', new Blob([JSON.stringify(artifact.metadata)], { type: 'application/json' }));
   for (const module of artifact.modules) form.append(module.name, new Blob([module.source], { type: module.type }), module.name);
@@ -134,7 +140,7 @@ export async function deploy(profile, { token, fetch: fetchImpl = fetch } = {}) 
     }
     if (health[hostname]?.ready !== true) throw Error(`https://${hostname}/healthz did not answer ready`);
   }
-  return { worker: profile.worker, previous, version: await version(), modules, bindings, secretsKept: secrets, schedules: artifact.schedules,
+  return { worker: profile.worker, previous, version: await version(), tables, modules, bindings, secretsKept: secrets, schedules: artifact.schedules,
     capacity: { hosts: profile.capacity, zoneRecords: limit, reserved: ZONE_RESERVE }, health };
 }
 
