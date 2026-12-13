@@ -417,16 +417,17 @@ function fakePhone({ app, files, filesFail = false }) {
   };
   return { run, calls };
 }
-const file = (relativePath, size, lastModDate, type = 'file') => ({ relativePath, metadata: { size, lastModDate, type } });
+const file = (relativePath, size, lastModDate, type = 'file') => ({ relativePath, metadata: { size, lastModDate }, resources: { isDirectory: type === 'directory' } });
 
 test('his app is read back by version, build number and the names, sizes and times of his data files; nothing is opened', () => {
   const app = { bundleIdentifier: CEO_BUNDLE, version: '1.0.0', bundleVersion: '1', builtByDeveloper: true };
   const files = [file('.', 0, '2026-10-01T00:00:00Z', 'directory'), file('Library', 0, '2026-10-01T00:00:00Z', 'directory'),
+    file('.com.apple.mobile_container_manager.metadata.plist', 598, '2026-10-03T07:42:55.000Z'),
     file('Library/state.json', 2048, '2026-12-12T20:00:00Z'), file('Documents/a', 100, '2026-12-01T00:00:00Z')];
   const phone = fakePhone({ app, files });
   const read = ceoAppOnPhone('DEV', phone.run);
   assert.deepEqual([read.installed, read.version, read.build, read.developerSigned, read.dataFiles, read.dataBytes], [true, '1.0.0', '1', true, 2, 2148]);
-  assert.equal(read.files.length, 3, 'the container itself is not one of his files');
+  assert.equal(read.files.length, 3, "the container itself and iOS's own metadata file are not his files");
   assert.equal(phone.calls.length, 2);
   assert.ok(phone.calls.every(c => c.startsWith('xcrun devicectl device info ') && c.includes(`--device DEV`) && c.includes(CEO_BUNDLE)), phone.calls);
   assert.ok(!phone.calls.some(c => /\b(launch|install|uninstall|copy|process)\b/.test(c)), phone.calls);

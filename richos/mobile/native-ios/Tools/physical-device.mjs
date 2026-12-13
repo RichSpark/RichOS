@@ -134,9 +134,11 @@ export function ceoAppOnPhone(device, run = execFileSync) {
     try {
       run('xcrun', ['devicectl', 'device', 'info', 'files', '--device', device, '--domain-type', 'appDataContainer',
         '--domain-identifier', CEO_BUNDLE, '--json-output', join(dir, 'files.json')], { stdio: 'ignore', timeout: 120000 });
+      // devicectl's own shape (measured on the test iPhone 2026-12-13): metadata.size and .lastModDate,
+      // resources.isDirectory. The container manager's own metadata file is iOS's, not his data.
       files = (JSON.parse(readFileSync(join(dir, 'files.json'), 'utf8')).result?.files || []).map(f => ({ path: f.relativePath,
-        bytes: Number(f.metadata?.size) || 0, modified: f.metadata?.lastModDate || null, directory: f.metadata?.type === 'directory' }))
-        .filter(f => f.path && f.path !== '.');
+        bytes: Number(f.metadata?.size) || 0, modified: f.metadata?.lastModDate || null, directory: f.resources?.isDirectory === true }))
+        .filter(f => f.path && f.path !== '.' && !f.path.startsWith('.com.apple.mobile_container_manager'));
     } catch (error) { why = String(error.message || error).split('\n')[0]; }
     const data = files && files.filter(f => !f.directory);
     return { bundle: CEO_BUNDLE, installed: true, version: app.version ?? null, build: app.bundleVersion ?? null,
