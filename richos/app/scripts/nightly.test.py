@@ -256,13 +256,17 @@ class GitFixture(unittest.TestCase):
         # (listed in another state), `unservable` is listed as uploaded but downloads fail.
         # Both map (tag, name) to the bytes their upload was carrying.
         self.cut_off, self.unservable, self.asset_ids = {}, {}, {}
+        # A download that fails without saying the file is gone: (tag, name) -> (curl exit,
+        # HTTP status or None), e.g. (28, None) for a timeout, (22, 502) for a server error.
+        self.download_fails = {}
         # What the fixture's engine archive holds. A real engine is a gzipped tar, and the
         # publish step reads it (the FFmpeg source list); a test that needs ffmpeg in the
         # engine sets more files here before it builds.
         self.engine_files = {"engine/VERSION": b"1.2.0\n"}
         for name, replacement in (("get_release", lambda tag: self.releases.get(tag)),
                                   ("release_assets", self.fake_release_assets),
-                                  ("verify_served_asset", self.fake_verify_asset)):
+                                  ("verify_served_asset", self.fake_verify_asset),
+                                  ("served_status", self.fake_served_status)):
             patcher = patch.object(n, name, side_effect=replacement)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -290,8 +294,16 @@ class GitFixture(unittest.TestCase):
                 member.size = len(body)
                 tar.addfile(member, io.BytesIO(body))
 
+    def fake_served_status(self, url):
+        key = tuple(url.split("/releases/download/", 1)[1].split("/", 1))
+        if key in self.download_fails:
+            return self.download_fails[key][1]
+        return 200 if key in self.asset_bytes else 404
+
     def fake_verify_asset(self, url, path, *, max_time=600):
         tag, name = url.split("/releases/download/", 1)[1].split("/", 1)
+        if (tag, name) in self.download_fails:
+            raise subprocess.CalledProcessError(self.download_fails[tag, name][0], ["curl", url])
         if (tag, name) in self.cut_off or (tag, name) in self.unservable:
             raise subprocess.CalledProcessError(22, ["curl", url])  # 404, nothing served
         if self.asset_bytes.get((tag, name)) != Path(path).read_bytes():
@@ -1076,6 +1088,28 @@ class GitTests(GitFixture):
         self.assertEqual(self.asset_bytes[key], body)
         self.assertEqual(self.cut_off, {})
         self.assertEqual(n.channel()[1], info)
+
+    def test_a_healthy_published_asset_is_never_deleted_when_its_download_fails_otherwise(self):
+        """Review rv-20261213T030645Z-909ea89f-0616: a verification timeout deleted a
+        healthy published archive, whose upload then failed and left the asset absent. Only
+        a 404 proves a listed file is missing; a timeout or a server error proves nothing."""
+        info = self.reserve()
+        out = Path(self.temp.name) / "healthy"
+        n.build(info, out)
+        n.ensure_version_tag(info)
+        n.ensure_nightly_release(info)
+        key = (info["tag"], "build-info.json")
+        self.asset_bytes[key] = (out / "build-info.json").read_bytes()
+        for failure in ((28, None), (22, 502)):
+            with self.subTest(failure=failure):
+                self.download_fails[key] = failure
+                with contextlib.redirect_stdout(io.StringIO()) as said, \
+                        self.assertRaises(subprocess.CalledProcessError) as refused:
+                    n.finish(info, out)
+                self.assertEqual(refused.exception.returncode, failure[0])
+                self.assertEqual(self.asset_bytes[key], (out / "build-info.json").read_bytes())
+                self.assertNotIn("removing", said.getvalue())
+                self.assertEqual(n.channel(), (None, None))
 
     def test_the_committed_recipe_names_the_assets_the_publish_step_uploads(self):
         """FFMPEG-SOURCE.txt prints each row's `asset`; the publish step derives the name.

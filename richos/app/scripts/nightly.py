@@ -1610,6 +1610,18 @@ def finished_upload(asset):
     return asset.get("state") == "uploaded"
 
 
+def served_status(url):
+    """The HTTP status the public download of `url` ends on, after redirects, asking for
+    one byte; None when no answer came (a timeout, a refused connection). Only a 404 is
+    taken as proof a listed asset is missing."""
+    try:
+        code = run("curl", "--location", "--silent", "--range", "0-0", "--output", os.devnull,
+                   "--write-out", "%{http_code}", "--max-time", "60", url)
+    except subprocess.CalledProcessError:
+        return None
+    return int(code) if code.isdigit() and code != "000" else None
+
+
 def remove_unserved_asset(asset, why):
     """Delete a listed asset that serves nothing, so the retry can upload its name again
     from the sealed candidate. Only ever called for an asset that holds no bytes anyone
@@ -1653,14 +1665,18 @@ def upload_candidate_assets(info, out, assets, notes=None):
             try:
                 verify_served_asset(url, path)
                 return
-            except subprocess.CalledProcessError:
-                # Listed as uploaded, yet nothing came down. Its bytes are not served, so
-                # none is overwritten by sending the candidate's again -- unless GitHub's
-                # own digest says the entry holds other bytes.
+            except subprocess.CalledProcessError as error:
+                # Listed as uploaded, yet nothing came down. Only a 404 proves its bytes are
+                # not served; a timeout or any other failure proves nothing, and a healthy
+                # published file is never deleted on it. Even a 404 never replaces an entry
+                # GitHub's own digest says holds other bytes.
                 if asset.get("digest") not in (None, f"sha256:{sha256_file(path)}"):
                     raise ValueError(f"published asset differs from the candidate: {url}; "
                                      "never overwrite it") from None
-                remove_unserved_asset(asset, "listed as uploaded, but its download failed")
+                # curl exits 22 only for an HTTP error answer; anything else had no answer.
+                if error.returncode != 22 or served_status(url) != 404:
+                    raise
+                remove_unserved_asset(asset, "listed as uploaded, but its download answers HTTP 404")
         elif asset:
             remove_unserved_asset(asset, f"its upload never finished (state {asset.get('state')!r})")
         if not upload_asset(info["tag"], path, names):
