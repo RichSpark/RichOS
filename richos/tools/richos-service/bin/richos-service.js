@@ -8,6 +8,7 @@
  *   richos-service live-excerpt <id> --at <epoch-ms> # return flushed speech up to the request
  *   richos-service clear-live-staging <id> # remove abandoned live decoder staging
  *   richos-service retranscribe <id> [--model large-v3]   # re-run stages 2-6 on retained audio
+ *   richos-service store-audio <id>      # a processed call keeps one compressed copy of its audio
  *   richos-service reconcile             # report-only sweep (never transcribes) — the anomaly audit
  *   richos-service claim ...             # coordination (§5.4): own this call or stand down (no double)
  *   richos-service failover-scan         # browser-owned calls that went dark -> promotion candidates
@@ -33,7 +34,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 import { runPipeline } from '../lib/pipeline.js';
+import { storeProcessedAudio } from '../lib/audio-storage.js';
 import { liveProgressWriter, recentLiveExcerpt, removeLiveTranscriptionScratch, watchLiveTranscription } from '../lib/live-transcription.js';
 import { assertPrivateTree } from '../lib/private-files.js';
 import { scanZone, watch } from '../lib/watcher.js';
@@ -178,6 +181,17 @@ function main() {
       const result = runPipeline(dir, { model, tier, retranscribe: true, zone });
       report(result);
       process.exit(result.status === 'ready' ? 0 : 2);
+      break;
+    }
+
+    case 'store-audio': {
+      const dir = resolveSessionDir(process.argv[3], zone);
+      if (!dir || !fs.existsSync(dir)) fail(`store-audio: session directory not found: ${dir}`);
+      // Background work over finished calls: never ahead of the app or a call being transcribed.
+      // The ffmpeg it runs inherits the priority.
+      os.setPriority(os.constants.priority.PRIORITY_LOW);
+      const result = storeProcessedAudio(assertPrivateTree(dir));
+      process.stdout.write(`${JSON.stringify(result)}\n`);
       break;
     }
 
@@ -807,6 +821,7 @@ function main() {
           '  richos-service live-excerpt <sessionId|dir> --at <epoch-ms>',
           '  richos-service clear-live-staging <sessionId|dir>',
           '  richos-service retranscribe <sessionId|dir> [--tier max | --model id]',
+          '  richos-service store-audio <sessionId|dir>     # once processed: WAV -> one compressed copy',
           '  richos-service tiers',
           '  richos-service reconcile [--zone dir]',
           '  richos-service claim --surface <s> --kind <browser-tab|system|process> [--process-hint h] [--session-id id]',

@@ -10,6 +10,7 @@ import { mergeTranscript, renderMarkdown } from '../lib/merge.js';
 import { normalizeSession } from '../lib/normalize.js';
 import { runPipeline } from '../lib/pipeline.js';
 import { log } from '../lib/log.js';
+import { storeProcessedAudio } from '../lib/audio-storage.js';
 import { assertPrivateTree } from '../lib/private-files.js';
 
 function nativeHeader(rate, dataBytes = 0) {
@@ -579,4 +580,42 @@ test('a granted rejoin reads earlier checkpoints before notes, keeps local citat
   assert.equal(read(grant).passages.at(-1).text,'Approved.');
   fs.appendFileSync(path.join(first,'transcript.md'),'changed');
   assert.deepEqual(read(grant).passages,result.passages);
+});
+
+test('a rejoin reads a processed earlier recording the same after its WAV is stored compressed', t => {
+  const zone = fs.mkdtempSync(path.join(os.tmpdir(), 'richbrief-rejoin-stored-'));
+  t.after(() => fs.rmSync(zone, { recursive: true, force: true }));
+  const options = { model: 'fixture' }, toolchain = { provenance: 'fixture' };
+  const grant = { first: 'first', entity: 'alder', thread: 'original', event: 'review' };
+  const rate = 8000, capture = { source: 'desktop-companion-macos' };
+  const put = (dir, file, value) => fs.writeFileSync(path.join(dir,file), JSON.stringify(value));
+  function recording(name, start, duration, status) {
+    const dir = path.join(zone,name);
+    fs.mkdirSync(dir);
+    const pcm = Buffer.alloc(duration * rate * 4);
+    pcm.fill(Buffer.from([0,8,0,0]),16*rate*4,19*rate*4);
+    fs.writeFileSync(path.join(dir,'audio-part-00.wav'),Buffer.concat([nativeHeader(rate,pcm.length),pcm]));
+    put(dir,'session.json',{status,capture,startedAt:start,endedAt:start+duration*1000,pipeline:{status:'ready'}});
+    put(dir,'meeting.json',{entity:grant.entity,thread:grant.thread,eventId:grant.event,continues:name==='first'?null:'first'});
+    return dir;
+  }
+  const first = recording('first',1000,73,'closed');
+  const active = recording('active',84000,25,'open');
+  // Processed: the final transcript is made and the pipeline cleared the live checkpoints.
+  const verification = {};
+  const text = renderMarkdown({segments:[
+    {startMs:16000,endMs:19000,label:'Me',text:'The pilot needs your approval.'},
+    {startMs:72000,endMs:72800,label:'Them',text:'Approved.'},
+  ]},{},verification);
+  fs.writeFileSync(path.join(first,'transcript.md'),text);
+  put(first,'verification.json',verification);
+  const read = () => recentLiveExcerpt(active,options,104000,
+    () => assert.fail('no new decode of an earlier recording'),toolchain,90,undefined,grant);
+  const withWav = read();
+  assert.deepEqual(withWav.passages.map(p => p.text),['The pilot needs your approval.','Approved.']);
+
+  assert.equal(storeProcessedAudio(first).stored,true);
+  assert.ok(!fs.existsSync(path.join(first,'audio-part-00.wav')));
+  assert.ok(fs.existsSync(path.join(first,'audio-part-00.m4a')));
+  assert.deepEqual(read(),withWav);
 });
