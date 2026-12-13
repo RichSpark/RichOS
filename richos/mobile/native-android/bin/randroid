@@ -866,7 +866,8 @@ review_walk() {
     || fail "could not export $sha's Android app"
   local na="$src/richos/mobile/native-android" apk
   python3 "$HERE/../../engine/scripts/lib/native-work.py" -- "$na/gradlew" -p "$na" --project-cache-dir "$walk/gradle-project" \
-    -Prichos.out="$walk/out" -q --no-configuration-cache :app:assembleRelease >&2 \
+    -Prichos.out="$walk/out" -Prichos.sourceRepo="$repo" -Prichos.sourceCommit="$sha" \
+    -q --no-configuration-cache :app:assembleRelease >&2 \
     || fail "the release build of ${sha:0:12} did not build"
   apk="$(built_apk release "$walk/out")" || fail "no release APK recorded in output-metadata.json"
   case "$apk" in *-unsigned.apk) fail "REFUSED: $apk is unsigned; the emulator installs only a signed APK" 3 ;; esac
@@ -918,19 +919,21 @@ bundle() {
   speed_gate || fail "$SPEED_REFUSAL"
   walk_gate "$sha" || fail "$WALK_REFUSAL"
   printf 'review walk: %s\n' "$WALK_LINE" >&2
-  # Whole minutes from 2026-01-01T00:00Z to now (UTC): every later bundle has a higher code.
-  local code
-  code="$(python3 -c 'import time,calendar; print((int(time.time()) - calendar.timegm((2026,1,1,0,0,0))) // 60)')"
   # No configuration cache: its entry would hold the signing values (encrypted, key on the same disk).
-  gradle -q --no-configuration-cache -Prichos.versionCode="$code" :app:bundleRelease >&2 || fail "the release bundle did not build"
+  # The build numbers itself (app/build.gradle.kts AppBuildNumber: the app's newest commit time).
+  gradle -q --no-configuration-cache :app:bundleRelease >&2 || fail "the release bundle did not build"
   # RANDROID_RELEASE_DIR: where the bundle and its receipt go (a test sends its throwaway-key bundle
   # to scratch, so one can never sit beside the real ones).
-  local built="$OUT/app/outputs/bundle/release/app-release.aab" dir="${RANDROID_RELEASE_DIR:-$CACHE/release}" file result
+  local built="$OUT/app/outputs/bundle/release/app-release.aab" dir="${RANDROID_RELEASE_DIR:-$CACHE/release}" file result code
   [ -f "$built" ] || fail "no bundle at $built"
   mkdir -p "$dir"
-  file="$dir/RichConnect-$code.aab"
+  file="$dir/RichConnect-verifying.aab"
   cp "$built" "$file"
-  if ! result="$(verify_bundle "$file" "$code")"; then printf '%s\n' "$result" >&2; fail "the bundle failed verification: $file"; fi
+  if ! result="$(verify_bundle "$file")"; then printf '%s\n' "$result" >&2; rm -f "$file"; fail "the bundle failed verification: $built"; fi
+  # Named by the build number the bundle itself carries, read by the verification above.
+  code="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result"]["versionCode"])' "$result")"
+  mv "$file" "$dir/RichConnect-$code.aab"
+  file="$dir/RichConnect-$code.aab"
   python3 - "$result" "$sha" "$dirty" "$file" "$WALK_RECORD" <<'PY'
 import json, sys
 result, sha, dirty, file = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3] == "true", sys.argv[4]
