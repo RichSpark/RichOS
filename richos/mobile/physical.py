@@ -13,6 +13,11 @@ So a physical phone is touched ONLY through the two command lines, `randroid dev
     physical.py android-build   --adb ADB --serial S        the installed build; never refused
     physical.py android-gate    --adb ADB --serial S        exit 0 (the installed build as JSON) or 3
     physical.py android-install --adb ADB --serial S --apk APK --aapt2 AAPT2
+    physical.py android-install-ceo-app --adb ADB --serial S --apk APK --aapt2 AAPT2 --ceo-order WORDS
+                                                            ONLY on the CEO's order: his own RichConnect's
+                                                            release build over his app (install -r, data
+                                                            kept, never opened); reads back version, build
+                                                            number, first install and data size
     physical.py android-record  --adb ADB --serial S --out FILE.mp4 [--seconds N]
     physical.py android-list    --adb ADB                   the wired phones (adb's list; none contacted)
     physical.py android-net     --adb ADB --serial S        READ ONLY: what the phone itself reaches;
@@ -275,6 +280,62 @@ def install(adb_path, serial, apk, aapt2):
         raise Refused(f"after the install the phone holds {after['configuration']} bytes {str(got)[:12]}…, not the "
                       f"release APK {want[:12]}…")
     return {"install": "installed", "sha256": want, "build": after}
+
+
+def ceo_app(adb_path, serial):
+    """His RichConnect's package record only: version, build number, first install, last update and its
+    data size (`dumpsys diskstats`, the system's own count). Nothing of the app is opened or read."""
+    pkg = test_copy.CEO_APP_ANDROID
+    p = adb(adb_path, serial, "shell",
+            f"dumpsys package {pkg} | grep -E 'versionName=|versionCode=|pkgFlags=|firstInstallTime=|lastUpdateTime='; "
+            "echo '--richos--'; dumpsys diskstats | grep -E '^(Package Names|App Data Sizes):'; true", timeout=60)
+    if p.returncode != 0 or "--richos--" not in p.stdout:
+        raise CannotAnswer(f"{serial} did not answer the package read: {(p.stderr or p.stdout).strip()[:200]}")
+    head, _, tail = p.stdout.replace("\r", "").partition("--richos--")
+    def one(name):
+        found = re.search(rf"{name}=(.+)", head)
+        return found.group(1).split()[0] if name in ("versionName", "versionCode") and found else (found.group(1).strip() if found else None)
+    data = None
+    names = re.search(r"^Package Names: \[(.*)\]$", tail, re.M)
+    sizes = re.search(r"^App Data Sizes: \[(.*)\]$", tail, re.M)
+    if names and sizes:
+        pairs = dict(zip((n.strip().strip('"') for n in names.group(1).split(",")), (s.strip() for s in sizes.group(1).split(","))))
+        data = int(pairs[pkg]) if pairs.get(pkg, "").isdigit() else None
+    flags = re.search(r"pkgFlags=\[([^\]]*)\]", head)
+    code = one("versionCode")
+    return {"package": pkg, "installed": bool(flags or one("versionName")), "versionName": one("versionName"),
+            "versionCode": int(code) if code and code.isdigit() else None,
+            "debuggable": bool(flags and "DEBUGGABLE" in flags.group(1).split()),
+            "firstInstallTime": one("firstInstallTime"), "lastUpdateTime": one("lastUpdateTime"), "dataBytes": data}
+
+
+def install_ceo_app(adb_path, serial, apk, aapt2, order):
+    """The CEO's own RichConnect, ONLY on his order: the release APK over his installed app with `adb install -r`
+    (his data kept), never an uninstall, never a fresh install, never opened. Proof his data is still there: the
+    same first-install time (an uninstall would reset it) and the system's data size for his app, before and after."""
+    if len((order or "").strip()) < 12:
+        raise Refused("his own RichConnect is installed only on his order: pass --ceo-order with his words")
+    name, debuggable = apk_badging(aapt2, apk)
+    if name != test_copy.CEO_APP_ANDROID:
+        raise Refused(f"{apk} is {name!r}, not his RichConnect ({test_copy.CEO_APP_ANDROID})")
+    if debuggable:
+        raise Refused(f"{apk} is a DEBUGGABLE build; {RULE}")
+    info = probe(adb_path, serial)
+    physical(info)
+    before = ceo_app(adb_path, serial)
+    if not before["installed"]:
+        raise Refused(f"his RichConnect is not on {serial}: this verb only installs OVER his app, never a first install")
+    p = adb(adb_path, serial, "install", "-r", apk, timeout=600)  # device-cli-exempt: his order (--ceo-order), release only, over his app with its data
+    if p.returncode != 0 or "Success" not in (p.stdout + p.stderr):
+        raise Refused(f"the phone refused the install ({(p.stderr or p.stdout).strip()[-300:]}); NOTHING was "
+                      "uninstalled and his app and its data are as they were. Replacing a build signed by another key "
+                      "means an uninstall, which wipes his data: that is his decision")
+    after = ceo_app(adb_path, serial)
+    kept = after["firstInstallTime"] == before["firstInstallTime"] and before["firstInstallTime"] is not None
+    if after["debuggable"] or not kept:
+        raise Refused(f"after the install his app reads {after}, before {before}: not the release build kept over his data")
+    return {"install": "installed", "order": order.strip(), "sha256": sha256_file(apk), "before": before, "after": after,
+            "dataKept": kept and (after["dataBytes"] or 0) > 0, "launched": False}
 
 
 def record(adb_path, serial, out, seconds):
@@ -1042,7 +1103,7 @@ def main(argv):
             return 2
     p = argparse.ArgumentParser(prog="physical.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["android-build", "android-condition", "android-gate", "android-install",
-                                       "android-list", "android-net", "android-record", "ios-app",
+                                       "android-install-ceo-app", "android-list", "android-net", "android-record", "ios-app",
                                        "ios-automation-end", "scan", "status"])
     p.add_argument("--platform")
     p.add_argument("--device")
@@ -1052,6 +1113,7 @@ def main(argv):
     p.add_argument("--serial")
     p.add_argument("--apk")
     p.add_argument("--aapt2")
+    p.add_argument("--ceo-order")
     p.add_argument("--out")
     p.add_argument("--seconds", type=int, default=10)
     p.add_argument("--root", default=str(REPO))
@@ -1098,6 +1160,11 @@ def main(argv):
                 if not (a.apk and a.aapt2):
                     raise CannotAnswer("android-install needs --apk and --aapt2")
                 result = install(a.adb, a.serial, a.apk, a.aapt2)
+            elif a.command == "android-install-ceo-app":
+                require_verb("randroid")
+                if not (a.apk and a.aapt2):
+                    raise CannotAnswer("android-install-ceo-app needs --apk and --aapt2")
+                result = install_ceo_app(a.adb, a.serial, a.apk, a.aapt2, a.ceo_order)
             else:
                 if not a.out:
                     raise CannotAnswer("android-record needs --out FILE.mp4")
