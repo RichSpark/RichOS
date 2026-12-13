@@ -1,6 +1,7 @@
 // THE PAGES A PERSON READS: the access page for reviewers and the one-screen notice a review host
-// shows in a browser. Plain HTML, one inline style sheet and one tiny script (copy the link), both
-// pinned by hash in a strict Content-Security-Policy. No external requests of any kind.
+// shows in a browser. Plain HTML, one inline style sheet and one tiny script (copy the link, and
+// redraw a page waiting for the phone once its state changes), both pinned by hash in a strict
+// Content-Security-Policy. No external requests of any kind.
 //
 // Contrast (WCAG AA, both themes): every text/background pair below is declared in `PALETTE` and
 // `test/pages.test.mjs` computes each ratio. Normal text needs 4.5:1; borders and focus rings 3:1.
@@ -56,13 +57,19 @@ button.secondary{color:var(--ink);background:var(--surface);border:1px solid var
 .inline{display:inline}
 .check{display:flex;gap:.5rem;align-items:flex-start;font-weight:400}`;
 
-export const SCRIPT = `document.querySelectorAll('[data-copy]').forEach(function(b){b.addEventListener('click',function(){var f=document.getElementById(b.getAttribute('data-copy'));var done=function(){b.textContent='Copied';};if(navigator.clipboard){navigator.clipboard.writeText(f.value).then(done,function(){f.select();});}else{f.select();}});});`;
+/**
+ * The page's one script: copy the link, and, on a page drawn while it waits for the phone
+ * (`data-watch`), ask `/state` every 2 seconds and reload once the state differs, or once the
+ * session has ended (the answer is a redirect to the sign-in page). Nothing else reloads it.
+ */
+export const SCRIPT = `document.querySelectorAll('[data-copy]').forEach(function(b){b.addEventListener('click',function(){var f=document.getElementById(b.getAttribute('data-copy'));var done=function(){b.textContent='Copied';};if(navigator.clipboard){navigator.clipboard.writeText(f.value).then(done,function(){f.select();});}else{f.select();}});});
+var w=document.querySelector('[data-watch]');if(w){var drawn=w.getAttribute('data-watch');setInterval(function(){fetch('/state',{cache:'no-store',credentials:'same-origin'}).then(function(r){if(r.redirected){location.reload();return null;}return r.ok?r.json():null;}).then(function(j){if(j&&j.state!==drawn)location.reload();}).catch(function(){});},2000);}`;
 
 let csp = null;
 async function policy() {
 	if (!csp) {
 		const b64 = async (text) => btoa(String.fromCharCode(...(await sha256(text))));
-		csp = `default-src 'none'; style-src 'sha256-${await b64(STYLE)}'; script-src 'sha256-${await b64(SCRIPT)}'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+		csp = `default-src 'none'; style-src 'sha256-${await b64(STYLE)}'; script-src 'sha256-${await b64(SCRIPT)}'; connect-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
 	}
 	return csp;
 }

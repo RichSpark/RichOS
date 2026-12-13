@@ -103,7 +103,9 @@ What that added, each tested in `test/mac-today.test.mjs`:
   after They match on the access page, the page says "Finishing pairing" until the phone's first
   ordinary request and a phone that never makes one is removed 5 minutes after the pairing window
   closes, so the reviewer can get a fresh link. The access page shows the deadline and a Remove
-  button meanwhile.
+  button meanwhile and changes to "Paired" by itself once the phone has finished: its script asks
+  `/state` every 2 seconds while it shows "Finishing pairing" and reloads when the answer differs
+  (the phone's first request can arrive after the page was drawn).
 - **A host seeded by an older deploy gets the sample rows added since** (the PDF), once, with a new
   cursor, the next time its Durable Object loads.
 
