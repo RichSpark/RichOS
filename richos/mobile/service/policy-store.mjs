@@ -48,6 +48,8 @@ function validateAndroid(policy) {
 // The single validation rule for every target, used by the Worker, the operator and the local store.
 export function validateTargeted(policy) {
   if (!TARGETS.includes(targetOf(policy))) throw Error('Invalid update policy target');
+  // `notice`: set only by renewal (policy-renew.mjs), the earlier revision whose notice this continues.
+  if (policy.notice !== undefined && (!Number.isSafeInteger(policy.notice) || policy.notice < 1 || policy.notice >= policy.revision)) throw Error('Invalid renewed notice');
   return targetOf(policy) === 'android-native' ? validateAndroid(policy) : validate(policy);
 }
 

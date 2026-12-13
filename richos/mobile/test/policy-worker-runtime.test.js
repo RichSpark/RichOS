@@ -41,3 +41,25 @@ test('workerd serves the newest revision, streams a newer one, refuses writes an
   assert.deepEqual(rows.results.map(row => row.revision), [1, 2]);
   await assert.rejects(local.db.prepare('DELETE FROM revisions').run(), /append-only/);
 });
+
+test('workerd runs the hourly renewal: the newest notice is re-issued as the next revision before it expires', { timeout: 60000 }, async t => {
+  const { locateMiniflare, startLocalPolicyWorker } = await import('../dev/policy-worker-local.mjs');
+  const entry = locateMiniflare();
+  if (!entry) return t.skip('Cloudflare local runtime not installed (no Wrangler with Miniflare on PATH; set RICHOS_MINIFLARE)');
+  const local = await startLocalPolicyWorker(entry);
+  t.after(() => local.dispose());
+  const first = policy(1);
+  assert.equal((await local.insert(first)).meta.changes, 1);
+  const worker = await local.mf.getWorker(), at = Date.now();
+  const result = await worker.scheduled({ scheduledTime: new Date(at), cron: '23 * * * *' });
+  assert.equal(result.outcome, 'ok');
+  const served = await (await local.fetch('/v1/policy')).json();
+  assert.equal(served.revision, 2);
+  assert.equal(served.issuedAt, new Date(at).toISOString()); assert.equal(served.expiresAt, new Date(at + 86400000).toISOString());
+  assert.deepEqual(served.features, first.features);
+  const row = await local.db.prepare('SELECT digest, audit FROM revisions WHERE revision = 2').first();
+  assert.deepEqual(JSON.parse(row.audit), { operator: 'renewal', publishedAt: served.issuedAt, digest: row.digest, renews: 1, availability: null });
+  assert.equal(row.digest, require('node:crypto').createHash('sha256').update(JSON.stringify(served)).digest('hex'), 'workerd digests exactly as the operator command does');
+  assert.equal((await worker.scheduled({ scheduledTime: new Date(at), cron: '23 * * * *' })).outcome, 'ok');
+  assert.equal((await (await local.fetch('/v1/policy')).json()).revision, 2, 'a notice with a day left is left alone');
+});

@@ -268,12 +268,16 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
   const artifact = managedArtifact(profile), seen = [], statements = [];
   const secrets = [{name:'CF_API_TOKEN',type:'secret_text'},{name:'APNS_SANDBOX_KEY',type:'secret_text'}];
   let uploaded = null, subdomain, schedules, tamper = false; const salts = [];
+  let tables = ['hosts','nonces','push_bindings','push_jobs','setup_marks','_cf_KV'];
   const ok = result => new Response(JSON.stringify({success:true,result}));
   const fake = async (url, init = {}) => {
     const path = url.replace(`https://api.cloudflare.com/client/v4/accounts/${profile.accountId}`,''), method = init.method || 'GET';
     seen.push(`${method} ${path.startsWith('/d1/') ? '/d1/query' : path}`);
     if (url === `https://api.cloudflare.com/client/v4/zones/${profile.zoneId}`) return ok(zone);
-    if (path.endsWith('/query')) { statements.push(JSON.parse(init.body).sql); return ok([{success:true,results:[],meta:{changes:0}}]); }
+    if (path.endsWith('/query')) {
+      const sql = JSON.parse(init.body).sql; statements.push(sql);
+      return ok([{success:true,results:/^SELECT name FROM sqlite_master/.test(sql) ? tables.map(name => ({name})) : [],meta:{changes:0}}]);
+    }
     if (path === '/workers/scripts/richos-connect/settings') return ok({ bindings: uploaded
       ? [...artifact.metadata.bindings, ...secrets] : [{name:'ENROLLMENT_OPEN',type:'plain_text',text:'false'}, ...secrets], logpush:false, tail_consumers:[] });
     if (path.endsWith('/deployments')) return ok({deployments:[{versions:[{version_id:uploaded?'new':'old',percentage:100}]}]});
@@ -293,7 +297,10 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
     return new Response('{}',{status:404});
   };
   const result = await deploy(profile, { token:'t', fetch:fake });
-  assert(statements.length >= 5 && statements.every(sql => /^CREATE (TABLE|INDEX) IF NOT EXISTS/.test(sql)), 'only the idempotent schema runs');
+  const changes = statements.filter(sql => !/^SELECT /.test(sql));
+  assert(changes.length >= 5 && changes.every(sql => /^CREATE (TABLE|INDEX) IF NOT EXISTS|^DROP TABLE IF EXISTS allowed_hosts$/.test(sql)), 'only the idempotent schema runs');
+  assert.equal(changes.at(-1), 'DROP TABLE IF EXISTS allowed_hosts', 'the private pilot\'s admission table is dropped');
+  assert.deepEqual(result.tables, ['hosts','nonces','push_bindings','push_jobs','setup_marks'], 'the live tables are read back');
   assert(seen.indexOf('POST /d1/query') < seen.indexOf('PUT /workers/scripts/richos-connect'), 'the schema goes before the upload');
   assert.deepEqual(JSON.parse(await uploaded.get('metadata').text()), artifact.metadata);
   for (const m of artifact.modules) assert.equal(await uploaded.get(m.name).text(), m.source);
@@ -308,6 +315,10 @@ test('deploy applies the schema, uploads the exact modules keeping the secrets, 
   assert.deepEqual(result.capacity, { hosts:150, zoneRecords:200, reserved:50 });
   assert.equal(result.previous, 'old@100%'); assert.equal(result.version, 'new@100%');
   assert.equal(result.health['connect.example.com'].ready, true);
+  // A table the schema does not create (the admission table surviving the drop) refuses the deploy.
+  tables = [...tables, 'allowed_hosts'];
+  await assert.rejects(deploy(profile, { token:'t', fetch:fake }), /tables read back as allowed_hosts, hosts/);
+  tables = tables.filter(name => name !== 'allowed_hosts');
   uploaded = null; tamper = true;
   await assert.rejects(deploy(profile, { token:'t', fetch:fake }), /connect\/store\.mjs read back as/);
   assert.equal(salts.length, 1, 'an installed key is kept, never replaced');
