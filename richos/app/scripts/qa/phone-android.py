@@ -7,6 +7,8 @@
     phone-android.py --serial SERIAL tap TEXT [--timeout S]        tap the center of the node showing TEXT
     phone-android.py --serial SERIAL node TEXT                     the matching nodes: class, bounds, focus, text
     phone-android.py --serial SERIAL swipe TEXT --dx DX --dy DY    swipe from that node's center (a Recents card)
+    phone-android.py --serial SERIAL press TEXT --seconds S        hold a finger on that node's center for S seconds
+                                                                   and lift it (hold-to-record, a long press)
     phone-android.py --serial SERIAL type-file FILE                type FILE's text, one `input text` per character
     phone-android.py --serial SERIAL keys FILE --keymap MAP.json   type FILE's text by TAPPING the on-screen
                                                                    keyboard's keys, as a thumb does (MAP: {"char": [x, y]})
@@ -374,7 +376,7 @@ def main(argv):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--serial")
     p.add_argument("--adb", default="adb", help="adb executable (tests substitute a scripted one)")
-    p.add_argument("command", choices=["launch", "close", "texts", "wait", "gone", "tap", "node", "swipe", "type-file", "keys", "field", "unlabeled", "shot", "burst", "idle-frames", "observe", "state", "compare"])
+    p.add_argument("command", choices=["launch", "close", "texts", "wait", "gone", "tap", "node", "swipe", "press", "type-file", "keys", "field", "unlabeled", "shot", "burst", "idle-frames", "observe", "state", "compare"])
     p.add_argument("value", nargs="?")
     p.add_argument("value2", nargs="?")
     p.add_argument("--timeout", type=float, default=15)
@@ -564,6 +566,13 @@ def main(argv):
             x, y = center(node)
             phone.sh(f"input swipe {x} {y} {x + a.dx} {y + a.dy} 250")
             return emit({"ok": True, "swiped": a.value, "from": [x, y], "to": [x + a.dx, y + a.dy]})
+        if a.command == "press":
+            if not a.seconds or not 0.2 <= a.seconds <= 120:
+                raise CannotAnswer("press needs --seconds between 0.2 and 120: how long the finger stays down")
+            x, y = center(node)
+            # A swipe that does not move is a touch held for its duration, then lifted.
+            phone.sh(f"input swipe {x} {y} {x} {y} {int(a.seconds * 1000)}")
+            return emit({"ok": True, "pressed": a.value, "at": [x, y], "seconds": a.seconds, "waitedS": round(time.monotonic() - started, 1)})
         return emit({"ok": True, "shown": a.value, "node": node, "waitedS": round(time.monotonic() - started, 1)})
     except (CannotAnswer, physical.CannotAnswer) as e:
         return emit({"ok": False, "error": str(e)}, 2)

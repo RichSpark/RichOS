@@ -45,7 +45,7 @@
 #   R5-R8   redact --phones: the gate flags a phone-shaped fixture, the redactor
 #           covers it, the gate then passes the output, the evidence survives
 #   R9-R12  redact --homes: the same four for a /Users/<name> home path
-#   A1-A19  phone-android: taps by the words on screen, refuses an unnamed or
+#   A1-A25  phone-android: taps and holds by the words on screen, refuses an unnamed or
 #           unattached phone, times out as a failure, reads a closure state and
 #           an idle-frame rhythm, types through a key map, reads the editable
 #           field, runs one closure cell, finds unnamed controls, all against a
@@ -1009,6 +1009,13 @@ if [ "$CODE" = 0 ] && grep -Fxq "input tap 652 876" "$TMP/adb.log"; then
 else bad "A3 tap finds the control by its words and taps its center" "exit $CODE, log: $(tr '\n' ' ' < "$TMP/adb.log")"; fi
 run "$PA" --adb "$FAKE" --serial FAKE123 wait "Nowhere on this screen" --timeout 1
 expect "A4 a wait that runs out is a failure, exit 1" 1 '"missing"'
+: > "$TMP/adb.log"
+run "$PA" --adb "$FAKE" --serial FAKE123 press "Send message" --seconds 1.5 --timeout 1
+if [ "$CODE" = 0 ] && grep -Fxq "input swipe 652 876 652 876 1500" "$TMP/adb.log"; then
+  ok "A24 press holds a finger on the control's center for the seconds asked, then lifts it (hold to record)"
+else bad "A24 press holds the control for the seconds asked" "exit $CODE, log: $(tr '\n' ' ' < "$TMP/adb.log")"; fi
+run "$PA" --adb "$FAKE" --serial FAKE123 press "Send message" --timeout 1
+expect "A25 press without --seconds is refused: a hold has a length" 2 "press needs --seconds"
 printf "it's" > "$TMP/quote.txt"
 run "$PA" --adb "$FAKE" --serial FAKE123 type-file "$TMP/quote.txt"
 expect "A5 a character that input text cannot carry exactly is refused before typing" 2 "type-file types letters"

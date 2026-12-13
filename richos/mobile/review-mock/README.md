@@ -61,6 +61,7 @@ reviewer's phone ───► https://<review host>/api/...     the phone protoc
 | `src/qr.mjs` | The QR code (the Mac's own `app/ui/qr.js`) and the six words (the phone's own `web/web-app/lib/fingerprint.js`), both imported read-only. |
 | `bin/review-secrets.mjs` | Creates the secrets and review credentials outside Git. It prints only public values. |
 | `dev/local.mjs` | Runs the bundled Worker in workerd, Cloudflare's runtime, locally. |
+| `dev/access.mjs` | Operates the access page from a script, as a reviewer does: status, a fresh link, They match after the phone's own press, reset. For real-phone walks. |
 | `wrangler.example.toml` | The deployment template. |
 
 ### What a review host does, exactly
@@ -229,7 +230,7 @@ its `worker-secrets.json`, which also signs every reviewer out.
 cd richos/mobile/review-mock && node --test test/*.test.mjs
 ```
 
-177 tests in about 7 s on 2026-12-13, no network. `runtime.test.mjs` skips with the reason where no Wrangler is installed.
+178 tests in about 7 s on 2026-12-13, no network. `runtime.test.mjs` skips with the reason where no Wrangler is installed.
 The registered suite is `richos/app/scripts/review-mock.test.sh`, so `proof-for.sh` selects it.
 
 | File | Covers |
