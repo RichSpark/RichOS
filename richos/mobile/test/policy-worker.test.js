@@ -370,14 +370,13 @@ test('the hourly schedule re-issues each app\'s newest notice before it expires,
   await controller.start(); await controller.refresh(true);
   assert.equal(controller.state().mode, 'banner'); assert.equal(controller.state().policyRevision, 1);
 
-  // An hour left is under 12: only the preserved notice is renewed, as the next revision, until a day
-  // after its download check (the release notice was verified a minute before it was published).
-  const verified = Date.parse(update.latest.verifiedAt), day = 24 * hour;
+  // An hour left is under 12: only the preserved notice is renewed, as the next revision, for a day.
+  const day = 24 * hour;
   const first = await renew(p.env.DB, time);
-  assert.deepEqual(first, [{ target: 'ios-preserved', renews: 1, revision: 3, expiresAt: new Date(verified + day).toISOString() }]);
+  assert.deepEqual(first, [{ target: 'ios-preserved', renews: 1, revision: 3, expiresAt: new Date(time + day).toISOString() }]);
   const served = await (await p.get('/v1/policy')).json();
   assert.equal(served.revision, 3); assert.equal(served.notice, 1, 'the renewal names the notice it continues');
-  assert.equal(served.issuedAt, new Date(time).toISOString()); assert.equal(served.expiresAt, new Date(verified + day).toISOString());
+  assert.equal(served.issuedAt, new Date(time).toISOString()); assert.equal(served.expiresAt, new Date(time + day).toISOString());
   const { notice: continued, ...copied } = served;
   assert.deepEqual({ ...copied, revision: 1, issuedAt: update.issuedAt, expiresAt: update.expiresAt }, update, 'nothing but the revision, its times and the notice changes');
   assert.equal(continued, 1);
@@ -391,33 +390,36 @@ test('the hourly schedule re-issues each app\'s newest notice before it expires,
   time += 2 * hour; await controller.refresh(true);
   assert.equal(controller.state().mode, 'banner'); assert.equal(controller.state().policyRevision, 3); assert.equal(controller.state().expired, false);
 
-  // Past 12 hours the Android switch is renewed, unchanged and to its own app. The release notice
-  // already runs to the end of its download check's day, so it is not.
+  // Past 12 hours both are renewed again, each to its own app: the Android switch unchanged, and the
+  // release notice, whose download check is still under a day old, with that check's date.
   time = start + 13 * hour;
-  assert.deepEqual((await renew(p.env.DB, time)).map(row => [row.target, row.renews, row.revision]), [['android-native', 2, 4]]);
+  assert.deepEqual((await renew(p.env.DB, time)).map(row => [row.target, row.renews, row.revision]), [['ios-preserved', 3, 4], ['android-native', 2, 5]]);
   const android = await (await p.get('/v1/policy/android-native')).json();
-  assert.equal(android.revision, 4); assert.deepEqual(android.features, { recording: false }); assert.equal(android.target, 'android-native'); assert.equal(android.notice, 2);
-  assert.equal((await (await p.get('/v1/policy')).json()).revision, 3, 'the preserved route never serves the Android renewal');
+  assert.equal(android.revision, 5); assert.deepEqual(android.features, { recording: false }); assert.equal(android.target, 'android-native'); assert.equal(android.notice, 2);
+  const preserved = await (await p.get('/v1/policy')).json();
+  assert.equal(preserved.revision, 4, 'the preserved route never serves the Android renewal');
+  assert.equal(preserved.notice, 1); assert.equal(preserved.latest.verifiedAt, update.latest.verifiedAt);
 
-  // A schedule that missed a whole day still renews the expired switch: it is served until replaced.
-  // The release notice is not brought back: its download check is more than a day old.
+  // A schedule that missed a whole day still renews both: a notice is served until an operator replaces it.
+  // The banner's download check is now days old, so its renewal stamps `verifiedAt` with its own issue time.
   time = start + 3 * day;
-  assert.deepEqual((await renew(p.env.DB, time)).map(row => [row.target, row.revision]), [['android-native', 5]]);
+  assert.deepEqual((await renew(p.env.DB, time)).map(row => [row.target, row.revision]), [['ios-preserved', 6], ['android-native', 7]]);
   await controller.refresh(true);
-  assert.equal(controller.state().mode, 'none'); assert.equal(controller.state().expired, true);
+  assert.equal(controller.state().mode, 'banner'); assert.equal(controller.state().expired, false); assert.equal(controller.state().policyRevision, 6);
+  assert.equal((await (await p.get('/v1/policy')).json()).latest.verifiedAt, new Date(time).toISOString());
 
   // The operator's newer notice replaces it; renewal then carries the operator's, never the old one.
-  const replacement = policy(6, { expiresAt: new Date(Date.now() + hour).toISOString() });
+  const replacement = policy(8, { expiresAt: new Date(Date.now() + hour).toISOString() });
   await p.publish(replacement);
-  assert.equal((await (await p.get('/v1/policy')).json()).revision, 6);
+  assert.equal((await (await p.get('/v1/policy')).json()).revision, 8);
   const after = await renew(p.env.DB, Date.now());
-  assert.deepEqual(after.map(row => [row.target, row.renews]), [['ios-preserved', 6]]);
+  assert.deepEqual(after.map(row => [row.target, row.renews]), [['ios-preserved', 8]]);
   const carried = await (await p.get('/v1/policy')).json();
-  assert.equal(carried.severity, 'none'); assert.equal(carried.notice, 6);
+  assert.equal(carried.severity, 'none'); assert.equal(carried.notice, 8);
 
   // A renewal meeting a publication in the same instant: the statement keeps the newer one.
   const { PUBLISH } = await import('../service/policy-renew.mjs');
-  assert.equal(Number(p.db.prepare(PUBLISH).run('7', '{}', 'a'.repeat(64), '{}', 'now').changes), 0, 'a revision already taken is refused');
+  assert.equal(Number(p.db.prepare(PUBLISH).run('9', '{}', 'a'.repeat(64), '{}', 'now').changes), 0, 'a revision already taken is refused');
   // An invalid newest row is never copied (it is not served either).
   p.db.prepare('INSERT INTO revisions VALUES (?, ?, ?, ?, ?)').run(20, JSON.stringify(policy(21)), 'a'.repeat(64), '{}', 'now');
   assert.deepEqual((await renew(p.env.DB, start + 4 * day)).map(row => [row.target, row.revision]), [['android-native', 21]]);
@@ -430,7 +432,7 @@ test('"Later" outlives renewals of the same notice, and an operator\'s new notic
   await p.publish(first, { availability: receipt(first) });
   // A phone that pressed "Later" on revision 1 holds that notice's identity: `notice`, else the revision.
   const dismissed = first.notice ?? first.revision;
-  // A one-hour notice is renewed to the end of its download check's day.
+  // A one-hour notice is renewed for a day.
   const [row] = await renew(p.env.DB, start);
   const served = await (await p.get('/v1/policy')).json();
   assert.equal(row.revision, 2); assert.equal(served.revision, 2);
@@ -450,25 +452,61 @@ test('"Later" outlives renewals of the same notice, and an operator\'s new notic
   assert.throws(() => p.store.validateTargeted({ ...notice(6), notice: '4' }), /Invalid renewed notice/);
 });
 
-test('a renewal never keeps a block past a day after its download check, however long the service runs', async t => {
+test('a block lasts a day after its download check, then the same notice stays up as a dialog', async t => {
   const p = await publisher(t), Updates = require('../core/updates.js'), { renew } = await import('../service/policy-renew.mjs');
   const hour = 3600000, start = Date.now();
-  const block = { ...notice(1), severity: 'blocking', allowDismiss: false, minimum: { version: later, build: '3' } };
+  const block = { ...notice(1), severity: 'blocking', allowDismiss: false, minimum: { version: later, build: '3' }, features: { recording: false } };
   await p.publish(block, { availability: receipt(block) });
-  const verified = block.latest.verifiedAt, client = { appId: '1234567890', storefront: 'USA', version: release.version, build: release.build, osVersion: '17.0' };
+  const verified = block.latest.verifiedAt, end = Date.parse(verified) + 24 * hour;
+  const client = { appId: '1234567890', storefront: 'USA', version: release.version, build: release.build, osVersion: '17.0' };
   assert.equal(Updates.evaluate(block, client, start).blocked, true);
   // Within the check's day the block is renewed, its download check keeping the date it was made.
   const [row] = await renew(p.env.DB, start);
   const renewed = await (await p.get('/v1/policy')).json();
-  assert.equal(row.revision, 2); assert.equal(renewed.latest.verifiedAt, verified);
-  assert.equal(renewed.expiresAt, new Date(Date.parse(verified) + 24 * hour).toISOString(), 'never later than a day after the check');
-  // An hourly schedule running for a week adds nothing: phones release the block when the day is out.
-  for (let at = start + hour; at <= start + 7 * 24 * hour; at += hour) assert.deepEqual(await renew(p.env.DB, at), [], `nothing renewed at +${(at - start) / hour}h`);
-  const served = await (await p.get('/v1/policy')).json();
-  assert.equal(served.revision, 2);
-  const week = Updates.evaluate(served, client, start + 7 * 24 * hour);
-  assert.equal(week.expired, true); assert.equal(week.blocked, false);
+  assert.equal(row.revision, 2); assert.equal(renewed.latest.verifiedAt, verified); assert.equal(renewed.severity, 'blocking');
+  assert.equal(renewed.expiresAt, new Date(end).toISOString(), 'never later than a day after the check');
+  // A healthy hourly schedule for a week: blocked until the last two hours of the check's day,
+  // then the same notice as a dialog, with its feature pause, for as long as the service runs.
+  for (let at = start + hour; at <= start + 7 * 24 * hour; at += hour) {
+    await renew(p.env.DB, at);
+    const served = await (await p.get('/v1/policy')).json(), state = Updates.evaluate(served, client, at);
+    assert.equal(state.expired, false, `served at +${(at - start) / hour}h`);
+    assert.equal(state.blocked, end - at > 2 * hour, `blocked only within the check's day, at +${(at - start) / hour}h`);
+    assert.equal(state.mode, state.blocked ? 'blocking' : 'dialog'); assert.equal(state.features.recording, false);
+    assert.equal(served.notice, 1, 'the same notice throughout');
+  }
+  for (const stored of p.db.prepare('SELECT policy, audit FROM revisions').all()) {
+    const value = JSON.parse(stored.policy);
+    if (value.severity === 'blocking') { assert.equal(value.latest.verifiedAt, verified, 'a block always carries the actual check'); assert(Date.parse(value.expiresAt) <= end); }
+  }
   assert.equal(JSON.parse(p.rows().at(-1).audit).availability, null, 'no receipt is ever invented');
+});
+
+test('an ordinary update dialog stays up on a healthy service until the operator replaces it', async t => {
+  const p = await publisher(t), Updates = require('../core/updates.js'), { renew } = await import('../service/policy-renew.mjs');
+  const hour = 3600000, start = Date.now();
+  // A 24-hour dialog that also pauses recording, renewed hourly, read on a phone at every hour for a week.
+  const dialog = { ...notice(1), severity: 'dialog', features: { recording: false }, expiresAt: new Date(start + 24 * hour).toISOString() };
+  await p.publish(dialog, { availability: receipt(dialog) });
+  // The Android app's own dialog, naming a Google Play release, follows the same rule.
+  const play = { ...policy(2, { target: 'android-native', severity: 'dialog', title: 'Update available', message: 'A new version is ready.', expiresAt: dialog.expiresAt }),
+    latest: { packageName: 'dev.richos.android', version: '9.0.0', build: '90', minimumSdk: 26, verifiedAt: dialog.latest.verifiedAt } };
+  await p.publish(play, { availability: receipt(play) });
+  const client = { appId: '1234567890', storefront: 'USA', version: release.version, build: release.build, osVersion: '17.0' };
+  for (let at = start + hour; at <= start + 7 * 24 * hour; at += hour) {
+    await renew(p.env.DB, at);
+    const served = await (await p.get('/v1/policy')).json(), state = Updates.evaluate(served, client, at);
+    assert.deepEqual([state.mode, state.features.recording, state.expired], ['dialog', false, false], `served at +${(at - start) / hour}h`);
+    assert.equal(served.notice ?? served.revision, 1, 'the same notice throughout');
+    const android = p.store.validateTargeted(await (await p.get('/v1/policy/android-native')).json());
+    assert(Date.parse(android.expiresAt) > at && android.severity === 'dialog' && (android.notice ?? android.revision) === 2, `Android served at +${(at - start) / hour}h`);
+  }
+  // The operator's withdrawal replaces it at once, and renewal carries the withdrawal from then on.
+  const head = p.rows().at(-1).revision;
+  await p.publish(policy(head + 1));
+  await renew(p.env.DB, start + 8 * 24 * hour);
+  const after = await (await p.get('/v1/policy')).json();
+  assert.equal(after.severity, 'none'); assert.equal(after.notice ?? after.revision, head + 1);
 });
 
 test('a renewal never follows an operator\'s publication that lands while it runs', async t => {
