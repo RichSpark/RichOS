@@ -17,6 +17,19 @@ import { PUSH_DELIVERED_MEMORY, PUSH_JOB_LIFETIME_MS, PUSH_JOB_LIMIT } from './l
 /** The sentence the phone shows when the service cannot be reached (`notifications.rs` unavailable). */
 export const UNAVAILABLE = 'Reply notifications could not reach the service. Your conversation still works. Retry notifications in settings.';
 
+/**
+ * `connect/client.rs` setup_limit, as `notifications.rs` words it for notifications: the Connect
+ * service's per-address setup limit, with the real wait. `null` for any other answer.
+ */
+export function setupLimit(reply) {
+	if (!reply || reply.status !== 429 || !reply.value || reply.value.error !== 'setup_limit_reached') return null;
+	const seconds = Number.isSafeInteger(reply.value.retryAfterSeconds) && reply.value.retryAfterSeconds >= 0 ? Math.min(reply.value.retryAfterSeconds, 86_400) : 86_400;
+	const about = seconds < 90 ? 'about a minute' : seconds < 3600 ? `about ${Math.floor((seconds + 30) / 60)} minutes`
+		: seconds < 5400 ? 'about an hour' : `about ${Math.floor((seconds + 1800) / 3600)} hours`;
+	const most = Number.isSafeInteger(reply.value.setupsPerDay) && reply.value.setupsPerDay >= 0 ? String(reply.value.setupsPerDay) : 'a few';
+	return `RichConnect for RichOS sets up at most ${most} new Macs a day from one internet connection and this connection has reached that. Reply notifications can be turned on in ${about}.`;
+}
+
 const ROUTES = new Set(['POST /v1/push/hosts', 'PUT /v1/push/device', 'POST /v1/push/events']);
 
 /**
@@ -140,6 +153,8 @@ export const Desk = {
 		desk.jobs = desk.jobs.filter((j) => j.expires > now);
 		if (!desk.dirty && !desk.jobs.length) return;
 		const enrollment = await control.call('POST', '/v1/push/hosts', '{}');
+		const said = setupLimit(enrollment);
+		if (said) throw new Error(said);
 		const host = enrollment.value && enrollment.value.hostId;
 		const generation = enrollment.value && enrollment.value.generation;
 		if (enrollment.status !== 200 || typeof host !== 'string' || !/^[0-9a-f]{32}$/.test(host) || !Number.isSafeInteger(generation) || generation < 1) {

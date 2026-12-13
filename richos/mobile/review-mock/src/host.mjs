@@ -37,7 +37,7 @@ import {
 import { signingString, verifySignature, deviceIdOf, importPoint, publicPointOf } from './signing.mjs';
 import { contentMatches, describe, kindOf, sanitizeName, uniqueNames, validId } from './attachments.mjs';
 import { parseRegistration } from './registration.mjs';
-import { THREADS, sampleRows, replyFor, chunks, voiceRowText } from './script.mjs';
+import { THREADS, RICH_FILES, sampleRows, replyFor, chunks, voiceRowText } from './script.mjs';
 import { Desk, emptyDesk, UNAVAILABLE } from './push.mjs';
 import { chime } from './wav.mjs';
 import { sixWords } from './qr.mjs';
@@ -131,6 +131,9 @@ export class Host {
 		this.pairingRequests = [];
 		this.streams = new Set();
 		this.recent = [];
+		// `device.rs` Hold: in memory, as on the Mac. A held ask lives at most PAIR_WAIT_MAX_SECONDS.
+		this.holdGeneration = 0;
+		this.held = null;
 	}
 
 	// ---- state ---------------------------------------------------------------------------------
@@ -180,7 +183,45 @@ export class Host {
 		// `routes.rs` capabilities(voice=true, native_push): the Mac's order, additions appended.
 		return [...CAPABILITIES_BASE, 'voice', 'audio', ...(push ? ['native-push'] : []), 'attachments', ...(push ? ['native-push-fcm'] : []),
 			// Sage section 3.5: v2 is announced by capability, never by protocol_version.
-			...(this.pairingVersion === 2 ? ['pair-v2'] : [])];
+			...(this.pairingVersion === 2 ? ['pair-v2'] : []),
+			// `device.rs` PAIR_WAIT_CAPABILITY: the phone's They match is held until the access
+			// page's press (`holdAnswer`), as a Mac holds it until the press on the Mac.
+			'pair-wait',
+			// `routes.rs` channel_capabilities: every Mac takes answers to Rich's questions and
+			// sends the files Rich attached (`bridge.rs` questions_available, files_available).
+			'questions', 'files'];
+	}
+
+	// ---- the held "They match" (`device.rs` hold_answer, `listen.rs` the hold) -------------------
+
+	/**
+	 * Ring the release: the press on the access page, any forgetting of the phone. The held ask
+	 * is answered again with what is true now (`device.rs` Hold::release).
+	 */
+	releaseHolds() {
+		this.holdGeneration += 1;
+		const held = this.held;
+		this.held = null;
+		if (held) { clearTimeout(held.timer); held.resolve('released'); }
+	}
+
+	/**
+	 * Hold one ask for at most `seconds`: `released` when something changed since `since`,
+	 * `superseded` when a newer ask is held instead (at most one at a time), `timeout` otherwise.
+	 * A Durable Object takes other requests while this one waits, so the page's press reaches it.
+	 */
+	holdAnswer(since, seconds) {
+		if (this.holdGeneration !== since) return Promise.resolve('released');
+		const previous = this.held;
+		this.held = null;
+		if (previous) { clearTimeout(previous.timer); previous.resolve('superseded'); }
+		return new Promise((resolve) => {
+			const entry = { resolve };
+			entry.timer = setTimeout(() => { if (this.held === entry) this.held = null; resolve('timeout'); }, seconds * 1000);
+			// Node only: a held ask must not keep a test process open. workerd has no `unref`.
+			if (typeof entry.timer.unref === 'function') entry.timer.unref();
+			this.held = entry;
+		});
 	}
 
 	// ---- challenges (`device.rs` issue_challenge) ----------------------------------------------
@@ -377,6 +418,7 @@ export class Host {
 		this.device = { ...this.device, active: true };
 		await this.storage.put('device', this.device);
 		await this.say('confirmed');
+		this.releaseHolds();
 		return { ok: true };
 	}
 
@@ -399,6 +441,7 @@ export class Host {
 		await this.storage.put('challenges', this.challenges);
 		this.recent = [];
 		for (const stream of [...this.streams]) stream.close();
+		this.releaseHolds();
 		if (Desk.clear(this.desk, this.now())) await this.reconcilePush(null);
 	}
 
@@ -507,8 +550,10 @@ export class Host {
 		await this.storage.put('device', this.device);
 		try {
 			await this.reconcilePush(this.device, { throwOnFailure: true });
-		} catch {
-			return json(503, { reason: 'unreachable', retryable: true, message: UNAVAILABLE });
+		} catch (error) {
+			// `routes.rs`: each refusal is a sentence written for the person, shown as said.
+			const said = error && typeof error.message === 'string' && error.message.startsWith('RichConnect for RichOS sets up') ? error.message : UNAVAILABLE;
+			return json(503, { reason: 'unreachable', retryable: true, message: said });
 		}
 		return json(200, Desk.response(this.desk));
 	}
@@ -784,6 +829,9 @@ export class Host {
 			protocol_version: PROTOCOL_VERSION,
 			attachment_limits: ATTACHMENT_LIMITS_WIRE,
 			build: BUILD,
+			// `routes.rs` hello_frame: whether Claude's writing keeps the Oxford comma. A Mac's own
+			// default is off (`bridge.rs` oxford_comma), and a review host has no setting to change.
+			oxford_comma: false,
 			messages: rows
 		};
 	}
@@ -829,6 +877,14 @@ export class Host {
 		// Node only: a keep-alive timer must not hold a test process open. workerd has no `unref`.
 		if (timer && typeof timer.unref === 'function') timer.unref();
 		return { type: 'stream', body: readable, entry };
+	}
+
+	// ---- a file Rich attached (`routes.rs` rich_file, `rich_files.rs` read_for_phone) -----------
+
+	/** The bytes of a file Rich attached in this conversation, by its id; anything else is the flat 404. */
+	richFile(threadId, id) {
+		const file = RICH_FILES.find((f) => f.id === id && f.thread_id === threadId);
+		return file ? { type: 'bytes', status: 200, contentType: file.media_type, body: file.bytes } : NOT_FOUND;
 	}
 
 	// ---- reply audio (`routes.rs` audio) --------------------------------------------------------

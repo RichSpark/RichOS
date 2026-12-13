@@ -62,9 +62,24 @@ test('workerd: sign in, get a link, pair, press They match, send a message and o
 	assert.equal((await signed('POST', '/api/messages', { client_id: 'rt-0', kind: 'text', text: 'before the press' })).status, 409);
 	const words = await (await local.fetch(`${origin}/`, { headers: { cookie } })).text();
 	assert.match(words, /class="words"/);
+	// pair-wait inside the Durable Object: the phone's They match, held with `Prefer: wait=10`, is
+	// answered when the page's press reaches the same object, not when the hold runs out.
+	const theyMatch = Buffer.from(JSON.stringify({ device_id: answer.device_id, fingerprint_confirmed: true, push_transport: 'apns' }));
+	const heldInput = `${challenge}\nPOST\n/api/pair\n${createHash('sha256').update(theyMatch).digest('hex')}`;
+	const heldSignature = nodeSign('sha256', Buffer.from(heldInput), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+	const began = Date.now();
+	const held = local.fetch(`https://${HOST}/api/pair`, { method: 'POST', body: theyMatch, headers: {
+		authorization: `RichOS-Device ${answer.device_id}.${challenge}.${heldSignature}`, 'content-type': 'application/json', prefer: 'wait=10' } });
+	await new Promise((resolve) => setTimeout(resolve, 500));
 	const confirm = await local.fetch(`${origin}/confirm`, { method: 'POST', headers: { ...form, cookie }, body: 'match=yes', redirect: 'manual' });
 	assert.equal(confirm.status, 303);
 	await confirm.arrayBuffer();
+	const released = await held;
+	const took = Date.now() - began;
+	assert.equal(released.status, 200);
+	assert.deepEqual(await released.json(), { ok: true }, 'the held ask hears the press');
+	assert.ok(took < 5000, `answered ${took} ms after the ask; a hold that missed the press runs 10 s`);
+	t.diagnostic(`held They match answered ${took} ms after the ask, about 500 ms after the press`);
 
 	// WebCrypto P-256 verification of a real signature in workerd, and the receipt.
 	const sent = await signed('POST', '/api/messages', { client_id: 'rt-1', kind: 'text', text: 'hello from workerd', thread_id: 'thr_review_welcome' });

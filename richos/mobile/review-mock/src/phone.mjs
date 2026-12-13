@@ -59,11 +59,28 @@ export async function dispatch(host, incoming) {
 	const { method, path } = incoming;
 	if (method === 'POST' && path === '/api/pair') return pair(host, incoming);
 	if (method === 'POST' && path === '/api/messages') return messages(host, incoming);
+	// A file Rich attached, on the message route (`routes.rs` rich_file): no new route.
+	if (method === 'GET' && path === '/api/messages') return richFile(host, incoming);
 	if (method === 'GET' && path === '/api/events') return events(host, incoming);
 	if (method === 'GET' && path.startsWith('/api/audio/')) return audio(host, incoming, path.slice('/api/audio/'.length));
-	if (method === 'GET' && path === '/') return { type: 'page' };
+	// `routes.rs` retired_page: the two fixed credential-free answers, and the flat 404 for the rest.
+	if (method === 'GET' && (path === '/' || path === '/index.html')) return { type: 'page' };
+	if (method === 'GET' && path === '/sw.js') return { type: 'bytes', status: 200, contentType: 'text/javascript; charset=utf-8', body: RETIRE_WORKER };
 	return NOT_FOUND;
 }
+
+/**
+ * `routes.rs` RETIRE_WORKER, byte for byte: what a browser that once installed a phone web page from
+ * this address gets for `/sw.js`. A review host never served one, so no browser asks; it is here so
+ * the credential-free answers are the Mac's.
+ */
+export const RETIRE_WORKER = "// RichOS retired its phone web page. This removes it from this browser.\n\
+self.addEventListener('install', () => self.skipWaiting());\n\
+self.addEventListener('activate', (event) => event.waitUntil((async () => {\n\
+for (const key of await caches.keys()) await caches.delete(key);\n\
+await self.registration.unregister();\n\
+for (const client of await self.clients.matchAll({ type: 'window' })) client.navigate(client.url);\n\
+})()));\n";
 
 async function pair(host, incoming) {
 	const parsed = parseJson(incoming.body);
@@ -91,9 +108,41 @@ async function messages(host, incoming) {
 	const body = asObject(parsed.value);
 	const clientId = body.client_id;
 	if (typeof clientId !== 'string' || !clientId || utf8Length(clientId) > 128) return NOT_FOUND;
+	if (body.kind === 'answer' || body.kind === 'question_seen') return questionMessage(body);
 	const bodyHashHex = await sha256hex(incoming.body);
 	if (body.kind === 'attachments') return host.commitAttachments(device, body, bodyHashHex);
 	return host.sendText(device, body, bodyHashHex);
+}
+
+/**
+ * `routes.rs` messages, `kind` answer and question_seen. A review host's conversations hold no
+ * question cards, so after the Mac's own field checks every one meets the question store's
+ * refusal for a question it does not hold (`questions.rs` answer_from and acknowledge).
+ */
+function questionMessage(body) {
+	if (typeof body.thread_id !== 'string') return NOT_FOUND;
+	const refuse = (reason) => ({ type: 'json', status: 422, body: JSON.stringify({ retry: false, reason }) });
+	if (body.kind === 'question_seen') return typeof body.question_id === 'string' ? refuse('Unknown question.') : NOT_FOUND;
+	const revision = body.expected_revision;
+	if ((body.text !== undefined && typeof body.text !== 'string')
+		|| (revision !== undefined && revision !== null && !(Number.isSafeInteger(revision) && revision >= 0))) return refuse('Invalid answer fields');
+	const options = Object.prototype.hasOwnProperty.call(body, 'option_ids') ? body.option_ids : [];
+	if (!Array.isArray(options) || options.some((o) => typeof o !== 'string')) return NOT_FOUND;
+	return refuse('This question does not belong to this conversation.');
+}
+
+/** `routes.rs` rich_file: `GET /api/messages?kind=file&file_id=<id>&thread_id=<thread>`, signed like audio. */
+async function richFile(host, incoming) {
+	if (!incoming.authorization) return NOT_FOUND;
+	const check = await verified(host, incoming, incoming.authorization, signedPath(incoming.path, incoming.query));
+	if (check.refusal) return check.refusal;
+	if (!check.active) return AWAITING;
+	if (queryValue(incoming.query, 'kind') !== 'file') return NOT_FOUND;
+	const decoded = (key) => { const v = queryValue(incoming.query, key); return v === null ? null : decodeComponent(v); };
+	const id = decoded('file_id'), thread = decoded('thread_id');
+	const plain = (s) => typeof s === 'string' && s.length > 0 && s.length <= 256 && /^[A-Za-z0-9_:-]+$/.test(s);
+	if (!plain(id) || !plain(thread)) return NOT_FOUND;
+	return host.richFile(thread, id);
 }
 
 async function upload(host, device, incoming) {
@@ -235,10 +284,49 @@ export async function handlePhoneRequest(host, request) {
 	}
 	const body = await readBody(request, limit);
 	if (body === null) return render(host, { type: 'tooLarge' });
-	const outcome = await dispatch(host, {
+	const incoming = {
 		method, path, query, contentType, body,
 		authorization: request.headers.get('authorization'),
 		lastEventId: request.headers.get('last-event-id')
-	});
+	};
+	// `listen.rs` the hold: read BEFORE the request runs, so a press that lands between its answer
+	// and the hold ends the hold at once rather than being missed for fourteen seconds.
+	const wait = holdSeconds(request.headers.get('prefer'));
+	const since = host.holdGeneration;
+	let outcome = await dispatch(host, incoming);
+	if (wait && holdable(incoming, outcome)) {
+		const ended = await host.holdAnswer(since, wait);
+		// Something changed (the press, a refusal, an expiry), so the request runs again and the
+		// phone is sent THAT answer; a hold that ran its time or was superseded is still waiting.
+		if (ended === 'released' || host.holdGeneration !== since) outcome = await dispatch(host, incoming);
+	}
 	return render(host, outcome);
+}
+
+/** `device.rs` PAIR_WAIT_MAX_SECONDS: the longest a phone's They match is held. */
+export const PAIR_WAIT_MAX_SECONDS = 14;
+
+/**
+ * `listen.rs` hold_seconds: `Prefer: wait=N` (RFC 7240) as the seconds the answer may be held,
+ * capped at PAIR_WAIT_MAX_SECONDS; null for no header, no `wait`, zero or not a number.
+ */
+export function holdSeconds(prefer) {
+	if (prefer === null || prefer === undefined) return null;
+	for (const preference of String(prefer).split(',')) {
+		const token = preference.split(';')[0].trim();
+		const at = token.indexOf('=');
+		if (at === -1 || token.slice(0, at).trim().toLowerCase() !== 'wait') continue;
+		const value = token.slice(at + 1).trim().replace(/^"+|"+$/g, '');
+		// Rust's u64 parse: an optional '+', digits, and no more than a u64 holds.
+		if (!/^\+?\d{1,19}$/.test(value) || BigInt(value) > 18446744073709551615n) return null;
+		const seconds = Number(value);
+		return seconds > 0 ? Math.min(seconds, PAIR_WAIT_MAX_SECONDS) : null;
+	}
+	return null;
+}
+
+/** `routes.rs` holdable: only the phone's own signed They match answered "still waiting". */
+const STILL_WAITING = JSON.stringify({ ok: true, awaiting_mac_confirmation: true });
+export function holdable(incoming, outcome) {
+	return incoming.method === 'POST' && incoming.path === '/api/pair' && outcome.type === 'json' && outcome.status === 200 && outcome.body === STILL_WAITING;
 }
