@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { ADHOC_SUFFIXES, CEO_BUNDLE, KEEP, TEST_BUNDLE, TEST_COPY_ENTITLEMENTS, adhocExportOptions, allowanceSeconds, bundleIdOf, buildTree, testCopyOnly, configuration, deviceArgs, deviceToolSources, hardwareUdid, main, plan, prebuilt, prepareSpec, prune, releaseOnly, resolveProducts, pushMode, sameTree, storeKey, verifyPushEnvironment } from './physical-device.mjs';
+import { ADHOC_SUFFIXES, CEO_BUNDLE, KEEP, TEST_BUNDLE, TEST_COPY_ENTITLEMENTS, adhocExportOptions, allowanceSeconds, bundleIdOf, buildTree, ceoAppOnPhone, ceoDataKept, ceoOrder, testCopyOnly, configuration, deviceArgs, deviceToolSources, hardwareUdid, main, plan, prebuilt, prepareSpec, prune, releaseOnly, resolveProducts, pushMode, sameTree, storeKey, verifyPushEnvironment } from './physical-device.mjs';
 
 test('only verify may reuse an earlier build, and only when asked', () => {
   assert.equal(prebuilt({ RICHOS_PHYSICAL_PREBUILT: '1' }, 'verify'), true);
@@ -384,4 +384,86 @@ test('the ad hoc export signs the test copy and both extensions with their named
   assert.ok(!Object.keys(options.provisioningProfiles).includes(CEO_BUNDLE));
   delete profiles[`${TEST_BUNDLE}.share`];
   assert.throws(() => adhocExportOptions('ABCDEFGHIJ', profiles), /no ad hoc profile for dev.richos.connect.perf.share/);
+});
+
+// CEO 2026-12-13: "get the most up-to-date version installed on both of my phones". His own app is reached by one
+// verb only, and only with his words.
+const ORDER = 'get the most up-to-date version installed on both of my phones';
+test('install-ceo-app needs his words; no other command takes them; refused before anything is configured or touched', async () => {
+  assert.equal(ceoOrder('install-ceo-app', `  ${ORDER} `), ORDER);
+  assert.throws(() => ceoOrder('install-ceo-app', null), /only on his order/);
+  assert.throws(() => ceoOrder('install-ceo-app', 'yes'), /only on his order/);
+  assert.equal(ceoOrder('install', null), null);
+  for (const command of ['install', 'build', 'verify', 'stamp']) assert.throws(() => ceoOrder(command, ORDER), /only for `device install-ceo-app`/);
+  assert.equal(deviceArgs(['install-ceo-app', '--ceo-order', ORDER, '--device', 'X'], env).order, ORDER);
+  assert.deepEqual(deviceArgs(['install-ceo-app', '--ceo-order', ORDER], env).args, ['install-ceo-app']);
+  assert.equal(configuration(env, 'install-ceo-app').device, env.RICHOS_IOS_DEVICE);
+  // No RICHOS_APPLE_TEAM: had the order check not come first, the refusal would name the team instead.
+  await assert.rejects(main(['install-ceo-app'], { RICHOS_DEVICE_VERB: 'rios' }), /only on his order/);
+  await assert.rejects(main(['install-ceo-app', '--ceo-order', ORDER], { ...env }), /only through `rios device/);
+  await assert.rejects(main(['install', '--ceo-order', ORDER], { ...env, RICHOS_DEVICE_VERB: 'rios' }), /only for `device install-ceo-app`/);
+  await assert.rejects(main(['install-ceo-app', '--ceo-order', ORDER, '--push', 'production'], { ...env, RICHOS_DEVICE_VERB: 'rios' }), /only for `device install`/);
+});
+
+// A stand-in devicectl: writes the JSON each read asks for, and records every call.
+function fakePhone({ app, files, filesFail = false }) {
+  const calls = [];
+  const run = (tool, args) => {
+    calls.push([tool, ...args].join(' '));
+    const out = args[args.indexOf('--json-output') + 1];
+    if (args[3] === 'apps') writeFileSync(out, JSON.stringify({ result: { apps: app ? [app] : [] } }));
+    else if (filesFail) throw Error('ERROR: The specified domain is not available\nmore');
+    else writeFileSync(out, JSON.stringify({ result: { files } }));
+  };
+  return { run, calls };
+}
+const file = (relativePath, size, lastModDate, type = 'file') => ({ relativePath, metadata: { size, lastModDate }, resources: { isDirectory: type === 'directory' } });
+
+test('his app is read back by version, build number and the names, sizes and times of his data files; nothing is opened', () => {
+  const app = { bundleIdentifier: CEO_BUNDLE, version: '1.0.0', bundleVersion: '1', builtByDeveloper: true };
+  const files = [file('.', 0, '2026-10-01T00:00:00Z', 'directory'), file('Library', 0, '2026-10-01T00:00:00Z', 'directory'),
+    file('.com.apple.mobile_container_manager.metadata.plist', 598, '2026-10-03T07:42:55.000Z'),
+    file('Library/SplashBoard/Snapshots/dev.richos.connect - {DEFAULT GROUP}/4619@2x.ktx', 40000, '2026-12-12T20:00:00Z'),
+    file('Library/state.json', 2048, '2026-12-12T20:00:00Z'), file('Documents/a', 100, '2026-12-01T00:00:00Z')];
+  const phone = fakePhone({ app, files });
+  const read = ceoAppOnPhone('DEV', phone.run);
+  assert.deepEqual([read.installed, read.version, read.build, read.developerSigned, read.dataFiles, read.dataBytes], [true, '1.0.0', '1', true, 2, 2148]);
+  assert.equal(read.files.length, 3, "the container itself, iOS's own metadata file and its launch snapshots are not his files");
+  assert.equal(phone.calls.length, 2);
+  assert.ok(phone.calls.every(c => c.startsWith('xcrun devicectl device info ') && c.includes(`--device DEV`) && c.includes(CEO_BUNDLE)), phone.calls);
+  assert.ok(!phone.calls.some(c => /\b(launch|install|uninstall|copy|process)\b/.test(c)), phone.calls);
+  const absent = ceoAppOnPhone('DEV', fakePhone({ app: null }).run);
+  assert.deepEqual(absent, { bundle: CEO_BUNDLE, installed: false });
+  const unlisted = ceoAppOnPhone('DEV', fakePhone({ app, filesFail: true }).run);
+  assert.equal(unlisted.files, null);
+  assert.equal(unlisted.filesUnreadable, 'ERROR: The specified domain is not available');
+});
+
+test('his data counts as kept only when his files are all still there and some predate the install', () => {
+  const at = Date.parse('2026-12-13T14:00:00Z');
+  const old = [{ path: 'Library/state.json', bytes: 2048, modified: '2026-12-12T20:00:00Z', directory: false }];
+  const before = { files: old };
+  assert.equal(ceoDataKept(before, { files: old }, at).kept, true);
+  assert.match(ceoDataKept(before, { files: old }, at).why, /1 of his files predate the install; all 1 files listed before are still there/);
+  // listed only after (the phone would not list it before): the older files are still the proof
+  assert.equal(ceoDataKept({ files: null }, { files: old }, at).kept, true);
+  // a fresh container: only files the install's moment wrote
+  const fresh = [{ path: 'Library/Preferences/x.plist', bytes: 10, modified: '2026-12-13T14:00:05Z', directory: false }];
+  assert.match(ceoDataKept({ files: null }, { files: fresh }, at).why, /no file in his data container is older than the install/);
+  assert.match(ceoDataKept(before, { files: fresh }, at).why, /1 of his files are gone after the install: Library\/state\.json/);
+  assert.match(ceoDataKept(before, { files: null, filesUnreadable: 'denied' }, at).why, /could not be listed after the install \(denied\)/);
+});
+
+test('the build of his app uses the project\'s own identity; the test copy\'s identity is used everywhere else', () => {
+  const source = readFileSync(fileURLToPath(new URL('./physical-device.mjs', import.meta.url)), 'utf8');
+  assert.match(source, /const identity = own \? \[\] : \[`RICHOS_BUNDLE_ID=\$\{TEST_BUNDLE\}`, `RICHOS_APP_DISPLAY_NAME=\$\{TEST_NAME\}`, \.\.\.TEST_COPY_ENTITLEMENTS\];/);
+  assert.match(source, /bundle: own \? CEO_BUNDLE : TEST_BUNDLE/);
+  assert.match(source, /\} else testCopyOnly\(bundleIdOf\(app\)\);/);
+  // `own` comes from his words alone
+  assert.match(source, /const order = ceoOrder\(command, parsed\.order\);[^\n]*\n  const own = order !== null;/);
+  const rios = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'bin/rios'), 'utf8');
+  const verb = rios.slice(rios.indexOf('    install-ceo-app)'), rios.indexOf('    *) exec "${HOLD[@]}"'));
+  assert.match(verb, /--ceo-order/);
+  assert.match(verb, /shipgate\.py" check --platform ios --checkout "\$HERE"/);
+  assert.ok(verb.indexOf('shipgate.py') < verb.indexOf('exec "${HOLD[@]}"'), 'the speed gate runs before the phone is held');
 });

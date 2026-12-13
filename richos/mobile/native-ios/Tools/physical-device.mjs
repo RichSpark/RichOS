@@ -67,7 +67,7 @@ export function allowanceSeconds(config) {
 }
 
 export function configuration(env, command, selection) {
-  if (!['build', 'install', 'stamp', 'verify'].includes(command)) throw Error('device build | device install | device stamp | device verify pairing|text|recording|quiet|voice|notifications|script');
+  if (!['build', 'install', 'install-ceo-app', 'stamp', 'verify'].includes(command)) throw Error('device build | device install | device install-ceo-app | device stamp | device verify pairing|text|recording|quiet|voice|notifications|script');
   if (!/^[A-Fa-f0-9-]{20,64}$/.test(env.RICHOS_IOS_DEVICE || '')) throw Error('Set RICHOS_IOS_DEVICE to the connected physical UDID');
   if (!/^[A-Z0-9]{10}$/.test(env.RICHOS_APPLE_TEAM || '')) throw Error('Set RICHOS_APPLE_TEAM to the signing team');
   if (command === 'verify' && !checks[selection]) throw Error('Choose one named physical check');
@@ -98,14 +98,69 @@ export function releaseOnly(app, run = spawnSync) {
 // RICHOS_IOS_DEVICE) and `--expect-commit SHA` refuses unless the products are that commit's.
 export function deviceArgs(args, env) {
   const rest = [];
-  let device = env.RICHOS_IOS_DEVICE, expect = null, push = null;
+  let device = env.RICHOS_IOS_DEVICE, expect = null, push = null, order = null;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--device') device = args[++i];
     else if (args[i] === '--expect-commit') expect = args[++i];
     else if (args[i] === '--push') push = args[++i];
+    else if (args[i] === '--ceo-order') order = args[++i];
     else rest.push(args[i]);
   }
-  return { args: rest, env: { ...env, RICHOS_IOS_DEVICE: device }, expect, push };
+  return { args: rest, env: { ...env, RICHOS_IOS_DEVICE: device }, expect, push, order };
+}
+
+// THE CEO'S OWN RichConnect (dev.richos.connect), only on his order (CEO 2026-12-13: "get the most up-to-date
+// version installed on both of my phones"). `install-ceo-app` is the one command that builds or installs his app,
+// and it needs his words; every other command refuses them, so nothing else can reach his app with them.
+export function ceoOrder(command, order) {
+  if (command !== 'install-ceo-app') {
+    if (order !== null && order !== undefined) throw Error('--ceo-order is only for `device install-ceo-app`');
+    return null;
+  }
+  if ((order || '').trim().length < 12) throw Error("Refused: his own RichConnect is installed only on his order: pass --ceo-order with his words");
+  return order.trim();
+}
+
+// His app's record on the phone, read with devicectl: version, build number, and the names, sizes and times of
+// the files in its data container (never their contents; the app is not opened). `run` is injected for the tests.
+const IOS_OWN = ['.com.apple.mobile_container_manager', 'Library/SplashBoard'];
+export function ceoAppOnPhone(device, run = execFileSync) {
+  const dir = mkdtempSync(join(tmpdir(), 'rios-ceo-app-'));
+  try {
+    run('xcrun', ['devicectl', 'device', 'info', 'apps', '--device', device, '--bundle-id', CEO_BUNDLE, '--json-output', join(dir, 'apps.json')],
+      { stdio: 'ignore', timeout: 60000 });
+    const app = (JSON.parse(readFileSync(join(dir, 'apps.json'), 'utf8')).result?.apps || []).find(a => a.bundleIdentifier === CEO_BUNDLE);
+    if (!app) return { bundle: CEO_BUNDLE, installed: false };
+    let files = null, why = null;
+    try {
+      run('xcrun', ['devicectl', 'device', 'info', 'files', '--device', device, '--domain-type', 'appDataContainer',
+        '--domain-identifier', CEO_BUNDLE, '--json-output', join(dir, 'files.json')], { stdio: 'ignore', timeout: 120000 });
+      // devicectl's own shape (measured on the test iPhone 2026-12-13): metadata.size and .lastModDate,
+      // resources.isDirectory. What iOS keeps for itself in the container is not his data: the container manager's
+      // metadata file, and Library/SplashBoard, the launch snapshots iOS discards when an app is updated (measured
+      // at the 1.0.0 -> 1.0.1 install: the one snapshot was gone, every file of his was still there).
+      files = (JSON.parse(readFileSync(join(dir, 'files.json'), 'utf8')).result?.files || []).map(f => ({ path: f.relativePath,
+        bytes: Number(f.metadata?.size) || 0, modified: f.metadata?.lastModDate || null, directory: f.resources?.isDirectory === true }))
+        .filter(f => f.path && f.path !== '.' && !IOS_OWN.some(prefix => f.path.startsWith(prefix)));
+    } catch (error) { why = String(error.message || error).split('\n')[0]; }
+    const data = files && files.filter(f => !f.directory);
+    return { bundle: CEO_BUNDLE, installed: true, version: app.version ?? null, build: app.bundleVersion ?? null,
+      developerSigned: app.builtByDeveloper ?? null, dataFiles: data ? data.length : null,
+      dataBytes: data ? data.reduce((sum, f) => sum + f.bytes, 0) : null, files, filesUnreadable: why };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// His data is still there when, after the install, his data container still holds files the install did not write:
+// every file that was there before is there after (when the phone let it be listed before), and at least one file
+// is older than the install itself. An uninstall would have left an empty container.
+export function ceoDataKept(before, after, installedAt) {
+  if (!after.files) return { kept: false, why: `his app's data container could not be listed after the install (${after.filesUnreadable})` };
+  const now = new Set(after.files.map(f => f.path));
+  const older = after.files.filter(f => !f.directory && f.modified && Date.parse(f.modified) < installedAt);
+  const missing = (before.files || []).filter(f => !f.directory && !now.has(f.path)).map(f => f.path);
+  if (missing.length) return { kept: false, why: `${missing.length} of his files are gone after the install: ${missing.slice(0, 5).join(', ')}` };
+  if (!older.length) return { kept: false, why: 'no file in his data container is older than the install' };
+  return { kept: true, why: `${older.length} of his files predate the install` + (before.files ? `; all ${before.files.filter(f => !f.directory).length} files listed before are still there` : '') };
 }
 
 // `install --push production`: the test copy signed the way a store build is, so its push token is a
@@ -293,7 +348,7 @@ export function prebuiltProducts(env, own) {
 
 // Products for this run, and how they were obtained. `deps` are the side effects (git, Xcode, the
 // build itself, hashing, copying), injected so the decision is provable without a phone.
-export async function resolveProducts({ command, env, team, derived, store }, deps) {
+export async function resolveProducts({ command, env, team, derived, store, bundle = TEST_BUNDLE }, deps) {
   const source = deps.source();
   const own = join(derived, 'Build/Products');
   if (prebuilt(env, command)) {
@@ -301,7 +356,7 @@ export async function resolveProducts({ command, env, team, derived, store }, de
     if (!existsSync(join(products, APP))) throw Error('RICHOS_PHYSICAL_PREBUILT=1 but there is no earlier build to reuse; run once without it');
     return { mode: 'checkout', products };
   }
-  const key = source.dirty ? null : storeKey({ tree: source.tree, team, xcode: deps.xcode() });
+  const key = source.dirty ? null : storeKey({ tree: source.tree, team, xcode: deps.xcode(), bundle });
   const entry = key ? stored(store, key, deps.hash) : null;
   const mode = plan({ command, env, source, stored: entry });
   if (mode === 'store') return { mode, key, products: entry.products, identity: entry };
@@ -333,6 +388,8 @@ export async function main(args, env = process.env) {
   const parsed = deviceArgs(args, env);
   env = parsed.env;
   const [command, selection] = parsed.args;
+  const order = ceoOrder(command, parsed.order);  // his own app only on his words, before anything else
+  const own = order !== null;
   const settings = configuration(env, command, selection);
   const pushTarget = pushMode(command, parsed.push);
   if (command !== 'stamp') settings.device = hardwareUdid(settings.device, listedDevices());
@@ -359,7 +416,7 @@ export async function main(args, env = process.env) {
   const stamp = Date.now();
   const log = join(cache, `${command}-${selection || 'app'}-${stamp}.log`);
   const result = join(cache, `${selection}-${stamp}.xcresult`);
-  const derived = join(cache, 'derived-test-copy');
+  const derived = join(cache, own ? 'derived-ceo-app' : 'derived-test-copy');
   const baseline = usb();
   const health = async () => {
     const current = usb();
@@ -373,6 +430,12 @@ export async function main(args, env = process.env) {
     dirty: git('status', '--porcelain', '--', '.', ...NOT_BUILD_INPUTS.map(name => `:(exclude)${name}`)) !== '' });
   const xcodeVersion = () => (xcode ??= execFileSync('xcodebuild', ['-version'], { encoding: 'utf8', env }).trim().replace(/\s+/g, ' '));
   if (parsed.expect) sameTree({ expect: parsed.expect, wanted: treeOf(parsed.expect), head: source() });
+  let before = null;
+  if (own) {
+    if (source().dirty) throw Error("Refused: his RichConnect is built only from committed app code, and this checkout's app sources have uncommitted changes; nothing was built or installed");
+    before = ceoAppOnPhone(settings.device);
+    if (!before.installed) throw Error(`Refused: his RichConnect (${CEO_BUNDLE}) is not on the phone: this verb only installs OVER his app, never a first install`);
+  }
   if (command === 'stamp') {
     // `rios device perf`'s stamp: the store's Release bytes for this tree, never a build. Its commit
     // is the one asked about (same build tree, sameTree above); builtFrom names the commit that built it.
@@ -389,7 +452,9 @@ export async function main(args, env = process.env) {
     return { stamp: file };
   }
   if (pushTarget) return installProduction({ settings, env, cache, native, health, log, head: source() });
-  const resolved = await resolveProducts({ command, env, team: settings.team, derived, store }, {
+  // The test copy's identity, or none: his app is the project's own identity (Release/platform.yml).
+  const identity = own ? [] : [`RICHOS_BUNDLE_ID=${TEST_BUNDLE}`, `RICHOS_APP_DISPLAY_NAME=${TEST_NAME}`, ...TEST_COPY_ENTITLEMENTS];
+  const resolved = await resolveProducts({ command, env, team: settings.team, derived, store, bundle: own ? CEO_BUNDLE : TEST_BUNDLE }, {
     source,
     xcode: xcodeVersion,
     hash: hashTree,
@@ -400,7 +465,7 @@ export async function main(args, env = process.env) {
       const base = ['-project', project, '-scheme', 'RichOSPhysical', '-configuration', 'Release',
         '-destination', `id=${settings.device}`, '-derivedDataPath', derived,
         `DEVELOPMENT_TEAM=${settings.team}`, 'CODE_SIGN_STYLE=Automatic', 'CODE_SIGN_IDENTITY=Apple Development',
-        'RICHOS_APS_ENVIRONMENT=development', `RICHOS_BUNDLE_ID=${TEST_BUNDLE}`, `RICHOS_APP_DISPLAY_NAME=${TEST_NAME}`, ...TEST_COPY_ENTITLEMENTS, '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration'];
+        'RICHOS_APS_ENVIRONMENT=development', ...identity, '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration'];
       // The limit starts when native-work admits the build (`admission: true`), never at the queue:
       // on 2026-10-02 the wait for the Mac's CPU line was 557 s of a 600 s limit counted from the
       // queue, and the Release build (one Swift job) was stopped mid-compile ("BUILD INTERRUPTED").
@@ -417,11 +482,28 @@ p=pathlib.Path(sys.argv[1]);info=plistlib.loads((p/'Info.plist').read_bytes())
 signed=plistlib.loads(subprocess.check_output(['codesign','-d','--entitlements',':-',str(p)],stderr=subprocess.DEVNULL))
 print(json.dumps([info.get('RichOSAPNsEnvironment'),signed.get('aps-environment')]))`, app], { encoding: 'utf8', env }));
   verifyPushEnvironment(...push);
-  testCopyOnly(bundleIdOf(app));  // before anything is installed or run: a build that carries the CEO's ID is refused
+  // Before anything is installed or run: a build that carries the CEO's ID is refused, except his own order's.
+  if (own) {
+    if (bundleIdOf(app) !== CEO_BUNDLE) throw Error(`Refused: the build is ${bundleIdOf(app)}, not his RichConnect (${CEO_BUNDLE})`);
+  } else testCopyOnly(bundleIdOf(app));
   build.configuration = releaseOnly(app).configuration;
   // A reused build wrote no build log; never name one that does not exist.
   if (!existsSync(log)) build.log = null;
   if (command === 'build') return { log: build.log === null ? null : log, app, build };
+  if (own) {
+    // Over his installed app, data kept, never opened; then his version, build number and data read back.
+    const [version, number] = JSON.parse(execFileSync('python3', ['-c', 'import json,plistlib,pathlib,sys; i=plistlib.loads((pathlib.Path(sys.argv[1])/"Info.plist").read_bytes()); print(json.dumps([i["CFBundleShortVersionString"], i["CFBundleVersion"]]))', app], { encoding: 'utf8' }));
+    const installedAt = Date.now();
+    execFileSync('xcrun', ['devicectl', 'device', 'install', 'app', '--device', settings.device, app], { encoding: 'utf8', env, timeout: 600000 });  // device-cli-exempt: his order (--ceo-order), Release only, over his app with its data
+    const after = ceoAppOnPhone(settings.device);
+    const data = ceoDataKept(before, after, installedAt);
+    const brief = ({ files, ...rest }) => rest;
+    if (after.version !== version || after.build !== number || !data.kept) {
+      throw Error(`After the install his app reads ${JSON.stringify(brief(after))} (before: ${JSON.stringify(brief(before))}): not ${version} (${number}) kept over his data: ${data.why}`);
+    }
+    return { order, installed: app, build, before: brief(before), after: brief(after), dataKept: data, launched: false,
+      wifi: phoneWifi(settings.device, env) };
+  }
   if (command === 'install') {
     // Over the installed app: the bundle is replaced in place and the app's data kept; it is never removed.
     execFileSync('xcrun', ['devicectl', 'device', 'install', 'app', '--device', settings.device, app], { encoding: 'utf8', env, timeout: 600000 });
