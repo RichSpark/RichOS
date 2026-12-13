@@ -35,9 +35,10 @@ android {
             parameters.commit.set(providers.gradleProperty("richos.sourceCommit").orElse("HEAD"))
             parameters.path.set(providers.gradleProperty("richos.sourceRepo").map { "richos/mobile/native-android" }.orElse("."))
         }.get()
-        // The version a person reads in Google Play and in Settings > Apps. Raised by hand for a
-        // release; the debug build type adds "-dev".
-        versionName = "1.0.0"
+        // The version a person reads in Google Play and in Settings > Apps (CEO 2026-12-13: "The current
+        // mobile app version shall be version 1.0.1."). Raised by hand for a release; the debug build
+        // type adds "-dev".
+        versionName = "1.0.1"
 
         // Firebase, initialized in code with no google-services plugin (build plan §3.3). The four
         // public identifiers come from Gradle properties (richos.firebase.projectId, .appId,

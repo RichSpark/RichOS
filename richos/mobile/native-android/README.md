@@ -178,7 +178,7 @@ was made once by `richos-hq/scripts/make-android-upload-key.py`, which refuses t
 setup note is `richos-hq/docs/operations/2026-09-23-richconnect-android-upload-key.md`.
 
 **Version numbers.** `versionName` (what a person reads in Play and in Settings) is set by hand in
-`app/build.gradle.kts` for a release; debug builds add `-dev`. `versionCode`, the
+`app/build.gradle.kts` for a release (1.0.1 since 2026-12-13); debug builds add `-dev`. `versionCode`, the
 build number (what Play and the update notice compare and what `randroid device build` reads off a
 phone), is set by the build itself for **every** build (debug, release, the test copy and the twin): the
 whole seconds from 2026-01-01T00:00Z (UTC) to the committer time of the newest commit that changed this
