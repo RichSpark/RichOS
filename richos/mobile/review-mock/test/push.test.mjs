@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { generateKeyPairSync, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { makeHost, pairedPhone } from './helpers.mjs';
-import { hostIdentity, connectClient, sealPreview } from '../src/push.mjs';
+import { hostIdentity, connectClient, sealPreview, setupLimit } from '../src/push.mjs';
 import { REPLY_DELAY_MS, PUSH_RETRY_MS } from '../src/host.mjs';
 
 const require = createRequire(import.meta.url);
@@ -200,6 +200,20 @@ test('the phone can unregister', async (t) => {
 	const off = await phone.signed('POST', '/api/pair', { native_push: null });
 	assert.deepEqual(await off.json(), { host_id: c.identity.id, registered: false });
 	assert.equal((await c.binding(c.identity.id)).token, null);
+});
+
+test('a review host refused by the Connect setup limit says when notifications can be turned on, in the Mac\'s words', async () => {
+	const refused = { status: 429, value: { error: 'setup_limit_reached', setupsPerDay: 3, retryAfterSeconds: 7200 } };
+	const { host } = makeHost({ push: { control: { call: async () => refused } } });
+	const phone = await pairedPhone(host);
+	const response = await phone.signed('POST', '/api/pair', { native_push: APNS });
+	assert.equal(response.status, 503);
+	assert.deepEqual(await response.json(), { reason: 'unreachable', retryable: true,
+		message: 'RichConnect for RichOS sets up at most 3 new Macs a day from one internet connection and this connection has reached that. Reply notifications can be turned on in about 2 hours.' });
+	assert.match(setupLimit({ status: 429, value: { error: 'setup_limit_reached', retryAfterSeconds: 45 } }), /at most a few new Macs .* in about a minute\.$/);
+	assert.match(setupLimit({ status: 429, value: { error: 'setup_limit_reached', setupsPerDay: 3, retryAfterSeconds: 600 } }), /in about 10 minutes\.$/);
+	assert.match(setupLimit({ status: 429, value: { error: 'setup_limit_reached', setupsPerDay: 3, retryAfterSeconds: 4000 } }), /in about an hour\.$/);
+	assert.equal(setupLimit({ status: 503, value: { error: 'capacity_reached' } }), null);
 });
 
 test('a host without push configured offers no push and says so', async () => {

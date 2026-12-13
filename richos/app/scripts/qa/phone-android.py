@@ -7,6 +7,10 @@
     phone-android.py --serial SERIAL tap TEXT [--timeout S]        tap the center of the node showing TEXT
     phone-android.py --serial SERIAL node TEXT                     the matching nodes: class, bounds, focus, text
     phone-android.py --serial SERIAL swipe TEXT --dx DX --dy DY    swipe from that node's center (a Recents card)
+    phone-android.py --serial SERIAL shade                         pull the notification shade down from the top edge,
+                                                                   as a thumb does (then `tap` a notification by its words)
+    phone-android.py --serial SERIAL press TEXT --seconds S        hold a finger on that node's center for S seconds
+                                                                   and lift it (hold-to-record, a long press)
     phone-android.py --serial SERIAL type-file FILE                type FILE's text, one `input text` per character
     phone-android.py --serial SERIAL keys FILE --keymap MAP.json   type FILE's text by TAPPING the on-screen
                                                                    keyboard's keys, as a thumb does (MAP: {"char": [x, y]})
@@ -30,7 +34,7 @@
                                                                    for memory; the next launch is a cold start
     phone-android.py compare BEFORE.json AFTER.json                what changed between two `state` records
     phone-android.py --serial SERIAL observe --package PKG --label L --out-dir DIR --settle S --seconds N
-                     [--action home|kill|force-stop|none]
+                     [--action home|kill|home-kill|force-stop|none]
                                                                    one closure-matrix cell: do the action
                                                                    (none = the walker already did it through real
                                                                    controls), settle S s, read `state`, wait N s,
@@ -374,7 +378,7 @@ def main(argv):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--serial")
     p.add_argument("--adb", default="adb", help="adb executable (tests substitute a scripted one)")
-    p.add_argument("command", choices=["launch", "close", "texts", "wait", "gone", "tap", "node", "swipe", "type-file", "keys", "field", "unlabeled", "shot", "burst", "idle-frames", "observe", "state", "compare"])
+    p.add_argument("command", choices=["launch", "close", "texts", "wait", "gone", "tap", "node", "swipe", "press", "shade", "type-file", "keys", "field", "unlabeled", "shot", "burst", "idle-frames", "observe", "state", "compare"])
     p.add_argument("value", nargs="?")
     p.add_argument("value2", nargs="?")
     p.add_argument("--timeout", type=float, default=15)
@@ -409,6 +413,14 @@ def main(argv):
         physical.gate(a.adb, a.serial)
         # Only ever the TEST copy (physical.PACKAGE): neither step takes a package, so neither can reach the
         # CEO's own RichConnect (CEO 2026-10-03), whatever --package says.
+        if a.command == "shade":
+            size = re.search(r"(\d+)x(\d+)", phone.sh("wm size"))
+            if not size:
+                raise CannotAnswer("the screen size could not be read (wm size)")
+            w, h = int(size.group(1)), int(size.group(2))
+            # From the top edge, where the status bar is, two thirds of the way down.
+            phone.sh(f"input swipe {w // 2} 2 {w // 2} {h * 2 // 3} 300")
+            return emit({"ok": True, "shade": "pulled down", "from": [w // 2, 2], "to": [w // 2, h * 2 // 3]})
         if a.command == "launch":
             out = phone.sh(f"am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
                            f"-n {physical.PACKAGE}/dev.richos.android.app.MainActivity", timeout=60)
@@ -426,7 +438,10 @@ def main(argv):
         if a.command == "observe":
             if not (a.package and a.label and a.out_dir and a.seconds is not None and a.settle is not None):
                 raise CannotAnswer("observe needs --package, --label, --out-dir, --settle and --seconds")
+            # home-kill: Home, then the process ended as the phone ends a backgrounded app (and as swiping it
+            # away in Recents does): not force-stopped, so its push messages still reach it.
             actions = {"home": "input keyevent KEYCODE_HOME", "kill": f"am kill {a.package}",
+                       "home-kill": f"input keyevent KEYCODE_HOME && sleep 1 && am kill {a.package}",
                        "force-stop": f"am force-stop {a.package}", "none": None}
             if a.action == "sleep":
                 raise CannotAnswer("--action sleep is removed: a phone is never locked or put to sleep (CEO 2026-09-24)")
@@ -564,6 +579,13 @@ def main(argv):
             x, y = center(node)
             phone.sh(f"input swipe {x} {y} {x + a.dx} {y + a.dy} 250")
             return emit({"ok": True, "swiped": a.value, "from": [x, y], "to": [x + a.dx, y + a.dy]})
+        if a.command == "press":
+            if not a.seconds or not 0.2 <= a.seconds <= 120:
+                raise CannotAnswer("press needs --seconds between 0.2 and 120: how long the finger stays down")
+            x, y = center(node)
+            # A swipe that does not move is a touch held for its duration, then lifted.
+            phone.sh(f"input swipe {x} {y} {x} {y} {int(a.seconds * 1000)}")
+            return emit({"ok": True, "pressed": a.value, "at": [x, y], "seconds": a.seconds, "waitedS": round(time.monotonic() - started, 1)})
         return emit({"ok": True, "shown": a.value, "node": node, "waitedS": round(time.monotonic() - started, 1)})
     except (CannotAnswer, physical.CannotAnswer) as e:
         return emit({"ok": False, "error": str(e)}, 2)

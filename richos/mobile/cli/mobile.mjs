@@ -11,6 +11,8 @@ const usage = `Mobile development loop (JSON output; nonzero exit on failure)
   node richos/mobile/cli/mobile.mjs connect managed-artifact <private-profile.json>
   RICHOS_CONNECT_TOKEN_FILE=<0600 file> node richos/mobile/cli/mobile.mjs connect deploy <private-profile.json>
   node richos/mobile/cli/mobile.mjs live check <private live-services profile.json>   (read-only: every live service against this checkout)
+  node richos/mobile/cli/mobile.mjs review source   (the review host's source stamp: what review deploy bakes in and live check requires)
+  RICHOS_REVIEW_TOKEN_FILE=<0600 file> node richos/mobile/cli/mobile.mjs review deploy <deployed wrangler.toml>
   node richos/mobile/cli/mobile.mjs client scenario connection-restart|recording-interruption|voice-restart|voice-gestures|update-controls
   node richos/mobile/cli/mobile.mjs lab serve|mac [--manual]|updates
   node richos/mobile/cli/mobile.mjs device          RETIRED: a physical iPhone is reached only through native-ios/bin/rios device
@@ -63,6 +65,7 @@ try {
   let result;
   if (mode === 'connect') result = await (await import('./connect.mjs')).command(command, arg);
   else if (mode === 'live') result = await (await import('./live.mjs')).command(command, arg);
+  else if (mode === 'review') result = await (await import('./review.mjs')).command(command, arg);
   else if (mode === 'report') result = await (await import('./report.mjs')).command(command, arg, process.argv.slice(5));
   else if (mode === 'update') result = await (await import('../service/policy.mjs')).command(command, arg, cache);
   else if (mode === 'client' && command === 'scenario') result = await require('../dev/client-runtime.js').scenario(arg);

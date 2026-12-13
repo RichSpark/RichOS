@@ -45,7 +45,7 @@
 #   R5-R8   redact --phones: the gate flags a phone-shaped fixture, the redactor
 #           covers it, the gate then passes the output, the evidence survives
 #   R9-R12  redact --homes: the same four for a /Users/<name> home path
-#   A1-A19  phone-android: taps by the words on screen, refuses an unnamed or
+#   A1-A27  phone-android: taps and holds by the words on screen, refuses an unnamed or
 #           unattached phone, times out as a failure, reads a closure state and
 #           an idle-frame rhythm, types through a key map, reads the editable
 #           field, runs one closure cell, finds unnamed controls, all against a
@@ -969,6 +969,7 @@ case "\$cmd" in
   "input "*) echo "\$cmd" >> "\$LOG" ;;
   "dumpsys package "*) printf '    appId=10359\n    User 0: installed=true stopped=false\n' ;;
   "cat /proc/uptime") echo "1000.00 2000.00" ;;
+  "wm size") echo "Physical size: 720x1600" ;;
   "am get-standby-bucket "*) echo 10 ;;
   "dumpsys power") printf 'mWakefulness=Awake\n  PARTIAL_WAKE_LOCK  "richos" ACQ=-1s (uid=10359 pid=42)\n' ;;
   "dumpsys window") printf 'isKeyguardShowing=false\n  mCurrentFocus=Window{1 u0 dev.richos.connect/dev.richos.android.app.MainActivity}\n' ;;
@@ -1009,6 +1010,23 @@ if [ "$CODE" = 0 ] && grep -Fxq "input tap 652 876" "$TMP/adb.log"; then
 else bad "A3 tap finds the control by its words and taps its center" "exit $CODE, log: $(tr '\n' ' ' < "$TMP/adb.log")"; fi
 run "$PA" --adb "$FAKE" --serial FAKE123 wait "Nowhere on this screen" --timeout 1
 expect "A4 a wait that runs out is a failure, exit 1" 1 '"missing"'
+: > "$TMP/adb.log"
+run "$PA" --adb "$FAKE" --serial FAKE123 press "Send message" --seconds 1.5 --timeout 1
+if [ "$CODE" = 0 ] && grep -Fxq "input swipe 652 876 652 876 1500" "$TMP/adb.log"; then
+  ok "A24 press holds a finger on the control's center for the seconds asked, then lifts it (hold to record)"
+else bad "A24 press holds the control for the seconds asked" "exit $CODE, log: $(tr '\n' ' ' < "$TMP/adb.log")"; fi
+run "$PA" --adb "$FAKE" --serial FAKE123 press "Send message" --timeout 1
+expect "A25 press without --seconds is refused: a hold has a length" 2 "press needs --seconds"
+: > "$TMP/adb.log"
+run "$PA" --adb "$FAKE" --serial FAKE123 shade
+if [ "$CODE" = 0 ] && grep -Fxq "input swipe 360 2 360 1066 300" "$TMP/adb.log"; then
+  ok "A26 shade pulls the notification shade down from the top edge of the screen"
+else bad "A26 shade pulls the shade down from the top edge" "exit $CODE, log: $(tr '\n' ' ' < "$TMP/adb.log")"; fi
+: > "$TMP/adb.log"
+run "$PA" --adb "$FAKE" --serial FAKE123 observe --package dev.richos.connect --label hk --out-dir "$TMP/obs-hk" --settle 0 --seconds 0 --action home-kill
+if [ "$CODE" = 0 ] && grep -Fxq "input keyevent KEYCODE_HOME && sleep 1 && am kill dev.richos.connect" "$TMP/adb.log"; then
+  ok "A27 observe home-kill goes Home, then ends the process as the phone does (not force-stopped, so push still reaches it)"
+else bad "A27 observe home-kill goes Home and ends the process" "exit $CODE, log: $(tr '\n' ' ' < "$TMP/adb.log")"; fi
 printf "it's" > "$TMP/quote.txt"
 run "$PA" --adb "$FAKE" --serial FAKE123 type-file "$TMP/quote.txt"
 expect "A5 a character that input text cannot carry exactly is refused before typing" 2 "type-file types letters"

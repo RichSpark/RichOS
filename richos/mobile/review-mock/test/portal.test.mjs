@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import vm from 'node:vm';
 import { makeHost, clock, memoryStorage, Phone, freshKey } from './helpers.mjs';
 import { readConfig, inForbiddenZone } from '../src/config.mjs';
 import { handlePortal, hostView } from '../src/portal.mjs';
@@ -197,14 +198,77 @@ test('the whole pairing, through the Worker: link, phone, words, the press on th
 	assert.match(waiting, /They match/);
 	assert.equal((await phone.signed('POST', '/api/messages', { client_id: 'w1', kind: 'text', text: 'hi' })).status, 409);
 	await handle(post('/confirm', { match: 'yes' }, { cookie }), env);
-	assert.match(await page(env, cookie), /Paired/);
+	assert.match(await page(env, cookie), /Finishing pairing/, 'pressed here; paired once the phone uses it, as on the Mac');
 	assert.equal((await phone.signed('POST', '/api/messages', { client_id: 'w2', kind: 'text', text: 'hi' })).status, 200);
+	assert.match(await page(env, cookie), /<h2>Paired<\/h2>/);
 	// The same phone's credential on the other review host is a stranger's.
 	const elsewhere = Phone.via('https://review-b.example.com', (request) => handle(request, env), phone.key);
 	elsewhere.deviceId = phone.deviceId;
 	elsewhere.challenge = phone.challenge;
 	assert.equal((await elsewhere.signed('POST', '/api/messages', { client_id: 'w3', kind: 'text', text: 'hi' })).status, 404);
 	assert.equal(env.HOSTS.objects.size, 2, 'one object per review host touched, and no more');
+});
+
+/**
+ * The page's own script, run as a browser runs it against `html`: its `fetch` goes to the Worker
+ * with the reviewer's cookie and follows a redirect as a browser does. Returns `tick()`, one turn
+ * of its 2-second timer, and how many times it reloaded the page.
+ */
+function runPageScript(html, env, cookie) {
+	const watch = (html.match(/data-watch="([^"]+)"/) || [])[1];
+	let timer = null;
+	const seen = { reloads: 0 };
+	const sandbox = {
+		document: {
+			querySelectorAll: () => [],
+			querySelector: (selector) => (selector === '[data-watch]' && watch ? { getAttribute: () => watch } : null)
+		},
+		navigator: {},
+		location: { reload: () => { seen.reloads++; } },
+		setInterval: (fn, ms) => { assert.equal(ms, 2000); timer = fn; },
+		fetch: async (path, init) => {
+			assert.equal(init.credentials, 'same-origin');
+			const response = await handle(new Request(`https://${ACCESS}${path}`, { headers: cookie ? { cookie } : {} }), env);
+			if (response.status === 303) return { redirected: true, ok: true, json: async () => { throw Error('a page, not JSON'); } };
+			return { redirected: false, ok: response.ok, json: () => response.json() };
+		}
+	};
+	vm.runInNewContext(SCRIPT, sandbox);
+	return {
+		watching: timer !== null,
+		seen,
+		tick: async () => { timer(); await new Promise((r) => setTimeout(r, 20)); },
+		signOut: () => { cookie = null; }
+	};
+}
+
+test('the page drawn before the phone finishes pairing changes to Paired by itself (review rv-20261213T095232Z-00e78810)', async () => {
+	const env = await environment();
+	const cookie = await signIn(env, 'apple-review');
+	await handle(post('/link', {}, { cookie }), env);
+	const phone = Phone.via('https://review-a.example.com', (request) => handle(request, env));
+	await phone.pair(codeIn(await page(env, cookie)));
+	await handle(post('/confirm', { match: 'yes' }, { cookie }), env);
+	// The order the iPhone walk hit: the confirmation redirect reaches the browser first.
+	const drawn = await page(env, cookie);
+	assert.match(drawn, /<h2>Finishing pairing<\/h2>/);
+	const browser = runPageScript(drawn, env, cookie);
+	assert.ok(browser.watching, 'the Finishing pairing page watches for the phone');
+	await browser.tick();
+	assert.equal(browser.seen.reloads, 0, 'nothing changed yet: no reload, so a ticked box stays ticked');
+	// Then the phone's first signed request.
+	assert.equal((await phone.signed('POST', '/api/messages', { client_id: 'f1', kind: 'text', text: 'hi' })).status, 200);
+	await browser.tick();
+	assert.equal(browser.seen.reloads, 1, 'the page reloads itself once the phone has finished pairing');
+	const redrawn = await page(env, cookie);
+	assert.match(redrawn, /<h2>Paired<\/h2>/);
+	assert.match(redrawn, /Things to try in the app/);
+	assert.ok(!runPageScript(redrawn, env, cookie).watching, 'the Paired page does not keep asking');
+	// A session that ended while the page waited: the next answer is the sign-in page.
+	const ended = runPageScript(drawn, env, cookie);
+	ended.signOut();
+	await ended.tick();
+	assert.equal(ended.seen.reloads, 1);
 });
 
 test('replace and reset happen only with the confirming box ticked', async () => {
@@ -214,6 +278,7 @@ test('replace and reset happen only with the confirming box ticked', async () =>
 	const phone = Phone.via('https://review-a.example.com', (request) => handle(request, env));
 	await phone.pair(codeIn(await page(env, cookie)));
 	await handle(post('/confirm', { match: 'yes' }, { cookie }), env);
+	assert.equal((await phone.signed('POST', '/api/messages', { client_id: 'r0', kind: 'text', text: 'hi' })).status, 200);
 	for (const path of ['/replace', '/reset']) {
 		await handle(post(path, {}, { cookie }), env);
 		assert.match(await page(env, cookie), /Paired/, `${path} without the box changes nothing`);
@@ -230,7 +295,7 @@ test('other hostnames, plain HTTP and the internal address are not served', asyn
 	assert.equal((await handle(new Request('https://internal.invalid/status', { method: 'POST', body: '{}' }), env)).status, 404);
 	assert.equal((await handle(new Request(`http://${ACCESS}/`), env)).status, 400);
 	const health = await handle(new Request(`https://${ACCESS}/healthz`), env);
-	assert.deepEqual(await health.json(), { service: 'richconnect-review', ready: true, hosts: 2, push: false, pairing_words: 'v2' });
+	assert.deepEqual(await health.json(), { service: 'richconnect-review', ready: true, hosts: 2, push: false, pairing_words: 'v2', source: null }, 'an unstamped bundle says so');
 });
 
 test('what a person reads is escaped, and the page runs only its own pinned style and script', async () => {
@@ -292,6 +357,12 @@ test('the Paired banner shows only while a phone is paired', () => {
 	const base = { label: 'Test', username: 'u', now: 0, push: { configured: false }, words: [] };
 	const unpaired = hostView({ ...base, status: { ...base, hostname: 'h', paired: null, pairing: null, notice: { kind: 'confirmed', at: 0 } } });
 	assert.ok(!unpaired.includes('Paired. RichConnect is now connected'));
-	const paired = hostView({ ...base, status: { ...base, hostname: 'h', paired: { name: 'P', active: true }, pairing: null, notice: { kind: 'confirmed', at: 0 } } });
+	const paired = hostView({ ...base, status: { ...base, hostname: 'h', paired: { name: 'P', active: true, completed: true }, pairing: null, notice: { kind: 'confirmed', at: 0 } } });
 	assert.ok(paired.includes('Paired. RichConnect is now connected'));
+	// Pressed on the page, not yet used by the phone: not "Paired" yet, with the deadline and a way out.
+	const finishing = hostView({ ...base, status: { ...base, hostname: 'h', paired: { name: 'P', active: true, completed: false, finish_by: 600_000 }, pairing: null, notice: { kind: 'confirmed', at: 0 } } });
+	assert.ok(!finishing.includes('Paired. RichConnect is now connected'));
+	assert.match(finishing, /Finishing pairing/);
+	assert.match(finishing, /action="\/replace"/);
+	assert.match(finishing, /changes to Paired by itself/);
 });
