@@ -123,6 +123,7 @@ export function ceoOrder(command, order) {
 
 // His app's record on the phone, read with devicectl: version, build number, and the names, sizes and times of
 // the files in its data container (never their contents; the app is not opened). `run` is injected for the tests.
+const IOS_OWN = ['.com.apple.mobile_container_manager', 'Library/SplashBoard'];
 export function ceoAppOnPhone(device, run = execFileSync) {
   const dir = mkdtempSync(join(tmpdir(), 'rios-ceo-app-'));
   try {
@@ -135,10 +136,12 @@ export function ceoAppOnPhone(device, run = execFileSync) {
       run('xcrun', ['devicectl', 'device', 'info', 'files', '--device', device, '--domain-type', 'appDataContainer',
         '--domain-identifier', CEO_BUNDLE, '--json-output', join(dir, 'files.json')], { stdio: 'ignore', timeout: 120000 });
       // devicectl's own shape (measured on the test iPhone 2026-12-13): metadata.size and .lastModDate,
-      // resources.isDirectory. The container manager's own metadata file is iOS's, not his data.
+      // resources.isDirectory. What iOS keeps for itself in the container is not his data: the container manager's
+      // metadata file, and Library/SplashBoard, the launch snapshots iOS discards when an app is updated (measured
+      // at the 1.0.0 -> 1.0.1 install: the one snapshot was gone, every file of his was still there).
       files = (JSON.parse(readFileSync(join(dir, 'files.json'), 'utf8')).result?.files || []).map(f => ({ path: f.relativePath,
         bytes: Number(f.metadata?.size) || 0, modified: f.metadata?.lastModDate || null, directory: f.resources?.isDirectory === true }))
-        .filter(f => f.path && f.path !== '.' && !f.path.startsWith('.com.apple.mobile_container_manager'));
+        .filter(f => f.path && f.path !== '.' && !IOS_OWN.some(prefix => f.path.startsWith(prefix)));
     } catch (error) { why = String(error.message || error).split('\n')[0]; }
     const data = files && files.filter(f => !f.directory);
     return { bundle: CEO_BUNDLE, installed: true, version: app.version ?? null, build: app.bundleVersion ?? null,
