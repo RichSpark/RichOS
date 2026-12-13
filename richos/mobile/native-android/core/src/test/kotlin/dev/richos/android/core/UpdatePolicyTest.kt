@@ -133,6 +133,16 @@ class UpdatePolicyTest {
     }
 
     @Test
+    fun `a build numbered from its commit time compares right against the earlier minute-numbered builds`() {
+        // app/build.gradle.kts AppBuildNumber: seconds from 2026-01-01T00:00Z to the app's newest commit
+        // (2026-12-12T20:09:33Z here), where bundles were numbered in minutes since then (about 500,000).
+        val installed = client.copy(version = "1.0.1", build = "29880573")
+        assertEquals("none", decide(policy(latestVersion = "1.0.1", latestBuild = "510000"), installed).mode)
+        assertEquals("banner", decide(policy(latestVersion = "1.0.1", latestBuild = "29880574"), installed).mode)
+        assertEquals("none", decide(policy(latestVersion = "1.0.1", latestBuild = "29880573"), installed).mode)
+    }
+
+    @Test
     fun `blocking blocks only affected builds, and other eligible builds get a dialog`() {
         val below = decide(policy(severity = "blocking", minimum = "1.0.1" to "1"))
         assertEquals("blocking", below.mode)
