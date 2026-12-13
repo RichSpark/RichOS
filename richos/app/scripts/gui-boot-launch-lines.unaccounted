@@ -665,3 +665,10 @@
 [richos] meeting notes: the recording stays where it started: {}
 [richos] meeting notes: the recording went to the company he chose during the call
 [richos] call filing: taking up a held call a previous launch left unfiled
+#
+# Storing a processed call's audio (audio-storage.js, store_audio in meetings.rs): the service
+# could not be started or did not finish. A healthy boot never prints these: it stores nothing, or
+# stores quietly.
+[richos] meeting notes: the call's log could not be opened to store its audio: {}
+[richos] meeting notes: storing a processed call's audio did not start: {}
+[richos] meeting notes: storing a processed call's audio ended with {}; its WAV files stay

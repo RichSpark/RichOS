@@ -1847,7 +1847,10 @@ fn store_audio(dir: &Path) {
     let (Some(service), Some(zone)) = (service_cli(), dir.parent()) else { return };
     let log = match std::fs::OpenOptions::new().create(true).append(true).open(dir.join("pipeline.log")) {
         Ok(log) => log,
-        Err(e) => return eprintln!("[richos] meeting notes: the call's log could not be opened to store its audio: {e}"),
+        Err(e) => {
+            eprintln!("[richos] meeting notes: the call's log could not be opened to store its audio: {e}");
+            return;
+        }
     };
     let mut command = Command::new(node_bin());
     command.arg(service).arg("store-audio").arg(dir).arg("--zone").arg(zone).stdin(Stdio::null());
