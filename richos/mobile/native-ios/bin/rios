@@ -20,6 +20,12 @@
 #                                     (Tools/adhoc-signing.ts keeps its profiles through the App Store
 #                                     Connect API), so its push token is a PRODUCTION one; over the
 #                                     installed test copy, data kept. Walk it with `run --as-installed`
+#       install-ceo-app --ceo-order WORDS [--expect-commit SHA]
+#                                     ONLY on the CEO's order: HIS RichConnect (dev.richos.connect), this
+#                                     checkout's committed Release build, refused without the speed gate's
+#                                     pass for this app code (§106), over his app (devicectl; data kept,
+#                                     never opened); reads back version, build number and his data files
+#                                     before and after
 #       verify <check>                one XCUITest check against the Release app (Tools/physical-device.mjs)
 #       perf --device UDID ...        cold launch and warm return on the phone (perf.py ios)
 #       run|approval|procs|apps|lock|battery|syslog ...   the walk and its reads (qa/phone-ios.py)
@@ -124,6 +130,21 @@ if [ "${1:-}" = "device" ]; then
     run) exec "${HOLDN[@]}" python3 "$HERE/../../app/scripts/qa/phone-ios.py" "$@" ;;
     approval|procs|apps|lock|battery|syslog|crashes|trust|net|close|wifi-restore|wifi-on|wifi-off|reboot|launch) exec "${HOLD[@]}" python3 "$HERE/../../app/scripts/qa/phone-ios.py" "$@" ;;
     verify) exec "${HOLDN[@]}" node "$HERE/Tools/physical-device.mjs" "$@" ;;
+    install-ceo-app)
+      # THE CEO'S OWN RichConnect (dev.richos.connect), only on his order (CEO 2026-12-13: "get the most
+      # up-to-date version installed on both of my phones"): refused without his words and without the speed
+      # gate's pass for this exact app code (§106), before anything is built or the phone is touched; then the
+      # Release build of this committed checkout over his app, data kept, never opened (Tools/physical-device.mjs).
+      case " $* " in *" --ceo-order "*) ;; *)
+        echo "{\"ok\":false,\"error\":\"install-ceo-app touches the CEO's own app, which only his order allows: --ceo-order '<his words>'\"}" >&2
+        exit 2 ;;
+      esac
+      if ! gate="$(python3 "$HERE/../perf/shipgate.py" check --platform ios --checkout "$HERE" 2>&1 >/dev/null)"; then
+        python3 -c 'import json,sys; print(json.dumps({"ok": False, "refused": sys.argv[1]}))' \
+          "$(printf '%s\n' "${gate:-REFUSED by the speed gate (CEO §106): iPhone: the gate did not run}" | tail -1)" >&2
+        exit 3
+      fi
+      exec "${HOLD[@]}" node "$HERE/Tools/physical-device.mjs" "$@" ;;
     *) exec "${HOLD[@]}" node "$HERE/Tools/physical-device.mjs" "$@" ;;
   esac
 fi
