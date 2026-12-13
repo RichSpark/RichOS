@@ -248,6 +248,12 @@ app ID), scanning the QR code with the camera (the link was pasted), playing a r
 file Rich attached and step 3's spare host (there is none). The finishing rule and the upgrade
 above were deployed after this walk; the pairing and a text message were walked again on the
 iPhone after that deploy.
+**The page changing to "Paired" by itself was walked 2026-12-13 against version `1cdf7d67`** (source
+stamp `e1deb8cb`): the iPhone test copy pasted a fresh link and pressed They match, then went to Home;
+headless Chromium, signed in on the access page, pressed They match 20 s after the phone arrived and
+showed "Finishing pairing"; with no reload or click from the script, the page asked `/state` every
+2 s and redrew itself as "Paired" with the instructions 38 s later, once the app was opened again and
+made its first request.
 4. Point an uptime monitor at `/healthz` and at each review host's `GET /`. No monitor exists yet.
 
 ## Tests
