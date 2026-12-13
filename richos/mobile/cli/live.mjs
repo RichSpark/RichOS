@@ -9,10 +9,15 @@
 //     { "worker": "richos-report", "kind": "report", "profile": "<relay profile>" },
 //     { "worker": "richos-update-policy", "kind": "policy", "profile": "<update-notice profile>" },
 //     { "worker": "<name>", "kind": "pages", "source": "<directory>", "files": ["index.html", ...] },
+//     { "worker": "richconnect-review", "kind": "review", "config": "<deployed wrangler.toml>" },
 //     { "worker": "<name>" | "name": "<host>", "kind": "listed", "why": "<the open decision>" } ] }
 // `connect`, `report` and `policy` require their public name attached and healthy, and compare each module's SHA-256 with this checkout's file, every binding that
 // is not a secret with the artifact the deploy command uploads, and the schedule. `pages` compares
-// each named file with the live module of that name (wrangler prefixes a content hash). `listed`
+// each named file with the live module of that name (wrangler prefixes a content hash). `review`
+// (the App Store and Play review host, which Wrangler bundles) requires this checkout's source
+// stamp (`review.mjs` reviewSource) inside the live module and from the access name's `/healthz`,
+// every binding that is not a secret as the deployed configuration names it, and every one of its
+// names attached. `listed`
 // services are shown with their reason and never compared: an open decision, not a difference.
 // A Worker in the account that the profile does not name is a difference: a live service nothing
 // describes, such as a test copy left running.
@@ -25,11 +30,38 @@ import { join } from 'node:path';
 import { managedArtifact } from './connect.mjs';
 import { cloudflare, readToken, reportArtifact } from './report.mjs';
 import { workerArtifact } from '../service/policy-hosted.mjs';
+import { reviewDeployment, reviewSource } from './review.mjs';
 
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 // A binding as the deploy commands compare it; a secret is never compared (its value is unreadable).
 const describe = b => b.type === 'plain_text' ? `${b.name}=${b.text}` : b.type === 'ratelimit' ? `${b.name}:ratelimit:${JSON.stringify(b.simple)}`
   : b.type === 'd1' ? `${b.name}:d1:${b.id ?? b.database_id}` : b.type === 'r2_bucket' ? `${b.name}:r2_bucket:${b.bucket_name}` : `${b.name}:${b.type}`;
+
+/**
+ * The review host against this checkout: how it differs, or an empty list. Read-only, like `check`.
+ * Also the readback of `review deploy`.
+ */
+export async function checkReview(service, { accountId, token, fetch: fetchImpl = fetch }) {
+  const why = [];
+  const expected = reviewDeployment(service.config), { digest } = reviewSource();
+  const api = cloudflare(accountId, token, fetchImpl);
+  const response = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/${service.worker}/content/v2`,
+    { redirect: 'error', headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) throw Error(`Cloudflare module readback of ${service.worker} failed (HTTP ${response.status})`);
+  let stamped = false;
+  for (const [, part] of (await response.formData()).entries()) if ((typeof part === 'string' ? part : await part.text()).includes(`"${digest}"`)) stamped = true;
+  if (!stamped) why.push(`the live bundle is not built from this checkout (source ${digest.slice(0, 16)} is not in it)`);
+  const settings = await api('GET', `/workers/scripts/${service.worker}/settings`);
+  const have = (settings.bindings || []).filter(b => b.type !== 'secret_text').map(describe).sort();
+  for (const b of expected.bindings.filter(b => !have.includes(b))) why.push(`binding ${b} is missing`);
+  for (const b of have.filter(b => !expected.bindings.includes(b))) why.push(`binding ${b} is deployed and is not in ${service.config}`);
+  const hostnames = ((await api('GET', `/workers/domains?service=${service.worker}`)) || []).map(d => d.hostname).sort();
+  for (const h of expected.hostnames.filter(h => !hostnames.includes(h))) why.push(`public name ${h} is not attached (attached: ${hostnames.join(', ') || 'none'})`);
+  const health = await (await fetchImpl(`https://${expected.access}/healthz`, { redirect: 'error' }).catch(() => null))?.json().catch(() => null) ?? null;
+  if (health?.ready !== true) why.push(`https://${expected.access}/healthz does not answer healthy`);
+  else if (health.source !== digest) why.push(`https://${expected.access}/healthz reports source ${String(health.source).slice(0, 16)}, this checkout's is ${digest.slice(0, 16)}`);
+  return why;
+}
 
 export async function check(profile, { token, fetch: fetchImpl = fetch } = {}) {
   if (!/^[a-f0-9]{32}$/.test(profile?.accountId || '') || !Array.isArray(profile.services)) throw Error('The live-services profile needs accountId and services');
@@ -78,6 +110,8 @@ export async function check(profile, { token, fetch: fetchImpl = fetch } = {}) {
       const crons = ((await api('GET', `/workers/scripts/${name}/schedules`))?.schedules || []).map(s => s.cron).sort();
       const planned = (artifact.schedules || []).map(s => s.cron).sort();
       if (JSON.stringify(crons) !== JSON.stringify(planned)) why.push(`schedule is ${crons.join(', ') || 'none'}, this checkout's is ${planned.join(', ')}`);
+    } else if (service.kind === 'review') {
+      why.push(...await checkReview(service, { accountId: profile.accountId, token, fetch: fetchImpl }));
     } else if (service.kind === 'pages') {
       const live = await content(name);
       for (const file of service.files || []) {

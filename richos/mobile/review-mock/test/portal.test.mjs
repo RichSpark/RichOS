@@ -197,8 +197,9 @@ test('the whole pairing, through the Worker: link, phone, words, the press on th
 	assert.match(waiting, /They match/);
 	assert.equal((await phone.signed('POST', '/api/messages', { client_id: 'w1', kind: 'text', text: 'hi' })).status, 409);
 	await handle(post('/confirm', { match: 'yes' }, { cookie }), env);
-	assert.match(await page(env, cookie), /Paired/);
+	assert.match(await page(env, cookie), /Finishing pairing/, 'pressed here; paired once the phone uses it, as on the Mac');
 	assert.equal((await phone.signed('POST', '/api/messages', { client_id: 'w2', kind: 'text', text: 'hi' })).status, 200);
+	assert.match(await page(env, cookie), /<h2>Paired<\/h2>/);
 	// The same phone's credential on the other review host is a stranger's.
 	const elsewhere = Phone.via('https://review-b.example.com', (request) => handle(request, env), phone.key);
 	elsewhere.deviceId = phone.deviceId;
@@ -214,6 +215,7 @@ test('replace and reset happen only with the confirming box ticked', async () =>
 	const phone = Phone.via('https://review-a.example.com', (request) => handle(request, env));
 	await phone.pair(codeIn(await page(env, cookie)));
 	await handle(post('/confirm', { match: 'yes' }, { cookie }), env);
+	assert.equal((await phone.signed('POST', '/api/messages', { client_id: 'r0', kind: 'text', text: 'hi' })).status, 200);
 	for (const path of ['/replace', '/reset']) {
 		await handle(post(path, {}, { cookie }), env);
 		assert.match(await page(env, cookie), /Paired/, `${path} without the box changes nothing`);
@@ -230,7 +232,7 @@ test('other hostnames, plain HTTP and the internal address are not served', asyn
 	assert.equal((await handle(new Request('https://internal.invalid/status', { method: 'POST', body: '{}' }), env)).status, 404);
 	assert.equal((await handle(new Request(`http://${ACCESS}/`), env)).status, 400);
 	const health = await handle(new Request(`https://${ACCESS}/healthz`), env);
-	assert.deepEqual(await health.json(), { service: 'richconnect-review', ready: true, hosts: 2, push: false, pairing_words: 'v2' });
+	assert.deepEqual(await health.json(), { service: 'richconnect-review', ready: true, hosts: 2, push: false, pairing_words: 'v2', source: null }, 'an unstamped bundle says so');
 });
 
 test('what a person reads is escaped, and the page runs only its own pinned style and script', async () => {
@@ -292,6 +294,11 @@ test('the Paired banner shows only while a phone is paired', () => {
 	const base = { label: 'Test', username: 'u', now: 0, push: { configured: false }, words: [] };
 	const unpaired = hostView({ ...base, status: { ...base, hostname: 'h', paired: null, pairing: null, notice: { kind: 'confirmed', at: 0 } } });
 	assert.ok(!unpaired.includes('Paired. RichConnect is now connected'));
-	const paired = hostView({ ...base, status: { ...base, hostname: 'h', paired: { name: 'P', active: true }, pairing: null, notice: { kind: 'confirmed', at: 0 } } });
+	const paired = hostView({ ...base, status: { ...base, hostname: 'h', paired: { name: 'P', active: true, completed: true }, pairing: null, notice: { kind: 'confirmed', at: 0 } } });
 	assert.ok(paired.includes('Paired. RichConnect is now connected'));
+	// Pressed on the page, not yet used by the phone: not "Paired" yet, with the deadline and a way out.
+	const finishing = hostView({ ...base, status: { ...base, hostname: 'h', paired: { name: 'P', active: true, completed: false, finish_by: 600_000 }, pairing: null, notice: { kind: 'confirmed', at: 0 } } });
+	assert.ok(!finishing.includes('Paired. RichConnect is now connected'));
+	assert.match(finishing, /Finishing pairing/);
+	assert.match(finishing, /action="\/replace"/);
 });

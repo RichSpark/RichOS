@@ -15,6 +15,13 @@ import { escape, layout, pageHeaders } from './pages.mjs';
 import { qrSvg } from './qr.mjs';
 import { checkSession, clearedCookie, issueSession, sessionCookie, verifyPassword } from './session.mjs';
 
+/* global REVIEW_SOURCE */
+/**
+ * The source stamp `review deploy` bakes into the bundle (`mobile/cli/review.mjs`): the SHA-256 of
+ * every file the Worker is built from. `null` in a bundle nobody stamped, such as the tests'.
+ */
+const SOURCE = typeof REVIEW_SOURCE === 'string' ? REVIEW_SOURCE : null;
+
 const MAX_FORM_BYTES = 4096;
 
 const NOTICES = {
@@ -23,6 +30,7 @@ const NOTICES = {
 	'rejected-on-mac': ['warn', 'You pressed They do not match, so that phone was removed. Get a fresh pairing link to try again.'],
 	'rejected-on-phone': ['warn', 'The phone reported that the six words did not match, so it was removed. Get a fresh pairing link to try again.'],
 	'two-phones-removed': ['warn', 'Two phones used the same pairing link. The phone that was waiting was removed to be safe. Get a fresh pairing link to try again.'],
+	unfinished: ['warn', 'They match was pressed here, but the phone never finished pairing, so it was removed. Get a fresh pairing link to try again.'],
 	'two-phones-kept': ['warn', 'Another phone tried to use a pairing link that had already been used. Your paired phone was not affected.']
 };
 
@@ -63,12 +71,17 @@ export function hostView({ label, username, status, now }) {
 <p class="soft">${escape(label)} · review host ${escape(status.hostname)}</p>
 <p>This page is the Mac for your review. It gives your phone a pairing link and confirms the pairing, as RichOS does on a Mac. Everything on this review host is fictional, and every reply is simulated and labeled “Demo reply”. No AI is involved.</p>`];
 	// "Paired" is true only while a phone is paired; a reset leaves the old notice behind.
-	if (status.notice && NOTICES[status.notice.kind] && (status.notice.kind !== 'confirmed' || (status.paired && status.paired.active))) {
+	if (status.notice && NOTICES[status.notice.kind] && (status.notice.kind !== 'confirmed' || (status.paired && status.paired.active && status.paired.completed))) {
 		const [tone, sentence] = NOTICES[status.notice.kind];
 		parts.push(`<p class="${tone === 'warn' ? 'warn' : ''}" role="status">${escape(sentence)}</p>`);
 	}
 	const p = status.paired;
-	if (p && p.active) {
+	if (p && p.active && !p.completed) {
+		// `device.rs`: pressed here, and the Mac says paired only once the phone uses the pairing.
+		parts.push(`<div class="card"><h2>Finishing pairing</h2>
+<p>You pressed They match. RichConnect on <strong>${escape(p.name)}</strong> finishes pairing as soon as it is open. If it has not by ${escape(clock(p.finish_by))} (about ${minutesLeft(p.finish_by, now)} min), the phone is removed and you can start again.</p>
+${confirmForm('/replace', 'Remove this phone and get a new link', 'I understand this removes the phone from this review host.')}</div>`);
+	} else if (p && p.active) {
 		parts.push(`<div class="card"><h2>Paired</h2>
 <p>RichConnect on <strong>${escape(p.name)}</strong> is paired with this review host.</p>
 <p>Things to try in the app:</p>
@@ -133,7 +146,7 @@ export async function handlePortal(request, config, { hostApi, loginLimit, now =
 	const method = request.method.toUpperCase();
 
 	if (method === 'GET' && url.pathname === '/healthz') {
-		return new Response(JSON.stringify({ service: 'richconnect-review', ready: true, hosts: config.hosts.length, push: Boolean(config.hostKeys), pairing_words: `v${config.pairingVersion}` }), {
+		return new Response(JSON.stringify({ service: 'richconnect-review', ready: true, hosts: config.hosts.length, push: Boolean(config.hostKeys), pairing_words: `v${config.pairingVersion}`, source: SOURCE }), {
 			status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
 		});
 	}

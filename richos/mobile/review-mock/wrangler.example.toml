@@ -4,6 +4,8 @@
 # `wrangler secret bulk` (README, "Deploy").
 
 name = "richconnect-review"
+# The Cloudflare account that runs connect.richos.ceo (32 hex characters). `review deploy` reads it.
+account_id = "00000000000000000000000000000000"
 main = "src/worker.mjs"
 # The newest date the local runtime test has run against (test/runtime.test.mjs).
 compatibility_date = "2026-06-25"

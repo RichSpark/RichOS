@@ -1,13 +1,15 @@
 # RichConnect review host (hosted mock backend for App Review and Play review)
 
-**Deployed 2026-10-03** as the Worker `richconnect-review` (version `4382d9c8`, which also accepts push
-registrations from the team's TEST copy `dev.richos.connect.perf` on both phones) in the Cloudflare
-account that runs the Connect Worker. Live names: access page `https://mobile-app-review.richos.dev/`,
-review hosts `apple-review.richos.dev` and `google-review.richos.dev` (two, not three: the Connect
-Worker had 8 of its 10 lifetime host records used, so the spare host was left out). `/healthz` answers
-`{"service":"richconnect-review","ready":true,"hosts":2,"push":true,"pairing_words":"v2"}`. Not yet
-done: the real-phone pairing test (check 2 below), the Android repeat and an uptime monitor. The
-deployed `wrangler.toml` and all secrets live in `/Volumes/E1TB/state/richos/review-mock/`, outside Git.
+**Deployed 2026-10-03; redeployed 2026-12-13** as the Worker `richconnect-review` (version
+`b66f28f6`, source stamp `d6b299f2b8cc636b`, reconciled with that day's Mac; see "What a review host
+does, exactly") in the Cloudflare account that runs the Connect Worker. Live names: access page
+`https://mobile-app-review.richos.dev/`, review hosts `apple-review.richos.dev` and
+`google-review.richos.dev` (two, not three: the Connect Worker had 8 of its 10 lifetime host records
+used in October, so the spare host was left out). `/healthz` answers
+`{"service":"richconnect-review","ready":true,"hosts":2,"push":true,"pairing_words":"v2","source":"<stamp>"}`,
+and `mobile.mjs live check` compares the live Worker with the checkout (kind `review`). Check 2 below
+was walked in part on 2026-12-13 (see "Check it after deploying"). Not done: an uptime monitor. The deployed `wrangler.toml`
+and all secrets live in `/Volumes/E1TB/state/richos/review-mock/`, outside Git.
 
 Apple and Google reviewers cannot pair RichConnect with a Mac, because they do not have one.
 This folder is the service they use instead. It is a Cloudflare Worker that plays the Mac for
@@ -61,6 +63,7 @@ reviewer's phone ───► https://<review host>/api/...     the phone protoc
 | `src/qr.mjs` | The QR code (the Mac's own `app/ui/qr.js`) and the six words (the phone's own `web/web-app/lib/fingerprint.js`), both imported read-only. |
 | `bin/review-secrets.mjs` | Creates the secrets and review credentials outside Git. It prints only public values. |
 | `dev/local.mjs` | Runs the bundled Worker in workerd, Cloudflare's runtime, locally. |
+| `dev/access.mjs` | Operates the access page from a script, as a reviewer does: status, a fresh link, They match after the phone's own press, reset. For real-phone walks. |
 | `wrangler.example.toml` | The deployment template. |
 
 ### What a review host does, exactly
@@ -76,6 +79,34 @@ message); WAV voice notes validated as the Mac validates them (16 kHz mono PCM16
 minutes); the event stream with `hello`, `message` and `delta` frames, replay after `since` and a
 15-second keep-alive.
 
+**Reconciled with the Mac on richos main, 2026-12-13** (the Mac's phone code had moved on since the
+4 October deploy; audit A4 of the 12 December stale-live-services audit, in the private record).
+What that added, each tested in `test/mac-today.test.mjs`:
+
+- **`pair-wait`**: the phone's own They match, sent with `Prefer: wait=N`, is held for up to 14
+  seconds and answered the moment They match (or They do not match) is pressed on the access page,
+  one held ask at a time (`listen.rs` the hold, `device.rs` hold_answer). The access page's press
+  reaches the same Durable Object while the ask waits; `test/runtime.test.mjs` proves that in workerd.
+- **`files`**: the board-meeting conversation carries a file Rich attached (a fictional one-page
+  PDF) as a `file` row under his reply and its bytes come over on a signed
+  `GET /api/messages?kind=file&file_id=…&thread_id=…` (`routes.rs` rich_file).
+- **`questions`**: `kind: answer` and `kind: question_seen` take the Mac's field checks. The sample
+  conversations hold no question cards, so each meets the question store's refusal for a question
+  it does not hold.
+- **`hello`** carries `oxford_comma: false`, a Mac's default.
+- **The credential-free answers** of a Mac whose phone web page is retired: `/` and `/index.html`
+  give a plain page, `/sw.js` the Mac's own removing worker, byte for byte and everything else the
+  flat 404.
+- A notification registration refused by the Connect service's setup limit says when
+  notifications can be turned on, in the Mac's words.
+- **A pairing the phone never finishes is released** (`device.rs` expire_lapsed, `UNFINISHED`):
+  after They match on the access page, the page says "Finishing pairing" until the phone's first
+  ordinary request and a phone that never makes one is removed 5 minutes after the pairing window
+  closes, so the reviewer can get a fresh link. The access page shows the deadline and a Remove
+  button meanwhile.
+- **A host seeded by an older deploy gets the sample rows added since** (the PDF), once, with a new
+  cursor, the next time its Durable Object loads.
+
 Where a review host differs from a Mac, it says so:
 
 | | A Mac | A review host |
@@ -85,6 +116,8 @@ Where a review host differs from a Mac, it says so:
 | Voice notes | Transcribed | Measured, not transcribed; the conversation shows "Voice message (N seconds)…" |
 | Attachments | Saved on the Mac | Checked exactly as a Mac checks them, then discarded; only the name, type, size and hash are kept until the message commits |
 | Web Push (PWA) | Supported | Not offered; a Web Push subscription is refused, as the Mac refuses one it cannot use |
+| A browser at the address | "Use the RichConnect app ... scan the code your Mac shows" | The same plain page, worded for a reviewer: scan the code or paste the link from the review access page |
+| Question cards | Rich's questions, answered on the phone | None in the sample conversations; answers are refused as for a question the Mac does not hold |
 | `build` | The RichOS version | `review-demo` |
 | Conversations | The CEO's | Three fictional conversations; an explicit reset restores them |
 
@@ -165,6 +198,23 @@ wrangler deploy --config /Volumes/E1TB/state/richos/review-mock/wrangler.toml
 wrangler secret bulk /Volumes/E1TB/state/richos/review-mock/secrets/worker-secrets.json --config /Volumes/E1TB/state/richos/review-mock/wrangler.toml
 ```
 
+**Every deploy after the first** is one command, from the checkout being deployed. It needs
+`account_id` in the deployed Wrangler file and the operator's Cloudflare token file (0600); the
+secrets already in Cloudflare are kept:
+
+```sh
+RICHOS_REVIEW_TOKEN_FILE=<0600 Cloudflare token file> \
+  node richos/mobile/cli/mobile.mjs review deploy /Volumes/E1TB/state/richos/review-mock/wrangler.toml
+```
+
+It bakes this checkout's **source stamp** into the bundle (`review source` prints it: the SHA-256
+of every file the bundle is built from, `mobile/cli/review.mjs`), deploys with Wrangler and then
+reads the Worker back as `live check` does: the stamp inside the live module and from `/healthz`,
+every binding that is not a secret as the Wrangler file names it and every name attached. In the
+operator's live-services profile the review host is `{"worker": "richconnect-review", "kind":
+"review", "config": "<deployed wrangler.toml>"}`, so `live check` compares it like every other
+live service.
+
 The Worker's secrets are `REVIEW_PASSWORD_HASHES`, `SESSION_KEY` and `REVIEW_HOST_KEYS`. Leave
 `REVIEW_HOST_KEYS` out (`create --push off`) for a deployment with no push; the apps then show no
 notification controls, because a review host that cannot push does not offer it. The review
@@ -181,6 +231,21 @@ its `worker-secrets.json`, which also signs every reviewer out.
    message, a photo and a file, play a reply, turn on notifications, close the app, send, receive
    the notification, tap it and relaunch.
 3. Repeat on Android. Then pair a second device on the spare host and confirm the first still works.
+
+**Walked 2026-12-13, against version `19f8cc67`,** on the test iPhone (Release build of the test copy
+`dev.richos.connect.perf`, through `rios device run`) and the test Android phone (the release test
+copy, through `randroid device`), each paired with its own review host from a fresh access-page link:
+pairing with the six words compared to the page's (They match in the app, then on the page; on the
+iPhone the held `pair-wait` ask was answered about 0.2 s after the page's press), a text message, a
+3-second voice message, a photo from the phone's library and a reply notification (iPhone: Home
+right after sending, the banner with the sealed preview within 9 s, tapped, the conversation opened;
+Android: Home and the process ended as the phone ends it, the notification in the shade, tapped, the
+conversation opened). Each demo reply arrived about 5 to 6 s after sending. **Not covered:** cellular
+(both phones were on Wi-Fi), the submitted store build (the test copy is the same code under another
+app ID), scanning the QR code with the camera (the link was pasted), playing a reply's chime, the
+file Rich attached and step 3's spare host (there is none). The finishing rule and the upgrade
+above were deployed after this walk; the pairing and a text message were walked again on the
+iPhone after that deploy.
 4. Point an uptime monitor at `/healthz` and at each review host's `GET /`. No monitor exists yet.
 
 ## Tests
@@ -189,7 +254,7 @@ its `worker-secrets.json`, which also signs every reviewer out.
 cd richos/mobile/review-mock && node --test test/*.test.mjs
 ```
 
-160 tests in 1.2 s on 2026-09-24, no network. `runtime.test.mjs` skips with the reason where no Wrangler is installed.
+181 tests in about 7 s on 2026-12-13, no network. `runtime.test.mjs` skips with the reason where no Wrangler is installed.
 The registered suite is `richos/app/scripts/review-mock.test.sh`, so `proof-for.sh` selects it.
 
 | File | Covers |
