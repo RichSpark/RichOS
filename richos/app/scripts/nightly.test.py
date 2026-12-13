@@ -252,6 +252,10 @@ class GitFixture(unittest.TestCase):
         self.releases = {n.CHANNEL_TAG: {"id": 1, "tag_name": n.CHANNEL_TAG,
                                        "prerelease": True, "draft": False}}
         self.asset_bytes = {}
+        # Entries GitHub lists that serve nothing: `cut_off` is an upload it never finished
+        # (listed in another state), `unservable` is listed as uploaded but downloads fail.
+        # Both map (tag, name) to the bytes their upload was carrying.
+        self.cut_off, self.unservable, self.asset_ids = {}, {}, {}
         # What the fixture's engine archive holds. A real engine is a gzipped tar, and the
         # publish step reads it (the FFmpeg source list); a test that needs ffmpeg in the
         # engine sets more files here before it builds.
@@ -271,9 +275,13 @@ class GitFixture(unittest.TestCase):
 
     def fake_release_assets(self, release_id):
         tag = next(tag for tag, release in self.releases.items() if release["id"] == release_id)
-        # GitHub reports every asset's digest; the FFmpeg source step compares it.
-        return [{"name": name, "digest": "sha256:" + hashlib.sha256(body).hexdigest()}
-                for (stored_tag, name), body in self.asset_bytes.items() if stored_tag == tag]
+        # GitHub reports every finished asset's digest; the FFmpeg source step compares it.
+        listed = [(key, "uploaded", "sha256:" + hashlib.sha256(body).hexdigest())
+                  for store in (self.asset_bytes, self.unservable) for key, body in store.items()]
+        listed += [(key, "starter", None) for key in self.cut_off]
+        return [{"id": self.asset_ids.setdefault(key, len(self.asset_ids) + 1), "name": key[1],
+                 "state": state, "digest": digest}
+                for key, state, digest in listed if key[0] == tag]
 
     def write_engine(self, path):
         with tarfile.open(path, "w:gz") as tar:
@@ -284,6 +292,8 @@ class GitFixture(unittest.TestCase):
 
     def fake_verify_asset(self, url, path, *, max_time=600):
         tag, name = url.split("/releases/download/", 1)[1].split("/", 1)
+        if (tag, name) in self.cut_off or (tag, name) in self.unservable:
+            raise subprocess.CalledProcessError(22, ["curl", url])  # 404, nothing served
         if self.asset_bytes.get((tag, name)) != Path(path).read_bytes():
             raise ValueError("published asset differs from the candidate")
 
@@ -304,7 +314,15 @@ class GitFixture(unittest.TestCase):
                 if item.startswith("--"):
                     continue
                 path = Path(item)
+                if (tag, path.name) in self.cut_off or (tag, path.name) in self.unservable:
+                    raise subprocess.CalledProcessError(1, args)  # the name is taken
                 self.asset_bytes[tag, path.name] = path.read_bytes()
+        elif args[:4] == ("gh", "api", "--method", "DELETE"):
+            asset_id = int(args[4].removeprefix(f"repos/{n.REPO}/releases/assets/"))
+            key = next(key for key, value in self.asset_ids.items() if value == asset_id)
+            for store in (self.asset_bytes, self.cut_off, self.unservable):
+                store.pop(key, None)
+            del self.asset_ids[key]
         elif args[:3] == ("gh", "release", "edit") and "--prerelease=false" in args:
             self.releases[args[3]]["prerelease"] = False
         elif args[0] == "bash" and args[2] == "engine":
@@ -977,6 +995,87 @@ class GitTests(GitFixture):
         self.assertNotIn("latest.json", uploaded)
         self.assertIn("build-info.json", uploaded)
         self.assertEqual(n.channel(), (None, None))
+
+    def test_a_retry_uploads_again_what_github_cut_off(self):
+        """Nightly 159: GitHub cut the engine's upload off (HTTP 408) and left it listed,
+        serving nothing; the retry took the listed name as present, its download got 404,
+        and the file had to be uploaded by hand. The retry removes the cut-off entry and
+        uploads the sealed candidate's bytes, and the publish completes."""
+        info = self.reserve()
+        out = Path(self.temp.name) / "cut-off"
+        n.build(info, out)
+        engine = out / "richos-engine-1.2.0.tar.gz"
+        key = (info["tag"], engine.name)
+
+        def timed_out(*args, **kwargs):
+            if args[:4] == ("gh", "release", "upload", info["tag"]) and args[-1] == str(engine):
+                self.cut_off[key] = engine.read_bytes()[:3]
+                raise subprocess.CalledProcessError(1, args)  # HTTP 408
+            return self.fake_external(*args, **kwargs)
+        with patch.object(n, "execute", side_effect=timed_out), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError):
+            n.finish(info, out)
+        self.assertIn(key, self.cut_off)
+        self.assertEqual(n.channel(), (None, None))
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            n.finish(info, out)
+        self.assertEqual(self.asset_bytes[key], engine.read_bytes())
+        self.assertEqual(self.cut_off, {})
+        self.assertEqual(n.channel()[1], info)
+        self.assertIn(f"removing {engine.name} to upload it again: its upload never finished",
+                      said.getvalue())
+
+    def test_a_retry_uploads_again_what_is_listed_but_cannot_be_downloaded(self):
+        info = self.reserve()
+        out = Path(self.temp.name) / "unservable"
+        n.build(info, out)
+        n.ensure_version_tag(info)
+        n.ensure_nightly_release(info)
+        key = (info["tag"], "build-info.json")
+        self.unservable[key] = (out / "build-info.json").read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()):
+            n.finish(info, out)
+        self.assertEqual(self.asset_bytes[key], (out / "build-info.json").read_bytes())
+        self.assertEqual(self.unservable, {})
+        self.assertEqual(n.channel()[1], info)
+
+    def test_an_unservable_entry_holding_other_bytes_is_never_replaced(self):
+        info = self.reserve()
+        out = Path(self.temp.name) / "unservable-other"
+        n.build(info, out)
+        n.ensure_version_tag(info)
+        n.ensure_nightly_release(info)
+        key = (info["tag"], "build-info.json")
+        self.unservable[key] = b"different bytes"
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "differs"):
+            n.finish(info, out)
+        self.assertEqual(self.unservable, {key: b"different bytes"})
+        self.assertEqual(n.channel(), (None, None))
+
+    def test_a_retry_uploads_again_a_corresponding_source_github_cut_off(self):
+        body = b"ffmpeg source"
+        url = "https://upstream.invalid/ffmpeg-9.0.2.tar.bz2"
+        rows = [{"name": "ffmpeg", "version": "9.0.2", "url": url,
+                 "sha256": hashlib.sha256(body).hexdigest()}]
+        self.engine_files = {"engine/runtime/bin/ffmpeg": b"a GPL program",
+                             "engine/runtime/runtime-sources.json": json.dumps(
+                                 {"sources": {"ffmpeg": {"corresponding_source": rows}}}).encode()}
+        info = self.reserve()
+        out = Path(self.temp.name) / "source-cut-off"
+        n.build(info, out)
+        n.ensure_version_tag(info)
+        n.ensure_nightly_release(info)
+        key = (info["tag"], n.ffmpeg_source_asset(rows[0]))
+        self.cut_off[key] = body[:3]
+        with patch.dict(os.environ, {"RICHOS_GPL_SOURCE_CACHE": str(Path(self.temp.name) / "cache")}), \
+                patch.object(n, "fetch_source_archive",
+                             side_effect=lambda _url, path: Path(path).write_bytes(body)), \
+                patch.object(n, "source_mirrors", return_value={}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            n.finish(info, out)
+        self.assertEqual(self.asset_bytes[key], body)
+        self.assertEqual(self.cut_off, {})
+        self.assertEqual(n.channel()[1], info)
 
     def test_the_committed_recipe_names_the_assets_the_publish_step_uploads(self):
         """FFMPEG-SOURCE.txt prints each row's `asset`; the publish step derives the name.
