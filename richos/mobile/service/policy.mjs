@@ -39,6 +39,9 @@ export function authorize(policy, { operator, previewDigest, availability } = {}
     if (!availability || availability.downloadVerified !== true || fields.some(field => availability[field] !== policy.latest[field]) ||
       (!android && JSON.stringify([...availability.storefronts || []].sort()) !== JSON.stringify([...policy.latest.storefronts].sort())) ||
       typeof availability.evidence !== 'string' || availability.evidence.length < 10 || availability.evidence.length > 2000) throw Error('A matching download verification receipt is required');
+    // A block ends a day after its download check, on every phone: its copy may not run past that day.
+    const end = Date.parse(policy.latest.verifiedAt) + 86400000;
+    if (policy.severity === 'blocking' && Date.parse(policy.expiresAt) > end) throw Error(`A block ends a day after its download check: set expiresAt no later than ${new Date(end).toISOString()}`);
   }
   return { policy, audit: { operator, publishedAt: new Date().toISOString(), digest: digest(policy), availability: availability || null } };
 }

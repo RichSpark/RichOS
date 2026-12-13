@@ -14,8 +14,10 @@
 // `authorize`), and the Worker cannot download anything. So only a block is held to the age of that
 // check: a blocking notice is renewed with `latest.verifiedAt` exactly as the operator recorded it,
 // never past 24 hours after it, and the hourly run that finds that day within its last two hours
-// renews it as the same notice without the block (a dialog), so no healthy Worker keeps anyone
-// locked out on an old check. A notice that does not block keeps renewing until an operator replaces
+// renews it as the same notice without the block (a dialog the person can put off with "Later"),
+// whatever time its copy has left, so no healthy Worker keeps anyone locked out on an old check.
+// Publication refuses a block whose copy runs past that day (policy.mjs `authorize`), so a phone that
+// stops hearing from the service is not held past it either. A notice that does not block keeps renewing until an operator replaces
 // it: the phones accept a release only if `verifiedAt` is at most 24 hours before the copy's issue
 // time (updates.js `validate`), so once the operator's check is older than that, a renewal stamps
 // `verifiedAt` with its own issue time. The audit row names the revision it renews, so every renewal
@@ -57,18 +59,23 @@ export async function renew(db, now = Date.now()) {
     if (!row) continue;
     // A stored row that is not valid is not served either (policy-store.mjs `latest`); never copy it.
     let policy; try { policy = validateTargeted(JSON.parse(row.policy)); } catch { continue; }
-    if (policy.revision !== row.revision || Date.parse(policy.expiresAt) - now > RENEWAL.before) continue;
+    if (policy.revision !== row.revision) continue;
+    const checked = policy.latest ? Date.parse(policy.latest.verifiedAt) : NaN, end = checked + RENEWAL.proof;
+    // A block ends with its download check's day however long its copy still runs, so the run that
+    // reaches that day's last two hours lifts it even when the copy has more than 12 hours left.
+    const lift = policy.severity === 'blocking' && end - now <= RENEWAL.last;
+    if (!lift && Date.parse(policy.expiresAt) - now > RENEWAL.before) continue;
     const issuedAt = new Date(now).toISOString();
     const next = { ...policy, revision: (await db.prepare(NEWEST).first()).revision + 1, issuedAt, expiresAt: new Date(now + RENEWAL.lifetime).toISOString(), notice: policy.notice ?? policy.revision };
     if (policy.latest) {
-      const checked = Date.parse(policy.latest.verifiedAt), end = checked + RENEWAL.proof;
-      if (policy.severity === 'blocking' && end - now > RENEWAL.last) {
+      if (policy.severity === 'blocking' && !lift) {
         // Still a block: renewed only within its download check's day, which the copy phones hold may already reach.
         if (end <= Date.parse(policy.expiresAt)) continue;
         next.expiresAt = new Date(Math.min(now + RENEWAL.lifetime, end)).toISOString();
       } else {
-        // The check's day is out (or never mattered): the same notice, without a block.
-        if (next.severity === 'blocking') next.severity = 'dialog';
+        // The check's day is out (or never mattered): the same notice, without a block. A block never
+        // let the person put it off; the dialog it leaves does, for the notice's own reminder time.
+        if (lift) Object.assign(next, { severity: 'dialog', allowDismiss: true });
         if (now - checked > RENEWAL.proof) next.latest = { ...policy.latest, verifiedAt: issuedAt };
       }
     }

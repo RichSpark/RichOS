@@ -482,6 +482,51 @@ test('a block lasts a day after its download check, then the same notice stays u
   assert.equal(JSON.parse(p.rows().at(-1).audit).availability, null, 'no receipt is ever invented');
 });
 
+test('the dialog a block leaves behind can be put off with "Later"', async t => {
+  const p = await publisher(t), Updates = require('../core/updates.js'), { renew } = await import('../service/policy-renew.mjs');
+  const hour = 3600000;
+  const block = { ...notice(1), severity: 'blocking', allowDismiss: false, remindAfterSeconds: 3600, minimum: { version: later, build: '3' } };
+  await p.publish(block, { availability: receipt(block) });
+  // The hourly run in the last two hours of the download check's day lifts the block.
+  const at = Date.parse(block.latest.verifiedAt) + 23 * hour;
+  await renew(p.env.DB, at);
+  const served = await (await p.get('/v1/policy')).json();
+  assert.deepEqual([served.severity, served.allowDismiss, served.notice], ['dialog', true, 1]);
+  const client = { appId: '1234567890', storefront: 'USA', version: release.version, build: release.build, osVersion: '17.0' };
+  const saved = [], controller = await Updates.createController({ authority: 'test', client, now: () => at,
+    load: async () => ({ authority: 'test', policy: served }), save: async value => { saved.push(value); } });
+  assert.deepEqual([controller.state().mode, controller.state().dismissible], ['dialog', true]);
+  await controller.dismiss();
+  assert.equal(controller.state().mode, 'none', '"Later" puts it off');
+  assert.equal(saved.at(-1).dismissal.until, at + 3600000, 'for the notice\'s own reminder time');
+});
+
+test('a block never outlives a day after its download check', async t => {
+  const p = await publisher(t), Updates = require('../core/updates.js'), { renew, PUBLISH } = await import('../service/policy-renew.mjs');
+  const hour = 3600000, start = Date.now(), checked = start - 18 * hour, end = checked + 24 * hour;
+  const block = { ...notice(1), severity: 'blocking', allowDismiss: false, minimum: { version: later, build: '3' }, expiresAt: new Date(start + 24 * hour).toISOString() };
+  block.latest = { ...block.latest, verifiedAt: new Date(checked).toISOString() };
+  // A full-day block on an 18-hour-old check is refused at publication, naming the last allowed expiry.
+  await assert.rejects(p.publish(block, { availability: receipt(block) }), new RegExp(`set expiresAt no later than ${new Date(end).toISOString()}`));
+  assert.equal(p.rows().length, 0);
+  // A block stored with a copy running past that day (as one published before this rule) is still
+  // lifted by the hourly run in the check's last two hours, though its copy has more than 12 hours left.
+  const audit = { operator: 'release-operator', publishedAt: block.issuedAt, digest: createHash('sha256').update(JSON.stringify(block)).digest('hex'), availability: receipt(block) };
+  p.db.prepare(PUBLISH).run('1', JSON.stringify(block), audit.digest, JSON.stringify(audit), block.issuedAt);
+  const client = { appId: '1234567890', storefront: 'USA', version: release.version, build: release.build, osVersion: '17.0' };
+  for (let at = start + hour; at <= start + 12 * hour; at += hour) {
+    await renew(p.env.DB, at);
+    const state = Updates.evaluate(await (await p.get('/v1/policy')).json(), client, at);
+    assert.equal(state.expired, false);
+    assert.equal(state.blocked, end - at > 2 * hour, `blocked only within the check's day, at +${(at - start) / hour}h`);
+    assert.equal(state.mode, state.blocked ? 'blocking' : 'dialog');
+  }
+  // The same block with its copy ending with that day is published as before.
+  const fitted = { ...block, expiresAt: new Date(end).toISOString() };
+  fitted.revision = p.rows().at(-1).revision + 1;
+  assert.equal((await p.publish(fitted, { availability: receipt(fitted) })).revision, fitted.revision);
+});
+
 test('an ordinary update dialog stays up on a healthy service until the operator replaces it', async t => {
   const p = await publisher(t), Updates = require('../core/updates.js'), { renew } = await import('../service/policy-renew.mjs');
   const hour = 3600000, start = Date.now();
