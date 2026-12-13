@@ -140,4 +140,10 @@ if ! python3 "$HERE/../../engine/scripts/lib/native-work.py" -- swift build --pa
   echo "{\"ok\":false,\"error\":\"rios-cli did not build; full log: $BUILD_LOG\"}" >&2
   exit 1
 fi
+if [ "${1:-}" = "sim" ]; then
+  # project.yml's build number for the project `sim` generates (Release/build-number.sh). The device
+  # tools and the review walk generate through generate.sh and review-walk.mjs, which set their own.
+  RICHOS_BUILD_NUMBER="$("$HERE/Release/build-number.sh")"
+  export RICHOS_BUILD_NUMBER
+fi
 exec "$SCRATCH/debug/rios-cli" "$@"

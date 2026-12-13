@@ -141,12 +141,12 @@ NOT_APP_INNER = {"android": ("/src/test/", "/src/testDebug/"), "ios": ("/Tests/"
 # (CODE_SIGN_ENTITLEMENTS; the test phone's copy builds with the .testcopy one). These do not go into
 # the built app: the TestFlight tool and its tests, ExportOptions.plist (read by the export at upload,
 # never by a build), the check and test scripts (every Release/*.py, by rule below), generate.sh (the project's generator, build tooling
-# like Tools/), make-app-icon.cjs (the build uses the icons it wrote under App/) and third-party/
+# like Tools/) and build-number.sh (reads the build number from Git, not app code), make-app-icon.cjs (the build uses the icons it wrote under App/) and third-party/
 # (license text). Anything else in Release/ counts.
 NOT_APP_PATH = {"android": (),
                 "ios": tuple(f"Release/{name}" for name in (
                     "testflight.ts", "testflight.test.ts", "ExportOptions.plist", "check-release.sh",
-                    "platform-tests.sh", "simulator-tests.sh", "generate.sh", "make-app-icon.cjs",
+                    "platform-tests.sh", "simulator-tests.sh", "generate.sh", "build-number.sh", "make-app-icon.cjs",
                     "third-party/"))}
 
 

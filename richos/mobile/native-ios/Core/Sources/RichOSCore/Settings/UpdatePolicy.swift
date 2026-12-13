@@ -21,6 +21,10 @@ public struct UpdatePolicy: Codable, Equatable, Sendable {
 
     public var schema: Int
     public var revision: Int
+    /// Only on the service's hourly renewal: the revision of the operator's publication it continues
+    /// (`richos/mobile/service/README.md`). "Later" is kept for the notice, `notice ?? revision`, so it
+    /// outlives renewals and resets with the operator's next publication.
+    public var notice: Int?
     public var issuedAt: String
     public var expiresAt: String
     /// `none`, `banner`, `dialog` or `blocking`.
@@ -55,7 +59,8 @@ public struct UpdateClient: Equatable, Sendable {
     }
 }
 
-/// A notice dismissed for one revision, until a moment (ms since 1970).
+/// A notice dismissed until a moment (ms since 1970). `revision` names the notice: its `notice` on a
+/// renewal, else its own revision.
 public struct UpdateDismissal: Codable, Equatable, Sendable {
     public var revision: Int
     public var until: Int64
@@ -225,7 +230,7 @@ public enum UpdateRules {
         result.version = latest.version
         result.message = p.message
         result.dismissible = !result.blocked && p.allowDismiss
-        let dismissed = result.dismissible && dismissal?.revision == p.revision && (dismissal?.until ?? 0) > now
+        let dismissed = result.dismissible && dismissal?.revision == (p.notice ?? p.revision) && (dismissal?.until ?? 0) > now
         if !result.blocked && (busy || dismissed) { result.mode = .none }
         return result
     }

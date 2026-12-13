@@ -22,6 +22,8 @@
 #   R10 iPhone only, as App Store Connect reads it (Release/check_device_family.py): UIDeviceFamily is
 #       exactly [1] in the app and both extensions, the required icons are compiled, the orientation set
 #       fits the devices; proved against a copy rewritten to [1, 2], which it must refuse
+#   R11 one build number in the app and both extensions (App Store Connect warns on a mismatch): this
+#       checkout's (Release/build-number.sh, the app's newest commit time), never the old fixed 1
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:?usage: check-release.sh <output directory>}"
@@ -203,6 +205,17 @@ elif negative.returncode == 0:
     bad("R10 the device-family check refuses an app declaring iPhone and iPad", "it passed a copy with UIDeviceFamily [1, 2]")
 else:
     ok("R10 iPhone only: UIDeviceFamily [1] in the app and both extensions, icons compiled, orientations valid; refuses [1, 2]")
+
+# R11
+expected = subprocess.check_output([os.path.join(root, "Release", "build-number.sh")], text=True).strip()
+numbers = {name: plist(path).get("CFBundleVersion") for name, path in
+           [("app", os.path.join(release, "Info.plist"))] + [(n, os.path.join(release, "PlugIns", n, "Info.plist")) for n in extensions]}
+versions = {plist(os.path.join(release, "Info.plist")).get("CFBundleShortVersionString")} | {
+    plist(os.path.join(release, "PlugIns", n, "Info.plist")).get("CFBundleShortVersionString") for n in extensions}
+number = numbers["app"]
+fine = len(set(numbers.values())) == 1 and len(versions) == 1 and number == expected and int(expected) > 1
+(ok if fine else bad)(f"R11 build {number} of version {next(iter(versions))} in the app and both extensions, this checkout's number",
+                      f"build numbers {numbers}, versions {sorted(map(str, versions))}, expected {expected}")
 
 sys.exit(1 if failed else 0)
 PY
