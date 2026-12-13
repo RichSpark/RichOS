@@ -31,7 +31,7 @@ import { cacheDir, stateDir } from '../../cli/machine-settings.mjs';
 //
 // Battery-check: NO. This runs on the Mac and a simulator only; it changes nothing in the app.
 
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -140,7 +140,9 @@ function build(sha, udid, logs) {
 	const projectDir = join(WORK, 'project');
 	fs.mkdirSync(projectDir, { recursive: true });
 	const gen = run('xcodegen', ['generate', '--spec', spec, '--project', projectDir, '--project-root', native, '--quiet'],
-		{ env: { ...process.env, RICHOS_NATIVE_IOS_ROOT: native } });
+		{ env: { ...process.env, RICHOS_NATIVE_IOS_ROOT: native,
+			// The export has no Git: the build number is the commit's, read from the checkout it came from.
+			RICHOS_BUILD_NUMBER: execFileSync(join(NATIVE, 'Release/build-number.sh'), [top, sha], { encoding: 'utf8' }).trim() } });
 	if (gen.code !== 0) throw new StepFailed(STEPS.build, `xcodegen failed: ${gen.err.trim().slice(0, 300)}`);
 	const buildLog = join(logs, 'build.log');
 	const b = run('python3', [TESTDEVICES, 'run-active', '--kind', 'ios-simulator', '--id', udid, '--owner-pid', String(process.pid), '--',

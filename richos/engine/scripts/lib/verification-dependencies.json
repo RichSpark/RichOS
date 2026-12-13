@@ -15541,7 +15541,7 @@
         {
           "root": "repository",
           "path": "richos/mobile/native-ios/bin/rios",
-          "sha256": "30ec0c68a4bf5aa41e1678d51238534b9801c370b3803f90ee9442483b049636",
+          "sha256": "62af266afdb359a070b3f3958aaf56283866451744aab1930ebf7b3650bdd5ee",
           "evidence": "Reviewed fixed fixture import or source-data input; bind against the current repository, never another worktree."
         },
         {

@@ -569,7 +569,7 @@ class Run(Base):
                   "AnythingNew.plist"):
             self.assertTrue(watch.is_app_code("ios", r + p), p)
         for p in ("testflight.ts", "testflight.test.ts", "README.md", "ExportOptions.plist", "check-release.sh",
-                  "platform-tests.sh", "simulator-tests.sh", "generate.sh", "make-app-icon.cjs",
+                  "platform-tests.sh", "simulator-tests.sh", "generate.sh", "build-number.sh", "make-app-icon.cjs",
                   "third-party/T3-Code-LICENSE.txt"):
             self.assertFalse(watch.is_app_code("ios", r + p), p)
 

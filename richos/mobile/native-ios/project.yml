@@ -29,7 +29,9 @@ settings:
     # project-level value, so each target below restates it (Release/check-release.sh R10 proves it).
     TARGETED_DEVICE_FAMILY: "1"
     MARKETING_VERSION: "1.0.1"
-    CURRENT_PROJECT_VERSION: "1"
+    # The build number: the app's newest commit time (Release/build-number.sh says why), exported by
+    # every generator. XcodeGen expands it, so the app and both extensions carry one value.
+    CURRENT_PROJECT_VERSION: ${RICHOS_BUILD_NUMBER}
     GENERATE_INFOPLIST_FILE: "YES"
     # Ad hoc signing is enough for the simulator; device and TestFlight signing come with the
     # CEO's Apple team (stream I3).

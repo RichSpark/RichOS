@@ -750,6 +750,8 @@ mkdir -p "$PROJECT_DIR"
 # Generated exactly as `bin/rios` generates it: no --project-root, and RICHOS_NATIVE_IOS_ROOT set, which
 # I3's Release/platform.yml expands into the extensions' entitlement paths.
 export RICHOS_NATIVE_IOS_ROOT="$NATIVE"
+RICHOS_BUILD_NUMBER="$("$NATIVE/Release/build-number.sh")"
+export RICHOS_BUILD_NUMBER
 xcodegen generate --spec "$NATIVE/project.yml" --project "$PROJECT_DIR" --quiet
 DERIVED="$CACHE/derived"
 SHOTS="$CACHE/screenshots/$(date +%Y%m%d-%H%M%S)"

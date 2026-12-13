@@ -15,6 +15,9 @@ OUT="$(python3 "$HERE/../../engine/scripts/lib/machine_settings.py" validate "$O
 mkdir -p "$OUT"
 # platform.yml names its plist and entitlements files from this (see its header).
 export RICHOS_NATIVE_IOS_ROOT="$HERE"
+# project.yml's build number: the app's newest commit time (Release/build-number.sh).
+RICHOS_BUILD_NUMBER="$("$HERE/Release/build-number.sh")"
+export RICHOS_BUILD_NUMBER
 if grep -Eq '^[[:space:]]*-[[:space:]]*path:[[:space:]]*Release/platform\.yml' "$HERE/project.yml"; then
   SPEC="$HERE/project.yml"
 else

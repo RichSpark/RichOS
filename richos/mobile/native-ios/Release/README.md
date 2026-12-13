@@ -9,6 +9,7 @@ this Mac from the command line; nothing here needs Simulator.app or opens a wind
 |---|---|
 | `platform.yml` | The two extensions, purpose strings, export compliance, entitlements and icon, merged into `../project.yml` by one `include:` line |
 | `generate.sh` | The merged Xcode project into the cache, until that line lands |
+| `build-number.sh` | Every build's number: whole seconds from 2026-01-01T00:00Z to the app's newest commit, set at each project generation |
 | `check-release.sh` | Builds Debug and Release and checks the Release product (R1–R9 in its header) |
 | `platform-tests.sh` | The notification and share platform tests, on this Mac, no simulator |
 | `simulator-tests.sh` | The share sheet, platform effects and notification platform on one simulator it creates and deletes; writes share-sheet snapshots |
@@ -88,8 +89,11 @@ stops it. The checkout running `upload` must have the archive's commit. No flag 
    # RICHOS_IOS_ASC_PUBLIC_GROUP_ID=  only for external testing, which needs Beta App Review
    ```
 
-2. Archive with Xcode 26 and the Apple team (signing is the team's, not this folder's), bump
-   `CURRENT_PROJECT_VERSION` first:
+2. Generate the project (`Release/generate.sh <directory>` prints its path), then archive with
+   Xcode 26 and the Apple team (signing is the team's, not this folder's). The build number needs
+   no hand step: the generation sets it to the whole seconds from 2026-01-01T00:00Z to the app's
+   newest commit (`Release/build-number.sh`, the Android app's scheme), so every change to the app
+   is numbered above every earlier upload:
 
    ```sh
    DEVELOPER_DIR=/Volumes/E1TB/Applications/Xcode-26.3.app/Contents/Developer xcodebuild archive \
