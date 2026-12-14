@@ -894,6 +894,7 @@ impl CallFiling {
 
     fn changed(&self, id: &str) {
         self.history.lock().unwrap().take();
+        crate::meetings::refresh_earlier(&self.app);
         drop(self.app.emit(EVENT, id));
         // The phone's list holds each held call whose question is open (phone/bridge.rs).
         crate::tell_the_phone_the_threads(&self.app);
@@ -984,8 +985,18 @@ impl CallFiling {
     }
 
     pub(crate) fn prepared_list(&self, prompt: u64) -> bool {
-        measured_history("RichBrief earlier calls", || self.earlier(prompt))
-            .is_ok_and(|v| v["reason"].is_null())
+        measured_history("RichBrief earlier calls", || {
+            let event = crate::meetings::earlier_event(&self.app, prompt).flatten().ok_or(HISTORY_ERROR)?;
+            let companies = self.companies();
+            let target = self.upcoming.lock().unwrap().earlier(Some(&event), &companies);
+            let company = target.company.as_deref().ok_or(HISTORY_ERROR)?;
+            let start = target.meeting.as_ref().ok_or(HISTORY_ERROR)?.starts_at;
+            // Preparation and an explicit review use the same full, corrected notes.
+            // Never send them to the floating window. A click reselects the list.
+            let linked = self.linked_for(&event,start,company)?;
+            Ok(!linked.notes.is_empty() && crate::meetings::earlier_event(&self.app,prompt)
+                .flatten().as_deref() == Some(event.as_str()))
+        }).unwrap_or(false)
     }
 
     // Reuse the list from the page. A palette opened in a conversation
@@ -1395,6 +1406,7 @@ impl CallFiling {
                     self.changed(&id);
                 } else {
                     self.history.lock().unwrap().take();
+                    crate::meetings::refresh_earlier(&self.app);
                 }
                 drop(self.app.emit(NOTES_EVENT, json!({"call":id, "source":source})));
             }
