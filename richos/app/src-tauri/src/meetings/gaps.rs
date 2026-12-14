@@ -320,7 +320,7 @@ impl Meetings {
                 return;
             }
             if !inner.quiet_count.is_empty()
-                && (inner.view != PanelView::Hidden
+                && (!inner.between_prompts()
                     || inner.help.calendar_off
                     || !inner.monitor.between_calls()
                     || inner.monitor.paused()
@@ -332,7 +332,7 @@ impl Meetings {
                 self.publish_state();
                 return;
             }
-            if inner.view != PanelView::Hidden
+            if !inner.between_prompts()
                 || inner.comparison_pending
                 || inner.processing.is_some()
                 || inner.help.calendar_off
@@ -369,7 +369,7 @@ impl Meetings {
             let mut inner = self.inner.lock().unwrap();
             if inner.quiet_count == starts
                 || !inner.monitor.between_calls()
-                || inner.view != PanelView::Hidden
+                || !inner.between_prompts()
                 || !inner.help.choice.unwrap_or_default().prepares()
                 || inner.help.calendar_off
             {
@@ -389,7 +389,7 @@ impl Meetings {
     fn show_count(&self, starts: Vec<u64>) {
         {
             let mut inner = self.inner.lock().unwrap();
-            if inner.view != PanelView::Hidden
+            if !inner.between_prompts()
                 || !inner.monitor.between_calls()
                 || inner.monitor.paused()
                 || inner.help.calendar_off

@@ -226,6 +226,29 @@ async function main() {
   });
 
   for (const theme of ["dark","light"]) {
+    await run.check("saved recording, notes, retry and next call in " + theme, async () => {
+      const page = await open(browser,theme);
+      const saved = {view:"saved",call:"first",company:null,ready:false,failed:false};
+      await say(page,"meeting-panel",saved);
+      assertEqual(await text(page,".fl-title"),"Recording saved");
+      assertEqual(await text(page,".fl-sub"),"Notes being written…");
+      assertEqual(await page.locator(".cc-pulse").count(),1);
+      await page.click('[data-act="open-saved"]');
+      assertEqual(await calls(page,"meeting_open_saved"),[{call:"first"}]);
+      await say(page,"meeting-panel",{...saved,view:"retained",startedAt:1000,stoppedAt:18000});
+      assertEqual(await text(page,".fl-sub"),"Saved the first 0:17. Nothing after that.");
+      await page.getByRole("button",{name:"Open what was saved"}).click();
+      assertEqual((await calls(page,"meeting_open_saved")).length,2);
+      await say(page,"meeting-panel",{...saved,failed:true});
+      await page.click('[data-act="retry-saved"]');
+      assertEqual(await calls(page,"meeting_retry_call"),[{call:"first",company:null}]);
+      await say(page,"meeting-panel",{...saved,ready:true});
+      assertEqual(await text(page,'[data-act="open-saved"]'),"Open the notes");
+      await page.click('[data-act="take-manual"]');
+      assertEqual(await calls(page,"meeting_start_or_stop"),[{intent:"start"}]);
+      await page.close();
+    });
+
     await run.check("a stopped recording shows the saved interval and safe actions in " + theme, async () => {
       const page = await open(browser,theme);
       const startedAt = Date.now() - 125000;

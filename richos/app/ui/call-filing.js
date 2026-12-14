@@ -1214,7 +1214,10 @@
         body.replaceChildren();
         window.RichTimeline.renderMarkdownInto(body, notes, { meetingSource }, {});
         window.RichCallActions?.notes?.(actions, c, notes, {meetingSource});
-      } else body.textContent = statusOf(c);
+      } else if (c.writing) {
+        body.innerHTML = '<div class="cc-box"><p><b>Recording saved.</b> The notes are being written and will appear here. Nothing else needs you.</p></div>';
+      } else if (c.failed) body.replaceChildren();
+      else body.textContent = statusOf(c);
     } catch (_) {
       if (request !== detailRequest || !body.isConnected) return;
       body.replaceChildren();
@@ -1341,6 +1344,28 @@
       heading.textContent = "Notes";
       body.before(heading, actions);
       window.RichCallActions?.mount?.(actions, row);
+      if (row.failed) {
+        const line = document.createElement("div");
+        line.className = "cc-box is-bad";
+        line.innerHTML = '<p role="status"></p><button type="button" class="desk-btn desk-btn--primary" data-cc-retry>Try again</button>';
+        line.querySelector("p").textContent = "The notes could not be finished.";
+        const retry = line.querySelector("button");
+        retry.onclick = async () => {
+          if (retry.disabled) return;
+          retry.disabled = true;
+          try {
+            await bridge.invoke("meeting_retry_call",{call:row.id,company:row.companyId || null});
+            if (line.isConnected) {
+              line.querySelector("p").textContent = "Writing your notes…";
+              retry.remove();
+            }
+          } catch {
+            line.querySelector("p").textContent = "Could not restart these notes. Check that the recording or transcript is still available.";
+            retry.disabled = false;
+          }
+        };
+        actions.after(line);
+      }
       const transcript = document.createElement("div");
       transcript.className = "cc-record";
       sheet.append(transcript);
@@ -1546,6 +1571,7 @@
       captureState = key;
     });
     bridge.listen("meeting-agenda-changed", () => { if (!page?.hidden) loadHistory(); });
+    bridge.listen("saved-call", event => openSearchHit(event.payload ?? event, null));
     bridge.listen("ask-saved-calls", event => {
       const company = event?.payload ?? event;
       if (editor?.querySelector(".cc-question")) return $("cc-question-text")?.focus();

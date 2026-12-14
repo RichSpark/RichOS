@@ -84,6 +84,8 @@ body { font-family: var(--font); }
 .fl-text{flex:1;min-width:0}
 .fl-app-name{font-size:1rem;font-weight:500;line-height:1.25;color:var(--ink-soft);margin:0 0 3px}
 .fl-title{font-size:1.0625rem;font-weight:600;line-height:1.35;color:var(--ink);margin:0}
+.fl-sub:has(.cc-pulse){display:flex;align-items:center}
+.cc-pulse{display:inline-block;flex:none;width:9px;height:9px;margin:0 8px 0 2px;border-radius:50%;background:var(--gold);animation:breathe 1.4s ease-in-out infinite}
 .fl-sub{font-size:1rem;line-height:1.45;color:var(--ink-soft);margin:3px 0 0}
 .fl-actions{display:flex;gap:8px;margin-top:12px}
 .fl-actions .desk-btn{padding:7px 15px;line-height:1.5}
