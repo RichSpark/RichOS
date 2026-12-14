@@ -76,6 +76,10 @@ pub struct Change {
     /// moves it): what Undo and a rewrite act on, so another item with the same words never is.
     #[serde(default)]
     pub line: String,
+    /// Where in `line` a correction's new words start (byte offset), so Undo puts back exactly
+    /// those words even when the same words appear again in the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<usize>,
     /// His own words, when Rich made the change from them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
@@ -368,6 +372,12 @@ fn undone_line(change: &Change) -> Option<String> {
         Kind::Done => change.after.get(change.before.trim_end().len()..)?,
         Kind::Correct => change.after.as_str(),
     };
+    // The very place the correction wrote its words, while the line still has them there.
+    if let (Kind::Correct, Some(at)) = (change.kind, change.pos) {
+        if change.line.get(at..at + change.after.len()) == Some(change.after.as_str()) {
+            return Some(format!("{}{}{}", &change.line[..at], change.before, &change.line[at + change.after.len()..]));
+        }
+    }
     if occurrences(&change.line, mark) != 1 {
         return None;
     }
@@ -486,7 +496,8 @@ fn change(first: &Path, kind: Kind, before: String, after: String, within: Optio
     }
     let line_after = line_before.replacen(&before, &after, 1);
     let new = replace_line(&old, &line_before, &line_after);
-    let change = Change { id: history.next_id(), kind, before, after, source, line: line_after.clone(), said: said(words), at: now, undone_at: None, undone_by: None };
+    let pos = (kind == Kind::Correct).then(|| line_before.find(&before)).flatten();
+    let change = Change { id: history.next_id(), kind, before, after, source, line: line_after.clone(), pos, said: said(words), at: now, undone_at: None, undone_by: None };
     save(first, history, &old, new.clone(), Op::Add { change: change.clone(), reline: (line_before, line_after) })?;
     Ok(Saved { change, notes: new })
 }
@@ -751,7 +762,7 @@ mod tests {
     fn an_interrupted_save_is_finished_or_dropped_from_what_the_notes_say() {
         let dir = meeting("recover");
         let line = "**Decisions:** Keep the pilot at twelve seats.".to_string();
-        let change = Change { id: "c1".into(), kind: Kind::Correct, before: "ten".into(), after: "twelve".into(), source: Source::Rich, line: line.clone(), said: None, at: 5, undone_at: None, undone_by: None };
+        let change = Change { id: "c1".into(), kind: Kind::Correct, before: "ten".into(), after: "twelve".into(), source: Source::Rich, line: line.clone(), pos: None, said: None, at: 5, undone_at: None, undone_by: None };
         let reline = ("**Decisions:** Keep the pilot at ten seats.".to_string(), line.clone());
         let corrected = NOTES.replace("ten", "twelve");
         // Quit after the history said "saving" and before the notes were replaced: dropped.
@@ -900,6 +911,23 @@ mod tests {
         assert_eq!(notes(&dir), format!("{unverified}\n"));
         undo(&dir, &fix.change.id, Source::Rich, 2).unwrap();
         assert!(notes(&dir).contains("- Send the draft by May 4 `unverified source"), "{}", notes(&dir));
+        cleanup(&dir);
+    }
+
+    /// Review rv-20261214T112032Z-467306d3-ebdf #1: a correction to a name the item already has
+    /// elsewhere is undone right away, at the place it was made.
+    #[test]
+    fn undo_right_after_a_save_puts_back_the_very_words_it_changed() {
+        let dir = meeting("same-name");
+        let text = "**Draft · 1 May 2027**\n\n**Your actions:**\n- Send Maya the draft and Liam the agenda.\n";
+        meeting_notes::write_brief(&dir, text.trim_end()).unwrap();
+        let fix = correct(&dir, "Liam the agenda", "Maya the agenda", Source::CallPage, None, 1).unwrap();
+        assert!(notes(&dir).contains("- Send Maya the draft and Maya the agenda.\n"));
+        undo(&dir, &fix.change.id, Source::CallPage, 2).unwrap();
+        assert_eq!(notes(&dir), text);
+        let shown = correct_in(&dir, "Send Maya the draft and Liam the agenda.", "Send Maya the draft and Liam the agenda.", "Send Maya the draft and Maya the agenda.", Source::CallPage, None, 3).unwrap();
+        undo(&dir, &shown.change.id, Source::CallPage, 4).unwrap();
+        assert_eq!(notes(&dir), text, "from the page too");
         cleanup(&dir);
     }
 
