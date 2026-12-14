@@ -519,7 +519,8 @@ window.RichMeetingPanel = (function () {
       case "retained": {
         const when = new Date(state.stoppedAt).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
         const seconds = Math.floor((state.stoppedAt - state.startedAt) / 1000);
-        card("Recording failed at " + when, (seconds ? "Saved the first " + fmt(seconds) + "." : "Saved less than a second.") + " Nothing after that.",
+        const length = seconds % 60 ? fmt(seconds) : seconds / 60 + (seconds === 60 ? " minute" : " minutes");
+        card("Recording failed at " + when, (seconds ? "Saved: the first " + length + "." : "Saved less than a second.") + " Nothing after that.",
           [{label:"Open what was saved", act:"open-saved",primary:true},{label:"Take Notes",act:"take-manual"}],false);
         break;
       }

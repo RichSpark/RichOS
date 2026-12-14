@@ -1310,18 +1310,31 @@
       sheet.append(gapDetails(row));
       return;
     }
+    let failure;
     for (const [end, resumed] of row?.breaks || []) {
       const box = document.createElement("div");
       box.className = "cc-box is-bad";
       const precise = ms => new Date(ms).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit",second:"2-digit"});
       const stop = esc(precise(end));
-      box.innerHTML = resumed ?
+      if (!resumed && row.recordings === 1 && end > row.startsAt) {
+        const range = esc(precise(row.startsAt)) + " to " + stop;
+        const kept = row.missing === 0 ? "audio and transcript" : "audio";
+        box.innerHTML = "<p><b>The recording failed at " + stop + ".</b></p><p><b>Saved:</b> " + kept +
+          " from " + range + ". <b>Not saved:</b> anything after " + stop + ".</p>";
+        if (!row.ready && !row.writing) {
+          failure = box;
+          const status = document.createElement("p");
+          status.setAttribute("role", "status");
+          status.textContent = row.missing ? "No transcript or notes are available." : "No notes are available.";
+          box.append(status);
+        }
+      } else box.innerHTML = resumed ?
         "<p><b>Partial.</b> The recording stopped at " + stop + " and started again at " + esc(precise(resumed)) +
         ". That time is missing from the recording.</p>" :
         "<p><b>The recording failed at " + stop + ".</b></p><p><b>Saved:</b> audio through " + stop + ". Nothing after that.</p>";
       sheet.append(box);
     }
-    if (row?.invited) {
+    if (row?.invited && !failure) {
       const people = document.createElement("p");
       people.className = "cc-sheet-meta";
       people.textContent = row.invited + " (invited). The invitation does not establish who spoke.";
@@ -1342,34 +1355,45 @@
       const heading = document.createElement("h3");
       heading.className = "cc-notes-heading";
       heading.textContent = "Notes";
-      body.before(heading, actions);
-      window.RichCallActions?.mount?.(actions, row);
+      if (!failure) {
+        body.before(heading, actions);
+        window.RichCallActions?.mount?.(actions, row);
+      }
       if (row.failed) {
-        const line = document.createElement("div");
-        line.className = "cc-box is-bad";
-        line.innerHTML = '<p role="status"></p><button type="button" class="desk-btn desk-btn--primary" data-cc-retry>Try again</button>';
-        line.querySelector("p").textContent = "The notes could not be finished.";
-        const retry = line.querySelector("button");
+        const line = failure || document.createElement("div");
+        if (!failure) {
+          line.className = "cc-box is-bad";
+          line.innerHTML = '<p role="status">The notes could not be finished.</p>';
+          actions.after(line);
+        }
+        const status = line.querySelector('[role="status"]');
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "desk-btn desk-btn--primary";
+        retry.dataset.ccRetry = "";
+        retry.textContent = "Try again";
+        line.append(retry);
         retry.onclick = async () => {
           if (retry.disabled) return;
           retry.disabled = true;
           try {
             await bridge.invoke("meeting_retry_call",{call:row.id,company:row.companyId || null});
             if (line.isConnected) {
-              line.querySelector("p").textContent = "Writing your notes…";
+              status.textContent = "Writing your notes…";
               retry.remove();
             }
           } catch {
-            line.querySelector("p").textContent = "Could not restart these notes. Check that the recording or transcript is still available.";
+            status.textContent = "Could not restart these notes. Check that the recording or transcript is still available.";
             retry.disabled = false;
           }
         };
-        actions.after(line);
       }
+      if (failure && row.missing) return;
       const transcript = document.createElement("div");
       transcript.className = "cc-record";
       sheet.append(transcript);
-      readNotes(row, body, actions, transcriptFor(row, transcript));
+      const source = transcriptFor(row, transcript);
+      if (!failure) readNotes(row, body, actions, source);
     }
     else if (history || historyFailed) showReadProblem(body, "These notes could not be opened.", true);
     else body.textContent = "Loading notes…";

@@ -926,6 +926,37 @@ async function main() {
     await page.close();
   });
 
+  await run.check("an interrupted recording shows one receipt with only the material actually saved", async () => {
+    for (const missing of [0, 1]) {
+      const page = await open(missing ? "light" : "dark", {});
+      await page.evaluate(missing => {
+        const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+        const at = new Date().setHours(10,0,0,0);
+        bridge.invoke = async (cmd,args) => {
+          if (cmd === "call_history_rows") return {rows:[{id:"first",title:"Planning",companyId:"a",
+            companyName:"West",startsAt:at,endsAt:at+720000,ready:false,recordings:1,missing,
+            failed:true,interrupted:true,breaks:[[at+720000,null]]}]};
+          if (cmd === "meeting_retry_call") return;
+          return invoke(cmd,args);
+        };
+      },missing);
+      await page.click("#nr-brief");
+      await page.click(".cc-call");
+      const receipt = page.locator(".cc-sheet .cc-box");
+      await receipt.waitFor();
+      assertEqual(await receipt.count(),1);
+      assertEqual(await page.locator(".cc-sheet .cc-notes-heading").count(),0);
+      assertEqual(await page.locator(".cc-sheet .cc-transcript").count(),missing ? 0 : 1);
+      const text = await receipt.innerText();
+      assert(text.includes("10:00:00") && text.includes("Not saved: anything after 10:12:00"),text);
+      assertEqual(text.includes("Saved: audio and transcript"),!missing);
+      await receipt.getByRole("button",{name:"Try again"}).click();
+      await receipt.getByText("Writing your notes…").waitFor();
+      assert((await receipt.innerText()).includes("The recording failed at"),"the receipt remains during retry");
+      await page.close();
+    }
+  });
+
   await run.check("a resumed call still identifies the recording break on its page", async () => {
     const page = await open("light", {});
     await page.evaluate(() => {

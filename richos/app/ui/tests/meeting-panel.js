@@ -242,7 +242,7 @@ async function main() {
       await page.click('[data-act="open-saved"]');
       assertEqual(await calls(page,"meeting_open_saved"),[{call:"first"}]);
       await say(page,"meeting-panel",{...saved,view:"retained",startedAt:1000,stoppedAt:18000});
-      assertEqual(await text(page,".fl-sub"),"Saved the first 0:17. Nothing after that.");
+      assertEqual(await text(page,".fl-sub"),"Saved: the first 0:17. Nothing after that.");
       await page.getByRole("button",{name:"Open what was saved"}).click();
       assertEqual((await calls(page,"meeting_open_saved")).length,2);
       await say(page,"meeting-panel",{...saved,failed:true});
