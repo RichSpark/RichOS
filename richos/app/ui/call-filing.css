@@ -130,8 +130,8 @@
 #bp-act .bp-btn[disabled] { opacity: 1; }
 .cc-search { position: relative; display: flex; align-items: center; margin-top: 1rem; }
 .cc-search > .cc-ico { position: absolute; left: 14px; width: 18px; height: 18px; color: var(--ink-soft); pointer-events: none; }
-.cc-search input { width: 100%; box-sizing: border-box; height: 48px; padding: 0 44px 0 42px; border: 1px solid var(--line-control); border-radius: 10px; background: var(--surface-raised); font: inherit; font-size: 1.0625rem; color: var(--ink); }
-.cc-search input::placeholder { color: var(--ink-soft); opacity: 1; }
+.cc-search input { --placeholder-ink: var(--ink-soft); width: 100%; box-sizing: border-box; height: 48px; padding: 0 44px 0 42px; border: 1px solid var(--line-control); border-radius: 10px; background: var(--surface-raised); font: inherit; font-size: 1.0625rem; color: var(--ink); }
+.cc-search input::placeholder { color: var(--placeholder-ink); opacity: 1; }
 .cc-search input:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
 .cc-clear { position: absolute; right: 8px; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 6px; background: none; color: var(--ink-soft); cursor: pointer; }
 .cc-clear:hover { color: var(--ink); background: var(--gold-soft); }
