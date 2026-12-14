@@ -347,6 +347,7 @@ async function main() {
       window.__TAURI__.core.invoke = async (name,args) => {
         await original(name,args);
         if (name === "meeting_question_send") return new Promise(resolve => {window.replyToQuestion = resolve;});
+        if (name === "meeting_question_passage" && args.citation.session === "gone") throw Error("stale");
         if (name === "meeting_question_passage" && args.citation.session === "old") return {startsAt:Date.UTC(2026,4,1,12),title:"May",words:"Earlier terms."};
         if (name === "meeting_question_passage") return {startsAt:Date.UTC(2026,9,6,12), title:"Company review",speaker:"Speaker not identified",words:"Only if they sign."};
       };
@@ -375,6 +376,13 @@ async function main() {
     const opened = (await calls(page,"meeting_question_passage")).at(-1);
     assertEqual(opened.open,true);
     assertEqual(opened.citation,{session:"abc",line:7,stamp:"00:14"});
+    await input.fill("Where is that recorded?");
+    await input.press("Enter");
+    await page.waitForSelector(".fl-wait");
+    await page.evaluate(() => window.replyToQuestion({thread:"one",answer:"Conditional. `brief-source gone 1 00:14`"}));
+    await page.waitForSelector(".fl-error:visible");
+    assertEqual(await text(page,".fl-error"),"Rich could not verify one or more sources for this answer.");
+    assertEqual(await page.locator(".rb-pass").count(),0);
     await input.fill("And now?");
     await input.press("Enter");
     await page.waitForSelector(".fl-wait");

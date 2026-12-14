@@ -285,7 +285,7 @@ window.RichMeetingPanel = (function () {
           if (!i) result.insertBefore(card, result.querySelector(".rb-cov"));
           else more.querySelector("div").insertBefore(card, more.querySelector("button[data-act]"));
         }
-        if (passages.includes(null)) panelError("A source is unavailable. Check the original meeting record.");
+        if (passages.includes(null)) panelError("Rich could not verify one or more sources for this answer.");
       } catch (error) {
         if (question !== current) return;
         if (!input.value) input.value = text;
