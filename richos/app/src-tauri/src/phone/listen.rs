@@ -2228,6 +2228,16 @@ mod tests {
         .expect("the listener did not start");
         let https_port = listener.bound[0].port();
 
+        // Verify the scan against the live listener before there are any
+        // accepted sockets on its port. A stream losing its peer can also
+        // count as a bound, unconnected descriptor until the server drops it.
+        #[cfg(unix)]
+        let listening = {
+            let sockets = listening_fds_in_this_process(https_port).unwrap();
+            assert_eq!(sockets.len(), 1, "the scan must see the single running listener");
+            sockets
+        };
+
         // --- the phone -----------------------------------------------------------------------
         let client = TlsClient::new(&ca.ca_der, https_port, &names.bonjour);
         let phone = crate::phone::device::tests::Phone::new();
@@ -2405,8 +2415,16 @@ mod tests {
         //    proof is that no socket of ours listens on it once `stop()` returns, and that it can
         //    be bound again (past a child another test may be starting: `port_released_by_stop`).
         #[cfg(unix)]
-        assert_eq!(listening_fds_in_this_process(https_port).map(|fds| fds.len()), Ok(1),
-                   "the descriptor scan does not see the running listener, so its empty answer after stop would prove nothing");
+        {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10); // load-bound: hang guard for the last accepted stream.
+            loop {
+                let sockets = listening_fds_in_this_process(https_port).unwrap();
+                if sockets == listening { break; }
+                assert!(sockets.contains(&listening[0]), "the listener disappeared before stop");
+                assert!(std::time::Instant::now() < until, "extra sockets before stop: {sockets:?}"); // load-bound: hang guard only.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         listener.stop();
         if let Err(why) = port_released_by_stop(https_port, || std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, https_port))) {
             panic!("the port was still held after stop() returned: {why}");

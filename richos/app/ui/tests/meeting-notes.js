@@ -234,6 +234,35 @@ async function main() {
     });
   }
 
+  await run.check("Meeting help separates the default, the active level and the CEO’s choice", async () => {
+    const page = await open("light", {});
+    await page.click("#nr-brief");
+    await page.click("#bp-help summary");
+    const table = page.locator("#bp-choices table");
+    const active = table.locator('[aria-pressed="true"]');
+    assertEqual(await active.getAttribute("data-level"),"proactive");
+    assertEqual(await table.getByText("Your choice").count(),0);
+    assertEqual(await table.getByText("Default").count(),1);
+    for (const level of ["on-demand","quietly-proactive","proactive"]) {
+      await table.locator('[data-level="'+level+'"]').click();
+      assertEqual(await active.getAttribute("data-level"),level);
+      assertEqual(await table.locator("th.is-on").getByText("Your choice").count(),1);
+      assertEqual(await table.locator("thead th").last().getByText("Default").count(),1);
+      assertEqual(await table.getByText("In use").count(),1);
+    }
+    const matrix = await table.locator("tbody tr").evaluateAll(rows=>rows.map(r=>Array.from(r.querySelectorAll("td"),c=>c.textContent)));
+    assertEqual(matrix.slice(0,3), Array(3).fill(["Yes","Yes","Yes"]));
+    assertEqual(matrix[3],["No","Yes","Yes"]);
+    await page.evaluate(()=>{
+      const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      bridge.invoke=(cmd,args)=>cmd==="meeting_set_help" ? Promise.reject(Error()) : invoke(cmd,args);
+    });
+    await table.locator('[data-level="on-demand"]').click();
+    await page.locator("#bp-choices [role=status]").filter({hasText:"saved"}).waitFor();
+    assertEqual(await active.getAttribute("data-level"),"proactive");
+    await page.close();
+  });
+
   await run.check("RichBrief sits below RichScribe and controls the same recording and pause", async () => {
     const page = await open("dark", {});
     assertEqual(await page.locator("#nr-brief").count(), 1);
@@ -1023,6 +1052,8 @@ async function main() {
     await cards.first().waitFor();
     assertEqual(await cards.count(),2);
     assert((await cards.first().innerText()).includes("Revised offer"), "newer record first");
+    assertEqual(await page.locator("#test-terms > .tl-md-p").allTextContents(), ["The term changed."]);
+    assertEqual(await cards.evaluateAll(nodes=>nodes.map(n=>n.previousSibling.textContent.trim())), ["Revised","Original"]);
     await cards.first().locator(".rb-open-transcript").click();
     await page.waitForSelector(".cc-passages p:focus");
     assert((await page.textContent(".cc-passages p:focus")).includes("Changed."), "precise passage");

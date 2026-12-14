@@ -4166,6 +4166,11 @@
           else if (!meetingNotes.recording && args.intent !== "finish") Object.assign(meetingNotes, { recording: true, startedAt: Date.now() });
           emit("meeting-state", structuredClone(meetingNotes));
           return structuredClone(meetingNotes);
+        case "meeting_set_help":
+          meetingCalls.push({cmd, level:args.level});
+          meetingNotes.helpChoice = meetingNotes.helpLevel = args.level;
+          emit("meeting-state", structuredClone(meetingNotes));
+          return structuredClone(meetingNotes);
         case "meeting_set_paused":
           meetingCalls.push({ cmd, paused: !!args.paused });
           meetingNotes.paused = !!args.paused;

@@ -1,0 +1,23 @@
+.rb-comparison { color: var(--ink); font-size: 1rem; line-height: 1.4; }
+.rb-comparison p { margin: .6rem 0 0; color: var(--ink-soft); }
+.rb-comparison p:empty { display:none; }
+.rb-cmp { width:100%; border-collapse:separate; border-spacing:0; margin-top:.65rem; }
+.rb-cmp thead th { width:21%; vertical-align:bottom; padding:6px 0 0; font-weight:400; border:1px solid transparent; border-bottom:0; border-radius:12px 12px 0 0; }
+.rb-cmp thead th.is-on { border-color:var(--gold); }
+.rb-cmp .is-on { background:var(--gold-soft); }
+.rb-cmp thead div { display:flex; flex-wrap:wrap; gap:4px; justify-content:center; }
+.rb-cmp thead div span { color:var(--gold-text); border:1px solid currentColor; padding:1px 7px; border-radius:1rem; }
+.rb-cmp button { background:none; border:0; padding:6px; font:inherit; color:inherit; width:100%; cursor:pointer; }
+.rb-cmp button:focus-visible { outline:2px solid var(--gold); outline-offset:-3px; }
+.rb-cmp button span { display:block; color:var(--ink-soft); }
+.rb-cmp button:hover b { text-decoration:underline; }
+.rb-cmp tbody th, .rb-cmp tbody td { border-top:1px solid var(--line-soft); padding:7px 4px; }
+.rb-cmp tbody th { text-align:left; font-weight:400; }
+.rb-cmp tbody td { text-align:center; }
+.rb-cmp tbody td.is-on { border-inline:1px solid var(--gold); font-weight:600; }
+.rb-cmp tbody tr:last-child td.is-on { border-bottom:1px solid var(--gold); border-radius:0 0 12px 12px; }
+#fl.is-compare { --fl-w: 840px; max-height:620px; padding:16px 18px 18px; overflow:auto; }
+#fl.is-compare .fl-body { padding-right:76px; }
+#fl.is-compare .rb-close { position:absolute; top:12px; right:14px; }
+#bp-help { padding:.75rem 0; }
+#bp-help summary { cursor:pointer; font-weight:600; color:var(--ink); }

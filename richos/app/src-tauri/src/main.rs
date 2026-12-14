@@ -4902,6 +4902,8 @@ fn main() {
             meetings::checks::meeting_finding,
             meetings::meeting_start_or_stop,
             meetings::meeting_set_paused,
+            meetings::meeting_set_help,
+            meetings::meeting_close_comparison,
             meetings::meeting_state,
             meetings::meeting_retry_saved,
             meetings::meeting_reconnect_calendar,

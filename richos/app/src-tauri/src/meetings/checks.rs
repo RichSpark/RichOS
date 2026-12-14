@@ -1464,7 +1464,10 @@ impl Meetings {
         let mut view = {
             let inner = self.inner.lock().unwrap();
             let mut view = json!(inner.view);
-            if matches!(inner.view, PanelView::Prompt { .. }) {
+            if inner.view == PanelView::Comparison {
+                view["helpChoice"] = json!(inner.help.choice);
+            }
+            if inner.prompt_prepares && matches!(inner.view, PanelView::Prompt { .. }) {
                 view["prompt"] = json!(inner.prompt_number);
                 view["earlierReady"] = json!(inner.earlier_ready);
             }

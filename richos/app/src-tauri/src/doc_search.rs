@@ -1706,12 +1706,26 @@ mod tests {
         write_company("northwind", "---\nkind: decision\nscope: org-shared\n---\n\nNorthWind reviewed a refund.\n");
         write_company("rival", "---\nkind: decision\nscope: org-shared\n---\n\nRivalCompany reviewed a refund.\n");
         let company = EntityId::parse("northwind").unwrap();
-        let external = prepare_dictation_memory(&reader, &install, Some(&company), false, &|| false).unwrap();
+        // The fixture was just rewritten. Its file notifications can still
+        // invalidate an in-flight projection, and a busy machine may miss
+        // one read's production deadline. Wait for a current projection.
+        // Check the contents exactly once, outside the wait.
+        let current_memory = |include_ceo| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30); // load-bound: hang guard while waiting for a current projection.
+            loop {
+                if let Some(memory) = prepare_dictation_memory(&reader, &install, Some(&company), include_ceo, &|| false) {
+                    if memory.current(&install) { break memory; }
+                }
+                assert!(std::time::Instant::now() < until, "no current dictation projection (include_ceo={include_ceo})"); // load-bound: hang guard only.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let external = current_memory(false);
         assert!(external.names.contains("NorthWind"));
         assert!(!external.names.contains("RivalCompany"));
         assert!(!external.names.contains("CedarWorks"));
         assert!(external.corrections.is_empty());
-        let native = prepare_dictation_memory(&reader, &install, Some(&company), true, &|| false).unwrap();
+        let native = current_memory(true);
         assert!(native.names.contains("CedarWorks"));
         assert_eq!(native.corrections.len(), 2);
         assert_eq!(native.corrections[0].trigger(), "co bolt harbor");

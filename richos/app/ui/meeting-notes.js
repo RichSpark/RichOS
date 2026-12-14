@@ -135,6 +135,11 @@
 
   function paintPage() {
     if (!page) return;
+    window.RichBriefChoices($("bp-choices"), st?.helpChoice, async level => {
+      const result = await bridge.invoke("meeting_set_help", {level});
+      apply(result);
+      return result;
+    });
     const recording = !!st?.recording;
     icon.hidden = !st?.available;
     // The dot also says a held call's company question is waiting (round 146).
@@ -433,7 +438,16 @@
     cards.sort((a,b) => Number(b.dataset.recorded) - Number(a.dataset.recorded));
     for (const [index, card] of cards.entries()) {
       const parent = card.parentElement;
-      (index < 3 ? records : extra).append(card);
+      const target = index < 3 ? records : extra;
+      // Keep a short standalone label with the passage it introduces.
+      // Leave the rest of the answer in the order Rich wrote it.
+      if (parent.parentElement === body && parent.matches(".tl-md-p") &&
+          parent.childElementCount === 1 && !card.nextSibling?.textContent.trim() &&
+          /^[\p{L}\p{N} -]{1,40}:?$/u.test(card.previousSibling?.textContent.trim() || "")) {
+        target.append(parent);
+        continue;
+      }
+      target.append(card);
       if (parent !== body && !parent.textContent.trim() && !parent.children.length) parent.remove();
     }
     if (cards.length > 3) records.append(extra);
