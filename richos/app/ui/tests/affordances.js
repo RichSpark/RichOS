@@ -650,6 +650,24 @@ const FIXTURES = {
     await page.waitForSelector("[data-cc-reload]");
     return page;
   },
+  async "calls-quotes"(browser) {
+    const rows = [{id: "one", title: "Review", companyId: "acme", companyName: "Acme", startsAt: 10, endsAt: 20, ready: true}];
+    const page = await openApp(browser, undefined, undefined, {call_history_rows: {value: {rows}},
+      call_history_search: {value:{rows:[],unmatched:true}}});
+    await page.click("#nr-brief");
+    await page.fill("#cc-query", '"weekly');
+    await page.getByText("Close the quotation marks in your search.").waitFor();
+    return page;
+  },
+  async "calls-search"(browser) {
+    const rows = [{id: "one", title: "Review", companyId: "acme", companyName: "Acme", startsAt: 10, endsAt: 20, ready: true}];
+    const page = await openApp(browser, undefined, undefined, {call_history_rows: {value: {rows}},
+      call_history_search: {reject:true}});
+    await page.click("#nr-brief");
+    await page.fill("#cc-query", "weekly");
+    await page.waitForSelector(".cc-search-retry");
+    return page;
+  },
   async "calls-transcript"(browser) {
     const rows = [{id: "one", title: "Review", companyId: "acme", companyName: "Acme", startsAt: 10, endsAt: 20, ready: true}];
     const page = await openApp(browser, undefined, undefined, {call_history_rows: {value: {rows}},

@@ -743,13 +743,15 @@ mod tests {
         let text = "a private call";
         assert!(measured_history::<()>("RichBrief playback", || Err(text.into())).is_err());
         measured_history("RichBrief transcript", || Ok(text)).unwrap();
+        measured_history("RichBrief search", || Ok(text)).unwrap();
         let loaded = measured_history("RichBrief list", || Ok(text)).unwrap();
         assert_eq!(loaded, text);
         assert!(measured_history::<()>("RichBrief notes", || Err(text.into())).is_err());
-        crate::call_filing_host::call_history_rendered(128, 42);
+        crate::call_filing_host::call_history_rendered(128, 42, None);
         let report = crate::chat_list::recent_diagnostics().unwrap();
         assert!(report.contains("RichBrief list · first rows mounted · 42 ms"));
         assert!(report.contains("RichBrief list · read · "));
+        assert!(report.contains("RichBrief search · read · "));
         assert!(report.contains("RichBrief playback · unavailable · "));
         assert!(report.contains("RichBrief transcript · read · "));
         assert!(report.contains("RichBrief notes · unavailable · "));

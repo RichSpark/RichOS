@@ -154,3 +154,10 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .cc-passages p:focus { outline: 2px solid var(--gold-text); background: var(--gold-soft); }
 .cc-passages h3 { font-size: 1rem; margin: 1rem 0 .5rem; }
 .cc-play, .cc-transcript { font-variant-numeric: tabular-nums; }
+
+.cc-search, .cc-filters { display: flex; gap: .5rem; align-items: center; margin: .3rem 0; }
+.cc-filters { flex-wrap: wrap; }
+.cc-search input { flex: 1 1 10rem; min-width: 0; border: 1px solid var(--line-strong); border-radius: 9px; padding: .55rem .75rem; font: inherit; color: var(--ink); background: var(--surface); }
+.cc-filters button { max-width: 18rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-filters button[aria-pressed="true"] { color: var(--gold-text); background: var(--gold-soft); border-color: var(--gold-text); }
+.cc-calls [role="status"] { margin: .45rem 0; color: var(--ink-soft); }

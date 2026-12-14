@@ -4910,6 +4910,7 @@ fn main() {
             meetings::meeting_open_call,
             call_filing_host::call_history_rendered,
             call_filing_host::call_history_rows,
+            call_filing_host::call_history_search,
             call_filing_host::call_history_notes,
             call_filing_host::call_filing_state,
             call_filing_host::call_filing_move,

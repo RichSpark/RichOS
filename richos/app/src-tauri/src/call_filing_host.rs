@@ -46,6 +46,7 @@ pub struct CallFiling {
     /// One writer of `calls.json` and `facts.json` at a time.
     write: Mutex<()>,
     history: Mutex<Option<Arc<History>>>,
+    search: Mutex<BTreeMap<(Option<String>, String), SearchBrief>>,
     upcoming: Mutex<Upcoming>,
     /// Calls being moved now, and where to: the line says "Moving..." from the press on.
     moving: Mutex<BTreeMap<String, Home>>,
@@ -100,6 +101,7 @@ pub fn start(app: &AppHandle) {
         app: app.clone(),
         write: Mutex::new(()),
         history: Mutex::new(None),
+        search: Mutex::new(BTreeMap::new()),
         upcoming: Mutex::new(Upcoming::default()),
         moving: Mutex::new(BTreeMap::new()),
         panel_answering: Mutex::new(None),
@@ -813,6 +815,7 @@ impl CallFiling {
     }
 
     fn changed(&self) {
+        self.history.lock().unwrap().take();
         drop(self.app.emit(EVENT, ()));
         // The phone's list holds each held call whose question is open (phone/bridge.rs).
         crate::tell_the_phone_the_threads(&self.app);
@@ -843,15 +846,11 @@ impl CallFiling {
                 unavailable += 1;
                 continue;
             }
-            let thread = record.and_then(|c| c.thread.as_ref()).or(row.facts.thread.as_ref())
-                .filter(|t| row.company.is_some() && threads.get(*t) == Some(&row.company.as_deref()));
-            let title = thread.and_then(|id| names.get(id))
-                .or_else(|| record.map(|c| &c.title).filter(|s| !s.trim().is_empty())).unwrap_or(&row.title);
+            let (title, company_name) = history_labels(row, record, &threads, &names, &companies);
             let personal = row.facts.filing.as_ref().is_some_and(|f| f.home == Some(Home::Personal))
                 || record.is_some_and(|c| c.home() == Some(&Home::Personal));
-            let company = companies.iter().find(|c| Some(&c.id) == row.company.as_ref());
             rows.push(json!({
-                "id": row.id, "companyId": row.company, "companyName": company.map(|c| &c.name),
+                "id": row.id, "companyId": row.company, "companyName": company_name,
                 "title": title, "startsAt": row.facts.started_at, "endsAt": row.ended_at,
                 "scheduled": row.facts.filing.as_ref().and_then(|f| f.meeting.as_ref()).map(|m| m.starts_at),
                 "invited": record.map(Call::who), "personal": personal, "filed": record.is_some(),
@@ -861,6 +860,64 @@ impl CallFiling {
         }
         *cached = Some(Arc::new(history));
         Ok(json!({"rows": rows, "unavailable": unavailable}))
+    }
+
+    // Reuse the list from the page. A palette opened in a conversation
+    // may be the first reader since launch. The projection lives in memory.
+    fn search_history(&self, text: &str, company: Option<&str>) -> Result<Value, String> {
+        let query = richos_search::query::parse(text);
+        if query.unmatched_quote { return Ok(json!({"rows":[], "unmatched":true})); }
+        let corpus = self.corpus();
+        let companies = self.companies();
+        let scope = |id: Option<&str>| id.is_none_or(|id| companies.iter().any(|c| c.id == id));
+        if !scope(company) { return Err(HISTORY_ERROR.into()); }
+        if self.history.lock().unwrap().is_none() {
+            self.history_rows()?;
+        }
+        let history = self.history.lock().unwrap().clone().ok_or(HISTORY_ERROR)?;
+        let calls = cf::read_calls(&corpus);
+        let filed: BTreeMap<_, _> = calls.calls.iter().map(|c| (&c.id, c)).collect();
+        let state = self.app.state::<AppState>();
+        let view = state.reader.snapshot();
+        let threads: BTreeMap<_, _> = view.ledger().threads().iter().filter(|t| !t.withdrawn)
+            .map(|t| (&t.id, t.entity_id().map(|id| id.as_str()))).collect();
+        let names = state.nav.lock().unwrap().state().renamed_threads.clone();
+        let mut briefs = self.search.lock().unwrap();
+        let live: BTreeSet<_> = history.calls.iter().map(|r| (r.company.clone(), r.id.clone())).collect();
+        briefs.retain(|key, _| live.contains(key));
+        let mut matches = Vec::new();
+        let mut unavailable = history.unavailable;
+        for row in &history.calls {
+            if company.is_some() && row.company.as_deref() != company { continue; }
+            if !scope(row.company.as_deref()) || self.moving.lock().unwrap().contains_key(&row.id) { continue; }
+            let record = filed.get(&row.id).copied();
+            if record.is_some_and(|c| !row.belongs_to(c, &corpus)) {
+                unavailable += 1;
+                continue;
+            }
+            let (title, company_name) = history_labels(row, record, &threads, &names, &companies);
+            let people = record.map(|c| c.people.clone()).or_else(|| row.facts.filing.as_ref()
+                .and_then(|f| f.meeting.as_ref()).map(|m| m.others(&BTreeSet::new()))).unwrap_or_default();
+            let key = (row.company.clone(),row.id.clone());
+            let mut hit = json!({"id":row.id, "companyId":row.company, "companyName":company_name,
+                "title":title, "startsAt":row.facts.started_at});
+            let Some(brief) = search_brief(row, &corpus, record, briefs.entry(key).or_default()) else {
+                unavailable += 1;
+                continue;
+            };
+            // The first heading can be the writer's old title. A rename wins.
+            let body = search_body(brief);
+            if call_matches(&call_search_text(&hit, &people, body), &query) {
+                hit["detail"] = json!(search_detail(body, &people, &query));
+                matches.push(hit);
+            }
+        }
+        drop(briefs);
+        if self.history.lock().unwrap().as_ref().is_none_or(|now| !Arc::ptr_eq(&history, now))
+            || self.companies().iter().map(|c| &c.id).ne(companies.iter().map(|c| &c.id)) {
+            return Err(HISTORY_ERROR.into());
+        }
+        Ok(json!({"rows":matches, "unavailable":unavailable}))
     }
 
     pub(crate) fn with_history<T>(&self, id: &str, company: Option<&str>,
@@ -994,9 +1051,10 @@ pub(super) fn measured_history<T>(stage: &'static str, read: impl FnOnce() -> Re
 /// Page request to first mounted buttons, reported by the window. No user
 /// strings or identifiers. The chat list collector keeps the last 24 entries.
 #[richos_command::command]
-pub fn call_history_rendered(rows: u32, elapsed_ms: u32) {
-    crate::chat_list::record("RichBrief list", "first rows mounted", Some(elapsed_ms.into()));
-    eprintln!("[richos] RichBrief list: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
+pub fn call_history_rendered(rows: u32, elapsed_ms: u32, search: Option<bool>) {
+    let stage = if search == Some(true) { "RichBrief search" } else { "RichBrief list" };
+    crate::chat_list::record(stage, "first rows mounted", Some(elapsed_ms.into()));
+    eprintln!("[richos] {stage}: first rows mounted rows={rows} elapsed_ms={elapsed_ms}");
 }
 
 #[richos_command::command]
@@ -1056,6 +1114,103 @@ pub fn call_filing_answer(app: AppHandle, call: String, choice: String) -> Resul
     Ok(f.view())
 }
 
+// Keep only the text of a validated brief. A replacement, edit or move
+// invalidates the entry even if the displayed recording title stays the same.
+#[derive(Default)]
+struct SearchBrief {
+    version: Option<(u64, u64, u64, i64, i64)>,
+    text: String,
+}
+
+fn search_brief<'a>(row: &richos_core::call_history::RecordedCall, corpus: &Path,
+    record: Option<&Call>, cached: &'a mut SearchBrief) -> Option<&'a str> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = row.current_folder(corpus, record).ok()?;
+    let path = dir.join(meeting_notes::BRIEF_FILE);
+    let version = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(m) if m.is_file() => Some((m.dev(),m.ino(),m.size(),m.ctime(),m.ctime_nsec())),
+        _ => return None,
+    };
+    if cached.version != version {
+        cached.text = if version.is_some() { std::fs::read_to_string(path).ok()? } else { String::new() };
+        cached.version = version;
+    }
+    Some(&cached.text)
+}
+
+// The palette and Your calls share this text projection. Results are ordered
+// by the local calendar, never by how often someone said a word. No transcript
+// or regular document-folder permission is involved.
+fn call_search_text(row: &Value, people: &[cf::Person], brief: &str) -> String {
+    use chrono::TimeZone;
+    let mut fields = Vec::new();
+    for name in ["title", "companyName"] {
+        if let Some(s) = row[name].as_str() { fields.push(s.to_owned()); }
+    }
+    for person in people {
+        fields.push(person.name.clone());
+        fields.push(person.email.clone());
+    }
+    if let Some(date) = row["startsAt"].as_i64().and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single()) {
+        fields.push(date.format("%A %B %-d %Y %Y-%m-%d %a %b").to_string());
+    }
+    fields.push(meeting_notes::plain_brief_sources(brief));
+    richos_search::text::fold(&fields.join("\n"))
+}
+
+fn search_body(brief: &str) -> &str {
+    match brief.split_once('\n') {
+        Some((heading, body)) if heading.starts_with("**") && heading.contains(" · ") => body,
+        _ => brief,
+    }
+}
+
+fn includes_term(text: &str, word: &str) -> bool {
+    if word.chars().all(|c| c.is_ascii_digit()) { richos_search::text::has_word(text, word) }
+    else { text.contains(word) }
+}
+
+fn search_detail(brief: &str, people: &[cf::Person], query: &richos_search::query::ParsedQuery) -> Option<String> {
+    use richos_search::text::fold;
+    for person in people {
+        let who = fold(&format!("{} {}", person.name, person.email));
+        if query.words.iter().any(|w| includes_term(&who, w)) {
+            return Some(format!("{} (invited)", person.said()));
+        }
+    }
+    for line in brief.lines() {
+        let plain = meeting_notes::plain_brief_sources(line);
+        let folded = fold(&plain);
+        if query.words.iter().any(|w| includes_term(&folded, w)) {
+            return Some(plain.trim().replace("**", "").chars().take(160).collect());
+        }
+    }
+    None
+}
+
+fn call_matches(text: &str, query: &richos_search::query::ParsedQuery) -> bool {
+    !query.is_empty() && query.words.iter().all(|word| includes_term(text, word))
+        && query.spans.iter().all(|span| richos_search::text::has_span(text, span))
+}
+
+fn history_labels<'a>(
+    row: &'a richos_core::call_history::RecordedCall, record: Option<&'a Call>,
+    threads: &BTreeMap<&String, Option<&str>>, names: &'a BTreeMap<String, String>, companies: &'a [Company],
+) -> (&'a str, Option<&'a str>) {
+    let thread = record.and_then(|c| c.thread.as_ref()).or(row.facts.thread.as_ref())
+        .filter(|t| row.company.is_some() && threads.get(*t) == Some(&row.company.as_deref()));
+    let title = thread.and_then(|id| names.get(id))
+        .or_else(|| record.map(|c| &c.title).filter(|s| !s.trim().is_empty())).unwrap_or(&row.title);
+    let company = companies.iter().find(|c| Some(&c.id) == row.company.as_ref());
+    (title, company.map(|c| c.name.as_str()))
+}
+
+#[richos_command::command]
+pub fn call_history_search(app: AppHandle, query: String, company: Option<String>) -> Result<Value, String> {
+    measured_history("RichBrief search", || filing(&app)?.search_history(&query, company.as_deref()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1091,5 +1246,50 @@ mod tests {
         assert!(line.ends_with(" AM") || line.ends_with(" PM"), "{line}");
         let (hour, minute) = line.split_once(' ').unwrap().0.split_once(':').unwrap();
         assert!((1..=12).contains(&hour.parse::<u32>().unwrap()) && minute.len() == 2);
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn call_history_search_reads_only_current_notes_in_the_same_home() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let corpus = root.path();
+        let folder = meeting_notes::meeting_zone(corpus, None).join("session");
+        fs::create_dir_all(&folder).unwrap();
+        meeting_notes::write_facts(&folder, &MeetingFacts { started_at: 1, ended_at: 2, ..Default::default() }).unwrap();
+        let row = History::read(corpus, &[]).unwrap().calls.pop().unwrap();
+        let brief = folder.join(meeting_notes::BRIEF_FILE);
+        let mut cache = SearchBrief::default();
+        assert_eq!(search_brief(&row, corpus, None, &mut cache), Some(""));
+        fs::write(&brief, "January 04").unwrap();
+        assert_eq!(search_brief(&row, corpus, None, &mut cache), Some("January 04"));
+        fs::write(folder.join("corrected"), "January 14").unwrap();
+        fs::rename(folder.join("corrected"), &brief).unwrap();
+        assert_eq!(search_brief(&row, corpus, None, &mut cache), Some("January 14"));
+        fs::rename(&folder, corpus.join("moved")).unwrap();
+        assert_eq!(search_brief(&row, corpus, None, &mut cache), None);
+    }
+
+    #[test]
+    fn call_history_search_combines_title_people_date_and_current_note() {
+        use chrono::TimeZone;
+        let time = chrono::Local.with_ymd_and_hms(2026, 9, 15, 9, 30, 0).unwrap();
+        let row = json!({"title":"Operations weekly", "companyName":"Example", "startsAt":time.timestamp_millis()});
+        let people = [cf::Person::new("j@example.test","Jane Mason")];
+        let hit = |query, note| call_matches(&call_search_text(&row, &people, note), &richos_search::query::parse(query));
+        assert!(!hit("January 4", "Deadline January 14"));
+        assert!(!hit("obsolete", search_body("**Obsolete · September 15**\nConfirmed.")));
+        assert!(hit("Operations launch sep", "Launch in Q4."));
+        assert!(hit("Jane example 2026-09-15", ""));
+        assert!(hit("mas Sep 15", ""));
+        assert!(!hit("launch operations", "Moved to Q4."));
+        assert!(!hit("secret", "`meeting-source secret 2 01:05`"));
+        assert!(hit("\"firm date\"", "firm date"));
+        assert!(!hit("\"firm date\"", "firm but no date"));
+        assert!(!hit("   ", "something"));
     }
 }

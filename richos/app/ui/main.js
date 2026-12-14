@@ -9154,6 +9154,7 @@ function openSearch() {
   searchState.openWhenReady = false;
   searchState.navHits = [];
   searchState.savedViews = [];
+  searchState.calls = null;
   searchState.conversations = null;
   searchState.companyMemory = null;
   searchState.memoryDetail = null;
@@ -9222,7 +9223,15 @@ async function refreshProjectShortcut() {
   }
 }
 
-window.RichSearch = { open: () => openSearch(), matchesShortcut: matchesProjectShortcut };
+window.RichSearch = {
+  open: () => openSearch(), matchesShortcut: matchesProjectShortcut,
+  refreshCalls() {
+    if (!searchState.open || !searchInputEl.value.trim()) return;
+    searchState.calls = null;
+    if (searchState.renderedQuery) renderSearchRecords();
+    void runSearch(false);
+  }
+};
 window.addEventListener("focus", refreshProjectShortcut);
 void refreshProjectShortcut();
 
@@ -9747,6 +9756,33 @@ function renderSearchRecords(prevKey = searchState.items[searchState.active]?.ke
     else if (!memory.hits.length) frag.appendChild(searchNote("Reading company memory…"));
     else for (const hit of memory.hits) frag.appendChild(searchDocRow(hit, memory, "memory"));
   }
+  const calls = searchState.calls;
+  if (calls?.rows?.length || calls?.unavailable) {
+    const group = searchNode("div", "result-group srch-group");
+    group.appendChild(searchNode("span", null, "Your calls"));
+    group.appendChild(searchNode("span", "srch-group-mode", "Text matches"));
+    frag.appendChild(group);
+    if (calls.unavailable) {
+      const retry = searchNode("button", "desk-btn cc-search-retry", "Search calls again");
+      retry.type = "button";
+      retry.onclick = () => runSearch(false);
+      frag.append(searchNote("Some calls could not be searched."), retry);
+    }
+    for (const hit of (calls.rows || []).slice(0, SEARCH_PAGE)) {
+      const index = searchState.items.length;
+      const row = searchNode("button", "result-item srch-hit srch-nav srch-call");
+      row.type = "button";
+      row.id = "search-result-" + index;
+      row.setAttribute("role", "option");
+      row.dataset.index = String(index);
+      row.dataset.key = "call:" + JSON.stringify([hit.companyId,hit.id]);
+      const meta = [hit.companyName || "RichBrief", searchDate(hit.startsAt), hit.detail].filter(Boolean).join(" · ");
+      row.append(searchNode("span", "result-title", hit.title), searchNode("span", "result-meta", meta));
+      row.addEventListener("click", () => activateSearchHit(index));
+      searchState.items.push({ key: row.dataset.key, node: row, kind: "call", hit, generation: searchState.gen });
+      frag.appendChild(row);
+    }
+  }
   for (const node of searchState.recordNodes) node.remove();
   searchState.recordNodes = Array.from(frag.childNodes);
   searchResultsEl.appendChild(frag);
@@ -9873,6 +9909,7 @@ async function runSearch(animate) {
   const before = animate ? searchSnapshot() : null;
   searchState.navHits = nav || [];
   searchState.savedViews = savedViews || [];
+  searchState.calls = null;
   searchState.conversations = null;
   searchState.companyMemory = null;
   searchState.memoryDetail = null;
@@ -9904,6 +9941,7 @@ async function runSearch(animate) {
   if (compact) animateSearchSize(compact, searchResultsSize);
   void loadSearchRecords("conversations", request, gen, ms);
   void loadSearchRecords("companyMemory", request, gen, ms);
+  void loadSearchRecords("calls", request, gen, ms);
   if (searchState.openWhenReady) {
     searchState.openWhenReady = false;
     void activateSearchHit(searchState.active);
@@ -9913,7 +9951,9 @@ async function runSearch(animate) {
 async function loadSearchRecords(section, request, generation, firstResultsMs) {
   const memory = section === "companyMemory";
   const command = memory ? "search_company_memory" : "search_conversations";
-  const response = await Bridge.invoke(command, { request, generation }).catch(() => memory ? false : null);
+  const response = section === "calls"
+    ? await Bridge.invoke("call_history_search", {query:request.query, company:null}).catch(() => ({ unavailable: true }))
+    : await Bridge.invoke(command, { request, generation }).catch(() => memory ? false : null);
   if (response === null || response === undefined || generation !== searchState.gen || !searchState.open) return;
   searchState[section] = response || null;
   if (memory) {
@@ -10024,6 +10064,16 @@ async function openSearchDocument(index) {
 async function activateSearchHit(index) {
   const it = searchState.items[index];
   if (!it || searchState.renderedQuery !== searchInputEl.value.trim()) return;
+  if (it.kind === "call") {
+    if (it.generation !== searchState.gen) return;
+    const from = window.RichNavRail.page, focus = document.activeElement;
+    closeSearch();
+    window.RichCallFiling.openSearchHit(it.hit, from === "brief" ? null : () => {
+      window.RichNavRail.showPage(from);
+      if (focus === searchInputEl) inputEl.focus({ preventScroll:true });
+    });
+    return;
+  }
   if (it.kind === "saved-view") {
     const generation = searchState.gen;
     if (it.generation !== generation) return;

@@ -681,6 +681,62 @@ async function main() {
     await page.close();
   });
 
+  await run.check("call search keeps the company, scroll, title and draft across both ways in", async () => {
+    const page = await open("light", {});
+    await page.evaluate(() => {
+      const rows = Array.from({length:120}, (_, i) => ({
+        id:"r"+i, title:"Weekly " + i, companyId:i%2 ? "b" : "a", companyName:i%2 ? "Baker" : "Able",
+        startsAt:Date.UTC(2026, 11, 1) - i * 3600000, endsAt:Date.UTC(2026, 11, 1) - i * 3600000 + 30000,
+        missing:i===0 ? 1 : 0, recordings:1, ready:true
+      }));
+      const bridge=window.RichBridge, invoke=bridge.invoke.bind(bridge);
+      bridge.invoke=async (cmd,args) => {
+        if (cmd==="call_history_rows") return {rows};
+        if (cmd==="call_history_notes") return "Confirmed " + args.call;
+        if (cmd==="call_history_rendered") return;
+        if (cmd==="call_history_search") {
+          if (args.query==="broken") throw Error();
+          if (args.query==="old") return new Promise(r=>{window.finishOld=()=>r({rows:[]});});
+          return {rows:args.query==="launch" ? rows.filter(r=>!args.company || args.company===r.companyId) : []};
+        }
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    const q = page.locator("#cc-query");
+    await q.fill("old");
+    await page.waitForFunction(()=>!!window.finishOld);
+    await q.fill("launch");
+    await page.locator(".cc-filters button").filter({hasText:"Baker"}).click();
+    await page.waitForFunction(()=>document.querySelector("#cc-calls-h span")?.textContent==="60");
+    await page.evaluate(()=>window.finishOld());
+    await page.locator(".cc-call").first().focus();
+    await page.keyboard.press("End");
+    await page.waitForSelector('[data-cc-row="r119"]:focus');
+    const scroll=await page.locator(".cc-scroll").evaluate(n=>n.scrollTop);
+    await page.keyboard.press("Enter");
+    await page.locator(".cc-sheet .tl-prose").filter({hasText:"Confirmed r119"}).waitFor();
+    await page.click("[data-cc-back]");
+    assertEqual(await q.inputValue(),"launch");
+    assertEqual(await page.textContent('.cc-filters [aria-pressed="true"]'),"Baker");
+    assertEqual(await page.locator(".cc-scroll").evaluate(n=>n.scrollTop),scroll);
+    await q.fill("broken");
+    await page.waitForSelector(".cc-search-retry");
+    await q.fill("zzz");
+    await page.locator(".cc-calls").getByText(/No calls match/).waitFor();
+    await page.locator(".cc-search button").click();
+    assertEqual(await q.inputValue(),"");
+    await page.click("#nr-chats");
+    await page.locator("#input").fill("Keep this draft.");
+    await page.evaluate(()=>window.RichSearch.open());
+    await page.fill("#search-input","launch");
+    await page.locator(".srch-call").first().click();
+    await page.locator(".cc-sheet .tl-prose").filter({hasText:"Confirmed r0"}).waitFor();
+    await page.click("[data-cc-back]");
+    assertEqual(await page.inputValue("#input"), "Keep this draft.");
+    await page.close();
+  });
+
   await run.check("no renderer errors", async () => assertEqual(errors, []));
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;

@@ -174,7 +174,7 @@
     calls.addEventListener("click", (e) => {
       if (e.target.closest("[data-cc-reload]")) return loadHistory();
       const button = e.target.closest("[data-index]");
-      const row = button && history?.rows[Number(button.dataset.index)];
+      const row = button && displayed[Number(button.dataset.index)];
       if (row) openSheet(row.id, row);
     });
     new ResizeObserver(drawRows).observe(calls);
@@ -217,9 +217,137 @@
     parent.append(alert);
   }
 
+  let filter = "", term = "", results = null, searching = false, searchFailure = false;
+  let queryTicket = 0, queryTimer, unmatched = false;
+  const matchesFilter = c => !filter || (filter === "!gaps" ? !c.ready || c.interrupted || c.missing > 0 : c.companyId === filter);
+  const resultKey = c => JSON.stringify([c.companyId, c.id]);
+  const visibleRows = () => history.rows.filter(c => matchesFilter(c) && (!term.trim() || results?.has(resultKey(c))));
+
+  function changeSearch(next, nextFilter, immediate = false, restoreScroll = 0) {
+    const start = performance.now();
+    term = next;
+    filter = nextFilter;
+    clearTimeout(queryTimer);
+    const ticket = ++queryTicket;
+    searching = !!term.trim();
+    results = null;
+    unmatched = searchFailure = false;
+    if (list) list.scrollTop = 0;
+    drawn = null;
+    paintCalls();
+    if (!searching) return;
+    queryTimer = setTimeout(async () => {
+      try {
+        const reply = await bridge.invoke("call_history_search", { query: term.trim(), company: filter && filter !== "!gaps" ? filter : null });
+        if (ticket !== queryTicket || !history || page.hidden) return;
+        unmatched = !!reply.unmatched;
+        results = new Map(reply.rows.map(r => [resultKey(r), r]));
+        searchFailure = !!reply.unavailable;
+      } catch (_) {
+        if (ticket !== queryTicket || !history || page.hidden) return;
+        searchFailure = true;
+      }
+      searching = false;
+      drawn = null;
+      paintCalls();
+      if (list && restoreScroll) { list.scrollTop = restoreScroll; drawRows(); }
+      if (!searchFailure && !unmatched) requestAnimationFrame(() => {
+        if (ticket !== queryTicket || sheetCall || page.hidden) return;
+        bridge.invoke("call_history_rendered", {
+          rows: displayed.length, elapsedMs: Math.round(performance.now() - start), search: true
+        }).catch(() => {});
+      });
+    }, immediate ? 0 : 120);
+  }
+
+  function drawSearch(parent, count) {
+    const field = document.createElement("div");
+    field.className = "cc-search";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = "Search calls by person, company, word or date";
+    input.setAttribute("aria-label", "Search your calls");
+    input.id = "cc-query";
+    input.value = term;
+    input.oninput = e => { if (!e.isComposing) changeSearch(input.value, filter); };
+    input.oncompositionend = () => { if (input.isConnected) changeSearch(input.value, filter); };
+    input.onkeydown = e => {
+      if (e.key === "Escape" && input.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        changeSearch("", filter);
+      }
+      if (e.key === "ArrowDown") list?.querySelector("button")?.focus();
+    };
+    field.append(input);
+    if (term) {
+      const clear = document.createElement("button");
+      clear.className = "desk-btn";
+      clear.type = "button";
+      clear.textContent = "Clear search";
+      clear.onclick = () => { changeSearch("", filter); $("cc-query")?.focus(); };
+      field.append(clear);
+    }
+    const filters = document.createElement("div");
+    filters.className = "cc-filters";
+    filters.setAttribute("role", "group");
+    filters.setAttribute("aria-label", "Filter calls");
+    const companies = new Map(history.rows.filter(r => r.companyId).map(r => [r.companyId, r.companyName]));
+    const choice = (id, name) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "desk-btn";
+      button.textContent = name;
+      button.setAttribute("aria-pressed", String(filter === id));
+      button.onclick = () => {
+        changeSearch(term, id, true);
+        calls.querySelector('.cc-filters [aria-pressed="true"]')?.focus({preventScroll:true});
+      };
+      filters.append(button);
+    };
+    choice("", "All calls");
+    for (const [id,name] of companies) choice(id, name);
+    choice("!gaps", "Without full notes");
+    parent.append(field, filters);
+    if (searching) {
+      const status = document.createElement("p");
+      status.setAttribute("role","status");
+      status.textContent = "Searching calls…";
+      parent.append(status);
+    } else if (searchFailure) {
+      const failure = document.createElement("p");
+      failure.setAttribute("role","status");
+      failure.textContent = "Some calls could not be searched. ";
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "desk-btn cc-search-retry";
+      retry.textContent = "Try again";
+      retry.onclick = () => changeSearch(term, filter, true);
+      failure.append(retry);
+      parent.append(failure);
+    } else if (!count && history.rows.length) {
+      const empty = document.createElement("p");
+      empty.setAttribute("role", "status");
+      empty.textContent = unmatched ? "Close the quotation marks in your search." : term.trim() ? "No calls match “" + term.trim() + "”." : "No calls in this view.";
+      parent.append(empty);
+    }
+  }
+
+  let paletteHit = null, returnFromPalette = null;
+  function openSearchHit(hit, back) {
+    paletteHit = hit;
+    returnFromPalette = back;
+    if (page.hidden) window.RichNavRail.showPage("brief");
+    else loadHistory();
+  }
+
   async function loadHistory() {
     if (!calls || page.hidden) return;
     const request = ++listRequest;
+    ++queryTicket;
+    clearTimeout(queryTimer);
     const started = performance.now();
     if (!history) {
       calls.hidden = false;
@@ -230,6 +358,16 @@
       if (request !== listRequest) return;
       if (!next?.rows) throw Error();
       history = next;
+      if (term.trim()) changeSearch(term, filter, true, sheetCall ? listScroll : list?.scrollTop);
+      if (paletteHit) {
+        const row = history.rows.find(c => resultKey(c) === resultKey(paletteHit));
+        paletteHit = null;
+        if (row) openSheet(row.id, row);
+        else {
+          returnFromPalette = null;
+          history.unavailable = (history.unavailable || 0) + 1;
+        }
+      }
       if (selected) {
         const current = history.rows.find(c => c.id === selected.id && c.companyId === selected.companyId);
         if (!current) closeSheet();
@@ -264,21 +402,32 @@
 
   // Fixed heights in rem keep the scroll extent independent of how many
   // buttons are mounted. Keep the focused button alive when scrolling.
-  let items = [], list = null, listHeight = 0, drawn = null;
+  let displayed = [], items = [], list = null, listHeight = 0, drawn = null;
   function paintCalls() {
     if (!calls || !history || drawn === history) return;
     drawn = history;
     const scroll = sheetCall ? listScroll : list?.scrollTop || 0;
     const focus = document.activeElement?.closest?.("[data-cc-row]")?.dataset.ccRow;
-    const rows = history.rows;
-    page.classList.toggle("cc-has-history", rows.length > 0);
+    const rows = displayed = visibleRows();
+    const field = document.activeElement?.id === "cc-query" ? document.activeElement : null;
+    const caret = field ? [field.selectionStart, field.selectionEnd] : null;
+    const chip = document.activeElement?.closest?.(".cc-filters button")?.textContent;
+    page.classList.toggle("cc-has-history", history.rows.length > 0);
     calls.hidden = false;
     calls.innerHTML = '<h2 class="cc-calls-h" id="cc-calls-h">Your calls<span>' + rows.length + '</span></h2>';
+    drawSearch(calls, rows.length);
+    if (field) {
+      const next = $("cc-query");
+      next.focus({preventScroll:true});
+      next.setSelectionRange(...caret);
+    } else if (chip) {
+      Array.from(calls.querySelectorAll(".cc-filters button")).find(b => b.textContent === chip)?.focus({preventScroll:true});
+    }
     if (history.unavailable) {
       showReadProblem(calls, "Some calls could not be read.");
     }
     if (!rows.length) {
-      if (!history.unavailable) calls.insertAdjacentHTML("beforeend", '<p class="cc-empty">No recorded calls yet.</p>');
+      if (!history.unavailable && !history.rows.length) calls.insertAdjacentHTML("beforeend", '<p class="cc-empty">No recorded calls yet.</p>');
       list = null;
       return;
     }
@@ -340,7 +489,7 @@
           node.dataset.index = index;
           const record = c.filed && call(c.id);
           const company = record?.question ? "Which company?" : homeLabel(c);
-          const sub = c.invited ? c.invited + " (invited)" : c.scheduled ? "Scheduled " + timeFormat.format(c.scheduled) : record?.reason || "";
+          const sub = results?.get(resultKey(c))?.detail || (c.invited ? c.invited + " (invited)" : c.scheduled ? "Scheduled " + timeFormat.format(c.scheduled) : record?.reason || "");
           const state = statusOf(c);
           node.title = [day, timeRange(c), c.title, sub, company, state].filter(Boolean).join(" · ");
           node.setAttribute("aria-label", node.title);
@@ -358,7 +507,7 @@
   function navigateRows(e) {
     const button = e.target.closest("[data-index]");
     if (!button) return;
-    const i = Number(button.dataset.index), last = history.rows.length - 1;
+    const i = Number(button.dataset.index), last = displayed.length - 1;
     const target = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: last }[e.key];
     if (!Number.isInteger(target) || target < 0 || target > last) return;
     e.preventDefault();
@@ -523,7 +672,7 @@
       status.textContent = "";
       if (source) {
         const target = lines.get(address(source));
-        if (!target) status.textContent = "That passage is unavailable. Check the transcript below.";
+        if (!target) status.textContent = "That passage is unavailable. The transcript is below.";
         const anchor = target || toggle;
         anchor.focus({ preventScroll: true });
         anchor.scrollIntoView({ block: "center" });
@@ -632,8 +781,11 @@
     if (list) list.scrollTop = listScroll;
     drawRows();
     page.scrollTop = pageScroll;
+    const back = returnFromPalette;
+    returnFromPalette = null;
+    if (back && !page.hidden) return back();
     if (prior && list && !page.hidden) {
-      const index = history.rows.findIndex(r => r.id === prior.id && r.companyId === prior.companyId);
+      const index = displayed.findIndex(r => r.id === prior.id && r.companyId === prior.companyId);
       list.querySelector('[data-index="' + index + '"]')?.focus({ preventScroll: true });
     }
   }
@@ -752,6 +904,7 @@
   if (bridge.listen) {
     bridge.listen("meeting-capture-starting", stopPlayback);
     bridge.listen("call-filing", () => {
+      window.RichSearch?.refreshCalls?.();
       if (!page?.hidden) {
         detailRequest++;
         if (sheetCall) {
@@ -782,6 +935,12 @@
   refresh();
 
   function leaveHistory() {
+    queryTicket++;
+    clearTimeout(queryTimer);
+    filter = term = "";
+    searching = unmatched = searchFailure = false;
+    results = paletteHit = returnFromPalette = null;
+    displayed = [];
     listRequest++;
     if (sheetCall) closeSheet();
     // No stale names or notes on re-entry after a change of home.
@@ -790,5 +949,5 @@
     calls?.replaceChildren();
   }
 
-  window.RichCallFiling = { loadHistory, leaveHistory, filedSlot, needsRows, linkRows, asking, openQuestion, refresh, openWhereItLives };
+  window.RichCallFiling = { openSearchHit, loadHistory, leaveHistory, filedSlot, needsRows, linkRows, asking, openQuestion, refresh, openWhereItLives };
 })();
