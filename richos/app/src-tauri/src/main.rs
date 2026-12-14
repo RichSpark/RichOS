@@ -4909,6 +4909,8 @@ fn main() {
             call_filing_host::call_filing_move,
             call_filing_host::call_filing_confirm,
             call_filing_host::call_filing_answer,
+            call_filing_host::call_notes_change,
+            call_filing_host::call_notes_changes,
             // --- the user's own team on the home screen (product hunt 2026-10-15, finding 7)
             // — appended ---
             home_team,

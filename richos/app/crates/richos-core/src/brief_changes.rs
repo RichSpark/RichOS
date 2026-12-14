@@ -421,8 +421,8 @@ pub fn check_arguments(arguments: &serde_json::Value) -> Result<(), String> {
     match fields.get("action").and_then(|v| v.as_str()) {
         Some("correct") if has("before") && has("after") => Ok(()),
         Some("correct") => Err("A correction needs before (exactly as the notes have it) and after.".into()),
-        Some("done") if has("item") && has("on") => Ok(()),
-        Some("done") => Err("Done needs item (exactly as the notes have it) and on (the date he gave).".into()),
+        Some("done") if has("item") => Ok(()),
+        Some("done") => Err("Done needs item, exactly as the notes have it.".into()),
         Some("undo") if has("change") => Ok(()),
         Some("undo") => Err("Undo needs the change id.".into()),
         _ => Err("action is correct, done or undo.".into()),
@@ -594,8 +594,9 @@ mod tests {
         use serde_json::json;
         assert!(check_arguments(&json!({"action": "correct", "before": "a", "after": "b", "recording": "r"})).is_ok());
         assert!(check_arguments(&json!({"action": "done", "item": "a", "on": "10 March 2027"})).is_ok());
+        assert!(check_arguments(&json!({"action": "done", "item": "a"})).is_ok(), "the app dates it today");
         assert!(check_arguments(&json!({"action": "undo", "change": "c1"})).is_ok());
-        for bad in [json!({"action": "correct", "before": "a"}), json!({"action": "done", "item": "a"}), json!({"action": "undo"}), json!({"action": "erase"}), json!({"action": "undo", "change": "c1", "path": "/x"}), json!({"action": "undo", "change": "c1", "company": "x"}), json!("undo")] {
+        for bad in [json!({"action": "correct", "before": "a"}), json!({"action": "done"}), json!({"action": "undo"}), json!({"action": "erase"}), json!({"action": "undo", "change": "c1", "path": "/x"}), json!({"action": "undo", "change": "c1", "company": "x"}), json!("undo")] {
             assert!(check_arguments(&bad).is_err(), "{bad}");
         }
     }
