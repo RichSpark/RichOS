@@ -757,6 +757,41 @@ async function main() {
     await page.close();
   });
 
+  await run.check("a filing question keeps focus through a slow list, a missing row and a retry", async () => {
+    const page = await open("dark", {});
+    await page.evaluate(async () => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      const held = {id:"saved", startsAt:1, title:"Review", state:"held", question:{question:{
+        id:"q1", state:"open", text:"Which company?", options:[{id:"a",label:"Example"}], revision:1
+      }}};
+      bridge.invoke = async (cmd, args) => {
+        if (cmd === "call_filing_state") return {multi:true, calls:[held], companies:[{id:"a", name:"Example"}]};
+        if (cmd === "call_history_rows") return new Promise((resolve,reject) => {
+          window.readList = result => result ? resolve(result) : reject(Error());
+        });
+        if (cmd === "call_history_notes") return "Verified note";
+        return invoke(cmd,args);
+      };
+      await window.RichCallFiling.refresh();
+      window.RichCallFiling.openQuestion();
+    });
+    const focus = ".cc-sheet .question-card button:focus";
+    await page.waitForSelector(focus);
+    await page.evaluate(() => { window.firstOption = document.activeElement; window.readList(null); });
+    await page.waitForSelector(".cc-sheet [data-cc-read]");
+    assert(await page.evaluate(() => window.firstOption === document.activeElement), "option kept after a failed read");
+    await page.evaluate(() => { window.RichCallFiling.loadHistory(); window.readList({rows:[]}); });
+    await page.waitForSelector(".cc-empty", { state: "attached" });
+    assert(await page.evaluate(() => window.firstOption === document.activeElement), "option kept after an empty list");
+    await page.evaluate(() => {
+      window.RichCallFiling.loadHistory();
+      window.readList({rows:[{id:"saved",companyId:null,startsAt:1,endsAt:100,title:"Review",filed:true,ready:true}]});
+    });
+    await page.locator(".cc-sheet .tl-prose").filter({hasText:"Verified note"}).waitFor();
+    assert(await page.evaluate(() => window.firstOption === document.activeElement), "option kept after a successful read");
+    await page.close();
+  });
+
   await run.check("no renderer errors", async () => assertEqual(errors, []));
   await browser.close();
   process.exitCode = run.report() ? 1 : 0;

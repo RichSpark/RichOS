@@ -191,6 +191,7 @@
 
   // The rail still uses filing records. Read older calls only on the RichBrief
   // page, without asking for any note bodies on startup or on a chat refresh.
+  let historyFailed = false;
   let history = null, listRequest = 0, detailRequest = 0, selected = null;
   const dayFormat = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
   const timeFormat = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
@@ -363,6 +364,7 @@
 
   async function loadHistory() {
     if (!calls || page.hidden) return;
+    historyFailed = false;
     const request = ++listRequest;
     ++queryTicket;
     clearTimeout(queryTimer);
@@ -411,7 +413,9 @@
       history = null;
       drawn = null;
       list = null;
-      if (sheetCall) closeSheet();
+      historyFailed = true;
+      if (selected) closeSheet();
+      else if (sheetCall) paintSheet();
       calls.hidden = false;
       calls.replaceChildren();
       showReadProblem(calls, "Calls could not be loaded.");
@@ -737,25 +741,38 @@
     }
     if (!selected && !c) { closeSheet(); return; }
     const row = selected || history?.rows.find(r => r.id === c.id && r.companyId === (c.company?.id || null));
-    const key = JSON.stringify([row, c && shows(c, null)]);
+    const key = JSON.stringify([row, c && shows(c, null), !row && (!!history || historyFailed)]);
     if (sheet.dataset.ccShows === key && !sheet.hidden) return;
     stopPlayback();
+    const card = sheet.querySelector(":scope > .question-row");
+    const focus = document.activeElement;
+    const keepHeading = focus === sheet.querySelector("h2");
+    const sameQuestion = c?.question && sheet.dataset.ccQuestion === JSON.stringify(c.question);
+    const keepCard = card?.contains(focus) && sameQuestion && c.state === "held" && view.multi;
+    sheet.dataset.ccQuestion = JSON.stringify(c?.question || null);
     sheet.dataset.ccShows = key;
     page.classList.add("cc-on-sheet");
     sheet.hidden = false;
-    sheet.innerHTML = '<button type="button" class="cc-back" data-cc-back>' + I.back + "RichBrief</button>";
+    // Keep the question itself mounted during a late history read. The
+    // pressed option or partially entered answer belongs to this card.
+    const saved = keepCard && card.parentElement === sheet ? card : null;
+    for (const child of [...sheet.children]) if (child !== saved) child.remove();
+    const back = document.createElement("div");
+    back.innerHTML = '<button type="button" class="cc-back" data-cc-back>' + I.back + "RichBrief</button>";
+    sheet.insertBefore(back.firstChild, saved);
     const h = document.createElement("h2");
     h.textContent = row?.title || c.title;
     h.tabIndex = -1;
-    sheet.append(h);
+    sheet.insertBefore(h, saved);
+    if (keepHeading) h.focus({preventScroll:true});
     const meta = document.createElement("p");
     meta.className = "cc-sheet-meta";
     meta.textContent = row ? [dayFormat.format(row.startsAt), timeRange(row), homeLabel(row),
       row.invited ? row.invited + " (invited)" : "", row.interrupted ? "Recording has gaps or warnings" : statusOf(row)].filter(Boolean).join(" · ") : when(c.startsAt);
-    sheet.append(meta);
+    sheet.insertBefore(meta, saved);
     if (c && view.multi && (!row || (row.filed && row.companyId === (c.company?.id || null)))) {
-      sheet.append(filedLine(c, false));
-      if (c.question && window.RichQuestions) {
+      sheet.insertBefore(filedLine(c, false), saved);
+      if (!saved && c.question && window.RichQuestions) {
         sheet.append(window.RichQuestions.render(c.question, { showIdentity: () => false, showAvatar: () => false }));
       }
     }
@@ -772,6 +789,7 @@
       sheet.append(transcript);
       readNotes(row, body, actions, transcriptFor(row, transcript));
     }
+    else if (history || historyFailed) showReadProblem(body, "These notes could not be opened.", true);
     else body.textContent = "Loading notes…";
   }
 
