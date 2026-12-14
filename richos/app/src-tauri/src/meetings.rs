@@ -749,6 +749,14 @@ impl Meetings {
     // ---- what the monitor decided ------------------------------------------------------------
 
     fn apply(&self, actions: Vec<Action>) {
+        self.apply_pressed(actions, false)
+    }
+
+    /// The monitor's decisions; `own_start`: they answer a start he pressed with no prompt up
+    /// (Settings, RichBrief's page), so the recording is filed as his own start is filed, in the
+    /// company conversation on screen, also when it is bound to the call still on the microphone
+    /// and so ends with it (review rv-20261214T081838Z-663b1559-d096 #2).
+    fn apply_pressed(&self, actions: Vec<Action>, own_start: bool) {
         let notes_taken = takes_notes(&actions);
         for action in actions {
             // One line per decision, so a walk's app log says what the monitor did and when.
@@ -775,7 +783,7 @@ impl Meetings {
                         self.show(PanelView::Hidden);
                     }
                 }
-                Action::StartCapture { title, event_id, manual } => self.start_capture(title, event_id, manual),
+                Action::StartCapture { title, event_id, manual } => self.start_capture(title, event_id, manual, own_start),
                 Action::Recognized { title, event_id } => {
                     let mut guard = self.inner.lock().unwrap();
                     let inner = &mut *guard;
@@ -1012,13 +1020,13 @@ impl Meetings {
 
     // ---- the capture -------------------------------------------------------------------------
 
-    fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool) {
+    fn start_capture(&self, title: Option<String>, event_id: Option<String>, manual: bool, own_start: bool) {
         let known = event_id.as_ref().filter(|_| !manual).and_then(|e| self.inner.lock().unwrap().continued.get(e).cloned());
         let (Scope { zone, entity, thread, continues }, filing) = match (known.as_ref(), crate::call_filing_host::get(&self.app)) {
             (None, Some(calls)) => {
                 // Where it goes is the ladder's answer at the last calendar sync, or his choice;
                 // the conversation on screen no longer decides (design piece 3).
-                let (filing, here) = calls.start(event_id.as_deref(), manual, self.active_scope());
+                let (filing, here) = calls.start(event_id.as_deref(), manual || own_start, self.active_scope());
                 let entity = filing.home.as_ref().and_then(Home::company).map(str::to_string);
                 let zone = meeting_zone(&self.corpus_root(), entity.as_deref());
                 (Scope { zone, entity, thread: here, continues: None }, filing)
@@ -2433,8 +2441,9 @@ fn hides_panel(answer: &str, view: &PanelView, actions: &[Action]) -> bool {
 #[richos_command::command]
 pub fn meeting_start_or_stop(app: AppHandle, intent: Option<String>, started_at: Option<u64>) -> Result<MeetingState, String> {
     let m = meetings(&app)?;
-    let actions = {
+    let (actions, own_start) = {
         let mut inner = m.inner.lock().unwrap();
+        let own_start = inner.monitor.nothing_up();
         let input = match start_or_finish(intent.as_deref(), inner.capture.as_ref().map(|c| c.recording.then_some(c.started_at)), started_at)? {
             Some(input) => input,
             None => {
@@ -2445,9 +2454,9 @@ pub fn meeting_start_or_stop(app: AppHandle, intent: Option<String>, started_at:
         };
         let actions = inner.monitor.input(input);
         log_prompt_actions(&inner.monitor, &actions);
-        actions
+        (actions, own_start)
     };
-    m.apply(actions);
+    m.apply_pressed(actions, own_start);
     Ok(m.state())
 }
 

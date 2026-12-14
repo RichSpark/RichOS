@@ -448,6 +448,11 @@ impl MeetingMonitor {
     pub fn is_prompting(&self) -> bool {
         matches!(self.phase, Phase::Prompting { .. })
     }
+    /// No prompt, recording or problem card is up (a finished or declined call may be held): a
+    /// start pressed now is his own, with no prompt it answers.
+    pub fn nothing_up(&self) -> bool {
+        matches!(self.phase, Phase::Idle | Phase::Done { .. })
+    }
     pub fn paused(&self) -> bool {
         self.paused
     }
@@ -955,6 +960,14 @@ impl MeetingMonitor {
                 for id in start.event_id.iter().chain(call.as_ref().and_then(|c| c.event.as_ref())) {
                     self.taking_notes.remove(id);
                 }
+                // A calendar meeting that came due during this recording and has begun WAS this
+                // recording: finished, it is answered now, as the call's end would answer it, so it
+                // is never taken for the next recording on this call, nor recorded on a rejoin
+                // (review rv-20261214T081838Z-663b1559-d096 #1).
+                for meeting in call.iter().flat_map(|c| c.meetings.values()).filter(|m| m.starts_at <= self.now) {
+                    self.prompted_events.insert(meeting.event_id.clone());
+                    self.answered.insert(meeting.event_id.clone(), meeting.clone());
+                }
                 self.phase = Phase::done(call);
                 vec![Action::StopCapture(EndReason::Finished)]
             }
@@ -1105,6 +1118,7 @@ mod tests {
         assert!(matches!(&m.input(Input::Stop)[..], [Action::StopCapture(_)]), "one press finishes the recording");
         assert_eq!(m.input(Input::Stop), vec![], "a repeated press finishes nothing and starts nothing");
         assert_eq!(m.tick(60_000), vec![], "the call goes on and does not prompt again");
+        assert!(m.nothing_up(), "a start pressed now is his own, filed as his own start is");
         assert_eq!(m.input(Input::ManualStart), vec![Action::StartCapture { title: None, event_id: None, manual: false }], "bound to the call");
         m.watch(&stopped(10, ZOOM), 120_000);
         assert_eq!(m.tick(120_000 + END_GRACE_MS), vec![Action::StopCapture(EndReason::CallEnded)], "the call's end stops it");
@@ -1709,6 +1723,18 @@ mod tests {
                 (608, Wait, &[], "idle"),
                 (620, Do(ManualStart), &["start manual"], "recording manual"),
                 (2000, Wait, &[], "recording manual"),
+            ]),
+            // rv-20261214T081838Z-663b1559-d096 #1: the meeting that came due during the first
+            // recording was that recording; it never becomes the next one's, or arms a rejoin.
+            ("joined early, the meeting due during the recording, Finish, then Take Notes for an unplanned next one", &[
+                (60, On(1, ZOOM), &["prompt Zoom"], "prompting on Zoom"),
+                (61, Do(TakeNotes), &["hide", "start"], "recording on Zoom"),
+                (61, CalIn("A", 180, 1980, MeetingApp::Zoom), &[], "recording on Zoom"),
+                (900, Do(Stop), &["stop: finished"], "holding Zoom"),
+                (901, Do(ManualStart), &["start"], "recording on Zoom"),
+                (1200, Off(1, ZOOM), &[], "recording on Zoom"),
+                (1208, Wait, &["stop: call ended"], "idle"),
+                (1240, On(2, ZOOM), &[], "holding Zoom"),
             ]),
             ("the next calendar meeting, due after Finish meeting in the same call, is the recording Take Notes started", &[
                 (0, CalIn("A", 60, 1860, MeetingApp::Zoom), &["prompt 'A'"], "prompting 'A'"),
