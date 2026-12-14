@@ -448,6 +448,12 @@ impl MeetingMonitor {
         matches!(self.phase, Phase::Idle) && self.others.is_empty()
     }
 
+    /// An answered occurrence is no longer an upcoming call. In particular,
+    /// do not keep its invitation visible after a deliberate decline.
+    pub fn answered_occurrence(&self, event: &str, starts_at: u64) -> bool {
+        self.answered.get(event).is_some_and(|s| s.starts_at == starts_at)
+    }
+
     pub fn is_recording(&self) -> bool {
         matches!(self.phase, Phase::Recording { .. })
     }
@@ -1308,6 +1314,8 @@ mod tests {
         m.scheduled(meeting);
         assert_eq!(m.input(Input::NotThisOne), vec![Action::HidePrompt]);
         assert!(m.answered.contains_key("e1"));
+        assert!(m.answered_occurrence("e1", 60_000));
+        assert!(!m.answered_occurrence("e1", 120_000));
         assert_eq!(m.watch(&started(10, ZOOM, "zoom.us"), 70_000), vec![], "its call does not prompt");
         // Held as declined until it ends; a rejoin during the meeting is still it (no link named,
         // so any call in its time: rv-20261014T105556Z #1), and a call after it ends prompts.

@@ -411,6 +411,8 @@ struct Inner {
     /// Recorders told to stop that are still finishing their files ([`take_run`]).
     draining: Vec<CaptureRun>,
     processing: Option<String>,
+    // The notes worker is serial. Only its own call can show “notes being written”.
+    writing: Option<String>,
     notes_ready: Option<SavedRetry>,
     retry_turns: BTreeMap<String, PathBuf>,
     /// Holding this keeps the watcher's stdin open; dropping it ends the watcher.
@@ -503,6 +505,7 @@ pub fn start(app: &AppHandle) {
             capture: None,
             draining: Vec::new(),
             processing: None,
+            writing: None,
             notes_ready: None,
             retry_turns: BTreeMap::new(),
             watcher_stdin: None,
@@ -648,14 +651,13 @@ impl Meetings {
         } else if !vendors.is_empty() {
             eprintln!("[richos] meeting notes: no calendar sync in this build; keeping the last known calendar status");
         }
-        if let Some(filing) = crate::call_filing_host::get(&self.app) {
-            filing.refresh(&zone);
-        }
+        let invitations_changed = crate::call_filing_host::get(&self.app).is_some_and(|filing| filing.refresh(&zone));
         let current = meeting_calendar::cached_meetings(&zone, &vendors, instances);
         let gone = meeting_calendar::withdrawn(known, &current);
         *known = current.iter().map(|m| (m.event_id.clone(), m.starts_at)).collect();
-        let (actions, recovery_changed) = {
+        let (actions, recovery_changed, changed) = {
             let mut inner = self.inner.lock().unwrap();
+            let changed = inner.calendar != current;
             inner.calendar = current;
             let recovery_changed = inner.calendar_recovery != recovery;
             if inner.calendar_reconnect_failed.as_ref().is_some_and(|failed|
@@ -666,11 +668,12 @@ impl Meetings {
             inner.calendar_recovery = recovery;
             let actions = gone.iter().flat_map(|id| inner.monitor.withdraw(id)).collect::<Vec<_>>();
             log_prompt_actions(&inner.monitor, &actions);
-            (actions, recovery_changed)
+            (actions, recovery_changed, changed)
         };
         self.apply(actions);
         self.invalidate_invites();
         if recovery_changed { self.publish_state(); }
+        if changed || invitations_changed { drop(self.app.emit("meeting-agenda-changed", ())); }
     }
 
     fn calendar_command(&self, service: &Path) -> Command {
@@ -1574,6 +1577,7 @@ impl Meetings {
             }
             eprintln!("[richos] meeting notes: retrying a saved recording");
         }
+        self.inner.lock().unwrap().writing = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         self.set_processing(Some("preparing"));
         if !dir.join(meeting_notes::TRANSCRIPT_FILE).is_file() {
             if let Err(why) = self.transcribe(dir, zone, &facts) {
@@ -2407,6 +2411,7 @@ pub fn meeting_call_company(app: AppHandle, choice: String) -> Result<(), String
         }
         _ => return Err("That call has changed.".into()),
     }
+    drop(app.emit("meeting-agenda-changed", ()));
     Ok(())
 }
 
@@ -2444,6 +2449,26 @@ pub fn meeting_question_done(app: AppHandle) {
             m.show(PanelView::Hidden);
         }
     }
+}
+
+/// Use the same eligible accounts, latest revisions and timed invitations as
+/// the monitor. A row here cannot start capture or contribute to coverage.
+pub(super) fn agenda(app: &AppHandle) -> (Vec<CalendarMeeting>, Option<MeetingFacts>, Option<String>) {
+    let Ok(m) = meetings(app) else { return Default::default() };
+    let inner = m.inner.lock().unwrap();
+    let now = now_millis();
+    let today = date_line(now);
+    let events = inner.calendar.iter()
+        .filter(|event| event.starts_at >= now && event.starts_at - now < 26 * 60 * 60_000)
+        .filter(|event| date_line(event.starts_at) == today)
+        .filter(|event| !inner.monitor.answered_occurrence(&event.event_id, event.starts_at))
+        .cloned().collect();
+    let active = inner.capture.as_ref().filter(|run| run.recording && run.stop.is_none());
+    let writing = match inner.processing.as_deref() {
+        Some("preparing" | "waiting-model") => inner.writing.clone(),
+        _ => None,
+    };
+    (events, active.map(|run| run.facts(0)), writing)
 }
 
 /// Accept only the current prompt. No event id or company supplied by the window.
@@ -2539,6 +2564,7 @@ pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -
         m.show(PanelView::Hidden);
     }
     m.apply(actions);
+    if answer == "not-this-one" { drop(app.emit("meeting-agenda-changed", ())); }
     Ok(())
 }
 

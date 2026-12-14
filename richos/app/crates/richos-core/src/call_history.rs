@@ -5,7 +5,7 @@ use crate::entity::EntityId;
 use crate::meeting_notes::{self as notes, MeetingFacts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, BufRead, Read};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -18,6 +18,7 @@ pub struct RecordedCall {
     pub recordings: Vec<String>,
     pub missing_transcripts: usize,
     pub notes_ready: bool,
+    pub counts: Option<(usize, usize)>,
     pub interrupted: bool,
     pub failed: bool,
 }
@@ -95,21 +96,64 @@ fn awaiting_filing(dir: &Path, facts: &MeetingFacts) -> bool {
 
 /// Use the writer's title for older unscheduled calls. Never load a whole brief for a row.
 pub fn brief_title(dir: &Path) -> Option<String> {
-    let path = dir.join(notes::BRIEF_FILE);
-    if !regular(&path) {
+    brief_preview(dir).0
+}
+
+// Count the writer's displayed items, never sentences inside an item.
+// Missing, truncated and unfamiliar sections do not mean zero.
+fn section_count(section: &str) -> Option<usize> {
+    let mut lines = section
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next()?;
+    let bullet = |line: &str| line.starts_with("- ") || line.starts_with("* ");
+    if first == "None recorded." {
+        return lines.next().is_none().then_some(0);
+    }
+    if first.starts_with("**") {
         return None;
     }
-    let file = fs::File::open(path).ok()?.take(1024);
-    let mut line = String::new();
-    io::BufReader::new(file).read_line(&mut line).ok()?;
-    let title = line
-        .trim()
-        .trim_matches('*')
-        .trim()
-        .split(" · ")
-        .next()?
-        .trim();
-    (!title.is_empty() && title.len() < 1024).then(|| title.to_string())
+    let mut count = 1;
+    for line in lines {
+        if !bullet(first) || !bullet(line) {
+            return None;
+        }
+        count += 1;
+    }
+    Some(count)
+}
+
+fn brief_counts(text: &str) -> Option<(usize, usize)> {
+    let (_, rest) = text.split_once("\n**Decisions:**")?;
+    let (decisions, rest) = rest.split_once("\n**Your actions:**")?;
+    let (actions, _) = rest.split_once("\n**Other commitments:**")?;
+    Some((section_count(decisions)?, section_count(actions)?))
+}
+
+fn brief_preview(dir: &Path) -> (Option<String>, Option<(usize, usize)>) {
+    let path = dir.join(notes::BRIEF_FILE);
+    let mut bytes = Vec::new();
+    if !regular(&path)
+        || fs::File::open(path)
+            .and_then(|f| f.take(8192).read_to_end(&mut bytes))
+            .is_err()
+    {
+        return (None, None);
+    }
+    // A split UTF-8 character at the bound cannot affect a complete section.
+    let text = String::from_utf8_lossy(&bytes);
+    let title = text.lines().next().and_then(|line| {
+        let title = line
+            .trim()
+            .trim_matches('*')
+            .trim()
+            .split(" · ")
+            .next()?
+            .trim();
+        (!title.is_empty() && title.len() < 1024).then(|| title.to_owned())
+    });
+    (title, brief_counts(&text))
 }
 
 struct Part {
@@ -176,12 +220,13 @@ impl History {
                     continue;
                 }
                 let folder = dir.join(&first.id);
+                let (preview, counts) = brief_preview(&folder);
                 let title = first
                     .facts
                     .title
                     .clone()
                     .filter(|s| !s.trim().is_empty())
-                    .or_else(|| brief_title(&folder))
+                    .or(preview)
                     .unwrap_or_else(|| "Call".into());
                 let notes_ready = regular(&folder.join(notes::BRIEF_FILE));
                 let failed = !notes_ready
@@ -196,6 +241,7 @@ impl History {
                     recordings: parts.iter().map(|p| p.id.clone()).collect(),
                     missing_transcripts: parts.iter().filter(|p| !p.transcript).count(),
                     notes_ready,
+                    counts,
                     failed,
                     interrupted: parts
                         .iter()
@@ -379,6 +425,27 @@ impl RecordedCall {
 mod tests {
     use super::*;
     use crate::call_filing::{CallState, Filing, Rung};
+
+    #[test]
+    fn list_counts_only_complete_saved_sections() {
+        let preview = |d: &str, a: &str| {
+            format!("Title\n**Decisions:** {d}\n\n**Your actions:** {a}\n\n**Other commitments:**")
+        };
+        assert_eq!(
+            brief_counts(&preview("One. Two.", "None recorded.")),
+            Some((1, 0))
+        );
+        assert_eq!(
+            brief_counts(&preview("\n- One\n- Two", "Sign.")),
+            Some((2, 1))
+        );
+        assert_eq!(brief_counts(&preview("", "Sign.")), None);
+        assert_eq!(brief_counts(&preview("Mixed\n- Two", "Sign.")), None);
+        assert_eq!(
+            brief_counts("Title\n**Decisions:** Yes.\n**Your actions:** No"),
+            None
+        );
+    }
 
     struct Fixture(PathBuf);
     impl Fixture {

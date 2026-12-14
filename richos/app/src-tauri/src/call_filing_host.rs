@@ -112,6 +112,27 @@ impl Upcoming {
         Earlier { company, event: event.unwrap_or_default().into(), meeting: filing.meeting, mine: self.mine.clone(), reason }
     }
 
+    // The list shows scheduled calls beside recordings. Keep the two sources
+    // separate so a scheduled row has no recording key, notes or coverage.
+    fn agenda_rows(&self, events: &[richos_core::meeting_calendar::CalendarMeeting], companies: &[Company],
+        recorded: &BTreeSet<&str>, live: Option<&MeetingFacts>) -> Vec<Value> {
+        let mut agenda = Vec::new();
+        for event in events {
+            if recorded.contains(event.event_id.as_str()) || live.and_then(|c| c.event_id.as_deref()) == Some(event.event_id.as_str()) {
+                continue;
+            }
+            let (filing, _) = self.planned(Some(&event.event_id));
+            let meeting = filing.meeting.as_ref().filter(|m| m.starts_at == event.starts_at);
+            let company = if companies.len() == 1 { companies.first() }
+                else { meeting.and_then(|_| filing.home.as_ref()?.company()).and_then(|id| companies.iter().find(|c| c.id == id)) };
+            let people = meeting.map(|m| m.others(&self.mine)).unwrap_or_default();
+            let invited = people.iter().map(cf::Person::said).collect::<Vec<_>>().join(", ");
+            agenda.push(json!({"title":event.title, "startsAt":event.starts_at, "onCalendar":true,
+                "invited":invited, "companyId":company.map(|c| &c.id), "companyName":company.map(|c| &c.name)}));
+        }
+        agenda
+    }
+
     /// Where an upcoming call would go now: his choice on its prompt, else the ladder's answer.
     fn planned(&self, event_id: Option<&str>) -> (Filing, bool) {
         let key = event_id.unwrap_or(UNSCHEDULED);
@@ -210,10 +231,15 @@ impl CallFiling {
 
     /// After a calendar sync: decide every upcoming meeting, and learn from every synced meeting a
     /// certain fact decides.
-    pub fn refresh(&self, zone: &Path) {
+    pub fn refresh(&self, zone: &Path) -> bool {
         let (meetings, mine) = richos_core::meeting_calendar::invitation_facts(zone);
         // His own addresses first: a company's notes naming one of them makes its domain the company's.
-        self.upcoming.lock().unwrap().mine = mine.clone();
+        let addresses_changed = {
+            let mut up = self.upcoming.lock().unwrap();
+            let changed = up.mine != mine;
+            up.mine = mine.clone();
+            changed
+        };
         let companies = self.companies();
         let corpus = self.corpus();
         let decided = {
@@ -237,9 +263,10 @@ impl CallFiling {
             eprintln!("[richos] call filing: synced meetings decided {}", serde_json::to_string(&by_rung).unwrap_or_default());
         }
         let mut upcoming = self.upcoming.lock().unwrap();
+        let changed = addresses_changed || upcoming.meetings != meetings || upcoming.decided != decided;
         upcoming.meetings = meetings;
         upcoming.decided = decided;
-        upcoming.mine = mine;
+        changed
     }
 
     fn multi(&self) -> bool {
@@ -876,6 +903,9 @@ impl CallFiling {
     // Read once per visit or filing change. The rail never triggers a folder
     // scan. Keep the app's copy for lookups, without trusting a path from JS.
     fn history_rows(&self) -> Result<Value, String> {
+        // Snapshot capture before taking the history lock. The monitor
+        // never needs to wait for a history scan under its own lock.
+        let (events, live, writing) = crate::meetings::agenda(&self.app);
         let mut cached = self.history.lock().unwrap();
         *cached = None;
         let corpus = self.corpus();
@@ -904,14 +934,33 @@ impl CallFiling {
                 "id": row.id, "companyId": row.company, "companyName": company_name,
                 "title": title, "startsAt": row.facts.started_at, "endsAt": row.ended_at,
                 "scheduled": row.facts.filing.as_ref().and_then(|f| f.meeting.as_ref()).map(|m| m.starts_at),
+                "counts": row.counts,
+                "writing": writing.as_ref().is_some_and(|id| row.recordings.contains(id)),
+                "people": record.map(|c| c.people.iter().filter(|p| !p.name.trim().is_empty())
+                    .map(|p| &p.name).collect::<Vec<_>>()),
                 "invited": record.map(Call::who), "personal": personal, "filed": record.is_some(),
                 "recordings": row.recordings.len(), "missing": row.missing_transcripts,
                 "ready": row.notes_ready, "interrupted": row.interrupted, "failed": row.failed,
             }));
         }
+        let recorded = history.calls.iter().filter_map(|c| c.facts.event_id.as_deref()).collect();
+        let mut agenda = self.upcoming.lock().unwrap().agenda_rows(&events, &companies, &recorded, live.as_ref());
+        if let Some(run) = live {
+            // During a rejoin the first folder is still the logical call.
+            // Do not show its stale saved summary beside the active capture.
+            rows.retain(|r| {
+                let recording = r["endsAt"] == 0 && r["startsAt"] == run.started_at;
+                let resumed = run.continues.as_ref().is_some_and(|first| r["id"] == first.as_str());
+                !(recording || resumed)
+            });
+            let company = companies.iter().find(|c| Some(&c.id) == run.entity.as_ref());
+            agenda.push(json!({"live":true, "startsAt":run.started_at,
+                "title":run.title.as_deref().unwrap_or("Call"), "companyId":company.map(|c| &c.id),
+                "companyName":company.map(|c| &c.name), "personal":run.filing.as_ref().is_some_and(|f| f.home == Some(Home::Personal))}));
+        }
         *cached = Some(Arc::new(history));
         let choices: Vec<_> = companies.iter().map(|c| json!({"id":c.id, "name":c.name})).collect();
-        Ok(json!({"rows": rows, "unavailable": unavailable, "companies": choices}))
+        Ok(json!({"rows": rows, "agenda": agenda, "unavailable": unavailable, "companies": choices}))
     }
 
     // A prompt can arrive while the window is showing a different company.
@@ -1431,6 +1480,30 @@ pub fn call_notes_changes(app: AppHandle, call: String, company: Option<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agenda_is_never_a_recording_and_never_picks_a_default_company() {
+        let event = |id: &str| richos_core::meeting_calendar::CalendarMeeting {
+            event_id:id.into(), title:"Review".into(), starts_at:100, ends_at:Some(200), app:None,
+        };
+        let events = [event("a"), event("b")];
+        let both = ["north", "east"].map(|id| Company { id:id.into(), name:id.into(), domains:Default::default() });
+        let mut up = Upcoming::default();
+        let recorded = BTreeSet::from(["a"]);
+        let rows = up.agenda_rows(&events, &both, &recorded, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["onCalendar"], true);
+        assert!(rows[0]["companyId"].is_null() && rows[0].get("id").is_none());
+        let _old = up.chosen.insert("b".into(), Some(Home::Company("east".into())));
+        let _old = up.meetings.insert("b".into(), Meeting { starts_at:100, attendees:vec![cf::Person::new("guest@example.org","Guest")], ..Default::default() });
+        let rows = up.agenda_rows(&events, &both, &recorded, None);
+        assert_eq!(rows[0]["companyId"], "east");
+        assert_eq!(rows[0]["invited"], "Guest");
+        up.meetings.get_mut("b").unwrap().starts_at = 101;
+        let rows = up.agenda_rows(&events, &both, &recorded, None);
+        assert!(rows[0]["companyId"].is_null());
+        assert_eq!(rows[0]["invited"], "");
+    }
 
     #[test]
     fn earlier_calls_keep_the_prompt_company_and_explain_no_match() {
