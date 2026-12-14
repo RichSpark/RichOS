@@ -26,6 +26,7 @@
 
 mod beside;
 pub mod gaps;
+pub mod notices;
 mod prefix;
 pub mod checks;
 pub mod source;
@@ -490,6 +491,7 @@ pub struct Meetings {
     calendar_requests: mpsc::Sender<Option<CalendarAccount>>,
     ask: Mutex<Option<(u64, u64)>>,
     checks: Mutex<Option<checks::Book>>,
+    notices: Mutex<Option<notices::Notices>>,
     review: Mutex<Option<serde_json::Value>>,
     inner: Mutex<Inner>,
     gaps: Mutex<gaps::Gaps>,
@@ -528,6 +530,7 @@ pub fn start(app: &AppHandle) {
         app: app.clone(),
         companion,
         checks: Mutex::new(checks::load(&marker)),
+        notices: Mutex::new(notices::Notices::load(&marker)),
         gaps: Mutex::new(gaps::Gaps::load(&marker)),
         review: Mutex::new(None),
         marker,
@@ -609,6 +612,7 @@ pub fn start(app: &AppHandle) {
                 clock.apply(actions);
                 clock.due(now);
                 clock.offer_comparison();
+                clock.offer_notice();
                 let current = clock.finding();
                 if current != finding {
                     finding = current;
@@ -1770,6 +1774,7 @@ impl Meetings {
                         logged("recording the delivery", meeting_notes::write_state(session, &state));
                         if let Some(calls) = crate::call_filing_host::get(&self.app) {
                             calls.filed(brief_dir, facts, &delivery.turn);
+                            self.check_change(brief_dir,facts);
                         }
                         {
                             let mut inner = self.inner.lock().unwrap();
@@ -2765,6 +2770,7 @@ pub fn meeting_set_help(app: AppHandle, level: HelpLevel) -> Result<MeetingState
         }
         inner.comparison_pending = false;
     }
+    if !level.briefs() {m.cancel_notices();}
     crate::chat_list::record("RichBrief preference", "saved", None);
     m.publish_state();
     if m.inner.lock().unwrap().view == PanelView::Comparison {

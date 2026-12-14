@@ -277,3 +277,18 @@ body.cc-pointer-open #conversation, body.cc-pointer-open #composer-zone, body.cc
 .cc-box { margin: 1.1rem 0 0; padding: 12px 16px; border: 1px solid var(--line-control); border-left: 3px solid var(--line-control); border-radius: 10px; background: var(--surface-raised); font-size: 1.0625rem; line-height: 1.5; color: var(--ink); }
 .cc-box p { margin: 0 0 .5rem; } .cc-box p:last-child { margin: 0; }
 .cc-box.is-bad { border-left-color: var(--attention); }
+
+#brief-page.cc-reading-notice .bp-col,
+#brief-page.cc-on-sheet .cc-brief { display: none; }
+.cc-brief { max-width: 60rem; overflow-wrap: anywhere; }
+.cc-brief-src:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.cc-brief { margin: .8rem 0 .2rem; padding: 10px 14px 4px; border: 1px solid var(--line-strong); border-left: 2px solid var(--gold); border-radius: 10px; background: var(--surface-raised); }
+.cc-brief h2 { margin: 0 0 4px; font-size: 1rem; font-weight: 600; color: var(--ink-soft); }
+.cc-brief-i { padding: 4px 0 8px; } .cc-brief-i + .cc-brief-i { border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.cc-brief-i p { margin: 0; font-size: 1.0625rem; line-height: 1.5; color: var(--ink); }
+.cc-brief-i b { font-weight: 650; }
+.cc-brief-s { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; margin-top: 4px !important; }
+.cc-brief-s .desk-btn { margin-left: auto; padding: 3px 12px; }
+.cc-brief-src { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px 2px 0; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 1rem; color: var(--ink-soft); cursor: pointer; text-align: left; }
+.cc-brief-src b { font-weight: 650; color: var(--gold-text); white-space: nowrap; }
+.cc-brief-src:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; }

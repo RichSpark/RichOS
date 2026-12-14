@@ -4889,6 +4889,7 @@ fn main() {
             search_diagnostics::search_palette_size_diagnostic,
             // --- Meeting notes (Granola PRD V4) — appended ---
             meetings::meeting_panel_state,
+            meetings::notices::meeting_notice,
             meetings::meeting_panel_laid_out,
             meetings::meeting_panel_drag,
             meetings::meeting_answer,

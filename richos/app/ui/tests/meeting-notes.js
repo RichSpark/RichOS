@@ -1175,6 +1175,55 @@ async function main() {
     await page.close();
   });
 
+  await run.check("a decision opens from Needs you over a previous search without taking the memo", async () => {
+    const page = await open("light",{});
+    await page.evaluate(() => {
+      const bridge = window.RichBridge, invoke = bridge.invoke.bind(bridge);
+      let raised = false;
+      const rows = [2,1].map(i => ({id:"c"+i, title:"Change "+i, companyId:"acme",companyName:"Acme",
+        startsAt:Date.UTC(2026,5,i),endsAt:Date.UTC(2026,5,i)+30000,recordings:1,ready:true}));
+      window.raiseChange = () => {raised = true; window.__RICHOS_MOCK__.raiseNotice();};
+      bridge.invoke = async (cmd,args) => {
+        if (cmd==="meeting_notice") {
+          if (!raised) return null;
+          if (!args.key) return {key:"pair"};
+          if (args.dismiss) {raised=false; return {dismissed:true};}
+          return {key:"pair",points:rows.map((row,i)=>({...row,at:row.startsAt,words:i?"Prior schedule":"Changed schedule",
+            passage:{line:1,stamp:"00:03",session:row.id}}))};
+        }
+        if (cmd==="call_history_rows") return {rows,companies:[{id:"acme",name:"Acme"}]};
+        if (cmd==="call_history_search") return {rows:[]};
+        if (cmd==="call_history_notes") return "Call";
+        if (cmd==="call_history_transcript") return [{session:args.call,lines:[{line:1,stamp:"00:03",words:"Actual wording"}]}];
+        return invoke(cmd,args);
+      };
+    });
+    await page.click("#nr-brief");
+    await page.fill("#cc-query","Unrelated");
+    await page.getByText(/No calls match/).waitFor();
+    await page.evaluate(()=>window.RichNavRail.showPage("chats"));
+    await page.fill("#input","Pricing memo");
+    await page.evaluate(()=>window.raiseChange());
+    const route = page.locator("#rail-nav .cc-needs-row button").filter({hasText:"From Rich today"});
+    await route.waitFor();
+    assert(await page.evaluate(()=>document.activeElement.id==="input"));
+    assertEqual(await page.inputValue("#input"),"Pricing memo");
+    assert(!(await page.innerText("body")).includes("Changed schedule"));
+    await route.click();
+    await page.locator(".cc-brief").waitFor();
+    const note=await page.innerText(".cc-brief");
+    assert(note.includes("Changed schedule") && note.indexOf("Changed schedule")<note.indexOf("Prior schedule"), note);
+    await page.locator(".cc-brief-src").first().click();
+    await page.locator(".cc-sheet").getByText("Actual wording").waitFor();
+    await page.locator(".cc-sheet .cc-back").click();
+    await page.locator(".cc-brief").getByText("Got it").click();
+    await route.waitFor({state:"detached"});
+    assertEqual(await page.inputValue("#cc-query"),"Unrelated");
+    await page.evaluate(()=>window.RichNavRail.showPage("chats"));
+    assertEqual(await page.inputValue("#input"),"Pricing memo");
+    await page.close();
+  });
+
   await run.check("Ask Rich fixes the company before sending, including for an empty search", async () => {
     const page = await open("light", {});
     await page.evaluate(() => {

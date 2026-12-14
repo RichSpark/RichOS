@@ -7166,4 +7166,8 @@ module.exports = [
   {"s":"Nothing to decide.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
   {"s":"Recording and transcription happen on this Mac. To write your notes, RichOS sends the text of the transcript to your AI provider. It does the same with the passages Rich reads when you ask him about a call.","c":"INFORMATIONAL","why":"Explains processing on the first recording and in settings."},
   {"s":"is in use. This is also in RichBrief’s settings.","c":"INFORMATIONAL","why":"Identifies the active help level in the first-use comparison."},
+  {"s":"<button class=\"cc-back\" type=\"button\">Back to your calls</button><h2 tabindex=\"-1\">From Rich today</h2>","c":"INFORMATIONAL","why":"Describes the source and limits of a decision comparison on request."},
+  {"s":"From Rich today","c":"INFORMATIONAL","why":"Describes the source and limits of a decision comparison on request."},
+  {"s":"I have not checked any document for the old decision.","c":"INFORMATIONAL","why":"Describes the source and limits of a decision comparison on request."},
+  {"s":"Two calls disagree.","c":"INFORMATIONAL","why":"Describes the source and limits of a decision comparison on request."},
 ];

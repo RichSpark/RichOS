@@ -24,7 +24,7 @@ pub(super) fn seconds(stamp: &str) -> Option<u64> {
     }
 }
 
-fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64)> {
+pub(super) fn passage(text: &str, line: usize, stamp: &str) -> Option<(String, String, u64)> {
     passage_line(text.lines().nth(line.checked_sub(1)?)?, stamp)
 }
 
@@ -246,7 +246,7 @@ pub fn meeting_passage(
 
 const SOURCE_MISSING: &str = "This passage is no longer available. Reopen the call.";
 
-fn transcript(dir: &Path) -> Result<String, String> {
+pub(super) fn transcript(dir: &Path) -> Result<String, String> {
     let path = dir.join(meeting_notes::TRANSCRIPT_FILE);
     if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 16_000_000) {
         return Err(SOURCE_MISSING.into());

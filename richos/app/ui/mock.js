@@ -5929,6 +5929,7 @@
 
   // --- dev-only test hooks, exercised by a headless check, never by real users ----------
   window.__RICHOS_MOCK__ = {
+    raiseNotice() { emit("meeting-notice-changed",null); },
     callFiled(id) { emit("call-filing", id); },
     callNotesChanged(call) { emit("call-notes-changed", {call, source:"callPage"}); },
     richpassChanged(view) { emit("rich://richpass", view); },

@@ -153,6 +153,17 @@ pub fn meeting_gap_private(app: AppHandle, start: u64) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn in_use() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
+    }
+    // SAFETY: query only the age of the last combined session input, no
+    // event contents, polling tap, permission or persistent activity log.
+    let idle = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    (0.0..60.0).contains(&idle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
