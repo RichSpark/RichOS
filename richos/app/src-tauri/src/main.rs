@@ -4908,6 +4908,7 @@ fn main() {
             meetings::meeting_state,
             meetings::meeting_retry_saved,
             meetings::retry::meeting_retry_call,
+            meetings::saved::meeting_open_saved,
             meetings::meeting_use_calendar,
             meetings::meeting_reconnect_calendar,
             meetings::meeting_call_company,

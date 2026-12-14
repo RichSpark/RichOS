@@ -27,13 +27,14 @@
 mod beside;
 pub mod gaps;
 pub mod retry;
+pub mod saved;
 mod prefix;
 pub mod checks;
 pub mod source;
 
 use crate::dictation::appkit::{self, Win};
-use richos_core::ledger::AttentionTier;
 use richos_core::meeting::{parse_watch_line, Action, EndReason, Input, MeetingMonitor, PromptKind, WatchLine};
+use richos_core::ledger::AttentionTier;
 use richos_core::meeting_calendar::{self, CalendarMeeting};
 use richos_core::call_filing::{self as call_filing, Filing, Home};
 use richos_core::meeting_notes::{self, meeting_zone, BriefState, MeetingFacts, NextStep, SavedRetry};
@@ -91,6 +92,21 @@ const PANEL_TOP_INSET: f64 = 10.0 - 6.0;
 pub enum PanelView {
     Hidden,
     Comparison,
+    Retained {
+        call: String, company: Option<String>,
+        #[serde(rename="startedAt")]
+        started_at:u64,
+        #[serde(rename="stoppedAt")]
+        stopped_at:u64,
+    },
+    Saved {
+        call: String,
+        company: Option<String>,
+        #[serde(skip)]
+        session: String,
+        ready: bool,
+        failed: bool,
+    },
     /// `filing`: the company line under "Starts in 1 minute." (round 146), absent with one company.
     Prompt { title: String, sub: Option<String>, filing: Option<serde_json::Value> },
     Starting,
@@ -287,6 +303,7 @@ struct CaptureRun {
     retry_after: Option<(u64, u64)>,
     stalled: bool,
     stop: Option<EndReason>,
+    receipt: Option<u64>,
     /// A side that stalled during the recording, in the capture's own words: the notes must say
     /// the capture is partial instead of reading as complete (PRD V4).
     warnings: Vec<String>,
@@ -472,6 +489,7 @@ struct Inner {
     help: Help,
     comparison_pending: bool,
     comparison_until: Option<Instant>,
+    saved_until: Option<Instant>,
     prompt_prepares: bool,
     prompt_number: u64,
     earlier_ready: bool,
@@ -560,6 +578,7 @@ pub fn start(app: &AppHandle) {
             help: serde_json::from_value(remembered["help"].clone()).unwrap_or_default(),
             comparison_pending: false,
             comparison_until: None,
+            saved_until: None,
             prompt_prepares: false,
             prompt_number: 0,
             earlier_ready: false,
@@ -609,6 +628,7 @@ pub fn start(app: &AppHandle) {
                 };
                 clock.apply(actions);
                 clock.due(now);
+                clock.expire_saved();
                 clock.offer_comparison();
                 let current = clock.finding();
                 if current != finding {
@@ -1259,7 +1279,7 @@ impl Meetings {
                 live_unavailable: false,
                 retry_after: retry.as_ref().map(|failed| (failed.started,failed.stopped)),
                 stalled: false,
-                stop: None,
+                stop: None, receipt: None,
                 warnings: Vec::new(),
                 _stdin: child.stdin.take().map(Arc::new),
             });
@@ -1426,7 +1446,8 @@ impl Meetings {
             self.warn_stopped(Interrupted { started, stopped, previous }, saved);
         }
         if saved {
-            self.recording_closed(finished, live, if clean { exited_at } else { stopped.unwrap_or(exited_at) });
+            let generation = finished.receipt.filter(|_| clean);
+            self.recording_closed(finished, live, generation, if clean { exited_at } else { stopped.unwrap_or(exited_at) });
         } else {
             if finished.continues.is_none() {
                 let start = finished.retry_after.map_or(finished.started_at, |(start, _)| start);
@@ -1448,6 +1469,9 @@ impl Meetings {
             let mut inner = self.inner.lock().unwrap();
             let Some(mut run) = inner.capture.take() else { return };
             run.stop = Some(reason);
+            inner.prompt_number += 1;
+            run.receipt = Some(inner.prompt_number);
+            inner.view = PanelView::Hidden;
             let pid = run.pid;
             // Finishing from here on; the slot is free for the next call's recording.
             inner.draining.push(run);
@@ -1459,7 +1483,7 @@ impl Meetings {
         unsafe {
             libc::kill(pid as i32, libc::SIGINT);
         }
-        self.show(PanelView::Hidden);
+        self.emit_saved();
     }
 
     fn start_failed(&self, error: &std::io::Error, retry: Option<Interrupted>) {
@@ -1485,8 +1509,8 @@ impl Meetings {
     }
 
     /// A recording is closed on disk: write down what the app knows about it (`meeting.json`),
-    /// say "Preparing your meeting notes…", and turn it into notes on a thread of its own.
-    fn recording_closed(&self, run: CaptureRun, live: Option<Child>, exited_at: u64) {
+    /// then prepare the notes on that recording.
+    fn recording_closed(&self, run: CaptureRun, live: Option<Child>, generation:Option<u64>, exited_at: u64) {
         let Some(dir) = run.dir.clone() else {
             finish_live_transcription(live);
             eprintln!("[richos] meeting notes: the recorder closed without naming its session");
@@ -1501,12 +1525,21 @@ impl Meetings {
             if facts.warnings.is_empty() { "no".to_string() } else { facts.warnings.join(" / ") },
             dir.display()
         );
-        logged("writing meeting.json", meeting_notes::write_facts(&dir, &facts));
+        if let Err(error) = meeting_notes::write_facts(&dir,&facts) {
+            eprintln!("[richos] meeting notes: saving the end of the recording failed: {error}");
+            finish_live_transcription(live);
+            self.set_processing(Some("notes-failed"));
+            logged("reporting a save failure", self.app.emit_to(PANEL, "meeting-panel-error", "RichBrief could not save the call details."));
+            return;
+        }
         let zone = run.zone.clone();
         let me = self.app.state::<Arc<Meetings>>().inner().clone();
         std::thread::Builder::new()
             .name("meeting-notes".into())
             .spawn(move || {
+                if let Some(number) = generation {
+                    me.show_saved(&dir,&facts,number);
+                }
                 finish_live_transcription(live);
                 let (dir, zone) = me.to_its_company(dir, zone, &facts);
                 me.prepare_notes(&dir, &zone, facts);
@@ -1592,23 +1625,6 @@ impl Meetings {
         );
     }
 
-    /// The failed stage is already logged locally. Give the conversation one recovery action
-    /// bound to this saved session and to the actual destination of the failure message.
-    fn failure_said(&self, dir: &Path, said: Result<SavedRetry, String>) {
-        match said {
-            Ok(retry) => {
-                let mut state = meeting_notes::read_state(dir);
-                state.failure_said = true;
-                state.retry = Some(retry.clone());
-                match meeting_notes::write_state(dir, &state) {
-                    Ok(()) => self.register_retry(retry.turn, dir.to_path_buf()),
-                    Err(e) => eprintln!("[richos] meeting notes: saving retry state failed: {e}"),
-                }
-            }
-            Err(e) => eprintln!("[richos] meeting notes: saying the failure failed: {e}"),
-        }
-    }
-
     fn register_retry(&self, turn: String, dir: PathBuf) {
         self.inner.lock().unwrap().retry_turns.insert(turn, dir);
         self.publish_state();
@@ -1620,7 +1636,7 @@ impl Meetings {
         let dir = self.inner.lock().unwrap().retry_turns.get(&turn).cloned().ok_or(UNAVAILABLE)?;
         let state = meeting_notes::read_state(&dir);
         let retry = state.retry.filter(|r| r.turn == turn && Some(r.thread.as_str()) == thread.as_deref())
-            .filter(|_| state.failure_said && !state.delivered).ok_or(UNAVAILABLE)?;
+            .filter(|_| state.failure_said && !state.delivered && !state.filed).ok_or(UNAVAILABLE)?;
         let facts = meeting_notes::retry_facts(&self.corpus_root(), &dir, entity.as_deref(), &retry).ok_or(UNAVAILABLE)?;
         let zone = dir.parent().ok_or(UNAVAILABLE)?.to_path_buf();
         // Removing the action claims this one retry. Two clicks cannot queue two jobs.
@@ -1651,8 +1667,7 @@ impl Meetings {
         self.publish_state();
     }
 
-    /// Transcript, then the one brief, then Rich's message. Each failure is said through Rich in
-    /// the design's own words; the recording and the transcript are never lost.
+    /// Routine notes finish in history. Explicit conversations stay separate.
     fn prepare_notes(&self, dir: &Path, zone: &Path, facts: MeetingFacts) {
         self.run_notes(dir, zone, facts, None);
         self.app.state::<Arc<Meetings>>().inner().finish_selection(dir);
@@ -1680,18 +1695,22 @@ impl Meetings {
     }
 
     fn run_claimed(&self, dir:&Path, zone:&Path, facts:MeetingFacts, retry:Option<SavedRetry>, requested:bool) {
+        self.saved_result(dir,false,false);
+        self.write_claimed(dir,zone,facts,retry,requested);
+        let state = meeting_notes::read_state(dir);
+        let ready = state.filed || state.delivered;
+        self.saved_result(dir,ready,!ready);
+        drop(self.app.emit("meeting-agenda-changed", ()));
+    }
+
+    fn write_claimed(&self, dir:&Path, zone:&Path, facts:MeetingFacts, retry:Option<SavedRetry>, requested:bool) {
         self.inner.lock().unwrap().writing = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         self.set_processing(Some("preparing"));
         if !dir.join(meeting_notes::TRANSCRIPT_FILE).is_file() {
             if let Err(why) = self.transcribe(dir, zone, &facts) {
                 eprintln!("[richos] meeting notes: transcription failed: {why}");
-                if held(&facts) {
-                    self.held_failed(dir, dir, &facts);
-                    return;
-                }
-                let facts = self.with_thread(dir, &facts);
-                self.failure_said(dir, self.say(&facts, &meeting_notes::transcript_failed_text(""), &[]));
-                self.set_processing(Some("transcript-failed"));
+                let first = facts.continues.as_ref().map(|id| zone.join(id));
+                self.failed_job(dir, first.as_deref().unwrap_or(dir), &facts);
                 return;
             }
         }
@@ -1705,7 +1724,7 @@ impl Meetings {
         }
         logged("writing meeting.json", meeting_notes::write_facts(dir, &facts));
         // A rejoin's recording: the meeting's notes, in its first recording's folder, are written
-        // again from every recording so far, and said again (rv-20261014T124853Z-b9f32acd-a19d #3).
+        // again from every recording so far, without starting another conversation.
         let first = facts.continues.as_ref().map(|name| zone.join(name))
             .or_else(|| requested.then(|| dir.to_path_buf()));
         if let Some(first) = first {
@@ -1727,15 +1746,14 @@ impl Meetings {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("[richos] meeting notes: reading the transcript failed: {e}");
-                self.failure_said(dir, self.say(&facts, &meeting_notes::transcript_failed_text(""), &[]));
-                self.set_processing(Some("transcript-failed"));
+                self.failed_job(dir, dir, &facts);
                 return;
             }
         };
         self.notes_from(dir, dir, &facts, &transcript, &[dir.join(meeting_notes::TRANSCRIPT_FILE)], false);
     }
 
-    /// The one brief, written into `brief_dir`, then Rich's message, with `session`'s attempt
+    /// The one brief, written into `brief_dir`, with `session`'s attempt
     /// record. `joined`: a rejoin's recording, whose notes are the first recording's brief written
     /// again from every recording ([`meeting_notes::next_step_joined`]).
     fn notes_from(&self, session: &Path, brief_dir: &Path, facts: &MeetingFacts, transcript: &str, transcripts: &[PathBuf], joined: bool) {
@@ -1745,61 +1763,24 @@ impl Meetings {
             || self.write_brief_once(brief_dir, facts, transcript, transcripts),
             |n| std::thread::sleep(RETRY_AFTER[(n as usize - 1).min(RETRY_AFTER.len() - 1)]),
         );
-        if matches!(&preparation, Ok(PreparedBrief::Deliver(_))) {
-            let mut inner = self.inner.lock().unwrap();
-            inner.comparison_pending = !inner.help.comparison_seen && inner.help.choice.is_none();
-        }
         match preparation {
-            Ok(PreparedBrief::Deliver(mut state)) if held(facts) => {
-                // Held, or not a company call: nothing goes into any conversation. The notes are
-                // readable on the call's page in RichBrief; a held call is read and filed, or asked.
-                state.delivered = true;
-                logged("recording the held notes", meeting_notes::write_state(session, &state));
+            Ok(PreparedBrief::Deliver(mut state)) => {
+                state.filed = true;
+                if meeting_notes::write_state(session, &state).is_err() {
+                    self.set_processing(Some("notes-failed"));
+                    return;
+                }
                 {
                     let mut inner = self.inner.lock().unwrap();
-                    inner.processing = None;
-                    inner.notes_ready = None;
+                    inner.comparison_pending = !inner.help.comparison_seen && inner.help.choice.is_none();
                 }
-                self.publish_state();
-                if let Some(calls) = crate::call_filing_host::get(&self.app) {
-                    calls.held_notes_ready(brief_dir, facts, false);
-                }
-            }
-            Ok(PreparedBrief::Deliver(mut state)) => {
-                let brief = std::fs::read_to_string(brief_dir.join(meeting_notes::BRIEF_FILE)).unwrap_or_default();
-                let files: Vec<PathBuf> = std::iter::once(brief_dir.join(meeting_notes::BRIEF_FILE)).chain(transcripts.iter().cloned()).collect();
-                let facts = &self.with_thread(brief_dir, facts);
-                match self.say(facts, &meeting_notes::message_text(&brief, facts), &files) {
-                    Ok(delivery) => {
-                        state.delivered = true;
-                        eprintln!("[richos] meeting notes: Rich said the notes in the conversation ({})", session.display());
-                        logged("recording the delivery", meeting_notes::write_state(session, &state));
-                        if let Some(calls) = crate::call_filing_host::get(&self.app) {
-                            calls.filed(brief_dir, facts, &delivery.turn);
-                        }
-                        {
-                            let mut inner = self.inner.lock().unwrap();
-                            inner.notes_ready = Some(delivery);
-                            inner.processing = None;
-                        }
-                        self.publish_state();
-                    }
-                    Err(why) => {
-                        eprintln!("[richos] meeting notes: the brief is written but Rich could not say it: {why}");
-                        self.set_processing(Some("notes-failed"));
-                    }
-                }
+                self.finish_job(brief_dir, facts, false);
             }
             Ok(PreparedBrief::Done) => self.set_processing(None),
-            Ok(PreparedBrief::GiveUp) if held(facts) => self.held_failed(session, brief_dir, facts),
-            Ok(PreparedBrief::GiveUp) => {
-                let facts = &self.with_thread(brief_dir, facts);
-                self.failure_said(session, self.say(facts, &meeting_notes::notes_failed_text(""), &[]));
-                self.set_processing(Some("notes-failed"));
-            }
+            Ok(PreparedBrief::GiveUp) => self.failed_job(session, brief_dir, facts),
             Err((stage, error)) => {
                 eprintln!("[richos] meeting notes: {stage} failed, ending this notes run: {error}");
-                self.set_processing(Some("notes-failed"));
+                self.failed_job(session,brief_dir,facts);
             }
         }
     }
@@ -1943,8 +1924,7 @@ impl Meetings {
         richos_core::brief_changes::write_regenerated(dir, &brief).map(|_| ())
     }
 
-    /// Rich says it, in the conversation and company captured at meeting start, as a visible
-    /// (Digest) proactive message; `files` become the Output record's entries of that turn.
+    /// Deliver an explicitly requested check in its own conversation.
     fn say(&self, facts: &MeetingFacts, text: &str, files: &[PathBuf]) -> Result<SavedRetry, String> {
         if facts.filing.is_some() && facts.thread.is_none() {
             return Err("this call has no conversation to say it in".into());
@@ -1986,38 +1966,25 @@ impl Meetings {
         }
     }
 
-    /// A filed call whose meeting has no conversation in its company yet: the meeting's own
-    /// conversation is found or made now (the CEO's decision 2), and every recording knows it.
-    fn with_thread(&self, first: &Path, facts: &MeetingFacts) -> MeetingFacts {
-        let mut facts = facts.clone();
-        let (Some(entity), None, Some(calls)) = (facts.entity.clone(), facts.thread.as_ref(), crate::call_filing_host::get(&self.app)) else { return facts };
-        let series = facts.filing.as_ref().and_then(|f| f.meeting.as_ref()).and_then(|m| m.series.clone());
-        let title = facts.title.clone().unwrap_or_default();
-        match calls.meeting_thread(&entity, &title, series.as_deref()) {
-            Ok(thread) => {
-                facts.thread = Some(thread);
-                for part in meeting_notes::segments(first) {
-                    if let Some(mut f) = meeting_notes::read_facts(&part) {
-                        f.thread = facts.thread.clone();
-                        logged("writing meeting.json", meeting_notes::write_facts(&part, &f));
-                    }
-                }
-            }
-            Err(why) => eprintln!("[richos] meeting notes: the meeting's conversation could not be made: {why}"),
-        }
-        facts
-    }
-
-    /// A held call's transcript or notes could not be made: said once it is filed (with Try
-    /// again there); until then it is asked about like any held call.
-    fn held_failed(&self, session: &Path, first: &Path, facts: &MeetingFacts) {
+    fn failed_job(&self, session: &Path, first: &Path, facts: &MeetingFacts) {
         let mut state = meeting_notes::read_state(session);
         state.failure_said = true;
-        logged("recording the held failure", meeting_notes::write_state(session, &state));
-        self.set_processing(None);
-        if let Some(calls) = crate::call_filing_host::get(&self.app) {
-            calls.held_notes_ready(first, facts, true);
+        if meeting_notes::write_state(session,&state).is_err() {
+            self.set_processing(Some("notes-failed"));
+            return;
         }
+        self.finish_job(first, facts, true);
+    }
+
+    fn finish_job(&self, first:&Path, facts:&MeetingFacts, failed:bool) {
+        if let Some(calls) = crate::call_filing_host::get(&self.app) {
+            if held(facts) {
+                calls.held_notes_ready(first, facts, failed);
+            } else {
+                calls.filed(first, facts, failed);
+            }
+        }
+        self.set_processing(None);
     }
 
     /// Capture the displayed conversation's binding without waiting for a running turn.
@@ -2472,7 +2439,7 @@ pub fn show_question(app: &AppHandle, question: Option<serde_json::Value>) {
     let (Ok(m), Some(question)) = (meetings(app), question) else { return };
     let free = {
         let inner = m.inner.lock().unwrap();
-        inner.capture.is_none() && matches!(inner.view, PanelView::Hidden | PanelView::Ask { .. } | PanelView::Comparison)
+        inner.capture.is_none() && matches!(inner.view, PanelView::Hidden | PanelView::Saved { .. } | PanelView::Ask { .. } | PanelView::Comparison)
     };
     if free {
         m.show(PanelView::Ask { question });
@@ -2571,7 +2538,10 @@ pub(super) fn agenda(app: &AppHandle) -> (Vec<CalendarMeeting>, Option<MeetingFa
     let active = inner.capture.as_ref().filter(|run| run.recording && run.stop.is_none());
     let writing = match inner.processing.as_deref() {
         Some("preparing" | "waiting-model") => inner.writing.clone(),
-        _ => None,
+        _ => match &inner.view {
+            PanelView::Saved {session,ready:false,failed:false,..} => Some(session.clone()),
+            _ => None,
+        },
     };
     (events, active.map(|run| run.facts(0)), writing)
 }
@@ -2660,7 +2630,7 @@ pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -
         return Ok(());
     }
     let mut input = answer_input(&answer)?;
-    let (actions, view) = {
+    let (actions, view, retained) = {
         let mut inner = m.inner.lock().unwrap();
         // A repeated or stale Finish meeting, against a recording that is not the one on the
         // panel now, is ignored: it never finishes the next recording (PRD line 33).
@@ -2682,7 +2652,14 @@ pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -
         }
         let actions = inner.monitor.input(input);
         log_prompt_actions(&inner.monitor, &actions);
-        (actions, inner.view.clone())
+        let retained = if answer == "finish" {
+            match (&inner.view,&inner.retry_capture) {
+                (PanelView::Failed {started_at,stopped_at,saved:true},Some(Interrupted {previous: Some(call),..})) =>
+                    Some((crate::call_filing_host::call_id(&call.first),call.entity.clone(),*started_at,*stopped_at)),
+                _ => None,
+            }
+        } else {None};
+        (actions, inner.view.clone(), retained)
     };
     // The panel is closed by `show`, the one place that emits the page's transition, and never
     // by writing the view behind its back (second review rv-20261013T100322Z-8bfcf4fe-37ac #2).
@@ -2691,6 +2668,9 @@ pub fn meeting_answer(app: AppHandle, answer: String, started_at: Option<u64>) -
         m.show(PanelView::Hidden);
     }
     m.apply(actions);
+    if let Some((call,company,start,end)) = retained {
+        m.show_retained(call,company,start,end);
+    }
     if answer == "not-this-one" { drop(app.emit("meeting-agenda-changed", ())); }
     Ok(())
 }
@@ -3034,7 +3014,7 @@ mod tests {
             live_unavailable: false,
             retry_after: None,
             stalled: false,
-            stop: None,
+            stop: None, receipt: None,
             warnings: Vec::new(),
             _stdin: None,
         }

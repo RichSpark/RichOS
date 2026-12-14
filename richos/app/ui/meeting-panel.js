@@ -154,6 +154,20 @@ window.RichMeetingPanel = (function () {
       starting ? "RichBrief: starting meeting notes" : "RichBrief: recording meeting" + (f ? ", " + f.button : ""));
   }
 
+  function savedPanel() {
+    const actions = [{label:state.ready ? "Open the notes" : "Open the call", act:"open-saved", primary:state.ready}];
+    if (state.failed) actions.unshift({label:"Try again", act:"retry-saved", primary:true});
+    actions.push({label:"Take Notes", act:"take-manual"});
+    card("Recording saved", state.failed ? "The notes could not be finished." :
+      state.ready ? "Notes ready." : "Notes being written…", actions, false);
+    if (!state.ready && !state.failed) {
+      const dot = document.createElement("span");
+      dot.className = "cc-pulse";
+      dot.setAttribute("aria-hidden", "true");
+      fl.querySelector(".fl-sub").prepend(dot);
+    }
+  }
+
   function failurePanel() {
     const stopped = new Date(state.stoppedAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
     const seconds = Math.max(0, Math.floor((state.stoppedAt - state.startedAt) / 1000));
@@ -364,6 +378,16 @@ window.RichMeetingPanel = (function () {
         if (prev.finding !== state.finding || (!!state.finding !== !!fl.querySelector(".fl-finding"))) findingLine();
         startClock(state.startedAt);
         break;
+      case "retained": {
+        const when = new Date(state.stoppedAt).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
+        const seconds = Math.floor((state.stoppedAt - state.startedAt) / 1000);
+        card("Recording failed at " + when, (seconds ? "Saved the first " + fmt(seconds) + "." : "Saved less than a second.") + " Nothing after that.",
+          [{label:"Open what was saved", act:"open-saved",primary:true},{label:"Take Notes",act:"take-manual"}],false);
+        break;
+      }
+      case "saved":
+        if (prev.view !== "saved" || !same(prev,state)) savedPanel();
+        break;
       case "failed":
         failurePanel();
         break;
@@ -414,6 +438,16 @@ window.RichMeetingPanel = (function () {
     if (act === "later" || act === "done") { clearTimeout(doneTimer); return invoke("meeting_question_done"); }
     if (act === "earlier") {
       return tauri?.core.invoke("meeting_earlier", {prompt:state.prompt}).catch(panelError);
+    }
+    if ((state.view === "saved" || state.view === "retained") && ["open-saved","retry-saved","take-manual"].includes(act)) {
+      const receipt = state;
+      const [cmd,args] = act === "open-saved" ? ["meeting_open_saved",{call:state.call}] :
+        act === "retry-saved" ? ["meeting_retry_call",{call:state.call,company:state.company}] :
+        ["meeting_start_or_stop",{intent:"start"}];
+      b.disabled = true;
+      return tauri?.core.invoke(cmd,args).catch(why => {
+        if (receipt === state) panelError(why);
+      }).finally(() => { b.disabled = false; });
     }
     if (act === "open-call") {
       clearTimeout(doneTimer);

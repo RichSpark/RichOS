@@ -1198,7 +1198,10 @@
         body.replaceChildren();
         window.RichTimeline.renderMarkdownInto(body, notes, { meetingSource }, {});
         window.RichCallActions?.notes?.(actions, c, notes, {meetingSource});
-      } else body.textContent = statusOf(c);
+      } else if (c.writing) {
+        body.innerHTML = '<div class="cc-box"><p><b>Recording saved.</b> The notes are being written and will appear here. Nothing else needs you.</p></div>';
+      } else if (c.failed) body.replaceChildren();
+      else body.textContent = statusOf(c);
     } catch (_) {
       if (request !== detailRequest || !body.isConnected) return;
       body.replaceChildren();
@@ -1542,6 +1545,7 @@
       captureState = key;
     });
     bridge.listen("meeting-agenda-changed", () => { if (!page?.hidden) loadHistory(); });
+    bridge.listen("saved-call", event => openSearchHit(event.payload ?? event, null));
     bridge.listen("ask-saved-calls", event => {
       const company = event?.payload ?? event;
       if (editor?.querySelector(".cc-question")) return $("cc-question-text")?.focus();

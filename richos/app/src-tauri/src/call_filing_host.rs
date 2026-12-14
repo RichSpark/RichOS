@@ -25,7 +25,6 @@ use crate::AppState;
 use richos_core::read_view::SpineView;
 use richos_core::brief_changes as bc;
 use richos_core::call_filing::{self as cf, Call, CallState, Calls, Company, Decision, Filing, Home, Meeting, Rung};
-use richos_core::ledger::AttentionTier;
 use richos_core::call_history::{brief_title, History};
 use richos_core::meeting_notes::{self, MeetingFacts};
 use richos_core::questions::{self, OptionInput, QuestionInput};
@@ -395,7 +394,7 @@ impl CallFiling {
         Ok((next, note))
     }
 
-    // ---- where the notes are said ---------------------------------------------------------------
+    // ---- the conversation for an explicit question ----
 
     /// The meeting's own conversation in `company`: the series' conversation when it has one,
     /// else a new one named after the meeting (the CEO's decision 2).
@@ -429,33 +428,18 @@ impl CallFiling {
         Ok(thread)
     }
 
-    /// Say the notes in `thread`: Rich's visible message, with the brief and the transcripts as
-    /// the turn's files.
-    fn say(&self, thread: &str, text: &str, files: &[PathBuf]) -> Result<String, String> {
-        let state = self.app.state::<AppState>();
-        let mut spine = state.spine.lock().map_err(|_| "the conversation is unavailable".to_string())?;
-        let turn = spine.raise_proactive(Some(thread), AttentionTier::Digest, text).map_err(|e| e.to_string())?;
-        if !files.is_empty() {
-            spine.witness_app_files(thread, &turn, files).map_err(|e| e.to_string())?;
-        }
-        Ok(turn)
-    }
-
     // ---- after the call -------------------------------------------------------------------------
 
-    /// A filed call's notes were said: it is recorded with where it is and why.
-    pub fn filed(&self, first: &Path, facts: &MeetingFacts, turn: &str) {
+    /// Keep explicit conversations and legacy links. Routine notes live on the call.
+    pub fn filed(&self, first: &Path, facts: &MeetingFacts, failed: bool) {
         let Some(filing) = facts.filing.clone() else { return };
         let Some(home) = filing.home.clone() else { return };
         let rung = filing.rung.clone().unwrap_or(Rung::Chose);
         self.record(first, facts, |call| {
             call.state = CallState::Filed { home: home.clone(), rung: rung.clone() };
-            call.thread = facts.thread.clone();
-            call.turn = Some(turn.to_string());
-            if !call.turns.iter().any(|t| t == turn) {
-                call.turns.push(turn.to_string());
-            }
-            call.notes_ready = true;
+            if facts.thread.is_some() && call.thread.is_none() {call.thread = facts.thread.clone();}
+            call.notes_ready = !failed;
+            call.failure_pending = failed;
         });
         if cf::teaches(&rung) {
             self.teach(&filing, &home, None);
@@ -618,7 +602,7 @@ impl CallFiling {
     // ---- moving the whole call ------------------------------------------------------------------
 
     /// **Move the whole call** to `to`, because of `rung` (his move, his answer, Rich's guess). All
-    /// or none: the recordings move, the notes are said where the call goes, they are withdrawn
+    /// or none: the recordings and brief move, old automatic messages are withdrawn
     /// from where it was; a failed step puts back every step before it, and the line says so.
     pub fn move_call(&self, id: &str, to: Home, rung: Rung) -> Result<(), String> {
         let corpus = self.corpus();
@@ -662,24 +646,7 @@ impl CallFiling {
             why
         };
         let new_first = new_zone.join(&call.id);
-        // Said where it goes (a company's meeting conversation), before anything leaves where it was.
-        let mut said: Option<(String, String)> = None;
-        if let Home::Company(company) = to {
-            let thread = self.meeting_thread(company, &call.title, call.meeting.as_ref().and_then(|m| m.series.as_deref()))
-                .map_err(&undo)?;
-            let facts = meeting_notes::read_facts(&new_first).unwrap_or_default();
-            let brief = std::fs::read_to_string(new_first.join(meeting_notes::BRIEF_FILE)).unwrap_or_default();
-            let text = if call.failure_pending || brief.trim().is_empty() {
-                meeting_notes::notes_failed_text("")
-            } else {
-                meeting_notes::message_text(&brief, &facts)
-            };
-            let mut files = vec![new_first.join(meeting_notes::BRIEF_FILE)];
-            files.extend(moved.iter().map(|s| s.join(meeting_notes::TRANSCRIPT_FILE)).filter(|t| t.is_file()));
-            files.retain(|f| f.is_file());
-            let turn = self.say(&thread, &text, &files).map_err(&undo)?;
-            said = Some((thread, turn));
-        }
+        // A move updates the same record. Never start a chat at the destination.
         // Then it leaves where it was: every turn the call was said in.
         if let (Some(old), false) = (&call.thread, call.turns.is_empty()) {
             let state = self.app.state::<AppState>();
@@ -688,11 +655,6 @@ impl CallFiling {
                 spine.withdraw_messages(old, &call.turns, true).or_else(|_| spine.withdraw_messages(old, &call.turns, false))
             };
             if let Err(e) = withdrawn {
-                if let Some((thread, turn)) = &said {
-                    if let Ok(mut spine) = state.spine.lock() {
-                        logged("withdrawing the notes said again", spine.withdraw_messages(thread, std::slice::from_ref(turn), false));
-                    }
-                }
                 return Err(undo(e.to_string()));
             }
             drop(self.app.emit("rich://chat-list-changed", ()));
@@ -702,7 +664,7 @@ impl CallFiling {
         for session in &moved {
             if let Some(mut facts) = meeting_notes::read_facts(session) {
                 facts.entity = to.company().map(str::to_string);
-                facts.thread = said.as_ref().map(|(t, _)| t.clone());
+                facts.thread = None;
                 let mut filing = facts.filing.clone().unwrap_or_default();
                 filing.home = Some(to.clone());
                 filing.rung = Some(rung.clone());
@@ -728,18 +690,17 @@ impl CallFiling {
         self.record_call(&call.id, |c| {
             c.zone = new_zone.clone();
             c.state = CallState::Filed { home: to.clone(), rung: rung.clone() };
-            c.thread = said.as_ref().map(|(t, _)| t.clone());
-            c.turn = said.as_ref().map(|(_, t)| t.clone());
-            c.turns = said.as_ref().map(|(_, t)| vec![t.clone()]).unwrap_or_default();
+            c.thread = None;
+            c.turn = None;
+            c.turns = Vec::new();
             c.learned = learned.clone();
             c.link = link.clone();
             c.question = None;
             c.move_failed = None;
-            c.failure_pending = c.failure_pending && said.is_none();
         });
         // A rejoin of this meeting later in the launch continues it where it is now.
         #[cfg(target_os = "macos")]
-        crate::meetings::call_moved(&self.app, &first, &new_first, to.company(), said.as_ref().map(|(t, _)| t.as_str()), rung);
+        crate::meetings::call_moved(&self.app, &first, &new_first, to.company(), None, rung);
         if question.is_some() {
             let store = crate::question_host::store(&self.app.state::<AppState>());
             logged("closing the company question", store.app_settled(&call.id, "The call was filed"));
