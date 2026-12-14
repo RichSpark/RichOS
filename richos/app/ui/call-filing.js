@@ -263,7 +263,7 @@
 
   let filter = "", term = "", results = null, searching = false, searchFailure = false;
   let queryTicket = 0, queryTimer, unmatched = false;
-  let earlier = null, promptNumber = null;
+  let earlier = null, promptNumber = null, earlierReason = null;
   const matchesFilter = c => !filter || (filter === "!gaps" ? !c.ready || c.interrupted || c.missing > 0 : c.companyId === filter);
   const resultKey = c => JSON.stringify([c.companyId, c.id]);
   function visibleRows() {
@@ -549,7 +549,7 @@
           editor.querySelector(".cc-question select")?.focus();
           return;
         }
-        earlier = promptNumber = null;
+        earlier = promptNumber = earlierReason = null;
         changeSearch(term, id, true);
         page.querySelector('.cc-filters [aria-pressed="true"]')?.focus({preventScroll:true});
       };
@@ -583,7 +583,7 @@
         "</b> for “" + esc(term.trim()) + "”" + (!filter && companies.size > 1 ? ", across your companies" : "") + ".";
       parent.append(status);
       peopleForSearch(parent, rows);
-    } else if (!count && !(promptNumber && !term.trim())) {
+    } else if (!count && !((promptNumber || earlierReason) && !term.trim())) {
       const empty = document.createElement("section");
       empty.setAttribute("role", "status");
       empty.className = "cc-empty";
@@ -600,7 +600,7 @@
           reset.className = "bp-btn bp-btn-gold";
           reset.textContent = term.trim() ? "Clear search" : "Show all calls";
           reset.onclick = () => {
-            if (!term.trim()) earlier = promptNumber = null;
+            if (!term.trim()) earlier = promptNumber = earlierReason = null;
             changeSearch("", term.trim() ? filter : "");
             input.focus();
           };
@@ -631,9 +631,8 @@
   }
 
   function earlierOptions(parent, count) {
-    if (!promptNumber) return;
-    const match = history.earlier;
-    const reason = match.reason || (!earlier.size || (!count && !term.trim()) ? "The earlier calls are no longer available." : "");
+    if (!promptNumber && !earlierReason) return;
+    const reason = earlierReason || (!earlier.size || (!count && !term.trim()) ? "The earlier calls are no longer available." : "");
     const options = document.createElement("div");
     options.className = "cc-earlier-options";
     if (reason) {
@@ -647,7 +646,7 @@
       find.textContent = "Find earlier calls";
       find.onclick = () => {
         if (editor.querySelector(".cc-asking")) return $("cc-question-text")?.focus();
-        earlier = promptNumber = null;
+        earlier = promptNumber = earlierReason = null;
         changeSearch("", filter, true);
         $("cc-query").focus();
       };
@@ -657,12 +656,12 @@
       const line = document.createElement("p");
       const last = history.rows.find(r => r.companyId === filter && earlier.has(r.id) && !r.personal);
       const title = document.createElement("b");
-      title.textContent = match.title || last?.companyName || "";
+      title.textContent = history.earlier?.title || last?.companyName || "";
       line.append(title, (title.textContent ? " · " : "") + count +
         (count === 1 ? " earlier recording" : " earlier recordings") + (last ? ", last " + localDay.format(last.startsAt) : "") + ".");
       options.append(line);
     }
-    if (history.companies?.length) {
+    if (promptNumber && history.companies?.length) {
       const question = document.createElement("button");
       question.type = "button";
       question.className = "desk-btn";
@@ -729,8 +728,8 @@
       const next = await bridge.invoke("call_history_rows", {prompt});
       if (request !== listRequest) return;
       if (!next?.rows) throw Error();
-      if (prompt && prompt === promptNumber && next.earlier?.expired && history?.earlier && filter &&
-          next.companies?.some(c => c.id === filter)) {
+      if (prompt && prompt === promptNumber && next.earlier?.expired && history?.earlier &&
+          (!filter || next.companies?.some(c => c.id === filter))) {
         // The CEO may be reading a passage when Take Notes retires the
         // prompt. Keep the existing company filter and selection, but drop
         // the pre-call action. Recheck each row against its current home.
@@ -749,7 +748,8 @@
           if (selected) closeSheet();
         }
         filter = destination;
-        earlier = new Set(filter && !match.reason ? match.ids : []);
+        earlierReason = match.reason || null;
+        earlier = new Set(filter && !earlierReason ? match.ids : []);
       }
       history = next;
       if (!settings.hidden) settings.dispatchEvent(new Event("richbrief-preferences"));
@@ -1451,7 +1451,7 @@
     clearTimeout(nextAgenda);
     queryTicket++;
     clearTimeout(queryTimer);
-    earlier = promptNumber = null;
+    earlier = promptNumber = earlierReason = null;
     filter = term = "";
     searching = unmatched = searchFailure = false;
     results = paletteHit = returnFromPalette = null;
