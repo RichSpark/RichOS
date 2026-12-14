@@ -7053,4 +7053,14 @@ module.exports = [
   {"s": "” · Live text can still change.", "c": "FRAGMENT", "why": "Part of a composed evidence label, selection summary or save receipt."},
   {"s": "”. Check the recipient, terms, approved prices, tax and arithmetic. Ask about any missing details before preparing a draft. When verified, show the RichBrief quote review control here with the sources. Leave sending to me. The invitation lists", "c": "FRAGMENT", "why": "Part of the editable quote request inserted into the composer."},
   {"s": "the panel has been observed since it became a panel, so its class was left as it is", "c": "NOT-RENDERED", "why": "The reason the RichCleaner panel is kept hidden instead of closed. It goes to the native log only and no window displays it."},
+  // Correct, Done and Undo on a call's page (call-actions.js; RichBrief everyday PRD section 2, round 148).
+  {"s": "Corrected by you,", "c": "ACTIONABLE", "why": "A notes line he corrected on a call's page or through Rich (round 148): the date follows, and Undo on the same line puts it back.", "control": ".ca-tagline .ca-link"},
+  {"s": "Closed on your word,", "c": "ACTIONABLE", "why": "A notes item closed on his word (round 148): the date follows, and Undo on the same line reopens it.", "control": ".ca-tagline .ca-link"},
+  {"s": "Fixed in the notes. The recording is unchanged.", "c": "ACTIONABLE", "why": "Said only after the app saved his correction; Undo beside it reverses it.", "control": ".ca-said .desk-btn"},
+  {"s": "Closed on your word.", "c": "ACTIONABLE", "why": "Said only after the app saved his Done; Undo beside it reopens the item.", "control": ".ca-said .desk-btn"},
+  {"s": "Nothing changed: the notes could not be saved.", "c": "ACTIONABLE", "why": "The window could not reach the app's one write; the line's Correct and Done stay in place to try again.", "control": ".ca-acts .desk-btn"},
+  {"s": "Put back as it was.", "c": "INFORMATIONAL", "why": "Said after Undo of a correction was saved; the line reads as it did."},
+  {"s": "Reopened. It reads open in the notes again.", "c": "INFORMATIONAL", "why": "Said after Undo of a Done was saved; the item's Done press is back on its line."},
+  {"s": "Saved. The notes could not be read again; reopen the call to see them.", "c": "ACTIONABLE", "why": "The change was saved but re-reading the notes failed; going back to the list and opening the call reads them again.", "control": "[data-cc-back]"},
+  {"s": "Correct this line", "c": "CONTROL", "why": "The accessible name of the inline correction field on a notes line (round 148)."},
 ];

@@ -1,0 +1,19 @@
+/* Correct, Done and Undo on a call's page (call-actions.js; design round 148, `.rb-nl`,
+   `.rb-tagline`, the inline edit and the confirmation with Undo). Colors are the app's own
+   tokens for the same jobs: --ink and --ink-soft for text, --line-control for a control's edge,
+   --gold for the edit field. Text is 16px or larger. */
+.ca-slot:empty { display: none; }
+.ca-said { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; padding: 8px 10px 8px 14px; border: 1px solid var(--line-control); border-left: 3px solid var(--gold); border-radius: 8px; font-size: 1rem; line-height: 1.4; color: var(--ink); }
+.ca-said span { flex: 1; min-width: 0; }
+.ca-said .desk-btn, .ca-acts .desk-btn, .ca-edit .desk-btn { color: var(--ink); white-space: nowrap; }
+.ca-line { position: relative; }
+.ca-acts { display: inline-flex; gap: 8px; margin-left: 12px; vertical-align: baseline; }
+.ca-acts .desk-btn { padding: 2px 10px; }
+.ca-slot.is-saving .desk-btn { opacity: 0.6; pointer-events: none; }
+.ca-tagline { display: block; margin-top: 2px; font-style: normal; font-size: 1rem; color: var(--ink-soft); }
+.ca-link { border: 0; padding: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.ca-edit { display: flex; align-items: center; gap: 8px; }
+.ca-edit input { flex: 1; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--gold); border-radius: 8px; background: var(--surface-raised, var(--bg)); font: inherit; font-size: 1.0625rem; color: var(--ink); }
+.ca-edit input:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
+.ca-list { list-style: none; margin: 0 0 12px; padding: 0; font-size: 1.125rem; line-height: 1.5; color: var(--ink); }
+.ca-list li { padding: 3px 0; }
